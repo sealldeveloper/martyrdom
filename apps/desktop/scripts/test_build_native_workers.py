@@ -112,25 +112,21 @@ class WorkerBuildTests(unittest.TestCase):
             return builder.build(self.catalog, self.dest, platform, target, self.cargo, self.rustc,
                                  expected_workers=2, fixture_catalog=True)
 
-    def test_catalog_requires_81_unless_explicit_fixture(self):
-        with self.assertRaisesRegex(builder.BuildError, "expected 81"):
+    def test_catalog_requires_full_count_unless_explicit_fixture(self):
+        with self.assertRaisesRegex(builder.BuildError, f"expected {builder.EXPECTED_WORKERS}"):
             builder.inventory(self.catalog)
         self.assertEqual(len(builder.inventory(self.catalog, 2, True)), 2)
         with self.assertRaisesRegex(builder.BuildError, "fixture"):
             builder.inventory(self.catalog, 2)
 
-    def test_real_checkout_catalog_maps_exactly_81_programs(self):
+    def test_release_catalog_maps_unique_programs(self):
         checkout = Path(__file__).resolve(strict=True).parents[3] / "techniques"
         items = builder.inventory(checkout)
-        self.assertEqual(len(items), 81)
-        self.assertEqual(len({item["program"] for item in items}), 81)
-        self.assertEqual(len({item["id"] for item in items}), 81)
+        self.assertEqual(len(items), 75)
+        self.assertEqual(len({item["program"] for item in items}), len(items))
         identifiers = {item["id"] for item in items}
-        self.assertIn("org.postmortem.chat.electron-secrets", identifiers)
-        electron = next(item for item in items
-                        if item["id"] == "org.postmortem.chat.electron-secrets")
-        self.assertEqual(electron["program"], "postmortem-electron-chat-secrets")
-        self.assertEqual(electron["package"].name, "electron-chat-secrets")
+        self.assertEqual(len(identifiers), len(items))
+        self.assertIn("org.postmortem.windows.mft", identifiers)
         self.assertNotIn("org.postmortem.example.metadata", identifiers)
 
     def test_builds_locked_offline_explicit_native_target_and_hashed_output(self):

@@ -11,7 +11,7 @@ Contents/Resources/techniques and a minimal Contents/Info.plist.
 
 Only manifests and their named worker binaries are copied; no API/web server,
 source code, optional external backends, installer, signatures or dependencies.
-The staged resources are audited, not executed. Build all 81 worker binaries for
+The staged resources are audited, not executed. Build all 75 worker binaries for
 *the selected OS and architecture* beforehand. No cross-OS runtime claim is made.
 Source identities/content are checked across copying, but this command assumes
 trusted inputs and an output parent not concurrently writable by adversaries;
@@ -35,7 +35,7 @@ import tempfile
 
 import audit_release_resources as auditor
 
-EXPECTED_WORKERS = 81
+EXPECTED_WORKERS = 75
 GUI_NAME = "martyrdom-desktop"
 # These are never workers, even if a malformed catalog names one.
 FORBIDDEN_PROGRAMS = {"martyrdom-desktop", "martyrdom-api", "postmortem-api", "postmortem-web", "martyrdom-web"}
@@ -318,7 +318,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", required=True, type=Path, help="new distribution directory (new .app on macOS)")
     parser.add_argument("--platform", required=True, choices=("linux", "windows", "macos"))
     parser.add_argument("--expected-workers", type=int, default=EXPECTED_WORKERS,
-                        help="required count; default 81, override only with --fixture-catalog")
+                        help="required count; default 75, override only with --fixture-catalog")
     parser.add_argument("--fixture-catalog", action="store_true", help="mark non-production synthetic catalog staging")
     args = parser.parse_args(argv)
     try:
