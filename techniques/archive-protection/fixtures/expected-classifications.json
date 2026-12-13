@@ -1,0 +1,18 @@
+{
+  "plain.zip": "not_encrypted",
+  "encrypted-zipcrypto.zip": "encrypted",
+  "encrypted-aes.zip": "encrypted",
+  "plain-rar4.rar": "not_encrypted",
+  "encrypted-rar4.rar": "encrypted",
+  "header-encrypted-rar4.rar": "encrypted",
+  "plain-rar5.rar": "not_encrypted",
+  "encrypted-rar5.rar": "encrypted",
+  "header-encrypted-rar5.rar": "encrypted",
+  "plain.7z": "not_encrypted",
+  "encrypted-data.7z": "encrypted",
+  "encrypted-header.7z": "encrypted",
+  "plain-zip64.zip": "not_encrypted",
+  "header-compressed.7z": "not_encrypted",
+  "header-compressed-encrypted-data.7z": "encrypted",
+  "indeterminate-unsupported-header.7z": "indeterminate"
+}

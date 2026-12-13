@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>persistent-apps</key><array><dict>
+<key>GUID</key><integer>12345678901234567890</integer><key>tile-type</key><string>file-tile</string>
+<key>tile-data</key><dict><key>file-label</key><string>Evidence Viewer</string><key>bundle-identifier</key><string>org.example.viewer</string><key>file-data</key><dict><key>_CFURLString</key><string>file:///Applications/Evidence%20Viewer.app/</string><key>_CFURLStringType</key><integer>15</integer></dict><key>book</key><data>AQID</data><key>file-mod-date</key><integer>123</integer></dict>
+</dict></array>
+<key>persistent-others</key><array><dict><key>tile-type</key><string>directory-tile</string><key>tile-data</key><dict><key>file-label</key><string>Research Notes</string><key>file-data</key><dict><key>_CFURLString</key><string>file:///Users/fixture/Documents/Research%20Notes/</string></dict></dict></dict></array>
+<key>recent-apps</key><array><dict><key>tile-type</key><string>file-tile</string><key>tile-data</key><dict><key>file-label</key><string>Text Viewer</string><key>file-data</key><dict><key>_CFURLString</key><string>file:///Applications/Text%20Viewer.app/</string></dict></dict></dict></array>
+</dict></plist>

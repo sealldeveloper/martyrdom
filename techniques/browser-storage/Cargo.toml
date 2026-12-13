@@ -1,0 +1,25 @@
+[package]
+name = "postmortem-browser-storage"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Read-only browser Web Storage parser for Postmortem"
+publish = false
+
+[lib]
+name = "postmortem_browser_storage"
+path = "src/lib.rs"
+
+[[bin]]
+name = "postmortem-browser-storage"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+rusqlite = { version = "0.38", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"

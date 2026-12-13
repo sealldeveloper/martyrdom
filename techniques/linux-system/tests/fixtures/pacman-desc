@@ -1,0 +1,23 @@
+%NAME%
+fixture-pacman
+
+%VERSION%
+2.0-1
+
+%DESC%
+Fixture pacman package
+
+%ARCH%
+x86_64
+
+%URL%
+https://example.test/pacman
+
+%PACKAGER%
+Fixture Packager
+
+%INSTALLDATE%
+1700000000
+
+%ISIZE%
+4096

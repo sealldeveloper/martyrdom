@@ -1,0 +1,35 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.windows.usn",
+  "name": "Windows NTFS USN Journal",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["postmortem-windows-usn"],
+  "mode": "file",
+  "selectors": [
+    {
+      "pathSuffix": "/$Extend/$UsnJrnl:$J",
+      "caseSensitive": false,
+      "maximumBytes": 68719476736
+    },
+    {
+      "basename": "$UsnJrnl:$J",
+      "pathContains": "/$Extend/",
+      "caseSensitive": false,
+      "maximumBytes": 68719476736
+    },
+    {
+      "basename": "$J",
+      "pathContains": "/$Extend/$UsnJrnl/",
+      "caseSensitive": false,
+      "maximumBytes": 68719476736
+    }
+  ],
+  "outputs": ["fs.usn_record"],
+  "network": false,
+  "limits": {
+    "memoryMb": 128,
+    "timeoutSeconds": 1800,
+    "maxOutputMb": 128
+  }
+}

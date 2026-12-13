@@ -1,0 +1,1 @@
+{"plugin":"org.postmortem.macos.keychain","version":"0.1.0","outputs":["os.keychain_item","os.certificate","os.cryptographic_key"],"secretPayloadPolicy":"never emitted or decrypted; bounded byte length and SHA-256 only","sensitivity":"restricted"}

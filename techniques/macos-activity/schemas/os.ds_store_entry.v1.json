@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://postmortem.local/schemas/os.ds_store_entry.v1.json",
+  "title": "os.ds_store_entry",
+  "description": "Finder metadata reference, not evidence of deletion or current existence.",
+  "type": "object",
+  "required": ["filename", "record_code", "record_type", "display_value", "offset"],
+  "properties": {
+    "filename": {"type": "string"},
+    "record_code": {"type": "string"},
+    "record_type": {"enum": ["bool", "long", "shor", "comp", "dutc", "type", "ustr", "blob"]},
+    "display_value": {"type": "string"},
+    "offset": {"type": "integer", "minimum": 0}
+  },
+  "additionalProperties": false
+}

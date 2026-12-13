@@ -1,0 +1,27 @@
+[package]
+name = "postmortem-keyword-search"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Bounded in-line keyword-search ingest technique for Postmortem"
+publish = false
+
+[lib]
+name = "postmortem_keyword_search"
+path = "src/lib.rs"
+
+[[bin]]
+name = "postmortem-keyword-search"
+path = "src/main.rs"
+
+[dependencies]
+aho-corasick = "1.1"
+regex = "1.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+zip = { version = "4", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3"

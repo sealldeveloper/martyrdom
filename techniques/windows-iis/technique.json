@@ -1,0 +1,19 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.windows.iis",
+  "name": "Windows IIS W3C Request Metadata",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["postmortem-windows-iis"],
+  "mode": "file",
+  "selectors": [{
+    "basenamePrefix": "u_ex",
+    "extension": "log",
+    "pathContains": "/inetpub/logs/LogFiles/W3SVC",
+    "caseSensitive": false,
+    "maximumBytes": 67108864
+  }],
+  "outputs": ["web.server_request"],
+  "network": false,
+  "limits": {"memoryMb": 64, "timeoutSeconds": 120, "maxOutputMb": 256}
+}

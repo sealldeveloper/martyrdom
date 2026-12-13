@@ -1,0 +1,7 @@
+{
+  "type": "os.shortcut",
+  "evidence_kind": "shortcut",
+  "target_path": "..\\Documents\\report.docx",
+  "target_write_time": "2020-12-30T00:00:00.000000000Z",
+  "format": "windows-shell-link"
+}

@@ -1,0 +1,23 @@
+[package]
+name = "postmortem-macos-pim"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Bounded macOS Contacts and Calendar forensic parser for Postmortem"
+publish = false
+
+[lib]
+name = "postmortem_macos_pim"
+path = "src/lib.rs"
+
+[[bin]]
+name = "postmortem-macos-pim"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"

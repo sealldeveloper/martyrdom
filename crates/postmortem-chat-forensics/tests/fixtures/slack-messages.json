@@ -1,0 +1,4 @@
+[
+ {"type":"message","user":"U-synthetic","text":"Synthetic Slack message <b>not active</b>","ts":"1700000000.000001","thread_ts":"1699999999.000002","edited":{"ts":"1700000001.000003","user":"U-synthetic"},"reactions":[{"name":"wave","count":1,"users":["U-synthetic"],"token":"FAKE_TOKEN_SENTINEL"}],"files":[{"name":"fake.txt","mimetype":"text/plain","permalink":"https://person:FAKE_PASSWORD_SENTINEL@example.test/fake.txt?signature=FAKE_TOKEN_SENTINEL#FAKE_AUTH_SENTINEL","key":"FAKE_KEY_SENTINEL","hash":"FAKE_HASH_SENTINEL"}],"auth":"FAKE_AUTH_SENTINEL"},
+ {"type":"message","subtype":"message_deleted","ts":"1700000002.000004","deleted_ts":"1700000000.000099","previous_message":{"user":"U-synthetic","text":"Synthetic exported previous message","ts":"1700000000.000099"}}
+]

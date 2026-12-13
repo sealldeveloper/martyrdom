@@ -1,0 +1,13 @@
+<?xml version="1.0"?>
+<VirtualBox xmlns="http://www.virtualbox.org/">
+  <Machine name="ForensicBox" OSType="Ubuntu_64" firmware="EFI">
+    <MediaRegistry>
+      <HardDisks>
+        <HardDisk uuid="{base}" location="disks/base.vdi" format="VDI" type="Normal">
+          <HardDisk uuid="{snap}" location="Snapshots/snap.vdi" format="VDI" type="Normal"/>
+        </HardDisk>
+        <HardDisk uuid="{unsafe}" location="C:\\VMs\\outside.vdi" format="VDI" type="Normal"/>
+      </HardDisks>
+    </MediaRegistry>
+  </Machine>
+</VirtualBox>

@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://postmortem.local/schemas/firmware.partition/v1.json",
+  "title": "Postmortem firmware.partition artifact v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "properties": {
+    "type": {"const": "firmware.partition"},
+    "category": {"const": "firmware"},
+    "attributes": {
+      "type": "object", "additionalProperties": false,
+      "required": ["scheme", "offset", "file_size", "bytes_scanned", "table_offset", "entry_index", "partition_type", "partition_type_name", "subtype", "partition_offset", "partition_size", "label", "flags", "encrypted", "confidence", "confidence_score", "reason"],
+      "properties": {
+        "scheme": {"const": "esp32-partition-table"},
+        "offset": {"type": "integer", "minimum": 0},
+        "file_size": {"type": "integer", "minimum": 0},
+        "bytes_scanned": {"type": "integer", "minimum": 0},
+        "source_object_id": {},
+        "table_offset": {"type": "integer", "minimum": 0},
+        "entry_index": {"type": "integer", "minimum": 0},
+        "partition_type": {"type": "integer", "minimum": 0, "maximum": 1},
+        "partition_type_name": {"enum": ["application", "data"]},
+        "subtype": {"type": "integer", "minimum": 0, "maximum": 255},
+        "partition_offset": {"type": "integer", "minimum": 0},
+        "partition_size": {"type": "integer", "minimum": 1},
+        "label": {"type": "string", "minLength": 1, "maxLength": 16},
+        "flags": {"type": "integer", "minimum": 0},
+        "encrypted": {"type": "boolean"},
+        "confidence": {"const": "high"},
+        "confidence_score": {"type": "integer", "minimum": 0, "maximum": 100},
+        "reason": {"type": "string", "minLength": 1, "maxLength": 1024}
+      }
+    },
+    "provenance": {"$ref": "firmware.image.v1.json#/$defs/provenance"},
+    "sensitivity": {"const": "normal"}
+  }
+}

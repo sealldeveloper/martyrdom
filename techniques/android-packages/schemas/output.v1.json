@@ -1,0 +1,6 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "title":"Delegated Android package-file observations",
+  "description":"Canonical shared-backend schema, not a copied parser/schema. Payload provenance.parser truthfully remains org.postmortem.android.core; transport plugin_id is org.postmortem.android.packages.",
+  "$ref":"../../android-analyzer/schemas/software.package.packages.v1.json"
+}

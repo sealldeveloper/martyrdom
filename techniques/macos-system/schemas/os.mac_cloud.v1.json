@@ -1,0 +1,10 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "$id":"https://postmortem.local/schemas/os.mac_cloud/v1.json",
+  "type":"object", "required":["type","category","attributes","provenance","sensitivity"],
+  "properties":{
+    "type":{"const":"os.mac_cloud"}, "category":{"const":"operating-system"}, "sensitivity":{"const":"private"},
+    "attributes":{"type":"object","required":["platform","kind"],"properties":{"platform":{"const":"macos"},"kind":{"enum":["icloud_service","icloud_drive_item","clouddocs_item"]}}},
+    "provenance":{"type":"object","required":["source","parser","parserVersion","format","locator","schemaVersion"],"properties":{"parser":{"const":"org.postmortem.macos.system"}}}
+  }
+}

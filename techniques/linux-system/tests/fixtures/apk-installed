@@ -1,0 +1,15 @@
+C:Q1fixture
+P:fixture-apk
+V:3.1-r0
+A:x86_64
+S:2048
+I:4096
+T:Fixture Alpine package
+U:https://example.test/apk
+L:MIT
+F:usr
+F:usr/bin
+R:fixture-apk
+F:etc
+R:fixture-apk.conf
+

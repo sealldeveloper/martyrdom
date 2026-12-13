@@ -1,0 +1,46 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://postmortem.local/schemas/storage.filesystem_signature/v1.json",
+  "title": "Postmortem storage.filesystem_signature artifact v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "properties": {
+    "type": {"const": "storage.filesystem_signature"},
+    "category": {"const": "firmware"},
+    "attributes": {
+      "type": "object", "additionalProperties": false,
+      "required": ["filesystem", "offset", "file_size", "bytes_scanned", "confidence", "confidence_score", "reason"],
+      "properties": {
+        "filesystem": {"enum": ["squashfs", "ubi", "jffs2", "cpio-newc"]},
+        "offset": {"type": "integer", "minimum": 0},
+        "file_size": {"type": "integer", "minimum": 0},
+        "bytes_scanned": {"type": "integer", "minimum": 0},
+        "endianness": {"enum": ["little", "big"]},
+        "version": {"type": "integer", "minimum": 0},
+        "version_major": {"type": "integer", "minimum": 0},
+        "version_minor": {"type": "integer", "minimum": 0},
+        "block_size": {"type": "integer", "minimum": 1},
+        "bytes_used": {"type": "integer", "minimum": 1},
+        "inode_count": {"type": "integer", "minimum": 0},
+        "expected_end": {"type": "integer", "minimum": 1},
+        "erase_counter": {"type": "integer", "minimum": 0},
+        "vid_header_offset": {"type": "integer", "minimum": 0},
+        "data_offset": {"type": "integer", "minimum": 0},
+        "image_sequence": {"type": "integer", "minimum": 0},
+        "node_type": {"type": "integer", "minimum": 0, "maximum": 65535},
+        "node_length": {"type": "integer", "minimum": 12},
+        "header_crc_valid": {"type": "boolean"},
+        "variant": {"enum": ["newc", "newc-crc"]},
+        "first_entry_name": {"type": "string", "minLength": 1, "maxLength": 4095},
+        "first_entry_size": {"type": "integer", "minimum": 0},
+        "first_entry_data_offset": {"type": "integer", "minimum": 0},
+        "confidence": {"const": "high"},
+        "confidence_score": {"type": "integer", "minimum": 0, "maximum": 100},
+        "reason": {"type": "string", "minLength": 1, "maxLength": 1024}
+      }
+    },
+    "provenance": {"$ref": "firmware.image.v1.json#/$defs/provenance"},
+    "sensitivity": {"const": "normal"}
+  }
+}

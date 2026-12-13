@@ -1,0 +1,16 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://postmortem.local/schemas/calendar.event/v1.json",
+  "title": "Postmortem macOS calendar.event artifact v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "properties": {
+    "type": {"const": "calendar.event"},
+    "category": {"const": "calendar"},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "attributes": {"type": "object", "required": ["platform", "evidence_kind", "time_interpretation"], "properties": {"platform": {"const": "macos"}, "evidence_kind": {"const": "calendar_event"}, "time_interpretation": {"type": "object"}}, "additionalProperties": true},
+    "provenance": {"type": "object", "additionalProperties": false, "required": ["source", "parser", "parserVersion", "format", "locator", "schemaVersion"], "properties": {"source": {"type": "string", "minLength": 1}, "sourceObjectId": {}, "parser": {"const": "org.postmortem.macos.pim"}, "parserVersion": {"type": "string", "minLength": 1}, "format": {"const": "sqlite/apple-calendar-coredata"}, "locator": {"type": "string", "minLength": 1}, "schemaVersion": {"const": "1"}}},
+    "sensitivity": {"const": "private"}
+  }
+}

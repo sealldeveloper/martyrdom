@@ -1,0 +1,26 @@
+[package]
+name = "postmortem-dji-drone"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Bounded DJI DAT flight-track and DJI image metadata analyzer for Postmortem"
+publish = false
+
+[lib]
+name = "postmortem_dji_drone"
+path = "src/lib.rs"
+
+[[bin]]
+name = "postmortem-dji-drone"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+kamadak-exif = "0.6.2"
+quick-xml = "0.38"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"

@@ -1,0 +1,49 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.encryption.detection",
+  "name": "Encryption detection",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["postmortem-encryption-detection"],
+  "mode": "file",
+  "selectors": [
+    {"mimeType": "application/octet-stream", "caseSensitive": false},
+    {"mimeType": "application/pdf", "caseSensitive": false},
+    {"mimeType": "application/zip", "caseSensitive": false},
+    {"mimeType": "application/x-7z-compressed", "caseSensitive": false},
+    {"mimeType": "application/vnd.rar", "caseSensitive": false},
+    {"mimeType": "application/x-msaccess", "caseSensitive": false},
+    {"extension": "zip", "caseSensitive": false},
+    {"extension": "7z", "caseSensitive": false},
+    {"extension": "rar", "caseSensitive": false},
+    {"extension": "pdf", "caseSensitive": false},
+    {"extension": "doc", "caseSensitive": false},
+    {"extension": "docx", "caseSensitive": false},
+    {"extension": "xls", "caseSensitive": false},
+    {"extension": "xlsx", "caseSensitive": false},
+    {"extension": "ppt", "caseSensitive": false},
+    {"extension": "pptx", "caseSensitive": false},
+    {"extension": "mdb", "caseSensitive": false},
+    {"extension": "accdb", "caseSensitive": false},
+    {"extension": "db", "caseSensitive": false},
+    {"extension": "sqlite", "caseSensitive": false},
+    {"extension": "sqlite3", "caseSensitive": false},
+    {"extension": "kdbx", "caseSensitive": false},
+    {"extension": "hc", "caseSensitive": false},
+    {"extension": "tc", "caseSensitive": false},
+    {"extension": "luks", "caseSensitive": false},
+    {"extension": "age", "caseSensitive": false},
+    {"extension": "pgp", "caseSensitive": false},
+    {"extension": "gpg", "caseSensitive": false}
+  ],
+  "outputs": [
+    "analysis.encryption_detected",
+    "analysis.encryption_suspected"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 128,
+    "timeoutSeconds": 900,
+    "maxOutputMb": 32
+  }
+}

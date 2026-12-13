@@ -1,0 +1,11 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "urn:postmortem:password-vault-inventory:config:0.1.0",
+  "title": "Password Vault Inventory configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "maxReadBytes": {"type":"integer","minimum":152,"maximum":65536,"default":65536},
+    "maxInputBytes": {"type":"integer","minimum":1,"maximum":17179869184,"default":17179869184,"description":"Logical source-size admission cap, independent of the at-most-64-KiB prefix read window."}
+  }
+}

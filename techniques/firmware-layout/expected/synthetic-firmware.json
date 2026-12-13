@@ -1,0 +1,28 @@
+{
+  "artifact_counts": {
+    "firmware.image": 3,
+    "firmware.partition": 2,
+    "storage.filesystem_signature": 4
+  },
+  "offsets": {
+    "esp_table": 32768,
+    "esp_app": 65536,
+    "squashfs": 98304,
+    "cpio": 135168,
+    "ubi": 147456,
+    "jffs2": 155648,
+    "uimage": 163840
+  },
+  "partitions": [
+    {
+      "label": "factory",
+      "offset": 65536,
+      "size": 65536
+    },
+    {
+      "label": "nvs",
+      "offset": 131072,
+      "size": 32768
+    }
+  ]
+}

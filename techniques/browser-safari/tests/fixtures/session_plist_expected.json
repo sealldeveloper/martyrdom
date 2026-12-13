@@ -1,0 +1,23 @@
+[
+  {
+    "type": "web.session",
+    "category": "data",
+    "attributes": {
+      "url": "https://tab.test/",
+      "plist_path": "$.Windows[0]",
+      "session_container": "LastSession.plist",
+      "title": "Tab",
+      "source_metadata": {
+        "TabTitle": "Tab",
+        "TabURL": "https://tab.test/"
+      }
+    },
+    "provenance": {
+      "table": "LastSession.plist",
+      "rowid": 1,
+      "schema_version": 0,
+      "columns": ["FormValue", "TabTitle", "TabURL"]
+    },
+    "sensitivity": "private"
+  }
+]

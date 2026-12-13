@@ -1,0 +1,50 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.android.aleapp",
+  "name": "Android Analyzer (aLEAPP adapter)",
+  "version": "0.1.0",
+  "license": "Apache-2.0 (adapter); MIT ALEAPP executable required separately",
+  "executable": ["postmortem-android-aleapp"],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "zip",
+      "caseSensitive": false,
+      "maximumBytes": 549755813888
+    },
+    {
+      "extension": "tar",
+      "caseSensitive": false,
+      "maximumBytes": 549755813888
+    },
+    {
+      "extension": "tgz",
+      "caseSensitive": false,
+      "maximumBytes": 549755813888
+    },
+    {
+      "pathSuffix": ".tar.gz",
+      "caseSensitive": false,
+      "maximumBytes": 549755813888
+    }
+  ],
+  "outputs": [
+    "mobile.message",
+    "mobile.call",
+    "mobile.contact",
+    "mobile.location",
+    "mobile.application",
+    "mobile.network",
+    "mobile.account",
+    "mobile.device",
+    "mobile.android.artifact",
+    "timeline.event",
+    "report.aleapp"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 4096,
+    "timeoutSeconds": 7200,
+    "maxOutputMb": 512
+  }
+}

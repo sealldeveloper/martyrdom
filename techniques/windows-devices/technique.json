@@ -1,0 +1,23 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.windows.devices",
+  "name": "Windows Devices and Networks",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["postmortem-windows-devices"],
+  "mode": "file",
+  "selectors": [
+    {"basename":"SYSTEM","pathContains":"Windows/System32/config/","caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"SOFTWARE","pathContains":"Windows/System32/config/","caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"NTUSER.DAT","pathContainsAny":["Users/","Documents and Settings/"],"caseSensitive":false,"maximumBytes":1073741824},
+    {"extension":"xml","pathContains":"ProgramData/Microsoft/Wlansvc/Profiles/Interfaces/","caseSensitive":false,"maximumBytes":4194304},
+    {"basename":"setupapi.dev.log","pathContains":"Windows/INF/","caseSensitive":false,"maximumBytes":268435456},
+    {"basename":"SYSTEM","sourceRootOnly":true,"sourceRootMaxDepth":2,"caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"SOFTWARE","sourceRootOnly":true,"sourceRootMaxDepth":2,"caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"NTUSER.DAT","sourceRootOnly":true,"sourceRootMaxDepth":2,"caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"setupapi.dev.log","sourceRootOnly":true,"sourceRootMaxDepth":2,"caseSensitive":false,"maximumBytes":268435456}
+  ],
+  "outputs": ["os.usb_device", "os.device", "os.device_connection", "os.volume_mount", "network.wifi", "network.interface", "network.share"],
+  "network": false,
+  "limits": {"memoryMb":512,"timeoutSeconds":900,"maxOutputMb":256}
+}

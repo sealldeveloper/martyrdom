@@ -1,0 +1,48 @@
+{
+  "chromiumSimple": {
+    "type": "web.cache",
+    "cacheFormat": "chromium-simple",
+    "statusCode": 200,
+    "mimeType": "text/html; charset=utf-8",
+    "bodyBytesEmitted": false,
+    "urlSecretRedacted": true
+  },
+  "chromiumBlockfile": {
+    "type": "web.cache",
+    "cacheFormat": "chromium-blockfile",
+    "entryOffset": 8192,
+    "responseBodySize": 4096,
+    "urlSecretRedacted": true
+  },
+  "firefoxLegacyV1": {
+    "type": "web.cache",
+    "cacheFormat": "firefox-cache-v1",
+    "formatVersion": "1.19",
+    "statusCode": 200,
+    "bodyBytesEmitted": false,
+    "urlSecretRedacted": true,
+    "timestampRawValuesAreStrings": true,
+    "mapAndBlockOffsetsProvenanced": true
+  },
+  "firefoxCache2": {
+    "type": "web.cache",
+    "cacheFormat": "firefox-cache2",
+    "formatVersion": 4,
+    "indexVersion": 13,
+    "indexFetchCount": 9,
+    "indexFrecency": 99,
+    "statusCode": 304,
+    "filenameKeyHashMatches": true,
+    "bodyBytesEmitted": false,
+    "urlSecretRedacted": true,
+    "timestampRawValuesAreStrings": true,
+    "entryAndIndexOffsetsProvenanced": true
+  },
+  "safariCacheDb": {
+    "type": "web.cache",
+    "cacheFormat": "safari-cache-db",
+    "schemaVersion": 25,
+    "payloadBytesEmitted": false,
+    "urlSecretRedacted": true
+  }
+}

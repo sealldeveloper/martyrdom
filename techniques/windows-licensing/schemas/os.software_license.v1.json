@@ -1,0 +1,23 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "type":"object","additionalProperties":false,
+  "required":["type","category","sensitivity","attributes","provenance"],
+  "properties":{
+    "type":{"const":"os.software_license"},"category":{"const":"software"},"sensitivity":{"enum":["private","secret"]},
+    "attributes":{"type":"object","additionalProperties":false,
+      "required":["productKey","recoveryMethod","keySource","recovered","activationValidity"],
+      "properties":{
+        "productKey":{"type":["string","null"],"pattern":"^[A-Z0-9]{5}(-[A-Z0-9]{5}){4}$"},
+        "recoveryMethod":{"enum":["registry_backup_product_key","legacy_digital_product_id"]},
+        "keySource":{"type":"object"},"recovered":{"type":"boolean"},"activationValidity":{"const":"not_assessed"},
+        "genericOrInstalledKey":{"const":"not_assessed"},"licenseOwnershipOrTransferability":{"const":"not_assessed"},
+        "reason":{"enum":["stored_value_is_not_a_supported_5x5_key","legacy_version_gated_decode","unsupported_version_or_encoding"]},
+        "digitalProductIdBytes":{"type":"integer","minimum":0,"maximum":65536},
+        "digitalProductIdSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}
+      }
+    },
+    "provenance":{"type":"object","required":["source","parser","parserVersion","registryPath","registryLastWrittenFiletime","format","schemaVersion"],
+      "properties":{"source":{"type":"string","maxLength":4096},"parser":{"const":"org.postmortem.windows.licensing"},"registryLastWrittenFiletime":{"type":"string","pattern":"^[0-9]+$"},"originalHiveDirty":{"type":"boolean"},"transactionLogNames":{"type":"array","maxItems":2}}
+    }
+  }
+}

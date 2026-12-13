@@ -1,0 +1,61 @@
+{
+  "description": "Read-only release-binary validation against five allocated Prefetch files extracted from the coordinated E01 corpus; *-slack entries were excluded.",
+  "validatedWith": "postmortem-windows-prefetch 0.1.0 --release",
+  "results": [
+    {
+      "source": "Windows/Prefetch/DLLHOST.EXE-766398D2.pf",
+      "sha256": "27afd99899192736835abfdf2dd7143251ca5695f3be8bf5043210ffe2a2d058",
+      "size": 29700,
+      "formatVersion": 23,
+      "runCount": 81,
+      "lastRunUtc": "2014-02-20T14:30:26.106689200Z",
+      "referencedFileCount": 42,
+      "volumeCount": 1,
+      "warningCount": 0
+    },
+    {
+      "source": "Windows/Prefetch/RUNDLL32.EXE-411A328D.pf",
+      "sha256": "2addd8d31be72d5df3f4d292c5346da0c4a2eac03f375889b0601002081d56f9",
+      "size": 64266,
+      "formatVersion": 23,
+      "runCount": 2,
+      "lastRunUtc": "2014-02-20T15:22:38.219796000Z",
+      "referencedFileCount": 118,
+      "volumeCount": 1,
+      "warningCount": 0
+    },
+    {
+      "source": "Windows/Prefetch/WMIADAP.EXE-F8DFDFA2.pf",
+      "sha256": "5fe1435bd6f83cc1cac2d841c9da2a48bc8a08ee0a544ad0646ed1761a2a0106",
+      "size": 18810,
+      "formatVersion": 23,
+      "runCount": 48,
+      "lastRunUtc": "2014-02-20T14:37:59.678286400Z",
+      "referencedFileCount": 35,
+      "volumeCount": 1,
+      "warningCount": 0
+    },
+    {
+      "source": "Windows/Prefetch/WMIPRVSE.EXE-1628051C.pf",
+      "sha256": "7b0fd464279cf4a658dd00481706e637e5b7ed522a0c38c2c43f79c3c4d067b3",
+      "size": 35022,
+      "formatVersion": 23,
+      "runCount": 83,
+      "lastRunUtc": "2014-02-20T17:47:12.793832900Z",
+      "referencedFileCount": 81,
+      "volumeCount": 1,
+      "warningCount": 0
+    },
+    {
+      "source": "Windows/Prefetch/WUAUCLT.EXE-70318591.pf",
+      "sha256": "11c08272da39395ba6b54dd7ad233cfdf523f2fcde6394b9f9c1a81a1bb41464",
+      "size": 50736,
+      "formatVersion": 23,
+      "runCount": 22,
+      "lastRunUtc": "2014-02-19T13:42:02.482501500Z",
+      "referencedFileCount": 92,
+      "volumeCount": 2,
+      "warningCount": 0
+    }
+  ]
+}

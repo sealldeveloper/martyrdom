@@ -1,0 +1,55 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://postmortem.local/schemas/os.deleted_item.recycle-bin.v1.json",
+  "title": "Windows Recycle Bin deleted-item metadata",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "properties": {
+    "type": {"const": "os.deleted_item"},
+    "category": {"const": "data"},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "sensitivity": {"const": "private"},
+    "attributes": {
+      "type": "object",
+      "required": ["original_path", "original_name", "original_size_bytes", "deletion_time_raw_filetime", "recycle_record_version", "recycle_metadata_name", "payload_supplied", "content_recovered", "relationship", "payload_state", "timestamps", "field_sources"],
+      "properties": {
+        "original_path": {"type": "string", "minLength": 1},
+        "original_name": {"type": "string", "minLength": 1},
+        "original_size_bytes": {"$ref": "#/$defs/unsignedDecimal"},
+        "deletion_time_raw_filetime": {"$ref": "#/$defs/unsignedDecimal"},
+        "recycle_record_version": {"enum": [1, 2]},
+        "recycle_metadata_name": {"type": "string"},
+        "recycle_token": {"type": ["string", "null"]},
+        "recycle_bin_sid": {"type": ["string", "null"]},
+        "expected_payload_name": {"type": ["string", "null"]},
+        "payload_supplied": {"type": "boolean"},
+        "content_recovered": {"const": false},
+        "relationship": {"const": "metadata_describes_recycled_payload"},
+        "supplied_payload_name": {"type": "string"},
+        "supplied_payload_size_bytes": {"$ref": "#/$defs/unsignedDecimal"},
+        "payload_state": {"enum": ["not_supplied", "supplied_not_parsed"]},
+        "timestamps": {"type": "object"},
+        "field_sources": {"type": "object"}
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "required": ["source", "parser", "parserVersion", "format", "locator", "schemaVersion", "byteOffset", "byteLength"],
+      "properties": {
+        "source": {"type": "string"},
+        "sourceObjectId": {},
+        "parser": {"const": "org.postmortem.windows.recycle-bin"},
+        "parserVersion": {"type": "string"},
+        "format": {"pattern": "^windows-recycle-bin-\\$I-v[12]$"},
+        "locator": {"type": "string"},
+        "schemaVersion": {"const": "os.deleted_item/v1"},
+        "byteOffset": {"const": 0},
+        "byteLength": {"type": "integer", "minimum": 30, "maximum": 65564}
+      }
+    }
+  },
+  "$defs": {
+    "unsignedDecimal": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"}
+  }
+}

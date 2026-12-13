@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://postmortem.local/schemas/contracts/deleted-recovery-plan-v1.json",
+  "title": "Deleted file recovery plan",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["contract", "candidate_digest", "source_object_id", "filesystem_id", "filesystem_offset_sectors", "metadata_address", "original_path", "original_name", "stream", "expected_size", "output_relative_path", "relationship", "recovery_method"],
+  "properties": {
+    "contract": {"const": "postmortem.deleted-file-recovery-plan/v1"},
+    "candidate_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "source_object_id": {},
+    "filesystem_id": {"type": "string", "minLength": 1, "maxLength": 4096},
+    "filesystem_offset_sectors": {"type": "integer", "minimum": 0},
+    "metadata_address": {"type": "integer", "minimum": 0},
+    "metadata_sequence": {"type": "integer", "minimum": 0},
+    "original_path": {"type": "string", "minLength": 1, "maxLength": 16384},
+    "original_name": {"type": "string", "minLength": 1, "maxLength": 1024},
+    "stream": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "name": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "attribute_type": {"type": "integer", "minimum": 0},
+        "attribute_id": {"type": "integer", "minimum": 0, "maximum": 65535}
+      }
+    },
+    "expected_size": {"type": "integer", "minimum": 0, "maximum": 17592186044416},
+    "output_relative_path": {"type": "string", "minLength": 1, "maxLength": 255, "pattern": "^[^/\\\\]+$"},
+    "relationship": {"const": "recovered_deleted_file"},
+    "recovery_method": {"const": "coordinator_tsk_icat_recover_v1"}
+  }
+}

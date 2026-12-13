@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://postmortem.local/schemas/windows-defender/os.security_product_event.v1.json",
+  "title": "Microsoft Defender security-product event",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "properties": {
+    "type": {"const": "os.security_product_event"},
+    "category": {"const": "operating-system"},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "sensitivity": {"const": "private"},
+    "attributes": {
+      "type": "object",
+      "required": ["semantic_type", "platform", "product", "logKind", "encoding", "eventKind", "message", "networkAccessed"],
+      "properties": {
+        "semantic_type": {"const": "os.security_product_event"},
+        "platform": {"const": "windows"},
+        "product": {"const": "Microsoft Defender Antivirus"},
+        "logKind": {"enum": ["mplog", "mpdetection"]},
+        "encoding": {"enum": ["utf-8", "utf-16le", "utf-16be"]},
+        "eventKind": {"type": "string"},
+        "message": {"type": "string"},
+        "networkAccessed": {"const": false}
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "required": ["source", "parser", "parserVersion", "format", "locator", "schemaVersion", "byteOffset", "byteLength"],
+      "properties": {
+        "source": {"type": "string"},
+        "parser": {"const": "org.postmortem.windows.defender"},
+        "parserVersion": {"type": "string"},
+        "format": {"enum": ["Microsoft Defender MPLog text log", "Microsoft Defender MPDetection text log"]},
+        "locator": {"type": "string"},
+        "schemaVersion": {"const": "1"},
+        "byteOffset": {"type": "integer", "minimum": 0},
+        "byteLength": {"type": "integer", "minimum": 1}
+      }
+    }
+  }
+}

@@ -1,0 +1,4 @@
+SHELL=/bin/sh
+PATH=/usr/bin:/bin
+15 4 * * * root /opt/fixture/bin/backup --quiet
+@reboot alice /home/alice/.hidden/start.sh

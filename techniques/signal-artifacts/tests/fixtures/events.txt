@@ -1,0 +1,5 @@
+[2025-01-02T03:04:05+02:00] [info] did-start-loading https://example.invalid/CANARY
+{"time":"2025-01-02T01:04:07Z","level":30,"msg":"did-finish-load: CANARY","body":"CANARY"}
+{"body":"did-fail-load CANARY"}
+message: did-start-loading CANARY
+[2025-02-01 12:23:34.112] [warn] did-fail-load CANARY

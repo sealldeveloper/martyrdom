@@ -1,0 +1,33 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.photorec.carver",
+  "name": "PhotoRec unallocated-space carver",
+  "version": "0.1.0",
+  "license": "Apache-2.0 (adapter); GPL-2.0-or-later PhotoRec executable required separately",
+  "executable": ["postmortem-photorec-carver"],
+  "mode": "file",
+  "selectors": [
+    {
+      "basenamePrefix": "$Unalloc",
+      "caseSensitive": false,
+      "maximumBytes": 17592186044416
+    },
+    {
+      "basenamePrefix": "Unalloc",
+      "caseSensitive": false,
+      "maximumBytes": 17592186044416
+    },
+    {
+      "extension": "unalloc",
+      "caseSensitive": false,
+      "maximumBytes": 17592186044416
+    }
+  ],
+  "outputs": ["file.carved"],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 86400,
+    "maxOutputMb": 256
+  }
+}

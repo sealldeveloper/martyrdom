@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://postmortem.local/schemas/os.search_index_item.v1.json",
+  "title": "Windows Search indexed item",
+  "type": "object",
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "properties": {
+    "type": {"const": "os.search_index_item"},
+    "category": {"const": "os"},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "attributes": {
+      "type": "object",
+      "required": ["platform", "evidence_kind", "work_id", "omitted_private_properties", "decoding_policy"],
+      "properties": {
+        "platform": {"const": "windows"},
+        "evidence_kind": {"const": "search_index_item"},
+        "work_id": {"type": "integer"},
+        "path": {"type": "string"},
+        "url": {"type": "string"},
+        "file_name": {"type": "string"},
+        "file_extension": {"type": "string"},
+        "item_type": {"type": "string"},
+        "item_type_text": {"type": "string"},
+        "kind": {"oneOf": [{"type":"string"},{"type":"array","items":{"type":"string"}}]},
+        "size_bytes": {"type": "integer", "minimum": 0},
+        "gather_time": {"$ref":"#/$defs/filetime"},
+        "date_modified": {"$ref":"#/$defs/filetime"},
+        "date_created": {"$ref":"#/$defs/filetime"},
+        "date_accessed": {"$ref":"#/$defs/filetime"},
+        "item_date": {"$ref":"#/$defs/filetime"},
+        "omitted_private_properties": {"type":"array","items":{"type":"string"}},
+        "decoding_policy": {"type":"string"}
+      },
+      "additionalProperties": true
+    },
+    "provenance": {"type":"object","required":["source","parser","parserVersion","format","locator","schemaVersion"],"properties":{"parser":{"const":"org.postmortem.windows.search-index"}}},
+    "sensitivity": {"const":"private"}
+  },
+  "$defs": {"filetime":{"type":"object","required":["raw_filetime","utc"],"properties":{"raw_filetime":{"type":"string","pattern":"^[0-9]+$"},"utc":{"type":"string","format":"date-time"}},"additionalProperties":false}},
+  "additionalProperties": false
+}

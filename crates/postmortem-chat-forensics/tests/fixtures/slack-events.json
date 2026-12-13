@@ -1,0 +1,5 @@
+[
+ {"type":"message","subtype":"message_changed","ts":"1700000020.000001","event_ts":"1700000020.000002","text":"FAKE_TOKEN_SENTINEL","user":"FAKE_AUTH_SENTINEL","message":{"type":"message","ts":"1700000000.000001","user":"U-synthetic","text":"Synthetic edited current text","edited":{"ts":"1700000020.000001"}},"previous_message":{"type":"message","ts":"1700000000.000001","user":"U-synthetic","text":"Synthetic previous text"}},
+ {"type":"message","subtype":"message_deleted","ts":"1700000030.000001","deleted_ts":"1700000000.000001","text":"FAKE_PASSWORD_SENTINEL","user":"FAKE_KEY_SENTINEL","previous_message":{"type":"message","ts":"1700000000.000001","user":"U-synthetic","text":"Synthetic exported deleted text"}},
+ {"type":"message","subtype":"message_deleted","ts":"1700000040.000001","deleted_ts":"1699999900.000099","text":"FAKE_TOKEN_SENTINEL","user":"FAKE_AUTH_SENTINEL","unknown_hash":"FAKE_HASH_SENTINEL"}
+]

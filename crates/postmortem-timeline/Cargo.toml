@@ -1,0 +1,17 @@
+[package]
+name = "postmortem-timeline"
+version = "0.1.0"
+edition = "2021"
+license = "Apache-2.0"
+description = "Storage-neutral, watermark-pinned forensic timeline query contracts for Postmortem"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[dev-dependencies]
+serde_json = "1"
+
+[[bench]]
+name = "query_validation"
+harness = false

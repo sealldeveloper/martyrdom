@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://postmortem.local/schemas/os.quicklook.v1.json",
+  "title": "os.quicklook",
+  "description": "Quick Look file row with optional thumbnail metadata.",
+  "type": "object",
+  "required": ["file_id"],
+  "properties": {
+    "file_id": {"type": "integer"},
+    "folder": {"type": "string"},
+    "file_name": {"type": "string"},
+    "fs_id": {"type": ["string", "integer"]},
+    "thumbnail_id": {"type": "integer"},
+    "width": {"type": "integer"},
+    "height": {"type": "integer"},
+    "hit_count": {"type": "integer"},
+    "bitmapdata_location": {"type": "integer"},
+    "bitmapdata_length": {"type": "integer"},
+    "timestamps": {
+      "type": "object",
+      "required": ["last_hit"],
+      "properties": {
+        "last_hit": {
+          "type": "object",
+          "required": ["raw", "sourceField", "epoch", "unit", "timezone", "normalizedUtc"],
+          "properties": {
+            "raw": {"type": "string"},
+            "sourceField": {"const": "last_hit_date"},
+            "epoch": {"const": "apple_cf_absolute_time"},
+            "unit": {"const": "seconds"},
+            "timezone": {"const": "UTC"},
+            "normalizedUtc": {"type": ["string", "null"]}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

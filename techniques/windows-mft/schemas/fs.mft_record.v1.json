@@ -1,0 +1,304 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://postmortem.local/schemas/fs.mft_record.v1.json",
+  "$defs": {
+    "reference": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "raw",
+        "recordNumber",
+        "sequenceNumber"
+      ],
+      "properties": {
+        "raw": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        },
+        "recordNumber": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sequenceNumber": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "time": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "filetime",
+        "utc"
+      ],
+      "properties": {
+        "filetime": {
+          "type": "string",
+          "pattern": "^[0-9]+$"
+        },
+        "utc": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "format": "date-time"
+        }
+      }
+    },
+    "times": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "created",
+        "modified",
+        "mftChanged",
+        "accessed"
+      ],
+      "properties": {
+        "created": {
+          "$ref": "#/$defs/time"
+        },
+        "modified": {
+          "$ref": "#/$defs/time"
+        },
+        "mftChanged": {
+          "$ref": "#/$defs/time"
+        },
+        "accessed": {
+          "$ref": "#/$defs/time"
+        }
+      }
+    }
+  },
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "type",
+    "category",
+    "sensitivity",
+    "attributes",
+    "provenance"
+  ],
+  "properties": {
+    "type": {
+      "const": "fs.mft_record"
+    },
+    "category": {
+      "const": "file-system"
+    },
+    "sensitivity": {
+      "const": "internal"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "attributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "semantic_type",
+        "platform",
+        "evidenceKind",
+        "fileReference",
+        "baseFileReference",
+        "inUse",
+        "isDirectory",
+        "usaVerified",
+        "standardInformation",
+        "fileNames",
+        "recordIndex",
+        "recordOffset",
+        "recordLength",
+        "usedBytes",
+        "firstAttributeOffset",
+        "linkCount",
+        "flags",
+        "usaOffset",
+        "usaCount",
+        "sectorBytes"
+      ],
+      "properties": {
+        "semantic_type": {
+          "const": "fs.mft_record"
+        },
+        "platform": {
+          "const": "windows"
+        },
+        "evidenceKind": {
+          "const": "ntfs_mft"
+        },
+        "fileReference": {
+          "$ref": "#/$defs/reference"
+        },
+        "baseFileReference": {
+          "$ref": "#/$defs/reference"
+        },
+        "inUse": {
+          "type": "boolean"
+        },
+        "isDirectory": {
+          "type": "boolean"
+        },
+        "usaVerified": {
+          "const": true
+        },
+        "standardInformation": {
+          "oneOf": [
+            {
+              "type": "null"
+            },
+            {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "attributeOffset",
+                "flags",
+                "timestamps"
+              ],
+              "properties": {
+                "attributeOffset": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "flags": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "timestamps": {
+                  "$ref": "#/$defs/times"
+                }
+              }
+            }
+          ]
+        },
+        "fileNames": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "attributeOffset",
+              "flags",
+              "timestamps",
+              "filename",
+              "namespace",
+              "parentFileReference"
+            ],
+            "properties": {
+              "attributeOffset": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "flags": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "timestamps": {
+                "$ref": "#/$defs/times"
+              },
+              "filename": {
+                "type": "string"
+              },
+              "namespace": {
+                "enum": [
+                  0,
+                  1,
+                  2,
+                  3
+                ]
+              },
+              "parentFileReference": {
+                "$ref": "#/$defs/reference"
+              }
+            }
+          }
+        },
+        "recordIndex": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "recordOffset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "recordLength": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "usedBytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "firstAttributeOffset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "linkCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "flags": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "usaOffset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "usaCount": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "sectorBytes": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "parser",
+        "parserVersion",
+        "format",
+        "locator",
+        "schemaVersion",
+        "byteOffset",
+        "byteLength"
+      ],
+      "properties": {
+        "source": {
+          "type": "string"
+        },
+        "sourceObjectId": {},
+        "parser": {
+          "const": "org.postmortem.windows.mft"
+        },
+        "parserVersion": {
+          "type": "string"
+        },
+        "format": {
+          "const": "NTFS MFT"
+        },
+        "locator": {
+          "type": "string"
+        },
+        "schemaVersion": {
+          "const": "1"
+        },
+        "byteOffset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "byteLength": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  }
+}

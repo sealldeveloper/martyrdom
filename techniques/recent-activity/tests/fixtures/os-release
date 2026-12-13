@@ -1,0 +1,5 @@
+NAME="Example Linux"
+PRETTY_NAME="Example Linux 42"
+ID=example
+VERSION_ID="42"
+BUILD_ID=20260101

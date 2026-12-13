@@ -1,0 +1,13 @@
+config interface 'lan'
+    option device 'br-lan'
+    option proto 'static'
+    option ipaddr '192.0.2.1'
+    list dns '192.0.2.53'
+    list dns '2001:db8::53'
+    option password 'PRIVATE_NETWORK_SENTINEL'
+
+config route
+    option interface 'lan'
+    option target '198.51.100.0'
+    option netmask '255.255.255.0'
+    option gateway '192.0.2.254'

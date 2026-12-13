@@ -1,0 +1,36 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.browser.extensions",
+  "name": "Browser extension metadata",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["postmortem-browser-extensions"],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "manifest.json",
+      "pathContains": "/Extensions/",
+      "caseSensitive": false,
+      "maximumBytes": 8388608
+    },
+    {
+      "basename": "Info.plist",
+      "pathContains": ".safariextension/Info.plist",
+      "caseSensitive": false,
+      "maximumBytes": 8388608
+    },
+    {
+      "basename": "Info.plist",
+      "pathContains": ".appex/Contents/Info.plist",
+      "caseSensitive": false,
+      "maximumBytes": 8388608
+    }
+  ],
+  "outputs": ["web.extension"],
+  "network": false,
+  "limits": {
+    "memoryMb": 128,
+    "timeoutSeconds": 120,
+    "maxOutputMb": 64
+  }
+}

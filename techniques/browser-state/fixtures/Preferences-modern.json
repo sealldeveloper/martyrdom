@@ -1,0 +1,44 @@
+{
+  "profile": {
+    "content_settings": {
+      "exceptions": {
+        "notifications": {
+          "https://[*.]alerts.example.test:443,*": {
+            "last_modified": "13317102240123456",
+            "setting": 1,
+            "source": "preference"
+          }
+        },
+        "cookies": {
+          "https://shop.example.test:443,*": {
+            "expiration": "13318000000000000",
+            "last_modified": "13317102240123457",
+            "setting": 2
+          }
+        },
+        "totally_unknown_future_type": {
+          "https://ignored.example.test,*": {
+            "setting": 1,
+            "password": "PREFERENCE_SECRET_DO_NOT_LEAK"
+          }
+        }
+      }
+    },
+    "default_content_setting_values": {
+      "geolocation": 3,
+      "javascript": 1
+    }
+  },
+  "custom_handlers": {
+    "registered_protocol_handlers": [
+      {
+        "default": true,
+        "protocol": "web+calendar",
+        "url": "https://user:password@calendar.example.test/open?token=PREFERENCE_SECRET_DO_NOT_LEAK&url=%s#fragment"
+      }
+    ]
+  },
+  "protection": {
+    "super_mac": "PREFERENCE_SECRET_DO_NOT_LEAK"
+  }
+}

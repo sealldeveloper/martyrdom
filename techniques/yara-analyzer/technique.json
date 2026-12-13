@@ -1,0 +1,25 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.yara.analyzer",
+  "name": "YARA Analyzer",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["postmortem-yara-analyzer"],
+  "mode": "file",
+  "selectors": [
+    {
+      "pathContains": "/",
+      "caseSensitive": false,
+      "maximumBytes": 104857600
+    }
+  ],
+  "outputs": [
+    "analysis.yara_match"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 768,
+    "timeoutSeconds": 360,
+    "maxOutputMb": 128
+  }
+}

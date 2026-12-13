@@ -1,0 +1,1 @@
+{"$schema":"https://json-schema.org/draft/2020-12/schema","title":"Android APK analysis finding","type":"object","required":["finding_code","severity","title","detail"],"properties":{"finding_code":{"type":"string"},"severity":{"enum":["info","low","medium","high"]},"title":{"type":"string"},"detail":{}}}

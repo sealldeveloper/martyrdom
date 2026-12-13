@@ -1,0 +1,15 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.windows.wifi",
+  "name": "Windows Wi-Fi profile metadata",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["postmortem-windows-wifi"],
+  "mode": "file",
+  "selectors": [
+    {"extension":"xml", "pathContains":"/Microsoft/Wlansvc/Profiles/Interfaces/", "caseSensitive":false, "maximumBytes":1048576}
+  ],
+  "outputs": ["network.wifi_profile"],
+  "network": false,
+  "limits": {"memoryMb":128, "timeoutSeconds":120, "maxOutputMb":8}
+}

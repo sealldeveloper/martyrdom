@@ -1,0 +1,27 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.email.parser",
+  "name": "Email parser",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["postmortem-email-parser"],
+  "mode": "file",
+  "selectors": [
+    {"extension": "eml", "caseSensitive": false, "maximumBytes": 134217728},
+    {"extension": "mbox", "caseSensitive": false, "maximumBytes": 134217728},
+    {"extension": "mbx", "caseSensitive": false, "maximumBytes": 134217728},
+    {"extension": "pst", "caseSensitive": false, "maximumBytes": 134217728},
+    {"extension": "ost", "caseSensitive": false, "maximumBytes": 134217728},
+    {"extension": "msg", "caseSensitive": false, "maximumBytes": 134217728},
+    {"mimeType": "message/rfc822", "caseSensitive": false, "maximumBytes": 134217728},
+    {"mimeType": "application/mbox", "caseSensitive": false, "maximumBytes": 134217728},
+    {"mimeType": "application/vnd.ms-outlook", "caseSensitive": false, "maximumBytes": 134217728}
+  ],
+  "outputs": ["email.message", "email.attachment", "email.relationship"],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 900,
+    "maxOutputMb": 128
+  }
+}

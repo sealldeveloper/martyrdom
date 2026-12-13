@@ -1,0 +1,26 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.windows.accounts",
+  "name": "Windows Accounts and Profiles",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["postmortem-windows-accounts"],
+  "mode": "file",
+  "selectors": [
+    {"basename":"SAM","pathSuffix":"/Windows/System32/config/SAM","caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"SAM","sourceRootOnly":true,"sourceRootMaxDepth":4,"caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"SOFTWARE","pathSuffix":"/Windows/System32/config/SOFTWARE","caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"SOFTWARE","sourceRootOnly":true,"sourceRootMaxDepth":4,"caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"SYSTEM","pathSuffix":"/Windows/System32/config/SYSTEM","caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"SYSTEM","sourceRootOnly":true,"sourceRootMaxDepth":4,"caseSensitive":false,"maximumBytes":1073741824}
+  ],
+  "outputs": [
+    "os.account",
+    "os.account_membership",
+    "os.account_realm",
+    "os.host_identity",
+    "os.user_profile"
+  ],
+  "network": false,
+  "limits": {"memoryMb":512,"timeoutSeconds":900,"maxOutputMb":256}
+}

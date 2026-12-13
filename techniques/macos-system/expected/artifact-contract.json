@@ -1,0 +1,37 @@
+{
+  "schemaVersion": "1",
+  "technique": "org.postmortem.macos.system",
+  "outputs": [
+    "network.interface",
+    "os.account",
+    "os.application_trace",
+    "os.autorun_entry",
+    "os.developer_activity",
+    "os.finder_history",
+    "os.mac_cloud",
+    "os.mac_network",
+    "os.trash",
+    "os.dock_item",
+    "os.installed_application",
+    "os.recent_item",
+    "os.scheduled_task",
+    "os.service",
+    "os.shell_history",
+    "os.system_info",
+    "os.user_profile",
+    "os.volume_mount"
+  ],
+  "platform": "macos",
+  "installedApplicationPathContract": {
+    "required": "install_path",
+    "executablePath": "emitted only when directly evidenced by CFBundleExecutable or package registry data",
+    "neverInvent": true
+  },
+  "secretPolicy": {
+    "passwordHashes": false,
+    "secureTokens": false,
+    "credentialValues": false,
+    "opaqueBookmarkGuessing": false
+  },
+  "defaultPolicy": "recommended default-on only for path-qualified macOS evidence; direct-root imports are structurally verified"
+}

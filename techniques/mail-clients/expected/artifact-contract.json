@@ -1,0 +1,19 @@
+{
+  "plugin": "org.postmortem.mail.clients",
+  "version": "0.1.0",
+  "outputs": [
+    "email.client",
+    "email.profile",
+    "email.account",
+    "email.identity",
+    "email.folder",
+    "email.message",
+    "email.attachment",
+    "email.relationship"
+  ],
+  "defaultPolicy": "opt-in",
+  "bodyPolicy": "disabled-by-default",
+  "outlookPolicy": "signature-detection-and-reviewed-adapter-seam",
+  "deduplicationKey": "email.message.attributes.dedupe_key",
+  "crossInputDeduplication": "coordinator-upsert-required"
+}

@@ -1,0 +1,7 @@
+NAME="Fixture Linux"
+PRETTY_NAME="Fixture Linux 42"
+ID=fixture
+ID_LIKE="debian"
+VERSION="42 (Stable)"
+VERSION_ID="42"
+BUILD_ID=fixture-2026

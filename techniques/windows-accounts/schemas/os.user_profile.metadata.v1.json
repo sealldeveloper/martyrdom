@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://postmortem.local/schemas/windows-profile-attributes/v1.json",
+  "title": "Observed Windows ProfileList load/unload metadata attributes",
+  "type": "object",
+  "required": ["id", "sid", "profile_load_time_state", "profile_load_time_raw_known", "profile_unload_time_state", "profile_unload_time_raw_known", "profile_time_semantics", "timestamps", "source_fields"],
+  "properties": {
+    "id": {"type": "string", "minLength": 1},
+    "sid": {"type": "string", "pattern": "^[Ss]-1-"},
+    "profile_load_time_state": {"$ref": "#/$defs/state"},
+    "profile_unload_time_state": {"$ref": "#/$defs/state"},
+    "profile_load_time_raw_known": {"type": "boolean"},
+    "profile_unload_time_raw_known": {"type": "boolean"},
+    "profile_time_semantics": {"const": "Recorded ProfileList configuration timestamps; not proof of interactive logon, logoff or session duration"},
+    "timestamps": {"type": "object", "required": ["profile_key_last_write"], "properties": {"profile_key_last_write": {"type": "object"}, "profile_load": {"$ref": "#/$defs/filetime"}, "profile_unload": {"$ref": "#/$defs/filetime"}}},
+    "source_fields": {"type": "array", "items": {"type": "object"}},
+    "password_hash": false,
+    "ntlm_hash": false,
+    "security_answers": false,
+    "logon_time": false,
+    "logoff_time": false,
+    "session_duration": false
+  },
+  "$defs": {
+    "state": {"enum": ["COMPLETE_RAW", "NOT_PRESENT_IN_SELECTED_RECORD", "INCOMPLETE_PAIR", "UNSUPPORTED_COMPONENT"]},
+    "filetime": {
+      "type": "object", "required": ["raw", "encoding"],
+      "properties": {"raw": {"type": "string", "pattern": "^[0-9]+$"}, "encoding": {"const": "windows-filetime"}, "normalized": {"type": "string", "format": "date-time"}},
+      "allOf": [{"if": {"properties": {"raw": {"enum": ["0", "18446744073709551615"]}}}, "then": {"not": {"required": ["normalized"]}}}]
+    },
+    "component": {"type": "object", "required": ["role", "hive", "registry_key", "registry_value", "byte_offset"], "properties": {"hive": {"const": "SOFTWARE"}, "registry_key": {"type": "string", "minLength": 1}, "registry_value": {"type": "string", "minLength": 1}, "byte_offset": {"type": "integer", "minimum": 0}}}
+  },
+  "allOf": [
+    {
+      "if": {"properties": {"profile_load_time_state": {"const": "COMPLETE_RAW"}}},
+      "then": {"properties": {"profile_load_time_raw_known": {"const": true}, "timestamps": {"required": ["profile_load"]}, "source_fields": {"allOf": [{"contains": {"$ref": "#/$defs/component", "properties": {"role": {"const": "profile_load_high"}}}}, {"contains": {"$ref": "#/$defs/component", "properties": {"role": {"const": "profile_load_low"}}}}]}}},
+      "else": {"properties": {"profile_load_time_raw_known": {"const": false}, "timestamps": {"not": {"required": ["profile_load"]}}}}
+    },
+    {
+      "if": {"properties": {"profile_unload_time_state": {"const": "COMPLETE_RAW"}}},
+      "then": {"properties": {"profile_unload_time_raw_known": {"const": true}, "timestamps": {"required": ["profile_unload"]}, "source_fields": {"allOf": [{"contains": {"$ref": "#/$defs/component", "properties": {"role": {"const": "profile_unload_high"}}}}, {"contains": {"$ref": "#/$defs/component", "properties": {"role": {"const": "profile_unload_low"}}}}]}}},
+      "else": {"properties": {"profile_unload_time_raw_known": {"const": false}, "timestamps": {"not": {"required": ["profile_unload"]}}}}
+    }
+  ]
+}

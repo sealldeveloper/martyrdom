@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/analysis.archive_protection.v1.json",
+  "title": "analysis.archive_protection",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["status", "passwordProtected", "archiveFormat", "formatVersion", "complete", "headerEncrypted", "entryCount", "encryptedEntryCount", "clearEntryCount", "encryptedStreamCount", "encryptionMethods", "partialReasons", "classificationBasis"],
+  "properties": {
+    "status": {"enum": ["encrypted", "not_encrypted", "indeterminate"]},
+    "passwordProtected": {"type": ["boolean", "null"]},
+    "archiveFormat": {"enum": ["zip", "rar", "7z"]},
+    "formatVersion": {"type": "string", "maxLength": 32},
+    "complete": {"type": "boolean"},
+    "headerEncrypted": {"type": ["boolean", "null"]},
+    "entryCount": {"type": ["integer", "null"], "minimum": 0},
+    "encryptedEntryCount": {"type": ["integer", "null"], "minimum": 0},
+    "clearEntryCount": {"type": ["integer", "null"], "minimum": 0},
+    "encryptedStreamCount": {"type": ["integer", "null"], "minimum": 0},
+    "encryptionMethods": {"type": "array", "maxItems": 32, "uniqueItems": true, "items": {"type": "string", "maxLength": 64}},
+    "partialReasons": {"type": "array", "maxItems": 32, "uniqueItems": true, "items": {"type": "string", "maxLength": 160}},
+    "classificationBasis": {"type": "string", "maxLength": 256}
+  }
+}

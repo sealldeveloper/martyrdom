@@ -1,0 +1,22 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.interesting.files",
+  "name": "Interesting files identifier",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["postmortem-interesting-files"],
+  "mode": "file",
+  "selectors": [
+    {
+      "pathContains": "/",
+      "caseSensitive": false
+    }
+  ],
+  "outputs": ["analysis.interesting_file"],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 3600,
+    "maxOutputMb": 64
+  }
+}

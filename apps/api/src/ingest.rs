@@ -1,0 +1,12988 @@
+use std::{
+    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    fs::{self, OpenOptions},
+    io::{BufRead, BufReader, BufWriter, Read, Write},
+    path::{Component, Path, PathBuf},
+    process::{Child, Stdio},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant, SystemTime},
+};
+
+use chrono::{DateTime, SecondsFormat, Utc};
+use postmortem_deleted_file_recovery::{
+    AllocationState as DeletedAllocationState, DeletedRecord, DeletedStream,
+    EntryKind as DeletedEntryKind, SelectionPolicy as DeletedSelectionPolicy,
+    SelectionRequest as DeletedSelectionRequest, StreamIdentity as DeletedStreamIdentity,
+    StreamKind as DeletedStreamKind, plan_recovery, verify_materialized_recovery,
+};
+use postmortem_evidence::{
+    DirectoryEnumerationOptions, EvidenceDirectory, EvidenceError, EvidenceFile, EvidenceRoot,
+    RootOptions,
+};
+use serde::{Serialize, Serializer, ser::SerializeMap};
+use serde_json::json;
+use sha2::{Digest, Sha256};
+use ulid::Ulid;
+
+use crate::{
+    analytics::DynAnalyticsStore,
+    config::Config,
+    control::{DynControlStore, now},
+    error::{AppError, AppResult},
+    events::DynEventBus,
+    image::{TskCatalogTextKind, decode_tsk_catalog_text, inspect_tsk_catalog},
+    image_content::{
+        DeletedFileCandidate, ImageNamedStream, TskImageContentReader, UnallocatedRange,
+    },
+    models::{
+        ArtifactBatch, ArtifactRecord, DataSourceRecord, DerivedFileBatch, DerivedImportRecord,
+        DerivedRelationshipRecord, EphemeralSecret, FileBatch, FileRecord, JobRecord,
+        ModuleRunRecord,
+    },
+    plugins::{PreparedFileMatch, TechniqueDefinition, TechniqueMode},
+};
+
+const MAX_PROTOCOL_FRAME_BYTES: u64 = 4 * 1024 * 1024;
+// Cumulative disk/output budget, not an in-memory buffering allowance. Current
+// manifests declare up to 1 GiB; frames and queued batches remain independently bounded.
+const MAX_PROTOCOL_OUTPUT_BYTES: u64 = 1024 * 1024 * 1024;
+const PROTOCOL_QUEUE_FRAMES: usize = 2;
+const MAX_ARTIFACT_BATCH_BYTES: usize = 8 * 1024 * 1024;
+const LIVE_ARTIFACT_BATCH_AGE: Duration = Duration::from_millis(500);
+const MAX_STDERR_BYTES: u64 = 256 * 1024;
+const ANALYSIS_CANCELLED: &str = "analysis cancelled by examiner";
+const FILE_TYPE_PREFIX_BYTES: u64 = 1024 * 1024;
+const FILE_TYPE_BATCH_INPUTS: usize = 256;
+const EARLY_TECHNIQUE_INPUTS: usize = 1024;
+const STAGING_PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
+mod capacity;
+const EXECUTION_PARENT_LIMIT: usize = 8;
+const EXECUTION_QUANTUM_BYTES: u64 = 256 * 1024 * 1024;
+const LIGHT_EXECUTION_BYTES: u64 = 32 * 1024 * 1024;
+const LIGHT_EXECUTION_INPUTS: usize = 16;
+const LIGHT_BUDGET_CHANGED: &str = "materialization requires heavy-I/O admission";
+
+#[derive(Debug, Default)]
+struct AnalysisCancellation {
+    cancelled: AtomicBool,
+    notify: tokio::sync::Notify,
+}
+
+impl AnalysisCancellation {
+    fn cancel(&self) {
+        self.cancelled.store(true, Ordering::Release);
+        self.notify.notify_waiters();
+    }
+
+    fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::Acquire)
+    }
+}
+
+#[derive(Debug)]
+pub struct TechniqueRunConfig {
+    firefox_primary_password: Option<EphemeralSecret>,
+    firefox_decrypt_logins: bool,
+    chromium_safe_storage_password: Option<EphemeralSecret>,
+    chromium_master_key_hex: Option<EphemeralSecret>,
+    chromium_decrypt_secrets: bool,
+    chromium_platform: String,
+    electron_safe_storage_password: Option<EphemeralSecret>,
+    electron_master_key_hex: Option<EphemeralSecret>,
+    electron_decrypt_secrets: bool,
+    electron_platform: String,
+}
+
+impl Default for TechniqueRunConfig {
+    fn default() -> Self {
+        Self {
+            firefox_primary_password: None,
+            firefox_decrypt_logins: false,
+            chromium_safe_storage_password: None,
+            chromium_master_key_hex: None,
+            chromium_decrypt_secrets: false,
+            chromium_platform: "auto".into(),
+            electron_safe_storage_password: None,
+            electron_master_key_hex: None,
+            electron_decrypt_secrets: false,
+            electron_platform: "auto".into(),
+        }
+    }
+}
+
+impl Clone for TechniqueRunConfig {
+    fn clone(&self) -> Self {
+        // Clones are used only as persistence/status fallbacks if the owning
+        // worker fails. Never duplicate an examiner-supplied secret.
+        Self {
+            firefox_primary_password: None,
+            firefox_decrypt_logins: self.firefox_decrypt_logins,
+            chromium_safe_storage_password: None,
+            chromium_master_key_hex: None,
+            chromium_decrypt_secrets: self.chromium_decrypt_secrets,
+            chromium_platform: self.chromium_platform.clone(),
+            electron_safe_storage_password: None,
+            electron_master_key_hex: None,
+            electron_decrypt_secrets: self.electron_decrypt_secrets,
+            electron_platform: self.electron_platform.clone(),
+        }
+    }
+}
+
+impl TechniqueRunConfig {
+    pub fn firefox(primary_password: Option<EphemeralSecret>, decrypt_logins: bool) -> Self {
+        Self {
+            firefox_primary_password: primary_password,
+            firefox_decrypt_logins: decrypt_logins,
+            ..Self::default()
+        }
+    }
+
+    pub fn chromium(
+        safe_storage_password: Option<EphemeralSecret>,
+        master_key_hex: Option<EphemeralSecret>,
+        decrypt_secrets: bool,
+        platform: String,
+    ) -> Self {
+        Self {
+            chromium_safe_storage_password: safe_storage_password,
+            chromium_master_key_hex: master_key_hex,
+            chromium_decrypt_secrets: decrypt_secrets,
+            chromium_platform: platform,
+            ..Self::default()
+        }
+    }
+
+    pub fn electron(
+        safe_storage_password: Option<EphemeralSecret>,
+        master_key_hex: Option<EphemeralSecret>,
+        decrypt_secrets: bool,
+        platform: String,
+    ) -> Self {
+        Self {
+            electron_safe_storage_password: safe_storage_password,
+            electron_master_key_hex: master_key_hex,
+            electron_decrypt_secrets: decrypt_secrets,
+            electron_platform: platform,
+            ..Self::default()
+        }
+    }
+
+    fn clear_secrets(&mut self) {
+        self.firefox_primary_password = None;
+        self.chromium_safe_storage_password = None;
+        self.chromium_master_key_hex = None;
+        self.electron_safe_storage_password = None;
+        self.electron_master_key_hex = None;
+    }
+}
+
+#[derive(Debug, Clone)]
+pub struct ScheduledTechnique {
+    pub definition: TechniqueDefinition,
+    pub job: JobRecord,
+    pub run: ModuleRunRecord,
+    pub run_config: TechniqueRunConfig,
+}
+
+#[derive(Debug, Clone)]
+struct TechniqueCandidate {
+    file_id: String,
+    relative_path: PathBuf,
+    size: u64,
+    /// Coordinator-owned content backing for derived files. Original evidence
+    /// candidates remain source-relative and use `None`.
+    content_path: Option<PathBuf>,
+    derivation_depth: u32,
+    content_sha256: Option<String>,
+    ancestry_hashes: Vec<String>,
+}
+
+#[derive(Debug, Default)]
+struct TechniqueOutcome {
+    processed: u64,
+    rejected: u64,
+    artifacts: u64,
+    warnings: u64,
+    message: String,
+    derived: Vec<TechniqueCandidate>,
+    completed_inputs: Vec<String>,
+    successful_batches: u64,
+    deferred_inputs: Vec<TechniqueCandidate>,
+    retry_heavy: bool,
+}
+
+impl TechniqueOutcome {
+    fn all_rejected(&self) -> bool {
+        self.processed > 0 && self.processed == self.rejected
+    }
+}
+
+fn execution_counter_delta(record: &ScheduledTechnique, before: (u64, u64, u64)) -> TechniqueOutcome {
+    TechniqueOutcome {
+        processed: record.run.processed.saturating_sub(before.0),
+        artifacts: record.run.artifact_count.saturating_sub(before.1),
+        warnings: record.run.warning_count.saturating_sub(before.2),
+        ..TechniqueOutcome::default()
+    }
+}
+
+#[derive(Debug, Default)]
+struct FileTechniqueContinuation {
+    selected_inputs: HashSet<String>,
+    completed_inputs: HashSet<String>,
+    matched_inputs: u64,
+    next_batch: usize,
+    successful_worker_count: u64,
+    initialized: bool,
+    deferred: bool,
+}
+
+impl FileTechniqueContinuation {
+    fn retain_pending(
+        &mut self,
+        candidates: &mut Vec<TechniqueCandidate>,
+        queued: &mut HashSet<String>,
+    ) {
+        candidates.retain(|candidate| {
+            if self.completed_inputs.contains(&candidate.file_id)
+                || !queued.insert(candidate.file_id.clone())
+            {
+                return false;
+            }
+            self.selected_inputs.insert(candidate.file_id.clone());
+            true
+        });
+        self.matched_inputs = self.selected_inputs.len() as u64;
+    }
+
+    fn omitted_inputs(&self) -> usize {
+        self.selected_inputs.len().saturating_sub(self.completed_inputs.len())
+    }
+}
+
+// The compatibility adapter still accepts these phases; the execution
+// coordinator now owns ordinary continuation/finalization across batches.
+#[allow(dead_code)]
+#[derive(Debug, Clone, Copy)]
+enum TechniquePass {
+    Early { defer_completion: bool },
+    Ordinary,
+    DeferredFinal,
+}
+
+#[cfg(test)]
+fn partition_candidates(
+    candidates: Vec<TechniqueCandidate>,
+    max_inputs: usize,
+    max_bytes: u64,
+) -> (Vec<Vec<TechniqueCandidate>>, u64) {
+    partition_candidates_by_size(candidates, max_inputs, max_bytes, |candidate| candidate.size)
+}
+
+fn partition_candidates_by_size(
+    candidates: Vec<TechniqueCandidate>,
+    max_inputs: usize,
+    max_bytes: u64,
+    input_bytes: impl Fn(&TechniqueCandidate) -> u64,
+) -> (Vec<Vec<TechniqueCandidate>>, u64) {
+    let mut batches = Vec::new();
+    let mut current = Vec::new();
+    let mut current_bytes = 0_u64;
+    let mut oversized = 0_u64;
+    for candidate in candidates {
+        let size = input_bytes(&candidate);
+        if size > max_bytes {
+            oversized += 1;
+            continue;
+        }
+        let would_overflow_bytes = current_bytes
+            .checked_add(size)
+            .is_none_or(|bytes| bytes > max_bytes);
+        if !current.is_empty() && (current.len() >= max_inputs || would_overflow_bytes) {
+            batches.push(std::mem::take(&mut current));
+            current_bytes = 0;
+        }
+        current_bytes += size;
+        current.push(candidate);
+    }
+    if !current.is_empty() {
+        batches.push(current);
+    }
+    (batches, oversized)
+}
+
+// A soft scheduling quantum never becomes an input-size rejection. A valid
+// larger singleton is dispatched alone; only the existing hard limit omits an
+// individually unstageable input. Even an all-oversized queue is examined in
+// bounded chunks so cancellation and other techniques retain scheduling turns.
+fn take_execution_batch(
+    pending: &mut VecDeque<TechniqueCandidate>,
+    maximum_inputs: usize,
+    hard_bytes: u64,
+    prefix_bytes: Option<u64>,
+) -> (Vec<TechniqueCandidate>, Vec<TechniqueCandidate>) {
+    let mut batch = Vec::new();
+    let mut oversized = Vec::new();
+    let mut bytes = 0_u64;
+    let mut examined = 0_usize;
+    while batch.len() < maximum_inputs && examined < FILE_TYPE_BATCH_INPUTS {
+        let Some(input) = pending.front() else { break; };
+        let size = prefix_bytes.map_or(input.size, |limit| input.size.min(limit));
+        if size > hard_bytes {
+            oversized.push(pending.pop_front().expect("front input"));
+            examined += 1;
+            continue;
+        }
+        if !batch.is_empty() && bytes.checked_add(size).is_none_or(|next| next > EXECUTION_QUANTUM_BYTES.min(hard_bytes)) { break; }
+        let input = pending.pop_front().expect("front input");
+        bytes = bytes.saturating_add(size);
+        batch.push(input);
+        examined += 1;
+    }
+    (batch, oversized)
+}
+
+fn plan_unallocated_ranges(
+    ranges: Vec<UnallocatedRange>,
+    max_inputs: usize,
+    max_bytes: u64,
+) -> UnallocatedRangePlan {
+    let mut selected = Vec::new();
+    let mut selected_bytes = 0_u64;
+    let mut input_limited = 0_u64;
+    let mut byte_limited = 0_u64;
+    for range in ranges {
+        if selected.len() >= max_inputs {
+            input_limited = input_limited.saturating_add(1);
+            continue;
+        }
+        let Some(next_bytes) = selected_bytes.checked_add(range.length) else {
+            byte_limited = byte_limited.saturating_add(1);
+            continue;
+        };
+        if range.length == 0 || next_bytes > max_bytes {
+            byte_limited = byte_limited.saturating_add(1);
+            continue;
+        }
+        selected_bytes = next_bytes;
+        selected.push(range);
+    }
+    UnallocatedRangePlan {
+        selected,
+        selected_bytes,
+        input_limited,
+        byte_limited,
+    }
+}
+
+fn merge_outcome(target: &mut TechniqueOutcome, addition: TechniqueOutcome) {
+    target.processed = target.processed.saturating_add(addition.processed);
+    target.artifacts = target.artifacts.saturating_add(addition.artifacts);
+    target.warnings = target.warnings.saturating_add(addition.warnings);
+    if !addition.message.is_empty() {
+        target.message = addition.message;
+    }
+    target.derived.extend(addition.derived);
+}
+
+#[derive(Debug, Clone)]
+struct PendingDerivedFile {
+    id: String,
+    child_file_id: String,
+    input: StagedInput,
+    claimed_path: PathBuf,
+    relative_path: String,
+    name: String,
+    relationship: String,
+    size: u64,
+    sha256: String,
+    source_offset: Option<u64>,
+    source_length: Option<u64>,
+    metadata: serde_json::Value,
+}
+
+#[derive(Debug, Default)]
+struct DerivedClaims {
+    files: Vec<PendingDerivedFile>,
+    paths: HashSet<PathBuf>,
+    total_bytes: u64,
+}
+
+struct ImageStageOutcome {
+    stage_root: PathBuf,
+    staged: Vec<StagedInput>,
+    warnings: u64,
+    skipped_reasons: Vec<String>,
+    deferred_inputs: Vec<TechniqueCandidate>,
+}
+
+#[derive(Debug)]
+struct UnallocatedRangePlan {
+    selected: Vec<UnallocatedRange>,
+    selected_bytes: u64,
+    input_limited: u64,
+    byte_limited: u64,
+}
+
+#[derive(Debug, Clone)]
+struct ReadyExecution {
+    index: usize,
+    heavy: bool,
+    inputs: usize,
+}
+
+struct ReadyParent {
+    id: String,
+    source: (String, String),
+    ready: VecDeque<ReadyExecution>,
+}
+
+#[derive(Default)]
+struct GovernorState {
+    active: usize,
+    heavy_sources: HashSet<(String, String)>,
+    parents: VecDeque<ReadyParent>,
+}
+
+#[derive(Default)]
+struct ExecutionGovernor {
+    state: Mutex<GovernorState>,
+    changed: std::sync::Condvar,
+    // Source summary publication is a separate, short transaction. Never hold
+    // the execution-admission mutex across control/analytics SQL or events.
+    source_summaries: Mutex<()>,
+}
+
+struct ParentExecutionLease {
+    governor: Arc<ExecutionGovernor>,
+    id: String,
+}
+
+impl Drop for ParentExecutionLease {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.governor.state.lock() {
+            state.parents.retain(|parent| parent.id != self.id);
+            self.governor.changed.notify_all();
+        }
+    }
+}
+
+struct ExecutionAdmission {
+    governor: Arc<ExecutionGovernor>,
+    heavy_source: Option<(String, String)>,
+}
+
+impl Drop for ExecutionAdmission {
+    fn drop(&mut self) {
+        if let Ok(mut state) = self.governor.state.lock() {
+            state.active = state.active.saturating_sub(1);
+            if let Some(source) = &self.heavy_source {
+                state.heavy_sources.remove(source);
+            }
+            self.governor.changed.notify_all();
+        }
+    }
+}
+
+impl ExecutionGovernor {
+    fn register(self: &Arc<Self>, id: &str, source: &DataSourceRecord) -> AppResult<ParentExecutionLease> {
+        let mut state = self.state.lock().map_err(|_| AppError::Unavailable("execution governor unavailable".into()))?;
+        if state.parents.len() >= EXECUTION_PARENT_LIMIT || state.parents.iter().any(|parent| parent.id == id) {
+            return Err(AppError::Unavailable("execution coordinator admission invariant failed".into()));
+        }
+        state.parents.push_back(ReadyParent {
+            id: id.into(), source: (source.case_id.clone(), source.id.clone()), ready: VecDeque::new(),
+        });
+        Ok(ParentExecutionLease { governor: self.clone(), id: id.into() })
+    }
+
+    fn publish(&self, id: &str, ready: Vec<ReadyExecution>) {
+        assert!(ready.len() <= 2, "only one request per I/O lane may be queued");
+        let mut state = self.state.lock().expect("execution governor poisoned");
+        if let Some(parent) = state.parents.iter_mut().find(|parent| parent.id == id) {
+            parent.ready = ready.into();
+        }
+        self.changed.notify_all();
+    }
+
+    fn try_admit(self: &Arc<Self>, id: &str) -> Option<(ReadyExecution, ExecutionAdmission)> {
+        // Unit tests exercise two-slot fairness independently of host load.
+        let limit = if cfg!(test) { 2 } else { capacity::slots() };
+        let mut state = self.state.lock().expect("execution governor poisoned");
+        if state.active >= limit {
+            return None;
+        }
+        let selected = state.parents.iter().enumerate().find_map(|(parent_index, parent)| {
+            parent.ready.iter().position(|request| {
+                !request.heavy || !state.heavy_sources.contains(&parent.source)
+            }).map(|request_index| (parent_index, request_index))
+        })?;
+        if state.parents[selected.0].id != id {
+            return None;
+        }
+        let mut parent = state.parents.remove(selected.0).expect("selected parent exists");
+        let request = parent.ready.remove(selected.1).expect("selected request exists");
+        let heavy_source = request.heavy.then(|| parent.source.clone());
+        if let Some(source) = &heavy_source {
+            assert!(state.heavy_sources.insert(source.clone()));
+        }
+        state.active += 1;
+        state.parents.push_back(parent);
+        self.changed.notify_all();
+        Some((request, ExecutionAdmission { governor: self.clone(), heavy_source }))
+    }
+
+    fn wait(&self) {
+        if let Ok(state) = self.state.lock() {
+            let _ = self.changed.wait_timeout(state, Duration::from_millis(20));
+        }
+    }
+}
+
+struct ScheduledExecution {
+    definition: TechniqueDefinition,
+    record: Option<ScheduledTechnique>,
+    continuation: FileTechniqueContinuation,
+    pending: VecDeque<TechniqueCandidate>,
+    queued: HashSet<String>,
+    attempted: HashSet<String>,
+    epoch: u64,
+    in_flight: bool,
+    finalized: bool,
+    early: bool,
+    early_inputs: HashSet<String>,
+    producer: bool,
+    adapter: bool,
+    adapter_started: bool,
+    force_heavy: bool,
+    selection_closed: bool,
+    plan: Option<ReadyExecution>,
+    failure: Option<String>,
+    completion: Option<TechniqueCompletion>,
+}
+
+struct TechniqueCompletion {
+    status: String,
+    phase: String,
+    message: String,
+    error: Option<String>,
+}
+
+fn optional_technique_preflight(
+    id: &str,
+    start_config: impl FnOnce() -> AppResult<ProtocolStartConfig>,
+) -> AppResult<Option<TechniqueCompletion>> {
+    let reason = match id {
+        "org.postmortem.object.detection" => "Object detection requires a configured local provider and model",
+        "org.postmortem.interesting.files" => "Interesting Files requires configured rule sets",
+        "org.postmortem.yara.analyzer" => "YARA requires configured rules",
+        _ => return Ok(None),
+    };
+    // The coordinator adds a selector limit even without analyst settings.
+    // Leave any explicit configuration, including partial or malformed values,
+    // to normal worker validation. Never infer absence from a worker error.
+    if start_config()?.values.keys().any(|key| key != "maxInputBytes") {
+        return Ok(None);
+    }
+    Ok(Some(TechniqueCompletion {
+        status: "skipped".into(),
+        phase: "missing-configuration".into(),
+        message: format!("Skipped: {reason}; previous findings retained"),
+        error: None,
+    }))
+}
+
+struct LightMaterializationPlan {
+    inputs: usize,
+    geometry: HashMap<String, u64>,
+}
+
+impl ScheduledExecution {
+    fn enqueue(&mut self, candidates: impl IntoIterator<Item = TechniqueCandidate>) {
+        if self.finalized || self.adapter {
+            return;
+        }
+        for candidate in candidates {
+            self.continuation.selected_inputs.insert(candidate.file_id.clone());
+            if !self.continuation.completed_inputs.contains(&candidate.file_id)
+                && !self.attempted.contains(&candidate.file_id)
+                && self.queued.insert(candidate.file_id.clone())
+            {
+                self.pending.push_back(candidate);
+            }
+        }
+        self.continuation.matched_inputs = self.continuation.selected_inputs.len() as u64;
+    }
+}
+
+struct ExecutionResult {
+    index: usize,
+    record: ScheduledTechnique,
+    outcome: TechniqueOutcome,
+    panic: Option<String>,
+}
+
+struct RunningExecution<'scope> {
+    handle: Option<thread::ScopedJoinHandle<'scope, ()>>,
+    admission: Option<ExecutionAdmission>,
+    inputs: Vec<TechniqueCandidate>,
+    epoch: u64,
+}
+
+impl Drop for RunningExecution<'_> {
+    fn drop(&mut self) {
+        if let Some(handle) = self.handle.take() {
+            let _ = handle.join();
+        }
+        self.admission.take();
+    }
+}
+
+struct OwnedTechniqueStageCleanup {
+    root: PathBuf,
+}
+
+impl Drop for OwnedTechniqueStageCleanup {
+    fn drop(&mut self) {
+        // Only this coordinator-owned run staging tree. Persistent imported
+        // content and sibling runs are deliberately outside this path.
+        if let Err(error) = fs::remove_dir_all(&self.root)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %self.root.display(), error = %error, "could not remove owned staging after execution task drain");
+        }
+    }
+}
+
+struct ExecutionDrain<'scope> {
+    tasks: HashMap<usize, RunningExecution<'scope>>,
+    abort: Arc<AtomicBool>,
+}
+
+impl Drop for ExecutionDrain<'_> {
+    fn drop(&mut self) {
+        self.abort.store(true, Ordering::Release);
+        self.tasks.clear();
+    }
+}
+
+#[derive(Clone)]
+pub struct IngestService {
+    control: DynControlStore,
+    analytics: DynAnalyticsStore,
+    events: DynEventBus,
+    config: Arc<Config>,
+    image_content: Arc<TskImageContentReader>,
+    ingest_slots: Arc<tokio::sync::Semaphore>,
+    execution_governor: Arc<ExecutionGovernor>,
+    execution_mode: bool,
+    execution_light_limit: Option<u64>,
+    execution_plan: Option<Arc<HashMap<String, u64>>>,
+    execution_abort: Option<Arc<AtomicBool>>,
+    artifact_batch_sequence: Arc<AtomicU64>,
+    analysis_cancellations: Arc<Mutex<HashMap<String, Arc<AnalysisCancellation>>>>,
+    activity: Arc<crate::deletion::ActivityRegistry>,
+}
+
+fn indexing_summary(entries: u64, batches: u64, image: bool) -> String {
+    let kind = if image { "image " } else { "" };
+    let entry = if entries == 1 { "entry" } else { "entries" };
+    let batch = if batches == 1 { "batch" } else { "batches" };
+    format!("Indexed {entries} {kind}{entry} in {batches} durable {batch}")
+}
+
+// Catch unwinding inside the activity lease so ordinary failure accounting runs
+// before another job can start or a source can be removed. Do not expose payloads.
+fn guarded_ingest(run: impl FnOnce() -> AppResult<()>) -> AppResult<()> {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
+        .unwrap_or_else(|_| Err(AppError::Internal("Ingest worker panicked; this attempt failed".into())))
+}
+
+impl IngestService {
+    pub fn new(
+        control: DynControlStore,
+        analytics: DynAnalyticsStore,
+        events: DynEventBus,
+        config: Arc<Config>,
+    ) -> Self {
+        let ingest_slots = Arc::new(tokio::sync::Semaphore::new(config.max_ingest_jobs));
+        let artifact_batch_sequence = Arc::new(AtomicU64::new(analytics.watermark() + 1));
+        let image_content = Arc::new(TskImageContentReader::with_programs(
+            config.data_dir.clone(),
+            config
+                .tsk_icat_program
+                .as_ref()
+                .map(|program| program.as_os_str().to_owned())
+                .unwrap_or_else(|| "icat".into()),
+            config
+                .tsk_fls_program
+                .as_ref()
+                .map(|program| program.as_os_str().to_owned())
+                .unwrap_or_else(|| "fls".into()),
+        ));
+        let service = Self {
+            control,
+            analytics,
+            events,
+            config,
+            image_content,
+            ingest_slots,
+            execution_governor: Arc::new(ExecutionGovernor::default()),
+            execution_mode: false,
+            execution_light_limit: None,
+            execution_plan: None,
+            execution_abort: None,
+            artifact_batch_sequence,
+            analysis_cancellations: Arc::new(Mutex::new(HashMap::new())),
+            activity: Arc::new(crate::deletion::ActivityRegistry::default()),
+        };
+        if let Err(error) = service.recover_pending_derived_imports() {
+            tracing::error!(error = %error, "could not replay pending derived-file imports");
+        }
+        service
+    }
+
+    pub(crate) fn with_activity(
+        mut self,
+        activity: Arc<crate::deletion::ActivityRegistry>,
+    ) -> Self {
+        self.activity = activity;
+        self
+    }
+
+    pub fn start_disk_image(
+        &self,
+        source: DataSourceRecord,
+        job: JobRecord,
+        techniques: Vec<ScheduledTechnique>,
+    ) -> AppResult<()> {
+        let lease = self.activity.track(&source.case_id, Some(&source.id))?;
+        let service = self.clone();
+        tokio::spawn(async move {
+            let _lease = lease;
+            let permit = match service.ingest_slots.clone().acquire_owned().await {
+                Ok(permit) => permit,
+                Err(error) => {
+                    tracing::error!(source_id = %source.id, job_id = %job.id, error = %error, "ingest scheduler closed");
+                    return;
+                }
+            };
+            let worker = service.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let _activity_lease = _lease;
+                let fallback_techniques = techniques.clone();
+                if let Err(error) = guarded_ingest(|| {
+                    worker.run_disk_image(source.clone(), job.clone(), techniques)
+                }) {
+                    tracing::error!(source_id = %source.id, job_id = %job.id, error = %error, "disk-image ingest failed");
+                    worker.mark_source_techniques_blocked(
+                        fallback_techniques,
+                        "Source catalog failed before technique execution",
+                    );
+                    worker.mark_failed(source, job, error);
+                }
+            })
+            .await;
+            if let Err(error) = result {
+                tracing::error!(error = %error, "disk-image ingest worker terminated unexpectedly");
+            }
+        });
+        Ok(())
+    }
+
+    pub fn start_directory(
+        &self,
+        source: DataSourceRecord,
+        job: JobRecord,
+        techniques: Vec<ScheduledTechnique>,
+    ) -> AppResult<()> {
+        let lease = self.activity.track(&source.case_id, Some(&source.id))?;
+        let service = self.clone();
+        tokio::spawn(async move {
+            let _lease = lease;
+            let permit = match service.ingest_slots.clone().acquire_owned().await {
+                Ok(permit) => permit,
+                Err(error) => {
+                    tracing::error!(source_id = %source.id, job_id = %job.id, error = %error, "ingest scheduler closed");
+                    return;
+                }
+            };
+            let worker = service.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let _activity_lease = _lease;
+                let fallback_techniques = techniques.clone();
+                if let Err(error) = guarded_ingest(|| worker.run_directory(source.clone(), job.clone(), techniques)) {
+                    tracing::error!(source_id = %source.id, job_id = %job.id, error = %error, "directory ingest failed");
+                    worker.mark_source_techniques_blocked(
+                        fallback_techniques,
+                        "Source indexing failed before technique execution",
+                    );
+                    worker.mark_failed(source, job, error);
+                }
+            })
+            .await;
+            if let Err(error) = result {
+                tracing::error!(error = %error, "directory ingest worker terminated unexpectedly");
+            }
+        });
+        Ok(())
+    }
+
+    pub fn start_analysis(
+        &self,
+        source: DataSourceRecord,
+        job: JobRecord,
+        techniques: Vec<ScheduledTechnique>,
+    ) -> AppResult<()> {
+        let lease = self.activity.track(&source.case_id, Some(&source.id))?;
+        let cancellation = Arc::new(AnalysisCancellation::default());
+        if let Ok(mut active) = self.analysis_cancellations.lock() {
+            active.insert(job.id.clone(), cancellation.clone());
+        } else {
+            tracing::error!(job_id = %job.id, "analysis cancellation registry is poisoned");
+        }
+        let service = self.clone();
+        tokio::spawn(async move {
+            let _lease = lease;
+            if cancellation.is_cancelled() {
+                service.mark_analysis_cancelled(
+                    job.clone(),
+                    techniques.clone(),
+                    ANALYSIS_CANCELLED,
+                );
+                service.unregister_analysis(&job.id);
+                return;
+            }
+            let permit = tokio::select! {
+                permit = service.ingest_slots.clone().acquire_owned() => match permit {
+                    Ok(permit) => permit,
+                    Err(error) => {
+                        tracing::error!(source_id = %source.id, job_id = %job.id, error = %error, "analysis scheduler closed");
+                        service.unregister_analysis(&job.id);
+                        return;
+                    }
+                },
+                _ = cancellation.notify.notified() => {
+                    service.mark_analysis_cancelled(job.clone(), techniques.clone(), ANALYSIS_CANCELLED);
+                    service.unregister_analysis(&job.id);
+                    return;
+                }
+            };
+            let worker = service.clone();
+            let cleanup_job_id = job.id.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let _activity_lease = _lease;
+                let fallback_techniques = techniques.clone();
+                if cancellation.is_cancelled() {
+                    worker.mark_analysis_cancelled(job, fallback_techniques, ANALYSIS_CANCELLED);
+                    return;
+                }
+                if let Err(error) = guarded_ingest(|| worker.run_analysis(source.clone(), job.clone(), techniques)) {
+                    if cancellation.is_cancelled() {
+                        worker.mark_analysis_cancelled(job, fallback_techniques, ANALYSIS_CANCELLED);
+                    } else {
+                        tracing::error!(source_id = %source.id, job_id = %job.id, error = %error, "analysis run failed");
+                        worker.mark_analysis_failed(job, fallback_techniques, error);
+                    }
+                }
+            })
+            .await;
+            service.unregister_analysis(&cleanup_job_id);
+            if let Err(error) = result {
+                tracing::error!(error = %error, "analysis worker terminated unexpectedly");
+            }
+        });
+        Ok(())
+    }
+
+    pub fn request_analysis_cancel(&self, job_id: &str) -> bool {
+        let cancellation = self
+            .analysis_cancellations
+            .lock()
+            .ok()
+            .and_then(|active| active.get(job_id).cloned());
+        if let Some(cancellation) = cancellation {
+            cancellation.cancel();
+            self.execution_governor.changed.notify_all();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn is_analysis_cancellable(&self, job_id: &str) -> bool {
+        self.analysis_cancellations
+            .lock()
+            .ok()
+            .and_then(|active| active.get(job_id).cloned())
+            .is_some_and(|cancellation| !cancellation.is_cancelled())
+    }
+
+    fn unregister_analysis(&self, job_id: &str) {
+        if let Ok(mut active) = self.analysis_cancellations.lock() {
+            active.remove(job_id);
+        }
+    }
+
+    fn analysis_cancelled(&self, job_id: &str) -> bool {
+        self.analysis_cancellations
+            .lock()
+            .ok()
+            .and_then(|active| active.get(job_id).cloned())
+            .is_some_and(|cancellation| cancellation.is_cancelled())
+    }
+
+    fn technique_cancelled(&self, technique: &ScheduledTechnique) -> bool {
+        if self.execution_abort.as_ref().is_some_and(|abort| abort.load(Ordering::Acquire)) {
+            return true;
+        }
+        technique
+            .job
+            .parent_job_id
+            .as_deref()
+            .is_some_and(|job_id| self.analysis_cancelled(job_id))
+    }
+
+    fn run_analysis(
+        &self,
+        source: DataSourceRecord,
+        mut job: JobRecord,
+        mut techniques: Vec<ScheduledTechnique>,
+    ) -> AppResult<()> {
+        if self.analysis_cancelled(&job.id) {
+            self.mark_analysis_cancelled(job, techniques, ANALYSIS_CANCELLED);
+            return Ok(());
+        }
+        job.status = "running".into();
+        job.phase = "selecting-inputs".into();
+        job.message = format!(
+            "Selecting indexed inputs for {} techniques",
+            techniques.len()
+        );
+        job.started_at = Some(now());
+        self.control.update_job(&job)?;
+        self.publish_nonfatal(&job.case_id, "job.updated", &job);
+
+        let outcome = match source.kind.as_str() {
+            "directory" => {
+                let root = PathBuf::from(&source.canonical_path);
+                validate_directory_root(&root)?;
+                let (mut candidates, overflow) =
+                    self.collect_indexed_candidates(&source, &techniques)?;
+                job.phase = "techniques".into();
+                job.message = format!("Running {} selected techniques", techniques.len());
+                self.control.update_job(&job)?;
+                self.publish_nonfatal(&job.case_id, "job.updated", &job);
+                self.run_directory_techniques(
+                    &root,
+                    &source,
+                    &mut techniques,
+                    &mut candidates,
+                    &overflow,
+                )
+            }
+            "disk-image" => {
+                crate::image_representation::resolve(&self.config.data_dir, &source)?;
+                if let Err(error) = self
+                    .image_content
+                    .ensure_companion_index(&source.case_id, &source)
+                {
+                    // A read-only or older derived catalog must remain usable;
+                    // companion queries still work without the optional index.
+                    tracing::warn!(error = %error, "could not index image companion lookups");
+                }
+                let (mut candidates, overflow) =
+                    self.collect_indexed_candidates(&source, &techniques)?;
+                job.phase = "techniques".into();
+                job.message = format!(
+                    "Staging image-backed inputs for {} selected techniques",
+                    techniques.len()
+                );
+                self.control.update_job(&job)?;
+                self.publish_nonfatal(&job.case_id, "job.updated", &job);
+                self.run_image_techniques(&source, &mut techniques, &mut candidates, &overflow)
+            }
+            other => {
+                return Err(AppError::BadRequest(format!(
+                    "unsupported data-source kind '{other}'"
+                )));
+            }
+        };
+
+        self.update_analysis_source_summary(&source, &techniques, outcome.derived.len() as u64)?;
+
+        if self.analysis_cancelled(&job.id) {
+            self.mark_analysis_cancelled(job, techniques, ANALYSIS_CANCELLED);
+            return Ok(());
+        }
+
+        let completed = techniques
+            .iter()
+            .filter(|technique| technique.run.status == "complete")
+            .count();
+        let skipped = techniques
+            .iter()
+            .filter(|technique| technique.run.status == "skipped")
+            .count();
+        let failed = techniques
+            .iter()
+            .filter(|technique| technique.run.status == "failed")
+            .count();
+        job.status = if failed > 0 { "failed" } else { "complete" }.into();
+        job.phase = job.status.clone();
+        job.processed = techniques.len() as u64;
+        job.total = Some(techniques.len() as u64);
+        job.warning_count = outcome.warnings;
+        job.message = format!(
+            "Analysis finished: {completed} complete, {skipped} skipped, {failed} failed; processed {} inputs and committed {} artifacts",
+            outcome.processed, outcome.artifacts
+        );
+        job.error = (failed > 0).then(|| format!("{failed} selected techniques failed"));
+        job.completed_at = Some(now());
+        self.control.update_job(&job)?;
+        self.publish_nonfatal(&job.case_id, "job.updated", &job);
+        Ok(())
+    }
+
+    fn update_analysis_source_summary(
+        &self,
+        admission_source: &DataSourceRecord,
+        techniques: &[ScheduledTechnique],
+        own_derived_delta: u64,
+    ) -> AppResult<()> {
+        let _summary = self.execution_governor.source_summaries.lock()
+            .map_err(|_| AppError::Unavailable("source summary coordinator unavailable".into()))?;
+        let artifact_count = self.analytics.current_artifact_count(&admission_source.case_id, &admission_source.id)?;
+        let technique_ids = techniques.iter().map(|technique| technique.definition.manifest.id.clone()).collect::<Vec<_>>();
+        // Exactly one narrow atomic delta per parent after its tasks drain.
+        // Control owns the latest-row read and historical append-if-absent
+        // union. Concurrent edits to name/path/status/error are never written.
+        let source = self.control.merge_analysis_source_summary(
+            &admission_source.case_id, &admission_source.id, own_derived_delta,
+            artifact_count, &technique_ids, &now(),
+        )?;
+        // Ordered with the update under this separate lock: an older snapshot
+        // must not be published after a newer same-source summary.
+        self.publish_nonfatal(&source.case_id, "source.updated", &source);
+        Ok(())
+    }
+
+    fn collect_indexed_candidates(
+        &self,
+        source: &DataSourceRecord,
+        techniques: &[ScheduledTechnique],
+    ) -> AppResult<(
+        HashMap<String, Vec<TechniqueCandidate>>,
+        HashMap<String, u64>,
+    )> {
+        let matchers = techniques
+            .iter()
+            .map(|technique| technique.definition.prepared_matcher())
+            .collect::<Vec<_>>();
+        let file_matchers = techniques
+            .iter()
+            .zip(&matchers)
+            .filter(|(technique, _)| technique.definition.uses_file_runner())
+            .collect::<Vec<_>>();
+        let mut candidates = techniques
+            .iter()
+            .map(|technique| (technique.definition.manifest.id.clone(), Vec::new()))
+            .collect::<HashMap<_, Vec<TechniqueCandidate>>>();
+        let overflow = techniques
+            .iter()
+            .map(|technique| (technique.definition.manifest.id.clone(), 0_u64))
+            .collect::<HashMap<_, u64>>();
+        let mut cursor: Option<(String, String)> = None;
+        loop {
+            // Only technique-selection fields are needed here. The public
+            // result-page path computes a full COUNT and maps display metadata
+            // on every page, which is especially costly for large sources.
+            let (page, next_cursor) = self.analytics.candidate_file_page(
+                &source.case_id,
+                &source.id,
+                cursor
+                    .as_ref()
+                    .map(|(name, id)| (name.as_str(), id.as_str())),
+                5_000,
+            )?;
+            for file in page {
+                if !matches!(file.allocation.as_str(), "allocated" | "derived") {
+                    continue;
+                }
+                let Some(size) = file.size else {
+                    continue;
+                };
+                if file_matchers.is_empty() {
+                    continue;
+                }
+                let relative_path = PathBuf::from(&file.path);
+                let selector_path = if source.kind == "directory" {
+                    PathBuf::from(&source.canonical_path).join(&relative_path)
+                } else {
+                    relative_path.clone()
+                };
+                let selector = PreparedFileMatch::new(&selector_path, &relative_path);
+                for (technique, matcher) in &file_matchers {
+                    if !matcher.matches(&selector, &file.mime_type, size) {
+                        continue;
+                    }
+                    let bucket = candidates
+                        .get_mut(&technique.definition.manifest.id)
+                        .expect("candidate bucket exists");
+                    bucket.push(TechniqueCandidate {
+                        file_id: file.id.clone(),
+                        relative_path: relative_path.clone(),
+                        size,
+                        content_path: file.content_path.as_deref().map(PathBuf::from),
+                        derivation_depth: file.derivation_depth,
+                        content_sha256: file.content_sha256.clone(),
+                        ancestry_hashes: file.ancestry_hashes.clone(),
+                    });
+                }
+            }
+            let Some(next) = next_cursor else {
+                break;
+            };
+            cursor = Some(next);
+        }
+
+        if source.kind == "disk-image" {
+            if let Some(technique) = techniques.iter().find(|technique| {
+                technique.definition.manifest.id == "org.postmortem.windows.usn"
+                    && technique.definition.uses_file_runner()
+            }) {
+                let bucket = candidates
+                    .get_mut(&technique.definition.manifest.id)
+                    .expect("candidate bucket exists");
+                let mut known = bucket
+                    .iter()
+                    .map(|candidate| candidate.file_id.clone())
+                    .collect::<HashSet<_>>();
+                for stream in self
+                    .image_content
+                    .ntfs_usn_journal_streams(&source.case_id, source)?
+                {
+                    let relative_path = PathBuf::from(&stream.source_path);
+                    if known.insert(stream.file_id.clone())
+                        && technique.definition.matches_file_in_source(
+                            &relative_path,
+                            &relative_path,
+                            "application/octet-stream",
+                            stream.size,
+                        )
+                    {
+                        bucket.push(TechniqueCandidate {
+                            file_id: stream.file_id,
+                            relative_path,
+                            size: stream.size,
+                            content_path: None,
+                            derivation_depth: 0,
+                            content_sha256: None,
+                            ancestry_hashes: Vec::new(),
+                        });
+                    }
+                }
+            }
+        }
+        Ok((candidates, overflow))
+    }
+
+    // A failure can arrive after sibling workers committed results. Recover the
+    // latest counters rather than writing the initial queued snapshots over them.
+    fn refresh_job(&self, job: &mut JobRecord) {
+        if let Ok(Some(current)) = self.control.get_job(&job.case_id, &job.data_source_id, &job.id) {
+            *job = current;
+        }
+    }
+
+    fn unfinished_techniques(&self, mut techniques: Vec<ScheduledTechnique>) -> Vec<ScheduledTechnique> {
+        let Some(first) = techniques.first() else { return techniques };
+        let mut runs: HashMap<_, _> = self.control
+            .list_module_runs(&first.run.case_id, &first.run.data_source_id)
+            .unwrap_or_default().into_iter().map(|run| (run.id.clone(), run)).collect();
+        techniques.retain_mut(|technique| {
+            if let Some(run) = runs.remove(&technique.run.id) {
+                technique.run = run;
+            }
+            if matches!(technique.run.status.as_str(), "complete" | "failed" | "skipped" | "cancelled") {
+                return false;
+            }
+            self.refresh_job(&mut technique.job);
+            true
+        });
+        techniques
+    }
+
+    fn mark_analysis_cancelled(
+        &self,
+        mut job: JobRecord,
+        techniques: Vec<ScheduledTechnique>,
+        reason: &str,
+    ) {
+        self.refresh_job(&mut job);
+        for mut technique in self.unfinished_techniques(techniques) {
+            self.finish_technique(&mut technique, "cancelled", "cancelled", reason, None);
+            self.remove_technique_stage_root_by_ids(
+                &technique.run.case_id,
+                &technique.run.data_source_id,
+                &technique.run.id,
+            );
+        }
+        job.status = "cancelled".into();
+        job.phase = "cancelled".into();
+        job.error = None;
+        job.message = reason.into();
+        job.completed_at = Some(now());
+        let _ = self.control.update_job(&job);
+        self.publish_nonfatal(&job.case_id, "job.updated", &job);
+        self.publish_nonfatal(
+            &job.case_id,
+            "case.notice",
+            &json!({ "level": "info", "message": reason, "jobId": job.id }),
+        );
+    }
+
+    fn mark_analysis_failed(
+        &self,
+        mut job: JobRecord,
+        techniques: Vec<ScheduledTechnique>,
+        error: AppError,
+    ) {
+        let message = error.to_string();
+        self.refresh_job(&mut job);
+        for mut technique in self.unfinished_techniques(techniques) {
+            self.finish_technique(
+                &mut technique,
+                "failed",
+                "analysis-failed",
+                "Analysis failed before this technique completed",
+                Some(message.clone()),
+            );
+        }
+        job.status = "failed".into();
+        job.phase = "failed".into();
+        job.error = Some(message.clone());
+        job.message = "Analysis failed; the indexed source remains available".into();
+        job.completed_at = Some(now());
+        let _ = self.control.update_job(&job);
+        self.publish_nonfatal(&job.case_id, "job.updated", &job);
+        self.publish_nonfatal(
+            &job.case_id,
+            "case.notice",
+            &json!({ "level": "error", "message": message }),
+        );
+    }
+
+    fn run_directory(
+        &self,
+        mut source: DataSourceRecord,
+        mut job: JobRecord,
+        mut techniques: Vec<ScheduledTechnique>,
+    ) -> AppResult<()> {
+        source.status = "ingesting".into();
+        source.updated_at = now();
+        job.status = "running".into();
+        job.phase = "enumerating".into();
+        job.message = "Indexing logical directory without following symbolic links".into();
+        job.started_at = Some(now());
+        self.control.update_source(&source)?;
+        self.control.update_job(&job)?;
+        self.publish_nonfatal(&job.case_id, "source.updated", &source);
+        self.publish_nonfatal(&job.case_id, "job.updated", &job);
+
+        let root = PathBuf::from(&source.canonical_path);
+        validate_directory_root(&root)?;
+        let mut rows = Vec::with_capacity(self.config.ingest_batch_rows);
+        let mut candidates = techniques
+            .iter()
+            .map(|technique| (technique.definition.manifest.id.clone(), Vec::new()))
+            .collect::<HashMap<_, Vec<TechniqueCandidate>>>();
+        let matchers = techniques
+            .iter()
+            .map(|technique| technique.definition.prepared_matcher())
+            .collect::<Vec<_>>();
+        let file_matchers = techniques
+            .iter()
+            .zip(&matchers)
+            .filter(|(technique, _)| technique.definition.uses_file_runner())
+            .collect::<Vec<_>>();
+        let candidate_overflow = techniques
+            .iter()
+            .map(|technique| (technique.definition.manifest.id.clone(), 0_u64))
+            .collect::<HashMap<_, u64>>();
+        let root_id = Ulid::new().to_string();
+        let root_metadata = fs::metadata(&root)?;
+        rows.push(file_record(
+            &job.case_id,
+            &source.id,
+            root_id.clone(),
+            None,
+            &root,
+            Path::new("."),
+            &root_metadata,
+            true,
+        ));
+        let mut stack = vec![(root.clone(), PathBuf::from("."), root_id)];
+        let mut batch_sequence = 1_u64;
+        let mut committed_batches = 0_u64;
+        let mut processed = 0_u64;
+        let mut warnings = 0_u64;
+
+        while let Some((directory, relative_directory, parent_id)) = stack.pop() {
+            let resolved_directory = match validate_enumeration_directory(&root, &directory) {
+                Ok(path) => path,
+                Err(error) => {
+                    warnings += 1;
+                    tracing::warn!(path = %directory.display(), error = %error, "directory failed containment validation");
+                    continue;
+                }
+            };
+            let read_dir = match fs::read_dir(&resolved_directory) {
+                Ok(entries) => entries,
+                Err(error) => {
+                    warnings += 1;
+                    tracing::warn!(path = %directory.display(), error = %error, "directory could not be enumerated");
+                    continue;
+                }
+            };
+            for entry in read_dir {
+                let entry = match entry {
+                    Ok(entry) => entry,
+                    Err(error) => {
+                        warnings += 1;
+                        tracing::warn!(error = %error, "directory entry could not be read");
+                        continue;
+                    }
+                };
+                let path = entry.path();
+                let metadata = match fs::symlink_metadata(&path) {
+                    Ok(metadata) => metadata,
+                    Err(error) => {
+                        warnings += 1;
+                        tracing::warn!(path = %path.display(), error = %error, "entry metadata unavailable");
+                        continue;
+                    }
+                };
+                if metadata.file_type().is_symlink() {
+                    warnings += 1;
+                    continue;
+                }
+                if !metadata.is_file() && !metadata.is_dir() {
+                    warnings += 1;
+                    continue;
+                }
+                let relative = if relative_directory == Path::new(".") {
+                    PathBuf::from(entry.file_name())
+                } else {
+                    relative_directory.join(entry.file_name())
+                };
+                let id = Ulid::new().to_string();
+                let is_directory = metadata.is_dir();
+                let record = file_record(
+                    &job.case_id,
+                    &source.id,
+                    id.clone(),
+                    Some(parent_id.clone()),
+                    &path,
+                    &relative,
+                    &metadata,
+                    is_directory,
+                );
+                if !is_directory && !file_matchers.is_empty() {
+                    let selector = PreparedFileMatch::new(&path, &relative);
+                    for (technique, matcher) in &file_matchers {
+                        if matcher.matches(&selector, &record.mime_type, metadata.len()) {
+                            let matches = candidates
+                                .get_mut(&technique.definition.manifest.id)
+                                .expect("candidate bucket exists");
+                            matches.push(TechniqueCandidate {
+                                file_id: record.id.clone(),
+                                relative_path: relative.clone(),
+                                size: metadata.len(),
+                                content_path: None,
+                                derivation_depth: 0,
+                                content_sha256: None,
+                                ancestry_hashes: Vec::new(),
+                            });
+                        }
+                    }
+                }
+                rows.push(record);
+                if is_directory {
+                    stack.push((path, relative, id));
+                }
+                if rows.len() >= self.config.ingest_batch_rows {
+                    processed += self.flush_file_batch(
+                        &source,
+                        &mut job,
+                        &mut rows,
+                        batch_sequence,
+                        warnings,
+                    )? as u64;
+                    committed_batches += 1;
+                    batch_sequence += 1;
+                    source.file_count = processed;
+                    source.updated_at = now();
+                    self.control.update_source(&source)?;
+                }
+            }
+        }
+        if !rows.is_empty() {
+            processed +=
+                self.flush_file_batch(&source, &mut job, &mut rows, batch_sequence, warnings)?
+                    as u64;
+            committed_batches += 1;
+        }
+
+        let technique_outcome = if techniques.is_empty() {
+            TechniqueOutcome::default()
+        } else {
+            source.status = "analyzing".into();
+            source.file_count = processed;
+            source.updated_at = now();
+            job.phase = "techniques".into();
+            job.message = format!(
+                "Indexed {processed} entries; running {} selected techniques",
+                techniques.len()
+            );
+            self.control.update_source(&source)?;
+            self.control.update_job(&job)?;
+            self.publish_nonfatal(&job.case_id, "source.updated", &source);
+            self.publish_nonfatal(&job.case_id, "job.updated", &job);
+            self.run_directory_techniques(
+                &root,
+                &source,
+                &mut techniques,
+                &mut candidates,
+                &candidate_overflow,
+            )
+        };
+
+        source.status = "ready".into();
+        source.file_count = processed.saturating_add(technique_outcome.derived.len() as u64);
+        source.artifact_count = self
+            .analytics
+            .current_artifact_count(&source.case_id, &source.id)?;
+        source.updated_at = now();
+        job.status = "complete".into();
+        job.phase = "complete".into();
+        job.processed = processed;
+        job.total = Some(processed);
+        job.warning_count = warnings + technique_outcome.warnings;
+        job.message = if techniques.is_empty() {
+            indexing_summary(processed, committed_batches, false)
+        } else {
+            format!(
+                "Indexed {processed} entries and produced {} artifacts from {} selected techniques",
+                technique_outcome.artifacts,
+                techniques.len()
+            )
+        };
+        job.completed_at = Some(now());
+        self.control.update_source(&source)?;
+        self.control.update_job(&job)?;
+        self.publish_nonfatal(&job.case_id, "source.updated", &source);
+        self.publish_nonfatal(&job.case_id, "job.updated", &job);
+        Ok(())
+    }
+
+    fn run_disk_image(
+        &self,
+        mut source: DataSourceRecord,
+        mut job: JobRecord,
+        techniques: Vec<ScheduledTechnique>,
+    ) -> AppResult<()> {
+        source.status = "ingesting".into();
+        source.updated_at = now();
+        job.status = "running".into();
+        job.phase = "preparing-image".into();
+        job.message = "Preparing disk image representation".into();
+        job.started_at = Some(now());
+        self.control.update_source(&source)?;
+        self.control.update_job(&job)?;
+        self.publish_nonfatal(&job.case_id, "source.updated", &source);
+        self.publish_nonfatal(&job.case_id, "job.updated", &job);
+
+        let spec = crate::image_representation::prepare(&self.config.data_dir, &source)?;
+        job.phase = "cataloging".into();
+        let logical = crate::image::is_ad1(&spec.primary);
+        job.message = if logical {
+            "Cataloging AD1 logical image".into()
+        } else {
+            "Cataloging disk image with The Sleuth Kit".into()
+        };
+        self.control.update_job(&job)?;
+        self.publish_nonfatal(&job.case_id, "job.updated", &job);
+        let workspace = self
+            .config
+            .data_dir
+            .join("cases")
+            .join(&job.case_id)
+            .join("sources")
+            .join(&source.id);
+        fs::create_dir_all(&workspace)?;
+        let catalog_path = workspace.join("tsk.sqlite");
+        if catalog_path.exists() {
+            fs::remove_file(&catalog_path)?;
+        }
+
+        let message = if logical {
+            crate::image_content::ad1_catalog::create(&catalog_path, &source, &spec.primary)?;
+            "Importing AD1 logical image catalog".into()
+        } else {
+            Self::catalog_tsk_image(&catalog_path, &spec)?
+        };
+        self.import_image_catalog(source, job, techniques, catalog_path, message)
+    }
+
+    fn catalog_tsk_image(
+        catalog_path: &Path,
+        spec: &crate::image::DiskImageSpec,
+    ) -> AppResult<String> {
+        let command_name =
+            std::env::var_os("POSTMORTEM_TSK_LOADDB").unwrap_or_else(|| "tsk_loaddb".into());
+        let mut catalog_command = crate::background_command(&command_name);
+        if let Some(image_type) = spec.tsk_image_type {
+            catalog_command.arg("-i").arg(image_type);
+        }
+        let mut catalog = catalog_command
+            .arg("-d")
+            .arg(&catalog_path)
+            .args(&spec.segments)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::piped())
+            .spawn()
+            .map_err(|error| {
+                AppError::Unavailable(format!(
+                    "could not start The Sleuth Kit catalog worker '{}': {error}",
+                    Path::new(&command_name).display()
+                ))
+            })?;
+        // Drain before waiting so noisy images cannot fill the pipe or cause
+        // the desktop to buffer the entire cataloger's diagnostic stream.
+        let stderr = catalog.stderr.take().map(read_catalog_tail).unwrap_or_default();
+        if !catalog.wait()?.success() {
+            let detail = stderr.trim();
+            let detail = if detail.chars().count() > 8_000 {
+                detail
+                    .chars()
+                    .rev()
+                    .take(8_000)
+                    .collect::<String>()
+                    .chars()
+                    .rev()
+                    .collect::<String>()
+            } else {
+                detail.to_owned()
+            };
+            return Err(AppError::Unavailable(format!(
+                "The Sleuth Kit could not open this {}{}{}",
+                spec.format,
+                if detail.is_empty() { "" } else { ": " },
+                detail
+            )));
+        }
+        if !catalog_path.is_file() {
+            return Err(AppError::Internal(
+                "The Sleuth Kit completed without producing a catalog".into(),
+            ));
+        }
+        let catalog_quality = inspect_tsk_catalog(catalog_path, stderr.as_bytes())?;
+        Ok(format!(
+            "Importing {} catalog ({} filesystem{}, {} partition record{})",
+            spec.format,
+            catalog_quality.filesystem_count,
+            if catalog_quality.filesystem_count == 1 {
+                ""
+            } else {
+                "s"
+            },
+            catalog_quality.partition_count,
+            if catalog_quality.partition_count == 1 {
+                ""
+            } else {
+                "s"
+            }
+        ))
+    }
+
+    fn import_image_catalog(
+        &self,
+        mut source: DataSourceRecord,
+        mut job: JobRecord,
+        mut techniques: Vec<ScheduledTechnique>,
+        catalog_path: PathBuf,
+        message: String,
+    ) -> AppResult<()> {
+        if let Err(error) = self.image_content.ensure_companion_index(&source.case_id, &source) {
+            tracing::warn!(error = %error, "could not index image companion lookups");
+        }
+        job.phase = "importing".into();
+        job.message = message;
+        self.control.update_job(&job)?;
+        self.publish_nonfatal(&job.case_id, "job.updated", &job);
+
+        let mut warnings = 0_u64;
+        // Logical AD1 collections have no raw filesystem or NTFS journal stream.
+        let usn_streams = if crate::image::is_ad1(Path::new(&source.canonical_path)) {
+            Vec::new()
+        } else {
+            self.image_content.ntfs_usn_journal_streams(&source.case_id, &source)
+                .unwrap_or_else(|error| {
+                    warnings += 1;
+                    tracing::warn!(error = %error, "could not enrich the image catalog with an NTFS USN journal stream");
+                    Vec::new()
+                })
+        };
+        let connection = rusqlite::Connection::open(&catalog_path)?;
+        let total = connection.query_row(
+            "SELECT COUNT(*) FROM tsk_files \
+             WHERE CAST(name AS BLOB) NOT IN (X'2E',X'2E2E')",
+            [],
+            |row| row.get::<_, i64>(0),
+        )?;
+        job.total = Some(total.max(0) as u64);
+        self.control.update_job(&job)?;
+
+        let mut statement = connection.prepare(
+            "SELECT f.obj_id, CASE WHEN parent.obj_id IS NULL THEN NULL ELSE objects.par_obj_id END, \
+             f.fs_obj_id, CAST(f.name AS BLOB), \
+             CAST(COALESCE(f.parent_path,'') AS BLOB), \
+             CAST(COALESCE(f.extension,'') AS BLOB), \
+             CAST(COALESCE(f.mime_type,'') AS BLOB), f.size, f.crtime, f.mtime, f.atime, \
+             COALESCE(f.dir_type,0), COALESCE(f.meta_type,0), COALESCE(f.dir_flags,0), \
+             COALESCE(f.meta_flags,0), COALESCE(f.mode,0), f.uid, f.gid \
+             FROM tsk_files f \
+             JOIN tsk_objects objects ON objects.obj_id=f.obj_id \
+             LEFT JOIN tsk_files parent ON parent.obj_id=objects.par_obj_id \
+             WHERE CAST(f.name AS BLOB) NOT IN (X'2E',X'2E2E') ORDER BY f.obj_id",
+        )?;
+        let mut query = statement.query([])?;
+        let mut rows = Vec::with_capacity(self.config.ingest_batch_rows);
+        let mut batch_sequence = 1_u64;
+        let mut committed_batches = 0_u64;
+        let mut processed = 0_u64;
+        while let Some(row) = query.next()? {
+            rows.push(tsk_file_record(&job.case_id, &source, row)?);
+            if rows.len() >= self.config.ingest_batch_rows {
+                processed +=
+                    self.flush_file_batch(&source, &mut job, &mut rows, batch_sequence, warnings)?
+                        as u64;
+                committed_batches += 1;
+                batch_sequence += 1;
+                source.file_count = processed;
+                source.updated_at = now();
+                self.control.update_source(&source)?;
+            }
+        }
+        for stream in usn_streams
+            .iter()
+            .filter(|stream| stream.file_id.contains(":ntfs-usn:"))
+        {
+            rows.push(ntfs_named_stream_file_record(&job.case_id, &source, stream));
+            if rows.len() >= self.config.ingest_batch_rows {
+                processed +=
+                    self.flush_file_batch(&source, &mut job, &mut rows, batch_sequence, warnings)?
+                        as u64;
+                committed_batches += 1;
+                batch_sequence += 1;
+            }
+        }
+        if !rows.is_empty() {
+            processed +=
+                self.flush_file_batch(&source, &mut job, &mut rows, batch_sequence, warnings)?
+                    as u64;
+            committed_batches += 1;
+        }
+
+        for technique in &mut techniques {
+            if technique.definition.manifest.mode == TechniqueMode::DataSource {
+                self.finish_technique(
+                    technique,
+                    "skipped",
+                    "runner-unsupported",
+                    "Data-source technique requires a dedicated source adapter and was not fed ordinary image files",
+                    None,
+                );
+            } else {
+                self.finish_technique(
+                    technique,
+                    "skipped",
+                    "blocked",
+                    "Image-backed file technique execution is blocked during initial ingest until source-backed staging runs through the analysis boundary",
+                    None,
+                );
+            }
+        }
+
+        source.status = "ready".into();
+        source.file_count = processed;
+        source.updated_at = now();
+        job.status = "complete".into();
+        job.phase = "complete".into();
+        job.processed = processed;
+        job.total = Some(processed);
+        job.warning_count = warnings + techniques.len() as u64;
+        job.message = if techniques.is_empty() {
+            indexing_summary(processed, committed_batches, true)
+        } else {
+            format!(
+                "Indexed {processed} image entries; {} selected techniques were blocked because image-backed file staging is not available",
+                techniques.len()
+            )
+        };
+        job.completed_at = Some(now());
+        self.control.update_source(&source)?;
+        self.control.update_job(&job)?;
+        self.publish_nonfatal(&job.case_id, "source.updated", &source);
+        self.publish_nonfatal(&job.case_id, "job.updated", &job);
+        Ok(())
+    }
+
+    fn run_directory_techniques(
+        &self,
+        root: &Path,
+        source: &DataSourceRecord,
+        techniques: &mut [ScheduledTechnique],
+        candidates: &mut HashMap<String, Vec<TechniqueCandidate>>,
+        overflow: &HashMap<String, u64>,
+    ) -> TechniqueOutcome {
+        self.run_selected_techniques(Some(root), source, techniques, candidates, overflow)
+    }
+
+    fn run_selected_techniques(
+        &self,
+        root: Option<&Path>,
+        source: &DataSourceRecord,
+        techniques: &mut [ScheduledTechnique],
+        candidates: &mut HashMap<String, Vec<TechniqueCandidate>>,
+        overflow: &HashMap<String, u64>,
+    ) -> TechniqueOutcome {
+        if techniques.is_empty() { return TechniqueOutcome::default(); }
+        let parent_id = techniques[0].job.parent_job_id.clone().unwrap_or_else(|| techniques[0].job.id.clone());
+        let _parent = match self.execution_governor.register(&parent_id, source) {
+            Ok(lease) => lease,
+            Err(error) => {
+                let mut outcome = TechniqueOutcome::default();
+                self.fail_pending_selection(techniques, &error.to_string(), &mut outcome);
+                return outcome;
+            }
+        };
+        let has_producers = techniques.iter().any(|item| technique_supports_derived_files(&item.definition.manifest.id));
+        let classifier = techniques.iter().position(|item| item.definition.manifest.id == "org.postmortem.file.type");
+        let mut nodes = techniques.iter_mut().map(|item| {
+            let definition = item.definition.clone();
+            let id = &definition.manifest.id;
+            let mut initial = candidates.remove(id).unwrap_or_default();
+            if classifier.is_some() && definition.manifest.selectors.iter().any(|selector| selector.mime_type.is_some()) {
+                // Stored MIME may describe an older classifier run. Do not
+                // retain even the path branch of a mixed-OR matcher until the
+                // first complete post-projection matcher refresh.
+                initial.clear();
+            }
+            let early = initial.len() <= self.config.max_technique_inputs.min(EARLY_TECHNIQUE_INPUTS)
+                && item.run_config.firefox_primary_password.is_none() && early_path_technique(&definition);
+            let early_inputs = if early { initial.iter().map(|input| input.file_id.clone()).collect() } else { HashSet::new() };
+            let producer = technique_supports_derived_files(id);
+            let adapter = definition.manifest.mode != TechniqueMode::File
+                || id == "org.postmortem.photorec.carver"
+                || (root.is_none() && id == "org.postmortem.filesystem.deleted-recovery");
+            let record = ScheduledTechnique { definition: definition.clone(), job: item.job.clone(), run: item.run.clone(), run_config: std::mem::take(&mut item.run_config) };
+            let mut node = ScheduledExecution {
+                definition, record: Some(record), continuation: FileTechniqueContinuation::default(),
+                pending: VecDeque::new(), queued: HashSet::new(), attempted: HashSet::new(), epoch: 0,
+                in_flight: false, finalized: false, early, early_inputs, producer, adapter, adapter_started: false,
+                force_heavy: false, selection_closed: !has_producers && early,
+                plan: None, failure: None, completion: None,
+            };
+            node.enqueue(initial);
+            if let Some(record) = &mut node.record {
+                match optional_technique_preflight(&node.definition.manifest.id, || {
+                    self.technique_start_config(record, None)
+                }) {
+                    Ok(completion) => node.completion = completion,
+                    Err(error) => node.failure = Some(error.to_string()),
+                }
+                record.job.total = Some(node.continuation.matched_inputs);
+                let dropped = overflow.get(&record.definition.manifest.id).copied().unwrap_or(0);
+                record.job.warning_count = record.job.warning_count.saturating_add(dropped);
+                record.run.warning_count = record.job.warning_count;
+            }
+            node
+        }).collect::<Vec<_>>();
+        // These are status/selection templates only. Secrets have moved into the
+        // exclusively owned records above; no ready request carries a secret.
+        let templates = techniques.to_vec();
+        let abort = Arc::new(AtomicBool::new(false));
+        let mut aggregate = TechniqueOutcome { warnings: overflow.values().fold(0_u64, |total, value| total.saturating_add(*value)), ..TechniqueOutcome::default() };
+        thread::scope(|scope| {
+            let (sender, receiver) = mpsc::sync_channel::<ExecutionResult>(capacity::MAX_SLOTS);
+            let mut drain = ExecutionDrain { tasks: HashMap::new(), abort: abort.clone() };
+            let mut returned = Vec::<ExecutionResult>::new();
+            let mut technique_cursor = nodes.iter().position(|node| node.early).unwrap_or(0);
+            let mut projection_dirty = classifier.is_some();
+            let mut producer_barrier_closed = false;
+            loop {
+                while let Ok(result) = receiver.try_recv() { returned.push(result); }
+                let mut position = 0;
+                while position < returned.len() {
+                    let index = returned[position].index;
+                    if !drain.tasks.get(&index).is_some_and(|task| task.handle.as_ref().is_some_and(|handle| handle.is_finished())) {
+                        position += 1;
+                        continue;
+                    }
+                    let result = returned.swap_remove(position);
+                    // Never join an unfinished task in the event loop. The
+                    // admission remains held through process/readers cleanup.
+                    let task = drain.tasks.remove(&index).expect("returned task is owned");
+                    let dispatched = task.inputs.clone();
+                    let task_epoch = task.epoch;
+                    drop(task);
+                    let node = &mut nodes[index];
+                    node.in_flight = false;
+                    node.plan = None;
+                    node.record = Some(result.record);
+                    for input in &dispatched { node.queued.remove(&input.file_id); }
+                    node.continuation.completed_inputs.extend(result.outcome.completed_inputs.iter().cloned());
+                    node.continuation.successful_worker_count = node.continuation.successful_worker_count.saturating_add(result.outcome.successful_batches);
+                    if let Some(message) = result.panic { node.failure = Some(message); }
+                    let record = node.record.as_mut().expect("returned record");
+                    if record.run.status == "failed" || record.run.status == "cancelled" {
+                        node.completion = Some(TechniqueCompletion { status: record.run.status.clone(), phase: record.job.phase.clone(), message: record.run.message.clone(), error: record.run.error.clone() });
+                    } else if node.adapter || record.job.phase == "runner-unavailable" {
+                        node.completion = Some(TechniqueCompletion { status: record.run.status.clone(), phase: record.job.phase.clone(), message: record.run.message.clone(), error: record.run.error.clone() });
+                    }
+                    if result.outcome.retry_heavy { node.force_heavy = true; }
+                    let mut retry = result.outcome.deferred_inputs.clone();
+                    if task_epoch != node.epoch {
+                        retry.extend(dispatched.into_iter().filter(|input| !node.continuation.completed_inputs.contains(&input.file_id)));
+                    }
+                    for input in &retry { node.attempted.remove(&input.file_id); }
+                    node.enqueue(retry);
+                    if node.completion.is_none() && node.failure.is_none() {
+                        let record = node.record.as_mut().expect("returned record");
+                        record.job.status = "running".into();
+                        record.run.status = "running".into();
+                        record.job.completed_at = None;
+                        record.run.completed_at = None;
+                    }
+                    let children = result.outcome.derived.clone();
+                    merge_outcome(&mut aggregate, result.outcome);
+                    for child in children {
+                        // The classifier keeps one nonterminal run across the
+                        // producer frontier. Signature MIME projection is
+                        // committed by artifact batches, before final promotion.
+                        if let Some(type_index) = classifier {
+                            if !nodes[type_index].finalized && nodes[type_index].failure.is_none()
+                                && nodes[type_index].completion.is_none()
+                            {
+                                nodes[type_index].enqueue([child.clone()]);
+                                projection_dirty = true;
+                            }
+                        }
+                        for target in 0..nodes.len() {
+                            if Some(target) == classifier || (nodes[target].producer && target < index) { continue; }
+                            let definition = &nodes[target].definition;
+                            if definition.uses_file_runner()
+                                && (classifier.is_none() || definition.manifest.selectors.iter().all(|selector| selector.mime_type.is_none()))
+                                && definition.matches_file_in_source(&child.relative_path, &child.relative_path, &mime_for_candidate(&child), child.size)
+                            {
+                                nodes[target].enqueue([child.clone()]);
+                            }
+                        }
+                    }
+                }
+
+                let cancelled = abort.load(Ordering::Acquire) || nodes.iter().filter_map(|node| node.record.as_ref()).any(|record| self.technique_cancelled(record))
+                    || techniques.first().is_some_and(|record| self.technique_cancelled(record));
+                if cancelled { abort.store(true, Ordering::Release); }
+                let type_idle = classifier.is_none_or(|index| {
+                    let node = &nodes[index];
+                    !node.in_flight && (node.pending.is_empty() || node.failure.is_some() || node.completion.is_some())
+                });
+                if !cancelled && type_idle && projection_dirty {
+                    match self.refresh_execution_selection(source, &templates, &mut nodes, false) {
+                        Ok(()) => projection_dirty = false,
+                        Err(error) => {
+                            for node in &mut nodes { if !node.finalized { node.failure = Some(error.to_string()); } }
+                            projection_dirty = false;
+                        }
+                    }
+                }
+                let producers_done = nodes.iter().filter(|node| node.producer).all(|node| node.finalized);
+                if !cancelled && !producer_barrier_closed && producers_done && type_idle && !projection_dirty {
+                    if has_producers {
+                        if let Err(error) = self.refresh_execution_selection(source, &templates, &mut nodes, true) {
+                            for node in &mut nodes { if !node.finalized { node.failure = Some(error.to_string()); } }
+                        }
+                    }
+                    producer_barrier_closed = true;
+                    for node in &mut nodes { if !node.producer { node.selection_closed = true; } }
+                }
+                let first_producer = nodes.iter().position(|node| node.producer && !node.finalized);
+                for index in 0..nodes.len() {
+                    if nodes[index].finalized || nodes[index].in_flight { continue; }
+                    let ready_to_finish = cancelled || nodes[index].failure.is_some() || nodes[index].completion.is_some()
+                        || (nodes[index].pending.is_empty()
+                            && if nodes[index].producer {
+                                Some(index) == first_producer && type_idle && !projection_dirty
+                                    && (!nodes[index].adapter || nodes[index].adapter_started)
+                            } else {
+                                // Dedicated/unsupported modes must obtain
+                                // their adapter's explicit terminal decision;
+                                // zero ordinary candidates is not that decision.
+                                nodes[index].selection_closed && (!nodes[index].adapter || nodes[index].adapter_started)
+                            });
+                    if ready_to_finish {
+                        aggregate.warnings = aggregate.warnings.saturating_add(self.finish_scheduled_execution(&mut nodes[index], cancelled));
+                    } else if nodes[index].pending.is_empty() && !nodes[index].adapter {
+                        if let Some(record) = &mut nodes[index].record {
+                            if record.job.phase != "waiting-upstream" {
+                                record.job.status = "running".into();
+                                record.run.status = "running".into();
+                                record.job.phase = "waiting-upstream".into();
+                                record.job.message = "Current indexed inputs processed; waiting for selected producer/classification closure before final input selection and promotion".into();
+                                record.run.message = record.job.message.clone();
+                                self.persist_technique(record);
+                            }
+                        }
+                    }
+                }
+                if nodes.iter().all(|node| node.finalized) && drain.tasks.is_empty() { break; }
+                if cancelled {
+                    self.execution_governor.publish(&parent_id, Vec::new());
+                    self.execution_governor.wait();
+                    continue;
+                }
+                let first_producer = nodes.iter().position(|node| node.producer && !node.finalized);
+                let mut frontiers = [None, None];
+                for lane in 0..2 {
+                    for step in 0..nodes.len() {
+                        let index = (technique_cursor + step) % nodes.len();
+                        let node = &mut nodes[index];
+                        if node.finalized || node.in_flight || node.failure.is_some() || node.completion.is_some() { continue; }
+                        let eligible = if Some(index) == classifier { !node.pending.is_empty() }
+                            else if node.producer { Some(index) == first_producer && type_idle && !projection_dirty }
+                            else {
+                                (node.early && node.pending.front().is_some_and(|input| node.early_inputs.contains(&input.file_id)))
+                                    || (type_idle && !projection_dirty && producer_barrier_closed)
+                            };
+                        if !eligible || (node.pending.is_empty() && (!node.adapter || node.adapter_started)) { continue; }
+                        if node.plan.is_none() {
+                            let (max_inputs, _) = worker_batch_limits(&node.definition.manifest.id, root.is_none(), self.config.max_technique_inputs, self.config.max_technique_stage_bytes);
+                            let maximum = max_inputs.min(FILE_TYPE_BATCH_INPUTS);
+                            let light = if !node.force_heavy && !node.adapter
+                                && (early_path_technique(&node.definition) || materialization_prefix_bytes(&node.definition.manifest.id).is_some())
+                            {
+                                self.light_materialization_plan(root, source, &node.definition, &node.pending, maximum).map(|plan| plan.inputs)
+                            } else { None };
+                            node.plan = Some(match light {
+                                Some(inputs) => ReadyExecution { index, heavy: false, inputs },
+                                None => ReadyExecution { index, heavy: true, inputs: maximum },
+                            });
+                        }
+                        let request = node.plan.as_ref().expect("planned request");
+                        if usize::from(!request.heavy) == lane {
+                            frontiers[lane] = Some(request.clone());
+                            break;
+                        }
+                    }
+                }
+                let mut ready = frontiers.into_iter().flatten().collect::<Vec<_>>();
+                // A single cyclic technique cursor orders BOTH lanes. Always
+                // preferring the heavy head would starve light work whenever
+                // other parents occupy the remaining global slots.
+                ready.sort_by_key(|request| (request.index + nodes.len() - technique_cursor) % nodes.len());
+                self.execution_governor.publish(&parent_id, ready);
+                if let Some((request, admission)) = self.execution_governor.try_admit(&parent_id) {
+                    let index = request.index;
+                    let node = &mut nodes[index];
+                    let light_plan = if request.heavy { None } else {
+                        match self.light_materialization_plan(root, source, &node.definition, &node.pending, request.inputs) {
+                            Some(plan) => Some(plan),
+                            None => { node.force_heavy = true; node.plan = None; drop(admission); continue; }
+                        }
+                    };
+                    let maximum = light_plan.as_ref().map_or(request.inputs, |plan| plan.inputs);
+                    let record = node.record.as_ref().expect("admitted record");
+                    let prefix = materialization_prefix_bytes(&node.definition.manifest.id);
+                    let (_, hard_bytes) = worker_batch_limits(&node.definition.manifest.id, root.is_none(), self.config.max_technique_inputs, technique_input_byte_limit(record, self.config.max_technique_stage_bytes));
+                    let (batch, oversized) = take_execution_batch(&mut node.pending, maximum, hard_bytes, prefix);
+                    for input in oversized {
+                        node.queued.remove(&input.file_id);
+                        node.attempted.insert(input.file_id);
+                        aggregate.warnings = aggregate.warnings.saturating_add(1);
+                        if let Some(record) = &mut node.record {
+                            record.job.warning_count = record.job.warning_count.saturating_add(1);
+                            record.run.warning_count = record.job.warning_count;
+                        }
+                    }
+                    node.attempted.extend(batch.iter().map(|input| input.file_id.clone()));
+                    node.plan = None;
+                    if batch.is_empty() && !node.adapter {
+                        technique_cursor = (index + 1) % nodes.len();
+                        drop(admission);
+                        continue;
+                    }
+                    let mut record = node.record.take().expect("exclusive admitted record");
+                    record.job.total = Some(node.continuation.matched_inputs);
+                    let ordinal = node.continuation.next_batch;
+                    node.continuation.next_batch += 1;
+                    let adapter = node.adapter;
+                    node.adapter_started |= adapter;
+                    node.in_flight = true;
+                    let epoch = node.epoch;
+                    let mut worker = self.clone();
+                    worker.execution_mode = true;
+                    worker.execution_light_limit = light_plan.as_ref().map(|_| LIGHT_EXECUTION_BYTES);
+                    worker.execution_plan = light_plan.map(|plan| Arc::new(plan.geometry));
+                    worker.execution_abort = Some(abort.clone());
+                    let inputs = batch.clone();
+                    let sender = sender.clone();
+                    let handle = scope.spawn(move || {
+                        let stage_cleanup = OwnedTechniqueStageCleanup {
+                            root: worker.technique_stage_root_by_ids(&source.case_id, &source.id, &record.run.id),
+                        };
+                        let counters_before = (record.run.processed, record.run.artifact_count, record.run.warning_count);
+                        let outcome = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                            if adapter {
+                                let mut inputs = HashMap::new();
+                                inputs.insert(record.definition.manifest.id.clone(), batch);
+                                worker.run_techniques_pass(root, source, std::slice::from_mut(&mut record), &mut inputs, &HashMap::new(), TechniquePass::Ordinary, &mut HashMap::new())
+                            } else {
+                                let mut state = FileTechniqueContinuation { next_batch: ordinal, initialized: true, ..FileTechniqueContinuation::default() };
+                                worker.run_file_technique_phase(root, source, &mut record, batch, 0, &mut state, TechniquePass::Ordinary)
+                            }
+                        }));
+                        // Unwinding has already dropped/reaped all worker and
+                        // TSK reader guards. Remove owned staging BEFORE the
+                        // result is sent or its admission can be released.
+                        drop(stage_cleanup);
+                        let (outcome, panic) = match outcome {
+                            Ok(outcome) => (outcome, None),
+                            Err(_) => (execution_counter_delta(&record, counters_before), Some("Technique execution task panicked; current artifacts were retained".into())),
+                        };
+                        let _ = sender.send(ExecutionResult { index, record, outcome, panic });
+                        worker.execution_governor.changed.notify_all();
+                    });
+                    drain.tasks.insert(index, RunningExecution { handle: Some(handle), admission: Some(admission), inputs, epoch });
+                    technique_cursor = (index + 1) % nodes.len();
+                } else {
+                    self.execution_governor.wait();
+                }
+            }
+        });
+        self.execution_governor.publish(&parent_id, Vec::new());
+        for (target, node) in techniques.iter_mut().zip(nodes) {
+            if let Some(record) = node.record { *target = record; }
+        }
+        aggregate
+    }
+
+    fn refresh_execution_selection(
+        &self,
+        source: &DataSourceRecord,
+        templates: &[ScheduledTechnique],
+        nodes: &mut [ScheduledExecution],
+        final_delta: bool,
+    ) -> AppResult<()> {
+        let (mut selected, _) = self.collect_indexed_candidates(source, templates)?;
+        for node in nodes {
+            if node.finalized || node.adapter || node.definition.manifest.id == "org.postmortem.file.type" { continue; }
+            if final_delta && !node.producer {
+                node.epoch = node.epoch.saturating_add(1);
+                node.attempted.clear();
+            }
+            node.plan = None;
+            node.enqueue(selected.remove(&node.definition.manifest.id).unwrap_or_default());
+            if let Some(record) = &mut node.record {
+                record.job.total = Some(node.continuation.matched_inputs);
+            }
+        }
+        Ok(())
+    }
+
+    fn finish_scheduled_execution(&self, node: &mut ScheduledExecution, cancelled: bool) -> u64 {
+        let record = node.record.as_mut().expect("only idle tasks may finalize");
+        let warnings_before = record.run.warning_count;
+        record.run_config.clear_secrets();
+        if !node.adapter { record.job.total = Some(node.continuation.matched_inputs); }
+        if cancelled {
+            self.finish_technique(record, "cancelled", "cancelled", ANALYSIS_CANCELLED, None);
+        } else if let Some(message) = node.failure.take() {
+            record.job.warning_count = record.job.warning_count.saturating_add(1);
+            record.run.warning_count = record.job.warning_count;
+            self.finish_technique(record, "failed", "execution-failed", &message, Some(message.clone()));
+        } else if let Some(completion) = node.completion.take() {
+            self.finish_technique(record, &completion.status, &completion.phase, &completion.message, completion.error);
+        } else if node.continuation.successful_worker_count == 0 && record.run.processed > 0 {
+            self.finish_technique(record, "skipped", "inputs-rejected", "No inputs could be parsed; previous findings retained", None);
+        } else if node.continuation.successful_worker_count == 0 {
+            let message = format!("No indexed matching inputs were staged and completed; omitted {} selected inputs; previous current artifacts were retained", node.continuation.omitted_inputs());
+            let phase = if node.continuation.matched_inputs == 0 { "no-matching-inputs" } else { "no-staged-inputs" };
+            self.finish_technique(record, "skipped", phase, &message, None);
+        } else {
+            let message = format!("Processed {} indexed matching inputs in {} successful worker batches and committed {} artifacts; omitted {} selected inputs that could not be staged and completed", record.run.processed, node.continuation.successful_worker_count, record.run.artifact_count, node.continuation.omitted_inputs());
+            self.finish_technique(record, "complete", "complete", &message, None);
+        }
+        let warnings_added = record.run.warning_count.saturating_sub(warnings_before);
+        node.pending.clear();
+        node.queued.clear();
+        node.plan = None;
+        node.finalized = true;
+        warnings_added
+    }
+
+    fn fail_pending_selection(
+        &self,
+        techniques: &mut [ScheduledTechnique],
+        message: &str,
+        aggregate: &mut TechniqueOutcome,
+    ) {
+        for technique in techniques.iter_mut().filter(|technique| !technique_terminal(technique)) {
+            self.finish_technique(
+                technique, "failed", "input-selection-failed", message, Some(message.into()),
+            );
+            aggregate.warnings += 1;
+        }
+    }
+
+    fn run_techniques_pass(
+        &self,
+        root: Option<&Path>,
+        source: &DataSourceRecord,
+        techniques: &mut [ScheduledTechnique],
+        candidates: &mut HashMap<String, Vec<TechniqueCandidate>>,
+        overflow: &HashMap<String, u64>,
+        phase: TechniquePass,
+        continuations: &mut HashMap<String, FileTechniqueContinuation>,
+    ) -> TechniqueOutcome {
+        match root {
+            Some(root) => self.run_directory_techniques_pass(
+                root, source, techniques, candidates, overflow, phase, continuations,
+            ),
+            None => self.run_image_techniques_pass(
+                source, techniques, candidates, overflow, phase, continuations,
+            ),
+        }
+    }
+
+    fn should_run_technique_pass(
+        &self,
+        technique: &ScheduledTechnique,
+        candidates: &HashMap<String, Vec<TechniqueCandidate>>,
+        phase: TechniquePass,
+        continuations: &HashMap<String, FileTechniqueContinuation>,
+    ) -> bool {
+        if technique_terminal(technique) {
+            return false;
+        }
+        let deferred = continuations.get(&technique.definition.manifest.id)
+            .is_some_and(|state| state.deferred);
+        match phase {
+            TechniquePass::Ordinary => !deferred,
+            TechniquePass::DeferredFinal => deferred,
+            TechniquePass::Early { .. } => {
+                let count = candidates.get(&technique.definition.manifest.id)
+                    .map_or(0, Vec::len);
+                count > 0
+                    && count <= self.config.max_technique_inputs.min(EARLY_TECHNIQUE_INPUTS)
+                    && technique.run_config.firefox_primary_password.is_none()
+                    && early_path_technique(&technique.definition)
+            }
+        }
+    }
+
+    fn run_directory_techniques_pass(
+        &self,
+        root: &Path,
+        source: &DataSourceRecord,
+        techniques: &mut [ScheduledTechnique],
+        candidates: &mut HashMap<String, Vec<TechniqueCandidate>>,
+        overflow: &HashMap<String, u64>,
+        phase: TechniquePass,
+        continuations: &mut HashMap<String, FileTechniqueContinuation>,
+    ) -> TechniqueOutcome {
+        let mut aggregate = TechniqueOutcome::default();
+        let definitions = techniques.iter().map(|technique| technique.definition.clone()).collect::<Vec<_>>();
+        let matchers = definitions.iter().map(TechniqueDefinition::prepared_matcher).collect::<Vec<_>>();
+        for (index, technique) in techniques.iter_mut().enumerate() {
+            if !self.should_run_technique_pass(technique, candidates, phase, continuations) {
+                continue;
+            }
+            let id = technique.definition.manifest.id.clone();
+            if self.technique_cancelled(technique) {
+                self.finish_technique(technique, "cancelled", "cancelled", ANALYSIS_CANCELLED, None);
+                self.remove_technique_stage_root(source, technique);
+                continue;
+            }
+            if id == "org.postmortem.photorec.carver" {
+                self.finish_technique(
+                    technique, "skipped", "allocation-range-unavailable",
+                    "PhotoRec requires coordinator-staged contiguous unallocated ranges; directory sources do not provide that allocation contract", None,
+                );
+                aggregate.warnings += 1;
+                continue;
+            }
+            if technique.definition.manifest.mode != TechniqueMode::File {
+                self.finish_technique(
+                    technique, "skipped", "runner-unsupported",
+                    "Technique mode requires a dedicated source adapter and was not fed ordinary indexed files", None,
+                );
+                aggregate.warnings += 1;
+                continue;
+            }
+            let matched = candidates.remove(&id).unwrap_or_default();
+            let dropped = overflow.get(&id).copied().unwrap_or(0);
+            let outcome = self.run_file_technique_phase(
+                Some(root), source, technique, matched, dropped,
+                continuations.entry(id).or_default(), phase,
+            );
+            for child in &outcome.derived {
+                let selector = PreparedFileMatch::new(&child.relative_path, &child.relative_path);
+                let mime = mime_for_candidate(child);
+                for (definition, matcher) in definitions.iter().zip(&matchers).skip(index + 1) {
+                    if definition.uses_file_runner() && matcher.matches(&selector, &mime, child.size) {
+                        candidates.entry(definition.manifest.id.clone()).or_default().push(child.clone());
+                    }
+                }
+            }
+            merge_outcome(&mut aggregate, outcome);
+        }
+        aggregate
+    }
+
+    fn run_file_technique_phase(
+        &self,
+        root: Option<&Path>,
+        source: &DataSourceRecord,
+        technique: &mut ScheduledTechnique,
+        mut matched: Vec<TechniqueCandidate>,
+        dropped: u64,
+        continuation: &mut FileTechniqueContinuation,
+        phase: TechniquePass,
+    ) -> TechniqueOutcome {
+        let technique_id = technique.definition.manifest.id.clone();
+        let processed_before = technique.run.processed;
+        let artifacts_before = technique.run.artifact_count;
+        let warnings_before = technique.run.warning_count;
+        let first_phase = !continuation.initialized;
+        let successful_before = continuation.successful_worker_count;
+        let retry_candidates = self.execution_mode.then(|| matched.clone()).unwrap_or_default();
+        continuation.initialized = true;
+        let defer_completion = matches!(phase, TechniquePass::Early { defer_completion: true });
+        if matches!(phase, TechniquePass::Early { .. }) {
+            continuation.deferred = defer_completion;
+        }
+        // Selection and completion are different boundaries: a file that
+        // could not be staged must remain retryable in the deferred refresh.
+        let mut queued_inputs = HashSet::new();
+        continuation.retain_pending(&mut matched, &mut queued_inputs);
+        if continuation.matched_inputs == 0 && !defer_completion {
+            self.finish_technique(
+                technique, "skipped", "no-matching-inputs",
+                "No indexed files matched this technique's selectors", None,
+            );
+            return TechniqueOutcome { warnings: u64::from(dropped > 0), ..TechniqueOutcome::default() };
+        }
+
+        let executable = if matched.is_empty() {
+            None
+        } else {
+            match self.resolve_technique_executable(&technique.definition) {
+                Some(executable) => Some(executable),
+                None => {
+                    let program = technique.definition.manifest.executable.first().cloned().unwrap_or_default();
+                    let message = format!(
+                        "Technique executable '{program}' is not installed; configure POSTMORTEM_TECHNIQUE_BIN_DIR or build the bundled technique release binary"
+                    );
+                    self.finish_technique(technique, "skipped", "runner-unavailable", &message, None);
+                    return TechniqueOutcome { warnings: 1, ..TechniqueOutcome::default() };
+                }
+            }
+        };
+        let prefix_bytes = materialization_prefix_bytes(&technique_id);
+        let input_bytes = |candidate: &TechniqueCandidate| {
+            prefix_bytes.map_or(candidate.size, |limit| candidate.size.min(limit))
+        };
+        let stage_limit = if prefix_bytes.is_some() {
+            technique_input_byte_limit(technique, self.config.max_technique_stage_bytes)
+        } else {
+            self.config.max_technique_stage_bytes
+        };
+        let (max_inputs, stage_limit) = worker_batch_limits(
+            &technique_id, root.is_none(), self.config.max_technique_inputs, stage_limit,
+        );
+        let (initial_batches, oversized) = partition_candidates_by_size(
+            matched, max_inputs, stage_limit, input_bytes,
+        );
+        let mut batches = VecDeque::from(initial_batches);
+        technique.job.status = "running".into();
+        technique.job.phase = "staging".into();
+        if !self.execution_mode {
+            technique.job.total = Some(continuation.matched_inputs);
+        }
+        if technique.job.started_at.is_none() {
+            technique.job.started_at = Some(now());
+        }
+        technique.job.warning_count = technique.job.warning_count.saturating_add(
+            oversized.saturating_add(if first_phase { dropped } else { 0 }),
+        );
+        technique.job.message = format!(
+            "Preparing {} indexed matching inputs in {} bounded worker batches",
+            continuation.matched_inputs, batches.len(),
+        );
+        technique.run.status = "running".into();
+        technique.run.started_at = technique.job.started_at.clone();
+        technique.run.warning_count = technique.job.warning_count;
+        technique.run.message = technique.job.message.clone();
+        self.persist_technique(technique);
+
+        let mut failed = None;
+        let mut next_batch = continuation.next_batch;
+        let mut produced_derived = Vec::new();
+        let mut deferred_inputs = Vec::new();
+        let mut retry_heavy = false;
+            while let Some(batch) = batches.pop_front() {
+                if self.technique_cancelled(technique) {
+                    failed = Some(ANALYSIS_CANCELLED.into());
+                    break;
+                }
+                let batch_index = next_batch;
+                next_batch += 1;
+                technique.job.phase = "staging".into();
+                technique.job.message = format!(
+                    "Staging worker batch {} ({} inputs)",
+                    batch_index + 1,
+                    batch.len()
+                );
+                technique.run.message = technique.job.message.clone();
+                self.persist_technique(technique);
+
+                let stage_result = match root {
+                    Some(root) => self.stage_technique_inputs_execution(root, source, technique, &batch, batch_index),
+                    None => self.stage_image_technique_inputs(source, technique, &batch, batch_index),
+                };
+                let stage = match stage_result {
+                    Ok(stage) => stage,
+                    Err(error) => {
+                        if matches!(&error, AppError::Unavailable(message) if message == LIGHT_BUDGET_CHANGED) {
+                            retry_heavy = true;
+                            deferred_inputs.extend(retry_candidates.iter().cloned());
+                        } else {
+                            failed = Some(format!("Could not stage worker batch: {error}"));
+                        }
+                        break;
+                    }
+                };
+                let ImageStageOutcome { stage_root, staged, warnings: staging_warnings, skipped_reasons, deferred_inputs: deferred } = stage;
+                deferred_inputs.extend(deferred);
+                technique.job.warning_count += staging_warnings;
+                technique.run.warning_count = technique.job.warning_count;
+                if staged.is_empty() {
+                    technique.job.warning_count += 1;
+                    technique.run.warning_count = technique.job.warning_count;
+                    if !skipped_reasons.is_empty() {
+                        tracing::warn!(reasons = ?skipped_reasons, "worker batch had no staged inputs");
+                    }
+                    let _ = fs::remove_dir_all(stage_root);
+                    continue;
+                }
+                if self.technique_cancelled(technique) {
+                    let _ = fs::remove_dir_all(stage_root);
+                    failed = Some(ANALYSIS_CANCELLED.into());
+                    break;
+                }
+
+                technique.job.phase = "parsing".into();
+                technique.job.message = format!(
+                    "Running {} {} worker batch {}",
+                    technique.definition.manifest.name,
+                    technique.definition.manifest.version,
+                    batch_index + 1
+                );
+                technique.run.message = technique.job.message.clone();
+                self.persist_technique(technique);
+                let protocol_run_id = format!("{}:batch-{batch_index:06}", technique.run.id);
+                let controlled_output_root = technique_supports_derived_files(&technique_id)
+                    .then(|| stage_root.join("output"));
+                match self.execute_technique(
+                    source,
+                    technique,
+                    executable.as_ref().expect("nonempty batches have an executable"),
+                    &protocol_run_id,
+                    &staged,
+                    controlled_output_root,
+                ) {
+                    Ok(mut outcome) => {
+                        // execute_technique only succeeds after every staged
+                        // input completed the full worker protocol contract.
+                        // An all-rejected batch is not a successful empty parse:
+                        // it must not replace the previous current result set.
+                        if outcome.processed > 0 && !outcome.all_rejected() {
+                            continuation.successful_worker_count = continuation.successful_worker_count.saturating_add(1);
+                        }
+                        continuation.completed_inputs.extend(staged.iter().map(|input| input.file_id.clone()));
+                        technique.job.warning_count += outcome.warnings;
+                        technique.run.warning_count = technique.job.warning_count;
+                        let mut recursive_candidates = Vec::new();
+                        for child in outcome.derived.drain(..) {
+                            if !self.execution_mode && technique.definition.matches_file_in_source(
+                                &child.relative_path,
+                                &child.relative_path,
+                                &mime_for_candidate(&child),
+                                child.size,
+                            ) {
+                                recursive_candidates.push(child.clone());
+                            }
+                            produced_derived.push(child);
+                        }
+                        continuation.retain_pending(&mut recursive_candidates, &mut queued_inputs);
+                        if !self.execution_mode {
+                            technique.job.total = Some(continuation.matched_inputs);
+                        }
+                        let (recursive_batches, too_large) = partition_candidates_by_size(
+                            recursive_candidates, max_inputs,
+                            stage_limit, input_bytes,
+                        );
+                        technique.job.warning_count += too_large;
+                        batches.extend(recursive_batches);
+                    }
+                    Err(error) => failed = Some(format!("Technique worker failed: {error}")),
+                }
+                if let Err(error) = fs::remove_dir_all(&stage_root) {
+                    tracing::warn!(path = %stage_root.display(), error = %error, "could not remove technique staging batch");
+                }
+                if failed.is_some() || self.execution_mode {
+                    break;
+                }
+            }
+
+        continuation.next_batch = next_batch;
+        technique.run.warning_count = technique.job.warning_count;
+        self.remove_technique_stage_root(source, technique);
+        if self.technique_cancelled(technique) {
+            self.finish_technique(technique, "cancelled", "cancelled", ANALYSIS_CANCELLED, None);
+        } else if let Some(message) = failed {
+            technique.job.warning_count = technique.job.warning_count.saturating_add(1);
+            technique.run.warning_count = technique.job.warning_count;
+            self.finish_technique(technique, "failed", "failed", &message, Some(message.clone()));
+        } else if retry_heavy {
+            technique.job.phase = "waiting-heavy-io".into();
+            technique.job.message = LIGHT_BUDGET_CHANGED.into();
+            technique.run.message = technique.job.message.clone();
+            self.persist_technique(technique);
+        } else if defer_completion {
+            technique.job.phase = "waiting-upstream".into();
+            technique.job.message = format!(
+                "Processed {} indexed matching inputs; {} selected inputs still pending; waiting for selected derived producers before final input selection and promotion",
+                technique.run.processed, continuation.omitted_inputs(),
+            );
+            technique.run.message = technique.job.message.clone();
+            self.persist_technique(technique);
+        } else if continuation.successful_worker_count == 0 && technique.run.processed > 0 {
+            self.finish_technique(technique, "skipped", "inputs-rejected", "No inputs could be parsed; previous findings retained", None);
+        } else if continuation.successful_worker_count == 0 {
+            let message = format!(
+                "No indexed matching inputs were staged and completed; omitted {} selected inputs; previous current artifacts were retained",
+                continuation.omitted_inputs(),
+            );
+            self.finish_technique(technique, "skipped", "no-staged-inputs", &message, None);
+        } else {
+            let message = format!(
+                "Processed {} indexed matching inputs in {} successful worker batches and committed {} artifacts; omitted {} selected inputs that could not be staged and completed",
+                technique.run.processed, continuation.successful_worker_count,
+                technique.run.artifact_count, continuation.omitted_inputs(),
+            );
+            self.finish_technique(technique, "complete", "complete", &message, None);
+        }
+        TechniqueOutcome {
+            rejected: 0, // Only used within a worker batch, not the scheduler delta.
+            processed: technique.run.processed.saturating_sub(processed_before),
+            artifacts: technique.run.artifact_count.saturating_sub(artifacts_before),
+            warnings: technique.run.warning_count.saturating_sub(warnings_before),
+            derived: produced_derived,
+            message: technique.run.message.clone(),
+            completed_inputs: continuation.completed_inputs.iter().cloned().collect(),
+            successful_batches: continuation.successful_worker_count.saturating_sub(successful_before),
+            deferred_inputs,
+            retry_heavy,
+        }
+    }
+
+    fn run_image_techniques(
+        &self,
+        source: &DataSourceRecord,
+        techniques: &mut [ScheduledTechnique],
+        candidates: &mut HashMap<String, Vec<TechniqueCandidate>>,
+        overflow: &HashMap<String, u64>,
+    ) -> TechniqueOutcome {
+        self.run_selected_techniques(None, source, techniques, candidates, overflow)
+    }
+
+    fn run_image_techniques_pass(
+        &self,
+        source: &DataSourceRecord,
+        techniques: &mut [ScheduledTechnique],
+        candidates: &mut HashMap<String, Vec<TechniqueCandidate>>,
+        overflow: &HashMap<String, u64>,
+        phase: TechniquePass,
+        continuations: &mut HashMap<String, FileTechniqueContinuation>,
+    ) -> TechniqueOutcome {
+        let mut aggregate = TechniqueOutcome::default();
+        let ordered_definitions = techniques
+            .iter()
+            .map(|technique| technique.definition.clone())
+            .collect::<Vec<_>>();
+        let ordered_matchers = ordered_definitions
+            .iter()
+            .map(TechniqueDefinition::prepared_matcher)
+            .collect::<Vec<_>>();
+        for (technique_index, technique) in techniques.iter_mut().enumerate() {
+            if !self.should_run_technique_pass(technique, candidates, phase, continuations) {
+                continue;
+            }
+            let technique_id = technique.definition.manifest.id.clone();
+            if self.technique_cancelled(technique) {
+                self.finish_technique(
+                    technique,
+                    "cancelled",
+                    "cancelled",
+                    ANALYSIS_CANCELLED,
+                    None,
+                );
+                self.remove_technique_stage_root(source, technique);
+                continue;
+            }
+            if technique_id == "org.postmortem.photorec.carver" {
+                // PhotoRec is deliberately excluded from ordinary allocated-file
+                // selection. It receives only coordinator-materialized, exact TSK
+                // unallocated layout rows through the container-aware blkcat seam.
+                let _ = candidates.remove(&technique_id);
+                let mut outcome = self.run_photorec_image_technique(source, technique);
+                for child in &outcome.derived {
+                    if ordered_matchers.len() <= technique_index + 1 {
+                        break;
+                    }
+                    let selector =
+                        PreparedFileMatch::new(&child.relative_path, &child.relative_path);
+                    let mime = mime_for_candidate(child);
+                    for (definition, matcher) in ordered_definitions
+                        .iter()
+                        .zip(&ordered_matchers)
+                        .skip(technique_index + 1)
+                    {
+                        if definition.uses_file_runner()
+                            && matcher.matches(&selector, &mime, child.size)
+                        {
+                            candidates
+                                .entry(definition.manifest.id.clone())
+                                .or_default()
+                                .push(child.clone());
+                        }
+                    }
+                }
+                merge_outcome(&mut aggregate, std::mem::take(&mut outcome));
+                continue;
+            }
+            if technique_id == "org.postmortem.filesystem.deleted-recovery" {
+                // Deleted recovery is a coordinator-owned capability boundary:
+                // only exact deleted regular streams selected from the TSK
+                // catalog are materialized, verified and imported. The worker
+                // never receives an ambient image path.
+                let _ = candidates.remove(&technique_id);
+                let mut outcome = self.run_deleted_recovery_image_technique(source, technique);
+                for child in &outcome.derived {
+                    if ordered_matchers.len() <= technique_index + 1 {
+                        break;
+                    }
+                    let selector =
+                        PreparedFileMatch::new(&child.relative_path, &child.relative_path);
+                    let mime = mime_for_candidate(child);
+                    for (definition, matcher) in ordered_definitions
+                        .iter()
+                        .zip(&ordered_matchers)
+                        .skip(technique_index + 1)
+                    {
+                        if definition.uses_file_runner()
+                            && matcher.matches(&selector, &mime, child.size)
+                        {
+                            candidates
+                                .entry(definition.manifest.id.clone())
+                                .or_default()
+                                .push(child.clone());
+                        }
+                    }
+                }
+                merge_outcome(&mut aggregate, std::mem::take(&mut outcome));
+                continue;
+            }
+            if technique.definition.manifest.mode != TechniqueMode::File {
+                let mode = match technique.definition.manifest.mode {
+                    TechniqueMode::DataSource => "data-source",
+                    TechniqueMode::Artifact => "artifact",
+                    TechniqueMode::File => unreachable!(),
+                };
+                let message = format!(
+                    "Technique mode '{mode}' requires a dedicated source adapter and was not fed ordinary image files"
+                );
+                self.finish_technique(technique, "skipped", "runner-unsupported", &message, None);
+                aggregate.warnings += 1;
+                continue;
+            }
+            let matched = candidates.remove(&technique_id).unwrap_or_default();
+            let dropped = overflow.get(&technique_id).copied().unwrap_or(0);
+            let continuation = continuations.entry(technique_id).or_default();
+            let outcome = self.run_file_technique_phase(
+                None, source, technique, matched, dropped, continuation, phase,
+            );
+            for child in &outcome.derived {
+                let selector = PreparedFileMatch::new(&child.relative_path, &child.relative_path);
+                let mime = mime_for_candidate(child);
+                for (definition, matcher) in ordered_definitions.iter().zip(&ordered_matchers)
+                    .skip(technique_index + 1)
+                {
+                    if definition.uses_file_runner() && matcher.matches(&selector, &mime, child.size) {
+                        candidates.entry(definition.manifest.id.clone()).or_default().push(child.clone());
+                    }
+                }
+            }
+            merge_outcome(&mut aggregate, outcome);
+        }
+        aggregate
+    }
+
+    fn run_photorec_image_technique(
+        &self,
+        source: &DataSourceRecord,
+        technique: &mut ScheduledTechnique,
+    ) -> TechniqueOutcome {
+        let mut aggregate = TechniqueOutcome::default();
+        let ranges = match self
+            .image_content
+            .contiguous_unallocated_ranges(&source.case_id, source)
+        {
+            Ok(ranges) => ranges,
+            Err(error) => {
+                let message = format!(
+                    "Could not enumerate verified contiguous unallocated ranges: {}; PhotoRec was not executed against the whole image or deleted-file rows",
+                    truncate(&error.to_string(), 1_000)
+                );
+                self.remove_technique_stage_root(source, technique);
+                self.finish_technique(
+                    technique,
+                    "skipped",
+                    "allocation-range-unavailable",
+                    &message,
+                    None,
+                );
+                aggregate.warnings = 1;
+                aggregate.message = message;
+                return aggregate;
+            }
+        };
+        if ranges.is_empty() {
+            let message = "No verified contiguous unallocated ranges were present; PhotoRec was not executed against allocated files, deleted-file rows, or the whole image".to_owned();
+            self.remove_technique_stage_root(source, technique);
+            self.finish_technique(
+                technique,
+                "skipped",
+                "no-unallocated-ranges",
+                &message,
+                None,
+            );
+            aggregate.message = message;
+            return aggregate;
+        }
+
+        let Some(executable) = self.resolve_technique_executable(&technique.definition) else {
+            let program = technique
+                .definition
+                .manifest
+                .executable
+                .first()
+                .cloned()
+                .unwrap_or_default();
+            let message = format!(
+                "Technique executable '{program}' is not installed; configure POSTMORTEM_TECHNIQUE_BIN_DIR or build the bundled technique release binary"
+            );
+            self.remove_technique_stage_root(source, technique);
+            self.finish_technique(technique, "skipped", "runner-unavailable", &message, None);
+            aggregate.warnings = 1;
+            aggregate.message = message;
+            return aggregate;
+        };
+
+        let enumerated = ranges.len() as u64;
+        let byte_limit =
+            technique_input_byte_limit(technique, self.config.max_technique_stage_bytes);
+        let plan = plan_unallocated_ranges(ranges, self.config.max_technique_inputs, byte_limit);
+        let bounded_out = plan.input_limited.saturating_add(plan.byte_limited);
+        technique.job.status = "running".into();
+        technique.job.phase = "staging".into();
+        technique.job.total = Some(plan.selected.len() as u64);
+        technique.job.started_at = Some(now());
+        technique.job.warning_count = bounded_out;
+        technique.job.message = format!(
+            "Preparing {} of {enumerated} verified unallocated ranges ({} bytes) for one bounded PhotoRec worker batch",
+            plan.selected.len(),
+            plan.selected_bytes
+        );
+        technique.run.status = "running".into();
+        technique.run.started_at = technique.job.started_at.clone();
+        technique.run.warning_count = technique.job.warning_count;
+        technique.run.message = technique.job.message.clone();
+        self.persist_technique(technique);
+
+        if plan.selected.is_empty() {
+            let message = format!(
+                "No verified unallocated range fit the {byte_limit}-byte and {}-input staging limits",
+                self.config.max_technique_inputs
+            );
+            self.remove_technique_stage_root(source, technique);
+            self.finish_technique(technique, "skipped", "no-staged-inputs", &message, None);
+            aggregate.warnings = bounded_out.max(1);
+            aggregate.message = message;
+            return aggregate;
+        }
+
+        let stage = match self.stage_photorec_unallocated_inputs(
+            source,
+            technique,
+            &plan.selected,
+            0,
+            byte_limit,
+        ) {
+            Ok(stage) => stage,
+            Err(error) => {
+                let message = format!(
+                    "Could not prepare verified unallocated-range staging: {}",
+                    truncate(&error.to_string(), 1_000)
+                );
+                self.remove_technique_stage_root(source, technique);
+                technique.run_config.clear_secrets();
+                self.finish_technique(
+                    technique,
+                    "failed",
+                    "image-staging-failed",
+                    &message,
+                    Some(message.clone()),
+                );
+                aggregate.warnings = bounded_out.saturating_add(1);
+                aggregate.message = message;
+                return aggregate;
+            }
+        };
+        technique.job.warning_count = technique.job.warning_count.saturating_add(stage.warnings);
+        technique.run.warning_count = technique.job.warning_count;
+        technique.job.total = Some(stage.staged.len() as u64);
+        if self.technique_cancelled(technique) {
+            let _ = fs::remove_dir_all(&stage.stage_root);
+            self.remove_technique_stage_root(source, technique);
+            technique.run_config.clear_secrets();
+            self.finish_technique(
+                technique,
+                "cancelled",
+                "cancelled",
+                ANALYSIS_CANCELLED,
+                None,
+            );
+            aggregate.warnings = technique.job.warning_count;
+            aggregate.message = ANALYSIS_CANCELLED.into();
+            return aggregate;
+        }
+        if stage.staged.is_empty() {
+            let detail = if stage.skipped_reasons.is_empty() {
+                "no range could be materialized".to_owned()
+            } else {
+                truncate(&stage.skipped_reasons.join("; "), 1_000)
+            };
+            let message = format!(
+                "Verified unallocated ranges were enumerated but none could be staged through blkcat: {detail}"
+            );
+            let _ = fs::remove_dir_all(&stage.stage_root);
+            self.remove_technique_stage_root(source, technique);
+            technique.run_config.clear_secrets();
+            self.finish_technique(
+                technique,
+                "failed",
+                "image-staging-failed",
+                &message,
+                Some(message.clone()),
+            );
+            aggregate.warnings = technique.job.warning_count.saturating_add(1);
+            aggregate.message = message;
+            return aggregate;
+        }
+
+        technique.job.phase = "parsing".into();
+        technique.job.message = format!(
+            "Running {} {} against {} exact unallocated ranges",
+            technique.definition.manifest.name,
+            technique.definition.manifest.version,
+            stage.staged.len()
+        );
+        technique.run.message = technique.job.message.clone();
+        self.persist_technique(technique);
+        let artifacts_before = technique.run.artifact_count;
+        let protocol_run_id = format!("{}:batch-000000", technique.run.id);
+        let controlled_output_root = Some(stage.stage_root.join("output"));
+        let execution = self.execute_technique(
+            source,
+            technique,
+            &executable,
+            &protocol_run_id,
+            &stage.staged,
+            controlled_output_root,
+        );
+        if let Err(error) = fs::remove_dir_all(&stage.stage_root)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %stage.stage_root.display(), error = %error, "could not remove PhotoRec staging batch");
+        }
+
+        let mut failed = None;
+        match execution {
+            Ok(mut outcome) => {
+                technique.job.warning_count =
+                    technique.job.warning_count.saturating_add(outcome.warnings);
+                technique.job.processed = outcome.processed;
+                technique.run.processed = outcome.processed;
+                aggregate.processed = outcome.processed;
+                aggregate.rejected = outcome.rejected;
+                aggregate.derived.append(&mut outcome.derived);
+            }
+            Err(error) => failed = Some(format!("Technique worker failed: {error}")),
+        }
+        let committed_artifacts = technique
+            .run
+            .artifact_count
+            .saturating_sub(artifacts_before);
+        aggregate.artifacts = committed_artifacts;
+        technique.run.warning_count = technique.job.warning_count;
+        technique.run_config.clear_secrets();
+        self.remove_technique_stage_root(source, technique);
+
+        if self.technique_cancelled(technique) {
+            self.finish_technique(
+                technique,
+                "cancelled",
+                "cancelled",
+                ANALYSIS_CANCELLED,
+                None,
+            );
+            aggregate.warnings = technique.run.warning_count;
+            aggregate.message = ANALYSIS_CANCELLED.into();
+        } else if let Some(message) = failed {
+            self.finish_technique(
+                technique,
+                "failed",
+                "failed",
+                &message,
+                Some(message.clone()),
+            );
+            aggregate.warnings = technique.run.warning_count.saturating_add(1);
+            aggregate.message = message;
+        } else if aggregate.all_rejected() {
+            let message = "No ranges could be parsed; previous findings retained";
+            self.finish_technique(technique, "skipped", "inputs-rejected", message, None);
+            aggregate.warnings = technique.run.warning_count;
+            aggregate.message = message.into();
+        } else {
+            let message = format!(
+                "Processed {} verified unallocated ranges in one bounded worker batch and committed {committed_artifacts} artifacts; {bounded_out} enumerated ranges were omitted by staging limits",
+                technique.run.processed
+            );
+            self.finish_technique(technique, "complete", "complete", &message, None);
+            aggregate.warnings = technique.run.warning_count;
+            aggregate.message = message;
+        }
+        aggregate
+    }
+
+    fn stage_photorec_unallocated_inputs(
+        &self,
+        source: &DataSourceRecord,
+        technique: &ScheduledTechnique,
+        ranges: &[UnallocatedRange],
+        batch_index: usize,
+        byte_limit: u64,
+    ) -> AppResult<ImageStageOutcome> {
+        let stage_root = self
+            .config
+            .data_dir
+            .join("cases")
+            .join(&source.case_id)
+            .join("sources")
+            .join(&source.id)
+            .join("techniques")
+            .join(&technique.run.id)
+            .join(format!("batch-{batch_index:06}"));
+        if stage_root.exists() {
+            fs::remove_dir_all(&stage_root)?;
+        }
+        create_private_directory(&stage_root)?;
+
+        let mut staged = Vec::with_capacity(ranges.len());
+        let mut staged_bytes = 0_u64;
+        let mut warnings = 0_u64;
+        let mut skipped_reasons = Vec::new();
+        for (index, range) in ranges.iter().enumerate() {
+            if self.technique_cancelled(technique) {
+                break;
+            }
+            let remaining = byte_limit.saturating_sub(staged_bytes);
+            if range.length == 0 || range.length > remaining {
+                warnings = warnings.saturating_add(1);
+                skipped_reasons.push(format!(
+                    "range '{}' exceeded the remaining {remaining}-byte staging budget",
+                    range.id
+                ));
+                continue;
+            }
+            let parent_file_id = match unallocated_parent_file_id(&source.id, &range.id) {
+                Ok(file_id) => file_id,
+                Err(error) => {
+                    warnings = warnings.saturating_add(1);
+                    skipped_reasons.push(format!(
+                        "range '{}' had an invalid catalog identity: {error}",
+                        range.id
+                    ));
+                    continue;
+                }
+            };
+            let input_directory = stage_root.join(format!("input-{index:06}"));
+            if let Err(error) = create_private_directory(&input_directory) {
+                warnings = warnings.saturating_add(1);
+                skipped_reasons.push(format!(
+                    "range '{}' staging directory could not be created: {error}",
+                    range.id
+                ));
+                continue;
+            }
+            let staged_path = input_directory.join("unallocated-range.bin");
+            if let Err(error) = self.image_content.extract_unallocated_range(
+                &source.case_id,
+                source,
+                range,
+                remaining,
+                &staged_path,
+            ) {
+                warnings = warnings.saturating_add(1);
+                skipped_reasons.push(format!(
+                    "range '{}' could not be materialized: {}",
+                    range.id,
+                    truncate(&error.to_string(), 240)
+                ));
+                let _ = fs::remove_dir_all(&input_directory);
+                continue;
+            }
+            if let Err(error) = set_read_only(&staged_path) {
+                warnings = warnings.saturating_add(1);
+                skipped_reasons.push(format!(
+                    "range '{}' could not be made read-only: {error}",
+                    range.id
+                ));
+                let _ = fs::remove_dir_all(&input_directory);
+                continue;
+            }
+            staged_bytes = staged_bytes.checked_add(range.length).ok_or_else(|| {
+                AppError::BadRequest("unallocated staging byte total overflowed".into())
+            })?;
+            staged.push(StagedInput {
+                input_id: format!("{}:batch-{batch_index:06}:{index}", technique.run.id),
+                worker_run_id: format!("{}:batch-{batch_index:06}", technique.run.id),
+                file_id: parent_file_id,
+                source_path: unallocated_source_path(range),
+                staged_path,
+                companions: Vec::new(),
+                metadata: unallocated_input_metadata(range),
+                derivation_depth: 0,
+                content_sha256: None,
+                ancestry_hashes: Vec::new(),
+            });
+        }
+        Ok(ImageStageOutcome {
+            stage_root,
+            staged,
+            warnings,
+            skipped_reasons,
+            deferred_inputs: Vec::new(),
+        })
+    }
+
+    fn run_deleted_recovery_image_technique(
+        &self,
+        source: &DataSourceRecord,
+        technique: &mut ScheduledTechnique,
+    ) -> TechniqueOutcome {
+        let mut aggregate = TechniqueOutcome::default();
+        let byte_limit = technique_input_byte_limit(
+            technique,
+            self.config
+                .max_technique_stage_bytes
+                .min(self.config.max_derived_bytes),
+        );
+        let candidates = match self.image_content.deleted_file_candidates(
+            &source.case_id,
+            source,
+            self.config
+                .max_technique_inputs
+                .min(self.config.max_derived_files),
+            byte_limit,
+            byte_limit,
+        ) {
+            Ok(candidates) => candidates,
+            Err(error) => {
+                let message = format!(
+                    "Could not enumerate exact deleted regular-file streams: {}",
+                    truncate(&error.to_string(), 1_000)
+                );
+                self.remove_technique_stage_root(source, technique);
+                self.finish_technique(
+                    technique,
+                    "skipped",
+                    "deleted-stream-unavailable",
+                    &message,
+                    None,
+                );
+                aggregate.warnings = 1;
+                aggregate.message = message;
+                return aggregate;
+            }
+        };
+        if candidates.is_empty() {
+            let message =
+                "No unambiguous named deleted regular-file streams fit the bounded recovery policy"
+                    .to_owned();
+            self.remove_technique_stage_root(source, technique);
+            self.finish_technique(technique, "skipped", "no-deleted-streams", &message, None);
+            aggregate.message = message;
+            return aggregate;
+        }
+
+        let stage_root = self
+            .config
+            .data_dir
+            .join("cases")
+            .join(&source.case_id)
+            .join("sources")
+            .join(&source.id)
+            .join("techniques")
+            .join(&technique.run.id)
+            .join("batch-000000");
+        let output_root = stage_root.join("output");
+        if stage_root.exists() {
+            let _ = fs::remove_dir_all(&stage_root);
+        }
+        if let Err(error) = create_private_directory(&output_root) {
+            let message = format!("Could not create deleted recovery output root: {error}");
+            self.remove_technique_stage_root(source, technique);
+            self.finish_technique(
+                technique,
+                "failed",
+                "image-staging-failed",
+                &message,
+                Some(message.clone()),
+            );
+            aggregate.warnings = 1;
+            aggregate.message = message;
+            return aggregate;
+        }
+
+        technique.job.status = "running".into();
+        technique.job.phase = "staging".into();
+        technique.job.total = Some(candidates.len() as u64);
+        technique.job.started_at = Some(now());
+        technique.job.message = format!(
+            "Recovering {} exact deleted regular-file streams through bounded icat -r",
+            candidates.len()
+        );
+        technique.run.status = "running".into();
+        technique.run.started_at = technique.job.started_at.clone();
+        technique.run.message = technique.job.message.clone();
+        self.persist_technique(technique);
+
+        let policy = DeletedSelectionPolicy {
+            max_candidate_bytes: byte_limit,
+            max_candidates: self.config.max_technique_inputs,
+            max_total_bytes: byte_limit,
+            max_path_bytes: 4_096,
+            max_name_bytes: 255,
+        };
+        let mut artifacts = Vec::new();
+        let mut pending = Vec::new();
+        let mut recovered_bytes = 0_u64;
+        let mut warnings = 0_u64;
+        for (index, candidate) in candidates.iter().enumerate() {
+            if self.technique_cancelled(technique) {
+                break;
+            }
+            let request = deleted_selection_request(candidate);
+            let plan = match plan_recovery(&request, &policy) {
+                Ok(plan) => plan,
+                Err(error) => {
+                    warnings = warnings.saturating_add(1);
+                    tracing::warn!(candidate = %candidate.id, error = %error, "deleted recovery plan was rejected");
+                    continue;
+                }
+            };
+            let remaining = byte_limit.saturating_sub(recovered_bytes);
+            if plan.expected_size == 0 || plan.expected_size > remaining {
+                warnings = warnings.saturating_add(1);
+                continue;
+            }
+            let output_path = output_root.join(&plan.output_relative_path);
+            if let Err(error) = self.image_content.extract_deleted_file(
+                &source.case_id,
+                source,
+                candidate,
+                remaining,
+                &output_path,
+            ) {
+                warnings = warnings.saturating_add(1);
+                tracing::warn!(candidate = %candidate.id, error = %error, "deleted stream could not be materialized");
+                continue;
+            }
+            let recovery = match verify_materialized_recovery(
+                &request,
+                &plan,
+                &output_root,
+                &output_path,
+                &policy,
+            ) {
+                Ok(recovery) => recovery,
+                Err(error) => {
+                    warnings = warnings.saturating_add(1);
+                    let _ = fs::remove_file(&output_path);
+                    tracing::warn!(candidate = %candidate.id, error = %error, "materialized deleted stream failed claim verification");
+                    continue;
+                }
+            };
+            if let Err(error) = set_read_only(&output_path) {
+                warnings = warnings.saturating_add(1);
+                let _ = fs::remove_file(&output_path);
+                tracing::warn!(candidate = %candidate.id, error = %error, "recovered deleted stream could not be made read-only");
+                continue;
+            }
+            let input = StagedInput {
+                input_id: format!("{}:batch-000000:{index}", technique.run.id),
+                worker_run_id: format!("{}:batch-000000", technique.run.id),
+                file_id: format!("{}:tsk:{}", source.id, candidate.source_object_id),
+                source_path: candidate.logical_path.clone(),
+                staged_path: output_path.clone(),
+                companions: Vec::new(),
+                metadata: deleted_input_metadata(candidate),
+                derivation_depth: 0,
+                content_sha256: None,
+                ancestry_hashes: Vec::new(),
+            };
+            let frame = json!({
+                "type": "artifact",
+                "input_id": input.input_id,
+                "artifact": recovery.artifact,
+            });
+            if let Err(error) =
+                validate_artifact_payload(&frame, &technique.definition.manifest.outputs)
+            {
+                warnings = warnings.saturating_add(1);
+                let _ = fs::remove_file(&output_path);
+                tracing::warn!(candidate = %candidate.id, error = %error, "deleted recovery artifact failed validation");
+                continue;
+            }
+            let artifact = match normalize_artifact(source, technique, &input, &frame) {
+                Ok(artifact) => artifact,
+                Err(error) => {
+                    warnings = warnings.saturating_add(1);
+                    let _ = fs::remove_file(&output_path);
+                    tracing::warn!(candidate = %candidate.id, error = %error, "deleted recovery artifact could not be normalized");
+                    continue;
+                }
+            };
+            let canonical = match output_path.canonicalize() {
+                Ok(canonical) if canonical.starts_with(&output_root) => canonical,
+                _ => {
+                    warnings = warnings.saturating_add(1);
+                    let _ = fs::remove_file(&output_path);
+                    continue;
+                }
+            };
+            let identity = stable_derived_identity(&[
+                &technique.run.id,
+                &source.id,
+                &candidate.id,
+                &recovery.derived_file.relative_path,
+                &recovery.derived_file.sha256,
+            ]);
+            recovered_bytes = recovered_bytes.saturating_add(recovery.derived_file.size);
+            artifacts.push(artifact);
+            pending.push(PendingDerivedFile {
+                id: format!("relationship-{identity}"),
+                child_file_id: format!("derived-{identity}"),
+                input,
+                claimed_path: canonical,
+                relative_path: recovery.derived_file.relative_path,
+                name: recovery.derived_file.name,
+                relationship: recovery.derived_file.relationship,
+                size: recovery.derived_file.size,
+                sha256: recovery.derived_file.sha256,
+                source_offset: None,
+                source_length: None,
+                metadata: json!({
+                    "relationshipMetadata": recovery.derived_file.relationship_metadata,
+                    "recoveryMethod": "coordinator_tsk_icat_recover_v1",
+                }),
+            });
+        }
+
+        technique.job.warning_count = warnings;
+        technique.run.warning_count = warnings;
+        if self.technique_cancelled(technique) {
+            let _ = fs::remove_dir_all(&stage_root);
+            self.remove_technique_stage_root(source, technique);
+            self.finish_technique(
+                technique,
+                "cancelled",
+                "cancelled",
+                ANALYSIS_CANCELLED,
+                None,
+            );
+            aggregate.warnings = warnings;
+            aggregate.message = ANALYSIS_CANCELLED.into();
+            return aggregate;
+        }
+        if pending.is_empty() {
+            let message = "Deleted records were enumerated, but no exact stream passed materialization and verification".to_owned();
+            let _ = fs::remove_dir_all(&stage_root);
+            self.remove_technique_stage_root(source, technique);
+            self.finish_technique(
+                technique,
+                "failed",
+                "deleted-recovery-failed",
+                &message,
+                Some(message.clone()),
+            );
+            aggregate.warnings = warnings.saturating_add(1);
+            aggregate.message = message;
+            return aggregate;
+        }
+
+        let artifacts_before = technique.run.artifact_count;
+        if let Err(error) = self.flush_artifact_batch(source, technique, &mut artifacts) {
+            let message = format!("Could not commit deleted recovery artifacts: {error}");
+            let _ = fs::remove_dir_all(&stage_root);
+            self.remove_technique_stage_root(source, technique);
+            self.finish_technique(
+                technique,
+                "failed",
+                "failed",
+                &message,
+                Some(message.clone()),
+            );
+            aggregate.warnings = warnings.saturating_add(1);
+            aggregate.message = message;
+            return aggregate;
+        }
+        let derived = match self.commit_derived_files(source, technique, pending) {
+            Ok(derived) => derived,
+            Err(error) => {
+                let message = format!("Could not import recovered deleted files: {error}");
+                let _ = fs::remove_dir_all(&stage_root);
+                self.remove_technique_stage_root(source, technique);
+                self.finish_technique(
+                    technique,
+                    "failed",
+                    "failed",
+                    &message,
+                    Some(message.clone()),
+                );
+                aggregate.warnings = warnings.saturating_add(1);
+                aggregate.message = message;
+                return aggregate;
+            }
+        };
+        let _ = fs::remove_dir_all(&stage_root);
+        self.remove_technique_stage_root(source, technique);
+        technique.job.processed = derived.len() as u64;
+        technique.run.processed = derived.len() as u64;
+        technique.run.warning_count = warnings;
+        technique.run_config.clear_secrets();
+        let committed_artifacts = technique
+            .run
+            .artifact_count
+            .saturating_sub(artifacts_before);
+        let message = format!(
+            "Recovered and imported {} deleted files ({} bytes) and committed {committed_artifacts} artifacts",
+            derived.len(),
+            recovered_bytes
+        );
+        self.finish_technique(technique, "complete", "complete", &message, None);
+        aggregate.processed = derived.len() as u64;
+        aggregate.artifacts = committed_artifacts;
+        aggregate.warnings = warnings;
+        aggregate.message = message;
+        aggregate.derived = derived;
+        aggregate
+    }
+
+    fn remove_technique_stage_root(
+        &self,
+        source: &DataSourceRecord,
+        technique: &ScheduledTechnique,
+    ) {
+        self.remove_technique_stage_root_by_ids(&source.case_id, &source.id, &technique.run.id);
+    }
+
+    fn technique_stage_root_by_ids(&self, case_id: &str, source_id: &str, run_id: &str) -> PathBuf {
+        self
+            .config
+            .data_dir
+            .join("cases")
+            .join(case_id)
+            .join("sources")
+            .join(source_id)
+            .join("techniques")
+            .join(run_id)
+    }
+
+    fn remove_technique_stage_root_by_ids(&self, case_id: &str, source_id: &str, run_id: &str) {
+        let root = self.technique_stage_root_by_ids(case_id, source_id, run_id);
+        if let Err(error) = fs::remove_dir_all(&root)
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            tracing::warn!(path = %root.display(), error = %error, "could not remove technique staging root");
+        }
+    }
+
+    fn resolve_technique_executable(&self, definition: &TechniqueDefinition) -> Option<PathBuf> {
+        resolve_technique_executable(&self.config, definition)
+    }
+
+    fn verify_execution_file_geometry(&self, file: &EvidenceFile) -> AppResult<()> {
+        file.verify_geometry().map_err(|error| map_execution_geometry_error(error, self.execution_light_limit.is_some()))
+    }
+
+    fn check_execution_bytes(&self, bytes: u64) -> AppResult<()> {
+        if self.execution_light_limit.is_some_and(|limit| bytes > limit) {
+            return Err(AppError::Unavailable(LIGHT_BUDGET_CHANGED.into()));
+        }
+        Ok(())
+    }
+
+    fn check_execution_geometry(&self, key: &str, size: u64) -> AppResult<()> {
+        if self.execution_plan.as_ref().is_some_and(|plan| plan.get(key) != Some(&size)) {
+            return Err(AppError::Unavailable(LIGHT_BUDGET_CHANGED.into()));
+        }
+        Ok(())
+    }
+
+    fn check_execution_companions(&self, candidate: &TechniqueCandidate, observed: &HashSet<String>) -> AppResult<()> {
+        let prefix = format!("companion:{}:", candidate.file_id);
+        if self.execution_plan.as_ref().is_some_and(|plan| {
+            plan.keys().any(|key| key.starts_with(&prefix) && !observed.contains(key))
+        }) {
+            return Err(AppError::Unavailable(LIGHT_BUDGET_CHANGED.into()));
+        }
+        Ok(())
+    }
+
+    // Metadata only: at most sixteen primary capabilities and three exact
+    // SQLite siblings per primary. Group discovery and unknown costs are heavy.
+    fn light_materialization_plan(
+        &self,
+        root: Option<&Path>,
+        source: &DataSourceRecord,
+        definition: &TechniqueDefinition,
+        candidates: &VecDeque<TechniqueCandidate>,
+        maximum_inputs: usize,
+    ) -> Option<LightMaterializationPlan> {
+        let id = &definition.manifest.id;
+        if technique_supports_derived_files(id) || id == "org.postmortem.file.type"
+            || id == "org.postmortem.browser.cache" || id == "org.postmortem.windows.usn"
+            || windows_account_secret_technique(id) || electron_secret_technique(id)
+        {
+            return None;
+        }
+        let evidence = match root {
+            Some(path) => Some(EvidenceRoot::open(path, RootOptions::default()).ok()?),
+            None => None,
+        };
+        let mut plan = LightMaterializationPlan { inputs: 0, geometry: HashMap::new() };
+        let mut bytes = 0_u64;
+        for candidate in candidates.iter().take(maximum_inputs.min(LIGHT_EXECUTION_INPUTS)) {
+            if !skip_ordinary_companions(id)
+                && (is_registry_hive_candidate(&candidate.relative_path)
+                    || is_firefox_login_candidate(id, &candidate.relative_path)
+                    || is_firefox_cache2_candidate(id, &candidate.relative_path)
+                    || is_firefox_cache_v1_candidate(id, &candidate.relative_path))
+            {
+                return None;
+            }
+            let mut geometry = HashMap::new();
+            geometry.insert(format!("primary:{}", candidate.file_id), candidate.size);
+            let mut cost = materialization_prefix_bytes(id).map_or(candidate.size, |limit| candidate.size.min(limit));
+            if let Some(path) = &candidate.content_path {
+                // Full derived copies use the same bounded owned-handle reader
+                // as prefix staging. Larger/unknown materializations are heavy.
+                if materialization_prefix_bytes(id).is_none() && candidate.size > FILE_TYPE_PREFIX_BYTES { return None; }
+                let (_, metadata) = validate_derived_content_path(&self.config.data_dir, source, path).ok()?;
+                if metadata.len() != candidate.size { return None; }
+            } else if let Some(evidence) = &evidence {
+                let parent = open_staging_parent(evidence, &candidate.relative_path).ok()?;
+                let basename = candidate.relative_path.file_name()?;
+                let primary = open_staging_child(evidence, parent.as_ref(), basename).ok()?;
+                primary.verify_geometry().ok()?;
+                if primary.len() != candidate.size { return None; }
+                if !skip_ordinary_companions(id) {
+                    for suffix in ["-wal", "-shm", "-journal"] {
+                        let mut name = basename.to_os_string();
+                        name.push(suffix);
+                        let companion = match open_staging_child(evidence, parent.as_ref(), &name) {
+                            Ok(file) => file,
+                            Err(EvidenceError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => continue,
+                            Err(_) => return None,
+                        };
+                        companion.verify_geometry().ok()?;
+                        cost = cost.checked_add(companion.len())?;
+                        geometry.insert(format!("companion:{}:{}", candidate.file_id, name.to_string_lossy()), companion.len());
+                    }
+                }
+            } else if !skip_ordinary_companions(id) {
+                let companions = self.image_content.sqlite_companions(&source.case_id, source, &candidate.file_id).ok()?;
+                if companions.len() > 3 { return None; }
+                for companion in companions {
+                    cost = cost.checked_add(companion.size)?;
+                    geometry.insert(format!("companion:{}:{}", candidate.file_id, companion.file_id), companion.size);
+                }
+            }
+            let next = bytes.checked_add(cost)?;
+            if next > LIGHT_EXECUTION_BYTES { break; }
+            bytes = next;
+            plan.geometry.extend(geometry);
+            plan.inputs += 1;
+        }
+        if let Some(evidence) = evidence { evidence.verify_root().ok()?; }
+        (plan.inputs > 0).then_some(plan)
+    }
+
+    #[cfg(test)]
+    fn stage_technique_inputs(
+        &self, root: &Path, source: &DataSourceRecord, technique: &ScheduledTechnique,
+        candidates: &[TechniqueCandidate], batch_index: usize,
+    ) -> AppResult<(PathBuf, Vec<StagedInput>, u64)> {
+        let stage = self.stage_technique_inputs_execution(root, source, technique, candidates, batch_index)?;
+        Ok((stage.stage_root, stage.staged, stage.warnings))
+    }
+
+    fn stage_technique_inputs_execution(
+        &self,
+        root: &Path,
+        source: &DataSourceRecord,
+        technique: &ScheduledTechnique,
+        candidates: &[TechniqueCandidate],
+        batch_index: usize,
+    ) -> AppResult<ImageStageOutcome> {
+        // Pin once for the whole batch. A source pathname may be replaced while
+        // workers are preparing inputs; never reopen evidence by pathname.
+        let evidence_root =
+            EvidenceRoot::open(root, RootOptions::default()).map_err(map_staging_evidence_error)?;
+        if evidence_root.path() != root {
+            return Err(AppError::Conflict(
+                "the evidence root changed before technique staging".into(),
+            ));
+        }
+        let stage_root = self
+            .config
+            .data_dir
+            .join("cases")
+            .join(&source.case_id)
+            .join("sources")
+            .join(&source.id)
+            .join("techniques")
+            .join(&technique.run.id)
+            .join(format!("batch-{batch_index:06}"));
+        if stage_root.exists() {
+            fs::remove_dir_all(&stage_root)?;
+        }
+        fs::create_dir_all(&stage_root)?;
+        let mut staged = Vec::with_capacity(candidates.len());
+        let mut staged_bytes = 0_u64;
+        let mut warnings = 0_u64;
+        let mut skipped_reasons = Vec::new();
+        let byte_limit =
+            technique_input_byte_limit(technique, self.config.max_technique_stage_bytes);
+        let prefix_bytes = materialization_prefix_bytes(&technique.definition.manifest.id);
+        let mut deferred_inputs = Vec::new();
+        'inputs: for (index, candidate) in candidates.iter().enumerate() {
+            if self.technique_cancelled(technique) {
+                return Err(AppError::Unavailable(ANALYSIS_CANCELLED.into()));
+            }
+            let candidate_start_bytes = staged_bytes;
+            let (resolved, parent, original, size) = if let Some(content_path) =
+                &candidate.content_path
+            {
+                match validate_derived_content_path(&self.config.data_dir, source, content_path) {
+                    Ok((resolved, metadata)) => (Some(resolved), None, None, metadata.len()),
+                    Err(error) => {
+                        warnings += 1;
+                        tracing::warn!(file_id = %candidate.file_id, error = %error, "derived content failed staging validation");
+                        continue;
+                    }
+                }
+            } else {
+                let parent = match open_staging_parent(&evidence_root, &candidate.relative_path) {
+                    Ok(parent) => parent,
+                    Err(error) => {
+                        warnings += 1;
+                        tracing::warn!(file_id = %candidate.file_id, error = %error, "original evidence parent could not be opened");
+                        continue;
+                    }
+                };
+                let original = match open_staging_child(
+                    &evidence_root,
+                    parent.as_ref(),
+                    candidate.relative_path.file_name().unwrap_or_default(),
+                ) {
+                    Ok(original) => original,
+                    Err(error) => {
+                        warnings += 1;
+                        tracing::warn!(file_id = %candidate.file_id, error = %error, "original evidence file could not be opened");
+                        continue;
+                    }
+                };
+                let size = original.len();
+                (None, parent, Some(original), size)
+            };
+            if size != candidate.size {
+                warnings += 1;
+                continue;
+            }
+            self.check_execution_geometry(&format!("primary:{}", candidate.file_id), size)?;
+            let materialized_size = prefix_bytes.map_or(size, |limit| size.min(limit));
+            let next_bytes = match staged_bytes.checked_add(materialized_size) {
+                Some(value) if value <= byte_limit
+                    && (!self.execution_mode || staged.is_empty() || value <= EXECUTION_QUANTUM_BYTES) => value,
+                _ if self.execution_mode && !staged.is_empty() => {
+                    deferred_inputs.extend_from_slice(&candidates[index..]);
+                    break;
+                }
+                _ => { warnings += 1; continue; }
+            };
+            self.check_execution_bytes(next_bytes)?;
+            let input_directory = stage_root.join(format!("input-{index:06}"));
+            fs::create_dir_all(&input_directory)?;
+            let cache2_group = is_firefox_cache2_candidate(
+                &technique.definition.manifest.id,
+                &candidate.relative_path,
+            );
+            let cache_v1_group = is_firefox_cache_v1_candidate(
+                &technique.definition.manifest.id,
+                &candidate.relative_path,
+            );
+            let grouped_cache = cache2_group || cache_v1_group;
+            let staged_path = if technique.definition.manifest.id == "org.postmortem.windows.usn" {
+                // Preserve the exact ADS source path in protocol metadata, but
+                // use a portable staging name because `:` is invalid on Windows.
+                input_directory.join("UsnJrnl-J.bin")
+            } else if cache2_group {
+                let cache_root = input_directory.join("cache2");
+                fs::create_dir_all(cache_root.join("entries"))?;
+                cache_root.join("index")
+            } else if cache_v1_group {
+                let cache_root = input_directory.join("Cache");
+                fs::create_dir_all(&cache_root)?;
+                cache_root.join("_CACHE_MAP_")
+            } else {
+                input_directory.join(safe_basename(&candidate.relative_path)?)
+            };
+            if let Some(original) = &original {
+                if prefix_bytes.is_some() {
+                    copy_staging_evidence_prefix_checked(
+                        &evidence_root, original, candidate.size, materialized_size, &staged_path,
+                        self.execution_light_limit.is_some(),
+                    )?;
+                } else {
+                    self.verify_execution_file_geometry(original)?;
+                    copy_staging_evidence(&evidence_root, original, &staged_path)?;
+                    self.verify_execution_file_geometry(original)?;
+                }
+            } else if prefix_bytes.is_some() {
+                stage_derived_prefix(
+                    &self.config.data_dir, source,
+                    candidate.content_path.as_deref().expect("derived content path"),
+                    candidate.size, materialized_size, &staged_path,
+                )?;
+            } else if self.execution_light_limit.is_some() {
+                stage_derived_prefix(&self.config.data_dir, source,
+                    candidate.content_path.as_deref().expect("derived content path"),
+                    candidate.size, candidate.size, &staged_path)?;
+            } else {
+                // Derived content has a separate coordinator-owned backing policy.
+                fs::copy(
+                    resolved.as_ref().expect("derived content path"),
+                    &staged_path,
+                )?;
+            }
+            set_read_only(&staged_path)?;
+            staged_bytes = next_bytes;
+
+            let mut companions = Vec::new();
+            let mut observed_companions = HashSet::new();
+            if !skip_ordinary_companions(&technique.definition.manifest.id)
+                && !grouped_cache
+                && technique.definition.manifest.id != "org.postmortem.windows.usn"
+                && original.is_some()
+            {
+                let basename = candidate.relative_path.file_name().ok_or_else(|| {
+                    AppError::BadRequest("technique input has no basename".into())
+                })?;
+                for suffix in ["-wal", "-shm", "-journal"] {
+                    let mut companion_name = basename.to_os_string();
+                    companion_name.push(suffix);
+                    let companion = match open_staging_child(
+                        &evidence_root,
+                        parent.as_ref(),
+                        &companion_name,
+                    ) {
+                        Ok(companion) => companion,
+                        Err(EvidenceError::Io { source, .. })
+                            if source.kind() == std::io::ErrorKind::NotFound =>
+                        {
+                            continue;
+                        }
+                        Err(error) => {
+                            warnings += 1;
+                            tracing::warn!(error = %error, "SQLite companion could not be opened");
+                            continue;
+                        }
+                    };
+                    let key = format!("companion:{}:{}", candidate.file_id, companion_name.to_string_lossy());
+                    self.check_execution_geometry(&key, companion.len())?;
+                    observed_companions.insert(key);
+                    let Some(next) = staged_bytes.checked_add(companion.len()) else {
+                        return Err(AppError::Unavailable(LIGHT_BUDGET_CHANGED.into()));
+                    };
+                    if next > byte_limit || (self.execution_mode && !staged.is_empty() && next > EXECUTION_QUANTUM_BYTES) {
+                        if self.execution_mode && !staged.is_empty() {
+                            let _ = fs::remove_dir_all(&input_directory);
+                            deferred_inputs.extend_from_slice(&candidates[index..]);
+                            break 'inputs;
+                        }
+                        warnings += 1;
+                        continue;
+                    }
+                    self.check_execution_bytes(next)?;
+                    let companion_target = input_directory.join(&companion_name);
+                    self.verify_execution_file_geometry(&companion)?;
+                    copy_staging_evidence(&evidence_root, &companion, &companion_target)?;
+                    self.verify_execution_file_geometry(&companion)?;
+                    set_read_only(&companion_target)?;
+                    staged_bytes = next;
+                    companions.push(companion_target);
+                }
+            }
+            self.check_execution_companions(candidate, &observed_companions)?;
+
+            let mut input_metadata = base_input_metadata(candidate);
+            if prefix_bytes.is_some() {
+                input_metadata.insert("materialization".into(), json!({
+                    "kind": "prefix", "offset": 0, "length": materialized_size,
+                    "logical_size": candidate.size,
+                }));
+            }
+            if electron_secret_technique(&technique.definition.manifest.id) {
+                if candidate.content_path.is_some() {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "{} is derived evidence and cannot be paired with an exact Electron profile",
+                        candidate.relative_path.display()
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                match self.stage_directory_electron_profile_companions(
+                    &evidence_root,
+                    &candidate.relative_path,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                ) {
+                    Ok((profile_companions, source_paths, profile_path, app)) => {
+                        companions.extend(profile_companions);
+                        input_metadata.insert(
+                            "companion_source_paths".into(),
+                            serde_json::Value::Object(source_paths),
+                        );
+                        input_metadata.insert("profile_path".into(), json!(profile_path));
+                        input_metadata.insert("electron_app".into(), json!(app));
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        tracing::warn!(file_id = %candidate.file_id, error = %error, "Electron profile group could not be staged");
+                        skipped_reasons.push(format!(
+                            "Electron profile group for {} could not be staged: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if windows_account_secret_technique(&technique.definition.manifest.id) {
+                if candidate.content_path.is_some() {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "{} is derived evidence and cannot be paired with same-directory SAM/SYSTEM hives",
+                        candidate.relative_path.display()
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                match self.stage_directory_windows_account_secret_hives(
+                    &evidence_root,
+                    parent.as_ref(),
+                    &candidate.relative_path,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                ) {
+                    Ok((hive_companions, source_paths)) => {
+                        companions.extend(hive_companions);
+                        input_metadata.insert(
+                            "windows_account_secret_hive_source_paths".into(),
+                            serde_json::Value::Object(source_paths),
+                        );
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        tracing::warn!(
+                            file_id = %candidate.file_id,
+                            error = %error,
+                            "Windows account-secret directory hive set could not be staged"
+                        );
+                        skipped_reasons.push(format!(
+                            "Windows account-secret hive set for {} could not be staged: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if !skip_ordinary_companions(&technique.definition.manifest.id)
+                && is_registry_hive_candidate(&candidate.relative_path)
+                && candidate.content_path.is_none()
+            {
+                match self.stage_directory_registry_transaction_logs(
+                    &evidence_root,
+                    parent.as_ref(),
+                    &candidate.relative_path,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                ) {
+                    Ok((registry_companions, source_paths)) => {
+                        companions.extend(registry_companions);
+                        if !source_paths.is_empty() {
+                            input_metadata.insert(
+                                "registry_transaction_log_source_paths".into(),
+                                serde_json::Value::Object(source_paths),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        tracing::warn!(file_id = %candidate.file_id, error = %error, "registry transaction logs could not be staged");
+                    }
+                }
+            }
+            if is_firefox_login_candidate(
+                &technique.definition.manifest.id,
+                &candidate.relative_path,
+            ) && candidate.content_path.is_none()
+            {
+                match self.stage_directory_firefox_login_companions(
+                    &evidence_root,
+                    parent.as_ref(),
+                    &candidate.relative_path,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                ) {
+                    Ok((login_companions, source_paths)) => {
+                        companions.extend(login_companions);
+                        input_metadata.insert(
+                            "companion_source_paths".into(),
+                            serde_json::Value::Object(source_paths),
+                        );
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        tracing::warn!(file_id = %candidate.file_id, error = %error, "Firefox login companions could not be staged");
+                    }
+                }
+            }
+            if cache2_group {
+                match self.stage_directory_firefox_cache2_group(
+                    &evidence_root,
+                    parent.as_ref(),
+                    candidate,
+                    &staged_path,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                ) {
+                    Ok((cache_companions, cache_group)) => {
+                        companions = cache_companions;
+                        input_metadata.insert("basename".into(), json!("index"));
+                        input_metadata.insert("cacheGroup".into(), cache_group);
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        tracing::warn!(file_id = %candidate.file_id, error = %error, "Firefox cache2 group could not be staged");
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if cache_v1_group {
+                match self.stage_directory_firefox_cache_v1_group(
+                    &evidence_root,
+                    parent.as_ref(),
+                    candidate,
+                    &staged_path,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                ) {
+                    Ok((cache_companions, cache_group)) => {
+                        companions = cache_companions;
+                        input_metadata.insert("basename".into(), json!("_CACHE_MAP_"));
+                        input_metadata.insert("cacheGroup".into(), cache_group);
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        tracing::warn!(file_id = %candidate.file_id, error = %error, "Firefox Cache v1 group could not be staged");
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if self.execution_mode && !staged.is_empty() && staged_bytes > EXECUTION_QUANTUM_BYTES {
+                let _ = fs::remove_dir_all(&input_directory);
+                deferred_inputs.extend_from_slice(&candidates[index..]);
+                break;
+            }
+            staged.push(StagedInput {
+                input_id: format!("{}:batch-{batch_index:06}:{index}", technique.run.id),
+                worker_run_id: format!("{}:batch-{batch_index:06}", technique.run.id),
+                file_id: candidate.file_id.clone(),
+                source_path: candidate.relative_path.to_string_lossy().replace('\\', "/"),
+                staged_path,
+                companions,
+                metadata: input_metadata,
+                derivation_depth: candidate.derivation_depth,
+                content_sha256: candidate.content_sha256.clone(),
+                ancestry_hashes: candidate.ancestry_hashes.clone(),
+            });
+        }
+        evidence_root
+            .verify_root()
+            .map_err(map_staging_evidence_error)?;
+        Ok(ImageStageOutcome { stage_root, staged, warnings, skipped_reasons, deferred_inputs })
+    }
+
+    fn stage_directory_electron_profile_companions(
+        &self,
+        root: &EvidenceRoot,
+        primary: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<(
+        Vec<PathBuf>,
+        serde_json::Map<String, serde_json::Value>,
+        String,
+        &'static str,
+    )> {
+        let spec = electron_profile_spec(primary, Some(root.path())).ok_or_else(|| {
+            AppError::BadRequest(
+                "Electron secret input is not a supported profile-store primary".into(),
+            )
+        })?;
+        let profile = open_evidence_relative_dir(root, &spec.profile_root)?;
+        let (local_state_name, local_state) =
+            unique_evidence_file(root, profile.as_ref(), "Local State", true)?
+                .expect("required Electron Local State");
+        if local_state.len() > 1024 * 1024 {
+            return Err(AppError::PayloadTooLarge(
+                "Electron Local State exceeds the 1 MiB staging limit".into(),
+            ));
+        }
+        let mut selected = vec![(
+            "Local State".to_owned(),
+            spec.profile_root.join(local_state_name),
+            local_state,
+        )];
+
+        match spec.kind {
+            ElectronInputKind::Cookies | ElectronInputKind::Logins => {
+                let parent = open_staging_parent(root, primary)?;
+                let basename = primary
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .ok_or_else(|| {
+                        AppError::BadRequest(
+                            "Electron SQLite primary has no UTF-8 basename".into(),
+                        )
+                    })?;
+                let wal_name = format!("{basename}-wal");
+                let shm_name = format!("{basename}-shm");
+                let wal = unique_evidence_file(root, parent.as_ref(), &wal_name, false)?;
+                let shm = unique_evidence_file(root, parent.as_ref(), &shm_name, false)?;
+                if shm.is_some() && wal.is_none() {
+                    return Err(AppError::Conflict(
+                        "Electron SQLite profile contains SHM without its WAL".into(),
+                    ));
+                }
+                let source_parent = primary.parent().unwrap_or(Path::new(""));
+                if let Some((name, file)) = wal {
+                    selected.push((
+                        name.to_string_lossy().into_owned(),
+                        source_parent.join(&name),
+                        file,
+                    ));
+                }
+                if let Some((name, file)) = shm {
+                    selected.push((
+                        name.to_string_lossy().into_owned(),
+                        source_parent.join(&name),
+                        file,
+                    ));
+                }
+            }
+            ElectronInputKind::LevelDb => {
+                let leveldb_parent = open_staging_parent(root, primary)?;
+                let entries = staging_entries(root, leveldb_parent.as_ref())?;
+                let mut names = HashMap::<String, Vec<std::ffi::OsString>>::new();
+                for entry in entries {
+                    let name = entry.name().to_string_lossy().into_owned();
+                    names
+                        .entry(name.to_ascii_lowercase())
+                        .or_default()
+                        .push(entry.name().to_os_string());
+                }
+                if names.values().any(|matches| matches.len() != 1) {
+                    return Err(AppError::Conflict(
+                        "Electron LevelDB directory contains case-colliding members".into(),
+                    ));
+                }
+                if names.len() > 4_101 {
+                    return Err(AppError::PayloadTooLarge(
+                        "Electron LevelDB group exceeds its bounded member count".into(),
+                    ));
+                }
+                let current_name = names
+                    .remove("current")
+                    .and_then(|mut matches| matches.pop())
+                    .ok_or_else(|| {
+                        AppError::Conflict(
+                            "Electron LevelDB group is missing its exact CURRENT file".into(),
+                        )
+                    })?;
+                if !current_name
+                    .to_string_lossy()
+                    .eq_ignore_ascii_case(&primary.file_name().unwrap_or_default().to_string_lossy())
+                {
+                    return Err(AppError::Conflict(
+                        "Electron LevelDB CURRENT identity did not match the selected primary"
+                            .into(),
+                    ));
+                }
+                let current = open_staging_child(root, leveldb_parent.as_ref(), &current_name)
+                    .map_err(map_staging_evidence_error)?;
+                if current.len() > 4096 {
+                    return Err(AppError::PayloadTooLarge(
+                        "Electron LevelDB CURRENT exceeds 4096 bytes".into(),
+                    ));
+                }
+                let current_bytes = current
+                    .read_at(0, current.len() as usize)
+                    .map_err(map_staging_evidence_error)?;
+                let manifest = std::str::from_utf8(&current_bytes)
+                    .map_err(|_| {
+                        AppError::Conflict("Electron LevelDB CURRENT is not UTF-8".into())
+                    })?
+                    .trim();
+                if !manifest.starts_with("MANIFEST-")
+                    || manifest.len() > 64
+                    || !manifest[9..].bytes().all(|byte| byte.is_ascii_digit())
+                {
+                    return Err(AppError::Conflict(
+                        "Electron LevelDB CURRENT does not name a bounded MANIFEST-N".into(),
+                    ));
+                }
+                let manifest_name = names
+                    .remove(&manifest.to_ascii_lowercase())
+                    .and_then(|mut matches| matches.pop())
+                    .ok_or_else(|| {
+                        AppError::Conflict(
+                            "Electron LevelDB CURRENT manifest is missing from the profile"
+                                .into(),
+                        )
+                    })?;
+                let manifest_file =
+                    open_staging_child(root, leveldb_parent.as_ref(), &manifest_name)
+                        .map_err(map_staging_evidence_error)?;
+                let leveldb_root = primary.parent().unwrap_or(Path::new(""));
+                selected.push((
+                    manifest_name.to_string_lossy().into_owned(),
+                    leveldb_root.join(&manifest_name),
+                    manifest_file,
+                ));
+                let mut data_members = 0_usize;
+                let mut remaining = names.into_iter().collect::<Vec<_>>();
+                remaining.sort_by(|left, right| left.0.cmp(&right.0));
+                for (normalized, mut matches) in remaining {
+                    let name = matches.pop().expect("one LevelDB member");
+                    let allowed_control = matches!(normalized.as_str(), "log" | "log.old" | "lock");
+                    let allowed_data = normalized.ends_with(".log")
+                        || normalized.ends_with(".ldb")
+                        || normalized.ends_with(".sst");
+                    if !allowed_control && !allowed_data {
+                        return Err(AppError::Conflict(format!(
+                            "Electron LevelDB group contains unknown member '{}'",
+                            name.to_string_lossy()
+                        )));
+                    }
+                    let file = open_staging_child(root, leveldb_parent.as_ref(), &name)
+                        .map_err(map_staging_evidence_error)?;
+                    if allowed_data {
+                        data_members += 1;
+                    }
+                    selected.push((
+                        name.to_string_lossy().into_owned(),
+                        leveldb_root.join(&name),
+                        file,
+                    ));
+                }
+                if data_members == 0 {
+                    return Err(AppError::Conflict(
+                        "Electron LevelDB group contains no .log/.ldb/.sst data members".into(),
+                    ));
+                }
+                if data_members > 4_096 {
+                    return Err(AppError::PayloadTooLarge(
+                        "Electron LevelDB group exceeds the 4096-data-member limit".into(),
+                    ));
+                }
+            }
+            ElectronInputKind::SignalConfig => {
+                let (sql_name, sql) = unique_evidence_dir(root, profile.as_ref(), "sql", true)?
+                    .expect("required Signal sql directory");
+                let (db_name, db) = unique_evidence_file(root, Some(&sql), "db.sqlite", true)?
+                    .expect("required Signal database");
+                let wal = unique_evidence_file(root, Some(&sql), "db.sqlite-wal", false)?;
+                let shm = unique_evidence_file(root, Some(&sql), "db.sqlite-shm", false)?;
+                if shm.is_some() && wal.is_none() {
+                    return Err(AppError::Conflict(
+                        "Signal SQLCipher profile contains SHM without its WAL".into(),
+                    ));
+                }
+                let sql_source = spec.profile_root.join(&sql_name);
+                selected.push((
+                    "db.sqlite".into(),
+                    sql_source.join(&db_name),
+                    db,
+                ));
+                if let Some((name, file)) = wal {
+                    selected.push((
+                        "db.sqlite-wal".into(),
+                        sql_source.join(name),
+                        file,
+                    ));
+                }
+                if let Some((name, file)) = shm {
+                    selected.push((
+                        "db.sqlite-shm".into(),
+                        sql_source.join(name),
+                        file,
+                    ));
+                }
+            }
+        }
+
+        let mut flattened = BTreeSet::new();
+        let mut total = *staged_bytes;
+        for (name, _, file) in &selected {
+            if !flattened.insert(name.to_ascii_lowercase()) {
+                return Err(AppError::Conflict(
+                    "Electron profile companions have case-colliding flattened basenames".into(),
+                ));
+            }
+            total = total.checked_add(file.len()).ok_or_else(|| {
+                AppError::BadRequest("Electron profile staging byte total overflowed".into())
+            })?;
+        }
+        if total > byte_limit {
+            return Err(AppError::Unavailable(format!(
+                "Electron profile group exceeds the {byte_limit}-byte staging limit"
+            )));
+        }
+        self.check_execution_bytes(total)?;
+        let mut companions = Vec::with_capacity(selected.len());
+        let mut source_paths = serde_json::Map::new();
+        for (name, source_path, file) in selected {
+            let target = input_directory.join(&name);
+            self.verify_execution_file_geometry(&file)?;
+            copy_staging_evidence(root, &file, &target)?;
+            self.verify_execution_file_geometry(&file)?;
+            set_read_only(&target)?;
+            source_paths.insert(
+                name,
+                json!(source_path.to_string_lossy().replace('\\', "/")),
+            );
+            companions.push(target);
+        }
+        *staged_bytes = total;
+        Ok((
+            companions,
+            source_paths,
+            evidence_path(&spec.profile_root),
+            spec.app,
+        ))
+    }
+
+    fn stage_directory_windows_account_secret_hives(
+        &self,
+        root: &EvidenceRoot,
+        parent: Option<&EvidenceDirectory>,
+        primary: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        let primary_name = primary
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| {
+                AppError::BadRequest(
+                    "Windows account-secret SAM input has no UTF-8 basename".into(),
+                )
+            })?;
+        let primary_key = primary_name.to_ascii_lowercase();
+        let suffix = match primary_key.as_str() {
+            "sam" => "",
+            "sam.bak" => ".bak",
+            _ => {
+                return Err(AppError::BadRequest(
+                    "Windows account-secret input is not SAM or SAM.bak".into(),
+                ));
+            }
+        };
+        let system_key = format!("system{suffix}");
+        let security_key = format!("security{suffix}");
+        let relevant = [
+            primary_key.clone(),
+            system_key.clone(),
+            security_key.clone(),
+            format!("{primary_key}.log1"),
+            format!("{primary_key}.log2"),
+            format!("{system_key}.log1"),
+            format!("{system_key}.log2"),
+            format!("{security_key}.log1"),
+            format!("{security_key}.log2"),
+        ];
+        let mut available: HashMap<String, Vec<std::ffi::OsString>> = HashMap::new();
+        for entry in staging_entries(root, parent)? {
+            let Some(name) = entry.name().to_str() else {
+                continue;
+            };
+            let normalized = name.to_ascii_lowercase();
+            if relevant.contains(&normalized) {
+                available
+                    .entry(normalized)
+                    .or_default()
+                    .push(entry.name().to_os_string());
+            }
+        }
+        let primary_matches = available.remove(&primary_key).unwrap_or_default();
+        if primary_matches.len() != 1 {
+            return Err(AppError::Conflict(format!(
+                "Windows account-secret {primary_name} input is ambiguous in its evidence directory"
+            )));
+        }
+        let system_matches = available.remove(&system_key).unwrap_or_default();
+        if system_matches.len() != 1 {
+            return Err(AppError::Conflict(format!(
+                "Windows account-secret {primary_name} input requires exactly one same-directory SYSTEM{suffix} hive"
+            )));
+        }
+        let security_matches = available.remove(&security_key).unwrap_or_default();
+        if security_matches.len() > 1 {
+            return Err(AppError::Conflict(format!(
+                "Windows account-secret {primary_name} input has ambiguous same-directory SECURITY{suffix} hives"
+            )));
+        }
+
+        let mut selected_names = vec![
+            system_matches
+                .into_iter()
+                .next()
+                .expect("one SYSTEM variant"),
+        ];
+        let has_security = !security_matches.is_empty();
+        selected_names.extend(security_matches);
+        for key in [
+            format!("{primary_key}.log1"),
+            format!("{primary_key}.log2"),
+            format!("{system_key}.log1"),
+            format!("{system_key}.log2"),
+        ] {
+            let matches = available.remove(&key).unwrap_or_default();
+            if matches.len() > 1 {
+                return Err(AppError::Conflict(format!(
+                    "Windows account-secret {primary_name} input has ambiguous same-directory {key} companions"
+                )));
+            }
+            selected_names.extend(matches);
+        }
+        if has_security {
+            for key in [
+                format!("{security_key}.log1"),
+                format!("{security_key}.log2"),
+            ] {
+                let matches = available.remove(&key).unwrap_or_default();
+                if matches.len() > 1 {
+                    return Err(AppError::Conflict(format!(
+                        "Windows account-secret {primary_name} input has ambiguous same-directory {key} companions"
+                    )));
+                }
+                selected_names.extend(matches);
+            }
+        }
+
+        let mut total = *staged_bytes;
+        let mut selected = Vec::with_capacity(selected_names.len());
+        for name in selected_names {
+            let safe_name = safe_basename(Path::new(&name))?;
+            let file = open_staging_child(root, parent, &name)
+                .map_err(map_staging_evidence_error)?;
+            self.verify_execution_file_geometry(&file)?;
+            total = total.checked_add(file.len()).ok_or_else(|| {
+                AppError::BadRequest(
+                    "Windows account-secret hive-set byte total overflowed".into(),
+                )
+            })?;
+            selected.push((safe_name, name, file));
+        }
+        if total > byte_limit {
+            return Err(AppError::Unavailable(format!(
+                "Windows account-secret hive set exceeds the {byte_limit}-byte staging limit"
+            )));
+        }
+        self.check_execution_bytes(total)?;
+
+        let mut companions = Vec::with_capacity(selected.len());
+        let mut source_paths = serde_json::Map::new();
+        source_paths.insert(
+            primary_name.to_owned(),
+            json!(primary.to_string_lossy().replace('\\', "/")),
+        );
+        for (safe_name, source_name, file) in selected {
+            let target = input_directory.join(&safe_name);
+            self.verify_execution_file_geometry(&file)?;
+            copy_staging_evidence(root, &file, &target)?;
+            self.verify_execution_file_geometry(&file)?;
+            set_read_only(&target)?;
+            let relative = primary
+                .parent()
+                .unwrap_or(Path::new(""))
+                .join(&source_name)
+                .to_string_lossy()
+                .replace('\\', "/");
+            source_paths.insert(
+                source_name.to_string_lossy().into_owned(),
+                json!(relative),
+            );
+            companions.push(target);
+        }
+        *staged_bytes = total;
+        Ok((companions, source_paths))
+    }
+
+    fn stage_directory_registry_transaction_logs(
+        &self,
+        root: &EvidenceRoot,
+        parent: Option<&EvidenceDirectory>,
+        primary: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        let primary_name = primary
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| {
+                AppError::BadRequest("registry hive input has no UTF-8 basename".into())
+            })?;
+        if !is_registry_hive_basename(primary_name) {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        }
+        let mut available = HashMap::new();
+        for entry in staging_entries(root, parent)? {
+            available
+                .entry(entry.name().to_string_lossy().to_ascii_lowercase())
+                .or_insert_with(|| entry.name().to_os_string());
+        }
+        let mut companions = Vec::new();
+        let mut source_paths = serde_json::Map::new();
+        for suffix in [".log1", ".log2"] {
+            let wanted = format!("{}{suffix}", primary_name.to_ascii_lowercase());
+            let Some(name) = available.remove(&wanted) else {
+                continue;
+            };
+            let file =
+                open_staging_child(root, parent, &name).map_err(map_staging_evidence_error)?;
+            let Some(next) = staged_bytes.checked_add(file.len()) else {
+                continue;
+            };
+            if next > byte_limit {
+                continue;
+            }
+            let target = input_directory.join(&name);
+            copy_staging_evidence(root, &file, &target)?;
+            set_read_only(&target)?;
+            *staged_bytes = next;
+            let relative = primary
+                .parent()
+                .unwrap_or(Path::new(""))
+                .join(&name)
+                .to_string_lossy()
+                .replace('\\', "/");
+            source_paths.insert(
+                target.file_name().unwrap().to_string_lossy().into_owned(),
+                json!(relative),
+            );
+            companions.push(target);
+        }
+        Ok((companions, source_paths))
+    }
+
+    fn stage_directory_firefox_login_companions(
+        &self,
+        root: &EvidenceRoot,
+        parent: Option<&EvidenceDirectory>,
+        primary: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        let primary_parent = primary.parent().ok_or_else(|| {
+            AppError::BadRequest("Firefox login input has no profile directory".into())
+        })?;
+        let relevant = ["key4.db", "key3.db", "key4.db-wal", "key4.db-shm"];
+        let mut available: HashMap<String, Vec<std::ffi::OsString>> = HashMap::new();
+        for entry in staging_entries(root, parent)? {
+            let Some(name) = entry.name().to_str() else {
+                continue;
+            };
+            let normalized = name.to_ascii_lowercase();
+            if relevant.contains(&normalized.as_str()) {
+                available
+                    .entry(normalized)
+                    .or_default()
+                    .push(entry.name().to_os_string());
+            }
+        }
+        for key_name in ["key4.db", "key3.db"] {
+            if available.get(key_name).is_some_and(|matches| matches.len() > 1) {
+                return Err(AppError::Conflict(format!(
+                    "Firefox login input has ambiguous same-profile {key_name} companions"
+                )));
+            }
+        }
+        let key_name = if available.get("key4.db").is_some_and(|matches| matches.len() == 1) {
+            "key4.db"
+        } else if available.get("key3.db").is_some_and(|matches| matches.len() == 1) {
+            "key3.db"
+        } else {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        };
+        let mut wanted = vec![key_name.to_owned()];
+        if key_name == "key4.db" {
+            for companion_name in ["key4.db-wal", "key4.db-shm"] {
+                if available
+                    .get(companion_name)
+                    .is_some_and(|matches| matches.len() > 1)
+                {
+                    return Err(AppError::Conflict(format!(
+                        "Firefox login input has ambiguous same-profile {companion_name} companions"
+                    )));
+                }
+                wanted.push(companion_name.into());
+            }
+        }
+        let mut companions = Vec::new();
+        let mut source_paths = serde_json::Map::new();
+        for name in wanted {
+            let Some(source_name) = available.remove(&name).and_then(|mut matches| matches.pop())
+            else {
+                continue;
+            };
+            let file = open_staging_child(root, parent, &source_name)
+                .map_err(map_staging_evidence_error)?;
+            let Some(next) = staged_bytes.checked_add(file.len()) else {
+                return Err(AppError::BadRequest(
+                    "Firefox login companion byte total overflowed".into(),
+                ));
+            };
+            if next > byte_limit {
+                return Err(AppError::Unavailable(format!(
+                    "Firefox login companions exceed the {byte_limit}-byte staging limit"
+                )));
+            }
+            let target = input_directory.join(&name);
+            copy_staging_evidence(root, &file, &target)?;
+            set_read_only(&target)?;
+            *staged_bytes = next;
+            companions.push(target);
+            let relative = primary_parent
+                .join(&source_name)
+                .to_string_lossy()
+                .replace('\\', "/");
+            source_paths.insert(name, json!(relative));
+        }
+        Ok((companions, source_paths))
+    }
+
+    fn stage_directory_firefox_cache2_group(
+        &self,
+        root: &EvidenceRoot,
+        parent: Option<&EvidenceDirectory>,
+        candidate: &TechniqueCandidate,
+        staged_index: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Value)> {
+        let cache_root = candidate
+            .relative_path
+            .parent()
+            .ok_or_else(|| AppError::BadRequest("Firefox cache2 index has no cache root".into()))?;
+        let entries_relative = cache_root.join("entries");
+        let entries = open_staging_dir(root, parent, "entries".as_ref())
+            .map_err(map_staging_evidence_error)?;
+        let entries_target = input_directory.join("cache2").join("entries");
+        let direct_root = cache_root.as_os_str().is_empty();
+        let source_root = if direct_root { root.path() } else { cache_root }
+            .to_string_lossy()
+            .replace('\\', "/");
+        let source_index = if direct_root {
+            root.path().join(&candidate.relative_path)
+        } else {
+            candidate.relative_path.clone()
+        }
+        .to_string_lossy()
+        .replace('\\', "/");
+        let mut members = vec![json!({
+            "role": "index",
+            "stagedPath": staged_index,
+            "sourcePath": source_index,
+            "size": candidate.size,
+        })];
+        let mut available = entries
+            .entries(DirectoryEnumerationOptions::default())
+            .map_err(map_staging_evidence_error)?;
+        available.sort_by_key(|entry| entry.name().to_string_lossy().to_ascii_lowercase());
+        let mut companions = Vec::new();
+        for entry in available {
+            let name = entry.name().to_string_lossy().into_owned();
+            if !is_firefox_cache2_entry_name(&name) {
+                continue;
+            }
+            if companions.len() >= self.config.max_technique_inputs {
+                return Err(AppError::Unavailable(format!(
+                    "Firefox cache2 group exceeded the {}-entry staging limit",
+                    self.config.max_technique_inputs
+                )));
+            }
+            let file = entries
+                .open_file(entry.name())
+                .map_err(map_staging_evidence_error)?;
+            let Some(next) = staged_bytes.checked_add(file.len()) else {
+                return Err(AppError::BadRequest(
+                    "Firefox cache2 group byte total overflowed".into(),
+                ));
+            };
+            if next > byte_limit {
+                return Err(AppError::Unavailable(format!(
+                    "Firefox cache2 group exceeds the {byte_limit}-byte staging limit"
+                )));
+            }
+            let target = entries_target.join(&name);
+            copy_staging_evidence(root, &file, &target)?;
+            set_read_only(&target)?;
+            *staged_bytes = next;
+            let source_path = if direct_root {
+                root.path().join("entries").join(&name)
+            } else {
+                entries_relative.join(&name)
+            }
+            .to_string_lossy()
+            .replace('\\', "/");
+            members.push(json!({
+                "role": "entry",
+                "stagedPath": target,
+                "sourcePath": source_path,
+                "size": file.len(),
+            }));
+            companions.push(target);
+        }
+        if companions.is_empty() {
+            return Err(AppError::Unavailable(
+                "Firefox cache2 index had no bounded allocated 40-hex entries".into(),
+            ));
+        }
+        Ok((
+            companions,
+            json!({
+                "kind": "firefox-cache2",
+                "sourceRoot": source_root,
+                "members": members,
+            }),
+        ))
+    }
+
+    fn stage_directory_firefox_cache_v1_group(
+        &self,
+        root: &EvidenceRoot,
+        parent: Option<&EvidenceDirectory>,
+        candidate: &TechniqueCandidate,
+        staged_map: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Value)> {
+        let cache_root = candidate
+            .relative_path
+            .parent()
+            .ok_or_else(|| AppError::BadRequest("Firefox Cache v1 map has no Cache root".into()))?;
+        let controlled_root = input_directory.join("Cache");
+        let direct_root = cache_root.as_os_str().is_empty();
+        let source_root = if direct_root { root.path() } else { cache_root }
+            .to_string_lossy()
+            .replace('\\', "/");
+        let source_map = if direct_root {
+            root.path().join(&candidate.relative_path)
+        } else {
+            candidate.relative_path.clone()
+        };
+        let mut members = vec![json!({
+            "role": "map",
+            "stagedPath": staged_map,
+            "sourcePath": source_map.to_string_lossy().replace('\\', "/"),
+            "relativePath": "_CACHE_MAP_",
+            "size": candidate.size,
+        })];
+        let mut selected = Vec::<(String, EvidenceFile, &'static str)>::new();
+        let available = staging_entries(root, parent)?;
+        let mut root_files = HashMap::new();
+        for entry in &available {
+            root_files.insert(
+                entry.name().to_string_lossy().to_ascii_lowercase(),
+                entry.name().to_os_string(),
+            );
+        }
+        for name in ["_CACHE_001_", "_CACHE_002_", "_CACHE_003_"] {
+            let source_name = root_files
+                .remove(&name.to_ascii_lowercase())
+                .ok_or_else(|| {
+                    AppError::Unavailable(format!(
+                        "Firefox Cache v1 is missing required block file {name}"
+                    ))
+                })?;
+            let file = open_staging_child(root, parent, &source_name)
+                .map_err(map_staging_evidence_error)?;
+            selected.push((name.into(), file, "block"));
+        }
+        for level_one in available {
+            let level_one_name = level_one.name().to_string_lossy().into_owned();
+            if level_one_name.len() != 1
+                || !level_one_name.bytes().all(|byte| byte.is_ascii_hexdigit())
+            {
+                continue;
+            }
+            let Ok(level_one_dir) = open_staging_dir(root, parent, level_one.name()) else {
+                continue;
+            };
+            for level_two in level_one_dir
+                .entries(DirectoryEnumerationOptions::default())
+                .map_err(map_staging_evidence_error)?
+            {
+                let level_two_name = level_two.name().to_string_lossy().into_owned();
+                if level_two_name.len() != 2
+                    || !level_two_name.bytes().all(|byte| byte.is_ascii_hexdigit())
+                {
+                    continue;
+                }
+                let Ok(level_two_dir) = level_one_dir.open_dir(level_two.name()) else {
+                    continue;
+                };
+                for entry in level_two_dir
+                    .entries(DirectoryEnumerationOptions::default())
+                    .map_err(map_staging_evidence_error)?
+                {
+                    let name = entry.name().to_string_lossy().into_owned();
+                    let relative = format!("{level_one_name}/{level_two_name}/{name}");
+                    let Some(role) = firefox_cache_v1_member_role(&relative) else {
+                        continue;
+                    };
+                    if selected.len() >= self.config.max_technique_inputs {
+                        return Err(AppError::Unavailable(format!(
+                            "Firefox Cache v1 group exceeded the {}-member staging limit",
+                            self.config.max_technique_inputs
+                        )));
+                    }
+                    let Ok(file) = level_two_dir.open_file(entry.name()) else {
+                        continue;
+                    };
+                    selected.push((relative, file, role));
+                }
+            }
+        }
+        selected.sort_by(|left, right| {
+            left.0
+                .to_ascii_lowercase()
+                .cmp(&right.0.to_ascii_lowercase())
+        });
+        if selected.len() > self.config.max_technique_inputs {
+            return Err(AppError::Unavailable(format!(
+                "Firefox Cache v1 group exceeded the {}-member staging limit",
+                self.config.max_technique_inputs
+            )));
+        }
+        let mut companions = Vec::with_capacity(selected.len());
+        for (relative, file, role) in selected {
+            let Some(next) = staged_bytes.checked_add(file.len()) else {
+                return Err(AppError::BadRequest(
+                    "Firefox Cache v1 group byte total overflowed".into(),
+                ));
+            };
+            if next > byte_limit {
+                return Err(AppError::Unavailable(format!(
+                    "Firefox Cache v1 group exceeds the {byte_limit}-byte staging limit"
+                )));
+            }
+            let target = controlled_root.join(&relative);
+            if let Some(parent) = target.parent() {
+                fs::create_dir_all(parent)?;
+            }
+            copy_staging_evidence(root, &file, &target)?;
+            set_read_only(&target)?;
+            *staged_bytes = next;
+            members.push(json!({
+                "role": role,
+                "stagedPath": target,
+                "sourcePath": if direct_root { root.path().join(&relative) } else { cache_root.join(&relative) }.to_string_lossy().replace('\\', "/"),
+                "relativePath": relative,
+                "size": file.len(),
+            }));
+            companions.push(target);
+        }
+        Ok((
+            companions,
+            json!({
+                "kind": "firefox-cache-v1",
+                "sourceRoot": source_root,
+                "members": members,
+            }),
+        ))
+    }
+
+    fn stage_image_technique_inputs(
+        &self,
+        source: &DataSourceRecord,
+        technique: &mut ScheduledTechnique,
+        candidates: &[TechniqueCandidate],
+        batch_index: usize,
+    ) -> AppResult<ImageStageOutcome> {
+        let stage_root = self
+            .config
+            .data_dir
+            .join("cases")
+            .join(&source.case_id)
+            .join("sources")
+            .join(&source.id)
+            .join("techniques")
+            .join(&technique.run.id)
+            .join(format!("batch-{batch_index:06}"));
+        if stage_root.exists() {
+            fs::remove_dir_all(&stage_root)?;
+        }
+        fs::create_dir_all(&stage_root)?;
+        let mut staged = Vec::with_capacity(candidates.len());
+        let mut staged_bytes = 0_u64;
+        let mut warnings = 0_u64;
+        let mut skipped_reasons = Vec::new();
+        let mut deferred_inputs = Vec::new();
+        let byte_limit =
+            technique_input_byte_limit(technique, self.config.max_technique_stage_bytes);
+        let prefix_bytes = materialization_prefix_bytes(&technique.definition.manifest.id);
+        let mut last_progress = Instant::now();
+
+        'inputs: for (index, candidate) in candidates.iter().enumerate() {
+            if self.technique_cancelled(technique) {
+                return Err(AppError::Unavailable(ANALYSIS_CANCELLED.into()));
+            }
+            if last_progress.elapsed() >= STAGING_PROGRESS_INTERVAL {
+                technique.job.message = format!(
+                    "Staging image batch {}: examined {} of {} inputs; staged {} inputs ({} bytes), not yet parsed",
+                    batch_index + 1, index, candidates.len(), staged.len(), staged_bytes,
+                );
+                technique.run.message = technique.job.message.clone();
+                self.persist_technique(technique);
+                last_progress = Instant::now();
+            }
+            let materialized_size = prefix_bytes.map_or(candidate.size, |limit| candidate.size.min(limit));
+            let candidate_start_bytes = staged_bytes;
+            let Some(next_bytes) = staged_bytes.checked_add(materialized_size) else {
+                warnings += 1;
+                skipped_reasons.push(format!(
+                    "{} exceeded the staging byte counter",
+                    candidate.relative_path.display()
+                ));
+                continue;
+            };
+            if next_bytes > byte_limit || (self.execution_mode && !staged.is_empty() && next_bytes > EXECUTION_QUANTUM_BYTES) {
+                if self.execution_mode && !staged.is_empty() {
+                    deferred_inputs.extend_from_slice(&candidates[index..]);
+                    break;
+                }
+                warnings += 1;
+                skipped_reasons.push(format!(
+                    "{} would exceed the {byte_limit}-byte staging limit",
+                    candidate.relative_path.display()
+                ));
+                continue;
+            }
+            self.check_execution_geometry(&format!("primary:{}", candidate.file_id), candidate.size)?;
+            self.check_execution_bytes(next_bytes)?;
+            let input_directory = stage_root.join(format!("input-{index:06}"));
+            if let Err(error) = fs::create_dir_all(&input_directory) {
+                warnings += 1;
+                skipped_reasons.push(format!(
+                    "{} staging directory could not be created: {error}",
+                    candidate.relative_path.display()
+                ));
+                continue;
+            }
+            let cache2_group = is_firefox_cache2_candidate(
+                &technique.definition.manifest.id,
+                &candidate.relative_path,
+            );
+            let cache_v1_group = is_firefox_cache_v1_candidate(
+                &technique.definition.manifest.id,
+                &candidate.relative_path,
+            );
+            let grouped_cache = cache2_group || cache_v1_group;
+            let staged_path = if technique.definition.manifest.id == "org.postmortem.windows.usn" {
+                // Preserve the exact ADS source path in protocol metadata, but
+                // use a portable staging name because `:` is invalid on Windows.
+                input_directory.join("UsnJrnl-J.bin")
+            } else if cache2_group {
+                let cache_root = input_directory.join("cache2");
+                if let Err(error) = fs::create_dir_all(cache_root.join("entries")) {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "cache2 staging layout could not be created: {error}"
+                    ));
+                    continue;
+                }
+                cache_root.join("index")
+            } else if cache_v1_group {
+                let cache_root = input_directory.join("Cache");
+                if let Err(error) = fs::create_dir_all(&cache_root) {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "Cache v1 staging layout could not be created: {error}"
+                    ));
+                    continue;
+                }
+                cache_root.join("_CACHE_MAP_")
+            } else {
+                match safe_basename(&candidate.relative_path) {
+                    Ok(name) => input_directory.join(name),
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "{} has an unsafe basename: {error}",
+                            candidate.relative_path.display()
+                        ));
+                        continue;
+                    }
+                }
+            };
+            let stage_result = if let Some(content_path) = &candidate.content_path {
+                if prefix_bytes.is_some() || self.execution_light_limit.is_some() {
+                    stage_derived_prefix(
+                        &self.config.data_dir, source, content_path, candidate.size,
+                        materialized_size, &staged_path,
+                    )
+                } else {
+                    validate_derived_content_path(&self.config.data_dir, source, content_path).and_then(
+                        |(resolved, metadata)| {
+                            if metadata.len() != candidate.size {
+                                return Err(AppError::Conflict("derived content size changed before staging".into()));
+                            }
+                            fs::copy(resolved, &staged_path)?;
+                            Ok(())
+                        },
+                    )
+                }
+            } else if prefix_bytes.is_some() {
+                self.image_content.extract_file_prefix(
+                    &source.case_id, source, &candidate.file_id, candidate.size,
+                    materialized_size as usize, &staged_path,
+                )
+            } else {
+                self.image_content.extract_file(
+                    &source.case_id, source, &candidate.file_id, candidate.size, &staged_path,
+                )
+            };
+            if let Err(error) = stage_result {
+                warnings += 1;
+                skipped_reasons.push(format!(
+                    "{} could not be extracted: {}",
+                    candidate.relative_path.display(),
+                    truncate(&error.to_string(), 240)
+                ));
+                let _ = fs::remove_dir_all(&input_directory);
+                continue;
+            }
+            if let Err(error) = set_read_only(&staged_path) {
+                warnings += 1;
+                skipped_reasons.push(format!(
+                    "{} could not be made read-only: {error}",
+                    candidate.relative_path.display()
+                ));
+                let _ = fs::remove_dir_all(&input_directory);
+                continue;
+            }
+            staged_bytes = next_bytes;
+
+            let mut companions = Vec::new();
+            let mut observed_companions = HashSet::new();
+            let mut input_metadata = base_input_metadata(candidate);
+            if prefix_bytes.is_some() {
+                input_metadata.insert("materialization".into(), json!({
+                    "kind": "prefix", "offset": 0, "length": materialized_size,
+                    "logical_size": candidate.size,
+                }));
+            }
+            if electron_secret_technique(&technique.definition.manifest.id) {
+                if candidate.content_path.is_some() {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "{} is derived evidence and cannot be paired with an exact Electron image profile",
+                        candidate.relative_path.display()
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                let leveldb_manifest = if candidate
+                    .relative_path
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.eq_ignore_ascii_case("CURRENT"))
+                {
+                    match read_leveldb_manifest(&staged_path) {
+                        Ok(manifest) => Some(manifest),
+                        Err(error) => {
+                            warnings += 1;
+                            skipped_reasons.push(format!(
+                                "Electron CURRENT for {} was invalid: {}",
+                                candidate.relative_path.display(),
+                                truncate(&error.to_string(), 240)
+                            ));
+                            staged_bytes = candidate_start_bytes;
+                            let _ = fs::remove_dir_all(&input_directory);
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
+                let group = match self.image_content.electron_profile_companions(
+                    &source.case_id,
+                    source,
+                    &candidate.file_id,
+                    leveldb_manifest.as_deref(),
+                ) {
+                    Ok(group) => group,
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "Electron image profile group for {} could not be resolved: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                };
+                let group_bytes = group.companions.iter().try_fold(staged_bytes, |total, member| {
+                    total.checked_add(member.size)
+                });
+                let Some(group_bytes) = group_bytes else {
+                    warnings += 1;
+                    skipped_reasons.push("Electron image profile byte total overflowed".into());
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                };
+                if group_bytes > byte_limit {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "Electron image profile group exceeds the {byte_limit}-byte staging limit"
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                let mut flattened = HashSet::new();
+                let mut source_paths = serde_json::Map::new();
+                let mut group_failed = None;
+                for member in group.companions {
+                    if !flattened.insert(member.name.to_ascii_lowercase()) {
+                        group_failed = Some(
+                            "Electron image companions have case-colliding flattened basenames"
+                                .into(),
+                        );
+                        break;
+                    }
+                    if let Err(error) = self.check_execution_geometry(
+                        &format!("companion:{}:{}", candidate.file_id, member.file_id),
+                        member.size,
+                    ) {
+                        group_failed = Some(error.to_string());
+                        break;
+                    }
+                    let target = input_directory.join(&member.name);
+                    if let Err(error) = self
+                        .image_content
+                        .extract_file(
+                            &source.case_id,
+                            source,
+                            &member.file_id,
+                            member.size,
+                            &target,
+                        )
+                        .and_then(|_| set_read_only(&target))
+                    {
+                        group_failed = Some(error.to_string());
+                        break;
+                    }
+                    source_paths.insert(member.name.clone(), json!(member.source_path));
+                    companions.push(target);
+                }
+                if let Some(reason) = group_failed {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "Electron image profile group for {} could not be staged: {}",
+                        candidate.relative_path.display(),
+                        truncate(&reason, 240)
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                self.check_execution_bytes(group_bytes)?;
+                staged_bytes = group_bytes;
+                input_metadata.insert(
+                    "companion_source_paths".into(),
+                    serde_json::Value::Object(source_paths),
+                );
+                input_metadata.insert("profile_path".into(), json!(group.profile_path));
+                input_metadata.insert("electron_app".into(), json!(group.app));
+            }
+            if windows_account_secret_technique(&technique.definition.manifest.id) {
+                if candidate.content_path.is_some() {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "{} is derived evidence and cannot be paired with same-directory SAM/SYSTEM hives",
+                        candidate.relative_path.display()
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                let available = match self.image_content.windows_account_secret_companions(
+                    &source.case_id,
+                    source,
+                    &candidate.file_id,
+                ) {
+                    Ok(available) => available,
+                    Err(error) => {
+                        warnings += 1;
+                        tracing::warn!(
+                            file_id = %candidate.file_id,
+                            error = %error,
+                            "Windows account-secret image hive set could not be resolved"
+                        );
+                        skipped_reasons.push(format!(
+                            "Windows account-secret hive set for {} could not be resolved: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                };
+                let group_bytes = available.iter().try_fold(staged_bytes, |total, companion| {
+                    total.checked_add(companion.size)
+                });
+                let Some(group_bytes) = group_bytes else {
+                    warnings += 1;
+                    skipped_reasons.push(
+                        "Windows account-secret hive-set byte total overflowed".into(),
+                    );
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                };
+                if group_bytes > byte_limit {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "Windows account-secret hive set exceeds the {byte_limit}-byte staging limit"
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                let mut source_paths = serde_json::Map::new();
+                source_paths.insert(
+                    candidate
+                        .relative_path
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .into_owned(),
+                    json!(candidate.relative_path.to_string_lossy().replace('\\', "/")),
+                );
+                let mut group_failed = None;
+                for companion in available {
+                    if let Err(error) = self.check_execution_geometry(
+                        &format!("companion:{}:{}", candidate.file_id, companion.file_id),
+                        companion.size,
+                    ) {
+                        group_failed = Some(error.to_string());
+                        break;
+                    }
+                    let companion_name = match safe_basename(Path::new(&companion.name)) {
+                        Ok(name) => name,
+                        Err(error) => {
+                            group_failed = Some(error.to_string());
+                            break;
+                        }
+                    };
+                    let target = input_directory.join(companion_name);
+                    if let Err(error) = self
+                        .image_content
+                        .extract_file(
+                            &source.case_id,
+                            source,
+                            &companion.file_id,
+                            companion.size,
+                            &target,
+                        )
+                        .and_then(|_| set_read_only(&target))
+                    {
+                        group_failed = Some(error.to_string());
+                        break;
+                    }
+                    source_paths.insert(
+                        companion.name.clone(),
+                        json!(companion.source_path),
+                    );
+                    companions.push(target);
+                }
+                if let Some(reason) = group_failed {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "Windows account-secret hive set for {} could not be staged: {}",
+                        candidate.relative_path.display(),
+                        truncate(&reason, 240)
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                self.check_execution_bytes(group_bytes)?;
+                staged_bytes = group_bytes;
+                input_metadata.insert(
+                    "windows_account_secret_hive_source_paths".into(),
+                    serde_json::Value::Object(source_paths),
+                );
+            }
+            if !skip_ordinary_companions(&technique.definition.manifest.id)
+                && candidate.content_path.is_none()
+                && !grouped_cache
+                && technique.definition.manifest.id != "org.postmortem.windows.usn"
+            {
+                match self.image_content.sqlite_companions(
+                    &source.case_id,
+                    source,
+                    &candidate.file_id,
+                ) {
+                    Ok(available) => {
+                        for companion in available {
+                            let key = format!("companion:{}:{}", candidate.file_id, companion.file_id);
+                            self.check_execution_geometry(&key, companion.size)?;
+                            observed_companions.insert(key);
+                            let Some(next) = staged_bytes.checked_add(companion.size) else {
+                                return Err(AppError::Unavailable(LIGHT_BUDGET_CHANGED.into()));
+                            };
+                            if next > byte_limit || (self.execution_mode && !staged.is_empty() && next > EXECUTION_QUANTUM_BYTES) {
+                                if self.execution_mode && !staged.is_empty() {
+                                    let _ = fs::remove_dir_all(&input_directory);
+                                    staged_bytes = candidate_start_bytes;
+                                    deferred_inputs.extend_from_slice(&candidates[index..]);
+                                    break 'inputs;
+                                }
+                                warnings += 1;
+                                continue;
+                            }
+                            self.check_execution_bytes(next)?;
+                            let companion_name = match safe_basename(Path::new(&companion.name)) {
+                                Ok(name) => name,
+                                Err(_) => {
+                                    warnings += 1;
+                                    continue;
+                                }
+                            };
+                            let companion_target = input_directory.join(companion_name);
+                            if self
+                                .image_content
+                                .extract_file(
+                                    &source.case_id,
+                                    source,
+                                    &companion.file_id,
+                                    companion.size,
+                                    &companion_target,
+                                )
+                                .is_ok()
+                                && set_read_only(&companion_target).is_ok()
+                            {
+                                staged_bytes = next;
+                                companions.push(companion_target);
+                            } else {
+                                warnings += 1;
+                                let _ = fs::remove_file(&companion_target);
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "companions for {} could not be resolved: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                    }
+                }
+            }
+
+            self.check_execution_companions(candidate, &observed_companions)?;
+            if !skip_ordinary_companions(&technique.definition.manifest.id)
+                && candidate.content_path.is_none()
+                && is_registry_hive_candidate(&candidate.relative_path)
+            {
+                match self.image_content.registry_transaction_log_companions(
+                    &source.case_id,
+                    source,
+                    &candidate.file_id,
+                ) {
+                    Ok(available) => {
+                        let mut source_paths = serde_json::Map::new();
+                        for companion in available {
+                            let Some(next) = staged_bytes.checked_add(companion.size) else {
+                                warnings += 1;
+                                continue;
+                            };
+                            if next > byte_limit {
+                                warnings += 1;
+                                continue;
+                            }
+                            let companion_name = match safe_basename(Path::new(&companion.name)) {
+                                Ok(name) => name,
+                                Err(_) => {
+                                    warnings += 1;
+                                    continue;
+                                }
+                            };
+                            let target = input_directory.join(companion_name);
+                            match self.image_content.extract_file(
+                                &source.case_id,
+                                source,
+                                &companion.file_id,
+                                companion.size,
+                                &target,
+                            ) {
+                                Ok(()) if set_read_only(&target).is_ok() => {
+                                    staged_bytes = next;
+                                    source_paths.insert(
+                                        companion.name.clone(),
+                                        json!(companion.source_path),
+                                    );
+                                    companions.push(target);
+                                }
+                                _ => {
+                                    warnings += 1;
+                                    let _ = fs::remove_file(&target);
+                                }
+                            }
+                        }
+                        if !source_paths.is_empty() {
+                            input_metadata.insert(
+                                "registry_transaction_log_source_paths".into(),
+                                serde_json::Value::Object(source_paths),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "registry transaction logs for {} could not be resolved: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                    }
+                }
+            }
+
+            if candidate.content_path.is_none()
+                && is_firefox_login_candidate(
+                    &technique.definition.manifest.id,
+                    &candidate.relative_path,
+                )
+            {
+                match self.image_content.firefox_login_companions(
+                    &source.case_id,
+                    source,
+                    &candidate.file_id,
+                ) {
+                    Ok(available) => {
+                        let mut source_paths = serde_json::Map::new();
+                        for companion in available {
+                            let Some(next) = staged_bytes.checked_add(companion.size) else {
+                                warnings += 1;
+                                continue;
+                            };
+                            if next > byte_limit {
+                                warnings += 1;
+                                continue;
+                            }
+                            let target = input_directory.join(&companion.name);
+                            match self.image_content.extract_file(
+                                &source.case_id,
+                                source,
+                                &companion.file_id,
+                                companion.size,
+                                &target,
+                            ) {
+                                Ok(()) if set_read_only(&target).is_ok() => {
+                                    staged_bytes = next;
+                                    source_paths.insert(
+                                        companion.name.clone(),
+                                        json!(companion.source_path),
+                                    );
+                                    companions.push(target);
+                                }
+                                _ => {
+                                    warnings += 1;
+                                    let _ = fs::remove_file(&target);
+                                }
+                            }
+                        }
+                        input_metadata.insert(
+                            "companion_source_paths".into(),
+                            serde_json::Value::Object(source_paths),
+                        );
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "Firefox login companions could not be resolved: {}",
+                            truncate(&error.to_string(), 240)
+                        ));
+                    }
+                }
+            }
+
+            if cache2_group {
+                match self.image_content.firefox_cache2_members(
+                    &source.case_id,
+                    source,
+                    &candidate.file_id,
+                    self.config.max_technique_inputs,
+                ) {
+                    Ok(available) if !available.is_empty() => {
+                        let source_root = candidate
+                            .relative_path
+                            .parent()
+                            .map(|path| path.to_string_lossy().replace('\\', "/"))
+                            .unwrap_or_default();
+                        let mut members = vec![json!({
+                            "role": "index",
+                            "stagedPath": staged_path,
+                            "sourcePath": candidate.relative_path.to_string_lossy().replace('\\', "/"),
+                            "size": candidate.size,
+                        })];
+                        let entries_target = input_directory.join("cache2").join("entries");
+                        let mut group_failed = None;
+                        for companion in available {
+                            let Some(next) = staged_bytes.checked_add(companion.size) else {
+                                group_failed =
+                                    Some("Firefox cache2 group byte total overflowed".to_owned());
+                                break;
+                            };
+                            if next > byte_limit {
+                                group_failed = Some(format!(
+                                    "Firefox cache2 group exceeds the {byte_limit}-byte staging limit"
+                                ));
+                                break;
+                            }
+                            let target = entries_target.join(&companion.name);
+                            if let Err(error) = self
+                                .image_content
+                                .extract_file(
+                                    &source.case_id,
+                                    source,
+                                    &companion.file_id,
+                                    companion.size,
+                                    &target,
+                                )
+                                .and_then(|_| set_read_only(&target))
+                            {
+                                group_failed = Some(format!(
+                                    "Firefox cache2 member could not be staged: {error}"
+                                ));
+                                break;
+                            }
+                            staged_bytes = next;
+                            members.push(json!({
+                                "role": "entry",
+                                "stagedPath": target,
+                                "sourcePath": companion.source_path,
+                                "size": companion.size,
+                            }));
+                            companions.push(target);
+                        }
+                        if let Some(reason) = group_failed {
+                            warnings += 1;
+                            skipped_reasons.push(reason);
+                            staged_bytes = candidate_start_bytes;
+                            let _ = fs::remove_dir_all(&input_directory);
+                            continue;
+                        }
+                        input_metadata.insert("basename".into(), json!("index"));
+                        input_metadata.insert(
+                            "cacheGroup".into(),
+                            json!({
+                                "kind": "firefox-cache2",
+                                "sourceRoot": source_root,
+                                "members": members,
+                            }),
+                        );
+                    }
+                    Ok(_) => {
+                        warnings += 1;
+                        skipped_reasons.push(
+                            "Firefox cache2 index had no bounded allocated 40-hex entries".into(),
+                        );
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "Firefox cache2 group could not be resolved: {}",
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+
+            if cache_v1_group {
+                match self.image_content.firefox_cache_v1_members(
+                    &source.case_id,
+                    source,
+                    &candidate.file_id,
+                    self.config.max_technique_inputs,
+                ) {
+                    Ok(available) => {
+                        let source_root = candidate
+                            .relative_path
+                            .parent()
+                            .map(|path| path.to_string_lossy().replace('\\', "/"))
+                            .unwrap_or_default();
+                        let mut members = vec![json!({
+                            "role": "map",
+                            "stagedPath": staged_path,
+                            "sourcePath": candidate.relative_path.to_string_lossy().replace('\\', "/"),
+                            "relativePath": "_CACHE_MAP_",
+                            "size": candidate.size,
+                        })];
+                        let controlled_root = input_directory.join("Cache");
+                        let mut block_roles = HashSet::new();
+                        let mut group_failed = None;
+                        for companion in available {
+                            let Some(role) = firefox_cache_v1_member_role(&companion.name) else {
+                                group_failed = Some(
+                                    "Firefox Cache v1 catalog returned an invalid member path"
+                                        .to_owned(),
+                                );
+                                break;
+                            };
+                            let Some(next) = staged_bytes.checked_add(companion.size) else {
+                                group_failed =
+                                    Some("Firefox Cache v1 group byte total overflowed".to_owned());
+                                break;
+                            };
+                            if next > byte_limit {
+                                group_failed = Some(format!(
+                                    "Firefox Cache v1 group exceeds the {byte_limit}-byte staging limit"
+                                ));
+                                break;
+                            }
+                            let target = controlled_root.join(&companion.name);
+                            if let Some(parent) = target.parent()
+                                && let Err(error) = fs::create_dir_all(parent)
+                            {
+                                group_failed = Some(format!(
+                                    "Firefox Cache v1 member directory could not be created: {error}"
+                                ));
+                                break;
+                            }
+                            if let Err(error) = self
+                                .image_content
+                                .extract_file(
+                                    &source.case_id,
+                                    source,
+                                    &companion.file_id,
+                                    companion.size,
+                                    &target,
+                                )
+                                .and_then(|_| set_read_only(&target))
+                            {
+                                group_failed = Some(format!(
+                                    "Firefox Cache v1 member could not be staged: {error}"
+                                ));
+                                break;
+                            }
+                            staged_bytes = next;
+                            if role == "block" {
+                                block_roles.insert(companion.name.to_ascii_uppercase());
+                            }
+                            members.push(json!({
+                                "role": role,
+                                "stagedPath": target,
+                                "sourcePath": companion.source_path,
+                                "relativePath": companion.name,
+                                "size": companion.size,
+                            }));
+                            companions.push(target);
+                        }
+                        if group_failed.is_none()
+                            && block_roles
+                                != HashSet::from([
+                                    "_CACHE_001_".to_owned(),
+                                    "_CACHE_002_".to_owned(),
+                                    "_CACHE_003_".to_owned(),
+                                ])
+                        {
+                            group_failed = Some(
+                                "Firefox Cache v1 is missing one or more required block files"
+                                    .into(),
+                            );
+                        }
+                        if let Some(reason) = group_failed {
+                            warnings += 1;
+                            skipped_reasons.push(reason);
+                            staged_bytes = candidate_start_bytes;
+                            let _ = fs::remove_dir_all(&input_directory);
+                            continue;
+                        }
+                        input_metadata.insert("basename".into(), json!("_CACHE_MAP_"));
+                        input_metadata.insert(
+                            "cacheGroup".into(),
+                            json!({
+                                "kind": "firefox-cache-v1",
+                                "sourceRoot": source_root,
+                                "members": members,
+                            }),
+                        );
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "Firefox Cache v1 group could not be resolved: {}",
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if self.execution_mode && !staged.is_empty() && staged_bytes > EXECUTION_QUANTUM_BYTES {
+                let _ = fs::remove_dir_all(&input_directory);
+                staged_bytes = candidate_start_bytes;
+                deferred_inputs.extend_from_slice(&candidates[index..]);
+                break;
+            }
+
+            staged.push(StagedInput {
+                input_id: format!("{}:batch-{batch_index:06}:{index}", technique.run.id),
+                worker_run_id: format!("{}:batch-{batch_index:06}", technique.run.id),
+                file_id: candidate.file_id.clone(),
+                source_path: candidate.relative_path.to_string_lossy().replace('\\', "/"),
+                staged_path,
+                companions,
+                metadata: input_metadata,
+                derivation_depth: candidate.derivation_depth,
+                content_sha256: candidate.content_sha256.clone(),
+                ancestry_hashes: candidate.ancestry_hashes.clone(),
+            });
+        }
+        technique.job.message = format!(
+            "Staged {} of {} image batch {} inputs ({} bytes), not yet parsed",
+            staged.len(), candidates.len(), batch_index + 1, staged_bytes,
+        );
+        technique.run.message = technique.job.message.clone();
+        self.persist_technique(technique);
+        Ok(ImageStageOutcome {
+            stage_root,
+            staged,
+            warnings,
+            skipped_reasons,
+            deferred_inputs,
+        })
+    }
+
+    fn technique_start_config(
+        &self,
+        technique: &mut ScheduledTechnique,
+        controlled_output_root: Option<&Path>,
+    ) -> AppResult<ProtocolStartConfig> {
+        let definition = &technique.definition;
+        let mut config = serde_json::Map::new();
+        if let Some(maximum) = definition
+            .manifest
+            .selectors
+            .iter()
+            .filter_map(|selector| selector.maximum_bytes)
+            .max()
+        {
+            config.insert("maxInputBytes".into(), json!(maximum));
+        }
+        if technique_supports_derived_files(&definition.manifest.id) {
+            let root = controlled_output_root.ok_or_else(|| {
+                AppError::Internal("derived-file technique has no controlled output root".into())
+            })?;
+            config.insert("outputDirectory".into(), json!(root));
+        }
+        if definition.manifest.id == "org.postmortem.browser.firefox" {
+            config.insert(
+                "firefoxDecryptLogins".into(),
+                json!(technique.run_config.firefox_decrypt_logins),
+            );
+        }
+        if definition.manifest.id == "org.postmortem.browser.chromium" {
+            config.insert(
+                "chromiumDecryptSecrets".into(),
+                json!(technique.run_config.chromium_decrypt_secrets),
+            );
+            config.insert(
+                "chromiumPlatform".into(),
+                json!(technique.run_config.chromium_platform.as_str()),
+            );
+        }
+        if definition.manifest.id == "org.postmortem.chat.electron-secrets" {
+            config.insert(
+                "electronDecryptSecrets".into(),
+                json!(technique.run_config.electron_decrypt_secrets),
+            );
+            config.insert(
+                "electronPlatform".into(),
+                json!(technique.run_config.electron_platform.as_str()),
+            );
+        }
+        if definition.manifest.id != "org.postmortem.hash.lookup" {
+            return Ok(ProtocolStartConfig {
+                values: config,
+                // The run config remains the single long-lived owner. Each worker
+                // receives a short-lived zeroizing copy so sequential batches can
+                // all decrypt without persisting or logging the secret.
+                firefox_primary_password: technique
+                    .run_config
+                    .firefox_primary_password
+                    .as_ref()
+                    .cloned(),
+                chromium_safe_storage_password: technique
+                    .run_config
+                    .chromium_safe_storage_password
+                    .as_ref()
+                    .cloned(),
+                chromium_master_key_hex: technique
+                    .run_config
+                    .chromium_master_key_hex
+                    .as_ref()
+                    .cloned(),
+                electron_safe_storage_password: technique
+                    .run_config
+                    .electron_safe_storage_password
+                    .as_ref()
+                    .cloned(),
+                electron_master_key_hex: technique
+                    .run_config
+                    .electron_master_key_hex
+                    .as_ref()
+                    .cloned(),
+            });
+        }
+
+        let resource_root = self
+            .config
+            .technique_resource_dir
+            .canonicalize()
+            .map_err(|error| {
+                AppError::Internal(format!(
+                    "technique resource root '{}' is unavailable: {error}",
+                    self.config.technique_resource_dir.display()
+                ))
+            })?;
+        let configured = self.config.hash_lookup_config.clone().or_else(|| {
+            let default = resource_root.join("hash-lookup").join("config.json");
+            default.is_file().then_some(default)
+        });
+        let Some(config_path) = configured else {
+            return Ok(ProtocolStartConfig {
+                values: config,
+                firefox_primary_password: None,
+                chromium_safe_storage_password: None,
+                chromium_master_key_hex: None,
+                electron_safe_storage_password: None,
+                electron_master_key_hex: None,
+            });
+        };
+        let metadata = fs::symlink_metadata(&config_path).map_err(|error| {
+            AppError::BadRequest(format!(
+                "hash lookup configuration '{}' is unavailable: {error}",
+                config_path.display()
+            ))
+        })?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > 1024 * 1024
+        {
+            return Err(AppError::BadRequest(
+                "hash lookup configuration must be a regular non-symlink JSON file no larger than 1 MiB".into(),
+            ));
+        }
+        let canonical_config = config_path.canonicalize()?;
+        if !canonical_config.starts_with(&resource_root) {
+            return Err(AppError::BadRequest(format!(
+                "hash lookup configuration must be beneath coordinator resource root '{}'",
+                resource_root.display()
+            )));
+        }
+        let mut requested: serde_json::Value =
+            serde_json::from_slice(&fs::read(canonical_config)?)?;
+        let requested_object = requested.as_object_mut().ok_or_else(|| {
+            AppError::BadRequest("hash lookup configuration must be a JSON object".into())
+        })?;
+        if let Some(hash_sets) = requested_object.get_mut("hashSets") {
+            let hash_sets = hash_sets
+                .as_array_mut()
+                .ok_or_else(|| AppError::BadRequest("hashSets must be a JSON array".into()))?;
+            for set in hash_sets {
+                let set = set.as_object_mut().ok_or_else(|| {
+                    AppError::BadRequest("each hashSets entry must be an object".into())
+                })?;
+                let supplied = set
+                    .get("path")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| {
+                        AppError::BadRequest("each hashSets entry requires a path".into())
+                    })?;
+                let supplied = PathBuf::from(supplied);
+                let candidate = if supplied.is_absolute() {
+                    supplied
+                } else {
+                    resource_root.join(supplied)
+                };
+                let metadata = fs::symlink_metadata(&candidate).map_err(|error| {
+                    AppError::BadRequest(format!(
+                        "hash-set resource '{}' is unavailable: {error}",
+                        candidate.display()
+                    ))
+                })?;
+                if metadata.file_type().is_symlink() || !metadata.is_file() {
+                    return Err(AppError::BadRequest(format!(
+                        "hash-set resource '{}' must be a regular non-symlink file",
+                        candidate.display()
+                    )));
+                }
+                let canonical = candidate.canonicalize()?;
+                if !canonical.starts_with(&resource_root) {
+                    return Err(AppError::BadRequest(format!(
+                        "hash-set resource '{}' escapes coordinator resource root",
+                        candidate.display()
+                    )));
+                }
+                set.insert("path".into(), json!(canonical));
+            }
+        }
+        for (key, value) in requested_object.iter() {
+            config.insert(key.clone(), value.clone());
+        }
+        Ok(ProtocolStartConfig {
+            values: config,
+            firefox_primary_password: None,
+            chromium_safe_storage_password: None,
+            chromium_master_key_hex: None,
+            electron_safe_storage_password: None,
+            electron_master_key_hex: None,
+        })
+    }
+
+    fn execute_technique(
+        &self,
+        source: &DataSourceRecord,
+        technique: &mut ScheduledTechnique,
+        executable: &Path,
+        protocol_run_id: &str,
+        inputs: &[StagedInput],
+        controlled_output_root: Option<PathBuf>,
+    ) -> AppResult<TechniqueOutcome> {
+        if let Some(root) = &controlled_output_root {
+            prepare_controlled_output_root(root)?;
+        }
+        let start_config =
+            self.technique_start_config(technique, controlled_output_root.as_deref())?;
+        // All filesystem/configuration preflight must finish before a worker exists.
+        let canonical_output_root = controlled_output_root
+            .as_deref()
+            .map(Path::canonicalize)
+            .transpose()?;
+        let timeout = Duration::from_secs(
+            technique
+                .definition
+                .manifest
+                .limits
+                .timeout_seconds
+                .clamp(1, 3_600),
+        );
+        let started = Instant::now();
+        let deadline = started + timeout;
+        let mut command = crate::background_command(executable);
+        command
+            .args(technique.definition.manifest.executable.iter().skip(1))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("LANG", "C.UTF-8")
+            .env("LC_ALL", "C.UTF-8");
+        #[cfg(windows)]
+        for name in ["SystemRoot", "WINDIR"] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let process = command.spawn().map_err(|error| {
+            AppError::Unavailable(format!(
+                "could not start technique executable '{}': {error}",
+                executable.display()
+            ))
+        })?;
+        // Own every post-spawn resource immediately, including partially-created
+        // pipe tasks. Any subsequent `?` takes the same terminate/join/reap path.
+        let mut child = WorkerExecution::new(process, deadline);
+        let stdin = child
+            .stdin
+            .take()
+            .ok_or_else(|| AppError::Internal("technique stdin was not piped".into()))?;
+        let stdout = child
+            .stdout
+            .take()
+            .ok_or_else(|| AppError::Internal("technique stdout was not piped".into()))?;
+        let stderr = child
+            .stderr
+            .take()
+            .ok_or_else(|| AppError::Internal("technique stderr was not piped".into()))?;
+
+        let stdin = worker_pipe(stdin, child.io.clone())?;
+        let stdout = worker_pipe(stdout, child.io.clone())?;
+        let stderr = worker_pipe(stderr, child.io.clone())?;
+        let definition = technique.definition.clone();
+        let run_id = protocol_run_id.to_owned();
+        let outbound = inputs.to_vec();
+        child.writer = Some(
+            thread::Builder::new()
+                .name("technique-stdin".into())
+                .spawn(move || {
+                    write_protocol(stdin, &definition, &run_id, &start_config, &outbound)
+                })?,
+        );
+        let output_limit = technique
+            .definition
+            .manifest
+            .limits
+            .max_output_mb
+            .saturating_mul(1024 * 1024)
+            .min(MAX_PROTOCOL_OUTPUT_BYTES);
+        let (sender, receiver) = mpsc::sync_channel(PROTOCOL_QUEUE_FRAMES);
+        child.receiver = Some(receiver);
+        child.reader = Some(
+            thread::Builder::new()
+                .name("technique-stdout".into())
+                .spawn(move || read_protocol(stdout, output_limit, sender))?,
+        );
+        child.stderr_reader = Some(
+            thread::Builder::new()
+                .name("technique-stderr".into())
+                .spawn(move || read_bounded_stderr(stderr))?,
+        );
+
+        let input_map = inputs
+            .iter()
+            .map(|input| (input.input_id.clone(), input.clone()))
+            .collect::<HashMap<_, _>>();
+        let mut ready = false;
+        let mut stdout_done = false;
+        let mut outcome = TechniqueOutcome::default();
+        let mut artifacts = PendingArtifacts::default();
+        let mut completed_inputs = HashSet::new();
+        let mut derived_claims = DerivedClaims::default();
+        let mut fatal_error = None;
+
+        while !stdout_done {
+            if self.technique_cancelled(technique) {
+                let _ = child.kill();
+                fatal_error = Some(ANALYSIS_CANCELLED.into());
+                break;
+            }
+            if started.elapsed() > timeout {
+                let _ = child.kill();
+                fatal_error = Some(format!(
+                    "worker exceeded its {} second timeout",
+                    timeout.as_secs()
+                ));
+                break;
+            }
+            // Check on both busy and idle pipes, even before the first input
+            // completes. Never postpone the oldest row for newer frames.
+            if artifacts.due(Instant::now()) {
+                if let Err(error) = artifacts.flush(self, source, technique) {
+                    fatal_error = Some(error.to_string());
+                    let _ = child.kill();
+                    break;
+                }
+                continue;
+            }
+            match child
+                .receiver
+                .as_ref()
+                .expect("protocol receiver exists")
+                .recv_timeout(Duration::from_millis(50))
+            {
+                Ok(ProtocolRead::Frame(frame)) => {
+                    if let Err(error) = self.handle_protocol_frame(
+                        source,
+                        technique,
+                        &input_map,
+                        frame,
+                        &mut ready,
+                        &mut outcome,
+                        &mut artifacts,
+                        &mut completed_inputs,
+                        canonical_output_root.as_deref(),
+                        &mut derived_claims,
+                    ) {
+                        fatal_error = Some(error.to_string());
+                        let _ = child.kill();
+                        break;
+                    }
+                }
+                Ok(ProtocolRead::Fatal(message)) => {
+                    fatal_error = Some(message);
+                    let _ = child.kill();
+                    break;
+                }
+                Ok(ProtocolRead::End) => stdout_done = true,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => stdout_done = true,
+            }
+        }
+        // A bounded reader may be blocked in send() when processing fails or is
+        // cancelled. Disconnect before joining it; killing the child alone does
+        // not unblock a full protocol queue.
+        child.receiver.take();
+        if fatal_error.is_none() && !self.technique_cancelled(technique) {
+            if let Err(error) = artifacts.flush(self, source, technique) {
+                fatal_error = Some(error.to_string());
+                let _ = child.kill();
+            }
+        }
+        let status =
+            wait_after_protocol(&mut child, deadline, || self.technique_cancelled(technique));
+        // EOF on stdout does not imply EOF on stderr, or that a descendant
+        // stopped holding stdin. Interrupt all pipe tasks before their joins.
+        child.stop_io();
+        let writer_result = child
+            .writer
+            .take()
+            .expect("writer exists")
+            .join()
+            .map_err(|_| AppError::Task("technique protocol writer panicked".into()))?;
+        let reader_result = child
+            .reader
+            .take()
+            .expect("reader exists")
+            .join()
+            .map_err(|_| AppError::Task("technique protocol reader panicked".into()))?;
+        let stderr_text = child
+            .stderr_reader
+            .take()
+            .expect("stderr reader exists")
+            .join()
+            .map_err(|_| AppError::Task("technique stderr reader panicked".into()))?;
+        if let Some(message) = fatal_error {
+            return Err(AppError::Unavailable(message));
+        }
+        let status = status?;
+        writer_result?;
+        reader_result?;
+        if !status.success() {
+            return Err(AppError::Unavailable(format!(
+                "worker exited with {status}{}{}",
+                if stderr_text.trim().is_empty() {
+                    ""
+                } else {
+                    ": "
+                },
+                stderr_text.trim()
+            )));
+        }
+        if !ready {
+            return Err(AppError::Unavailable(
+                "worker exited without a compatible ready frame".into(),
+            ));
+        }
+        if completed_inputs.len() != inputs.len() {
+            return Err(AppError::Unavailable(format!(
+                "worker exited after completing {} of {} inputs",
+                completed_inputs.len(),
+                inputs.len()
+            )));
+        }
+        if !derived_claims.files.is_empty() {
+            outcome.derived = self.commit_derived_files(source, technique, derived_claims.files)?;
+        }
+        if let Some(root) = controlled_output_root {
+            if let Err(error) = fs::remove_dir_all(&root)
+                && error.kind() != std::io::ErrorKind::NotFound
+            {
+                return Err(AppError::Io(error));
+            }
+        }
+        Ok(outcome)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn handle_protocol_frame(
+        &self,
+        source: &DataSourceRecord,
+        technique: &mut ScheduledTechnique,
+        inputs: &HashMap<String, StagedInput>,
+        frame: serde_json::Value,
+        ready: &mut bool,
+        outcome: &mut TechniqueOutcome,
+        artifacts: &mut PendingArtifacts,
+        completed_inputs: &mut HashSet<String>,
+        controlled_output_root: Option<&Path>,
+        derived_claims: &mut DerivedClaims,
+    ) -> AppResult<()> {
+        let frame_type = frame
+            .get("type")
+            .and_then(serde_json::Value::as_str)
+            .ok_or_else(|| {
+                AppError::BadRequest("technique emitted a frame without a type".into())
+            })?;
+        match frame_type {
+            "ready" => {
+                let version = frame
+                    .get("plugin_version")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or_default();
+                if version != technique.definition.manifest.version {
+                    return Err(AppError::Conflict(format!(
+                        "worker version '{version}' does not match selected manifest version '{}'",
+                        technique.definition.manifest.version
+                    )));
+                }
+                *ready = true;
+            }
+            "progress" => {
+                if !*ready {
+                    return Err(AppError::BadRequest(
+                        "technique emitted progress before ready".into(),
+                    ));
+                }
+            }
+            "artifact" => {
+                if !*ready {
+                    return Err(AppError::BadRequest(
+                        "technique emitted an artifact before ready".into(),
+                    ));
+                }
+                let input_id = frame
+                    .get("input_id")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| AppError::BadRequest("artifact has no input_id".into()))?;
+                let input = inputs.get(input_id).ok_or_else(|| {
+                    AppError::BadRequest(format!("artifact references unknown input '{input_id}'"))
+                })?;
+                validate_artifact_payload(&frame, &technique.definition.manifest.outputs)?;
+                let artifact = normalize_artifact(source, technique, input, &frame)?;
+                let bytes = serde_json::to_vec(&artifact)?.len();
+                if artifacts.bytes.saturating_add(bytes) > MAX_ARTIFACT_BATCH_BYTES {
+                    artifacts.flush(self, source, technique)?;
+                }
+                if artifacts.rows.is_empty() && technique.definition.manifest.mode == TechniqueMode::File {
+                    artifacts.deadline = Some(Instant::now() + LIVE_ARTIFACT_BATCH_AGE);
+                }
+                artifacts.rows.push(artifact);
+                artifacts.bytes = artifacts.bytes.saturating_add(bytes);
+                if artifacts.rows.len() >= self.config.ingest_batch_rows
+                    || artifacts.bytes >= MAX_ARTIFACT_BATCH_BYTES
+                {
+                    artifacts.flush(self, source, technique)?;
+                }
+                outcome.artifacts = technique.run.artifact_count + artifacts.rows.len() as u64;
+            }
+            "warning" => outcome.warnings += 1,
+            "error" => {
+                let recoverable = frame
+                    .get("recoverable")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(false);
+                let message = frame
+                    .get("message")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("technique error");
+                if recoverable {
+                    // Some workers report a rejected input instead of sending complete.
+                    // Never let a batch-level warning account for a missing response.
+                    if let Some(id) = frame.get("input_id").and_then(serde_json::Value::as_str) {
+                        if !*ready || !inputs.contains_key(id) || frame["code"] == "CANCELLED" {
+                            return Err(AppError::Unavailable(truncate(message, 2_000)));
+                        }
+                        if completed_inputs.insert(id.to_owned()) {
+                            outcome.rejected += 1;
+                            outcome.processed += 1;
+                            technique.job.processed = technique.job.processed.saturating_add(1);
+                            technique.run.processed = technique.job.processed;
+                        }
+                    }
+                    outcome.warnings += 1;
+                    outcome.message = truncate(message, 2_000);
+                } else {
+                    return Err(AppError::Unavailable(truncate(message, 2_000)));
+                }
+            }
+            "complete" => {
+                let input_id = frame
+                    .get("input_id")
+                    .and_then(serde_json::Value::as_str)
+                    .ok_or_else(|| AppError::BadRequest("complete has no input_id".into()))?;
+                if !inputs.contains_key(input_id) {
+                    return Err(AppError::BadRequest(format!(
+                        "complete references unknown input '{input_id}'"
+                    )));
+                }
+                if !completed_inputs.insert(input_id.to_owned()) {
+                    outcome.warnings += 1;
+                    return Ok(());
+                }
+                outcome.processed += 1;
+                technique.job.processed = technique.job.processed.saturating_add(1);
+                technique.run.processed = technique.job.processed;
+                if outcome.processed % 100 == 0 || outcome.processed == inputs.len() as u64 {
+                    technique.job.message = format!(
+                        "Processed {} of {} technique inputs",
+                        outcome.processed,
+                        inputs.len()
+                    );
+                    technique.run.message = technique.job.message.clone();
+                    self.persist_technique(technique);
+                }
+            }
+            "derived_file" => {
+                if !*ready {
+                    return Err(AppError::BadRequest(
+                        "technique emitted a derived file before ready".into(),
+                    ));
+                }
+                let root = controlled_output_root.ok_or_else(|| {
+                    AppError::BadRequest(
+                        "technique emitted derived_file without a coordinator output root".into(),
+                    )
+                })?;
+                let pending = validate_derived_file_frame(
+                    &frame,
+                    inputs,
+                    root,
+                    technique,
+                    derived_claims,
+                    &self.config,
+                )?;
+                derived_claims.total_bytes = derived_claims
+                    .total_bytes
+                    .checked_add(pending.size)
+                    .ok_or_else(|| {
+                    AppError::BadRequest("derived byte total overflowed".into())
+                })?;
+                derived_claims.paths.insert(pending.claimed_path.clone());
+                derived_claims.files.push(pending);
+            }
+            "arrow_batch" => {
+                return Err(AppError::Unavailable(
+                    "technique frame type 'arrow_batch' is not supported by this coordinator build"
+                        .into(),
+                ));
+            }
+            unknown => {
+                outcome.warnings += {
+                    tracing::warn!(technique_id = %technique.definition.manifest.id, frame_type = unknown, "ignored unknown technique frame");
+                    1
+                }
+            }
+        }
+        Ok(())
+    }
+
+    fn commit_derived_files(
+        &self,
+        source: &DataSourceRecord,
+        technique: &ScheduledTechnique,
+        pending: Vec<PendingDerivedFile>,
+    ) -> AppResult<Vec<TechniqueCandidate>> {
+        if pending.is_empty() {
+            return Ok(Vec::new());
+        }
+        let store_root = derived_store_root(&self.config.data_dir, source);
+        create_private_directory(&store_root)?;
+        let timestamp = now();
+        let mut imports = Vec::with_capacity(pending.len());
+        let mut files = Vec::with_capacity(pending.len());
+        let mut relationships = Vec::with_capacity(pending.len());
+
+        for item in &pending {
+            let depth = item.input.derivation_depth.checked_add(1).ok_or_else(|| {
+                AppError::BadRequest("derived-file nesting depth overflowed".into())
+            })?;
+            if depth > self.config.max_derived_depth {
+                return Err(AppError::BadRequest(format!(
+                    "derived file exceeded the maximum nesting depth of {}",
+                    self.config.max_derived_depth
+                )));
+            }
+            let child_directory = store_root.join(&item.child_file_id);
+            create_private_directory(&child_directory)?;
+            let final_path = child_directory.join(safe_basename(Path::new(&item.name))?);
+            let logical_path = format!("$Derived/{}/{}", item.child_file_id, item.name);
+            let mut ancestry_hashes = item.input.ancestry_hashes.clone();
+            if let Some(parent_hash) = item.input.content_sha256.as_ref()
+                && !ancestry_hashes.iter().any(|hash| hash == parent_hash)
+            {
+                ancestry_hashes.push(parent_hash.clone());
+            }
+            let metadata = json!({
+                "parserId": technique.definition.manifest.id,
+                "parserVersion": technique.definition.manifest.version,
+                "moduleRunId": technique.run.id,
+                "workerRunId": item.input.worker_run_id,
+                "inputId": item.input.input_id,
+                "claimedRelativePath": item.relative_path,
+                "sourceOffset": item.source_offset,
+                "sourceLength": item.source_length,
+                "frame": item.metadata,
+            });
+            imports.push(DerivedImportRecord {
+                id: item.id.clone(),
+                case_id: source.case_id.clone(),
+                data_source_id: source.id.clone(),
+                parent_file_id: item.input.file_id.clone(),
+                child_file_id: item.child_file_id.clone(),
+                module_run_id: technique.run.id.clone(),
+                worker_run_id: item.input.worker_run_id.clone(),
+                input_id: item.input.input_id.clone(),
+                relationship: item.relationship.clone(),
+                original_name: item.name.clone(),
+                relative_path: item.relative_path.clone(),
+                source_path: item.claimed_path.to_string_lossy().into_owned(),
+                final_path: final_path.to_string_lossy().into_owned(),
+                size: item.size,
+                sha256: item.sha256.clone(),
+                source_offset: item.source_offset,
+                source_length: item.source_length,
+                depth,
+                ancestry_hashes: ancestry_hashes.clone(),
+                status: "pending".into(),
+                metadata: metadata.clone(),
+                created_at: timestamp.clone(),
+                updated_at: timestamp.clone(),
+                error: None,
+            });
+            files.push(derived_file_record(
+                source,
+                &item.input.file_id,
+                &item.child_file_id,
+                &logical_path,
+                &final_path,
+                item.size,
+                depth,
+                &item.sha256,
+                ancestry_hashes,
+            ));
+            relationships.push(DerivedRelationshipRecord {
+                id: item.id.clone(),
+                case_id: source.case_id.clone(),
+                data_source_id: source.id.clone(),
+                parent_file_id: item.input.file_id.clone(),
+                child_file_id: item.child_file_id.clone(),
+                relationship: item.relationship.clone(),
+                original_name: item.name.clone(),
+                relative_path: item.relative_path.clone(),
+                parser_id: technique.definition.manifest.id.clone(),
+                parser_version: technique.definition.manifest.version.clone(),
+                module_run_id: technique.run.id.clone(),
+                worker_run_id: item.input.worker_run_id.clone(),
+                input_id: item.input.input_id.clone(),
+                source_offset: item.source_offset,
+                source_length: item.source_length,
+                metadata,
+            });
+        }
+
+        self.control.reserve_derived_imports(&imports)?;
+        let import_ids = imports
+            .iter()
+            .map(|record| record.id.clone())
+            .collect::<Vec<_>>();
+        let mut newly_materialized = Vec::new();
+        let copy_result = (|| -> AppResult<()> {
+            for (item, record) in pending.iter().zip(&imports) {
+                let final_path = Path::new(&record.final_path);
+                let existed = final_path.exists();
+                materialize_verified_derived(
+                    &item.claimed_path,
+                    final_path,
+                    item.size,
+                    &item.sha256,
+                )?;
+                if !existed {
+                    newly_materialized.push(final_path.to_path_buf());
+                }
+            }
+            Ok(())
+        })();
+        if let Err(error) = copy_result {
+            let _ = self
+                .control
+                .fail_derived_imports(&import_ids, &error.to_string());
+            for path in newly_materialized {
+                let _ = fs::remove_file(path);
+            }
+            return Err(error);
+        }
+
+        let commit = self.analytics.import_derived_batch(&DerivedFileBatch {
+            case_id: source.case_id.clone(),
+            source_id: source.id.clone(),
+            files: files.clone(),
+            relationships,
+        })?;
+        self.control.complete_derived_imports(&import_ids)?;
+        for item in pending {
+            let _ = fs::remove_file(item.claimed_path);
+        }
+        self.publish_nonfatal(
+            &source.case_id,
+            "ingest.batchCommitted",
+            &json!({
+                "jobId": technique.job.id,
+                "moduleRunId": technique.run.id,
+                "techniqueId": technique.run.technique_id,
+                "dataSourceId": source.id,
+                "kind": "derived-files",
+                "rows": commit.rows,
+                "watermark": commit.watermark,
+            }),
+        );
+        Ok(files
+            .into_iter()
+            .map(|file| TechniqueCandidate {
+                file_id: file.id,
+                relative_path: PathBuf::from(file.path),
+                size: file.size.unwrap_or(0),
+                content_path: file.content_path.map(PathBuf::from),
+                derivation_depth: file.derivation_depth,
+                content_sha256: file.content_sha256,
+                ancestry_hashes: file.ancestry_hashes,
+            })
+            .collect())
+    }
+
+    fn recover_pending_derived_imports(&self) -> AppResult<()> {
+        for record in self.control.pending_derived_imports()? {
+            let Some(source) = self
+                .control
+                .get_source(&record.case_id, &record.data_source_id)?
+            else {
+                self.control.fail_derived_imports(
+                    std::slice::from_ref(&record.id),
+                    "data source no longer exists",
+                )?;
+                continue;
+            };
+            let final_path = PathBuf::from(&record.final_path);
+            let source_path = PathBuf::from(&record.source_path);
+            if let Err(error) =
+                validate_derived_destination(&self.config.data_dir, &source, &final_path)
+            {
+                self.control.fail_derived_imports(
+                    std::slice::from_ref(&record.id),
+                    &format!("invalid replay destination: {error}"),
+                )?;
+                continue;
+            }
+            let materialized = if final_path.is_file() {
+                verify_file_identity(&final_path, record.size, &record.sha256).is_ok()
+            } else if source_path.is_file() {
+                materialize_verified_derived(&source_path, &final_path, record.size, &record.sha256)
+                    .is_ok()
+            } else {
+                false
+            };
+            if !materialized {
+                self.control.fail_derived_imports(
+                    std::slice::from_ref(&record.id),
+                    "neither verified final nor claimed output exists for replay",
+                )?;
+                continue;
+            }
+            let logical_path =
+                format!("$Derived/{}/{}", record.child_file_id, record.original_name);
+            let file = derived_file_record(
+                &source,
+                &record.parent_file_id,
+                &record.child_file_id,
+                &logical_path,
+                &final_path,
+                record.size,
+                record.depth,
+                &record.sha256,
+                record.ancestry_hashes.clone(),
+            );
+            let parser_id = record
+                .metadata
+                .get("parserId")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("org.postmortem.unknown")
+                .to_owned();
+            let parser_version = record
+                .metadata
+                .get("parserVersion")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("unknown")
+                .to_owned();
+            let relationship = DerivedRelationshipRecord {
+                id: record.id.clone(),
+                case_id: record.case_id.clone(),
+                data_source_id: record.data_source_id.clone(),
+                parent_file_id: record.parent_file_id.clone(),
+                child_file_id: record.child_file_id.clone(),
+                relationship: record.relationship.clone(),
+                original_name: record.original_name.clone(),
+                relative_path: record.relative_path.clone(),
+                parser_id,
+                parser_version,
+                module_run_id: record.module_run_id.clone(),
+                worker_run_id: record.worker_run_id.clone(),
+                input_id: record.input_id.clone(),
+                source_offset: record.source_offset,
+                source_length: record.source_length,
+                metadata: record.metadata.clone(),
+            };
+            self.analytics.import_derived_batch(&DerivedFileBatch {
+                case_id: record.case_id.clone(),
+                source_id: record.data_source_id.clone(),
+                files: vec![file],
+                relationships: vec![relationship],
+            })?;
+            self.control
+                .complete_derived_imports(std::slice::from_ref(&record.id))?;
+            let _ = fs::remove_file(source_path);
+        }
+        Ok(())
+    }
+
+    fn flush_artifact_batch(
+        &self,
+        source: &DataSourceRecord,
+        technique: &mut ScheduledTechnique,
+        rows: &mut Vec<ArtifactRecord>,
+    ) -> AppResult<()> {
+        let batch_rows = std::mem::take(rows);
+        let sequence = self.artifact_batch_sequence.fetch_add(1, Ordering::AcqRel);
+        let commit = self.analytics.append_artifact_batch(&ArtifactBatch {
+            case_id: source.case_id.clone(),
+            source_id: source.id.clone(),
+            rows: batch_rows,
+            batch_sequence: sequence,
+            module_run_id: Some(technique.run.id.clone()),
+            technique_id: Some(technique.run.technique_id.clone()),
+        })?;
+        technique.run.artifact_count += commit.rows as u64;
+        if commit.rows > 0
+            && technique.definition.manifest.mode == TechniqueMode::File
+            && technique.run.status == "running"
+            && !self.technique_cancelled(technique)
+        {
+            self.analytics.set_live_run(&technique.run, true);
+        }
+        self.publish_nonfatal(
+            &source.case_id,
+            "ingest.batchCommitted",
+            &json!({
+                "jobId": technique.job.id,
+                "moduleRunId": technique.run.id,
+                "techniqueId": technique.run.technique_id,
+                "dataSourceId": source.id,
+                "kind": "artifacts",
+                "rows": commit.rows,
+                "watermark": commit.watermark,
+                "batchSequence": sequence,
+            }),
+        );
+        Ok(())
+    }
+
+    fn persist_technique(&self, technique: &ScheduledTechnique) {
+        if let Err(error) = self
+            .events
+            .persist_technique_progress(&technique.job, &technique.run)
+        {
+            tracing::warn!(
+                job_id = %technique.job.id,
+                run_id = %technique.run.id,
+                error = %error,
+                "could not persist technique progress and durable events"
+            );
+        }
+    }
+
+    fn finish_technique(
+        &self,
+        technique: &mut ScheduledTechnique,
+        status: &str,
+        phase: &str,
+        message: &str,
+        error: Option<String>,
+    ) {
+        // Terminal state is the lifetime boundary for examiner-supplied browser
+        // and Electron secrets. Deferred passes and sequential worker batches retain the one
+        // zeroizing owner until they can no longer schedule more work.
+        technique.run_config.clear_secrets();
+        if self.execution_mode {
+            // Terminal publication and promotion belong to the coordinator,
+            // after the owning execution handle has been joined.
+            technique.job.status = status.into();
+            technique.job.phase = phase.into();
+            technique.job.message = message.into();
+            technique.job.error = error.clone();
+            technique.job.completed_at = None;
+            technique.run.status = status.into();
+            technique.run.message = message.into();
+            technique.run.error = error;
+            technique.run.completed_at = None;
+            return;
+        }
+        let mut final_status = status.to_owned();
+        let mut final_phase = phase.to_owned();
+        let mut final_message = message.to_owned();
+        let mut final_error = error;
+        if status == "complete" {
+            let promotion = self.analytics.promote_artifact_run(
+                &technique.run.case_id,
+                &technique.run.data_source_id,
+                &technique.run.technique_id,
+                &technique.run.technique_version,
+                &technique.run.id,
+            );
+            self.analytics.set_live_run(&technique.run, false);
+            match promotion {
+                Ok(commit) => self.publish_nonfatal(
+                    &technique.run.case_id,
+                    "ingest.batchCommitted",
+                    &json!({
+                        "jobId": technique.job.id,
+                        "moduleRunId": technique.run.id,
+                        "techniqueId": technique.run.technique_id,
+                        "dataSourceId": technique.run.data_source_id,
+                        "kind": "artifacts",
+                        "rows": commit.rows,
+                        "watermark": commit.watermark,
+                        "currentSet": true,
+                    }),
+                ),
+                Err(promotion_error) => {
+                    final_status = "failed".into();
+                    final_phase = "artifact-promotion-failed".into();
+                    final_message = "Analysis output was retained for audit but could not become the current result set".into();
+                    final_error = Some(promotion_error.to_string());
+                }
+            }
+        } else {
+            self.analytics.set_live_run(&technique.run, false);
+        }
+        technique.job.status = final_status.clone();
+        technique.job.phase = final_phase;
+        technique.job.message = final_message.clone();
+        technique.job.error = final_error.clone();
+        technique.job.completed_at = Some(now());
+        technique.run.status = final_status;
+        technique.run.message = final_message;
+        technique.run.error = final_error;
+        technique.run.completed_at = technique.job.completed_at.clone();
+        self.persist_technique(technique);
+    }
+
+    fn flush_file_batch(
+        &self,
+        source: &DataSourceRecord,
+        job: &mut JobRecord,
+        rows: &mut Vec<FileRecord>,
+        batch_sequence: u64,
+        warnings: u64,
+    ) -> AppResult<usize> {
+        let batch_rows = std::mem::take(rows);
+        let commit = self.analytics.append_file_batch_for_job(
+            &FileBatch {
+                case_id: job.case_id.clone(),
+                source_id: source.id.clone(),
+                rows: batch_rows,
+                batch_sequence,
+            },
+            &job.id,
+        )?;
+        let receipt = commit.receipt.as_ref().ok_or_else(|| {
+            AppError::Internal(
+                "file-batch analytics commit did not return a durable receipt".into(),
+            )
+        })?;
+        job.warning_count = warnings;
+        let applied = self.control.apply_file_batch_receipt(receipt, job)?;
+        job.processed = applied.checkpoint.processed_rows;
+        job.message = format!(
+            "Committed {} entries (watermark {})",
+            job.processed, applied.checkpoint.analytics_watermark
+        );
+        // The event already exists durably. Broadcasting is idempotent and a
+        // crash here is recovered by the startup/outbox drain and SSE replay.
+        self.events.dispatch_outbox(1_000)?;
+        Ok(commit.rows)
+    }
+
+    fn publish_nonfatal<T: serde::Serialize>(&self, case_id: &str, event_type: &str, payload: &T) {
+        if let Err(error) = self.events.publish(case_id, event_type, payload) {
+            tracing::warn!(case_id, event_type, error = %error, "durable state changed but live event publication failed");
+        }
+    }
+
+    fn mark_source_techniques_blocked(&self, techniques: Vec<ScheduledTechnique>, reason: &str) {
+        for mut technique in self.unfinished_techniques(techniques) {
+            self.finish_technique(&mut technique, "skipped", "source-failed", reason, None);
+        }
+    }
+
+    fn mark_failed(&self, mut source: DataSourceRecord, mut job: JobRecord, error: AppError) {
+        let message = error.to_string();
+        self.refresh_job(&mut job);
+        if let Ok(Some(current)) = self.control.get_source(&source.case_id, &source.id) {
+            source = current;
+        }
+        source.status = "failed".into();
+        source.error = Some(message.clone());
+        source.updated_at = now();
+        job.status = "failed".into();
+        job.phase = "failed".into();
+        job.error = Some(message.clone());
+        job.message = "Ingest failed; committed batches remain queryable".into();
+        job.completed_at = Some(now());
+        let _ = self.control.update_source(&source);
+        let _ = self.control.update_job(&job);
+        let _ = self.events.publish(&job.case_id, "source.updated", &source);
+        let _ = self.events.publish(&job.case_id, "job.updated", &job);
+        let _ = self.events.publish(
+            &job.case_id,
+            "case.notice",
+            &json!({ "level": "error", "message": message }),
+        );
+    }
+}
+
+fn technique_terminal(technique: &ScheduledTechnique) -> bool {
+    matches!(technique.run.status.as_str(), "complete" | "failed" | "skipped" | "cancelled")
+}
+
+fn early_path_technique(definition: &TechniqueDefinition) -> bool {
+    definition.uses_file_runner()
+        && definition.manifest.id != "org.postmortem.file.type"
+        && !technique_supports_derived_files(&definition.manifest.id)
+        && definition.manifest.selectors.iter().all(|selector| selector.mime_type.is_none())
+        && definition.manifest.selectors.iter().any(|selector| {
+            selector.basename.is_some()
+                || selector.basename_prefix.is_some()
+                || selector.extension.is_some()
+                || selector.path_suffix.is_some()
+                || selector.path_contains.as_deref().is_some_and(|value| value != "/" && value != "\\")
+                || selector.path_contains_any.iter().any(|value| value != "/" && value != "\\")
+        })
+}
+
+/// Prefix materialization is an exact coordinator policy, never a manifest opt-in.
+fn materialization_prefix_bytes(id: &str) -> Option<u64> {
+    match id {
+        "org.postmortem.file.type" => Some(FILE_TYPE_PREFIX_BYTES),
+        "org.postmortem.password.vault-inventory" => Some(64 * 1024),
+        _ => None,
+    }
+}
+
+fn chat_metadata_technique(id: &str) -> bool {
+    matches!(id,
+        "org.postmortem.chat.slack"
+            | "org.postmortem.chat.signal"
+            | "org.postmortem.chat.telegram"
+            | "org.postmortem.chat.discord"
+            | "org.postmortem.chat.teams"
+    )
+}
+
+fn windows_account_secret_technique(id: &str) -> bool {
+    id == "org.postmortem.windows.account-secrets"
+}
+
+fn electron_secret_technique(id: &str) -> bool {
+    id == "org.postmortem.chat.electron-secrets"
+}
+
+fn skip_ordinary_companions(id: &str) -> bool {
+    materialization_prefix_bytes(id).is_some()
+        || chat_metadata_technique(id)
+        || windows_account_secret_technique(id)
+        || electron_secret_technique(id)
+}
+
+fn worker_batch_limits(id: &str, _image: bool, inputs: usize, bytes: u64) -> (usize, u64) {
+    if chat_metadata_technique(id) {
+        (inputs.min(16), bytes.min(32 * 1024 * 1024))
+    } else if materialization_prefix_bytes(id).is_some() {
+        (inputs.min(FILE_TYPE_BATCH_INPUTS), bytes)
+    } else {
+        (inputs, bytes)
+    }
+}
+
+#[cfg(test)]
+mod performance_policy_tests {
+    use super::*;
+
+    fn candidate(index: usize, size: u64) -> TechniqueCandidate {
+        TechniqueCandidate {
+            file_id: format!("file-{index}"), relative_path: PathBuf::from(format!("file-{index}")),
+            size, content_path: None, derivation_depth: 0,
+            content_sha256: None, ancestry_hashes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn exact_chat_budgets_partition_every_input_without_companions() {
+        for id in ["org.postmortem.chat.slack", "org.postmortem.chat.signal",
+            "org.postmortem.chat.telegram", "org.postmortem.chat.discord", "org.postmortem.chat.teams"]
+        {
+            assert!(skip_ordinary_companions(id));
+            for image in [false, true] {
+                let (inputs, bytes) = worker_batch_limits(id, image, 10_000, 8 * 1024 * 1024 * 1024);
+                assert_eq!((inputs, bytes), (16, 32 * 1024 * 1024));
+                let (batches, oversized) = partition_candidates((0..17).map(|index| candidate(index, 1)).collect(), inputs, bytes);
+                assert_eq!(oversized, 0);
+                assert_eq!(batches.iter().map(Vec::len).collect::<Vec<_>>(), vec![16, 1]);
+                let (batches, oversized) = partition_candidates((0..3).map(|index| candidate(index, 20 * 1024 * 1024)).collect(), inputs, bytes);
+                assert_eq!(oversized, 0);
+                assert_eq!(batches.iter().map(Vec::len).collect::<Vec<_>>(), vec![1, 1, 1]);
+            }
+        }
+        assert_eq!(worker_batch_limits("org.postmortem.chat.custom", true, 10_000, 99), (10_000, 99));
+        assert!(!skip_ordinary_companions("org.postmortem.chat.custom"));
+    }
+
+    #[test]
+    fn pending_selection_retries_unstaged_ids_without_duplicate_totals_or_queued_children() {
+        let mut state = FileTechniqueContinuation::default();
+        let mut original = vec![candidate(0, 1), candidate(1, 1), candidate(1, 1)];
+        let mut queued = HashSet::new();
+        state.retain_pending(&mut original, &mut queued);
+        assert_eq!(original.len(), 2);
+        assert_eq!(state.matched_inputs, 2);
+        assert_eq!(state.omitted_inputs(), 2);
+        state.completed_inputs.insert("file-0".into());
+        let mut children = vec![candidate(1, 1), candidate(2, 1), candidate(2, 1)];
+        state.retain_pending(&mut children, &mut queued);
+        assert_eq!(children.iter().map(|candidate| candidate.file_id.as_str()).collect::<Vec<_>>(), vec!["file-2"]);
+        assert_eq!(state.matched_inputs, 3);
+        assert_eq!(state.omitted_inputs(), 2);
+        let mut refreshed = vec![candidate(0, 1), candidate(1, 1), candidate(2, 1), candidate(2, 1)];
+        state.retain_pending(&mut refreshed, &mut HashSet::new());
+        assert_eq!(refreshed.iter().map(|candidate| candidate.file_id.as_str()).collect::<Vec<_>>(), vec!["file-1", "file-2"]);
+        assert_eq!(state.matched_inputs, 3);
+        state.completed_inputs.extend(refreshed.into_iter().map(|candidate| candidate.file_id));
+        assert_eq!(state.omitted_inputs(), 0);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn directory_prefix_rejects_geometry_changes_after_the_capability_was_opened() {
+        for changed_size in [64, 256] {
+            let temp = tempfile::tempdir().unwrap();
+            let evidence = temp.path().join("evidence");
+            fs::create_dir(&evidence).unwrap();
+            let original = evidence.join("source.bin");
+            fs::write(&original, vec![0x5a; 128]).unwrap();
+            let root = EvidenceRoot::open(&evidence, RootOptions::default()).unwrap();
+            let pinned = root.open_file("source.bin").unwrap();
+            assert_eq!(pinned.len(), 128);
+            OpenOptions::new().write(true).open(&original).unwrap().set_len(changed_size).unwrap();
+            assert_eq!(pinned.len(), 128, "open-time geometry remains cached");
+            assert!(changed_size >= 8, "a prefix-only read would otherwise still fit");
+            let destination = temp.path().join("prefix.bin");
+            let error = copy_staging_evidence_prefix(&root, &pinned, 128, 8, &destination).unwrap_err();
+            assert!(matches!(error, AppError::Conflict(_)), "{error}");
+            assert!(!destination.exists(), "changed geometry must not publish a prefix");
+            assert_eq!(fs::metadata(&original).unwrap().len(), changed_size);
+
+            let foreign = temp.path().join("foreign.bin");
+            fs::write(&foreign, b"foreign target must survive").unwrap();
+            assert!(copy_staging_evidence_prefix(&root, &pinned, 128, 8, &foreign).is_err());
+            assert_eq!(fs::read(&foreign).unwrap(), b"foreign target must survive");
+            root.verify_root().unwrap();
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn directory_prefix_never_overwrites_or_removes_existing_or_symlink_targets() {
+        let temp = tempfile::tempdir().unwrap();
+        let evidence = temp.path().join("evidence");
+        fs::create_dir(&evidence).unwrap();
+        fs::write(evidence.join("source.bin"), vec![0x5a; 128]).unwrap();
+        let root = EvidenceRoot::open(&evidence, RootOptions::default()).unwrap();
+        let pinned = root.open_file("source.bin").unwrap();
+        let foreign = temp.path().join("foreign.bin");
+        fs::write(&foreign, b"foreign target must survive").unwrap();
+        assert!(copy_staging_evidence_prefix(&root, &pinned, 128, 8, &foreign).is_err());
+        assert_eq!(fs::read(&foreign).unwrap(), b"foreign target must survive");
+        let alias = temp.path().join("prefix-link.bin");
+        std::os::unix::fs::symlink(&foreign, &alias).unwrap();
+        assert!(copy_staging_evidence_prefix(&root, &pinned, 128, 8, &alias).is_err());
+        assert!(fs::symlink_metadata(&alias).unwrap().file_type().is_symlink());
+        assert_eq!(fs::read(&foreign).unwrap(), b"foreign target must survive");
+        let destination = temp.path().join("valid-prefix.bin");
+        copy_staging_evidence_prefix(&root, &pinned, 128, 8, &destination).unwrap();
+        assert_eq!(fs::read(destination).unwrap(), vec![0x5a; 8]);
+        root.verify_root().unwrap();
+    }
+
+    #[test]
+    fn prefix_partition_accounts_materialized_bytes_not_logical_size() {
+        for (id, prefix) in [("org.postmortem.file.type", FILE_TYPE_PREFIX_BYTES),
+            ("org.postmortem.password.vault-inventory", 64 * 1024)]
+        {
+            assert_eq!(materialization_prefix_bytes(id), Some(prefix));
+            assert_eq!(worker_batch_limits(id, false, 10_000, prefix), (256, prefix));
+            let (inputs, bytes) = worker_batch_limits(id, true, 10_000, prefix);
+            assert_eq!(inputs, 256);
+            let (batches, oversized) = partition_candidates_by_size(
+                vec![candidate(0, 8 * 1024 * 1024 * 1024), candidate(1, 8 * 1024 * 1024 * 1024)],
+                inputs, bytes, |candidate| candidate.size.min(prefix),
+            );
+            assert_eq!(oversized, 0);
+            assert_eq!(batches.iter().map(Vec::len).collect::<Vec<_>>(), vec![1, 1]);
+            assert_eq!(batches[0][0].size, 8 * 1024 * 1024 * 1024);
+        }
+        assert_eq!(materialization_prefix_bytes("org.postmortem.test.header"), None);
+    }
+}
+
+fn technique_supports_derived_files(id: &str) -> bool {
+    matches!(
+        id,
+        "org.postmortem.embedded.extraction"
+            | "org.postmortem.photorec.carver"
+            | "org.postmortem.filesystem.deleted-recovery"
+            | "org.postmortem.ntfs.resident-recovery"
+    )
+}
+
+fn prepare_controlled_output_root(path: &Path) -> AppResult<()> {
+    if path.exists() {
+        return Err(AppError::Conflict(format!(
+            "controlled output root '{}' already exists",
+            path.display()
+        )));
+    }
+    let parent = path
+        .parent()
+        .ok_or_else(|| AppError::Internal("controlled output root has no parent".into()))?;
+    let parent_metadata = fs::symlink_metadata(parent)?;
+    if parent_metadata.file_type().is_symlink() || !parent_metadata.is_dir() {
+        return Err(AppError::Conflict(
+            "controlled output parent is not a real directory".into(),
+        ));
+    }
+    create_private_directory(path)
+}
+
+fn create_private_directory(path: &Path) -> AppResult<()> {
+    if path.exists() {
+        let metadata = fs::symlink_metadata(path)?;
+        if metadata.file_type().is_symlink() || !metadata.is_dir() {
+            return Err(AppError::Conflict(format!(
+                "'{}' is not a real directory",
+                path.display()
+            )));
+        }
+        return Ok(());
+    }
+    fs::create_dir_all(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o700))?;
+    }
+    Ok(())
+}
+
+fn validate_derived_file_frame(
+    frame: &serde_json::Value,
+    inputs: &HashMap<String, StagedInput>,
+    output_root: &Path,
+    technique: &ScheduledTechnique,
+    claims: &DerivedClaims,
+    config: &Config,
+) -> AppResult<PendingDerivedFile> {
+    if claims.files.len() >= config.max_derived_files {
+        return Err(AppError::BadRequest(format!(
+            "worker exceeded the {} derived-file limit",
+            config.max_derived_files
+        )));
+    }
+    let input_id = bounded_frame_string(frame, "input_id", 512)?;
+    let input = inputs.get(input_id).ok_or_else(|| {
+        AppError::BadRequest(format!(
+            "derived_file references unknown input '{input_id}'"
+        ))
+    })?;
+    if input.derivation_depth >= config.max_derived_depth {
+        return Err(AppError::BadRequest(format!(
+            "input '{}' is already at maximum derivation depth {}",
+            input.input_id, config.max_derived_depth
+        )));
+    }
+    let claimed = PathBuf::from(bounded_frame_string(frame, "path", 8_192)?);
+    if !claimed.is_absolute() {
+        return Err(AppError::BadRequest(
+            "derived_file path must be absolute".into(),
+        ));
+    }
+    let raw_relative = claimed.strip_prefix(output_root).map_err(|_| {
+        AppError::BadRequest("derived_file path is outside its controlled output root".into())
+    })?;
+    validate_safe_relative_path(raw_relative, "derived_file path")?;
+    let metadata = fs::symlink_metadata(&claimed).map_err(|error| {
+        AppError::BadRequest(format!("derived_file path is unavailable: {error}"))
+    })?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(AppError::BadRequest(
+            "derived_file path must be a regular non-symlink file".into(),
+        ));
+    }
+    reject_symlink_components(output_root, raw_relative)?;
+    let canonical = claimed.canonicalize()?;
+    if !canonical.starts_with(output_root) || canonical == output_root {
+        return Err(AppError::BadRequest(
+            "derived_file canonical path escaped its controlled root".into(),
+        ));
+    }
+    if claims.paths.contains(&canonical) {
+        return Err(AppError::BadRequest(
+            "worker claimed the same derived path more than once".into(),
+        ));
+    }
+    let relative_path = bounded_frame_string(frame, "relative_path", 4_096)?.to_owned();
+    validate_safe_relative_path(Path::new(&relative_path), "relative_path")?;
+    let name = bounded_frame_string(frame, "name", 255)?.to_owned();
+    let _ = safe_basename(Path::new(&name))?;
+    if name.contains(['/', '\\']) || name.chars().any(char::is_control) {
+        return Err(AppError::BadRequest(
+            "derived_file name contains separators or control characters".into(),
+        ));
+    }
+    let relationship = bounded_frame_string(frame, "relationship", 64)?.to_owned();
+    let relationship_allowed = matches!(
+        relationship.as_str(),
+        "archive_member" | "carved_from_unallocated"
+    ) || (relationship == "recovered_deleted_file"
+        && technique.definition.manifest.id == "org.postmortem.filesystem.deleted-recovery")
+        || (relationship == "recovered_resident_file"
+            && technique.definition.manifest.id == "org.postmortem.ntfs.resident-recovery");
+    if !relationship_allowed {
+        return Err(AppError::BadRequest(format!(
+            "unsupported derived relationship '{relationship}' for technique '{}'",
+            technique.definition.manifest.id
+        )));
+    }
+    let size = frame
+        .get("size")
+        .and_then(serde_json::Value::as_u64)
+        .ok_or_else(|| AppError::BadRequest("derived_file size must be a u64".into()))?;
+    if metadata.len() != size {
+        return Err(AppError::Conflict(
+            "derived_file declared size does not match its file".into(),
+        ));
+    }
+    let projected = claims
+        .total_bytes
+        .checked_add(size)
+        .ok_or_else(|| AppError::BadRequest("derived byte total overflowed".into()))?;
+    if projected > config.max_derived_bytes {
+        return Err(AppError::BadRequest(format!(
+            "worker exceeded the {}-byte derived output limit",
+            config.max_derived_bytes
+        )));
+    }
+    let sha256 = bounded_frame_string(frame, "sha256", 64)?.to_ascii_lowercase();
+    if sha256.len() != 64 || !sha256.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err(AppError::BadRequest(
+            "derived_file sha256 must be 64 hexadecimal characters".into(),
+        ));
+    }
+    verify_file_identity(&canonical, size, &sha256)?;
+    if input.content_sha256.as_deref() == Some(&sha256)
+        || input.ancestry_hashes.iter().any(|hash| hash == &sha256)
+    {
+        return Err(AppError::Conflict(
+            "derived content repeats an ancestor hash and would create an extraction loop".into(),
+        ));
+    }
+    let source_offset = optional_u64(frame, "source_offset")?;
+    let source_length = optional_u64(frame, "source_length")?;
+    if let (Some(offset), Some(length)) = (source_offset, source_length) {
+        offset
+            .checked_add(length)
+            .ok_or_else(|| AppError::BadRequest("derived source range overflows u64".into()))?;
+    }
+    let identity = stable_derived_identity(&[
+        &technique.run.id,
+        &input.worker_run_id,
+        &input.input_id,
+        &relative_path,
+        &sha256,
+    ]);
+    Ok(PendingDerivedFile {
+        id: format!("relationship-{identity}"),
+        child_file_id: format!("derived-{identity}"),
+        input: input.clone(),
+        claimed_path: canonical,
+        relative_path,
+        name,
+        relationship,
+        size,
+        sha256,
+        source_offset,
+        source_length,
+        metadata: json!({
+            "parentContainer": frame.get("parent_container").cloned(),
+            "sourceOffset": source_offset,
+            "sourceLength": source_length,
+        }),
+    })
+}
+
+fn bounded_frame_string<'a>(
+    frame: &'a serde_json::Value,
+    field: &str,
+    maximum: usize,
+) -> AppResult<&'a str> {
+    let value = frame
+        .get(field)
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| AppError::BadRequest(format!("derived_file {field} must be a string")))?;
+    if value.is_empty() || value.len() > maximum || value.chars().any(|ch| ch == '\0') {
+        return Err(AppError::BadRequest(format!(
+            "derived_file {field} is empty or exceeds its bound"
+        )));
+    }
+    Ok(value)
+}
+
+fn optional_u64(frame: &serde_json::Value, field: &str) -> AppResult<Option<u64>> {
+    match frame.get(field) {
+        None | Some(serde_json::Value::Null) => Ok(None),
+        Some(value) => value.as_u64().map(Some).ok_or_else(|| {
+            AppError::BadRequest(format!("derived_file {field} must be a u64 or null"))
+        }),
+    }
+}
+
+fn validate_safe_relative_path(path: &Path, label: &str) -> AppResult<()> {
+    if path.as_os_str().is_empty() || path.is_absolute() {
+        return Err(AppError::BadRequest(format!("{label} must be relative")));
+    }
+    let portable = path.as_os_str().to_string_lossy();
+    if portable.split(['/', '\\']).any(|component| {
+        component.is_empty()
+            || component == "."
+            || component == ".."
+            || component.chars().any(char::is_control)
+    }) {
+        return Err(AppError::BadRequest(format!(
+            "{label} contains traversal, empty, or control-bearing components"
+        )));
+    }
+    for component in path.components() {
+        match component {
+            Component::Normal(value)
+                if !value.is_empty() && !value.to_string_lossy().chars().any(char::is_control) => {}
+            _ => {
+                return Err(AppError::BadRequest(format!(
+                    "{label} contains traversal or a non-normal component"
+                )));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn reject_symlink_components(root: &Path, relative: &Path) -> AppResult<()> {
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        let Component::Normal(value) = component else {
+            return Err(AppError::BadRequest(
+                "derived path contains a non-normal component".into(),
+            ));
+        };
+        current.push(value);
+        if fs::symlink_metadata(&current)?.file_type().is_symlink() {
+            return Err(AppError::BadRequest(
+                "derived path contains a symbolic link".into(),
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn stable_derived_identity(parts: &[&str; 5]) -> String {
+    let mut hasher = Sha256::new();
+    for part in parts {
+        hasher.update((part.len() as u64).to_le_bytes());
+        hasher.update(part.as_bytes());
+    }
+    hex_digest(hasher.finalize().as_slice())
+}
+
+fn verify_file_identity(path: &Path, expected_size: u64, expected_sha256: &str) -> AppResult<()> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() != expected_size {
+        return Err(AppError::Conflict(
+            "derived file changed before import".into(),
+        ));
+    }
+    let mut file = fs::File::open(path)?;
+    let mut hasher = Sha256::new();
+    let mut buffer = [0_u8; 64 * 1024];
+    let mut read_total = 0_u64;
+    loop {
+        let read = file.read(&mut buffer)?;
+        if read == 0 {
+            break;
+        }
+        read_total = read_total
+            .checked_add(read as u64)
+            .ok_or_else(|| AppError::Conflict("derived file length overflowed".into()))?;
+        if read_total > expected_size {
+            return Err(AppError::Conflict(
+                "derived file grew while being verified".into(),
+            ));
+        }
+        hasher.update(&buffer[..read]);
+    }
+    let actual = hex_digest(hasher.finalize().as_slice());
+    if read_total != expected_size || actual != expected_sha256 {
+        return Err(AppError::Conflict(
+            "derived file SHA-256 or size does not match its frame".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn hex_digest(bytes: &[u8]) -> String {
+    const HEX: &[u8; 16] = b"0123456789abcdef";
+    let mut output = String::with_capacity(bytes.len() * 2);
+    for byte in bytes {
+        output.push(HEX[(byte >> 4) as usize] as char);
+        output.push(HEX[(byte & 0x0f) as usize] as char);
+    }
+    output
+}
+
+fn materialize_verified_derived(
+    source: &Path,
+    destination: &Path,
+    size: u64,
+    sha256: &str,
+) -> AppResult<()> {
+    let metadata = fs::symlink_metadata(source)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() != size {
+        return Err(AppError::Conflict(
+            "derived file changed before import".into(),
+        ));
+    }
+    if destination.exists() {
+        verify_file_identity(source, size, sha256)?;
+        return verify_file_identity(destination, size, sha256);
+    }
+    let parent = destination
+        .parent()
+        .ok_or_else(|| AppError::Internal("derived destination has no parent".into()))?;
+    create_private_directory(parent)?;
+    let temporary = parent.join(format!(
+        ".{}.partial-{}",
+        destination
+            .file_name()
+            .map(|value| value.to_string_lossy())
+            .unwrap_or_default(),
+        Ulid::new()
+    ));
+    let result = (|| -> AppResult<()> {
+        let mut input = fs::File::open(source)?;
+        if input.metadata()?.len() != size {
+            return Err(AppError::Conflict(
+                "derived file changed before import".into(),
+            ));
+        }
+        let mut output = OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        // Verify the exact bytes being copied rather than reading the source
+        // once for verification and again for the copy. Retain the separate
+        // post-sync and post-rename checks for durable backing-file integrity.
+        let mut hasher = Sha256::new();
+        let mut buffer = [0_u8; 64 * 1024];
+        let mut copied = 0_u64;
+        loop {
+            let read = input.read(&mut buffer)?;
+            if read == 0 {
+                break;
+            }
+            copied = copied
+                .checked_add(read as u64)
+                .ok_or_else(|| AppError::Conflict("derived file length overflowed".into()))?;
+            if copied > size {
+                return Err(AppError::Conflict(
+                    "derived file grew while being verified".into(),
+                ));
+            }
+            hasher.update(&buffer[..read]);
+            output.write_all(&buffer[..read])?;
+        }
+        if copied != size || hex_digest(hasher.finalize().as_slice()) != sha256 {
+            return Err(AppError::Conflict(
+                "derived file SHA-256 or size does not match its frame".into(),
+            ));
+        }
+        output.sync_all()?;
+        drop(output);
+        verify_file_identity(&temporary, size, sha256)?;
+        set_read_only(&temporary)?;
+        fs::rename(&temporary, destination)?;
+        verify_file_identity(destination, size, sha256)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result
+}
+
+fn derived_store_root(data_dir: &Path, source: &DataSourceRecord) -> PathBuf {
+    data_dir
+        .join("cases")
+        .join(&source.case_id)
+        .join("sources")
+        .join(&source.id)
+        .join("derived")
+}
+
+fn validate_derived_destination(
+    data_dir: &Path,
+    source: &DataSourceRecord,
+    path: &Path,
+) -> AppResult<()> {
+    let root = derived_store_root(data_dir, source);
+    let relative = path
+        .strip_prefix(&root)
+        .map_err(|_| AppError::Conflict("derived destination escaped the source store".into()))?;
+    validate_safe_relative_path(relative, "derived destination")?;
+    Ok(())
+}
+
+fn validate_derived_content_path(
+    data_dir: &Path,
+    source: &DataSourceRecord,
+    path: &Path,
+) -> AppResult<(PathBuf, fs::Metadata)> {
+    let root = derived_store_root(data_dir, source);
+    let raw_relative = path
+        .strip_prefix(&root)
+        .map_err(|_| AppError::Conflict("derived backing path escaped the source store".into()))?;
+    validate_safe_relative_path(raw_relative, "derived backing path")?;
+    let root = root.canonicalize()?;
+    reject_symlink_components(&root, raw_relative)?;
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(AppError::Conflict(
+            "derived backing path is not a regular file".into(),
+        ));
+    }
+    let canonical = path.canonicalize()?;
+    if !canonical.starts_with(&root) {
+        return Err(AppError::Conflict(
+            "derived backing path escaped after canonicalization".into(),
+        ));
+    }
+    Ok((canonical, metadata))
+}
+
+fn stage_derived_prefix(
+    data_dir: &Path,
+    source: &DataSourceRecord,
+    content_path: &Path,
+    expected_logical_size: u64,
+    prefix_length: u64,
+    target: &Path,
+) -> AppResult<()> {
+    let (resolved, before) = validate_derived_content_path(data_dir, source, content_path)?;
+    if before.len() != expected_logical_size || prefix_length > expected_logical_size
+        || prefix_length > FILE_TYPE_PREFIX_BYTES
+    {
+        return Err(AppError::Conflict("derived content size changed before prefix staging".into()));
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK);
+    }
+    let mut input = options.open(resolved)?;
+    let opened = input.metadata()?;
+    if !opened.is_file() || opened.len() != expected_logical_size {
+        return Err(AppError::Conflict("derived content handle changed before prefix staging".into()));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if before.dev() != opened.dev() || before.ino() != opened.ino() {
+            return Err(AppError::Conflict("derived content identity changed before prefix staging".into()));
+        }
+    }
+    let mut bytes = Vec::with_capacity(prefix_length as usize);
+    Read::by_ref(&mut input).take(prefix_length).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 != prefix_length || input.metadata()?.len() != expected_logical_size {
+        return Err(AppError::Conflict("derived prefix or logical size changed while staging".into()));
+    }
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut output = options.open(target)?;
+    output.write_all(&bytes)?;
+    output.flush()?;
+    if output.metadata()?.len() != prefix_length {
+        return Err(AppError::Conflict("derived prefix output size mismatch".into()));
+    }
+    Ok(())
+}
+
+#[allow(clippy::too_many_arguments)]
+fn derived_file_record(
+    source: &DataSourceRecord,
+    parent_file_id: &str,
+    child_file_id: &str,
+    logical_path: &str,
+    final_path: &Path,
+    size: u64,
+    depth: u32,
+    sha256: &str,
+    ancestry_hashes: Vec<String>,
+) -> FileRecord {
+    let name = Path::new(logical_path)
+        .file_name()
+        .map(|value| value.to_string_lossy().into_owned())
+        .unwrap_or_else(|| "derived.bin".into());
+    FileRecord {
+        id: child_file_id.into(),
+        case_id: source.case_id.clone(),
+        data_source_id: source.id.clone(),
+        parent_id: Some(parent_file_id.into()),
+        name: name.clone(),
+        path: logical_path.into(),
+        extension: Path::new(&name)
+            .extension()
+            .map(|value| value.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default(),
+        mime_type: mime_guess::from_path(&name)
+            .first_or_octet_stream()
+            .essence_str()
+            .to_owned(),
+        acquisition_mime_type: mime_guess::from_path(&name)
+            .first_or_octet_stream()
+            .essence_str()
+            .to_owned(),
+        detected_mime_type: None,
+        detected_mime_confidence: None,
+        detected_mime_parser: None,
+        detected_mime_version: None,
+        size: Some(size),
+        modified_at: None,
+        created_at: None,
+        accessed_at: None,
+        hash: Some(sha256.into()),
+        kind: "file".into(),
+        allocation: "derived".into(),
+        artifact_count: 0,
+        tags: vec!["Derived file".into()],
+        owner: None,
+        permissions: None,
+        preview_text: None,
+        content_path: Some(final_path.to_string_lossy().into_owned()),
+        derivation_depth: depth,
+        content_sha256: Some(sha256.into()),
+        ancestry_hashes,
+    }
+}
+
+fn mime_for_candidate(candidate: &TechniqueCandidate) -> String {
+    mime_guess::from_path(&candidate.relative_path)
+        .first_or_octet_stream()
+        .essence_str()
+        .to_owned()
+}
+
+fn unallocated_parent_file_id(source_id: &str, range_id: &str) -> AppResult<String> {
+    let remainder = range_id
+        .strip_prefix("tsk-unallocated:")
+        .ok_or_else(|| AppError::BadRequest("unallocated range ID has an invalid prefix".into()))?;
+    let mut components = remainder.split(':');
+    let object_id = components
+        .next()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| AppError::BadRequest("unallocated range ID has no object ID".into()))?;
+    let sequence = components
+        .next()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| AppError::BadRequest("unallocated range ID has no sequence".into()))?;
+    if components.next().is_some()
+        || object_id.parse::<u64>().is_err()
+        || sequence.parse::<u64>().is_err()
+    {
+        return Err(AppError::BadRequest(
+            "unallocated range ID is not a canonical TSK layout identity".into(),
+        ));
+    }
+    Ok(format!("{source_id}:tsk:{object_id}"))
+}
+
+fn unallocated_source_path(range: &UnallocatedRange) -> String {
+    format!(
+        "$Unalloc/{:016x}-{}.unalloc",
+        range.source_offset, range.length
+    )
+}
+
+fn unallocated_input_metadata(
+    range: &UnallocatedRange,
+) -> serde_json::Map<String, serde_json::Value> {
+    serde_json::Map::from_iter([
+        ("source_path".into(), json!(unallocated_source_path(range))),
+        ("size".into(), json!(range.length)),
+        ("allocation_status".into(), json!("unallocated")),
+        ("is_unallocated".into(), json!(true)),
+        ("source_offset".into(), json!(range.source_offset)),
+        ("source_length".into(), json!(range.length)),
+        ("unallocated_range_id".into(), json!(range.id)),
+    ])
+}
+
+fn deleted_selection_request(candidate: &DeletedFileCandidate) -> DeletedSelectionRequest {
+    let identity = DeletedStreamIdentity {
+        name: None,
+        attribute_type: candidate.attribute_type,
+        attribute_id: candidate.attribute_id,
+    };
+    DeletedSelectionRequest {
+        record: DeletedRecord {
+            source_object_id: json!(candidate.source_object_id),
+            filesystem_id: candidate.filesystem_id.clone(),
+            filesystem_offset_sectors: candidate.filesystem_offset_sectors,
+            metadata_address: candidate.metadata_address,
+            metadata_sequence: candidate.metadata_sequence,
+            parent_metadata_address: None,
+            logical_path: candidate.logical_path.clone(),
+            name: candidate.name.clone(),
+            allocation: DeletedAllocationState::Deleted,
+            kind: DeletedEntryKind::RegularFile,
+            logical_size: candidate.size,
+            streams: vec![DeletedStream {
+                kind: DeletedStreamKind::Data,
+                identity: identity.clone(),
+                logical_size: candidate.size,
+                resident: None,
+            }],
+        },
+        stream: Some(identity),
+    }
+}
+
+fn deleted_input_metadata(
+    candidate: &DeletedFileCandidate,
+) -> serde_json::Map<String, serde_json::Value> {
+    serde_json::Map::from_iter([
+        ("source_path".into(), json!(candidate.logical_path)),
+        ("size".into(), json!(candidate.size)),
+        ("allocation_status".into(), json!("deleted")),
+        ("is_deleted".into(), json!(true)),
+        ("deleted_candidate_id".into(), json!(candidate.id)),
+        ("filesystem_id".into(), json!(candidate.filesystem_id)),
+        (
+            "filesystem_offset_sectors".into(),
+            json!(candidate.filesystem_offset_sectors),
+        ),
+        ("metadata_address".into(), json!(candidate.metadata_address)),
+        (
+            "metadata_sequence".into(),
+            json!(candidate.metadata_sequence),
+        ),
+        ("attribute_type".into(), json!(candidate.attribute_type)),
+        ("attribute_id".into(), json!(candidate.attribute_id)),
+    ])
+}
+
+fn base_input_metadata(
+    candidate: &TechniqueCandidate,
+) -> serde_json::Map<String, serde_json::Value> {
+    let source_path = candidate.relative_path.to_string_lossy().replace('\\', "/");
+    let mut metadata = serde_json::Map::from_iter([
+        ("source_path".into(), json!(source_path)),
+        ("size".into(), json!(candidate.size)),
+    ]);
+    if let Some((profile_name, profile_path)) = firefox_profile_context(&candidate.relative_path) {
+        metadata.insert("browser".into(), json!("Mozilla Firefox"));
+        metadata.insert("profile".into(), json!(profile_name));
+        metadata.insert("profile_name".into(), json!(profile_name));
+        metadata.insert("profile_path".into(), json!(profile_path));
+    }
+    metadata
+}
+
+fn firefox_profile_context(path: &Path) -> Option<(String, String)> {
+    let normalized = path.to_string_lossy().replace('\\', "/");
+    let components = normalized
+        .split('/')
+        .filter(|component| !component.is_empty() && *component != ".")
+        .collect::<Vec<_>>();
+    let lower = components
+        .iter()
+        .map(|component| component.to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    let profile_index = lower
+        .iter()
+        .enumerate()
+        .find_map(|(index, component)| {
+            (component == "profiles"
+                && index > 0
+                && lower[..index]
+                    .iter()
+                    .any(|value| value == "firefox" || value == "mozilla"))
+            .then_some(index + 1)
+        })
+        .or_else(|| {
+            lower
+                .windows(2)
+                .position(|window| window == [".mozilla", "firefox"])
+                .map(|index| index + 2)
+        })
+        .or_else(|| {
+            lower
+                .windows(3)
+                .position(|window| window == [".cache", "mozilla", "firefox"])
+                .map(|index| index + 3)
+        })?;
+    let profile_name = components.get(profile_index)?.to_string();
+    let profile_path = components[..=profile_index].join("/");
+    Some((profile_name, profile_path))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ElectronInputKind {
+    Cookies,
+    Logins,
+    LevelDb,
+    SignalConfig,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct ElectronProfileSpec {
+    profile_root: PathBuf,
+    kind: ElectronInputKind,
+    app: &'static str,
+}
+
+fn electron_profile_spec(primary: &Path, directory_root: Option<&Path>) -> Option<ElectronProfileSpec> {
+    let basename = primary.file_name()?.to_str()?;
+    let parent = primary.parent().unwrap_or(Path::new(""));
+    let (profile_root, kind) = if basename.eq_ignore_ascii_case("CURRENT")
+        && parent
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("leveldb"))
+        && parent
+            .parent()
+            .and_then(Path::file_name)
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("Local Storage"))
+    {
+        (
+            parent.parent()?.parent().unwrap_or(Path::new("")).to_path_buf(),
+            ElectronInputKind::LevelDb,
+        )
+    } else if basename.eq_ignore_ascii_case("config.json") {
+        (parent.to_path_buf(), ElectronInputKind::SignalConfig)
+    } else if basename.eq_ignore_ascii_case("Login Data") {
+        (parent.to_path_buf(), ElectronInputKind::Logins)
+    } else if basename.eq_ignore_ascii_case("Cookies")
+        || basename.eq_ignore_ascii_case("Network Cookies")
+    {
+        let profile = if parent
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("Network"))
+        {
+            parent.parent().unwrap_or(Path::new(""))
+        } else {
+            parent
+        };
+        (profile.to_path_buf(), ElectronInputKind::Cookies)
+    } else {
+        return None;
+    };
+    let context = directory_root
+        .map(|root| root.join(&profile_root))
+        .unwrap_or_else(|| profile_root.clone());
+    let normalized = format!(
+        "/{}/",
+        context.to_string_lossy().replace('\\', "/").trim_matches('/')
+    )
+    .to_ascii_lowercase();
+    let app = if normalized.contains("/discord/")
+        || normalized.contains("/discordcanary/")
+        || normalized.contains("/discordptb/")
+    {
+        "discord"
+    } else if normalized.contains("/signal/") {
+        "signal"
+    } else if normalized.contains("/slack/") {
+        "slack"
+    } else if normalized.contains("/microsoft/teams/")
+        || normalized.contains("/microsoft teams/")
+    {
+        "teams"
+    } else if normalized.contains("/zoom/") || normalized.contains("/zoom.us/") {
+        "zoom"
+    } else {
+        return None;
+    };
+    if kind == ElectronInputKind::SignalConfig && app != "signal" {
+        return None;
+    }
+    Some(ElectronProfileSpec {
+        profile_root,
+        kind,
+        app,
+    })
+}
+
+fn evidence_path(path: &Path) -> String {
+    let value = path.to_string_lossy().replace('\\', "/");
+    if value.is_empty() { ".".into() } else { value }
+}
+
+fn read_leveldb_manifest(path: &Path) -> AppResult<String> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() || metadata.len() > 4096 {
+        return Err(AppError::Conflict(
+            "Electron LevelDB CURRENT must be a regular file no larger than 4096 bytes".into(),
+        ));
+    }
+    let bytes = fs::read(path)?;
+    let manifest = std::str::from_utf8(&bytes)
+        .map_err(|_| AppError::Conflict("Electron LevelDB CURRENT is not UTF-8".into()))?
+        .trim();
+    if !manifest.starts_with("MANIFEST-")
+        || manifest.len() > 64
+        || !manifest[9..].bytes().all(|byte| byte.is_ascii_digit())
+    {
+        return Err(AppError::Conflict(
+            "Electron LevelDB CURRENT does not name a bounded MANIFEST-N".into(),
+        ));
+    }
+    Ok(manifest.to_owned())
+}
+
+fn open_evidence_relative_dir(
+    root: &EvidenceRoot,
+    relative: &Path,
+) -> AppResult<Option<EvidenceDirectory>> {
+    if relative.as_os_str().is_empty() || relative == Path::new(".") {
+        root.verify_root().map_err(map_staging_evidence_error)?;
+        Ok(None)
+    } else {
+        root.open_dir(relative)
+            .map(Some)
+            .map_err(map_staging_evidence_error)
+    }
+}
+
+fn unique_evidence_file(
+    root: &EvidenceRoot,
+    parent: Option<&EvidenceDirectory>,
+    wanted: &str,
+    required: bool,
+) -> AppResult<Option<(std::ffi::OsString, EvidenceFile)>> {
+    let mut matches = staging_entries(root, parent)?
+        .into_iter()
+        .filter(|entry| entry.name().to_string_lossy().eq_ignore_ascii_case(wanted))
+        .map(|entry| entry.name().to_os_string())
+        .collect::<Vec<_>>();
+    if matches.len() > 1 {
+        return Err(AppError::Conflict(format!(
+            "Electron profile has ambiguous case-colliding {wanted} entries"
+        )));
+    }
+    let Some(name) = matches.pop() else {
+        if required {
+            return Err(AppError::Conflict(format!(
+                "Electron profile is missing required {wanted}"
+            )));
+        }
+        return Ok(None);
+    };
+    let file = open_staging_child(root, parent, &name).map_err(map_staging_evidence_error)?;
+    Ok(Some((name, file)))
+}
+
+fn unique_evidence_dir(
+    root: &EvidenceRoot,
+    parent: Option<&EvidenceDirectory>,
+    wanted: &str,
+    required: bool,
+) -> AppResult<Option<(std::ffi::OsString, EvidenceDirectory)>> {
+    let mut matches = staging_entries(root, parent)?
+        .into_iter()
+        .filter(|entry| entry.name().to_string_lossy().eq_ignore_ascii_case(wanted))
+        .map(|entry| entry.name().to_os_string())
+        .collect::<Vec<_>>();
+    if matches.len() > 1 {
+        return Err(AppError::Conflict(format!(
+            "Electron profile has ambiguous case-colliding {wanted} directories"
+        )));
+    }
+    let Some(name) = matches.pop() else {
+        if required {
+            return Err(AppError::Conflict(format!(
+                "Electron profile is missing required {wanted} directory"
+            )));
+        }
+        return Ok(None);
+    };
+    let directory = open_staging_dir(root, parent, &name).map_err(map_staging_evidence_error)?;
+    Ok(Some((name, directory)))
+}
+
+use crate::registry_catalog::is_registry_hive_basename;
+
+fn is_registry_hive_candidate(path: &Path) -> bool {
+    path.file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(is_registry_hive_basename)
+}
+
+fn is_firefox_login_candidate(technique_id: &str, path: &Path) -> bool {
+    technique_id == "org.postmortem.browser.firefox"
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| {
+                name.eq_ignore_ascii_case("logins.json")
+                    || name.eq_ignore_ascii_case("logins-backup.json")
+                    || name.eq_ignore_ascii_case("signons.sqlite")
+            })
+}
+
+fn is_firefox_cache2_candidate(technique_id: &str, path: &Path) -> bool {
+    if technique_id != "org.postmortem.browser.cache"
+        || !path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("index"))
+    {
+        return false;
+    }
+    path.parent().is_some_and(|parent| {
+        parent.as_os_str().is_empty()
+            || parent
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.eq_ignore_ascii_case("cache2"))
+    })
+}
+
+fn is_firefox_cache2_entry_name(name: &str) -> bool {
+    name.len() == 40 && name.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn is_firefox_cache_v1_candidate(technique_id: &str, path: &Path) -> bool {
+    technique_id == "org.postmortem.browser.cache"
+        && path
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("_CACHE_MAP_"))
+        && path.parent().is_some_and(|parent| {
+            parent.as_os_str().is_empty()
+                || parent
+                    .file_name()
+                    .and_then(|name| name.to_str())
+                    .is_some_and(|name| name.eq_ignore_ascii_case("Cache"))
+        })
+}
+
+fn firefox_cache_v1_member_role(path: &str) -> Option<&'static str> {
+    if matches!(
+        path.to_ascii_uppercase().as_str(),
+        "_CACHE_001_" | "_CACHE_002_" | "_CACHE_003_"
+    ) {
+        return Some("block");
+    }
+    let components = path.split('/').collect::<Vec<_>>();
+    if components.len() != 3
+        || components[0].len() != 1
+        || components[1].len() != 2
+        || !components[0].bytes().all(|byte| byte.is_ascii_hexdigit())
+        || !components[1].bytes().all(|byte| byte.is_ascii_hexdigit())
+    {
+        return None;
+    }
+    let name = components[2].as_bytes();
+    if name.len() != 8
+        || !name[..5].iter().all(u8::is_ascii_hexdigit)
+        || !name[6..].iter().all(u8::is_ascii_hexdigit)
+    {
+        return None;
+    }
+    match name[5].to_ascii_lowercase() {
+        b'd' => Some("data"),
+        b'm' => Some("metadata"),
+        _ => None,
+    }
+}
+
+fn technique_input_byte_limit(technique: &ScheduledTechnique, coordinator_limit: u64) -> u64 {
+    technique
+        .definition
+        .manifest
+        .selectors
+        .iter()
+        .filter_map(|selector| selector.maximum_bytes)
+        .max()
+        .unwrap_or(coordinator_limit)
+        .min(coordinator_limit)
+}
+
+#[derive(Default)]
+struct PendingArtifacts {
+    rows: Vec<ArtifactRecord>,
+    bytes: usize,
+    deadline: Option<Instant>,
+}
+
+impl PendingArtifacts {
+    fn due(&self, now: Instant) -> bool {
+        self.deadline.is_some_and(|deadline| now >= deadline)
+    }
+
+    fn flush(
+        &mut self,
+        service: &IngestService,
+        source: &DataSourceRecord,
+        technique: &mut ScheduledTechnique,
+    ) -> AppResult<()> {
+        if self.rows.is_empty() {
+            return Ok(());
+        }
+        self.bytes = 0;
+        self.deadline = None;
+        service.flush_artifact_batch(source, technique, &mut self.rows)
+    }
+}
+
+#[derive(Debug, Clone)]
+struct StagedInput {
+    input_id: String,
+    worker_run_id: String,
+    file_id: String,
+    source_path: String,
+    staged_path: PathBuf,
+    companions: Vec<PathBuf>,
+    metadata: serde_json::Map<String, serde_json::Value>,
+    derivation_depth: u32,
+    content_sha256: Option<String>,
+    ancestry_hashes: Vec<String>,
+}
+
+#[derive(Debug, Clone)]
+struct ProtocolStartConfig {
+    values: serde_json::Map<String, serde_json::Value>,
+    firefox_primary_password: Option<EphemeralSecret>,
+    chromium_safe_storage_password: Option<EphemeralSecret>,
+    chromium_master_key_hex: Option<EphemeralSecret>,
+    electron_safe_storage_password: Option<EphemeralSecret>,
+    electron_master_key_hex: Option<EphemeralSecret>,
+}
+
+impl Serialize for ProtocolStartConfig {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        let mut map = serializer.serialize_map(Some(
+            self.values.len()
+                + usize::from(self.firefox_primary_password.is_some())
+                + usize::from(self.chromium_safe_storage_password.is_some())
+                + usize::from(self.chromium_master_key_hex.is_some())
+                + usize::from(self.electron_safe_storage_password.is_some())
+                + usize::from(self.electron_master_key_hex.is_some()),
+        ))?;
+        for (key, value) in &self.values {
+            map.serialize_entry(key, value)?;
+        }
+        if let Some(secret) = &self.firefox_primary_password {
+            map.serialize_entry("firefoxPrimaryPassword", secret.expose())?;
+        }
+        if let Some(secret) = &self.chromium_safe_storage_password {
+            map.serialize_entry("chromiumSafeStoragePassword", secret.expose())?;
+        }
+        if let Some(secret) = &self.chromium_master_key_hex {
+            map.serialize_entry("chromiumMasterKeyHex", secret.expose())?;
+        }
+        if let Some(secret) = &self.electron_safe_storage_password {
+            map.serialize_entry("electronSafeStoragePassword", secret.expose())?;
+        }
+        if let Some(secret) = &self.electron_master_key_hex {
+            map.serialize_entry("electronMasterKeyHex", secret.expose())?;
+        }
+        map.end()
+    }
+}
+
+#[derive(Serialize)]
+struct StartFrame<'a> {
+    #[serde(rename = "type")]
+    frame_type: &'static str,
+    protocol: &'a str,
+    run_id: &'a str,
+    config: &'a ProtocolStartConfig,
+}
+
+enum ProtocolRead {
+    Frame(serde_json::Value),
+    Fatal(String),
+    End,
+}
+
+struct WorkerIoControl {
+    stopped: AtomicBool,
+    deadline: Instant,
+}
+
+impl WorkerIoControl {
+    fn check(&self) -> std::io::Result<()> {
+        if self.stopped.load(Ordering::Acquire) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::BrokenPipe,
+                "worker I/O stopped",
+            ));
+        }
+        if Instant::now() >= self.deadline {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::TimedOut,
+                "worker I/O deadline exceeded",
+            ));
+        }
+        Ok(())
+    }
+}
+
+struct WorkerPipe<T> {
+    inner: T,
+    control: Arc<WorkerIoControl>,
+    #[cfg(unix)]
+    fd: libc::c_int,
+}
+
+impl<T> WorkerPipe<T> {
+    fn wait_ready(&self, writing: bool) -> std::io::Result<()> {
+        self.control.check()?;
+        #[cfg(unix)]
+        {
+            let mut pollfd = libc::pollfd {
+                fd: self.fd,
+                events: if writing { libc::POLLOUT } else { libc::POLLIN },
+                revents: 0,
+            };
+            // SAFETY: fd is borrowed from inner, owned by this pipe task. The
+            // short poll interval bounds cancellation latency without busy IO.
+            let result = unsafe { libc::poll(&mut pollfd, 1, 10) };
+            if result < 0 {
+                let error = std::io::Error::last_os_error();
+                if error.kind() != std::io::ErrorKind::Interrupted {
+                    return Err(error);
+                }
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = writing;
+            thread::sleep(Duration::from_millis(5));
+        }
+        self.control.check()
+    }
+}
+
+// Unix pipes are nonblocking so an escaped descendant retaining a descriptor
+// cannot pin a reader/writer join. Other platforms retain their existing direct
+// child behavior; equivalent inherited-handle guarantees need platform-specific
+// cancellable pipe I/O / Job Objects and are not claimed by this Unix hardening.
+#[cfg(unix)]
+fn worker_pipe<T: std::os::fd::AsRawFd>(
+    inner: T,
+    control: Arc<WorkerIoControl>,
+) -> std::io::Result<WorkerPipe<T>> {
+    let fd = inner.as_raw_fd();
+    // SAFETY: the owned pipe remains live throughout these calls. Existing flags
+    // are preserved; only this coordinator's pipe descriptor is modified.
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFL) };
+    if flags == -1 || unsafe { libc::fcntl(fd, libc::F_SETFL, flags | libc::O_NONBLOCK) } == -1 {
+        return Err(std::io::Error::last_os_error());
+    }
+    Ok(WorkerPipe { inner, control, fd })
+}
+
+#[cfg(not(unix))]
+fn worker_pipe<T>(inner: T, control: Arc<WorkerIoControl>) -> std::io::Result<WorkerPipe<T>> {
+    Ok(WorkerPipe { inner, control })
+}
+
+impl<T: Read> Read for WorkerPipe<T> {
+    fn read(&mut self, buffer: &mut [u8]) -> std::io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            self.control.check()?;
+            match self.inner.read(buffer) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    self.wait_ready(false)?;
+                }
+                result => return result,
+            }
+        }
+    }
+}
+
+impl<T: Write> Write for WorkerPipe<T> {
+    fn write(&mut self, buffer: &[u8]) -> std::io::Result<usize> {
+        if buffer.is_empty() {
+            return Ok(0);
+        }
+        loop {
+            self.control.check()?;
+            match self.inner.write(buffer) {
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        std::io::ErrorKind::WouldBlock | std::io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    self.wait_ready(true)?;
+                }
+                result => return result,
+            }
+        }
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        // These are unbuffered OS pipes: all pending bytes are submitted by
+        // write(). In particular, the final finish frame may have reached a
+        // successful child before its writer resumes here after stop_io().
+        // Do not turn that harmless raw flush into a false cancellation error.
+        self.inner.flush()
+    }
+}
+
+struct WorkerExecution {
+    child: Child,
+    #[cfg(unix)]
+    group_signalled: bool,
+    io: Arc<WorkerIoControl>,
+    receiver: Option<mpsc::Receiver<ProtocolRead>>,
+    writer: Option<thread::JoinHandle<AppResult<()>>>,
+    reader: Option<thread::JoinHandle<AppResult<()>>>,
+    stderr_reader: Option<thread::JoinHandle<String>>,
+}
+
+impl WorkerExecution {
+    fn new(child: Child, deadline: Instant) -> Self {
+        Self {
+            child,
+            #[cfg(unix)]
+            group_signalled: false,
+            io: Arc::new(WorkerIoControl {
+                stopped: AtomicBool::new(false),
+                deadline,
+            }),
+            receiver: None,
+            writer: None,
+            reader: None,
+            stderr_reader: None,
+        }
+    }
+
+    fn stop_io(&mut self) {
+        self.io.stopped.store(true, Ordering::Release);
+        self.receiver.take();
+    }
+
+    #[cfg(unix)]
+    fn kill_group(&mut self) {
+        if !self.group_signalled {
+            // SAFETY: execute_technique starts this child with process_group(0).
+            // Signal only that private group, while its leader PID is unreaped.
+            // Never repeat after reaping, when a numeric PGID could be reused.
+            unsafe {
+                libc::kill(-(self.child.id() as libc::pid_t), libc::SIGKILL);
+            }
+            self.group_signalled = true;
+        }
+    }
+
+    fn kill(&mut self) -> std::io::Result<()> {
+        #[cfg(unix)]
+        self.kill_group();
+        // Also cover a direct child that changed its own session/process group.
+        self.child.kill()
+    }
+
+    fn try_wait(&mut self) -> std::io::Result<Option<std::process::ExitStatus>> {
+        #[cfg(unix)]
+        {
+            // Observe exit without reaping first: retaining the leader's PID
+            // prevents signalling an unrelated reused group during cleanup.
+            let mut info: libc::siginfo_t = unsafe { std::mem::zeroed() };
+            let result = unsafe {
+                libc::waitid(
+                    libc::P_PID,
+                    self.child.id() as libc::id_t,
+                    &mut info,
+                    libc::WEXITED | libc::WNOHANG | libc::WNOWAIT,
+                )
+            };
+            if result < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            if info.si_signo == 0 {
+                return Ok(None);
+            }
+            self.kill_group();
+        }
+        self.child.try_wait()
+    }
+}
+
+impl std::ops::Deref for WorkerExecution {
+    type Target = Child;
+    fn deref(&self) -> &Child {
+        &self.child
+    }
+}
+
+impl std::ops::DerefMut for WorkerExecution {
+    fn deref_mut(&mut self) -> &mut Child {
+        &mut self.child
+    }
+}
+
+impl Drop for WorkerExecution {
+    fn drop(&mut self) {
+        self.stop_io();
+        let _ = self.kill();
+        if let Some(task) = self.writer.take() {
+            let _ = task.join();
+        }
+        if let Some(task) = self.reader.take() {
+            let _ = task.join();
+        }
+        if let Some(task) = self.stderr_reader.take() {
+            let _ = task.join();
+        }
+        let _ = self.child.wait();
+    }
+}
+
+fn write_protocol(
+    mut stdin: impl Write,
+    definition: &TechniqueDefinition,
+    run_id: &str,
+    config: &ProtocolStartConfig,
+    inputs: &[StagedInput],
+) -> AppResult<()> {
+    // Send the secret-bearing start frame without a reusable userspace buffer.
+    // Ownership was removed from the scheduled run before this thread started;
+    // the Zeroizing value is dropped immediately after this writer returns.
+    serde_json::to_writer(
+        &mut stdin,
+        &StartFrame {
+            frame_type: "start",
+            protocol: &definition.manifest.protocol,
+            run_id,
+            config,
+        },
+    )?;
+    stdin.write_all(b"\n")?;
+    stdin.flush()?;
+    let mut writer = BufWriter::new(stdin);
+    for input in inputs {
+        write_frame(
+            &mut writer,
+            &json!({
+                "type": "input",
+                "input_id": input.input_id,
+                "object_id": input.file_id,
+                "staged_path": input.staged_path,
+                "companions": input.companions,
+                "metadata": input.metadata
+            }),
+        )?;
+    }
+    write_frame(&mut writer, &json!({"type":"finish"}))?;
+    writer.flush()?;
+    Ok(())
+}
+
+fn write_frame(writer: &mut impl Write, value: &serde_json::Value) -> AppResult<()> {
+    serde_json::to_writer(&mut *writer, value)?;
+    writer.write_all(b"\n")?;
+    writer.flush()?;
+    Ok(())
+}
+
+fn read_protocol(
+    stdout: impl Read,
+    output_limit: u64,
+    sender: mpsc::SyncSender<ProtocolRead>,
+) -> AppResult<()> {
+    let mut reader = BufReader::new(stdout);
+    let mut total = 0_u64;
+    loop {
+        let mut frame = Vec::new();
+        let read = reader
+            .by_ref()
+            .take(MAX_PROTOCOL_FRAME_BYTES + 1)
+            .read_until(b'\n', &mut frame)?;
+        if read == 0 {
+            let _ = sender.send(ProtocolRead::End);
+            return Ok(());
+        }
+        total = total.saturating_add(read as u64);
+        if read as u64 > MAX_PROTOCOL_FRAME_BYTES || !frame.ends_with(b"\n") {
+            let _ = sender.send(ProtocolRead::Fatal(format!(
+                "technique emitted a protocol frame larger than {} bytes",
+                MAX_PROTOCOL_FRAME_BYTES
+            )));
+            return Ok(());
+        }
+        if total > output_limit {
+            let _ = sender.send(ProtocolRead::Fatal(format!(
+                "technique exceeded the coordinator output limit of {output_limit} bytes"
+            )));
+            return Ok(());
+        }
+        frame.pop();
+        if frame.ends_with(b"\r") {
+            frame.pop();
+        }
+        if frame.is_empty() {
+            continue;
+        }
+        match serde_json::from_slice(&frame) {
+            Ok(value) => {
+                if sender.send(ProtocolRead::Frame(value)).is_err() {
+                    return Ok(());
+                }
+            }
+            Err(error) => {
+                let _ = sender.send(ProtocolRead::Fatal(format!(
+                    "technique emitted invalid JSON: {error}"
+                )));
+                return Ok(());
+            }
+        }
+    }
+}
+
+fn read_catalog_tail(mut stream: impl Read) -> String {
+    const LIMIT: usize = 8_000 * 4; // up to four bytes per diagnostic character
+    let mut tail = VecDeque::with_capacity(LIMIT);
+    let mut buffer = [0u8; 8192];
+    loop {
+        match stream.read(&mut buffer) {
+            Ok(0) => break,
+            Ok(n) => {
+                tail.drain(..(tail.len() + n).saturating_sub(LIMIT));
+                tail.extend(&buffer[..n]);
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => break,
+        }
+    }
+    String::from_utf8_lossy(tail.make_contiguous()).into_owned()
+}
+
+fn read_bounded_stderr(mut stderr: impl Read) -> String {
+    let mut bytes = Vec::new();
+    let _ = stderr
+        .by_ref()
+        .take(MAX_STDERR_BYTES + 1)
+        .read_to_end(&mut bytes);
+    if bytes.len() as u64 > MAX_STDERR_BYTES {
+        bytes.truncate(MAX_STDERR_BYTES as usize);
+        bytes.extend_from_slice(b"\n[stderr truncated]");
+    }
+    String::from_utf8_lossy(&bytes).into_owned()
+}
+
+fn wait_after_protocol(
+    child: &mut WorkerExecution,
+    deadline: Instant,
+    cancelled: impl Fn() -> bool,
+) -> AppResult<std::process::ExitStatus> {
+    loop {
+        if cancelled() {
+            let _ = child.kill();
+            return Err(AppError::Unavailable(ANALYSIS_CANCELLED.into()));
+        }
+        if let Some(status) = child.try_wait()? {
+            return Ok(status);
+        }
+        if Instant::now() >= deadline {
+            let _ = child.kill();
+            return Err(AppError::Unavailable(
+                "worker exceeded its execution deadline while awaiting exit".into(),
+            ));
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+fn resolve_technique_executable(
+    config: &Config,
+    definition: &TechniqueDefinition,
+) -> Option<PathBuf> {
+    let program = definition.manifest.executable.first()?;
+    let program_path = PathBuf::from(program);
+    if program_path.is_absolute() && regular_nonsymlink_file(&program_path) {
+        return Some(program_path);
+    }
+    if let Some(directory) = &config.technique_bin_dir {
+        let mut candidate = directory.join(program);
+        if cfg!(windows) {
+            candidate.set_extension("exe");
+        }
+        return regular_nonsymlink_file(&candidate).then_some(candidate);
+    }
+    let mut beside_manifest = definition.package_directory.join(program);
+    if cfg!(windows) {
+        beside_manifest.set_extension("exe");
+    }
+    if regular_nonsymlink_file(&beside_manifest) {
+        return Some(beside_manifest);
+    }
+    for profile in ["release", "debug"] {
+        let mut candidate = definition
+            .package_directory
+            .join("target")
+            .join(profile)
+            .join(program);
+        if cfg!(windows) {
+            candidate.set_extension("exe");
+        }
+        if regular_nonsymlink_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    find_in_path(program)
+}
+
+fn regular_nonsymlink_file(path: &Path) -> bool {
+    fs::symlink_metadata(path)
+        .is_ok_and(|metadata| metadata.is_file() && !metadata.file_type().is_symlink())
+}
+
+fn find_in_path(program: &str) -> Option<PathBuf> {
+    if program.contains(std::path::MAIN_SEPARATOR) {
+        return PathBuf::from(program)
+            .is_file()
+            .then(|| PathBuf::from(program));
+    }
+    std::env::var_os("PATH").and_then(|path| {
+        std::env::split_paths(&path).find_map(|directory| {
+            let mut candidate = directory.join(program);
+            if cfg!(windows) {
+                candidate.set_extension("exe");
+            }
+            candidate.is_file().then_some(candidate)
+        })
+    })
+}
+
+fn safe_basename(path: &Path) -> AppResult<PathBuf> {
+    let name = path
+        .file_name()
+        .ok_or_else(|| AppError::BadRequest("path has no basename".into()))?;
+    let candidate = Path::new(name);
+    let mut components = candidate.components();
+    if !matches!(components.next(), Some(Component::Normal(_))) || components.next().is_some() {
+        return Err(AppError::BadRequest(
+            "basename is not a normal path component".into(),
+        ));
+    }
+    Ok(PathBuf::from(name))
+}
+
+fn set_read_only(path: &Path) -> AppResult<()> {
+    let mut permissions = fs::metadata(path)?.permissions();
+    permissions.set_readonly(true);
+    fs::set_permissions(path, permissions)?;
+    Ok(())
+}
+
+fn validate_artifact_payload(
+    frame: &serde_json::Value,
+    declared_outputs: &[String],
+) -> AppResult<()> {
+    let artifact = frame
+        .get("artifact")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| AppError::BadRequest("artifact frame has no artifact object".into()))?;
+    let artifact_type = artifact
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| AppError::BadRequest("artifact has no string type".into()))?;
+    if !declared_outputs
+        .iter()
+        .any(|output| output == artifact_type)
+    {
+        return Err(AppError::BadRequest(format!(
+            "artifact type '{artifact_type}' is not declared by the selected manifest"
+        )));
+    }
+    if !artifact
+        .get("attributes")
+        .is_some_and(serde_json::Value::is_object)
+    {
+        return Err(AppError::BadRequest(format!(
+            "artifact type '{artifact_type}' has no attributes object"
+        )));
+    }
+    for field in ["category", "sensitivity"] {
+        if !artifact
+            .get(field)
+            .is_some_and(serde_json::Value::is_string)
+        {
+            return Err(AppError::BadRequest(format!(
+                "artifact type '{artifact_type}' field '{field}' must be a string"
+            )));
+        }
+    }
+    if artifact
+        .get("timestamp")
+        .is_some_and(|value| !value.is_null() && !value.is_string())
+    {
+        return Err(AppError::BadRequest(format!(
+            "artifact type '{artifact_type}' timestamp must be a string or null"
+        )));
+    }
+    if !artifact
+        .get("provenance")
+        .is_some_and(serde_json::Value::is_object)
+    {
+        return Err(AppError::BadRequest(format!(
+            "artifact type '{artifact_type}' provenance must be an object"
+        )));
+    }
+    Ok(())
+}
+
+fn normalize_artifact(
+    source: &DataSourceRecord,
+    technique: &ScheduledTechnique,
+    input: &StagedInput,
+    frame: &serde_json::Value,
+) -> AppResult<ArtifactRecord> {
+    let artifact = frame
+        .get("artifact")
+        .and_then(serde_json::Value::as_object)
+        .ok_or_else(|| AppError::BadRequest("artifact frame has no artifact object".into()))?;
+    let artifact_type = artifact
+        .get("type")
+        .and_then(serde_json::Value::as_str)
+        .ok_or_else(|| AppError::BadRequest("artifact has no type".into()))?
+        .to_owned();
+    let mut attributes = artifact
+        .get("attributes")
+        .and_then(serde_json::Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    if artifact_type.starts_with("web.") {
+        normalize_browser_timestamp_attributes(&mut attributes)?;
+    }
+    if artifact_type == "os.installed_application" {
+        normalize_installed_application_paths(&mut attributes, &input.source_path);
+    }
+    let (title, value) = if let Some(display) =
+        browser_secret_safe_display(&artifact_type, &attributes)
+    {
+        display
+    } else if artifact_type == "os.system_info" {
+        system_info_display(&attributes)
+    } else if artifact_type.starts_with("os.")
+        || matches!(artifact_type.as_str(), "fs.mft_record" | "fs.usn_record")
+        || matches!(
+            artifact_type.as_str(),
+            "network.wifi"
+                | "network.interface"
+                | "network.share"
+                | "media.thumbnail_cache_entry"
+                | "analysis.security_finding"
+        )
+    {
+        windows_artifact_display(&artifact_type, &attributes)
+    } else {
+        let title = first_string(
+            &attributes,
+            &[
+                "title",
+                "subject",
+                "display_name",
+                "address",
+                "client_name",
+                "profile_name",
+                "folder_name",
+                "name",
+                "query",
+                "url",
+            ],
+        )
+        .unwrap_or_else(|| artifact_type.clone());
+        let value = first_string(
+            &attributes,
+            &[
+                "url",
+                "value",
+                "query",
+                "target_path",
+                "installation_path",
+                "executable_path",
+                "address",
+                "subject",
+                "title",
+                "display_name",
+                "name",
+            ],
+        )
+        .unwrap_or_else(|| title.clone());
+        (title, value)
+    };
+    let domain = first_string(&attributes, &["domain", "host", "hostname"])
+        .or_else(|| infer_domain(attributes.get("url").and_then(serde_json::Value::as_str)))
+        .or_else(|| {
+            (artifact_type == "os.download_origin")
+                .then(|| nested_string(&attributes, &["hostUrl", "host"]))
+                .flatten()
+        });
+    let mut provenance = artifact
+        .get("provenance")
+        .and_then(serde_json::Value::as_object)
+        .cloned()
+        .unwrap_or_default();
+    provenance.insert("moduleRunId".into(), json!(technique.run.id));
+    provenance.insert("inputId".into(), json!(input.input_id));
+    provenance.insert("workerRunId".into(), json!(input.worker_run_id));
+    // Preserve an artifact-specific parser path (for example a cache entry
+    // member) while still recording the coordinator input that produced it.
+    provenance
+        .entry("sourcePath")
+        .or_insert_with(|| json!(input.source_path));
+    provenance.insert("inputSourcePath".into(), json!(input.source_path));
+    provenance.insert("sourceFileId".into(), json!(input.file_id));
+    provenance.insert(
+        "techniqueId".into(),
+        json!(technique.definition.manifest.id),
+    );
+    provenance.insert(
+        "techniqueVersion".into(),
+        json!(technique.definition.manifest.version),
+    );
+    if let Some(transaction_logs) = input.metadata.get("registry_transaction_log_source_paths") {
+        // The paths are evidence-relative and let an examiner determine which
+        // replay logs influenced a registry-derived artifact.
+        provenance.insert(
+            "registryTransactionLogSourcePaths".into(),
+            transaction_logs.clone(),
+        );
+    }
+    if let Some(hive_paths) = input
+        .metadata
+        .get("windows_account_secret_hive_source_paths")
+    {
+        provenance.insert(
+            "windowsAccountSecretHiveSourcePaths".into(),
+            hive_paths.clone(),
+        );
+    }
+    if technique.definition.manifest.id == "org.postmortem.chat.electron-secrets" {
+        if let Some(paths) = input.metadata.get("companion_source_paths") {
+            provenance.insert("electronCompanionSourcePaths".into(), paths.clone());
+        }
+        if let Some(profile) = input.metadata.get("profile_path") {
+            provenance.insert("electronProfilePath".into(), profile.clone());
+        }
+        if let Some(app) = input.metadata.get("electron_app") {
+            provenance.insert("electronApp".into(), app.clone());
+        }
+    }
+    let source_name = input.source_path.clone();
+    Ok(ArtifactRecord {
+        id: Ulid::new().to_string(),
+        case_id: source.case_id.clone(),
+        data_source_id: source.id.clone(),
+        file_id: Some(input.file_id.clone()),
+        artifact_type,
+        title: truncate(&title, 2_000),
+        value: truncate(&value, 16_000),
+        source: truncate(&source_name, 4_000),
+        timestamp: artifact
+            .get("timestamp")
+            .and_then(serde_json::Value::as_str)
+            .map(|value| truncate(value, 128)),
+        domain: domain.map(|value| truncate(&value, 1_000)),
+        details: json!({
+            "category": artifact.get("category").cloned().unwrap_or_else(|| json!("data")),
+            "sensitivity": artifact.get("sensitivity").cloned().unwrap_or_else(|| json!("normal")),
+            "attributes": attributes,
+        }),
+        parser_id: technique.definition.manifest.id.clone(),
+        parser_version: technique.definition.manifest.version.clone(),
+        provenance: serde_json::Value::Object(provenance),
+    })
+}
+
+fn normalize_installed_application_paths(
+    attributes: &mut serde_json::Map<String, serde_json::Value>,
+    evidence_source_path: &str,
+) {
+    let installation_paths = collect_normalized_paths(
+        attributes,
+        &[
+            "installation_paths",
+            "installed_paths",
+            "install_paths",
+            "installation_path",
+            "install_path",
+            "bundle_path",
+        ],
+    );
+    let executable_paths =
+        collect_normalized_paths(attributes, &["executable_paths", "executable_path"]);
+    let mut source_paths = collect_normalized_paths(
+        attributes,
+        &[
+            "source_paths",
+            "source_path",
+            "evidence_path",
+            "receipt_path",
+            "formula_source_path",
+        ],
+    );
+    let evidence_source_path = evidence_source_path.trim();
+    if !evidence_source_path.is_empty()
+        && !source_paths.iter().any(|path| path == evidence_source_path)
+    {
+        source_paths.push(evidence_source_path.to_owned());
+        source_paths.sort();
+        source_paths.dedup();
+    }
+    if let Some(first) = installation_paths.first().cloned() {
+        attributes.insert("installation_paths".into(), json!(installation_paths));
+        attributes
+            .entry("installation_path")
+            .or_insert_with(|| json!(first));
+    }
+    if let Some(first) = executable_paths.first().cloned() {
+        attributes.insert("executable_paths".into(), json!(executable_paths));
+        attributes
+            .entry("executable_path")
+            .or_insert_with(|| json!(first));
+    }
+    if let Some(first) = source_paths.first().cloned() {
+        attributes.insert("source_paths".into(), json!(source_paths));
+        attributes
+            .entry("source_path")
+            .or_insert_with(|| json!(first));
+    }
+}
+
+fn collect_normalized_paths(
+    attributes: &serde_json::Map<String, serde_json::Value>,
+    keys: &[&str],
+) -> Vec<String> {
+    let mut paths = Vec::new();
+    for key in keys {
+        match attributes.get(*key) {
+            Some(serde_json::Value::String(value)) if !value.trim().is_empty() => {
+                paths.push(value.trim().to_owned());
+            }
+            Some(serde_json::Value::Array(values)) => paths.extend(
+                values
+                    .iter()
+                    .filter_map(serde_json::Value::as_str)
+                    .map(str::trim)
+                    .filter(|value| !value.is_empty())
+                    .map(ToOwned::to_owned),
+            ),
+            _ => {}
+        }
+    }
+    paths.sort();
+    paths.dedup();
+    paths
+}
+
+fn normalize_browser_timestamp_attributes(
+    attributes: &mut serde_json::Map<String, serde_json::Value>,
+) -> AppResult<()> {
+    for (key, value) in attributes.iter_mut() {
+        if key.starts_with("raw_") {
+            normalize_lossless_integer_string(value, key)?;
+        }
+    }
+    let Some(timestamps) = attributes.get_mut("timestamps") else {
+        return Ok(());
+    };
+    let timestamps = timestamps.as_object_mut().ok_or_else(|| {
+        AppError::BadRequest("browser artifact attributes.timestamps must be an object".into())
+    })?;
+    for (semantic, timestamp) in timestamps {
+        let timestamp = timestamp.as_object_mut().ok_or_else(|| {
+            AppError::BadRequest(format!("browser timestamp '{semantic}' must be an object"))
+        })?;
+        let raw = timestamp.get_mut("raw").ok_or_else(|| {
+            AppError::BadRequest(format!(
+                "browser timestamp '{semantic}' has no exact raw value"
+            ))
+        })?;
+        normalize_lossless_integer_string(raw, &format!("timestamps.{semantic}.raw"))?;
+        for field in ["sourceField", "epoch", "unit", "precision", "timezone"] {
+            if !timestamp
+                .get(field)
+                .is_some_and(serde_json::Value::is_string)
+            {
+                return Err(AppError::BadRequest(format!(
+                    "browser timestamp '{semantic}' field '{field}' must be a string"
+                )));
+            }
+        }
+        if timestamp
+            .get("normalizedUtc")
+            .is_some_and(|value| !value.is_string())
+        {
+            return Err(AppError::BadRequest(format!(
+                "browser timestamp '{semantic}' normalizedUtc must be a string when present"
+            )));
+        }
+    }
+    Ok(())
+}
+
+fn normalize_lossless_integer_string(value: &mut serde_json::Value, field: &str) -> AppResult<()> {
+    match value {
+        serde_json::Value::String(_) => Ok(()),
+        serde_json::Value::Number(number) if number.is_i64() || number.is_u64() => {
+            *value = json!(number.to_string());
+            Ok(())
+        }
+        _ => Err(AppError::BadRequest(format!(
+            "browser timestamp field '{field}' must be a lossless integer string"
+        ))),
+    }
+}
+
+fn browser_secret_safe_display(
+    artifact_type: &str,
+    attributes: &serde_json::Map<String, serde_json::Value>,
+) -> Option<(String, String)> {
+    match artifact_type {
+        "web.cookie" => {
+            let host = first_string(attributes, &["host", "domain", "hostname"])
+                .unwrap_or_else(|| "Unknown host".into());
+            let name = first_string(attributes, &["name"])
+                .unwrap_or_else(|| "Unnamed cookie".into());
+            let title = format!("{name} · {host}");
+            let value = [
+                first_string(attributes, &["cookie_store"])
+                    .map(|store| format!("{} store", humanize_identifier(&store))),
+                first_string(attributes, &["path"]).map(|path| format!("path {path}")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            Some((title.clone(), if value.is_empty() { title } else { value }))
+        }
+        "web.login"
+        | "web.password_note"
+        | "web.password-note"
+        | "web.login_password_note"
+        | "web.login.password_note" => {
+            let record_kind = first_string(attributes, &["record_kind"])
+                .unwrap_or_else(|| "login".into());
+            let title = first_string(
+                attributes,
+                &["origin_url", "url", "signon_realm", "action_url"],
+            )
+            .unwrap_or_else(|| humanize_identifier(&record_kind));
+            let username_is_secret = attributes
+                .get("secret_fields")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|fields| fields.iter().any(|field| {
+                    field.as_str().is_some_and(|field| {
+                        field == "username" || field.starts_with("username.")
+                    })
+                }));
+            let value = [
+                (!username_is_secret)
+                    .then(|| first_string(attributes, &["username"]))
+                    .flatten(),
+                (record_kind != "login").then(|| humanize_identifier(&record_kind)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            Some((title.clone(), if value.is_empty() { title } else { value }))
+        }
+        "web.autofill" if sensitive_autofill_summary(attributes) => {
+            let record_kind = first_string(attributes, &["record_kind"])
+                .unwrap_or_else(|| "protected autofill value".into());
+            let title = humanize_identifier(&record_kind);
+            let value = [
+                first_string(attributes, &["nickname", "label"]),
+                first_string(attributes, &["network", "card_network"]),
+                first_string(attributes, &["last_four", "last_four_digits"])
+                    .map(|last_four| format!("ending {last_four}")),
+                first_string(attributes, &["instrument_id", "server_id"])
+                    .map(|id| format!("instrument {id}")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            Some((title.clone(), if value.is_empty() { title } else { value }))
+        }
+        "app.credential" => {
+            let app = first_string(attributes, &["app"])
+                .map(|value| humanize_identifier(&value))
+                .unwrap_or_else(|| "Application".into());
+            let kind = first_string(attributes, &["credential_kind"])
+                .map(|value| humanize_identifier(&value))
+                .unwrap_or_else(|| "credential".into());
+            let title = format!("{app} · {kind}");
+            let value = [
+                first_string(attributes, &["state"])
+                    .map(|value| humanize_identifier(&value)),
+                first_string(attributes, &["source_store"])
+                    .map(|value| humanize_identifier(&value)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            Some((title.clone(), if value.is_empty() { title } else { value }))
+        }
+        _ => None,
+    }
+}
+
+fn sensitive_autofill_summary(
+    attributes: &serde_json::Map<String, serde_json::Value>,
+) -> bool {
+    let kind = first_string(attributes, &["record_kind"])
+        .unwrap_or_default()
+        .to_ascii_lowercase();
+    [
+        "card",
+        "iban",
+        "cvc",
+        "token",
+        "payment",
+        "instrument",
+        "autofill_ai",
+        "ai_attribute",
+    ]
+    .iter()
+    .any(|marker| kind.contains(marker))
+        || [
+            "card_number",
+            "card_number_decrypted",
+            "iban",
+            "iban_value",
+            "cvc",
+            "encrypted_token",
+            "decrypted_token",
+            "serialized_value_decrypted",
+            "autofill_ai_value",
+        ]
+        .iter()
+        .any(|key| attributes.contains_key(*key))
+}
+
+fn system_info_display(
+    attributes: &serde_json::Map<String, serde_json::Value>,
+) -> (String, String) {
+    let title = first_string(
+        attributes,
+        &[
+            "pretty_name",
+            "product_name",
+            "os_name",
+            "name",
+            "distribution",
+        ],
+    )
+    .or_else(|| {
+        first_string(attributes, &["platform"]).map(|platform| match platform.as_str() {
+            "windows" => "Windows".into(),
+            "macos" => "macOS".into(),
+            "linux" => "Linux".into(),
+            _ => platform,
+        })
+    })
+    .unwrap_or_else(|| "Operating system".into());
+    let mut parts = vec![title.clone()];
+    if let Some(service_pack) = first_string(attributes, &["service_pack", "csd_version"])
+        .filter(|value| !value.trim().is_empty())
+    {
+        push_unique_system_info_part(&mut parts, service_pack);
+    }
+    if let Some(version) = first_string(
+        attributes,
+        &["display_version", "version", "version_id", "release_id"],
+    )
+    .filter(|value| !value.trim().is_empty())
+    {
+        if !title
+            .to_ascii_lowercase()
+            .contains(&version.to_ascii_lowercase())
+        {
+            push_unique_system_info_part(&mut parts, format!("version {version}"));
+        }
+    }
+    if let Some(build) = first_string(attributes, &["build", "current_build_number", "build_id"]) {
+        let build = match first_string(attributes, &["ubr"]) {
+            Some(revision) if !build.ends_with(&format!(".{revision}")) => {
+                format!("{build}.{revision}")
+            }
+            _ => build,
+        };
+        push_unique_system_info_part(&mut parts, format!("build {build}"));
+    }
+    if let Some(architecture) =
+        first_string(attributes, &["architecture", "processor_architecture"])
+    {
+        push_unique_system_info_part(&mut parts, architecture);
+    }
+    if let Some(hostname) = first_string(attributes, &["hostname", "computer_name"]) {
+        push_unique_system_info_part(&mut parts, format!("host {hostname}"));
+    }
+    (title, parts.join(" · "))
+}
+
+fn windows_artifact_display(
+    artifact_type: &str,
+    attributes: &serde_json::Map<String, serde_json::Value>,
+) -> (String, String) {
+    let action = first_string(attributes, &["action", "event_kind"]);
+    let account = first_string(
+        attributes,
+        &[
+            "username",
+            "target_user_name",
+            "account_name",
+            "user_name",
+            "name",
+        ],
+    );
+    let sid = first_string(
+        attributes,
+        &[
+            "sid",
+            "target_user_sid",
+            "account_sid",
+            "user_sid",
+            "subject_user_sid",
+        ],
+    );
+    match artifact_type {
+        "os.licensing_installation" => {
+            let title = first_string(attributes, &["productName"])
+                .unwrap_or_else(|| "Windows licensing installation".into());
+            let mut parts = Vec::new();
+            if let Some(edition) = first_string(attributes, &["editionId"]) {
+                parts.push(edition);
+            }
+            if let Some(build) = first_string(attributes, &["buildNumber"]) {
+                parts.push(format!("build {build}"));
+            }
+            parts.push("activation not assessed".into());
+            (title, parts.join(" · "))
+        }
+        "os.software_license" => {
+            let recovered = attributes
+                .get("recovered")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(false);
+            let title = if recovered {
+                "Recovered configured product key"
+            } else {
+                "Licensing key not recovered"
+            };
+            let method = first_string(attributes, &["recoveryMethod"])
+                .map(|value| humanize_identifier(&value))
+                .unwrap_or_else(|| "Windows licensing evidence".into());
+            // Full keys belong only in the explicit reveal-gated metadata field,
+            // not in these table-title/summary display projections.
+            (title.into(), format!("{method} · activation not assessed"))
+        }
+        "os.installed_application" => {
+            let title = first_string(
+                attributes,
+                &[
+                    "display_name",
+                    "product_name",
+                    "package_name",
+                    "name",
+                    "identifier",
+                ],
+            )
+            .unwrap_or_else(|| "Installed application".into());
+            let version = first_string(attributes, &["display_version", "version", "build"])
+                .map(|value| format!("version {value}"));
+            let path = first_string(
+                attributes,
+                &[
+                    "installation_path",
+                    "install_path",
+                    "bundle_path",
+                    "executable_path",
+                ],
+            );
+            let source = first_string(attributes, &["source_path", "receipt_path"])
+                .map(|value| format!("evidence {value}"));
+            let value = [version, path, source]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "os.download_origin" => {
+            let parent = nested_string(attributes, &["parentEvidence", "path"])
+                .or_else(|| nested_string(attributes, &["parentEvidence", "objectId"]));
+            let parent_name = parent
+                .as_deref()
+                .and_then(|value| value.rsplit(['/', '\\']).next())
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned);
+            let title = parent_name
+                .map(|name| format!("Download origin · {name}"))
+                .unwrap_or_else(|| "Windows download origin".into());
+            let zone = first_scalar(attributes, &["zoneName"])
+                .map(|value| format!("{} zone", humanize_identifier(&value)))
+                .or_else(|| {
+                    first_scalar(attributes, &["zoneId"]).map(|value| format!("Zone {value}"))
+                });
+            let host = nested_string(attributes, &["hostUrl", "origin"])
+                .or_else(|| nested_string(attributes, &["hostUrl", "safeDisplay"]))
+                .or_else(|| nested_string(attributes, &["hostUrl", "host"]));
+            let referrer = nested_string(attributes, &["referrerUrl", "origin"])
+                .or_else(|| nested_string(attributes, &["referrerUrl", "safeDisplay"]))
+                .or_else(|| nested_string(attributes, &["referrerUrl", "host"]))
+                .map(|value| format!("referrer {value}"));
+            let value = [zone, host, referrer, parent]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "os.application_usage" | "os.resource_usage" | "os.network_usage" => {
+            let application = first_string(attributes, &["application_id"])
+                .map(|value| application_display_name(&value))
+                .unwrap_or_else(|| "Unresolved application".into());
+            let kind = match artifact_type {
+                "os.resource_usage" => "Resource usage",
+                "os.network_usage" => "Network usage",
+                _ => "Application usage",
+            };
+            let title = format!("{kind} · {application}");
+            let mut parts = Vec::new();
+            if artifact_type == "os.network_usage" {
+                push_labeled_scalar(&mut parts, attributes, "sent", &["bytes_sent"]);
+                push_labeled_scalar(&mut parts, attributes, "received", &["bytes_received"]);
+                push_labeled_scalar(&mut parts, attributes, "connected", &["connected_time"]);
+            } else if artifact_type == "os.resource_usage" {
+                push_labeled_scalar(
+                    &mut parts,
+                    attributes,
+                    "foreground cycles",
+                    &["foreground_cycle_time", "cpu_cycle_count"],
+                );
+                push_labeled_scalar(
+                    &mut parts,
+                    attributes,
+                    "background cycles",
+                    &["background_cycle_time"],
+                );
+                push_labeled_scalar(
+                    &mut parts,
+                    attributes,
+                    "energy",
+                    &["energy_usage", "energy"],
+                );
+            }
+            if parts.is_empty() {
+                if let Some(table) = first_string(attributes, &["source_table"]) {
+                    parts.push(table);
+                }
+                if let Some(user) = first_string(attributes, &["user_sid"]) {
+                    parts.push(user);
+                }
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "fs.mft_record" => {
+            let names = attributes.get("fileNames").and_then(|v| v.as_array());
+            let title = names.into_iter().flatten().filter_map(|n| n["filename"].as_str()).collect::<Vec<_>>().join(" · ");
+            let index = first_scalar(attributes, &["recordIndex"]).unwrap_or_default();
+            let state = match attributes.get("inUse").and_then(|v| v.as_bool()) {
+                Some(true) => "Allocated", Some(false) => "Unallocated", None => "Unknown",
+            };
+            (if title.is_empty() { "NTFS record".into() } else { title }, format!("MFT {index} · {state}"))
+        }
+        "fs.usn_record" => {
+            let name = first_string(attributes, &["filename", "name"]).unwrap_or_else(|| "USN record".into());
+            let usn = first_scalar(attributes, &["usn"]).unwrap_or_default();
+            let reasons = attributes.get("reason").and_then(|v| v["flags"].as_array()).into_iter().flatten().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", ");
+            (name, format!("USN {usn} · {reasons}"))
+        }
+        "os.program_presence" => {
+            let title = first_string(attributes, &["name", "program", "path", "original_file_name"]).unwrap_or_else(|| "Program inventory".into());
+            let value = [first_string(attributes, &["evidence_kind"]), first_string(attributes, &["path"]), first_string(attributes, &["publisher"]), first_string(attributes, &["version"])].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            (title, value)
+        }
+        "os.user_access_logging" => {
+            let row = first_scalar(attributes, &["source_row_id"]).unwrap_or_default();
+            let count = first_scalar(attributes, &["total_accesses"]).map(|n| format!("{n} accesses")).unwrap_or_else(|| "Access timestamp".into());
+            (format!("SUM · Client row {row}"), count)
+        }
+        "os.timeline_activity" => {
+            let application = first_string(attributes, &["application_id"])
+                .map(|value| application_display_name(&value))
+                .or_else(|| first_string(attributes, &["activity_id"]))
+                .unwrap_or_else(|| "Windows Timeline activity".into());
+            let title = format!("Timeline · {application}");
+            let value = [
+                first_scalar(attributes, &["activity_type"]).map(|value| format!("type {value}")),
+                first_scalar(attributes, &["activity_status"])
+                    .map(|value| format!("status {value}")),
+                first_string(attributes, &["tag", "group"]),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "media.thumbnail_cache_entry" | "os.thumbnail_cache" => {
+            let identifier = first_string(attributes, &["identifier", "entry_id"])
+                .unwrap_or_else(|| "unknown entry".into());
+            let title = format!("Thumbnail cache · {identifier}");
+            let dimensions = match (
+                first_scalar(attributes, &["width", "stored_width"]),
+                first_scalar(attributes, &["height", "stored_height"]),
+            ) {
+                (Some(width), Some(height)) => Some(format!("{width}×{height}")),
+                _ => None,
+            };
+            let value = [
+                first_string(attributes, &["cache_type", "cache_file"]),
+                first_string(attributes, &["detected_mime"]),
+                dimensions,
+                first_scalar(attributes, &["data_size"]).map(|value| format!("{value} bytes")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "os.event_log_record" => {
+            let provider = first_string(attributes, &["provider", "provider_name"])
+                .unwrap_or_else(|| "Windows event".into());
+            let event_id = first_string(attributes, &["event_id"])
+                .map(|value| format!("Event {value}"))
+                .unwrap_or_else(|| "event".into());
+            let title = format!("{provider} · {event_id}");
+            let value = [
+                action,
+                first_string(attributes, &["channel"]),
+                first_string(attributes, &["event_record_id"])
+                    .map(|value| format!("record {value}")),
+                first_string(attributes, &["computer"]),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "os.account_credential" => {
+            let username = first_string(
+                attributes,
+                &["username", "target_user_name", "account_name", "user_name"],
+            );
+            let kind = first_string(attributes, &["credential_kind"])
+                .map(|value| humanize_identifier(&value));
+            let title = username
+                .clone()
+                .or_else(|| kind.clone())
+                .unwrap_or_else(|| "Account credential".into());
+            let value = [
+                sid,
+                kind,
+                first_string(attributes, &["state"]).map(|value| humanize_identifier(&value)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "os.system_secret" => {
+            let title = first_string(attributes, &["secret_name"])
+                .or_else(|| {
+                    first_string(attributes, &["credential_kind"])
+                        .map(|value| humanize_identifier(&value))
+                })
+                .unwrap_or_else(|| "System secret".into());
+            let value = [
+                first_string(
+                    attributes,
+                    &["username", "target_user_name", "account_name", "user_name"],
+                ),
+                sid,
+                first_string(attributes, &["credential_kind"])
+                    .map(|value| humanize_identifier(&value)),
+                first_string(attributes, &["state"]).map(|value| humanize_identifier(&value)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "os.account" => {
+            let title = account.unwrap_or_else(|| "Windows account".into());
+            let value = [sid, first_string(attributes, &["full_name"]), action]
+                .into_iter()
+                .flatten()
+                .collect::<Vec<_>>()
+                .join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "os.logon_event" | "os.rdp_session" => {
+            let action = action.unwrap_or_else(|| {
+                if artifact_type == "os.rdp_session" {
+                    "Remote session"
+                } else {
+                    "Logon"
+                }
+                .into()
+            });
+            let title = account
+                .as_ref()
+                .map(|account| format!("{action} · {account}"))
+                .unwrap_or_else(|| action.clone());
+            let value = [
+                first_string(attributes, &["target_domain_name", "account_domain"]),
+                account,
+                first_string(attributes, &["source_ip"]),
+                first_string(attributes, &["logon_type"])
+                    .map(|value| format!("logon type {value}")),
+                first_string(attributes, &["session_id"]).map(|value| format!("session {value}")),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "os.service" => {
+            let name = first_string(attributes, &["service_name", "display_name", "name"])
+                .unwrap_or_else(|| "Windows service".into());
+            let title = action
+                .map(|action| format!("{name} · {action}"))
+                .unwrap_or_else(|| name.clone());
+            let value = first_string(attributes, &["service_path", "image_path", "command_line"])
+                .unwrap_or_else(|| title.clone());
+            (title, value)
+        }
+        "os.program_execution" | "os.prefetch_execution" => {
+            let path = first_string(
+                attributes,
+                &[
+                    "process_path",
+                    "executable_path",
+                    "executablePath",
+                    "path",
+                    "target_path",
+                    "name",
+                ],
+            );
+            let name = path
+                .as_deref()
+                .and_then(|value| value.rsplit(['/', '\\']).next())
+                .filter(|value| !value.is_empty())
+                .map(str::to_owned)
+                .or_else(|| first_string(attributes, &["executable_name", "executableName"]))
+                .unwrap_or_else(|| "Program execution".into());
+            let title = action
+                .map(|action| format!("{name} · {action}"))
+                .unwrap_or_else(|| name.clone());
+            let value = first_string(attributes, &["command_line"])
+                .or(path)
+                .unwrap_or_else(|| title.clone());
+            (title, value)
+        }
+        "os.usb_device" => {
+            let name = first_string(
+                attributes,
+                &[
+                    "friendly_name",
+                    "device_description",
+                    "product",
+                    "device_instance_id",
+                ],
+            )
+            .unwrap_or_else(|| "USB storage device".into());
+            let value = [
+                first_string(attributes, &["vendor"]),
+                first_string(attributes, &["product"]),
+                first_string(attributes, &["revision"]).map(|value| format!("rev {value}")),
+                first_string(attributes, &["device_instance_id"]),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            (name.clone(), if value.is_empty() { name } else { value })
+        }
+        "os.device" => {
+            let name = first_string(attributes, &["name", "device_name", "device_type"])
+                .map(|value| humanize_identifier(&value))
+                .unwrap_or_else(|| "Windows device".into());
+            let value = [
+                first_string(attributes, &["address"]),
+                first_string(attributes, &["device_id"]),
+                first_string(attributes, &["evidence_kind"])
+                    .map(|value| humanize_identifier(&value)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            (name.clone(), if value.is_empty() { name } else { value })
+        }
+        "os.device_connection" => {
+            let kind = first_string(attributes, &["connection_kind", "action"])
+                .map(|value| humanize_identifier(&value));
+            let name = first_string(
+                attributes,
+                &[
+                    "device_description",
+                    "device_name",
+                    "device_instance_id",
+                    "related_device_id",
+                    "device_interface_path",
+                    "device_id",
+                ],
+            )
+            .unwrap_or_else(|| "Windows device connection".into());
+            let title = kind
+                .as_ref()
+                .map(|kind| format!("{name} · {kind}"))
+                .unwrap_or_else(|| name.clone());
+            let value = first_string(
+                attributes,
+                &[
+                    "device_instance_id",
+                    "device_interface_path",
+                    "related_device_id",
+                    "device_id",
+                ],
+            )
+            .unwrap_or_else(|| title.clone());
+            (title, value)
+        }
+        "os.volume_mount" => {
+            let title = first_string(attributes, &["mount_point", "mount_name"])
+                .map(|value| format!("Volume mount · {value}"))
+                .unwrap_or_else(|| "Windows volume mount".into());
+            let value = first_string(
+                attributes,
+                &[
+                    "target_raw",
+                    "target_volume_guid",
+                    "volume_guid",
+                    "disk_signature_hex",
+                ],
+            )
+            .or_else(|| {
+                first_string(attributes, &["partition_offset_bytes"])
+                    .map(|value| format!("partition offset {value} bytes"))
+            })
+            .unwrap_or_else(|| title.clone());
+            (title, value)
+        }
+        "network.wifi" => {
+            let name = first_string(attributes, &["ssid", "profile_name", "ssid_hex"])
+                .unwrap_or_else(|| "Windows Wi-Fi profile".into());
+            let value = [
+                first_string(attributes, &["authentication"]),
+                first_string(attributes, &["encryption"]),
+                first_string(attributes, &["connection_mode"]),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            (name.clone(), if value.is_empty() { name } else { value })
+        }
+        "network.interface" => {
+            let name = first_string(
+                attributes,
+                &["name", "description", "device_name", "interface_guid"],
+            )
+            .unwrap_or_else(|| "Windows network interface".into());
+            let value = [
+                first_string(attributes, &["dhcp_ip_address"]),
+                first_string(attributes, &["domain", "dhcp_domain"]),
+                first_string(attributes, &["service_name"]),
+                first_string(attributes, &["interface_guid"]),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            (name.clone(), if value.is_empty() { name } else { value })
+        }
+        "network.share" => {
+            let remote = first_string(attributes, &["remote_path"])
+                .unwrap_or_else(|| "Windows network share".into());
+            let title = first_string(attributes, &["drive_letter"])
+                .map(|drive| format!("{drive}: · {remote}"))
+                .unwrap_or_else(|| remote.clone());
+            let value = [
+                first_string(attributes, &["username"]),
+                first_string(attributes, &["provider_name"]),
+                first_string(attributes, &["profile_name", "profile_sid"]),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "os.system_time_change" => {
+            let title = action.unwrap_or_else(|| "System time changed".into());
+            let value = [
+                first_string(attributes, &["previous_time", "old_time"]),
+                first_string(attributes, &["new_time", "current_time"]),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" → ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "os.security_product" => {
+            let title = first_string(
+                attributes,
+                &[
+                    "product_name",
+                    "display_name",
+                    "provider_kind",
+                    "service_name",
+                ],
+            )
+            .unwrap_or_else(|| "Windows security product".into());
+            let value = [
+                first_string(attributes, &["record_kind"]).map(|value| humanize_identifier(&value)),
+                first_string(attributes, &["exclusion_kind"])
+                    .map(|value| format!("{} exclusion", humanize_identifier(&value))),
+                first_string(attributes, &["exclusion_target"]),
+                first_string(attributes, &["service_name"]),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "os.firewall_rule" => {
+            let title = nested_string(attributes, &["rule_fields", "fields", "name"])
+                .or_else(|| first_string(attributes, &["profile", "rule_id"]))
+                .map(|value| format!("Firewall · {value}"))
+                .unwrap_or_else(|| "Windows Firewall rule".into());
+            let value = [
+                nested_string(attributes, &["rule_fields", "fields", "action"]),
+                nested_string(attributes, &["rule_fields", "fields", "direction"]),
+                nested_string(attributes, &["rule_fields", "fields", "protocol"]),
+                nested_string(attributes, &["rule_fields", "fields", "application"]),
+                first_string(attributes, &["record_kind"]).map(|value| humanize_identifier(&value)),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "os.audit_policy" => {
+            let title = first_string(attributes, &["subcategory", "record_kind", "policy_kind"])
+                .map(|value| humanize_identifier(&value))
+                .unwrap_or_else(|| "Windows audit policy".into());
+            let value = [
+                first_string(attributes, &["inclusion_setting"]),
+                first_string(attributes, &["exclusion_setting"]),
+                first_string(attributes, &["setting_value_raw"]),
+                first_string(attributes, &["policy_scope"]),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "os.volume_encryption" => {
+            let scheme =
+                first_string(attributes, &["scheme"]).unwrap_or_else(|| "Volume encryption".into());
+            let title = first_string(attributes, &["record_kind"])
+                .map(|value| format!("{scheme} · {}", humanize_identifier(&value)))
+                .unwrap_or_else(|| scheme.clone());
+            let value = [
+                first_string(attributes, &["scope"]).map(|value| humanize_identifier(&value)),
+                Some("configuration evidence; protection state not inferred".into()),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            (title, value)
+        }
+        "os.credential_protection" => {
+            let title = first_string(attributes, &["protection_kind", "record_kind"])
+                .map(|value| humanize_identifier(&value))
+                .unwrap_or_else(|| "Windows credential protection".into());
+            let value = first_string(
+                attributes,
+                &[
+                    "metadata_id",
+                    "secret_id",
+                    "source_path",
+                    "registry_key",
+                    "interpretation",
+                ],
+            )
+            .unwrap_or_else(|| title.clone());
+            (title, value)
+        }
+        "analysis.security_finding" => {
+            let title = first_string(attributes, &["title"])
+                .unwrap_or_else(|| "Windows security finding".into());
+            let value = [
+                first_string(attributes, &["severity"])
+                    .map(|value| format!("{} severity", humanize_identifier(&value))),
+                first_string(attributes, &["confidence"])
+                    .map(|value| format!("{} confidence", humanize_identifier(&value))),
+                first_string(attributes, &["setting"]),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        _ => {
+            let title = first_string(
+                attributes,
+                &[
+                    "title",
+                    "name",
+                    "username",
+                    "executable_name",
+                    "application_name",
+                    "target_path",
+                    "path",
+                    "device_description",
+                    "service_name",
+                ],
+            )
+            .unwrap_or_else(|| {
+                artifact_type
+                    .split('.')
+                    .next_back()
+                    .unwrap_or(artifact_type)
+                    .replace('_', " ")
+            });
+            let value = first_string(
+                attributes,
+                &[
+                    "value",
+                    "summary",
+                    "command_line",
+                    "target_path",
+                    "path",
+                    "sid",
+                    "device_instance_id",
+                    "name",
+                    "title",
+                ],
+            )
+            .unwrap_or_else(|| title.clone());
+            (title, value)
+        }
+    }
+}
+
+fn push_unique_system_info_part(parts: &mut Vec<String>, candidate: String) {
+    let normalized = candidate.to_ascii_lowercase();
+    if candidate.trim().is_empty()
+        || parts
+            .iter()
+            .any(|existing| existing.to_ascii_lowercase().contains(&normalized))
+    {
+        return;
+    }
+    parts.push(candidate);
+}
+
+fn first_string(
+    attributes: &serde_json::Map<String, serde_json::Value>,
+    keys: &[&str],
+) -> Option<String> {
+    keys.iter()
+        .find_map(|key| attributes.get(*key).and_then(serde_json::Value::as_str))
+        .map(ToOwned::to_owned)
+}
+
+fn first_scalar(
+    attributes: &serde_json::Map<String, serde_json::Value>,
+    keys: &[&str],
+) -> Option<String> {
+    keys.iter()
+        .find_map(|key| attributes.get(*key).and_then(display_scalar))
+}
+
+fn nested_string(
+    attributes: &serde_json::Map<String, serde_json::Value>,
+    path: &[&str],
+) -> Option<String> {
+    let (first, remaining) = path.split_first()?;
+    let mut value = attributes.get(*first)?;
+    for component in remaining {
+        value = value.as_object()?.get(*component)?;
+    }
+    display_scalar(value)
+}
+
+fn display_scalar(value: &serde_json::Value) -> Option<String> {
+    match value {
+        serde_json::Value::String(value) if !value.trim().is_empty() => Some(value.clone()),
+        serde_json::Value::Number(value) => Some(value.to_string()),
+        serde_json::Value::Bool(value) => Some(value.to_string()),
+        _ => None,
+    }
+}
+
+fn humanize_identifier(value: &str) -> String {
+    let words = value.replace(['_', '-'], " ");
+    let words = words.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut characters = words.chars();
+    match characters.next() {
+        Some(first) => format!("{}{}", first.to_uppercase(), characters.as_str()),
+        None => value.to_owned(),
+    }
+}
+
+fn application_display_name(value: &str) -> String {
+    value
+        .rsplit(['/', '\\'])
+        .next()
+        .filter(|name| !name.is_empty())
+        .unwrap_or(value)
+        .to_owned()
+}
+
+fn push_labeled_scalar(
+    parts: &mut Vec<String>,
+    attributes: &serde_json::Map<String, serde_json::Value>,
+    label: &str,
+    keys: &[&str],
+) {
+    if let Some(value) = first_scalar(attributes, keys) {
+        parts.push(format!("{label} {value}"));
+    }
+}
+
+fn infer_domain(url: Option<&str>) -> Option<String> {
+    let url = url?;
+    let remainder = url.split_once("://").map(|(_, rest)| rest).unwrap_or(url);
+    let authority = remainder.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?.split(':').next()?;
+    (!host.is_empty()).then(|| host.to_owned())
+}
+
+fn truncate(value: &str, max_chars: usize) -> String {
+    value.chars().take(max_chars).collect()
+}
+
+fn ntfs_named_stream_file_record(
+    case_id: &str,
+    source: &DataSourceRecord,
+    stream: &ImageNamedStream,
+) -> FileRecord {
+    FileRecord {
+        id: stream.file_id.clone(),
+        case_id: case_id.into(),
+        data_source_id: source.id.clone(),
+        parent_id: stream.parent_file_id.clone(),
+        name: stream.name.clone(),
+        path: stream.source_path.clone(),
+        extension: String::new(),
+        mime_type: "application/octet-stream".into(),
+        acquisition_mime_type: "application/octet-stream".into(),
+        detected_mime_type: None,
+        detected_mime_confidence: None,
+        detected_mime_parser: None,
+        detected_mime_version: None,
+        size: Some(stream.size),
+        modified_at: None,
+        created_at: None,
+        accessed_at: None,
+        hash: None,
+        kind: "file".into(),
+        allocation: "allocated".into(),
+        artifact_count: 0,
+        tags: vec![],
+        owner: None,
+        permissions: None,
+        preview_text: None,
+        content_path: None,
+        derivation_depth: 0,
+        content_sha256: None,
+        ancestry_hashes: Vec::new(),
+    }
+}
+
+fn tsk_file_record(
+    case_id: &str,
+    source: &DataSourceRecord,
+    row: &rusqlite::Row<'_>,
+) -> AppResult<FileRecord> {
+    let object_id: i64 = row.get(0)?;
+    let parent_object_id: Option<i64> = row.get(1)?;
+    let fs_object_id: Option<i64> = row.get(2)?;
+    let stored_name =
+        decode_tsk_catalog_text(&row.get::<_, Vec<u8>>(3)?, TskCatalogTextKind::Component);
+    let parent_path = decode_tsk_catalog_text(&row.get::<_, Vec<u8>>(4)?, TskCatalogTextKind::Path);
+    let stored_extension =
+        decode_tsk_catalog_text(&row.get::<_, Vec<u8>>(5)?, TskCatalogTextKind::Component);
+    let stored_mime =
+        decode_tsk_catalog_text(&row.get::<_, Vec<u8>>(6)?, TskCatalogTextKind::Component);
+    let stored_size: Option<i64> = row.get(7)?;
+    let created: Option<i64> = row.get(8)?;
+    let modified: Option<i64> = row.get(9)?;
+    let accessed: Option<i64> = row.get(10)?;
+    let directory_type: i64 = row.get(11)?;
+    let metadata_type: i64 = row.get(12)?;
+    let directory_flags: i64 = row.get(13)?;
+    let metadata_flags: i64 = row.get(14)?;
+    let mode: i64 = row.get(15)?;
+    let uid: Option<i64> = row.get(16)?;
+    let gid: Option<i64> = row.get(17)?;
+
+    let is_directory = metadata_type == 2 || matches!(directory_type, 3 | 11);
+    let name = if stored_name.is_empty() {
+        format!("Filesystem {}", fs_object_id.unwrap_or(object_id))
+    } else {
+        stored_name
+    };
+    let path = if parent_path.is_empty() {
+        name.clone()
+    } else if name.starts_with('/') {
+        name.clone()
+    } else {
+        format!("{}/{}", parent_path.trim_end_matches('/'), name)
+            .trim_start_matches('/')
+            .to_owned()
+    };
+    let extension = if is_directory {
+        String::new()
+    } else if stored_extension.is_empty() {
+        Path::new(&name)
+            .extension()
+            .map(|value| value.to_string_lossy().to_ascii_lowercase())
+            .unwrap_or_default()
+    } else {
+        stored_extension.to_ascii_lowercase()
+    };
+    let mime_type = if is_directory {
+        "inode/directory".into()
+    } else if stored_mime.is_empty() {
+        mime_guess::from_path(&name)
+            .first_or_octet_stream()
+            .essence_str()
+            .to_owned()
+    } else {
+        stored_mime
+    };
+    let unallocated = directory_flags & 2 != 0 || metadata_flags & 2 != 0;
+    let owner = match (uid, gid) {
+        (None, None) => None,
+        (uid, gid) => Some(format!(
+            "{}:{}",
+            uid.map(|value| value.to_string())
+                .unwrap_or_else(|| "-".into()),
+            gid.map(|value| value.to_string())
+                .unwrap_or_else(|| "-".into())
+        )),
+    };
+
+    Ok(FileRecord {
+        id: format!("{}:tsk:{object_id}", source.id),
+        case_id: case_id.into(),
+        data_source_id: source.id.clone(),
+        parent_id: parent_object_id.map(|id| format!("{}:tsk:{id}", source.id)),
+        name,
+        path,
+        extension,
+        mime_type: mime_type.clone(),
+        acquisition_mime_type: mime_type,
+        detected_mime_type: None,
+        detected_mime_confidence: None,
+        detected_mime_parser: None,
+        detected_mime_version: None,
+        size: (!is_directory).then(|| stored_size.unwrap_or(0).max(0) as u64),
+        modified_at: tsk_time(modified),
+        created_at: tsk_time(created),
+        accessed_at: tsk_time(accessed),
+        hash: None,
+        kind: if is_directory {
+            "directory".into()
+        } else {
+            "file".into()
+        },
+        allocation: if unallocated {
+            "deleted".into()
+        } else {
+            "allocated".into()
+        },
+        artifact_count: 0,
+        tags: vec![],
+        owner,
+        permissions: (mode > 0).then(|| format!("{:04o}", mode & 0o7777)),
+        preview_text: None,
+        content_path: None,
+        derivation_depth: 0,
+        content_sha256: None,
+        ancestry_hashes: Vec::new(),
+    })
+}
+
+fn tsk_time(value: Option<i64>) -> Option<String> {
+    let seconds = value.filter(|value| *value > 0)?;
+    DateTime::<Utc>::from_timestamp(seconds, 0)
+        .map(|value| value.to_rfc3339_opts(SecondsFormat::Millis, true))
+}
+
+// Only original directory evidence uses these handles. Derived backing and
+// image extraction have separate staging policies and remain unchanged.
+fn map_execution_geometry_error(error: EvidenceError, light: bool) -> AppError {
+    if light && matches!(error, EvidenceError::SourceChanged) {
+        AppError::Unavailable(LIGHT_BUDGET_CHANGED.into())
+    } else {
+        map_staging_evidence_error(error)
+    }
+}
+
+fn map_staging_evidence_error(error: EvidenceError) -> AppError {
+    match error {
+        EvidenceError::DirectoryEntryLimitExceeded { .. }
+        | EvidenceError::DirectoryEntryNameTooLong { .. }
+        | EvidenceError::DirectoryNameBytesExceeded { .. }
+        | EvidenceError::ReadTooLarge { .. } => AppError::PayloadTooLarge(error.to_string()),
+        EvidenceError::CapabilityUnavailable(_) => AppError::Unavailable(error.to_string()),
+        _ => AppError::Conflict(format!("original evidence access failed: {error}")),
+    }
+}
+
+fn open_staging_parent(
+    root: &EvidenceRoot,
+    relative: &Path,
+) -> AppResult<Option<EvidenceDirectory>> {
+    // No basename means an indexed path is not a regular-file candidate.
+    if relative.file_name().is_none() {
+        return Err(AppError::BadRequest(
+            "original evidence has no basename".into(),
+        ));
+    }
+    let parent = relative.parent().unwrap_or(Path::new(""));
+    if parent.as_os_str().is_empty() {
+        root.verify_root().map_err(map_staging_evidence_error)?;
+        Ok(None)
+    } else {
+        root.open_dir(parent)
+            .map(Some)
+            .map_err(map_staging_evidence_error)
+    }
+}
+
+fn open_staging_child(
+    root: &EvidenceRoot,
+    parent: Option<&EvidenceDirectory>,
+    name: &std::ffi::OsStr,
+) -> Result<EvidenceFile, EvidenceError> {
+    match parent {
+        Some(parent) => parent.open_file(name),
+        None => root.open_file(name),
+    }
+}
+
+fn open_staging_dir(
+    root: &EvidenceRoot,
+    parent: Option<&EvidenceDirectory>,
+    name: &std::ffi::OsStr,
+) -> Result<EvidenceDirectory, EvidenceError> {
+    match parent {
+        Some(parent) => parent.open_dir(name),
+        None => root.open_dir(name),
+    }
+}
+
+fn staging_entries(
+    root: &EvidenceRoot,
+    parent: Option<&EvidenceDirectory>,
+) -> AppResult<Vec<postmortem_evidence::EvidenceDirectoryEntry>> {
+    let options = DirectoryEnumerationOptions::default();
+    match parent {
+        Some(parent) => parent.entries(options),
+        None => root.entries(options),
+    }
+    .map_err(map_staging_evidence_error)
+}
+
+#[cfg(test)]
+fn copy_staging_evidence_prefix(
+    root: &EvidenceRoot, file: &EvidenceFile, expected_logical_size: u64,
+    prefix_length: u64, destination: &Path,
+) -> AppResult<()> {
+    copy_staging_evidence_prefix_checked(root, file, expected_logical_size, prefix_length, destination, false)
+}
+
+fn copy_staging_evidence_prefix_checked(
+    root: &EvidenceRoot,
+    file: &EvidenceFile,
+    expected_logical_size: u64,
+    prefix_length: u64,
+    destination: &Path,
+    light: bool,
+) -> AppResult<()> {
+    root.verify_root().map_err(map_staging_evidence_error)?;
+    if file.len() != expected_logical_size || prefix_length > expected_logical_size
+        || prefix_length > FILE_TYPE_PREFIX_BYTES
+    {
+        return Err(AppError::Conflict("original evidence geometry changed before prefix staging".into()));
+    }
+    // Only the already-open evidence capability can supply original bytes.
+    // These are point-in-time geometry checks, not an immutable content
+    // snapshot: same-size writes and resize-then-restore can go undetected.
+    // No pathname fallback or full-file read is permitted for a prefix.
+    file.verify_geometry().map_err(|error| map_execution_geometry_error(error, light))?;
+    let bytes = file.read_at(0, prefix_length as usize).map_err(map_staging_evidence_error)?;
+    file.verify_geometry().map_err(|error| map_execution_geometry_error(error, light))?;
+    let mut options = OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.mode(0o600).custom_flags(libc::O_NOFOLLOW);
+    }
+    let mut output = options.open(destination)?;
+    output.write_all(&bytes)?;
+    output.flush()?;
+    if output.metadata()?.len() != prefix_length || file.len() != expected_logical_size {
+        return Err(AppError::Conflict("original evidence prefix or geometry changed while staging".into()));
+    }
+    root.verify_root().map_err(map_staging_evidence_error)?;
+    Ok(())
+}
+
+fn copy_staging_evidence(
+    root: &EvidenceRoot,
+    file: &EvidenceFile,
+    destination: &Path,
+) -> AppResult<()> {
+    const CHUNK: usize = 1024 * 1024;
+    root.verify_root().map_err(map_staging_evidence_error)?;
+    let mut writer = BufWriter::new(
+        OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(destination)?,
+    );
+    let mut offset = 0_u64;
+    while offset < file.len() {
+        let length = (file.len() - offset).min(CHUNK as u64) as usize;
+        let bytes = file
+            .read_at(offset, length)
+            .map_err(map_staging_evidence_error)?;
+        writer.write_all(&bytes)?;
+        offset += length as u64;
+    }
+    writer.flush()?;
+    root.verify_root().map_err(map_staging_evidence_error)?;
+    Ok(())
+}
+
+fn validate_enumeration_directory(root: &Path, path: &Path) -> AppResult<PathBuf> {
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(AppError::BadRequest(
+            "enumeration path is not a real directory".into(),
+        ));
+    }
+    let resolved = path.canonicalize()?;
+    if !resolved.starts_with(root) {
+        return Err(AppError::BadRequest(
+            "enumeration path escaped the evidence root".into(),
+        ));
+    }
+    Ok(resolved)
+}
+
+pub fn validate_directory_root(path: &Path) -> AppResult<PathBuf> {
+    let metadata = fs::symlink_metadata(path)
+        .map_err(|error| AppError::BadRequest(format!("data source is not accessible: {error}")))?;
+    if metadata.file_type().is_symlink() {
+        return Err(AppError::BadRequest(
+            "data-source root may not be a symbolic link".into(),
+        ));
+    }
+    if !metadata.is_dir() {
+        return Err(AppError::BadRequest(
+            "directory source must point to a directory".into(),
+        ));
+    }
+    path.canonicalize().map_err(|error| {
+        AppError::BadRequest(format!("could not canonicalize data source: {error}"))
+    })
+}
+
+fn file_record(
+    case_id: &str,
+    source_id: &str,
+    id: String,
+    parent_id: Option<String>,
+    absolute: &Path,
+    relative: &Path,
+    metadata: &fs::Metadata,
+    is_directory: bool,
+) -> FileRecord {
+    let name = if relative == Path::new(".") {
+        absolute
+            .file_name()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_else(|| absolute.display().to_string())
+    } else {
+        relative
+            .file_name()
+            .map(|value| value.to_string_lossy().into_owned())
+            .unwrap_or_default()
+    };
+    let extension = if is_directory {
+        String::new()
+    } else {
+        absolute
+            .extension()
+            .map(|value| value.to_string_lossy().to_lowercase())
+            .unwrap_or_default()
+    };
+    let mime_type = if is_directory {
+        "inode/directory".into()
+    } else {
+        mime_guess::from_path(absolute)
+            .first_or_octet_stream()
+            .essence_str()
+            .to_owned()
+    };
+    FileRecord {
+        id,
+        case_id: case_id.into(),
+        data_source_id: source_id.into(),
+        parent_id,
+        name,
+        path: relative.to_string_lossy().replace('\\', "/"),
+        extension,
+        mime_type: mime_type.clone(),
+        acquisition_mime_type: mime_type,
+        detected_mime_type: None,
+        detected_mime_confidence: None,
+        detected_mime_parser: None,
+        detected_mime_version: None,
+        size: (!is_directory).then_some(metadata.len()),
+        modified_at: metadata.modified().ok().map(system_time),
+        created_at: metadata.created().ok().map(system_time),
+        accessed_at: metadata.accessed().ok().map(system_time),
+        hash: None,
+        kind: if is_directory {
+            "directory".into()
+        } else {
+            "file".into()
+        },
+        allocation: "allocated".into(),
+        artifact_count: 0,
+        tags: vec![],
+        owner: None,
+        permissions: permissions(metadata),
+        preview_text: None,
+        content_path: None,
+        derivation_depth: 0,
+        content_sha256: None,
+        ancestry_hashes: Vec::new(),
+    }
+}
+
+fn system_time(value: SystemTime) -> String {
+    DateTime::<Utc>::from(value).to_rfc3339_opts(SecondsFormat::Millis, true)
+}
+
+#[cfg(unix)]
+fn permissions(metadata: &fs::Metadata) -> Option<String> {
+    use std::os::unix::fs::PermissionsExt;
+    Some(format!("{:04o}", metadata.permissions().mode() & 0o7777))
+}
+
+#[cfg(not(unix))]
+fn permissions(_: &fs::Metadata) -> Option<String> {
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{AppState, plugins::TechniqueCatalog};
+    use tempfile::tempdir;
+
+    #[test]
+    fn optional_workers_skip_only_absent_configuration() {
+        for (id, reason, explicit) in [
+            ("org.postmortem.object.detection", "provider", json!({"enabled": true})),
+            ("org.postmortem.interesting.files", "rule sets", json!({"ruleSets": null})),
+            ("org.postmortem.yara.analyzer", "rules", json!({"rules": false})),
+        ] {
+            let check = |config: serde_json::Value| {
+                optional_technique_preflight(id, || Ok(ProtocolStartConfig {
+                    values: config.as_object().unwrap().clone(),
+                    firefox_primary_password: None,
+                    chromium_safe_storage_password: None,
+                    chromium_master_key_hex: None,
+                    electron_safe_storage_password: None,
+                    electron_master_key_hex: None,
+                })).unwrap()
+            };
+            for config in [json!({}), json!({"maxInputBytes": 1024})] {
+                let result = check(config).unwrap();
+                assert_eq!(result.status, "skipped");
+                assert_eq!(result.phase, "missing-configuration");
+                assert!(result.message.contains(reason));
+                assert!(result.error.is_none());
+            }
+            assert!(check(explicit).is_none());
+        }
+    }
+
+    #[test]
+    fn optional_preflight_propagates_errors_and_leaves_other_workers_alone() {
+        let result = optional_technique_preflight("org.postmortem.interesting.files", || {
+            Err(AppError::BadRequest("invalid configuration".into()))
+        });
+        assert!(matches!(result, Err(AppError::BadRequest(_))));
+        assert!(optional_technique_preflight("org.postmortem.hash.lookup", || unreachable!())
+            .unwrap().is_none());
+    }
+
+    #[cfg(target_os = "linux")]
+    struct TestDescendant {
+        handle: Option<std::os::fd::OwnedFd>,
+        marker: PathBuf,
+    }
+
+    #[cfg(target_os = "linux")]
+    impl TestDescendant {
+        fn open(pid: u32, marker: PathBuf) -> std::io::Result<Self> {
+            use std::os::fd::FromRawFd;
+            let mut retained = Self {
+                handle: None,
+                marker,
+            };
+            // The fixture waits for an acknowledgement before it may exit.
+            // Retain kernel identity before releasing it; never signal by PID.
+            let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
+            if fd < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            retained.handle = Some(unsafe { std::os::fd::OwnedFd::from_raw_fd(fd as libc::c_int) });
+            Ok(retained)
+        }
+
+        fn exited(&self) -> bool {
+            use std::os::fd::AsRawFd;
+            let mut fd = libc::pollfd {
+                fd: self.handle.as_ref().unwrap().as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            unsafe { libc::poll(&mut fd, 1, 0) > 0 && fd.revents & libc::POLLIN != 0 }
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    impl Drop for TestDescendant {
+        fn drop(&mut self) {
+            use std::os::fd::AsRawFd;
+            // On pidfd setup failure, ask only our fixture to exit/release its
+            // parent through private files. No stale numeric-PID fallback.
+            let _ = fs::write(self.marker.with_extension("stop"), b"stop");
+            let _ = fs::write(self.marker.with_extension("ack"), b"release");
+            if let Some(handle) = &self.handle {
+                unsafe {
+                    libc::syscall(
+                        libc::SYS_pidfd_send_signal,
+                        handle.as_raw_fd(),
+                        libc::SIGKILL,
+                        std::ptr::null::<libc::siginfo_t>(),
+                        0,
+                    );
+                }
+                let mut fd = libc::pollfd {
+                    fd: handle.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                unsafe {
+                    libc::poll(&mut fd, 1, 1_000);
+                }
+            }
+        }
+    }
+
+    fn source_for_test() -> DataSourceRecord {
+        DataSourceRecord {
+            id: "source".into(),
+            case_id: "case".into(),
+            name: "image.img".into(),
+            path: "/evidence/image.img".into(),
+            canonical_path: "/evidence/image.img".into(),
+            kind: "disk-image".into(),
+            status: "ingesting".into(),
+            file_count: 0,
+            artifact_count: 0,
+            technique_ids: Vec::new(),
+            error: None,
+            created_at: now(),
+            updated_at: now(),
+        }
+    }
+
+    #[test]
+    fn tsk_name_filter_excludes_only_exact_dot_entries() {
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE tsk_files(name TEXT); \
+                 INSERT INTO tsk_files VALUES('.'),('..'),(CAST(X'2E' AS BLOB)), \
+                    (CAST(X'2E2E' AS BLOB)),(CAST(X'FF' AS TEXT));",
+            )
+            .unwrap();
+        let count = connection
+            .query_row(
+                "SELECT COUNT(*) FROM tsk_files \
+                 WHERE CAST(name AS BLOB) NOT IN (X'2E',X'2E2E')",
+                [],
+                |row| row.get::<_, i64>(0),
+            )
+            .unwrap();
+        assert_eq!(count, 1);
+    }
+
+    #[test]
+    fn imports_tsk_rows_with_non_utf8_names_without_loss() {
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        let mut statement = connection
+            .prepare(
+                "WITH sample(name,parent_path,extension,mime_type) AS (VALUES( \
+                    CAST(X'41ff00' AS TEXT), \
+                    CAST(X'2f6c6f73742b666f756e642fff2f' AS TEXT), \
+                    CAST(X'ff' AS TEXT),'')) \
+                 SELECT 7,NULL,1,CAST(name AS BLOB),CAST(parent_path AS BLOB), \
+                    CAST(extension AS BLOB),CAST(mime_type AS BLOB), \
+                    12,NULL,NULL,NULL,5,1,1,1,420,1000,1001 FROM sample",
+            )
+            .unwrap();
+        let mut rows = statement.query([]).unwrap();
+        let row = rows.next().unwrap().unwrap();
+        let record = tsk_file_record("case", &source_for_test(), row).unwrap();
+
+        assert_eq!(record.name, "__tsk_raw_hex_41ff00__");
+        assert_eq!(
+            record.path,
+            "lost+found/__tsk_raw_hex_ff__/__tsk_raw_hex_41ff00__"
+        );
+        assert_eq!(record.extension, "__tsk_raw_hex_ff__");
+        assert_eq!(record.size, Some(12));
+        assert_eq!(record.owner.as_deref(), Some("1000:1001"));
+    }
+
+    fn candidate(index: usize, size: u64) -> TechniqueCandidate {
+        TechniqueCandidate {
+            file_id: format!("file-{index}"),
+            relative_path: PathBuf::from(format!("file-{index}.bin")),
+            size,
+            content_path: None,
+            derivation_depth: 0,
+            content_sha256: None,
+            ancestry_hashes: Vec::new(),
+        }
+    }
+
+    fn scheduled_for_test(definition: TechniqueDefinition) -> ScheduledTechnique {
+        let technique_id = definition.manifest.id.clone();
+        let technique_version = definition.manifest.version.clone();
+        ScheduledTechnique {
+            definition,
+            job: JobRecord {
+                id: "job".into(),
+                case_id: "case".into(),
+                data_source_id: "source".into(),
+                technique_id: Some(technique_id.clone()),
+                technique_version: Some(technique_version.clone()),
+                parent_job_id: None,
+                status: "running".into(),
+                phase: "parsing".into(),
+                processed: 0,
+                total: Some(1),
+                warning_count: 0,
+                message: String::new(),
+                error: None,
+                created_at: now(),
+                started_at: Some(now()),
+                completed_at: None,
+            },
+            run: ModuleRunRecord {
+                id: "module-run".into(),
+                case_id: "case".into(),
+                data_source_id: "source".into(),
+                job_id: "job".into(),
+                technique_id,
+                technique_version,
+                status: "running".into(),
+                processed: 0,
+                artifact_count: 0,
+                warning_count: 0,
+                message: String::new(),
+                error: None,
+                created_at: now(),
+                started_at: Some(now()),
+                completed_at: None,
+            },
+            run_config: TechniqueRunConfig::default(),
+        }
+    }
+
+    fn scheduled_embedded() -> ScheduledTechnique {
+        let definition = TechniqueCatalog::bundled()
+            .unwrap()
+            .resolve_selection(
+                Some(&["org.postmortem.embedded.extraction".into()]),
+                "directory",
+            )
+            .unwrap()
+            .remove(0);
+        scheduled_for_test(definition)
+    }
+
+    fn scheduled_deleted_recovery() -> ScheduledTechnique {
+        let mut technique = scheduled_embedded();
+        technique.definition.manifest.id = "org.postmortem.filesystem.deleted-recovery".into();
+        technique.definition.manifest.outputs = vec!["file.deleted_recovery".into()];
+        technique.run.technique_id = technique.definition.manifest.id.clone();
+        technique
+    }
+
+    fn scheduled_windows_account_secrets() -> ScheduledTechnique {
+        let mut technique = scheduled_embedded();
+        technique.definition.manifest.id = "org.postmortem.windows.account-secrets".into();
+        technique.definition.manifest.outputs =
+            vec!["os.account_credential".into(), "os.system_secret".into()];
+        technique.run.technique_id = technique.definition.manifest.id.clone();
+        technique
+    }
+
+    fn derived_frame_fixture(
+        temp: &tempfile::TempDir,
+    ) -> (PathBuf, HashMap<String, StagedInput>, serde_json::Value) {
+        let output = temp.path().join("output");
+        create_private_directory(&output).unwrap();
+        let child_dir = output.join("input");
+        create_private_directory(&child_dir).unwrap();
+        let child = child_dir.join("child.txt");
+        fs::write(&child, b"child").unwrap();
+        let digest = {
+            let mut hasher = Sha256::new();
+            hasher.update(b"child");
+            hex_digest(hasher.finalize().as_slice())
+        };
+        let input = StagedInput {
+            input_id: "input-1".into(),
+            worker_run_id: "worker-1".into(),
+            file_id: "parent".into(),
+            source_path: "archive.zip".into(),
+            staged_path: temp.path().join("archive.zip"),
+            companions: Vec::new(),
+            metadata: serde_json::Map::from_iter([
+                ("source_path".into(), json!("archive.zip")),
+                ("size".into(), json!(1)),
+            ]),
+            derivation_depth: 0,
+            content_sha256: None,
+            ancestry_hashes: Vec::new(),
+        };
+        let frame = json!({
+            "type":"derived_file",
+            "input_id":"input-1",
+            "path":child,
+            "relative_path":"folder/child.txt",
+            "name":"child.txt",
+            "relationship":"archive_member",
+            "size":5,
+            "sha256":digest,
+        });
+        (
+            output.canonicalize().unwrap(),
+            HashMap::from([(input.input_id.clone(), input)]),
+            frame,
+        )
+    }
+
+    #[test]
+    fn live_single_input_batch_expires_before_complete_and_drains_once() {
+        let temp = tempdir().unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let source = source_for_test();
+        let mut technique = scheduled_embedded();
+        let (_, inputs, _) = derived_frame_fixture(&temp);
+        let mut pending = PendingArtifacts::default();
+        let mut ready = true;
+        let mut outcome = TechniqueOutcome::default();
+        let mut completed = HashSet::new();
+        let mut claims = DerivedClaims::default();
+        let kind = technique.definition.manifest.outputs[0].clone();
+        let mut deadline = None;
+        for title in ["first", "second"] {
+            let frame = json!({"type":"artifact", "input_id":"input-1", "artifact":{
+                "type":kind, "category":"data", "attributes":{"title":title},
+                "provenance":{}, "sensitivity":"normal"
+            }});
+            state.ingest.handle_protocol_frame(
+                &source, &mut technique, &inputs, frame, &mut ready, &mut outcome,
+                &mut pending, &mut completed, None, &mut claims,
+            ).unwrap();
+            let first = *deadline.get_or_insert(pending.deadline.unwrap());
+            assert_eq!(pending.deadline, Some(first));
+            assert!(!pending.due(first - Duration::from_millis(1)));
+            assert!(pending.due(first));
+        }
+        assert_eq!(technique.run.artifact_count, 0);
+        let sequence = state.ingest.artifact_batch_sequence.load(Ordering::Acquire);
+        pending.flush(&state.ingest, &source, &mut technique).unwrap();
+        assert!(completed.is_empty());
+        assert!(pending.rows.is_empty() && pending.deadline.is_none());
+        assert_eq!(pending.bytes, 0);
+        pending.flush(&state.ingest, &source, &mut technique).unwrap();
+        assert_eq!(technique.run.artifact_count, 2);
+        assert_eq!(state.ingest.artifact_batch_sequence.load(Ordering::Acquire), sequence + 1);
+    }
+
+    #[test]
+    fn derived_frame_rejects_traversal_hash_mismatch_and_oversize() {
+        let temp = tempdir().unwrap();
+        let (output, inputs, valid) = derived_frame_fixture(&temp);
+        let technique = scheduled_embedded();
+        let mut config = Config::for_data_dir(temp.path().join("state"));
+        let claims = DerivedClaims::default();
+        assert!(
+            validate_derived_file_frame(&valid, &inputs, &output, &technique, &claims, &config,)
+                .is_ok()
+        );
+
+        let mut traversal = valid.clone();
+        traversal["relative_path"] = json!("../escape.txt");
+        assert!(
+            validate_derived_file_frame(
+                &traversal,
+                &inputs,
+                &output,
+                &technique,
+                &claims,
+                &config,
+            )
+            .is_err()
+        );
+
+        let mut portable_traversal = valid.clone();
+        portable_traversal["relative_path"] = json!("..\\escape.txt");
+        assert!(
+            validate_derived_file_frame(
+                &portable_traversal,
+                &inputs,
+                &output,
+                &technique,
+                &claims,
+                &config,
+            )
+            .is_err()
+        );
+
+        let mut mismatch = valid.clone();
+        mismatch["sha256"] = json!("0".repeat(64));
+        assert!(
+            validate_derived_file_frame(&mismatch, &inputs, &output, &technique, &claims, &config,)
+                .is_err()
+        );
+
+        config.max_derived_bytes = 4;
+        assert!(
+            validate_derived_file_frame(&valid, &inputs, &output, &technique, &claims, &config,)
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn recovered_deleted_relationship_is_scoped_to_deleted_recovery() {
+        let temp = tempdir().unwrap();
+        let (output, inputs, mut frame) = derived_frame_fixture(&temp);
+        frame["relationship"] = json!("recovered_deleted_file");
+        let config = Config::for_data_dir(temp.path().join("state"));
+        assert!(
+            validate_derived_file_frame(
+                &frame,
+                &inputs,
+                &output,
+                &scheduled_deleted_recovery(),
+                &DerivedClaims::default(),
+                &config,
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_derived_file_frame(
+                &frame,
+                &inputs,
+                &output,
+                &scheduled_embedded(),
+                &DerivedClaims::default(),
+                &config,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn recovered_resident_relationship_is_scoped_to_resident_recovery() {
+        let temp = tempdir().unwrap();
+        let (output, inputs, mut frame) = derived_frame_fixture(&temp);
+        frame["relationship"] = json!("recovered_resident_file");
+        let config = Config::for_data_dir(temp.path().join("state"));
+        let mut resident = scheduled_embedded();
+        resident.definition.manifest.id = "org.postmortem.ntfs.resident-recovery".into();
+        assert!(technique_supports_derived_files(
+            &resident.definition.manifest.id
+        ));
+        assert!(
+            validate_derived_file_frame(
+                &frame,
+                &inputs,
+                &output,
+                &resident,
+                &DerivedClaims::default(),
+                &config,
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_derived_file_frame(
+                &frame,
+                &inputs,
+                &output,
+                &scheduled_embedded(),
+                &DerivedClaims::default(),
+                &config,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_derived_file_frame(
+                &frame,
+                &inputs,
+                &output,
+                &scheduled_deleted_recovery(),
+                &DerivedClaims::default(),
+                &config,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn deleted_catalog_candidate_maps_to_digest_bound_core_request() {
+        let candidate = DeletedFileCandidate {
+            id: "tsk-deleted:60:7:58:128:3".into(),
+            source_object_id: 60,
+            filesystem_id: "tsk-fs:7".into(),
+            filesystem_offset_sectors: 2048,
+            sector_size: 512,
+            metadata_address: 58,
+            metadata_sequence: Some(4),
+            attribute_type: Some(128),
+            attribute_id: Some(3),
+            logical_path: "/Users/Alice/deleted.txt".into(),
+            name: "deleted.txt".into(),
+            size: 12,
+        };
+        let request = deleted_selection_request(&candidate);
+        let plan = plan_recovery(&request, &DeletedSelectionPolicy::default()).unwrap();
+        assert_eq!(plan.expected_size, 12);
+        assert_eq!(plan.metadata_address, 58);
+        assert_eq!(plan.stream.attribute_type, Some(128));
+        assert_eq!(plan.stream.attribute_id, Some(3));
+        assert_eq!(plan.relationship, "recovered_deleted_file");
+        assert_eq!(
+            deleted_input_metadata(&candidate)["allocation_status"],
+            "deleted"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn derived_frame_rejects_symlink_claims() {
+        use std::os::unix::fs::symlink;
+        let temp = tempdir().unwrap();
+        let (output, inputs, mut frame) = derived_frame_fixture(&temp);
+        let target = temp.path().join("target");
+        fs::write(&target, b"child").unwrap();
+        let link = output.join("link.txt");
+        symlink(&target, &link).unwrap();
+        frame["path"] = json!(link);
+        assert!(
+            validate_derived_file_frame(
+                &frame,
+                &inputs,
+                &output,
+                &scheduled_embedded(),
+                &DerivedClaims::default(),
+                &Config::for_data_dir(temp.path().join("state")),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn derived_frame_rejects_ancestor_hash_cycles_and_depth_overflow() {
+        let temp = tempdir().unwrap();
+        let (output, mut inputs, frame) = derived_frame_fixture(&temp);
+        let digest = frame["sha256"].as_str().unwrap().to_owned();
+        inputs.get_mut("input-1").unwrap().ancestry_hashes = vec![digest];
+        assert!(
+            validate_derived_file_frame(
+                &frame,
+                &inputs,
+                &output,
+                &scheduled_embedded(),
+                &DerivedClaims::default(),
+                &Config::for_data_dir(temp.path().join("state")),
+            )
+            .is_err()
+        );
+        inputs.get_mut("input-1").unwrap().ancestry_hashes.clear();
+        inputs.get_mut("input-1").unwrap().derivation_depth = 4;
+        assert!(
+            validate_derived_file_frame(
+                &frame,
+                &inputs,
+                &output,
+                &scheduled_embedded(),
+                &DerivedClaims::default(),
+                &Config::for_data_dir(temp.path().join("state")),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn pending_derived_import_replays_after_a_coordinator_crash_boundary() {
+        let temp = tempdir().unwrap();
+        let state_dir = temp.path().join("state");
+        let state = AppState::bootstrap(Config::for_data_dir(state_dir.clone())).unwrap();
+        let timestamp = now();
+        state
+            .control
+            .create_case(&crate::models::CaseRecord {
+                id: "case".into(),
+                name: "Case".into(),
+                number: String::new(),
+                examiner: String::new(),
+                description: String::new(),
+                created_at: timestamp.clone(),
+                updated_at: timestamp.clone(),
+                status: "open".into(),
+                data_source_count: 0,
+            })
+            .unwrap();
+        let source = DataSourceRecord {
+            id: "source".into(),
+            case_id: "case".into(),
+            name: "Source".into(),
+            path: temp.path().display().to_string(),
+            canonical_path: temp.path().canonicalize().unwrap().display().to_string(),
+            kind: "directory".into(),
+            status: "ready".into(),
+            file_count: 1,
+            artifact_count: 0,
+            technique_ids: Vec::new(),
+            error: None,
+            created_at: timestamp.clone(),
+            updated_at: timestamp.clone(),
+        };
+        state.control.create_source(&source).unwrap();
+        let final_directory = derived_store_root(&state_dir, &source).join("derived-child");
+        create_private_directory(&final_directory).unwrap();
+        let final_path = final_directory.join("child.txt");
+        fs::write(&final_path, b"child").unwrap();
+        let sha256 = {
+            let mut hasher = Sha256::new();
+            hasher.update(b"child");
+            hex_digest(hasher.finalize().as_slice())
+        };
+        let record = DerivedImportRecord {
+            id: "relationship-crash".into(),
+            case_id: "case".into(),
+            data_source_id: "source".into(),
+            parent_file_id: "parent".into(),
+            child_file_id: "derived-child".into(),
+            module_run_id: "run".into(),
+            worker_run_id: "worker".into(),
+            input_id: "input".into(),
+            relationship: "archive_member".into(),
+            original_name: "child.txt".into(),
+            relative_path: "child.txt".into(),
+            source_path: temp.path().join("gone").display().to_string(),
+            final_path: final_path.display().to_string(),
+            size: 5,
+            sha256,
+            source_offset: None,
+            source_length: None,
+            depth: 1,
+            ancestry_hashes: Vec::new(),
+            status: "pending".into(),
+            metadata: json!({
+                "parserId":"org.postmortem.embedded.extraction",
+                "parserVersion":"0.1.0"
+            }),
+            created_at: timestamp.clone(),
+            updated_at: timestamp,
+            error: None,
+        };
+        state
+            .control
+            .reserve_derived_imports(std::slice::from_ref(&record))
+            .unwrap();
+        state.ingest.recover_pending_derived_imports().unwrap();
+        let child = state
+            .analytics
+            .get_file("case", "derived-child")
+            .unwrap()
+            .unwrap();
+        assert_eq!(child.parent_id.as_deref(), Some("parent"));
+        assert!(state.control.pending_derived_imports().unwrap().is_empty());
+    }
+
+    #[test]
+    fn derived_archive_candidates_are_eligible_for_recursive_and_downstream_ingest() {
+        let catalog = TechniqueCatalog::bundled().unwrap();
+        let embedded = catalog
+            .resolve_selection(
+                Some(&["org.postmortem.embedded.extraction".into()]),
+                "directory",
+            )
+            .unwrap()
+            .remove(0);
+        let child = TechniqueCandidate {
+            file_id: "child".into(),
+            relative_path: "$Derived/child/nested.zip".into(),
+            size: 10,
+            content_path: Some("/controlled/child".into()),
+            derivation_depth: 1,
+            content_sha256: Some("a".repeat(64)),
+            ancestry_hashes: vec!["b".repeat(64)],
+        };
+        assert!(embedded.matches_file_in_source(
+            &child.relative_path,
+            &child.relative_path,
+            &mime_for_candidate(&child),
+            child.size,
+        ));
+    }
+
+    #[test]
+    fn catalog_diagnostics_drain_large_streams_and_keep_final_error() {
+        let mut bytes = vec![b'x'; 2_000_000];
+        bytes.extend_from_slice(b"\xffinvalid image");
+        let mut input = std::io::Cursor::new(bytes);
+        let tail = read_catalog_tail(&mut input);
+        assert_eq!(input.position(), input.get_ref().len() as u64);
+        assert!(tail.ends_with("�invalid image"));
+        assert_eq!(tail.chars().count(), 32_000);
+    }
+
+    #[test]
+    fn rejected_range_batches_are_distinct_from_empty_and_partial_success() {
+        let mut batch = TechniqueOutcome::default();
+        assert!(!batch.all_rejected());
+        batch.processed = 2;
+        assert!(!batch.all_rejected());
+        batch.rejected = 1;
+        assert!(!batch.all_rejected());
+        batch.rejected = 2;
+        assert!(batch.all_rejected());
+    }
+
+    #[test]
+    fn photorec_range_plan_enforces_one_input_and_byte_budget_before_staging() {
+        let ranges = vec![
+            UnallocatedRange {
+                id: "tsk-unallocated:50:0".into(),
+                source_offset: 0,
+                length: 6,
+            },
+            UnallocatedRange {
+                id: "tsk-unallocated:50:1".into(),
+                source_offset: 6,
+                length: 11,
+            },
+            UnallocatedRange {
+                id: "tsk-unallocated:50:2".into(),
+                source_offset: 17,
+                length: 4,
+            },
+            UnallocatedRange {
+                id: "tsk-unallocated:50:3".into(),
+                source_offset: 21,
+                length: 3,
+            },
+        ];
+        let plan = plan_unallocated_ranges(ranges, 2, 10);
+        assert_eq!(
+            plan.selected
+                .iter()
+                .map(|range| range.id.as_str())
+                .collect::<Vec<_>>(),
+            ["tsk-unallocated:50:0", "tsk-unallocated:50:2"]
+        );
+        assert_eq!(plan.selected_bytes, 10);
+        assert_eq!(plan.byte_limited, 1);
+        assert_eq!(plan.input_limited, 1);
+    }
+
+    #[test]
+    fn photorec_range_plan_rejects_zero_and_overflowing_totals() {
+        let plan = plan_unallocated_ranges(
+            vec![
+                UnallocatedRange {
+                    id: "tsk-unallocated:1:0".into(),
+                    source_offset: 0,
+                    length: 0,
+                },
+                UnallocatedRange {
+                    id: "tsk-unallocated:1:1".into(),
+                    source_offset: 0,
+                    length: u64::MAX,
+                },
+                UnallocatedRange {
+                    id: "tsk-unallocated:1:2".into(),
+                    source_offset: u64::MAX,
+                    length: 1,
+                },
+            ],
+            10,
+            u64::MAX,
+        );
+        assert_eq!(plan.selected.len(), 1);
+        assert_eq!(plan.selected[0].id, "tsk-unallocated:1:1");
+        assert_eq!(plan.selected_bytes, u64::MAX);
+        assert_eq!(plan.byte_limited, 2);
+    }
+
+    #[test]
+    fn photorec_inputs_preserve_exact_unallocated_provenance_and_parent_identity() {
+        let range = UnallocatedRange {
+            id: "tsk-unallocated:50:7".into(),
+            source_offset: 73_728,
+            length: 8_192,
+        };
+        assert_eq!(
+            unallocated_parent_file_id("source", &range.id).unwrap(),
+            "source:tsk:50"
+        );
+        assert_eq!(
+            unallocated_source_path(&range),
+            "$Unalloc/0000000000012000-8192.unalloc"
+        );
+        let metadata = unallocated_input_metadata(&range);
+        assert_eq!(metadata["allocation_status"], json!("unallocated"));
+        assert_eq!(metadata["is_unallocated"], json!(true));
+        assert_eq!(metadata["source_offset"], json!(73_728));
+        assert_eq!(metadata["source_length"], json!(8_192));
+        assert_eq!(metadata["size"], json!(8_192));
+        assert_eq!(metadata["unallocated_range_id"], json!(range.id));
+
+        for invalid in [
+            "source:tsk:50",
+            "tsk-unallocated:",
+            "tsk-unallocated:50",
+            "tsk-unallocated:x:0",
+            "tsk-unallocated:50:0:extra",
+        ] {
+            assert!(unallocated_parent_file_id("source", invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn execution_quantum_preserves_large_valid_singletons_and_all_remaining_inputs() {
+        let large = EXECUTION_QUANTUM_BYTES + 1;
+        let mut pending = VecDeque::from(vec![candidate(0, large), candidate(1, 1), candidate(2, 1)]);
+        let (first, omitted) = take_execution_batch(&mut pending, 256, large + 10, None);
+        assert!(omitted.is_empty());
+        assert_eq!(first.iter().map(|input| input.file_id.as_str()).collect::<Vec<_>>(), ["file-0"]);
+        assert_eq!(first[0].size, large);
+        let (rest, omitted) = take_execution_batch(&mut pending, 256, large + 10, None);
+        assert!(omitted.is_empty()); assert!(pending.is_empty());
+        assert_eq!(rest.iter().map(|input| input.file_id.as_str()).collect::<Vec<_>>(), ["file-1", "file-2"]);
+
+        let mut pending = (0..300).map(|index| candidate(index, 1)).collect::<VecDeque<_>>();
+        let (first, omitted) = take_execution_batch(&mut pending, 10000, u64::MAX, None);
+        assert_eq!(first.len(), 256); assert!(omitted.is_empty());
+        let (last, omitted) = take_execution_batch(&mut pending, 10000, u64::MAX, None);
+        assert_eq!(last.len(), 44); assert!(omitted.is_empty()); assert!(pending.is_empty());
+        assert_eq!(first.into_iter().chain(last).map(|input| input.file_id).collect::<HashSet<_>>().len(), 300);
+
+        let mut pending = (0..300).map(|index| candidate(index, 11)).collect::<VecDeque<_>>();
+        let (none, omitted) = take_execution_batch(&mut pending, 256, 10, None);
+        assert!(none.is_empty()); assert_eq!(omitted.len(), 256); assert_eq!(pending.len(), 44);
+        let (none, omitted) = take_execution_batch(&mut pending, 256, 10, None);
+        assert!(none.is_empty()); assert_eq!(omitted.len(), 44); assert!(pending.is_empty());
+
+        let (count, bytes) = worker_batch_limits("org.postmortem.chat.slack", false, 10000, u64::MAX);
+        let mut pending = VecDeque::from(vec![candidate(0, 20 * 1024 * 1024), candidate(1, 20 * 1024 * 1024)]);
+        let (first, omitted) = take_execution_batch(&mut pending, count, bytes, None);
+        assert_eq!(first.len(), 1); assert_eq!(pending.len(), 1); assert!(omitted.is_empty());
+    }
+
+    #[test]
+    fn execution_governor_atomically_skips_blocked_heavy_frontier_and_rotates_parents() {
+        let governor = Arc::new(ExecutionGovernor::default());
+        let source = source_for_test();
+        let mut other = source.clone(); other.id = "other".into();
+        let parent_a = governor.register("a", &source).unwrap();
+        let parent_b = governor.register("b", &other).unwrap();
+        governor.publish("a", vec![ReadyExecution { index: 0, heavy: true, inputs: 1 }]);
+        let (_, a_heavy) = governor.try_admit("a").unwrap();
+        governor.publish("a", vec![ReadyExecution { index: 1, heavy: true, inputs: 1 }, ReadyExecution { index: 2, heavy: false, inputs: 1 }]);
+        let (request, a_light) = governor.try_admit("a").unwrap();
+        assert_eq!(request.index, 2, "a waiting heavy request must own no slot");
+        governor.publish("b", vec![ReadyExecution { index: 0, heavy: true, inputs: 1 }]);
+        assert!(governor.try_admit("b").is_none());
+        drop(a_light);
+        assert!(governor.try_admit("a").is_none(), "the blocked source must not hide another runnable parent");
+        let (_, b_heavy) = governor.try_admit("b").unwrap();
+        assert_eq!(governor.state.lock().unwrap().active, 2);
+        drop(a_heavy); drop(b_heavy);
+        let (request, next) = governor.try_admit("a").unwrap(); assert_eq!(request.index, 1);
+        drop(next); drop(parent_a); drop(parent_b);
+        let state = governor.state.lock().unwrap();
+        assert_eq!(state.active, 0); assert!(state.heavy_sources.is_empty()); assert!(state.parents.is_empty());
+    }
+
+    #[test]
+    fn execution_governor_ready_parent_rotates_before_another_parent_repeats() {
+        let governor = Arc::new(ExecutionGovernor::default());
+        let source = source_for_test();
+        let _a = governor.register("a", &source).unwrap();
+        let _b = governor.register("b", &source).unwrap();
+        let light = |index| ReadyExecution { index, heavy: false, inputs: 1 };
+        governor.publish("a", vec![light(0)]); governor.publish("b", vec![light(0)]);
+        let (_, first) = governor.try_admit("a").unwrap();
+        governor.publish("a", vec![light(1)]);
+        assert!(governor.try_admit("a").is_none());
+        let (_, second) = governor.try_admit("b").unwrap();
+        governor.publish("b", vec![light(1)]); drop(first);
+        assert!(governor.try_admit("b").is_none());
+        let (request, third) = governor.try_admit("a").unwrap(); assert_eq!(request.index, 1);
+        drop(second); drop(third);
+        assert_eq!(governor.state.lock().unwrap().active, 0);
+    }
+
+    #[test]
+    fn ingest_unwind_is_terminal_without_poisoning_the_next_attempt() {
+        let err = guarded_ingest(|| panic!("synthetic input")).unwrap_err();
+        assert!(matches!(err, AppError::Internal(ref message) if message.contains("panicked") && !message.contains("synthetic input")));
+        assert!(matches!(guarded_ingest(|| Err(AppError::BadRequest("invalid".into()))), Err(AppError::BadRequest(_))));
+        guarded_ingest(|| Ok(())).unwrap();
+    }
+
+    #[test]
+    fn execution_panic_delta_keeps_only_new_counts_and_never_claims_batch_success() {
+        let mut record = scheduled_embedded();
+        record.run.processed = 9; record.run.artifact_count = 7; record.run.warning_count = 5;
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            record.run.processed += 2; record.run.artifact_count += 3; record.run.warning_count += 1;
+            panic!("controlled task panic");
+        }));
+        assert!(result.is_err());
+        let delta = execution_counter_delta(&record, (9, 7, 5));
+        assert_eq!((delta.processed, delta.artifacts, delta.warnings), (2, 3, 1));
+        assert_eq!(delta.successful_batches, 0); assert!(delta.completed_inputs.is_empty());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn execution_light_plan_companion_growth_requeues_without_exceeding_budget_or_completing_inputs() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempdir().unwrap();
+        let evidence = temp.path().join("evidence"); fs::create_dir(&evidence).unwrap();
+        fs::write(evidence.join("sample.db"), b"x").unwrap();
+        let companion = evidence.join("sample.db-wal"); fs::write(&companion, b"w").unwrap();
+        let bins = temp.path().join("bin"); fs::create_dir(&bins).unwrap();
+        let marker = temp.path().join("worker-starts");
+        let mut config = Config::for_data_dir(temp.path().join("state"));
+        config.technique_bin_dir = Some(bins.clone());
+        config.max_technique_stage_bytes = 64 * 1024 * 1024;
+        let state = AppState::bootstrap(config).unwrap();
+        let mut source = source_for_test(); source.kind = "directory".into();
+        source.canonical_path = evidence.canonicalize().unwrap().to_string_lossy().into_owned();
+        source.path = source.canonical_path.clone();
+        let mut record = scheduled_embedded();
+        record.definition.manifest.id = "org.postmortem.test.bounded-reader".into();
+        record.definition.manifest.executable = vec!["bounded-reader".into()];
+        let program = bins.join("bounded-reader");
+        fs::write(&program, format!(
+            "#!/usr/bin/python3\nimport json,sys\nfrom pathlib import Path\nmarker=Path({})\nversion={}\nfor line in sys.stdin:\n frame=json.loads(line)\n if frame['type']=='start':\n  with marker.open('a') as out: out.write(frame['run_id']+'\\n')\n  print(json.dumps(dict(type='ready',plugin_version=version)),flush=True)\n elif frame['type']=='input': print(json.dumps(dict(type='complete',input_id=frame['input_id'],stats={{}})),flush=True)\n elif frame['type']=='finish': break\n",
+            json!(marker.to_string_lossy()), json!(record.definition.manifest.version),
+        )).unwrap();
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
+        let input = TechniqueCandidate { relative_path: "sample.db".into(), ..candidate(0, 1) };
+        let pending = VecDeque::from(vec![input.clone()]);
+        let plan = state.ingest.light_materialization_plan(Some(&evidence), &source, &record.definition, &pending, 16).unwrap();
+        assert_eq!(plan.inputs, 1);
+        assert_eq!(plan.geometry.get("companion:file-0:sample.db-wal"), Some(&1));
+        // Mutate AFTER the bounded metadata plan, before the staging opens.
+        OpenOptions::new().write(true).open(&companion).unwrap().set_len(LIGHT_EXECUTION_BYTES + 1).unwrap();
+        let mut worker = state.ingest.clone(); worker.execution_mode = true;
+        worker.execution_light_limit = Some(LIGHT_EXECUTION_BYTES); worker.execution_plan = Some(Arc::new(plan.geometry));
+        let mut continuation = FileTechniqueContinuation::default();
+        let outcome = worker.run_file_technique_phase(Some(&evidence), &source, &mut record, vec![input], 0, &mut continuation, TechniquePass::Ordinary);
+        assert!(outcome.retry_heavy); assert_eq!(outcome.processed, 0); assert_eq!(outcome.successful_batches, 0);
+        assert!(outcome.completed_inputs.is_empty()); assert_eq!(outcome.deferred_inputs.len(), 1);
+        assert_eq!(continuation.selected_inputs.len(), 1); assert!(continuation.completed_inputs.is_empty());
+        assert_eq!(continuation.next_batch, 1); assert!(!marker.exists());
+        let staging = state.config.data_dir.join("cases/case/sources/source/techniques/module-run");
+        assert!(!staging.exists(), "the rejected attempt must remove only its owned staging tree");
+        assert_eq!(fs::read(evidence.join("sample.db")).unwrap(), b"x");
+        assert_eq!(fs::metadata(&companion).unwrap().len(), LIGHT_EXECUTION_BYTES + 1);
+        assert!(worker.light_materialization_plan(Some(&evidence), &source, &record.definition, &pending, 16).is_none());
+        // The heavy retry is conservative even if the companion later shrinks.
+        fs::write(&companion, b"w").unwrap();
+        worker.execution_light_limit = None; worker.execution_plan = None;
+        let retry = worker.run_file_technique_phase(Some(&evidence), &source, &mut record, outcome.deferred_inputs, 0, &mut continuation, TechniquePass::Ordinary);
+        assert!(!retry.retry_heavy); assert_eq!(retry.processed, 1); assert_eq!(retry.successful_batches, 1);
+        assert_eq!(continuation.selected_inputs.len(), 1); assert_eq!(continuation.completed_inputs.len(), 1);
+        let starts = fs::read_to_string(marker).unwrap();
+        assert_eq!(starts.lines().count(), 1); assert!(starts.trim().ends_with("batch-000001"));
+        assert!(!staging.exists());
+    }
+
+    #[test]
+    fn execution_after_open_source_change_requeues_only_light_geometry_failures() {
+        let temp = tempdir().unwrap();
+        let evidence = temp.path().join("evidence"); fs::create_dir(&evidence).unwrap();
+        let primary_path = evidence.join("sample.db"); let wal_path = evidence.join("sample.db-wal");
+        fs::write(&primary_path, b"x").unwrap(); fs::write(&wal_path, b"w").unwrap();
+        let root = EvidenceRoot::open(&evidence, RootOptions::default()).unwrap();
+        let primary = root.open_file("sample.db").unwrap();
+        let wal = root.open_file("sample.db-wal").unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let mut light = state.ingest.clone(); light.execution_light_limit = Some(LIGHT_EXECUTION_BYTES);
+        // AFTER the actual staging capabilities opened: cached logical length
+        // still equals one, but current handle geometry no longer does.
+        OpenOptions::new().write(true).open(&primary_path).unwrap().set_len(2).unwrap();
+        OpenOptions::new().write(true).open(&wal_path).unwrap().set_len(LIGHT_EXECUTION_BYTES + 1).unwrap();
+        for file in [&primary, &wal] {
+            assert_eq!(file.len(), 1);
+            assert!(matches!(light.verify_execution_file_geometry(file), Err(AppError::Unavailable(message)) if message == LIGHT_BUDGET_CHANGED));
+            assert!(matches!(state.ingest.verify_execution_file_geometry(file), Err(AppError::Conflict(_))), "heavy retries must retain strict integrity rejection");
+        }
+        let target = temp.path().join("prefix");
+        assert!(matches!(copy_staging_evidence_prefix_checked(&root, &primary, 1, 1, &target, true), Err(AppError::Unavailable(message)) if message == LIGHT_BUDGET_CHANGED));
+        assert!(!target.exists());
+        assert!(matches!(copy_staging_evidence_prefix_checked(&root, &primary, 1, 1, &target, false), Err(AppError::Conflict(_))));
+        assert!(!target.exists());
+        for error in [
+            EvidenceError::LinkRejected { path: primary_path.clone() },
+            EvidenceError::NotRegularFile { path: primary_path.clone() },
+            EvidenceError::InvalidRelativePath,
+            EvidenceError::RootSubstituted { expected: root.metadata().identity.clone(), observed: None },
+        ] {
+            assert!(!matches!(map_execution_geometry_error(error, true), AppError::Unavailable(message) if message == LIGHT_BUDGET_CHANGED));
+        }
+        assert_eq!(fs::metadata(&primary_path).unwrap().len(), 2);
+        assert_eq!(fs::metadata(&wal_path).unwrap().len(), LIGHT_EXECUTION_BYTES + 1);
+    }
+
+    #[test]
+    fn execution_caught_panic_after_real_staging_cleans_owned_run_before_releasing_its_slot() {
+        let temp = tempdir().unwrap();
+        let evidence = temp.path().join("evidence"); fs::create_dir(&evidence).unwrap();
+        let primary_path = evidence.join("sample.zip"); fs::write(&primary_path, b"x").unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let mut source = source_for_test(); source.kind = "directory".into(); source.status = "ready".into();
+        source.canonical_path = evidence.canonicalize().unwrap().to_string_lossy().into_owned(); source.path = source.canonical_path.clone();
+        state.control.create_case(&crate::models::CaseRecord { id: source.case_id.clone(), name: "Panic cleanup fixture".into(), number: String::new(), examiner: String::new(), description: String::new(), status: "open".into(), created_at: now(), updated_at: now(), data_source_count: 0 }).unwrap();
+        state.control.create_source(&source).unwrap();
+        let input = TechniqueCandidate { relative_path: "sample.zip".into(), ..candidate(0, 1) };
+        state.analytics.append_file_batch(&FileBatch { case_id: source.case_id.clone(), source_id: source.id.clone(), batch_sequence: 1,
+            rows: vec![file_record(&source.case_id, &source.id, input.file_id.clone(), None, &primary_path, &input.relative_path, &fs::metadata(&primary_path).unwrap(), false)] }).unwrap();
+        let mut prior = scheduled_embedded(); prior.run.id = "prior-cleanup".into();
+        let stage = state.ingest.stage_technique_inputs_execution(&evidence, &source, &prior, std::slice::from_ref(&input), 0).unwrap();
+        let kind = prior.definition.manifest.outputs[0].clone();
+        let row = normalize_artifact(&source, &prior, &stage.staged[0], &json!({"artifact":{"type":kind,"category":"data","attributes":{"title":"prior current"},"provenance":{},"sensitivity":"normal"}})).unwrap();
+        state.ingest.flush_artifact_batch(&source, &mut prior, &mut vec![row]).unwrap();
+        state.analytics.promote_artifact_run(&source.case_id, &source.id, &prior.run.technique_id, &prior.run.technique_version, &prior.run.id).unwrap();
+        state.ingest.remove_technique_stage_root(&source, &prior);
+        let workspace = state.config.data_dir.join("cases/case/sources/source");
+        let persistent = [workspace.join("derived/verified/keep"), workspace.join("recovered/keep"), workspace.join("techniques/sibling-run/keep")];
+        for path in &persistent { fs::create_dir_all(path.parent().unwrap()).unwrap(); fs::write(path, b"retained").unwrap(); }
+        let mut record = scheduled_embedded(); record.run.id = "panic-owned-stage".into();
+        let owned_root = state.ingest.technique_stage_root_by_ids(&source.case_id, &source.id, &record.run.id);
+        let governor = state.ingest.execution_governor.clone();
+        let _parent = governor.register("cleanup-parent", &source).unwrap();
+        governor.publish("cleanup-parent", vec![ReadyExecution { index: 0, heavy: true, inputs: 1 }]);
+        let (_, admission) = governor.try_admit("cleanup-parent").unwrap();
+        let (reached, stage_reached) = mpsc::channel();
+        thread::scope(|scope| {
+            let service = state.ingest.clone(); let root = owned_root.clone();
+            let source = &source; let evidence = &evidence;
+            let handle = scope.spawn(move || {
+                let cleanup = OwnedTechniqueStageCleanup { root: root.clone() };
+                let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let stage = service.stage_technique_inputs_execution(evidence, source, &record, &[input], 0).unwrap();
+                    assert_eq!(stage.staged.len(), 1); assert_eq!(fs::read(&stage.staged[0].staged_path).unwrap(), b"x");
+                    assert!(root.exists()); reached.send(()).unwrap();
+                    panic!("controlled panic after actual staging");
+                }));
+                // Same production task ordering: nested readers/workers have
+                // unwound, then owned staging is removed, then a result/slot.
+                drop(cleanup); assert!(caught.is_err()); assert!(!root.exists());
+            });
+            let task = RunningExecution { handle: Some(handle), admission: Some(admission), inputs: Vec::new(), epoch: 0 };
+            stage_reached.recv_timeout(Duration::from_secs(3)).unwrap();
+            assert_eq!(governor.state.lock().unwrap().active, 1);
+            drop(task);
+        });
+        assert!(!owned_root.exists()); assert_eq!(governor.state.lock().unwrap().active, 0);
+        governor.publish("cleanup-parent", vec![ReadyExecution { index: 1, heavy: true, inputs: 1 }]);
+        let (_, available) = governor.try_admit("cleanup-parent").unwrap(); drop(available);
+        assert_eq!(state.analytics.current_artifact_count(&source.case_id, &source.id).unwrap(), 1);
+        let query = serde_json::from_value(json!({})).unwrap();
+        let current = state.analytics.list_artifacts(&source.case_id, &query).unwrap();
+        assert_eq!(current.items.len(), 1); assert_eq!(current.items[0].provenance["moduleRunId"], "prior-cleanup");
+        for path in persistent { assert_eq!(fs::read(path).unwrap(), b"retained"); }
+        assert_eq!(fs::read(primary_path).unwrap(), b"x");
+    }
+
+    #[test]
+    fn universal_candidates_are_split_without_input_truncation() {
+        let input = (0..7).map(|index| candidate(index, 4)).collect();
+        let (batches, oversized) = partition_candidates(input, 3, 10);
+        assert_eq!(oversized, 0);
+        assert_eq!(batches.iter().map(Vec::len).sum::<usize>(), 7);
+        assert_eq!(
+            batches.iter().map(Vec::len).collect::<Vec<_>>(),
+            [2, 2, 2, 1]
+        );
+        assert!(
+            batches
+                .iter()
+                .all(|batch| batch.iter().map(|item| item.size).sum::<u64>() <= 10)
+        );
+    }
+
+    #[test]
+    fn derived_copy_checks_claimed_bytes_and_cleans_failed_import() {
+        let workspace = tempdir().unwrap();
+        let source = workspace.path().join("source");
+        let destination = workspace.path().join("stored").join("derived");
+        let bytes = b"verified derived content";
+        fs::write(&source, bytes).unwrap();
+        let sha256 = hex_digest(Sha256::digest(bytes).as_slice());
+        materialize_verified_derived(&source, &destination, bytes.len() as u64, &sha256).unwrap();
+        verify_file_identity(&destination, bytes.len() as u64, &sha256).unwrap();
+        materialize_verified_derived(&source, &destination, bytes.len() as u64, &sha256).unwrap();
+
+        fs::remove_file(&destination).unwrap();
+        let wrong_sha256 = "0".repeat(64);
+        assert!(
+            materialize_verified_derived(&source, &destination, bytes.len() as u64, &wrong_sha256)
+                .is_err()
+        );
+        assert!(!destination.exists());
+        assert_eq!(
+            fs::read_dir(destination.parent().unwrap()).unwrap().count(),
+            0
+        );
+        assert!(
+            materialize_verified_derived(&source, &destination, bytes.len() as u64 + 1, &sha256)
+                .is_err()
+        );
+        assert!(!destination.exists());
+    }
+
+    #[test]
+    fn recursive_children_share_bounded_worker_batches_without_reordering() {
+        let children = (0..3).map(|index| candidate(index, 4)).collect::<Vec<_>>();
+        let expected_ids = children
+            .iter()
+            .map(|child| child.file_id.clone())
+            .collect::<Vec<_>>();
+        let (batches, oversized) = partition_candidates(children, 3, 12);
+        assert_eq!(oversized, 0);
+        assert_eq!(batches.len(), 1);
+        assert_eq!(
+            batches[0]
+                .iter()
+                .map(|child| child.file_id.clone())
+                .collect::<Vec<_>>(),
+            expected_ids
+        );
+
+        let (batches, oversized) =
+            partition_candidates((0..3).map(|index| candidate(index, 4)).collect(), 2, 8);
+        assert_eq!(oversized, 0);
+        assert_eq!(batches.iter().map(Vec::len).collect::<Vec<_>>(), [2, 1]);
+        assert_eq!(
+            batches
+                .into_iter()
+                .flatten()
+                .map(|child| child.file_id)
+                .collect::<Vec<_>>(),
+            expected_ids
+        );
+    }
+
+    #[test]
+    fn windows_metadata_search_includes_names_and_identifiers() {
+        for (kind, fields, title, value) in [
+            ("fs.mft_record", serde_json::json!({"fileNames":[{"filename":"demo.txt"},{"filename":"alias.txt"}], "recordIndex":0, "inUse":false}), "alias.txt", "MFT 0 · Unallocated"),
+            ("fs.usn_record", serde_json::json!({"filename":"demo.txt", "usn":"42", "reason":{"flags":["FILE_CREATE"]}}), "demo.txt", "FILE_CREATE"),
+            ("os.program_presence", serde_json::json!({"path":"BlueComet.exe", "evidence_kind":"recent_file_cache"}), "BlueComet.exe", "recent_file_cache"),
+            ("os.user_access_logging", serde_json::json!({"source_row_id":"7", "total_accesses":"23"}), "Client row 7", "23 accesses"),
+        ] {
+            let (item, summary) = windows_artifact_display(kind, fields.as_object().unwrap());
+            assert!(item.contains(title) && summary.contains(value), "{kind}: {item} / {summary}");
+        }
+    }
+
+    #[test]
+    fn windows_event_display_uses_provider_action_and_identity_fields() {
+        let event = serde_json::json!({
+            "provider": "Microsoft-Windows-Security-Auditing",
+            "event_id": "4624",
+            "event_record_id": "9007199254740993",
+            "channel": "Security"
+        });
+        let (title, value) =
+            windows_artifact_display("os.event_log_record", event.as_object().unwrap());
+        assert_eq!(title, "Microsoft-Windows-Security-Auditing · Event 4624");
+        assert!(value.contains("record 9007199254740993"));
+
+        let logon = serde_json::json!({
+            "action": "successful_logon",
+            "target_user_name": "alice",
+            "source_ip": "192.0.2.4"
+        });
+        let (title, value) = windows_artifact_display("os.logon_event", logon.as_object().unwrap());
+        assert_eq!(title, "successful_logon · alice");
+        assert!(value.contains("192.0.2.4"));
+
+        let prefetch = serde_json::json!({
+            "semantic_type": "os.program_execution",
+            "evidence_kind": "prefetch",
+            "executableName": "CMD.EXE",
+            "executablePath": "C:\\Windows\\System32\\cmd.exe"
+        });
+        let (title, value) =
+            windows_artifact_display("os.prefetch_execution", prefetch.as_object().unwrap());
+        assert_eq!(title, "cmd.exe");
+        assert_eq!(value, "C:\\Windows\\System32\\cmd.exe");
+    }
+
+    #[test]
+    fn licensing_display_never_inlines_recovered_product_keys() {
+        let attributes = json!({"productKey":"AAAAA-BBBBB-CCCCC-DDDDD-EEEEE", "recovered":true,
+            "recoveryMethod":"registry_backup_product_key"});
+        let (title, value) =
+            windows_artifact_display("os.software_license", attributes.as_object().unwrap());
+        assert_eq!(title, "Recovered configured product key");
+        assert!(value.contains("activation not assessed"));
+        assert!(!title.contains("AAAAA") && !value.contains("AAAAA"));
+    }
+
+    #[test]
+    fn finalized_windows_artifacts_receive_useful_safe_display_values() {
+        let download = serde_json::json!({
+            "zoneName":"internet",
+            "hostUrl":{"origin":"https://downloads.example.test","host":"downloads.example.test","safeDisplay":"https://downloads.example.test/[path redacted]"},
+            "referrerUrl":{"origin":"https://referrer.example.test"},
+            "parentEvidence":{"path":"Users/Alice/Downloads/payload.exe","relationship":"download_origin_of"}
+        });
+        let (title, value) =
+            windows_artifact_display("os.download_origin", download.as_object().unwrap());
+        assert_eq!(title, "Download origin · payload.exe");
+        assert!(value.contains("Internet zone"));
+        assert!(value.contains("https://downloads.example.test"));
+        assert!(!value.contains("query"));
+        assert_eq!(
+            nested_string(download.as_object().unwrap(), &["hostUrl", "host"]),
+            Some("downloads.example.test".into())
+        );
+
+        let usage = serde_json::json!({
+            "application_id":"C:\\Program Files\\Fixture\\app.exe",
+            "bytes_sent":"9007199254740993",
+            "bytes_received":"42"
+        });
+        let (title, value) =
+            windows_artifact_display("os.network_usage", usage.as_object().unwrap());
+        assert_eq!(title, "Network usage · app.exe");
+        assert!(value.contains("sent 9007199254740993"));
+        assert!(value.contains("received 42"));
+
+        let thumbnail = serde_json::json!({
+            "entry_id":"0123456789ABCDEF",
+            "cache_type":"256 px",
+            "detected_mime":"image/png",
+            "width":256,
+            "height":144,
+            "data_size":12345
+        });
+        let (title, value) = windows_artifact_display(
+            "media.thumbnail_cache_entry",
+            thumbnail.as_object().unwrap(),
+        );
+        assert_eq!(title, "Thumbnail cache · 0123456789ABCDEF");
+        assert!(value.contains("256×144"));
+        assert!(value.contains("12345 bytes"));
+
+        let security = serde_json::json!({
+            "record_kind":"defender_exclusion",
+            "product_name":"Microsoft Defender Antivirus",
+            "exclusion_kind":"paths",
+            "exclusion_target":"C:\\Fixture"
+        });
+        let (title, value) =
+            windows_artifact_display("os.security_product", security.as_object().unwrap());
+        assert_eq!(title, "Microsoft Defender Antivirus");
+        assert!(value.contains("Defender exclusion"));
+        assert!(value.contains("C:\\Fixture"));
+
+        let device = serde_json::json!({
+            "friendly_name":"Fixture USB",
+            "vendor":"Fixture Corp",
+            "product":"Portable Disk",
+            "device_instance_id":"SERIAL&0"
+        });
+        let (title, value) = windows_artifact_display("os.usb_device", device.as_object().unwrap());
+        assert_eq!(title, "Fixture USB");
+        assert!(value.contains("SERIAL&0"));
+
+        let wifi = serde_json::json!({
+            "ssid":"Fixture Wi-Fi",
+            "authentication":"WPA2PSK",
+            "encryption":"AES",
+            "secrets_omitted":true
+        });
+        let (title, value) = windows_artifact_display("network.wifi", wifi.as_object().unwrap());
+        assert_eq!(title, "Fixture Wi-Fi");
+        assert_eq!(value, "WPA2PSK · AES");
+    }
+
+    #[test]
+    fn only_individually_unstageable_candidates_are_skipped() {
+        let (batches, oversized) = partition_candidates(
+            vec![candidate(0, 5), candidate(1, 11), candidate(2, 5)],
+            10,
+            10,
+        );
+        assert_eq!(oversized, 1);
+        assert_eq!(batches.len(), 1);
+        assert_eq!(batches[0].len(), 2);
+    }
+
+    #[test]
+    fn authoritative_binary_directory_reports_missing_worker() {
+        let temp = tempdir().unwrap();
+        let mut config = Config::for_data_dir(temp.path().join("state"));
+        let empty_bin = temp.path().join("bin");
+        fs::create_dir(&empty_bin).unwrap();
+        config.technique_bin_dir = Some(empty_bin);
+        let definition = TechniqueCatalog::bundled()
+            .unwrap()
+            .resolve_selection(
+                Some(&["org.postmortem.browser.chromium".into()]),
+                "directory",
+            )
+            .unwrap()
+            .remove(0);
+        assert!(resolve_technique_executable(&config, &definition).is_none());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn authoritative_binary_directory_finds_windows_executable_suffix() {
+        let temp = tempdir().unwrap();
+        let mut config = Config::for_data_dir(temp.path().join("state"));
+        let bin = temp.path().join("installed workers");
+        fs::create_dir(&bin).unwrap();
+        config.technique_bin_dir = Some(bin.clone());
+        let definition = TechniqueCatalog::bundled()
+            .unwrap()
+            .resolve_selection(
+                Some(&["org.postmortem.browser.chromium".into()]),
+                "directory",
+            )
+            .unwrap()
+            .remove(0);
+        let expected = bin.join(format!("{}.exe", definition.manifest.executable[0]));
+        fs::write(&expected, b"disposable fixture").unwrap();
+        assert_eq!(
+            resolve_technique_executable(&config, &definition),
+            Some(expected)
+        );
+    }
+
+    #[test]
+    fn windows_registry_companion_policy_covers_active_hive_families() {
+        for name in [
+            "SOFTWARE",
+            "SYSTEM",
+            "SAM",
+            "SECURITY",
+            "DEFAULT",
+            "NTUSER.DAT",
+            "UsrClass.dat",
+            "Amcache.hve",
+        ] {
+            assert!(is_registry_hive_basename(name), "missing {name}");
+        }
+        assert!(!is_registry_hive_basename("SAM.LOG1"));
+        assert!(!is_registry_hive_basename("unrelated.dat"));
+        assert!(is_registry_hive_basename("BCD-Template"));
+        assert!(is_registry_hive_basename("custom.HVE"));
+    }
+
+    #[test]
+    fn directory_original_staging_copies_pinned_primary_and_bounded_sqlite_companions() {
+        let temp = tempdir().unwrap();
+        let evidence = temp.path().join("evidence");
+        fs::create_dir_all(evidence.join("Users/a")).unwrap();
+        fs::write(evidence.join("Users/a/Extension Cookies"), b"database").unwrap();
+        fs::write(evidence.join("Users/a/Extension Cookies-wal"), b"journal").unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let mut source = source_for_test();
+        source.kind = "directory".into();
+        source.path = evidence.to_string_lossy().into_owned();
+        source.canonical_path = evidence
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let technique = scheduled_embedded();
+        let candidate = TechniqueCandidate {
+            relative_path: "Users/a/Extension Cookies".into(),
+            size: 8,
+            ..candidate(0, 8)
+        };
+        let (stage, inputs, warnings) = state
+            .ingest
+            .stage_technique_inputs(
+                Path::new(&source.canonical_path),
+                &source,
+                &technique,
+                &[candidate.clone()],
+                0,
+            )
+            .unwrap();
+        assert_eq!(warnings, 0);
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(inputs[0].source_path, "Users/a/Extension Cookies");
+        assert_eq!(fs::read(&inputs[0].staged_path).unwrap(), b"database");
+        assert_eq!(fs::read(&inputs[0].companions[0]).unwrap(), b"journal");
+        assert_eq!(inputs[0].companions.len(), 1);
+        let (_, too_large, warnings) = state
+            .ingest
+            .stage_technique_inputs(
+                Path::new(&source.canonical_path),
+                &source,
+                &technique,
+                &[TechniqueCandidate {
+                    size: 9,
+                    ..candidate
+                }],
+                1,
+            )
+            .unwrap();
+        assert!(too_large.is_empty());
+        assert_eq!(warnings, 1);
+        fs::remove_dir_all(stage).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn pinned_staging_rejects_symlink_companion_and_root_substitution() {
+        use std::os::unix::fs::symlink;
+        let temp = tempdir().unwrap();
+        let evidence = temp.path().join("evidence");
+        fs::create_dir(&evidence).unwrap();
+        fs::write(evidence.join("primary.db"), b"original").unwrap();
+        fs::write(temp.path().join("outside"), b"outsider").unwrap();
+        symlink(temp.path().join("outside"), evidence.join("primary.db-wal")).unwrap();
+        let root = EvidenceRoot::open(&evidence, RootOptions::default()).unwrap();
+        let file = root.open_file("primary.db").unwrap();
+        assert!(root.open_file("primary.db-wal").is_err());
+        let stage = temp.path().join("pinned-copy");
+        copy_staging_evidence(&root, &file, &stage).unwrap();
+        assert_eq!(fs::read(&stage).unwrap(), b"original");
+        fs::rename(&evidence, temp.path().join("original-evidence")).unwrap();
+        fs::create_dir(&evidence).unwrap();
+        fs::write(evidence.join("primary.db"), b"replaced").unwrap();
+        let err =
+            copy_staging_evidence(&root, &file, &temp.path().join("must-not-copy")).unwrap_err();
+        assert!(matches!(err, AppError::Conflict(_)), "{err}");
+        assert!(!temp.path().join("must-not-copy").exists());
+    }
+
+    #[test]
+    fn directory_windows_account_secret_staging_keeps_complete_active_and_backup_sets() {
+        let temp = tempdir().unwrap();
+        let evidence = temp.path().join("evidence");
+        let config = evidence.join("Windows/System32/config");
+        fs::create_dir_all(&config).unwrap();
+        for (name, bytes) in [
+            ("SAM", b"sam".as_slice()),
+            ("SYSTEM", b"system".as_slice()),
+            ("SECURITY", b"security".as_slice()),
+            ("SAM.LOG1", b"sam-log".as_slice()),
+            ("system.log2", b"system-log".as_slice()),
+            ("SECURITY.LOG1", b"security-log".as_slice()),
+            ("sam.bak", b"sam-backup".as_slice()),
+            ("SYSTEM.bak", b"system-backup".as_slice()),
+            ("SECURITY.bak", b"security-backup".as_slice()),
+            ("sam.bak.LOG1", b"sam-backup-log".as_slice()),
+            ("SYSTEM.bak.LOG2", b"system-backup-log".as_slice()),
+        ] {
+            fs::write(config.join(name), bytes).unwrap();
+        }
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let mut source = source_for_test();
+        source.kind = "directory".into();
+        source.path = evidence.to_string_lossy().into_owned();
+        source.canonical_path = evidence
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let technique = scheduled_windows_account_secrets();
+
+        let active = TechniqueCandidate {
+            relative_path: "Windows/System32/config/SAM".into(),
+            size: 3,
+            ..candidate(0, 3)
+        };
+        let (active_stage, active_inputs, active_warnings) = state
+            .ingest
+            .stage_technique_inputs(
+                Path::new(&source.canonical_path),
+                &source,
+                &technique,
+                &[active],
+                0,
+            )
+            .unwrap();
+        assert_eq!(active_warnings, 0);
+        assert_eq!(active_inputs.len(), 1);
+        assert_eq!(
+            active_inputs[0]
+                .companions
+                .iter()
+                .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            vec!["SYSTEM", "SECURITY", "SAM.LOG1", "system.log2", "SECURITY.LOG1"]
+        );
+        let active_paths = active_inputs[0].metadata
+            ["windows_account_secret_hive_source_paths"]
+            .as_object()
+            .unwrap();
+        assert_eq!(active_paths["SAM"], json!("Windows/System32/config/SAM"));
+        assert_eq!(
+            active_paths["SYSTEM"],
+            json!("Windows/System32/config/SYSTEM")
+        );
+        assert!(!active_paths.contains_key("SYSTEM.bak"));
+        fs::remove_dir_all(active_stage).unwrap();
+
+        let backup = TechniqueCandidate {
+            relative_path: "Windows/System32/config/sam.bak".into(),
+            size: 10,
+            ..candidate(1, 10)
+        };
+        let (backup_stage, backup_inputs, backup_warnings) = state
+            .ingest
+            .stage_technique_inputs(
+                Path::new(&source.canonical_path),
+                &source,
+                &technique,
+                &[backup],
+                1,
+            )
+            .unwrap();
+        assert_eq!(backup_warnings, 0);
+        assert_eq!(backup_inputs.len(), 1);
+        assert_eq!(
+            backup_inputs[0]
+                .companions
+                .iter()
+                .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            vec!["SYSTEM.bak", "SECURITY.bak", "sam.bak.LOG1", "SYSTEM.bak.LOG2"]
+        );
+        let backup_paths = backup_inputs[0].metadata
+            ["windows_account_secret_hive_source_paths"]
+            .as_object()
+            .unwrap();
+        assert!(backup_paths.contains_key("SYSTEM.bak"));
+        assert!(!backup_paths.contains_key("SYSTEM"));
+        fs::remove_dir_all(backup_stage).unwrap();
+    }
+
+    #[test]
+    fn directory_windows_account_secret_staging_fails_closed_without_system() {
+        let temp = tempdir().unwrap();
+        let evidence = temp.path().join("evidence");
+        fs::create_dir_all(evidence.join("Windows/System32/config")).unwrap();
+        fs::write(evidence.join("Windows/System32/config/SAM"), b"sam").unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let mut source = source_for_test();
+        source.kind = "directory".into();
+        source.path = evidence.to_string_lossy().into_owned();
+        source.canonical_path = evidence
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let candidate = TechniqueCandidate {
+            relative_path: "Windows/System32/config/SAM".into(),
+            size: 3,
+            ..candidate(0, 3)
+        };
+        let (stage, inputs, warnings) = state
+            .ingest
+            .stage_technique_inputs(
+                Path::new(&source.canonical_path),
+                &source,
+                &scheduled_windows_account_secrets(),
+                &[candidate],
+                0,
+            )
+            .unwrap();
+        assert!(inputs.is_empty());
+        assert_eq!(warnings, 1);
+        assert!(fs::read_dir(&stage).unwrap().next().is_none());
+        fs::remove_dir_all(stage).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_windows_account_secret_pairing_rejects_case_ambiguous_system() {
+        let temp = tempdir().unwrap();
+        let evidence = temp.path().join("evidence");
+        let config = evidence.join("Windows/System32/config");
+        fs::create_dir_all(&config).unwrap();
+        fs::write(config.join("SAM"), b"sam").unwrap();
+        fs::write(config.join("SYSTEM"), b"one").unwrap();
+        fs::write(config.join("system"), b"two").unwrap();
+        let stage = temp.path().join("stage");
+        fs::create_dir_all(&stage).unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let root = EvidenceRoot::open(&evidence, RootOptions::default()).unwrap();
+        let relative = Path::new("Windows/System32/config/SAM");
+        let parent = open_staging_parent(&root, relative).unwrap();
+        let mut staged_bytes = 3;
+        let error = state
+            .ingest
+            .stage_directory_windows_account_secret_hives(
+                &root,
+                parent.as_ref(),
+                relative,
+                &stage,
+                &mut staged_bytes,
+                1024,
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("exactly one same-directory SYSTEM"));
+        assert_eq!(staged_bytes, 3);
+        assert!(fs::read_dir(stage).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn directory_registry_logs_are_case_insensitive_same_directory_and_bounded() {
+        let temp = tempdir().unwrap();
+        let evidence = temp.path().join("evidence");
+        let config = evidence.join("Windows/System32/config");
+        fs::create_dir_all(config.join("RegBack")).unwrap();
+        fs::write(config.join("SOFTWARE"), b"hive").unwrap();
+        fs::write(config.join("SOFTWARE.LOG1"), b"log1").unwrap();
+        fs::write(config.join("software.log2"), b"log2").unwrap();
+        fs::write(config.join("RegBack/SOFTWARE.LOG1"), b"stale").unwrap();
+        let stage = temp.path().join("stage");
+        fs::create_dir_all(&stage).unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let root = EvidenceRoot::open(&evidence, RootOptions::default()).unwrap();
+        let relative = Path::new("Windows/System32/config/SOFTWARE");
+        let parent = open_staging_parent(&root, relative).unwrap();
+        let mut staged_bytes = 4;
+        let (companions, source_paths) = state
+            .ingest
+            .stage_directory_registry_transaction_logs(
+                &root,
+                parent.as_ref(),
+                relative,
+                &stage,
+                &mut staged_bytes,
+                12,
+            )
+            .unwrap();
+        assert_eq!(
+            companions
+                .iter()
+                .map(|path| path.file_name().unwrap().to_string_lossy())
+                .collect::<Vec<_>>(),
+            vec!["SOFTWARE.LOG1", "software.log2"]
+        );
+        assert_eq!(staged_bytes, 12);
+        assert_eq!(
+            source_paths["SOFTWARE.LOG1"],
+            json!("Windows/System32/config/SOFTWARE.LOG1")
+        );
+        assert_eq!(
+            source_paths["software.log2"],
+            json!("Windows/System32/config/software.log2")
+        );
+        assert_eq!(fs::read(stage.join("SOFTWARE.LOG1")).unwrap(), b"log1");
+        assert!(!stage.join("stale").exists());
+
+        let bounded_stage = temp.path().join("bounded-stage");
+        fs::create_dir_all(&bounded_stage).unwrap();
+        let mut bounded_bytes = 4;
+        let (bounded, _) = state
+            .ingest
+            .stage_directory_registry_transaction_logs(
+                &root,
+                parent.as_ref(),
+                relative,
+                &bounded_stage,
+                &mut bounded_bytes,
+                7,
+            )
+            .unwrap();
+        assert!(bounded.is_empty());
+        assert_eq!(bounded_bytes, 4);
+    }
+
+    #[test]
+    fn directory_firefox_login_companions_are_profile_local_and_key4_preferred() {
+        let temp = tempdir().unwrap();
+        let evidence = temp.path().join("evidence");
+        let profile = evidence.join("Users/a/Profiles/p");
+        fs::create_dir_all(&profile).unwrap();
+        fs::write(profile.join("logins.json"), b"{}").unwrap();
+        fs::write(profile.join("logins-backup.json"), b"{}").unwrap();
+        fs::write(profile.join("key4.db"), b"key4").unwrap();
+        fs::write(profile.join("key4.db-wal"), b"wal").unwrap();
+        fs::write(profile.join("key3.db"), b"key3").unwrap();
+        let other_profile = evidence.join("Users/a/Profiles/other");
+        fs::create_dir_all(&other_profile).unwrap();
+        fs::write(other_profile.join("key4.db"), b"foreign-key4").unwrap();
+        fs::write(other_profile.join("KEY4.DB"), b"foreign-collision").unwrap();
+        let stage = temp.path().join("stage");
+        fs::create_dir_all(&stage).unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let root = EvidenceRoot::open(&evidence, RootOptions::default()).unwrap();
+        let relative = Path::new("Users/a/Profiles/p/logins.json");
+        let parent = open_staging_parent(&root, relative).unwrap();
+        let mut staged_bytes = 0;
+        let (companions, source_paths) = state
+            .ingest
+            .stage_directory_firefox_login_companions(
+                &root,
+                parent.as_ref(),
+                relative,
+                &stage,
+                &mut staged_bytes,
+                1024,
+            )
+            .unwrap();
+        assert_eq!(
+            companions
+                .iter()
+                .map(|path| path.file_name().unwrap().to_string_lossy())
+                .collect::<Vec<_>>(),
+            vec!["key4.db", "key4.db-wal"]
+        );
+        assert_eq!(source_paths["key4.db"], json!("Users/a/Profiles/p/key4.db"));
+        assert!(!stage.join("key3.db").exists());
+
+        assert!(is_firefox_login_candidate(
+            "org.postmortem.browser.firefox",
+            Path::new("Users/a/Profiles/p/logins-backup.json")
+        ));
+        let backup_stage = temp.path().join("backup-stage");
+        fs::create_dir_all(&backup_stage).unwrap();
+        let backup_relative = Path::new("Users/a/Profiles/p/logins-backup.json");
+        let backup_parent = open_staging_parent(&root, backup_relative).unwrap();
+        let mut backup_bytes = 0;
+        let (backup_companions, backup_paths) = state
+            .ingest
+            .stage_directory_firefox_login_companions(
+                &root,
+                backup_parent.as_ref(),
+                backup_relative,
+                &backup_stage,
+                &mut backup_bytes,
+                1024,
+            )
+            .unwrap();
+        assert_eq!(
+            backup_companions
+                .iter()
+                .map(|path| path.file_name().unwrap().to_string_lossy())
+                .collect::<Vec<_>>(),
+            vec!["key4.db", "key4.db-wal"]
+        );
+        assert_eq!(
+            backup_paths["key4.db"],
+            json!("Users/a/Profiles/p/key4.db")
+        );
+    }
+
+    #[test]
+    fn directory_firefox_login_companions_reject_case_collisions() {
+        let assert_ambiguous = |names: &[&str], expected: &str| {
+            let temp = tempdir().unwrap();
+            let evidence = temp.path().join("evidence");
+            let profile = evidence.join("Users/a/Profiles/p");
+            fs::create_dir_all(&profile).unwrap();
+            fs::write(profile.join("logins.json"), b"{}").unwrap();
+            for name in names {
+                fs::write(profile.join(name), name.as_bytes()).unwrap();
+            }
+            let stage = temp.path().join("stage");
+            fs::create_dir_all(&stage).unwrap();
+            let state =
+                AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+            let root = EvidenceRoot::open(&evidence, RootOptions::default()).unwrap();
+            let relative = Path::new("Users/a/Profiles/p/logins.json");
+            let parent = open_staging_parent(&root, relative).unwrap();
+            let mut staged_bytes = 0;
+            let error = state
+                .ingest
+                .stage_directory_firefox_login_companions(
+                    &root,
+                    parent.as_ref(),
+                    relative,
+                    &stage,
+                    &mut staged_bytes,
+                    1024,
+                )
+                .unwrap_err();
+            assert!(
+                error.to_string().contains(expected),
+                "unexpected error: {error}"
+            );
+            assert!(fs::read_dir(&stage).unwrap().next().is_none());
+        };
+
+        assert_ambiguous(&["key4.db", "KEY4.DB"], "key4.db");
+        assert_ambiguous(&["key4.db", "key3.db", "KEY3.DB"], "key3.db");
+        assert_ambiguous(
+            &["key4.db", "key4.db-wal", "KEY4.DB-WAL"],
+            "key4.db-wal",
+        );
+        assert_ambiguous(
+            &["key4.db", "key4.db-shm", "KEY4.DB-SHM"],
+            "key4.db-shm",
+        );
+    }
+
+    #[test]
+    fn directory_firefox_cache_groups_preserve_controlled_relative_layouts() {
+        let temp = tempdir().unwrap();
+        let evidence = temp.path().join("evidence");
+        let profile = evidence.join("Users/a/Profiles/p");
+        let cache2 = profile.join("cache2");
+        fs::create_dir_all(cache2.join("entries")).unwrap();
+        fs::write(cache2.join("index"), b"index").unwrap();
+        let cache2_name = "0123456789ABCDEF0123456789ABCDEF01234567";
+        fs::write(cache2.join("entries").join(cache2_name), b"entry").unwrap();
+        fs::write(cache2.join("entries").join("not-an-entry"), b"ignored").unwrap();
+        let legacy = profile.join("Cache");
+        fs::create_dir_all(legacy.join("0/0A")).unwrap();
+        fs::write(legacy.join("_CACHE_MAP_"), b"map").unwrap();
+        for name in ["_CACHE_001_", "_CACHE_002_", "_CACHE_003_"] {
+            fs::write(legacy.join(name), b"block").unwrap();
+        }
+        fs::write(legacy.join("0/0A/ABCDEd01"), b"data").unwrap();
+        fs::write(legacy.join("0/0A/ABCDEm01"), b"metadata").unwrap();
+        fs::write(legacy.join("0/0A/ABCDEd01-slack"), b"ignored").unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let root = EvidenceRoot::open(&evidence, RootOptions::default()).unwrap();
+
+        let cache2_stage = temp.path().join("cache2-stage");
+        fs::create_dir_all(cache2_stage.join("cache2/entries")).unwrap();
+        let cache2_staged_index = cache2_stage.join("cache2/index");
+        fs::copy(cache2.join("index"), &cache2_staged_index).unwrap();
+        let cache2_candidate = TechniqueCandidate {
+            file_id: "cache2-index".into(),
+            relative_path: PathBuf::from("Users/a/Profiles/p/cache2/index"),
+            size: 5,
+            content_path: None,
+            derivation_depth: 0,
+            content_sha256: None,
+            ancestry_hashes: vec![],
+        };
+        let mut cache2_bytes = 5;
+        let cache2_parent = open_staging_parent(&root, &cache2_candidate.relative_path).unwrap();
+        let (cache2_companions, cache2_group) = state
+            .ingest
+            .stage_directory_firefox_cache2_group(
+                &root,
+                cache2_parent.as_ref(),
+                &cache2_candidate,
+                &cache2_staged_index,
+                &cache2_stage,
+                &mut cache2_bytes,
+                1024,
+            )
+            .unwrap();
+        assert_eq!(cache2_companions.len(), 1);
+        assert_eq!(cache2_group["kind"], json!("firefox-cache2"));
+        assert!(
+            cache2_stage
+                .join("cache2/entries")
+                .join(cache2_name)
+                .is_file()
+        );
+
+        let legacy_stage = temp.path().join("legacy-stage");
+        fs::create_dir_all(legacy_stage.join("Cache")).unwrap();
+        let legacy_staged_map = legacy_stage.join("Cache/_CACHE_MAP_");
+        fs::copy(legacy.join("_CACHE_MAP_"), &legacy_staged_map).unwrap();
+        let legacy_candidate = TechniqueCandidate {
+            file_id: "legacy-map".into(),
+            relative_path: PathBuf::from("Users/a/Profiles/p/Cache/_CACHE_MAP_"),
+            size: 3,
+            content_path: None,
+            derivation_depth: 0,
+            content_sha256: None,
+            ancestry_hashes: vec![],
+        };
+        let mut legacy_bytes = 3;
+        let legacy_parent = open_staging_parent(&root, &legacy_candidate.relative_path).unwrap();
+        let (legacy_companions, legacy_group) = state
+            .ingest
+            .stage_directory_firefox_cache_v1_group(
+                &root,
+                legacy_parent.as_ref(),
+                &legacy_candidate,
+                &legacy_staged_map,
+                &legacy_stage,
+                &mut legacy_bytes,
+                4096,
+            )
+            .unwrap();
+        assert_eq!(legacy_group["kind"], json!("firefox-cache-v1"));
+        assert_eq!(legacy_group["members"].as_array().unwrap().len(), 6);
+        assert_eq!(legacy_companions.len(), 5);
+        assert!(legacy_stage.join("Cache/0/0A/ABCDEd01").is_file());
+        assert!(!legacy_stage.join("Cache/0/0A/ABCDEd01-slack").exists());
+    }
+
+    #[test]
+    fn directory_electron_groups_are_profile_local_flattened_and_atomic() {
+        let temp = tempdir().unwrap();
+        let evidence = temp.path().join("evidence");
+        let profile = evidence.join("home/alice/.config/discord");
+        let network = profile.join("Network");
+        fs::create_dir_all(&network).unwrap();
+        fs::write(profile.join("Local State"), b"{}").unwrap();
+        fs::write(network.join("Cookies"), b"sqlite").unwrap();
+        fs::write(network.join("Cookies-wal"), b"wal").unwrap();
+        fs::write(network.join("Cookies-shm"), b"shm").unwrap();
+        let foreign = evidence.join("home/alice/.config/Slack");
+        fs::create_dir_all(&foreign).unwrap();
+        fs::write(foreign.join("Local State"), b"foreign").unwrap();
+        let stage = temp.path().join("stage");
+        fs::create_dir_all(&stage).unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let root = EvidenceRoot::open(&evidence, RootOptions::default()).unwrap();
+        let primary = Path::new("home/alice/.config/discord/Network/Cookies");
+        let mut bytes = 6;
+        let (companions, source_paths, profile_path, app) = state
+            .ingest
+            .stage_directory_electron_profile_companions(
+                &root,
+                primary,
+                &stage,
+                &mut bytes,
+                1024,
+            )
+            .unwrap();
+        assert_eq!(app, "discord");
+        assert_eq!(profile_path, "home/alice/.config/discord");
+        assert_eq!(
+            companions
+                .iter()
+                .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            vec!["Local State", "Cookies-wal", "Cookies-shm"]
+        );
+        assert_eq!(source_paths["Local State"], json!("home/alice/.config/discord/Local State"));
+        assert_eq!(source_paths["Cookies-wal"], json!("home/alice/.config/discord/Network/Cookies-wal"));
+        assert_eq!(bytes, 6 + 2 + 3 + 3);
+        assert_eq!(fs::read(stage.join("Local State")).unwrap(), b"{}");
+        assert!(!fs::read(stage.join("Local State")).unwrap().starts_with(b"foreign"));
+    }
+
+    #[test]
+    fn directory_electron_signal_requires_one_complete_same_profile_database_group() {
+        let temp = tempdir().unwrap();
+        let evidence = temp.path().join("evidence");
+        let profile = evidence.join("Users/alice/AppData/Roaming/Signal");
+        fs::create_dir_all(profile.join("sql")).unwrap();
+        fs::write(profile.join("Local State"), b"{}").unwrap();
+        fs::write(profile.join("config.json"), br#"{"key":"00"}"#).unwrap();
+        let stage = temp.path().join("stage");
+        fs::create_dir_all(&stage).unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let root = EvidenceRoot::open(&evidence, RootOptions::default()).unwrap();
+        let primary = Path::new("Users/alice/AppData/Roaming/Signal/config.json");
+        let mut bytes = 12;
+        let error = state
+            .ingest
+            .stage_directory_electron_profile_companions(
+                &root,
+                primary,
+                &stage,
+                &mut bytes,
+                1024,
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("db.sqlite"), "{error}");
+        assert_eq!(bytes, 12);
+        assert!(fs::read_dir(&stage).unwrap().next().is_none());
+
+        fs::write(profile.join("sql/db.sqlite"), b"database").unwrap();
+        fs::write(profile.join("sql/db.sqlite-wal"), b"wal").unwrap();
+        let (companions, paths, profile_path, app) = state
+            .ingest
+            .stage_directory_electron_profile_companions(
+                &root,
+                primary,
+                &stage,
+                &mut bytes,
+                1024,
+            )
+            .unwrap();
+        assert_eq!(app, "signal");
+        assert_eq!(profile_path, "Users/alice/AppData/Roaming/Signal");
+        assert_eq!(
+            companions
+                .iter()
+                .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            vec!["Local State", "db.sqlite", "db.sqlite-wal"]
+        );
+        assert_eq!(paths["db.sqlite"], json!("Users/alice/AppData/Roaming/Signal/sql/db.sqlite"));
+    }
+
+    #[test]
+    fn directory_electron_leveldb_requires_current_manifest_and_known_members() {
+        let temp = tempdir().unwrap();
+        let evidence = temp.path().join("evidence");
+        let profile = evidence.join("home/alice/.config/discord");
+        let leveldb = profile.join("Local Storage/leveldb");
+        fs::create_dir_all(&leveldb).unwrap();
+        fs::write(profile.join("Local State"), b"{}").unwrap();
+        fs::write(leveldb.join("CURRENT"), b"MANIFEST-000001\n").unwrap();
+        fs::write(leveldb.join("MANIFEST-000001"), b"manifest").unwrap();
+        fs::write(leveldb.join("000003.log"), b"records").unwrap();
+        fs::write(leveldb.join("LOG"), b"log").unwrap();
+        let stage = temp.path().join("stage");
+        fs::create_dir_all(&stage).unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let root = EvidenceRoot::open(&evidence, RootOptions::default()).unwrap();
+        let primary = Path::new("home/alice/.config/discord/Local Storage/leveldb/CURRENT");
+        let mut bytes = 16;
+        let (companions, _, _, _) = state
+            .ingest
+            .stage_directory_electron_profile_companions(
+                &root,
+                primary,
+                &stage,
+                &mut bytes,
+                1024,
+            )
+            .unwrap();
+        assert_eq!(
+            companions
+                .iter()
+                .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
+                .collect::<Vec<_>>(),
+            vec!["Local State", "MANIFEST-000001", "000003.log", "LOG"]
+        );
+
+        fs::write(leveldb.join("unknown.tmp"), b"unsafe").unwrap();
+        let rejected = temp.path().join("rejected");
+        fs::create_dir_all(&rejected).unwrap();
+        let mut rejected_bytes = 16;
+        let error = state
+            .ingest
+            .stage_directory_electron_profile_companions(
+                &root,
+                primary,
+                &rejected,
+                &mut rejected_bytes,
+                1024,
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("unknown member"), "{error}");
+        assert_eq!(rejected_bytes, 16);
+        assert!(fs::read_dir(rejected).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn browser_secrets_reach_every_sequential_start_frame_without_leaking_debug() {
+        let temp = tempdir().unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let firefox = state
+            .techniques
+            .resolve_selection(
+                Some(&["org.postmortem.browser.firefox".into()]),
+                "directory",
+            )
+            .unwrap()
+            .remove(0);
+        let secret: EphemeralSecret =
+            serde_json::from_value(json!("examiner-only-secret")).unwrap();
+        let mut technique = scheduled_for_test(firefox);
+        technique.run_config = TechniqueRunConfig::firefox(Some(secret), true);
+        assert!(
+            technique
+                .run_config
+                .clone()
+                .firefox_primary_password
+                .is_none()
+        );
+        for _ in 0..2 {
+            let start = state
+                .ingest
+                .technique_start_config(&mut technique, None)
+                .unwrap();
+            assert_eq!(
+                start.firefox_primary_password.as_ref().unwrap().expose(),
+                "examiner-only-secret"
+            );
+            assert!(!format!("{start:?}").contains("examiner-only-secret"));
+        }
+        assert_eq!(
+            technique
+                .run_config
+                .firefox_primary_password
+                .as_ref()
+                .unwrap()
+                .expose(),
+            "examiner-only-secret"
+        );
+
+        let chromium = state
+            .techniques
+            .resolve_selection(
+                Some(&["org.postmortem.browser.chromium".into()]),
+                "directory",
+            )
+            .unwrap()
+            .remove(0);
+        let mut technique = scheduled_for_test(chromium);
+        technique.run_config = TechniqueRunConfig::chromium(
+            Some(EphemeralSecret::new("safe-storage-secret".into())),
+            Some(EphemeralSecret::new("11".repeat(32))),
+            true,
+            "linux".into(),
+        );
+        for _ in 0..2 {
+            let start = state
+                .ingest
+                .technique_start_config(&mut technique, None)
+                .unwrap();
+            assert_eq!(start.values["chromiumPlatform"], json!("linux"));
+            assert_eq!(
+                start
+                    .chromium_safe_storage_password
+                    .as_ref()
+                    .unwrap()
+                    .expose(),
+                "safe-storage-secret"
+            );
+            assert_eq!(
+                start.chromium_master_key_hex.as_ref().unwrap().expose(),
+                "11".repeat(32)
+            );
+            let debug = format!("{start:?}");
+            assert!(!debug.contains("safe-storage-secret"));
+            assert!(!debug.contains(&"11".repeat(32)));
+        }
+        assert!(technique.run_config.chromium_safe_storage_password.is_some());
+        assert!(technique.run_config.chromium_master_key_hex.is_some());
+        state.ingest.finish_technique(
+            &mut technique,
+            "cancelled",
+            "cancelled",
+            "fixture terminal state",
+            None,
+        );
+        assert!(technique.run_config.chromium_safe_storage_password.is_none());
+        assert!(technique.run_config.chromium_master_key_hex.is_none());
+
+        let electron = state
+            .techniques
+            .resolve_selection(
+                Some(&["org.postmortem.chat.electron-secrets".into()]),
+                "directory",
+            )
+            .unwrap()
+            .remove(0);
+        let mut technique = scheduled_for_test(electron);
+        technique.run_config = TechniqueRunConfig::electron(
+            Some(EphemeralSecret::new("electron-safe-storage-secret".into())),
+            Some(EphemeralSecret::new("22".repeat(32))),
+            true,
+            "windows".into(),
+        );
+        for _ in 0..2 {
+            let start = state
+                .ingest
+                .technique_start_config(&mut technique, None)
+                .unwrap();
+            assert_eq!(start.values["electronDecryptSecrets"], json!(true));
+            assert_eq!(start.values["electronPlatform"], json!("windows"));
+            assert_eq!(
+                start
+                    .electron_safe_storage_password
+                    .as_ref()
+                    .unwrap()
+                    .expose(),
+                "electron-safe-storage-secret"
+            );
+            assert_eq!(
+                start.electron_master_key_hex.as_ref().unwrap().expose(),
+                "22".repeat(32)
+            );
+            let serialized = serde_json::to_string(&start).unwrap();
+            assert!(serialized.contains("electronSafeStoragePassword"));
+            assert!(serialized.contains("electronMasterKeyHex"));
+            let debug = format!("{start:?}");
+            assert!(!debug.contains("electron-safe-storage-secret"));
+            assert!(!debug.contains(&"22".repeat(32)));
+        }
+        assert!(technique.run_config.electron_safe_storage_password.is_some());
+        assert!(technique.run_config.electron_master_key_hex.is_some());
+        state.ingest.finish_technique(
+            &mut technique,
+            "cancelled",
+            "cancelled",
+            "fixture terminal state",
+            None,
+        );
+        assert!(technique.run_config.electron_safe_storage_password.is_none());
+        assert!(technique.run_config.electron_master_key_hex.is_none());
+    }
+
+    #[test]
+    fn browser_and_electron_secret_summaries_never_project_recovered_values() {
+        let cookie = serde_json::Map::from_iter([
+            ("host".into(), json!("example.test")),
+            ("name".into(), json!("session")),
+            ("path".into(), json!("/account")),
+            ("value".into(), json!("COOKIE-SECRET-SENTINEL")),
+        ]);
+        let login = serde_json::Map::from_iter([
+            ("record_kind".into(), json!("password_note")),
+            ("origin_url".into(), json!("https://login.example.test")),
+            ("username".into(), json!("examiner@example.test")),
+            ("password".into(), json!("PASSWORD-SECRET-SENTINEL")),
+            ("value".into(), json!("NOTE-SECRET-SENTINEL")),
+        ]);
+        let secret_username_login = serde_json::Map::from_iter([
+            ("record_kind".into(), json!("login")),
+            ("origin_url".into(), json!("https://firefox.example.test")),
+            ("username".into(), json!("RECOVERED-USERNAME-SENTINEL")),
+            ("secret_fields".into(), json!(["username"])),
+        ]);
+        let autofill = serde_json::Map::from_iter([
+            ("record_kind".into(), json!("local_stored_cvc")),
+            ("instrument_id".into(), json!("card-1")),
+            ("value".into(), json!("CVC-SECRET-SENTINEL")),
+            ("cvc".into(), json!("123")),
+        ]);
+        let app_credential = serde_json::Map::from_iter([
+            ("app".into(), json!("discord")),
+            ("credential_kind".into(), json!("session_token")),
+            ("state".into(), json!("recovered")),
+            ("source_store".into(), json!("leveldb")),
+            ("value".into(), json!("ELECTRON-TOKEN-SECRET-SENTINEL")),
+            ("secret_fields".into(), json!(["value"])),
+        ]);
+        for (artifact_type, attributes, sentinels) in [
+            ("web.cookie", cookie, vec!["COOKIE-SECRET-SENTINEL"]),
+            (
+                "web.login",
+                login,
+                vec!["PASSWORD-SECRET-SENTINEL", "NOTE-SECRET-SENTINEL"],
+            ),
+            (
+                "web.login",
+                secret_username_login,
+                vec!["RECOVERED-USERNAME-SENTINEL"],
+            ),
+            (
+                "web.autofill",
+                autofill,
+                vec!["CVC-SECRET-SENTINEL", "123"],
+            ),
+            (
+                "app.credential",
+                app_credential,
+                vec!["ELECTRON-TOKEN-SECRET-SENTINEL"],
+            ),
+        ] {
+            let (title, value) = browser_secret_safe_display(artifact_type, &attributes).unwrap();
+            for sentinel in sentinels {
+                assert!(!title.contains(sentinel));
+                assert!(!value.contains(sentinel));
+            }
+        }
+        assert!(
+            browser_secret_safe_display(
+                "web.autofill",
+                &serde_json::Map::from_iter([
+                    ("record_kind".into(), json!("form_value")),
+                    ("value".into(), json!("ordinary form metadata")),
+                ]),
+            )
+            .is_none()
+        );
+    }
+
+    #[test]
+    fn secret_bearing_os_summaries_use_only_safe_identity_metadata() {
+        let credential = serde_json::Map::from_iter([
+            ("username".into(), json!("alice")),
+            ("account_sid".into(), json!("S-1-5-21-1000")),
+            ("credential_kind".into(), json!("security_question")),
+            ("state".into(), json!("recovered")),
+            ("secret".into(), json!("SECRET-SENTINEL")),
+            ("hash".into(), json!("HASH-SENTINEL")),
+            ("answer".into(), json!("ANSWER-SENTINEL")),
+            ("token".into(), json!("TOKEN-SENTINEL")),
+        ]);
+        let system_secret = serde_json::Map::from_iter([
+            ("secret_name".into(), json!("LSA secret metadata")),
+            ("state".into(), json!("present")),
+            ("name".into(), json!("UNSAFE-NAME-SENTINEL")),
+            ("secret_value".into(), json!("SYSTEM-SECRET-SENTINEL")),
+            ("hash".into(), json!("SYSTEM-HASH-SENTINEL")),
+            ("token".into(), json!("SYSTEM-TOKEN-SENTINEL")),
+        ]);
+        for (artifact_type, attributes, sentinels) in [
+            (
+                "os.account_credential",
+                credential,
+                vec![
+                    "SECRET-SENTINEL",
+                    "HASH-SENTINEL",
+                    "ANSWER-SENTINEL",
+                    "TOKEN-SENTINEL",
+                ],
+            ),
+            (
+                "os.system_secret",
+                system_secret,
+                vec![
+                    "UNSAFE-NAME-SENTINEL",
+                    "SYSTEM-SECRET-SENTINEL",
+                    "SYSTEM-HASH-SENTINEL",
+                    "SYSTEM-TOKEN-SENTINEL",
+                ],
+            ),
+        ] {
+            let (title, value) = windows_artifact_display(artifact_type, &attributes);
+            for sentinel in sentinels {
+                assert!(!title.contains(sentinel));
+                assert!(!value.contains(sentinel));
+            }
+        }
+    }
+
+    #[test]
+    fn operating_system_artifacts_receive_a_useful_canonical_display() {
+        let definition = TechniqueCatalog::bundled()
+            .unwrap()
+            .resolve_selection(
+                Some(&["org.postmortem.recent-activity".into()]),
+                "directory",
+            )
+            .unwrap()
+            .remove(0);
+        let technique = scheduled_for_test(definition);
+        let source = DataSourceRecord {
+            id: "source".into(),
+            case_id: "case".into(),
+            name: "Windows evidence".into(),
+            path: "/evidence".into(),
+            canonical_path: "/evidence".into(),
+            kind: "directory".into(),
+            status: "ready".into(),
+            file_count: 1,
+            artifact_count: 0,
+            technique_ids: vec!["org.postmortem.recent-activity".into()],
+            error: None,
+            created_at: String::new(),
+            updated_at: String::new(),
+        };
+        let input = StagedInput {
+            input_id: "input".into(),
+            worker_run_id: "worker".into(),
+            file_id: "software-hive".into(),
+            source_path: "Windows/System32/config/SOFTWARE".into(),
+            staged_path: PathBuf::from("/staged/SOFTWARE"),
+            companions: Vec::new(),
+            metadata: serde_json::Map::from_iter([
+                (
+                    "registry_transaction_log_source_paths".into(),
+                    json!({"SOFTWARE.LOG1":"Windows/System32/config/SOFTWARE.LOG1"}),
+                ),
+                (
+                    "windows_account_secret_hive_source_paths".into(),
+                    json!({
+                        "SAM":"Windows/System32/config/SAM",
+                        "SYSTEM":"Windows/System32/config/SYSTEM"
+                    }),
+                ),
+            ]),
+            derivation_depth: 0,
+            content_sha256: None,
+            ancestry_hashes: Vec::new(),
+        };
+        let artifact = normalize_artifact(
+            &source,
+            &technique,
+            &input,
+            &json!({
+                "artifact": {
+                    "type": "os.system_info",
+                    "category": "data",
+                    "timestamp": "2014-01-25T01:27:46Z",
+                    "attributes": {
+                        "platform": "windows",
+                        "product_name": "Windows 7 Ultimate",
+                        "service_pack": "Service Pack 1",
+                        "version": "6.1",
+                        "build": "7601",
+                        "architecture": "AMD64",
+                        "computer_name": "IACIS-HDD-2014"
+                    },
+                    "provenance": {"parser": "windows-registry"}
+                }
+            }),
+        )
+        .unwrap();
+        assert_eq!(artifact.title, "Windows 7 Ultimate");
+        assert_eq!(
+            artifact.value,
+            "Windows 7 Ultimate · Service Pack 1 · version 6.1 · build 7601 · AMD64 · host IACIS-HDD-2014"
+        );
+        assert_eq!(artifact.artifact_type, "os.system_info");
+        assert_eq!(artifact.provenance["sourceFileId"], json!("software-hive"));
+        assert_eq!(
+            artifact.provenance["registryTransactionLogSourcePaths"]["SOFTWARE.LOG1"],
+            json!("Windows/System32/config/SOFTWARE.LOG1")
+        );
+        assert_eq!(
+            artifact.provenance["windowsAccountSecretHiveSourcePaths"]["SYSTEM"],
+            json!("Windows/System32/config/SYSTEM")
+        );
+    }
+
+    #[test]
+    fn browser_timestamp_normalization_preserves_large_raw_integers() {
+        let mut attributes = serde_json::Map::from_iter([
+            ("raw_visit_time".into(), json!(9_007_199_254_740_993_u64)),
+            (
+                "timestamps".into(),
+                json!({
+                    "visit": {
+                        "raw": 9_007_199_254_740_993_u64,
+                        "sourceField": "visits.visit_time",
+                        "epoch": "webkit-1601",
+                        "unit": "microseconds",
+                        "precision": "microsecond",
+                        "timezone": "UTC",
+                        "normalizedUtc": "2026-08-13T18:42:17.000001Z"
+                    }
+                }),
+            ),
+        ]);
+        normalize_browser_timestamp_attributes(&mut attributes).unwrap();
+        assert_eq!(attributes["raw_visit_time"], json!("9007199254740993"));
+        assert_eq!(
+            attributes["timestamps"]["visit"]["raw"],
+            json!("9007199254740993")
+        );
+        attributes.get_mut("timestamps").unwrap()["visit"]["raw"] = json!(1.5);
+        assert!(normalize_browser_timestamp_attributes(&mut attributes).is_err());
+    }
+
+    #[test]
+    fn hash_lookup_resources_are_canonicalized_inside_coordinator_root() {
+        let temp = tempdir().unwrap();
+        let state_dir = temp.path().join("state");
+        let mut config = Config::for_data_dir(state_dir);
+        let hash_dir = config.technique_resource_dir.join("hash-lookup");
+        fs::create_dir_all(&hash_dir).unwrap();
+        let set_path = hash_dir.join("known.txt");
+        fs::write(&set_path, b"d41d8cd98f00b204e9800998ecf8427e").unwrap();
+        let config_path = hash_dir.join("config.json");
+        fs::write(
+            &config_path,
+            serde_json::to_vec(&json!({
+                "hashSets":[{
+                    "path":"hash-lookup/known.txt",
+                    "name":"Known",
+                    "type":"known_good"
+                }]
+            }))
+            .unwrap(),
+        )
+        .unwrap();
+        config.hash_lookup_config = Some(config_path);
+        let state = AppState::bootstrap(config).unwrap();
+        let definition = state
+            .techniques
+            .resolve_selection(Some(&["org.postmortem.hash.lookup".into()]), "directory")
+            .unwrap()
+            .remove(0);
+        let mut technique = scheduled_for_test(definition);
+        let start = state
+            .ingest
+            .technique_start_config(&mut technique, None)
+            .unwrap();
+        assert_eq!(
+            start.values["hashSets"][0]["path"],
+            json!(set_path.canonicalize().unwrap())
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worker_lifecycle_finish_submitted_before_stop_has_successful_raw_flush() {
+        use std::os::fd::AsRawFd;
+        struct FinishBarrier {
+            raw: fs::File,
+            captured: Arc<Mutex<Vec<u8>>>,
+            submitted: mpsc::Sender<()>,
+            resume: mpsc::Receiver<()>,
+            finished: bool,
+        }
+        impl AsRawFd for FinishBarrier {
+            fn as_raw_fd(&self) -> std::os::fd::RawFd {
+                self.raw.as_raw_fd()
+            }
+        }
+        impl Write for FinishBarrier {
+            fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+                self.raw.write_all(bytes)?;
+                let mut captured = self.captured.lock().unwrap();
+                captured.extend_from_slice(bytes);
+                if !self.finished && captured.ends_with(b"{\"type\":\"finish\"}\n") {
+                    self.finished = true;
+                    self.submitted
+                        .send(())
+                        .map_err(|error| std::io::Error::other(error.to_string()))?;
+                    self.resume
+                        .recv_timeout(Duration::from_secs(3))
+                        .map_err(|error| std::io::Error::other(error.to_string()))?;
+                }
+                Ok(bytes.len())
+            }
+            fn flush(&mut self) -> std::io::Result<()> {
+                self.raw.flush()
+            }
+        }
+        let temp = tempdir().unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let definition = state
+            .techniques
+            .resolve_selection(Some(&["org.postmortem.linux.logs".into()]), "directory")
+            .unwrap()
+            .remove(0);
+        let (submitted, receipt) = mpsc::channel();
+        let (resume, gate) = mpsc::channel();
+        let captured = Arc::new(Mutex::new(Vec::new()));
+        let control = Arc::new(WorkerIoControl {
+            stopped: AtomicBool::new(false),
+            deadline: Instant::now() + Duration::from_secs(5),
+        });
+        let pipe = worker_pipe(
+            FinishBarrier {
+                raw: OpenOptions::new().write(true).open("/dev/null").unwrap(),
+                captured: captured.clone(),
+                submitted,
+                resume: gate,
+                finished: false,
+            },
+            control.clone(),
+        )
+        .unwrap();
+        let task = thread::spawn(move || {
+            write_protocol(
+                pipe,
+                &definition,
+                "flush-race",
+                &ProtocolStartConfig {
+                    values: serde_json::Map::new(),
+                    firefox_primary_password: None,
+                    chromium_safe_storage_password: None,
+                    chromium_master_key_hex: None,
+                    electron_safe_storage_password: None,
+                    electron_master_key_hex: None,
+                },
+                &[],
+            )
+        });
+        receipt.recv_timeout(Duration::from_secs(3)).unwrap();
+        // Model a child that consumed finish and exited before this final raw
+        // flush resumes. No protocol bytes remain buffered at this barrier.
+        control.stopped.store(true, Ordering::Release);
+        resume.send(()).unwrap();
+        task.join()
+            .unwrap()
+            .expect("successful finish must not become BrokenPipe at raw flush");
+        let frames: Vec<serde_json::Value> = captured
+            .lock()
+            .unwrap()
+            .split(|byte| *byte == b'\n')
+            .filter(|line| !line.is_empty())
+            .map(|line| serde_json::from_slice(line).unwrap())
+            .collect();
+        assert_eq!(frames.last().unwrap()["type"], "finish");
+        assert_eq!(frames.len(), 2);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn worker_lifecycle_partial_setup_failure_joins_and_reaps() {
+        use std::os::unix::process::CommandExt;
+        let temp = tempdir().unwrap();
+        let mut command = std::process::Command::new("/bin/sh");
+        command
+            .args(["-c", "sleep 10"])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+        let process = command.spawn().unwrap();
+        let mut worker = WorkerExecution::new(process, Instant::now() + Duration::from_secs(5));
+        let identity = TestDescendant::open(worker.id(), temp.path().join("partial")).unwrap();
+        let (done, completed) = mpsc::channel();
+        let began = Instant::now();
+        let result: AppResult<()> = (move || {
+            let stdout = worker_pipe(worker.stdout.take().unwrap(), worker.io.clone())?;
+            let (sender, receiver) = mpsc::sync_channel(PROTOCOL_QUEUE_FRAMES);
+            worker.receiver = Some(receiver);
+            worker.reader = Some(thread::spawn(move || {
+                let result = read_protocol(stdout, MAX_PROTOCOL_OUTPUT_BYTES, sender);
+                done.send(()).unwrap();
+                result
+            }));
+            Err(AppError::Unavailable(
+                "synthetic failure before remaining pipe tasks start".into(),
+            ))
+        })();
+        assert!(result.is_err());
+        completed.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(
+            identity.exited(),
+            "partial setup did not reap/terminate the owned worker"
+        );
+        assert!(began.elapsed() < Duration::from_secs(2));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worker_lifecycle_preflight_rejects_before_spawning() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = tempdir().unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let definition = state
+            .techniques
+            .resolve_selection(Some(&["org.postmortem.linux.logs".into()]), "directory")
+            .unwrap()
+            .remove(0);
+        let mut technique = scheduled_for_test(definition);
+        let marker = temp.path().join("spawned");
+        let executable = temp.path().join("worker");
+        fs::write(
+            &executable,
+            format!("#!/bin/sh\ntouch '{}'\n", marker.display()),
+        )
+        .unwrap();
+        fs::set_permissions(&executable, fs::Permissions::from_mode(0o700)).unwrap();
+        let invalid_root = temp.path().join("existing-root");
+        fs::create_dir(&invalid_root).unwrap();
+        assert!(
+            state
+                .ingest
+                .execute_technique(
+                    &source_for_test(),
+                    &mut technique,
+                    &executable,
+                    "preflight",
+                    &[],
+                    Some(invalid_root)
+                )
+                .is_err()
+        );
+        assert!(
+            !marker.exists(),
+            "invalid output-root preflight launched the worker"
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn worker_lifecycle_pipe_read_deadline_does_not_require_peer_eof() {
+        let (_held_peer, pipe) = std::os::unix::net::UnixStream::pair().unwrap();
+        let control = Arc::new(WorkerIoControl {
+            stopped: AtomicBool::new(false),
+            deadline: Instant::now() + Duration::from_millis(50),
+        });
+        let mut pipe = worker_pipe(pipe, control).unwrap();
+        let started = Instant::now();
+        assert_eq!(
+            pipe.read(&mut [0_u8; 1]).unwrap_err().kind(),
+            std::io::ErrorKind::TimedOut
+        );
+        assert!(started.elapsed() < Duration::from_secs(2));
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn worker_lifecycle_drop_interrupts_writer_held_by_escaped_descendant() {
+        use std::os::unix::process::CommandExt;
+        let temp = tempdir().unwrap();
+        let marker = temp.path().join("descendant");
+        let script = format!(
+            "import os,time,select\nmarker={}\nowner={}\npid=os.fork()\nif pid==0:\n os.setsid()\n ownerfd=os.pidfd_open(owner)\n monitor=select.poll();monitor.register(ownerfd,select.POLLIN)\n open(marker+'.tmp','w').write(str(os.getpid()))\n os.rename(marker+'.tmp',marker)\n while not os.path.exists(marker+'.stop'):\n  if monitor.poll(5): break\n os._exit(0)\nelse:\n os._exit(0)\n",
+            serde_json::to_string(&marker).unwrap(),
+            std::process::id()
+        );
+        let mut command = std::process::Command::new("/usr/bin/python3");
+        command
+            .args(["-c", &script])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .process_group(0);
+        let process = command.spawn().unwrap();
+        let mut worker = WorkerExecution::new(process, Instant::now() + Duration::from_secs(5));
+        let until = Instant::now() + Duration::from_secs(3);
+        while !marker.exists() {
+            assert!(Instant::now() < until, "descendant failed to start");
+            thread::sleep(Duration::from_millis(5));
+        }
+        let descendant = TestDescendant::open(
+            fs::read_to_string(&marker).unwrap().parse().unwrap(),
+            marker.clone(),
+        )
+        .unwrap();
+        fs::write(marker.with_extension("ack"), b"retained").unwrap();
+        let mut stdin = worker_pipe(worker.stdin.take().unwrap(), worker.io.clone()).unwrap();
+        let (entered, started) = mpsc::channel();
+        let (done, completed) = mpsc::channel();
+        worker.writer = Some(thread::spawn(move || {
+            stdin.write_all(b"x").map_err(AppError::Io)?;
+            entered.send(()).unwrap();
+            let result = stdin
+                .write_all(&vec![b'x'; 16 * 1024 * 1024])
+                .map_err(AppError::Io);
+            done.send(()).unwrap();
+            result
+        }));
+        started.recv_timeout(Duration::from_secs(1)).unwrap();
+        thread::sleep(Duration::from_millis(50));
+        assert!(matches!(
+            completed.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        let began = Instant::now();
+        drop(worker);
+        completed.recv_timeout(Duration::from_secs(1)).unwrap();
+        assert!(
+            began.elapsed() < Duration::from_secs(2),
+            "writer join waited for inherited stdin EOF"
+        );
+        drop(descendant);
+    }
+
+    #[test]
+    fn protocol_output_rejects_cumulative_overflow_and_malformed_frames() {
+        for (bytes, limit, message) in [
+            (b"{}\n{}\n".to_vec(), 5, "coordinator output limit"),
+            (b"not-json\n".to_vec(), 100, "invalid JSON"),
+            (
+                vec![b'x'; MAX_PROTOCOL_FRAME_BYTES as usize + 1],
+                MAX_PROTOCOL_OUTPUT_BYTES,
+                "protocol frame larger",
+            ),
+        ] {
+            let (sender, receiver) = mpsc::sync_channel(PROTOCOL_QUEUE_FRAMES);
+            let reader =
+                thread::spawn(move || read_protocol(std::io::Cursor::new(bytes), limit, sender));
+            let fatal = loop {
+                match receiver.recv_timeout(Duration::from_secs(5)).unwrap() {
+                    ProtocolRead::Fatal(message) => break message,
+                    ProtocolRead::Frame(_) => {}
+                    ProtocolRead::End => panic!("invalid stream was accepted"),
+                }
+            };
+            assert!(fatal.contains(message), "{fatal}");
+            drop(receiver);
+            reader.join().unwrap().unwrap();
+        }
+    }
+
+    #[test]
+    fn protocol_output_bounded_reader_unblocks_when_consumer_cancels() {
+        let (sender, receiver) = mpsc::sync_channel(PROTOCOL_QUEUE_FRAMES);
+        let (done, completion) = mpsc::channel();
+        let reader = thread::spawn(move || {
+            let result = read_protocol(
+                std::io::Cursor::new(b"{}\n".repeat(1_000)),
+                MAX_PROTOCOL_OUTPUT_BYTES,
+                sender,
+            );
+            done.send(result).unwrap();
+        });
+        assert!(matches!(
+            receiver.recv_timeout(Duration::from_secs(5)).unwrap(),
+            ProtocolRead::Frame(_)
+        ));
+        // The reader cannot finish while its bounded queue has no consumer.
+        assert!(matches!(
+            completion.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
+        drop(receiver);
+        completion
+            .recv_timeout(Duration::from_secs(5))
+            .expect("reader remained blocked after cancellation")
+            .unwrap();
+        reader.join().unwrap();
+    }
+
+    #[test]
+    fn artifact_validation_is_manifest_output_driven() {
+        let valid = json!({
+            "artifact": {
+                "type":"file.type",
+                "category":"data",
+                "attributes":{},
+                "provenance":{},
+                "sensitivity":"normal"
+            }
+        });
+        assert!(validate_artifact_payload(&valid, &["file.type".into()]).is_ok());
+        assert!(validate_artifact_payload(&valid, &["web.history".into()]).is_err());
+    }
+}

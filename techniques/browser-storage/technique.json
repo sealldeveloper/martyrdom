@@ -1,0 +1,126 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.browser.storage",
+  "name": "Browser Web Storage artifacts",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["postmortem-browser-storage"],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "webappsstore.sqlite",
+      "pathContains": "/Mozilla/Firefox/Profiles/",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "webappsstore.sqlite",
+      "pathContains": "/.mozilla/firefox/",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "webappsstore.sqlite",
+      "pathContains": "/Application Support/Firefox/Profiles/",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "localstorage.sqlite3",
+      "pathContains": "/Google/Chrome/",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "localstorage.sqlite3",
+      "pathContains": "/Microsoft/Edge/",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "localstorage.sqlite3",
+      "pathContains": "/BraveSoftware/Brave-Browser/",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "localstorage.sqlite3",
+      "pathContains": "/Chromium/",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "localstorage.sqlite3",
+      "pathContains": "/Vivaldi/",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "localstorage.sqlite3",
+      "pathContains": "/Opera Software/",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "localstorage.sqlite3",
+      "pathContains": "/WebKit/WebsiteData/LocalStorage/",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "LocalStorage.db",
+      "pathContains": "/Safari/LocalStorage/",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "extension": "localstorage",
+      "pathContains": "/Google/Chrome/",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "extension": "localstorage",
+      "pathContains": "/Microsoft/Edge/",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "extension": "localstorage",
+      "pathContains": "/BraveSoftware/Brave-Browser/",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "extension": "localstorage",
+      "pathContains": "/Chromium/",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "extension": "localstorage",
+      "pathContains": "/Vivaldi/",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "extension": "localstorage",
+      "pathContains": "/Opera Software/",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "extension": "localstorage",
+      "pathContains": "/Safari/LocalStorage/",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    }
+  ],
+  "outputs": ["web.storage"],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 900,
+    "maxOutputMb": 256
+  }
+}

@@ -1,0 +1,24 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<WLANProfile xmlns="http://www.microsoft.com/networking/WLAN/profile/v1">
+  <name>Fixture WiFi</name>
+  <SSIDConfig>
+    <SSID><hex>466978747572652057694669</hex><name>Fixture WiFi</name></SSID>
+  </SSIDConfig>
+  <connectionType>ESS</connectionType>
+  <connectionMode>auto</connectionMode>
+  <MSM>
+    <security>
+      <authEncryption>
+        <authentication>WPA2PSK</authentication>
+        <encryption>AES</encryption>
+        <useOneX>false</useOneX>
+      </authEncryption>
+      <sharedKey>
+        <keyType>passPhrase</keyType>
+        <protected>false</protected>
+        <keyMaterial>NEVER-EMIT-WLAN-SECRET</keyMaterial>
+      </sharedKey>
+    </security>
+  </MSM>
+  <MacRandomization><enableRandomization>true</enableRandomization><randomizationSeed>18446744073709551615</randomizationSeed></MacRandomization>
+</WLANProfile>

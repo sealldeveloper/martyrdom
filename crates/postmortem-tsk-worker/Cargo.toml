@@ -1,0 +1,37 @@
+[package]
+name = "postmortem-tsk-worker"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Versioned read-only source-worker boundary for Postmortem image and filesystem enumeration"
+
+[lib]
+name = "postmortem_tsk_worker"
+path = "src/lib.rs"
+
+[[bin]]
+name = "postmortem-tsk-worker"
+path = "src/main.rs"
+
+[features]
+default = []
+native-tsk = ["dep:libloading"]
+
+[dependencies]
+base64 = "0.22"
+crossbeam-channel = "0.5"
+hex = "0.4"
+libloading = { version = "0.8", optional = true }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+
+[dev-dependencies]
+assert_cmd = "2"
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

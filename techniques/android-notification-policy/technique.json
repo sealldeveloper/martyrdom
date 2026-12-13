@@ -1,0 +1,16 @@
+{
+  "protocol":"postmortem.plugin/v1",
+  "id":"org.postmortem.android.notification-policy",
+  "name":"Android stored notification policy",
+  "version":"0.1.0",
+  "license":"Apache-2.0",
+  "executable":["postmortem-android-notification-policy"],
+  "mode":"file",
+  "selectors":[
+    {"basename":"notification_policy.xml","pathContains":"/data/system/","caseSensitive":false,"maximumBytes":8388608},
+    {"basename":"notification_policy.xml","sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":false,"maximumBytes":8388608}
+  ],
+  "outputs":["mobile.notification_policy"],
+  "network":false,
+  "limits":{"memoryMb":512,"timeoutSeconds":900,"maxOutputMb":256}
+}

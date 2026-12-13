@@ -1,0 +1,39 @@
+[
+  {
+    "type": "web.history",
+    "category": "data",
+    "timestamp": "2001-01-01T00:00:00.250000Z",
+    "attributes": {
+      "url": "https://example.test/",
+      "title": "Example",
+      "history_item_id": 1,
+      "raw_cfabsolute_time": "0.25",
+      "timestamps": {
+        "visit": {
+          "raw": "0.25",
+          "sourceField": "history_visits.visit_time",
+          "epoch": "cocoa-2001",
+          "unit": "seconds",
+          "precision": "subsecond",
+          "timezone": "UTC",
+          "normalizedUtc": "2001-01-01T00:00:00.250000Z"
+        }
+      },
+      "visit_time": "2001-01-01T00:00:00.250000Z",
+      "load_successful": 1,
+      "http_non_get": 0,
+      "synthetic": 0,
+      "origin": 4,
+      "visit_count": 3,
+      "domain_expansion": "example.test",
+      "status_code": 200
+    },
+    "provenance": {
+      "table": "history_visits+history_items",
+      "rowid": 11,
+      "schema_version": 8,
+      "columns": ["visit_time", "load_successful", "http_non_get", "synthetic", "redirect_source", "redirect_destination", "origin", "url", "title", "visit_count", "domain_expansion", "status_code"]
+    },
+    "sensitivity": "private"
+  }
+]

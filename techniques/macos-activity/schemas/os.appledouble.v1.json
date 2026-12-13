@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://postmortem.local/schemas/os.appledouble.v1.json",
+  "title": "os.appledouble",
+  "description": "AppleDouble sidecar directory and optional Finder and resource fork metadata.",
+  "type": "object",
+  "required": ["target_name", "version", "entry_ids", "extended_attribute_count"],
+  "properties": {
+    "target_name": {"type": "string"},
+    "version": {"enum": [1, 2]},
+    "entry_ids": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {"type": "integer", "minimum": 2}
+    },
+    "extended_attribute_count": {"type": "integer", "minimum": 0},
+    "finder_info_offset": {"type": "integer", "minimum": 0},
+    "finder_info": {
+      "type": "object",
+      "required": ["flags", "label_color", "invisible", "alias", "extended_flags"],
+      "properties": {
+        "flags": {"type": "integer", "minimum": 0},
+        "label_color": {"type": "integer", "minimum": 0, "maximum": 7},
+        "invisible": {"type": "boolean"},
+        "alias": {"type": "boolean"},
+        "extended_flags": {"type": "integer", "minimum": 0},
+        "file_type": {"type": "string"},
+        "creator": {"type": "string"}
+      },
+      "additionalProperties": false
+    },
+    "resource_fork": {
+      "type": "object",
+      "required": ["offset", "length"],
+      "properties": {
+        "offset": {"type": "integer", "minimum": 0},
+        "length": {"type": "integer", "minimum": 0},
+        "data_offset": {"type": "integer", "minimum": 0},
+        "data_length": {"type": "integer", "minimum": 0},
+        "map_offset": {"type": "integer", "minimum": 0},
+        "map_length": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

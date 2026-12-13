@@ -1,0 +1,16 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "$id":"https://postmortem.local/schemas/os.registry_hive_backup.v1.json",
+  "type":"object","additionalProperties":false,
+  "required":["type","category","attributes","provenance","sensitivity"],
+  "properties":{
+    "type":{"const":"os.registry_hive_backup"},"category":{"const":"data"},
+    "timestamp":{"type":"string","format":"date-time"},"sensitivity":{"const":"internal"},
+    "attributes":{"type":"object","additionalProperties":false,"required":["role","role_confidence","role_score","structural_markers","size_bytes","records_seen","pair_context","header","secrets_emitted"],"properties":{
+      "role":{"enum":["SAM","SYSTEM","SECURITY","SOFTWARE","NTUSER","UNKNOWN"]},"role_confidence":{"enum":["structural","unknown"]},"role_score":{"$ref":"#/$defs/u64"},"structural_markers":{"type":"array","maxItems":32,"items":{"type":"string"}},"size_bytes":{"$ref":"#/$defs/u64"},"records_seen":{"$ref":"#/$defs/u64"},"pair_context":{"type":"string"},"secrets_emitted":{"const":false},
+      "header":{"type":"object","additionalProperties":false,"required":["primary_sequence","secondary_sequence","dirty","last_written_raw_filetime","major_version","minor_version","file_type","file_format","root_cell_offset","hbin_data_size","clustering_factor","stored_checksum","computed_checksum","checksum_matches"],"properties":{"primary_sequence":{"$ref":"#/$defs/u64"},"secondary_sequence":{"$ref":"#/$defs/u64"},"dirty":{"type":"boolean"},"last_written_raw_filetime":{"$ref":"#/$defs/u64"},"major_version":{"$ref":"#/$defs/u64"},"minor_version":{"$ref":"#/$defs/u64"},"file_type":{"$ref":"#/$defs/u64"},"file_format":{"$ref":"#/$defs/u64"},"root_cell_offset":{"$ref":"#/$defs/u64"},"hbin_data_size":{"$ref":"#/$defs/u64"},"clustering_factor":{"$ref":"#/$defs/u64"},"stored_checksum":{"$ref":"#/$defs/u64"},"computed_checksum":{"$ref":"#/$defs/u64"},"checksum_matches":{"type":"boolean"}}}
+    }},
+    "provenance":{"$ref":"#/$defs/provenance"}
+  },
+  "$defs":{"u64":{"type":"string","pattern":"^(0|[1-9][0-9]*)$"},"provenance":{"type":"object","required":["source","parser","parserVersion","format","locator","schemaVersion","byteOffset","byteLength"],"properties":{"source":{"type":"string"},"sourceObjectId":{},"parser":{"const":"org.postmortem.windows.registry-backups"},"parserVersion":{"type":"string"},"format":{"const":"windows-registry-hive"},"locator":{"type":"string"},"schemaVersion":{"const":"os.registry_hive_backup/v1"},"byteOffset":{"const":0},"byteLength":{"type":"integer","minimum":4096,"maximum":4096}}}}
+}

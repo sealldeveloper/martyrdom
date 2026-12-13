@@ -1,0 +1,4 @@
+SHELL=/bin/sh
+PATH=/usr/bin:/bin
+1 5 fixture.daily /tmp/fixture-daily.sh
+@monthly 10 fixture.monthly /opt/fixture/monthly

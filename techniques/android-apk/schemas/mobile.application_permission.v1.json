@@ -1,0 +1,1 @@
+{"$schema":"https://json-schema.org/draft/2020-12/schema","title":"Android declared permission","type":"object","required":["package_name","permission","dangerous_or_sensitive"],"properties":{"package_name":{"type":"string"},"permission":{"type":"string"},"max_sdk":{"type":["string","null"]},"dangerous_or_sensitive":{"type":"boolean"}}}

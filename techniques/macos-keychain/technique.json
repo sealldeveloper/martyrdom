@@ -1,0 +1,16 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.macos.keychain",
+  "name": "macOS Keychain Inventory",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["postmortem-macos-keychain"],
+  "mode": "file",
+  "selectors": [
+    {"basename":"keychain-2.db","pathContains":"/Library/Keychains/","caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"keychain-2.db","sourceRootOnly":true,"sourceRootMaxDepth":3,"caseSensitive":false,"maximumBytes":1073741824}
+  ],
+  "outputs": ["os.keychain_item","os.certificate","os.cryptographic_key"],
+  "network": false,
+  "limits": {"memoryMb":512,"timeoutSeconds":900,"maxOutputMb":256}
+}

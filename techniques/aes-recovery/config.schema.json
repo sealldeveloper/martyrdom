@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://postmortem.invalid/schemas/aes-recovery-config.json",
+  "title": "AES recovery worker configuration",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["key", "iv", "outputDirectory"],
+  "properties": {
+    "mode": {"const": "CBC", "default": "CBC"},
+    "padding": {"const": "PKCS7", "default": "PKCS7"},
+    "key": {"$ref": "#/$defs/secretBytes"},
+    "iv": {"$ref": "#/$defs/secretBytes"},
+    "outputDirectory": {"type": "string", "minLength": 1},
+    "outputName": {"type": "string", "minLength": 1, "maxLength": 255},
+    "maxInputBytes": {"type": "integer", "minimum": 16, "maximum": 2147483648, "default": 536870912},
+    "maxOutputBytes": {"type": "integer", "minimum": 1, "maximum": 2147483648, "default": 536870912},
+    "expectedPlaintextSha256": {"type": "string", "pattern": "^[0-9A-Fa-f]{64}$"}
+  },
+  "$defs": {
+    "secretBytes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["encoding", "value"],
+      "properties": {
+        "encoding": {"enum": ["hex", "base64", "utf8"]},
+        "value": {"type": "string", "minLength": 1}
+      }
+    }
+  }
+}

@@ -1,0 +1,36 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.windows.defender",
+  "name": "Microsoft Defender Logs",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["postmortem-windows-defender"],
+  "mode": "file",
+  "selectors": [
+    {
+      "basenamePrefix": "MPLog-",
+      "extension": "log",
+      "pathContains": "/ProgramData/Microsoft/Windows Defender/Support/",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basenamePrefix": "MPDetection-",
+      "extension": "log",
+      "pathContains": "/ProgramData/Microsoft/Windows Defender/Support/",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    }
+  ],
+  "outputs": [
+    "analysis.malware_finding",
+    "os.security_product_event",
+    "analysis.scan_event"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 128,
+    "timeoutSeconds": 120,
+    "maxOutputMb": 64
+  }
+}

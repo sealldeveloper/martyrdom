@@ -1,0 +1,16 @@
+[package]
+name = "postmortem-android-notification-policy"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+postmortem-android-analyzer = { path = "../android-analyzer" }
+
+[dev-dependencies]
+libc = "0.2"
+serde_json = "1"
+tempfile = "3"
+
+[workspace]

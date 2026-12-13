@@ -1,0 +1,6 @@
+{
+  "artifactType": "os.search_index_item",
+  "requiredAttributes": ["platform", "evidence_kind", "work_id", "omitted_private_properties", "decoding_policy"],
+  "privacy": "Indexed body text and non-allowlisted properties are excluded",
+  "timestamp": "Windows FILETIME retained as unsigned decimal and normalized to UTC"
+}

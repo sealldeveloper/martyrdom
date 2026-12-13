@@ -1,0 +1,19 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.windows.shell",
+  "name": "Windows Shell Evidence",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["postmortem-windows-shell"],
+  "mode": "file",
+  "selectors": [
+    {"extension":"lnk","pathContainsAny":["/Users/","/Documents and Settings/","/ProgramData/","/Windows/"],"caseSensitive":false,"maximumBytes":67108864},
+    {"extension":"automaticDestinations-ms","pathContains":"/Recent/AutomaticDestinations/","caseSensitive":false,"maximumBytes":536870912},
+    {"extension":"customDestinations-ms","pathContains":"/Recent/CustomDestinations/","caseSensitive":false,"maximumBytes":536870912},
+    {"basename":"NTUSER.DAT","pathContainsAny":["/Users/","/Documents and Settings/"],"caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"UsrClass.dat","pathContainsAny":["/Users/","/Documents and Settings/"],"caseSensitive":false,"maximumBytes":1073741824}
+  ],
+  "outputs": ["os.shortcut", "os.jump_list", "os.folder_access"],
+  "network": false,
+  "limits": {"memoryMb":512,"timeoutSeconds":900,"maxOutputMb":256}
+}

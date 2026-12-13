@@ -1,0 +1,56 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.windows.usage",
+  "name": "Windows Resource Usage, Timeline and Server User Access Logging",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["postmortem-windows-usage"],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "mdb",
+      "pathContains": "Windows/System32/LogFiles/SUM/",
+      "caseSensitive": false,
+      "maximumBytes": 4294967296
+    },
+    {
+      "basename": "SRUDB.dat",
+      "pathContains": "Windows/System32/sru/",
+      "caseSensitive": false,
+      "maximumBytes": 4294967296
+    },
+    {
+      "basename": "ActivitiesCache.db",
+      "pathContains": "AppData/Local/ConnectedDevicesPlatform/",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "SRUDB.dat",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 2,
+      "caseSensitive": false,
+      "maximumBytes": 4294967296
+    },
+    {
+      "basename": "ActivitiesCache.db",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    }
+  ],
+  "outputs": [
+    "os.user_access_logging",
+    "os.resource_usage",
+    "os.timeline_activity",
+    "os.network_usage",
+    "os.application_usage"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 900,
+    "maxOutputMb": 512
+  }
+}

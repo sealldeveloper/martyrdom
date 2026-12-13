@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://postmortem.local/schemas/os.webkit_origin.v1.json",
+  "title": "os.webkit_origin",
+  "description": "WebKit observed domain metadata, not proof of a visit.",
+  "type": "object",
+  "required": ["domain"],
+  "properties": {
+    "domain": {"type": "string"},
+    "app": {"type": "string"},
+    "data_records_removed": {"type": "integer", "minimum": 0},
+    "timestamps": {
+      "type": "object",
+      "properties": {
+        "last_seen": {
+          "type": "object",
+          "required": ["raw", "sourceField", "epoch", "unit", "timezone", "normalizedUtc"],
+          "properties": {
+            "raw": {"type": "string"},
+            "sourceField": {"const": "lastSeen"},
+            "epoch": {"const": "unix"},
+            "unit": {"const": "seconds"},
+            "timezone": {"const": "UTC"},
+            "normalizedUtc": {"type": "string"}
+          },
+          "additionalProperties": false
+        },
+        "last_interaction": {
+          "type": "object",
+          "required": ["raw", "sourceField", "epoch", "unit", "timezone", "normalizedUtc"],
+          "properties": {
+            "raw": {"type": "string"},
+            "sourceField": {"const": "mostRecentUserInteractionTime"},
+            "epoch": {"const": "unix"},
+            "unit": {"const": "seconds"},
+            "timezone": {"const": "UTC"},
+            "normalizedUtc": {"type": "string"}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+    }
+  },
+  "additionalProperties": false
+}

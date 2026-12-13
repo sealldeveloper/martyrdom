@@ -1,0 +1,17 @@
+[
+  {
+    "type": "web.top_site",
+    "category": "data",
+    "attributes": {
+      "url": "https://top.test/",
+      "title": "Top"
+    },
+    "provenance": {
+      "table": "TopSites.plist/TopSites",
+      "rowid": 1,
+      "schema_version": 0,
+      "columns": ["TopSiteTitle", "TopSiteURLString"]
+    },
+    "sensitivity": "private"
+  }
+]

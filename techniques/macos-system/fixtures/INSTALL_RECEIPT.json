@@ -1,0 +1,7 @@
+{
+  "source": {"tap": "homebrew/core", "path": "Formula/e/example.rb"},
+  "installed_as_dependency": false,
+  "installed_on_request": true,
+  "poured_from_bottle": true,
+  "time": 1710000000
+}

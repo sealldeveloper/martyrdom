@@ -1,0 +1,14 @@
+Package: fixture-router
+Version: 1.2.3-1
+Architecture: x86_64
+Status: install ok installed
+Installed-Time: 1700000000
+Depends: libc,
+ libubox
+Description: PRIVATE_DESCRIPTION_SENTINEL
+ deliberately not emitted
+
+Package: fixture-removed
+Version: 0.1
+Status: deinstall ok config-files
+

@@ -1,0 +1,10 @@
+<?xml version="1.0"?>
+<gpx xmlns="http://www.topografix.com/GPX/1/0" version="1.0" creator="Legacy GPS">
+  <wpt lat="51.5007" lon="-0.1246">
+    <ele>18.2</ele>
+    <time>2020-06-01T12:30:45Z</time>
+    <name>Westminster</name>
+    <speed>1.5</speed>
+    <course>90</course>
+  </wpt>
+</gpx>

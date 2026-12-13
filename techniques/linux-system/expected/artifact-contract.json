@@ -1,0 +1,46 @@
+{
+  "technique": "org.postmortem.linux.system",
+  "version": "0.1.0",
+  "artifactTypes": [
+    "analysis.unusual_startup_location",
+    "linux.desktop_launcher",
+    "linux.gtk_bookmark",
+    "linux.mime_association",
+    "linux.recent_document",
+    "linux.thumbnail",
+    "linux.trash_info",
+    "network.interface",
+    "os.account",
+    "os.account_membership",
+    "os.account_realm",
+    "os.autorun_entry",
+    "os.host_identity",
+    "os.installed_application",
+    "os.scheduled_task",
+    "os.service",
+    "os.shell_history",
+    "os.system_info",
+    "os.user_profile",
+    "os.volume_mount"
+  ],
+  "installedApplicationPathContract": {
+    "required": ["evidence_path", "installation_paths", "executable_paths", "path_evidence_sources", "path_resolution"],
+    "emptyPathMeaning": "The selected package evidence did not contain an installed-file list; no path is invented.",
+    "evidenceBackedManagers": ["dpkg .list", "rpmdb.sqlite header file lists", "pacman files", "apk installed F/R records", "snap.yaml source deployment", "Flatpak deployment metadata source path"]
+  },
+  "secretContract": {
+    "shadowPasswordHashesEmitted": false,
+    "networkPasswordsEmitted": false,
+    "containerEnvironmentEmitted": false,
+    "credentialLikeCommands": "redacted"
+  },
+  "timestampContract": {
+    "topLevel": "normalized UTC RFC3339 only",
+    "raw": "string attributes",
+    "integerCounters": "decimal strings"
+  },
+  "unusualStartupContract": {
+    "classification": "neutral location-only review signal",
+    "maliciousnessAsserted": false
+  }
+}

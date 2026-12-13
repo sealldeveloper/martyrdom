@@ -1,0 +1,1 @@
+<?xml version="1.0"?><!DOCTYPE xbel [<!ENTITY xxe SYSTEM "file:///etc/passwd">]><xbel><bookmark href="&xxe;"/></xbel>

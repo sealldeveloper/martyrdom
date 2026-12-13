@@ -1,0 +1,179 @@
+use std::{collections::BTreeMap, path::PathBuf};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+use thiserror::Error;
+
+pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
+pub const HARD_MAX_INPUT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+pub const HARD_MAX_ARTIFACTS: u64 = 1_000_000;
+pub const HARD_MAX_METADATA_BYTES: u64 = 8 * 1024 * 1024;
+pub const HARD_MAX_KEY_BYTES: usize = 16 * 1024;
+pub const HARD_MAX_HTTP_METADATA_BYTES: usize = 512 * 1024;
+pub const HARD_MAX_ELEMENT_PAIRS: usize = 2_048;
+pub const HARD_MAX_SQL_COLUMNS: usize = 256;
+
+#[derive(Debug, Clone, Deserialize)]
+pub struct InputMessage {
+    pub input_id: String,
+    #[serde(default)]
+    pub object_id: Option<Value>,
+    pub staged_path: PathBuf,
+    #[serde(default)]
+    pub companions: Vec<PathBuf>,
+    #[serde(default)]
+    pub metadata: Map<String, Value>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Artifact {
+    #[serde(rename = "type")]
+    pub artifact_type: String,
+    pub category: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<String>,
+    pub attributes: Map<String, Value>,
+    pub provenance: Provenance,
+    pub sensitivity: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct RelatedProvenance {
+    pub source: String,
+    pub role: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub length: Option<u64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq)]
+pub struct Provenance {
+    pub source: String,
+    pub format: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub offset: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub length: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub table: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rowid: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub schema_version: Option<i64>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub fields: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub related: Vec<RelatedProvenance>,
+    pub parser: String,
+    pub parser_version: String,
+}
+
+#[derive(Debug, Clone, Serialize, PartialEq, Eq)]
+pub struct Warning {
+    pub code: String,
+    pub message: String,
+}
+
+#[derive(Debug, Clone, Copy)]
+pub struct ParseConfig {
+    pub max_artifacts: u64,
+    pub max_input_bytes: u64,
+    pub max_metadata_bytes: u64,
+    pub progress_interval: u64,
+}
+
+impl Default for ParseConfig {
+    fn default() -> Self {
+        Self {
+            max_artifacts: 250_000,
+            max_input_bytes: HARD_MAX_INPUT_BYTES,
+            max_metadata_bytes: HARD_MAX_METADATA_BYTES,
+            progress_interval: 1_000,
+        }
+    }
+}
+
+impl ParseConfig {
+    pub fn from_json(value: &Value) -> Self {
+        let mut config = Self::default();
+        if let Some(value) = value.get("maxArtifacts").and_then(Value::as_u64) {
+            config.max_artifacts = value.clamp(1, HARD_MAX_ARTIFACTS);
+        }
+        if let Some(value) = value.get("maxInputBytes").and_then(Value::as_u64) {
+            config.max_input_bytes = value.clamp(1, HARD_MAX_INPUT_BYTES);
+        }
+        if let Some(value) = value.get("maxMetadataBytes").and_then(Value::as_u64) {
+            config.max_metadata_bytes = value.clamp(1, HARD_MAX_METADATA_BYTES);
+        }
+        if let Some(value) = value.get("progressInterval").and_then(Value::as_u64) {
+            config.progress_interval = value.clamp(1, 100_000);
+        }
+        config
+    }
+}
+
+#[derive(Debug, Default, Clone, Serialize, PartialEq, Eq)]
+pub struct ParseStats {
+    pub artifacts: u64,
+    pub warnings: u64,
+    pub formats: BTreeMap<String, u64>,
+    pub cancelled: bool,
+}
+
+impl ParseStats {
+    pub fn record(&mut self, format: &str) {
+        self.artifacts += 1;
+        *self.formats.entry(format.to_owned()).or_default() += 1;
+    }
+}
+
+#[derive(Debug, Error)]
+pub enum PluginError {
+    #[error("input was cancelled")]
+    Cancelled,
+    #[error("unsupported staged input: {0}")]
+    UnsupportedInput(String),
+    #[error("input exceeds configured byte limit ({actual} > {limit})")]
+    InputTooLarge { actual: u64, limit: u64 },
+    #[error("metadata exceeds configured byte limit ({actual} > {limit})")]
+    MetadataTooLarge { actual: u64, limit: u64 },
+    #[error("artifact limit reached ({0})")]
+    ArtifactLimit(u64),
+    #[error("output byte limit reached ({0})")]
+    OutputLimit(u64),
+    #[error("invalid protocol message: {0}")]
+    Protocol(String),
+    #[error("corrupt or unsupported cache input: {0}")]
+    CorruptInput(String),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("SQLite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+    #[error("JSON error: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+impl PluginError {
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Cancelled => "CANCELLED",
+            Self::UnsupportedInput(_) => "UNSUPPORTED_INPUT",
+            Self::InputTooLarge { .. } => "INPUT_TOO_LARGE",
+            Self::MetadataTooLarge { .. } => "METADATA_TOO_LARGE",
+            Self::ArtifactLimit(_) => "ARTIFACT_LIMIT",
+            Self::OutputLimit(_) => "OUTPUT_LIMIT",
+            Self::Protocol(_) => "PROTOCOL_ERROR",
+            Self::CorruptInput(_) => "CORRUPT_OR_UNSUPPORTED_CACHE",
+            Self::Io(_) => "IO_ERROR",
+            Self::Sqlite(_) => "SQLITE_ERROR",
+            Self::Json(_) => "JSON_ERROR",
+        }
+    }
+
+    pub fn recoverable(&self) -> bool {
+        !matches!(self, Self::Protocol(_))
+    }
+}

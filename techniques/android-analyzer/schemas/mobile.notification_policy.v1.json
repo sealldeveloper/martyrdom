@@ -1,0 +1,45 @@
+{
+ "$schema":"https://json-schema.org/draft/2020-12/schema",
+ "title":"Stored Android notification configuration v1 (ABX only)",
+ "type":"object","additionalProperties":false,
+ "required":["type","category","attributes","provenance","sensitivity"],
+ "properties":{
+  "type":{"const":"mobile.notification_policy"},"category":{"const":"mobile"},"sensitivity":{"const":"sensitive"},"timestamp":{"type":"null"},
+  "attributes":{
+   "type":"object","additionalProperties":false,
+   "required":["schema_version","platform","record_kind","analysis_basis","title","value","source_node_path","settings_raw","package_name","package_uid_raw","component_class","record_key_sha256","package_record_key_sha256","channel_id_hash_only_sha256","group_id_hash_only_sha256","rule_id_hash_only_sha256","identifier_handling","join_scope","selected_attribute_count","unselected_attribute_count","omission_policy","runtime_effectiveness","notification_delivery","installation_state","numeric_semantics","source_path","staged_companion_count"],
+   "properties":{
+    "schema_version":{"const":"1.0.0"},"platform":{"const":"android"},"record_kind":{"enum":["global_allow","global_disallow","dnd_channel_state","automatic_rule","lockscreen","package","channel","channel_group"]},"analysis_basis":{"const":"stored_configuration"},
+    "title":{"type":"string","maxLength":128,"pattern":"^Stored Android notification configuration: [a-z_]+$"},"value":{"type":"string","maxLength":255},
+    "source_node_path":{"enum":["/notification-policy/zen/allow","/notification-policy/zen/disallow","/notification-policy/zen/state","/notification-policy/zen/automatic","/notification-policy/allow-secure-notifications-on-lockscreen","/notification-policy/ranking/package","/notification-policy/ranking/package/channel","/notification-policy/ranking/package/channelGroup"]},
+    "settings_raw":{
+     "type":"object","maxProperties":32,
+     "propertyNames":{"enum":["calls","repeatCallers","messages","reminders","events","callsFrom","messagesFrom","alarms","media","system","convos","convosFrom","priorityChannelsAllowed","visualEffects","areChannelsBypassingDnd","enabled","zen","creationTime","icon","state","source","flags","showFullScreenIntent","showLights","shoePeek","showStatusBarIcons","showBadges","showAmbient","showNotificationList","modified","userInvokable","type","userModifiedFields","policyUserModifiedFields","zdeUserModifiedFields","value","show_badge","app_user_locked_fields","sent_invalid_msg","sent_valid_msg","user_demote_msg_app","sent_valid_bubble","uid","importance","usage","content_type","orig_imp","lights","light_color","vibration_enabled","fgservice","blockable_system","blocked","locked"]},
+     "additionalProperties":{"$ref":"#/$defs/raw"}
+    },
+    "package_name":{"type":["string","null"],"maxLength":255,"pattern":"^(android|[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+)$"},
+    "package_uid_raw":{"oneOf":[{"type":"null"},{"$ref":"#/$defs/raw"}]},
+    "component_class":{"type":["string","null"],"maxLength":512,"pattern":"^(android|[A-Za-z_][A-Za-z0-9_]*(\\.[A-Za-z_][A-Za-z0-9_]*)+)/\\.?[A-Za-z_$][A-Za-z0-9_$]*(\\.[A-Za-z_$][A-Za-z0-9_$]*)*$"},
+    "record_key_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"package_record_key_sha256":{"$ref":"#/$defs/hash"},"channel_id_hash_only_sha256":{"$ref":"#/$defs/hash"},"group_id_hash_only_sha256":{"$ref":"#/$defs/hash"},"rule_id_hash_only_sha256":{"$ref":"#/$defs/hash"},
+    "identifier_handling":{"type":"object","additionalProperties":false,"required":["package_name","component_class","channel_id","group_id","rule_id"],"properties":{"package_name":{"$ref":"#/$defs/handling"},"component_class":{"$ref":"#/$defs/handling"},"channel_id":{"$ref":"#/$defs/handling"},"group_id":{"$ref":"#/$defs/handling"},"rule_id":{"$ref":"#/$defs/handling"}}},
+    "join_scope":{"const":"input_id+source_path+source_object_id+source_sha256+package_node; not cross-source or cross-run identity"},
+    "selected_attribute_count":{"type":"integer","minimum":0,"maximum":256},"unselected_attribute_count":{"type":"integer","minimum":0,"maximum":256},
+    "omission_policy":{"const":"arbitrary labels, descriptions, rule text, condition/sound URIs, contact-like identifiers, notification text and unknown values omitted; only validated package/component identifiers retained; arbitrary join IDs hash-only"},
+    "runtime_effectiveness":{"const":"not_established"},"notification_delivery":{"const":"not_established"},"installation_state":{"const":"not_established"},
+    "numeric_semantics":{"const":"observed wire-typed decimal strings/booleans; no defaults, enum interpretation, epoch or effectiveness inference"},
+    "source_path":{"type":"string","maxLength":4096},"staged_companion_count":{"const":0},"source_object_id":{"type":["string","integer","null"],"maxLength":1024,"minimum":0},
+    "android_user_id":{"$ref":"#/$defs/context"},"androidUserId":{"$ref":"#/$defs/context"},"device_id":{"$ref":"#/$defs/context"},"deviceId":{"$ref":"#/$defs/context"}
+   }
+  },
+  "provenance":{
+   "type":"object","additionalProperties":false,"required":["source","table","rowid","parser","parser_version","format","byte_offset","byte_length","source_sha256"],
+   "properties":{"source":{"type":"string","maxLength":4096},"table":{"const":"notification-policy"},"rowid":{"type":"integer","minimum":1,"maximum":10000},"parser":{"const":"org.postmortem.android.core"},"parser_version":{"const":"0.1.0"},"format":{"const":"android_abx_v0"},"byte_offset":{"type":"integer","minimum":5,"maximum":8388608},"byte_length":{"type":"integer","minimum":1,"maximum":8388608},"source_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}
+  }
+ },
+ "$defs":{
+  "hash":{"type":["string","null"],"pattern":"^[0-9a-f]{64}$"},
+  "handling":{"enum":["not_applicable","absent","validated_identifier_retained","invalid_identifier_omitted","arbitrary_identifier_hash_only"]},
+  "context":{"type":["string","integer"],"maxLength":256},
+  "raw":{"oneOf":[{"type":"object","additionalProperties":false,"required":["wire_type","value"],"properties":{"wire_type":{"const":"boolean"},"value":{"type":"boolean"}}},{"type":"object","additionalProperties":false,"required":["wire_type","value"],"properties":{"wire_type":{"enum":["int32","int32_hex","int64","int64_hex"]},"value":{"type":"string","maxLength":20,"pattern":"^-?(0|[1-9][0-9]{0,18})$"}}}]}
+ }
+}

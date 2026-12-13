@@ -1,0 +1,27 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.windows.registry-backups",
+  "name": "Windows Registry Backup Inventory",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["postmortem-windows-registry-backups"],
+  "mode": "file",
+  "selectors": [
+    {"extension":"bak","caseSensitive":false,"maximumBytes":1073741824},
+    {"extension":"hiv","caseSensitive":false,"maximumBytes":1073741824},
+    {"extension":"hive","caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"SAM","sourceRootOnly":true,"sourceRootMaxDepth":4,"caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"SYSTEM","sourceRootOnly":true,"sourceRootMaxDepth":4,"caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"SECURITY","sourceRootOnly":true,"sourceRootMaxDepth":4,"caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"SOFTWARE","sourceRootOnly":true,"sourceRootMaxDepth":4,"caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"NTUSER.DAT","sourceRootOnly":true,"sourceRootMaxDepth":4,"caseSensitive":false,"maximumBytes":1073741824}
+  ],
+  "outputs": [
+    "os.registry_hive_backup",
+    "os.offline_account",
+    "security.boot_key_material",
+    "security.password_hash_material"
+  ],
+  "network": false,
+  "limits": {"memoryMb":512,"timeoutSeconds":900,"maxOutputMb":128}
+}

@@ -1,0 +1,60 @@
+[
+  {
+    "type": "web.cookie",
+    "category": "data",
+    "timestamp": "2023-03-08T20:26:40.000000Z",
+    "attributes": {
+      "domain": ".example.test",
+      "name": "sid",
+      "path": "/",
+      "value": "secret-value",
+      "value_present": true,
+      "value_length": 12,
+      "raw_flags": "5",
+      "is_secure": true,
+      "is_http_only": true,
+      "raw_expiry_cfabsolute_time": "800000000",
+      "raw_creation_cfabsolute_time": "700000000",
+      "timestamps": {
+        "expiry": {
+          "raw": "800000000",
+          "sourceField": "Cookies.binarycookies/page[0]/record@16.expiry",
+          "epoch": "cocoa-2001",
+          "unit": "seconds",
+          "precision": "second",
+          "timezone": "UTC",
+          "normalizedUtc": "2026-05-09T06:13:20.000000Z"
+        },
+        "creation": {
+          "raw": "700000000",
+          "sourceField": "Cookies.binarycookies/page[0]/record@16.creation",
+          "epoch": "cocoa-2001",
+          "unit": "seconds",
+          "precision": "second",
+          "timezone": "UTC",
+          "normalizedUtc": "2023-03-08T20:26:40.000000Z"
+        }
+      },
+      "expires_at": "2026-05-09T06:13:20.000000Z",
+      "page_index": 0,
+      "page_cookie_index": 0,
+      "cookie_offset": 16,
+      "record_size": 89
+    },
+    "provenance": {
+      "table": "Cookies.binarycookies/page[0]",
+      "rowid": 1,
+      "schema_version": 1,
+      "columns": [
+        "domain",
+        "name",
+        "path",
+        "value",
+        "flags",
+        "expiry",
+        "creation"
+      ]
+    },
+    "sensitivity": "secret"
+  }
+]

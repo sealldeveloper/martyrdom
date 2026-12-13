@@ -1,0 +1,8 @@
+# Synthetic configuration, not effective policy
+config zone
+ option name 'lab'
+ list network 'lan'
+ option input 'REJECT'
+ option output 'ACCEPT'
+ option forward 'REJECT'
+ option unknown_private 'PRIVATE_FIREWALL_SENTINEL'

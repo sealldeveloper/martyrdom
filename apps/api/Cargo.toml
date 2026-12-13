@@ -1,0 +1,130 @@
+[package]
+name = "postmortem-api"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "High-performance local forensic indexing API for Martyrdom"
+
+[lib]
+name = "postmortem_api"
+path = "src/lib.rs"
+
+[[bin]]
+name = "postmortem-api"
+path = "src/main.rs"
+required-features = ["http"]
+
+# HTTP integration suites remain available under the default feature, while
+# native-only checks can cover all targets with HTTP disabled.
+[[test]]
+name = "api"
+required-features = ["http"]
+
+[[test]]
+name = "bootstrap_scaling"
+required-features = ["http"]
+
+[[test]]
+name = "case_lifecycle"
+required-features = ["http"]
+
+[[test]]
+name = "case_portability"
+required-features = ["http"]
+
+[[test]]
+name = "deletion"
+required-features = ["http"]
+
+[[test]]
+name = "empty_case"
+required-features = ["http"]
+
+[[test]]
+name = "evidence_access"
+required-features = ["http"]
+
+[[test]]
+name = "linux_logs_output"
+required-features = ["http"]
+
+[[test]]
+name = "native_analysis"
+required-features = ["http"]
+
+[[test]]
+name = "native_case_update"
+required-features = ["http"]
+
+[[test]]
+name = "native_artifact_facets"
+required-features = ["http"]
+
+[[test]]
+name = "native_portability"
+required-features = ["http"]
+
+[[test]]
+name = "outbox_integration"
+required-features = ["http"]
+
+[[test]]
+name = "vmdk_representation"
+required-features = ["http"]
+
+[features]
+default = ["http"]
+http = [
+    "dep:async-stream",
+    "dep:axum",
+    "dep:futures-util",
+    "dep:tower-http",
+    "dep:tracing-subscriber",
+]
+
+[dependencies]
+flate2 = "1"
+async-stream = { version = "0.3", optional = true }
+async-trait = "0.1"
+axum = { version = "0.8", features = ["http2", "json", "macros"], optional = true }
+base64 = "0.22"
+chrono = { version = "0.4", features = ["serde"] }
+# Startup migrations use json_extract_string even for an empty, offline workspace.
+duckdb = { version = "1.20001.0", features = ["bundled", "json"] }
+futures-util = { version = "0.3", optional = true }
+getrandom = "0.3"
+image = { version = "0.25", default-features = false, features = ["gif", "ico", "jpeg", "png", "webp"] }
+libc = "0.2"
+mime_guess = "2"
+# notatin 1.0.1 permits nom >=6 but uses nom 7's callable-parser API.
+# Keep the API dependency graph from resolving its transitive parser to nom 8.
+nom = "=7.1.3"
+postmortem-accounts = { path = "../../crates/postmortem-accounts" }
+postmortem-core = { path = "../../crates/postmortem-core" }
+postmortem-deleted-file-recovery = { path = "../../techniques/deleted-file-recovery" }
+postmortem-evidence = { path = "../../crates/postmortem-evidence" }
+postmortem-outbox = { path = "../../crates/postmortem-outbox" }
+postmortem-registry-view = { path = "../../crates/postmortem-registry-view" }
+postmortem-source-summary = { path = "../../crates/postmortem-source-summary" }
+rusqlite = { version = "0.43", features = ["bundled", "chrono"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tokio = { version = "1", features = ["full"] }
+tower-http = { version = "0.6", features = ["catch-panic", "compression-gzip", "cors", "request-id", "trace"], optional = true }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"], optional = true }
+ulid = { version = "1", features = ["serde", "uuid"] }
+uuid = { version = "1", features = ["serde", "v4"] }
+zeroize = "1"
+
+[dev-dependencies]
+http-body-util = "0.1"
+tempfile = "3"
+tower = { version = "0.5", features = ["util"] }
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true

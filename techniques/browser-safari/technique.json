@@ -1,0 +1,56 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.browser.safari",
+  "name": "Safari browser artifacts",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["postmortem-browser-safari"],
+  "mode": "file",
+  "selectors": [
+    { "basename": "History.db", "pathContainsAny": ["/Library/Safari/", "/Library/Containers/com.apple.Safari/Data/Library/Safari/", "/MobileSafari/"], "caseSensitive": false, "maximumBytes": 4294967296 },
+    { "basename": "Bookmarks.plist", "pathContainsAny": ["/Library/Safari/", "/Library/Containers/com.apple.Safari/Data/Library/Safari/", "/MobileSafari/"], "caseSensitive": false, "maximumBytes": 268435456 },
+    { "basename": "Downloads.plist", "pathContainsAny": ["/Library/Safari/", "/Library/Containers/com.apple.Safari/Data/Library/Safari/", "/MobileSafari/"], "caseSensitive": false, "maximumBytes": 268435456 },
+    { "basename": "Cookies.binarycookies", "pathContainsAny": ["/Library/Cookies/", "/Library/Safari/", "/Library/Containers/com.apple.Safari/Data/Library/Cookies/", "/MobileSafari/"], "caseSensitive": false, "maximumBytes": 4294967296 },
+    { "basename": "TopSites.plist", "pathContainsAny": ["/Library/Safari/", "/Library/Containers/com.apple.Safari/Data/Library/Safari/", "/MobileSafari/"], "caseSensitive": false, "maximumBytes": 268435456 },
+    { "basename": "FrequentlyVisitedSites.plist", "pathContainsAny": ["/Library/Safari/", "/Library/Containers/com.apple.Safari/Data/Library/Safari/", "/MobileSafari/"], "caseSensitive": false, "maximumBytes": 268435456 },
+    { "basename": "LastSession.plist", "pathContainsAny": ["/Library/Safari/", "/Library/Containers/com.apple.Safari/Data/Library/Safari/", "/MobileSafari/"], "caseSensitive": false, "maximumBytes": 268435456 },
+    { "basename": "RecentlyClosedTabs.plist", "pathContainsAny": ["/Library/Safari/", "/Library/Containers/com.apple.Safari/Data/Library/Safari/", "/MobileSafari/"], "caseSensitive": false, "maximumBytes": 268435456 },
+    { "basename": "BrowserState.db", "pathContainsAny": ["/Library/Safari/", "/Library/Containers/com.apple.Safari/Data/Library/Safari/", "/MobileSafari/"], "caseSensitive": false, "maximumBytes": 4294967296 },
+    { "basename": "SafariTabs.db", "pathContainsAny": ["/Library/Safari/", "/Library/Containers/com.apple.Safari/Data/Library/Safari/", "/MobileSafari/"], "caseSensitive": false, "maximumBytes": 4294967296 },
+    { "basename": "CloudTabs.db", "pathContainsAny": ["/Library/Safari/", "/Library/Containers/com.apple.Safari/Data/Library/Safari/", "/MobileSafari/"], "caseSensitive": false, "maximumBytes": 4294967296 },
+    { "basename": "WebpageIcons.db", "pathContainsAny": ["/Library/Safari/", "/Library/Containers/com.apple.Safari/Data/Library/Safari/", "/MobileSafari/"], "caseSensitive": false, "maximumBytes": 4294967296 },
+    { "basename": "com.apple.Safari.plist", "pathContainsAny": ["/Library/Preferences/", "/Library/Containers/com.apple.Safari/Data/Library/Preferences/", "/MobileSafari/"], "caseSensitive": false, "maximumBytes": 268435456 },
+    { "basename": "SafariPreferences.plist", "pathContainsAny": ["/Library/Safari/", "/Library/Preferences/", "/Library/Containers/com.apple.Safari/Data/Library/Safari/", "/Library/Containers/com.apple.Safari/Data/Library/Preferences/", "/MobileSafari/"], "caseSensitive": false, "maximumBytes": 268435456 },
+
+    { "basename": "History.db", "sourceRootOnly": true, "caseSensitive": false, "maximumBytes": 4294967296 },
+    { "basename": "Bookmarks.plist", "sourceRootOnly": true, "caseSensitive": false, "maximumBytes": 268435456 },
+    { "basename": "Downloads.plist", "sourceRootOnly": true, "caseSensitive": false, "maximumBytes": 268435456 },
+    { "basename": "Cookies.binarycookies", "sourceRootOnly": true, "caseSensitive": false, "maximumBytes": 4294967296 },
+    { "basename": "TopSites.plist", "sourceRootOnly": true, "caseSensitive": false, "maximumBytes": 268435456 },
+    { "basename": "FrequentlyVisitedSites.plist", "sourceRootOnly": true, "caseSensitive": false, "maximumBytes": 268435456 },
+    { "basename": "LastSession.plist", "sourceRootOnly": true, "caseSensitive": false, "maximumBytes": 268435456 },
+    { "basename": "RecentlyClosedTabs.plist", "sourceRootOnly": true, "caseSensitive": false, "maximumBytes": 268435456 },
+    { "basename": "BrowserState.db", "sourceRootOnly": true, "caseSensitive": false, "maximumBytes": 4294967296 },
+    { "basename": "SafariTabs.db", "sourceRootOnly": true, "caseSensitive": false, "maximumBytes": 4294967296 },
+    { "basename": "CloudTabs.db", "sourceRootOnly": true, "caseSensitive": false, "maximumBytes": 4294967296 },
+    { "basename": "WebpageIcons.db", "sourceRootOnly": true, "caseSensitive": false, "maximumBytes": 4294967296 },
+    { "basename": "com.apple.Safari.plist", "sourceRootOnly": true, "caseSensitive": false, "maximumBytes": 268435456 },
+    { "basename": "SafariPreferences.plist", "sourceRootOnly": true, "caseSensitive": false, "maximumBytes": 268435456 }
+  ],
+  "outputs": [
+    "web.history",
+    "web.bookmark",
+    "web.download",
+    "web.cookie",
+    "web.top_site",
+    "web.session",
+    "web.favicon",
+    "web.preference"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 600,
+    "maxOutputMb": 256
+  }
+}

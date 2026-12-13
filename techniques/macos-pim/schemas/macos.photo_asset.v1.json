@@ -1,0 +1,177 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://postmortem.local/schemas/macos.photo_asset/v1.json",
+  "title": "Postmortem macOS macos.photo_asset artifact v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "type",
+    "category",
+    "attributes",
+    "provenance",
+    "sensitivity"
+  ],
+  "properties": {
+    "type": {
+      "const": "macos.photo_asset"
+    },
+    "category": {
+      "const": "macos"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "attributes": {
+      "type": "object",
+      "required": [
+        "platform",
+        "evidence_kind",
+        "fields",
+        "times"
+      ],
+      "properties": {
+        "platform": {
+          "const": "macos"
+        },
+        "evidence_kind": {
+          "const": "photo_asset"
+        },
+        "fields": {
+          "type": "object",
+          "required": [
+            "Z_PK"
+          ],
+          "properties": {
+            "Z_PK": {
+              "type": "number"
+            },
+            "ZKIND": {
+              "type": "number"
+            },
+            "ZKINDSUBTYPE": {
+              "type": "number"
+            },
+            "ZWIDTH": {
+              "type": "number"
+            },
+            "ZHEIGHT": {
+              "type": "number"
+            },
+            "ZDURATION": {
+              "type": "number"
+            },
+            "ZLATITUDE": {
+              "type": "number"
+            },
+            "ZLONGITUDE": {
+              "type": "number"
+            },
+            "ZFAVORITE": {
+              "type": "number"
+            },
+            "ZHIDDEN": {
+              "type": "number"
+            },
+            "ZTRASHEDSTATE": {
+              "type": "number"
+            },
+            "ZUUID": {
+              "type": "string"
+            },
+            "ZFILENAME": {
+              "type": "string"
+            },
+            "ZDIRECTORY": {
+              "type": "string"
+            },
+            "ZDATECREATED": {
+              "type": "number"
+            },
+            "ZADDEDDATE": {
+              "type": "number"
+            },
+            "ZMODIFICATIONDATE": {
+              "type": "number"
+            },
+            "ZTRASHEDDATE": {
+              "type": "number"
+            }
+          },
+          "additionalProperties": false
+        },
+        "times": {
+          "type": "object",
+          "propertyNames": {
+            "enum": [
+              "ZDATECREATED",
+              "ZADDEDDATE",
+              "ZMODIFICATIONDATE",
+              "ZTRASHEDDATE"
+            ]
+          },
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "unit",
+              "utc"
+            ],
+            "properties": {
+              "unit": {
+                "enum": [
+                  "unix_s",
+                  "apple_s",
+                  "apple_ns"
+                ]
+              },
+              "utc": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "parser",
+        "parserVersion",
+        "format",
+        "locator",
+        "schemaVersion"
+      ],
+      "properties": {
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceObjectId": {},
+        "parser": {
+          "const": "org.postmortem.macos.pim"
+        },
+        "parserVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "format": {
+          "const": "sqlite/apple-pim-metadata"
+        },
+        "locator": {
+          "type": "string",
+          "minLength": 1
+        },
+        "schemaVersion": {
+          "const": "1"
+        }
+      }
+    },
+    "sensitivity": {
+      "const": "private"
+    }
+  }
+}

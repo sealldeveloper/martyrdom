@@ -1,0 +1,31 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.plaso",
+  "name": "Plaso timeline adapter",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["postmortem-plaso"],
+  "mode": "data-source",
+  "selectors": [
+    { "extension": "E01", "caseSensitive": false, "maximumBytes": 17592186044416 },
+    { "extension": "E02", "caseSensitive": false, "maximumBytes": 17592186044416 },
+    { "extension": "EX01", "caseSensitive": false, "maximumBytes": 17592186044416 },
+    { "extension": "raw", "caseSensitive": false, "maximumBytes": 17592186044416 },
+    { "extension": "dd", "caseSensitive": false, "maximumBytes": 17592186044416 },
+    { "extension": "img", "caseSensitive": false, "maximumBytes": 17592186044416 },
+    { "extension": "aff", "caseSensitive": false, "maximumBytes": 17592186044416 },
+    { "extension": "aff4", "caseSensitive": false, "maximumBytes": 17592186044416 },
+    { "extension": "vmdk", "caseSensitive": false, "maximumBytes": 17592186044416 },
+    { "extension": "vhd", "caseSensitive": false, "maximumBytes": 17592186044416 },
+    { "extension": "vhdx", "caseSensitive": false, "maximumBytes": 17592186044416 },
+    { "extension": "qcow", "caseSensitive": false, "maximumBytes": 17592186044416 },
+    { "extension": "qcow2", "caseSensitive": false, "maximumBytes": 17592186044416 }
+  ],
+  "outputs": ["timeline.event"],
+  "network": false,
+  "limits": {
+    "memoryMb": 2048,
+    "timeoutSeconds": 14400,
+    "maxOutputMb": 512
+  }
+}

@@ -1,0 +1,14 @@
+Package: fixture-app
+Status: install ok installed
+Architecture: amd64
+Version: 1.2.3-1
+Maintainer: Fixture Maintainer <maintainer@example.test>
+Homepage: https://example.test/fixture
+Description: Fixture application
+ A continued description line.
+
+Package: removed-app
+Status: deinstall ok config-files
+Architecture: amd64
+Version: 9
+Description: Not installed

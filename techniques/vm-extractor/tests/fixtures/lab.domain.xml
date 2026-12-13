@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<domain type="kvm">
+  <name>qemu-lab</name>
+  <os><type arch="x86_64">hvm</type></os>
+  <devices>
+    <disk type="file" device="disk">
+      <driver name="qemu" type="qcow2"/>
+      <source file="images/lab.qcow2"/>
+      <backingStore type="file">
+        <source file="/var/lib/libvirt/images/base.qcow2"/>
+      </backingStore>
+    </disk>
+    <disk type="file" device="cdrom"><source file="installer.iso"/></disk>
+  </devices>
+</domain>

@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Steganography indicator v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "category", "sensitivity", "attributes", "provenance"],
+  "properties": {
+    "type": {"const": "stego.indicator"},
+    "category": {"const": "analysis"},
+    "sensitivity": {"const": "private"},
+    "attributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["method", "confidence", "reason", "offset", "status"],
+      "properties": {
+        "method": {"type": "string", "minLength": 1},
+        "confidence": {"type": "string", "minLength": 1},
+        "reason": {"type": "string", "minLength": 1},
+        "offset": {"type": ["integer", "null"], "minimum": 0},
+        "status": {"const": "unresolved"}
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "sourceObjectId", "fileSize", "parser", "parserVersion"],
+      "properties": {
+        "source": {"type": "string"},
+        "sourceObjectId": {"type": ["integer", "string", "null"]},
+        "fileSize": {"type": "integer", "minimum": 0, "maximum": 67108864},
+        "parser": {"const": "org.postmortem.steganography"},
+        "parserVersion": {"type": "string"}
+      }
+    }
+  }
+}

@@ -1,0 +1,5 @@
+<?xml version="1.0"?>
+<!DOCTYPE gpx [<!ENTITY xxe SYSTEM "file:///etc/passwd">]>
+<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1" creator="unsafe">
+  <wpt lat="0" lon="0"><name>&xxe;</name></wpt>
+</gpx>

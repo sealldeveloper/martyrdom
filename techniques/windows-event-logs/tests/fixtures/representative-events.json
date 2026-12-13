@@ -1,0 +1,164 @@
+[
+  {
+    "record_id": 42,
+    "expected_type": "os.logon_event",
+    "expected_action": "successful_logon",
+    "event": {
+      "Event": {
+        "System": {
+          "Provider": {"#attributes": {"Name": "Microsoft-Windows-Security-Auditing", "Guid": "{test-guid}"}},
+          "EventID": 4624,
+          "Level": 0,
+          "TimeCreated": {"#attributes": {"SystemTime": "2024-05-01T10:20:30.1234567Z"}},
+          "EventRecordID": 42,
+          "Channel": "Security",
+          "Computer": "HISTORICAL-HOST"
+        },
+        "EventData": {
+          "SubjectUserSid": "S-1-5-18",
+          "SubjectLogonId": "0x3e7",
+          "TargetUserSid": "S-1-5-21-1-2-3-1001",
+          "TargetUserName": "examiner",
+          "TargetDomainName": "LAB",
+          "TargetLogonId": "0x1234",
+          "LogonType": 2,
+          "IpAddress": "192.0.2.10",
+          "IpPort": "54421"
+        }
+      }
+    }
+  },
+  {
+    "record_id": 43,
+    "expected_type": "os.service",
+    "expected_action": "installed",
+    "event": {
+      "Event": {
+        "System": {
+          "Provider": {"#attributes": {"Name": "Service Control Manager"}},
+          "EventID": 7045,
+          "TimeCreated": {"#attributes": {"SystemTime": "2024-05-01T10:21:30Z"}},
+          "EventRecordID": 43,
+          "Channel": "System",
+          "Computer": "HISTORICAL-HOST"
+        },
+        "EventData": {
+          "ServiceName": "Example Service",
+          "ImagePath": "C:\\Program Files\\Example\\service.exe",
+          "ServiceType": "user mode service",
+          "StartType": "auto start",
+          "AccountName": "LocalSystem"
+        }
+      }
+    }
+  },
+  {
+    "record_id": 44,
+    "expected_type": "os.program_execution",
+    "expected_action": "process_created",
+    "event": {
+      "Event": {
+        "System": {
+          "Provider": {"#attributes": {"Name": "Microsoft-Windows-Sysmon"}},
+          "EventID": 1,
+          "TimeCreated": {"#attributes": {"SystemTime": "2024-05-01T10:22:30.001Z"}},
+          "EventRecordID": 44,
+          "Channel": "Microsoft-Windows-Sysmon/Operational",
+          "Computer": "HISTORICAL-HOST"
+        },
+        "EventData": {
+          "UtcTime": "2024-05-01 10:22:29.999",
+          "ProcessId": 1234,
+          "Image": "C:\\Windows\\System32\\cmd.exe",
+          "CommandLine": "cmd.exe /c whoami",
+          "ParentProcessId": 500,
+          "ParentImage": "C:\\Windows\\explorer.exe"
+        }
+      }
+    }
+  },
+  {
+    "record_id": 45,
+    "expected_type": "os.rdp_session",
+    "expected_action": "session_reconnected",
+    "event": {
+      "Event": {
+        "System": {
+          "Provider": {"#attributes": {"Name": "Microsoft-Windows-TerminalServices-LocalSessionManager"}},
+          "EventID": 25,
+          "TimeCreated": {"#attributes": {"SystemTime": "2024-05-01T10:23:30+00:00"}},
+          "EventRecordID": 45,
+          "Channel": "Microsoft-Windows-TerminalServices-LocalSessionManager/Operational",
+          "Computer": "HISTORICAL-HOST"
+        },
+        "UserData": {
+          "EventXML": {
+            "User": "LAB\\examiner",
+            "SessionID": 3,
+            "Address": "198.51.100.7"
+          }
+        }
+      }
+    }
+  },
+  {
+    "record_id": 46,
+    "expected_type": "os.device_connection",
+    "expected_action": "usb_device_event",
+    "event": {
+      "Event": {
+        "System": {
+          "Provider": {"#attributes": {"Name": "Microsoft-Windows-Kernel-PnP"}},
+          "EventID": 410,
+          "TimeCreated": {"#attributes": {"SystemTime": "2024-05-01T10:24:30Z"}},
+          "EventRecordID": 46,
+          "Channel": "Microsoft-Windows-Kernel-PnP/Configuration",
+          "Computer": "HISTORICAL-HOST"
+        },
+        "EventData": {
+          "DeviceInstanceId": "USBSTOR\\Disk&Ven_Test&Prod_Device\\SERIAL",
+          "DeviceDescription": "USB Mass Storage Device"
+        }
+      }
+    }
+  },
+  {
+    "record_id": 47,
+    "expected_type": "os.system_time_change",
+    "expected_action": "system_time_changed",
+    "event": {
+      "Event": {
+        "System": {
+          "Provider": {"#attributes": {"Name": "Microsoft-Windows-Security-Auditing"}},
+          "EventID": 4616,
+          "TimeCreated": {"#attributes": {"SystemTime": "2024-05-01T10:25:30Z"}},
+          "EventRecordID": 47,
+          "Channel": "Security",
+          "Computer": "HISTORICAL-HOST"
+        },
+        "EventData": {
+          "PreviousTime": "2024-05-01T10:24:59.0000000Z",
+          "NewTime": "2024-05-01T10:25:30.0000000Z",
+          "ProcessName": "C:\\Windows\\System32\\svchost.exe"
+        }
+      }
+    }
+  },
+  {
+    "record_id": 48,
+    "expected_type": "os.event_log_record",
+    "event": {
+      "Event": {
+        "System": {
+          "Provider": {"#attributes": {"Name": "Example-Provider"}},
+          "EventID": 9000,
+          "TimeCreated": {"#attributes": {"SystemTime": "not-a-valid-time"}},
+          "EventRecordID": 48,
+          "Channel": "Application",
+          "Computer": "HISTORICAL-HOST"
+        },
+        "EventData": {"Result": "ok"}
+      }
+    }
+  }
+]

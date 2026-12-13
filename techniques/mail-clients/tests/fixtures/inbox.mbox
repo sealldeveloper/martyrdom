@@ -1,0 +1,30 @@
+From sender@example.test Sat Jan  1 10:20:30 2022
+From: Sender Example <sender@example.test>
+To: Analyst Example <analyst@example.test>
+Date: Sat, 1 Jan 2022 10:20:30 +0000
+Message-ID: <duplicate@example.test>
+Subject: Downloaded message
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary="demo"
+Authentication-Results: NEVER-EMIT-AUTH
+DKIM-Signature: NEVER-EMIT-DKIM
+
+--demo
+Content-Type: text/plain; charset=utf-8
+
+Sensitive body text.
+--demo
+Content-Type: application/octet-stream; name="sample.bin"
+Content-Disposition: attachment; filename="sample.bin"
+Content-Transfer-Encoding: base64
+
+AAECA3NlY3JldC1iaW5hcnk=
+--demo--
+From sender@example.test Sat Jan  1 10:20:31 2022
+From: Sender Example <sender@example.test>
+To: Analyst Example <analyst@example.test>
+Date: Sat, 1 Jan 2022 10:20:30 +0000
+Message-ID: <duplicate@example.test>
+Subject: Downloaded message duplicate
+
+Second occurrence.

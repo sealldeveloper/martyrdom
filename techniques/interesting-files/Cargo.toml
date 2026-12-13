@@ -1,0 +1,26 @@
+[package]
+name = "postmortem-interesting-files"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Declarative interesting-file rule evaluation technique for Postmortem"
+publish = false
+
+[lib]
+name = "postmortem_interesting_files"
+path = "src/lib.rs"
+
+[[bin]]
+name = "postmortem-interesting-files"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["clock", "serde", "std"] }
+regex = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"

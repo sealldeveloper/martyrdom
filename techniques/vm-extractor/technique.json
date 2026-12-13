@@ -1,0 +1,48 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.vm.extractor",
+  "name": "Virtual machine extractor",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["postmortem-vm-extractor"],
+  "mode": "file",
+  "selectors": [
+    { "extension": "vmx", "caseSensitive": false, "maximumBytes": 8388608 },
+    { "extension": "vmsd", "caseSensitive": false, "maximumBytes": 8388608 },
+    { "extension": "vbox", "caseSensitive": false, "maximumBytes": 8388608 },
+    { "extension": "vmcx", "caseSensitive": false, "maximumBytes": 16777216 },
+    { "extension": "vmdk", "caseSensitive": false },
+    { "extension": "vhd", "caseSensitive": false },
+    { "extension": "vhdx", "caseSensitive": false },
+    { "extension": "avhd", "caseSensitive": false },
+    { "extension": "avhdx", "caseSensitive": false },
+    { "extension": "vdi", "caseSensitive": false },
+    { "extension": "qcow", "caseSensitive": false },
+    { "extension": "qcow2", "caseSensitive": false },
+    {
+      "extension": "xml",
+      "pathContainsAny": ["/etc/libvirt/qemu/", "/libvirt/qemu/"],
+      "caseSensitive": false,
+      "maximumBytes": 8388608
+    },
+    {
+      "pathSuffix": ".domain.xml",
+      "caseSensitive": false,
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 4,
+      "maximumBytes": 8388608
+    }
+  ],
+  "outputs": [
+    "vm.configuration",
+    "vm.disk",
+    "vm.disk_reference",
+    "vm.data_source_candidate"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 128,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 64
+  }
+}

@@ -1,0 +1,150 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://postmortem.local/schemas/macos.facetime_call/v1.json",
+  "title": "Postmortem macOS macos.facetime_call artifact v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "type",
+    "category",
+    "attributes",
+    "provenance",
+    "sensitivity"
+  ],
+  "properties": {
+    "type": {
+      "const": "macos.facetime_call"
+    },
+    "category": {
+      "const": "macos"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "attributes": {
+      "type": "object",
+      "required": [
+        "platform",
+        "evidence_kind",
+        "fields",
+        "times"
+      ],
+      "properties": {
+        "platform": {
+          "const": "macos"
+        },
+        "evidence_kind": {
+          "const": "facetime_call"
+        },
+        "fields": {
+          "type": "object",
+          "required": [
+            "Z_PK"
+          ],
+          "properties": {
+            "Z_PK": {
+              "type": "number"
+            },
+            "ZCALLTYPE": {
+              "type": "number"
+            },
+            "ZDURATION": {
+              "type": "number"
+            },
+            "ZORIGINATED": {
+              "type": "number"
+            },
+            "ZANSWERED": {
+              "type": "number"
+            },
+            "ZDISCONNECTEDCAUSE": {
+              "type": "number"
+            },
+            "ZUNIQUE_ID": {
+              "type": "string"
+            },
+            "ZSERVICE_PROVIDER": {
+              "type": "string"
+            },
+            "ZADDRESS": {
+              "type": "string"
+            },
+            "ZDATE": {
+              "type": "number"
+            }
+          },
+          "additionalProperties": false
+        },
+        "times": {
+          "type": "object",
+          "propertyNames": {
+            "enum": [
+              "ZDATE"
+            ]
+          },
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "unit",
+              "utc"
+            ],
+            "properties": {
+              "unit": {
+                "enum": [
+                  "unix_s",
+                  "apple_s",
+                  "apple_ns"
+                ]
+              },
+              "utc": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "parser",
+        "parserVersion",
+        "format",
+        "locator",
+        "schemaVersion"
+      ],
+      "properties": {
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceObjectId": {},
+        "parser": {
+          "const": "org.postmortem.macos.pim"
+        },
+        "parserVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "format": {
+          "const": "sqlite/apple-pim-metadata"
+        },
+        "locator": {
+          "type": "string",
+          "minLength": 1
+        },
+        "schemaVersion": {
+          "const": "1"
+        }
+      }
+    },
+    "sensitivity": {
+      "const": "private"
+    }
+  }
+}

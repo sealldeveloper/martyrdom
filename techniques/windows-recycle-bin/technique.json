@@ -1,0 +1,20 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.windows.recycle-bin",
+  "name": "Windows Recycle Bin Metadata",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["postmortem-windows-recycle-bin"],
+  "mode": "file",
+  "selectors": [
+    {
+      "basenamePrefix": "$I",
+      "pathContainsAny": ["/$Recycle.Bin/", "/RECYCLER/", "/RECYCLED/"],
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    }
+  ],
+  "outputs": ["os.deleted_item"],
+  "network": false,
+  "limits": {"memoryMb": 128, "timeoutSeconds": 120, "maxOutputMb": 16}
+}

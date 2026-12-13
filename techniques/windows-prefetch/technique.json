@@ -1,0 +1,31 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.windows.prefetch",
+  "name": "Windows Prefetch",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["postmortem-windows-prefetch"],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "pf",
+      "pathContains": "/Windows/Prefetch/",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "extension": "pf",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 2,
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    }
+  ],
+  "outputs": ["os.prefetch_execution", "os.program_execution"],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 120,
+    "maxOutputMb": 128
+  }
+}

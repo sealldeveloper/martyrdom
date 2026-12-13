@@ -1,0 +1,32 @@
+[
+  {
+    "type": "web.history",
+    "category": "data",
+    "timestamp": "2001-01-01T00:01:00.000000Z",
+    "attributes": {
+      "url": "https://legacy.test/",
+      "history_item_id": 2,
+      "raw_cfabsolute_time": "60",
+      "timestamps": {
+        "visit": {
+          "raw": "60",
+          "sourceField": "history_visits.visit_time",
+          "epoch": "cocoa-2001",
+          "unit": "seconds",
+          "precision": "second",
+          "timezone": "UTC",
+          "normalizedUtc": "2001-01-01T00:01:00.000000Z"
+        }
+      },
+      "visit_time": "2001-01-01T00:01:00.000000Z",
+      "visit_count": 1
+    },
+    "provenance": {
+      "table": "history_visits+history_items",
+      "rowid": 12,
+      "schema_version": 3,
+      "columns": ["visit_time", "url", "visit_count"]
+    },
+    "sensitivity": "private"
+  }
+]

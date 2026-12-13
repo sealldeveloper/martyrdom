@@ -1,0 +1,33 @@
+[
+  {
+    "type": "web.bookmark",
+    "category": "data",
+    "timestamp": "2020-01-02T03:04:05.000000Z",
+    "attributes": {
+      "url": "https://bookmark.test/",
+      "title": "Saved page",
+      "folder_path": ["BookmarksBar"],
+      "bookmark_uuid": "bookmark-uuid",
+      "raw_date_added": "2020-01-02T03:04:05Z",
+      "timestamps": {
+        "added": {
+          "raw": "2020-01-02T03:04:05Z",
+          "sourceField": "$.Children[0].DateAdded",
+          "epoch": "rfc3339",
+          "unit": "rfc3339-text",
+          "precision": "second",
+          "timezone": "UTC",
+          "normalizedUtc": "2020-01-02T03:04:05.000000Z"
+        }
+      },
+      "plist_path": "$.Children[0]"
+    },
+    "provenance": {
+      "table": "Bookmarks.plist",
+      "rowid": 1,
+      "schema_version": 0,
+      "columns": ["DateAdded", "URIDictionary", "URLString", "WebBookmarkType", "WebBookmarkUUID"]
+    },
+    "sensitivity": "private"
+  }
+]

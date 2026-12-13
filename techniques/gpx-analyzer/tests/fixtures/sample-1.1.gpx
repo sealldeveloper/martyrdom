@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<gpx xmlns="http://www.topografix.com/GPX/1/1" version="1.1" creator="Postmortem fixture">
+  <metadata><time>2024-01-02T03:04:05Z</time></metadata>
+  <wpt lat="-33.865143" lon="151.209900">
+    <ele>12.5</ele>
+    <time>2024-01-02T10:00:00+11:00</time>
+    <name>Sydney &amp; Harbour</name>
+    <sym>Flag</sym>
+  </wpt>
+  <rte>
+    <name>Morning route</name>
+    <number>7</number>
+    <rtept lat="-33.865143" lon="151.209900">
+      <ele>12</ele><time>2024-01-02T00:00:00Z</time>
+    </rtept>
+    <rtept lat="-33.866000" lon="151.211000">
+      <ele>14</ele><time>2024-01-02T00:01:00Z</time><speed>2.75</speed>
+    </rtept>
+  </rte>
+  <trk>
+    <name>Evening track</name>
+    <type>walking</type>
+    <trkseg>
+      <trkpt lat="47.644548" lon="-122.326897"><ele>4.46</ele><time>2009-10-17T18:37:26Z</time></trkpt>
+      <trkpt lat="47.644648" lon="-122.326797"><ele>4.94</ele><time>2009-10-17T18:37:31Z</time></trkpt>
+    </trkseg>
+    <trkseg>
+      <trkpt lat="47.645000" lon="-122.326000"><ele>6.87</ele><time>2009-10-17T18:38:00Z</time></trkpt>
+    </trkseg>
+  </trk>
+</gpx>

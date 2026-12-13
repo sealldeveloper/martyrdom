@@ -1,0 +1,13 @@
+{
+  "protocol":"postmortem.plugin/v1",
+  "id":"org.postmortem.email.headers",
+  "name":"Email headers only",
+  "version":"0.1.0",
+  "license":"Apache-2.0",
+  "executable":["postmortem-email-headers"],
+  "mode":"file",
+  "selectors":[{"extension":"eml","caseSensitive":false,"maximumBytes":268435456}],
+  "outputs":["email.message_headers"],
+  "network":false,
+  "limits":{"memoryMb":64,"timeoutSeconds":60,"maxOutputMb":16}
+}

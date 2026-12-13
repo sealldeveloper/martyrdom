@@ -1,0 +1,28 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.gpx.analyzer",
+  "name": "GPX Analyzer",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["postmortem-gpx-analyzer"],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "gpx",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "mimeType": "application/gpx+xml",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    }
+  ],
+  "outputs": ["gps.bookmark", "gps.route", "gps.track", "geo.location"],
+  "network": false,
+  "limits": {
+    "memoryMb": 192,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 128
+  }
+}

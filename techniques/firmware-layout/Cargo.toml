@@ -1,0 +1,23 @@
+[package]
+name = "postmortem-firmware-layout"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Bounded firmware layout and embedded filesystem characterization for Postmortem"
+publish = false
+
+[lib]
+name = "postmortem_firmware_layout"
+path = "src/lib.rs"
+
+[[bin]]
+name = "postmortem-firmware-layout"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"

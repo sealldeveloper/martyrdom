@@ -1,0 +1,33 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.windows.thumbcache",
+  "name": "Windows Thumbnail Cache",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["postmortem-windows-thumbcache"],
+  "mode": "file",
+  "selectors": [
+    {
+      "basenamePrefix": "thumbcache_",
+      "extension": "db",
+      "pathContains": "/AppData/Local/Microsoft/Windows/Explorer/",
+      "caseSensitive": false,
+      "maximumBytes": 1073741824
+    },
+    {
+      "basenamePrefix": "thumbcache_",
+      "extension": "db",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 4,
+      "caseSensitive": false,
+      "maximumBytes": 1073741824
+    }
+  ],
+  "outputs": ["media.thumbnail_cache_entry", "os.thumbnail_cache"],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 900,
+    "maxOutputMb": 256
+  }
+}

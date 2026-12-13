@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://postmortem.local/schemas/analysis.data_source_integrity/v1.json",
+  "title": "Postmortem data source integrity analysis result",
+  "type": "object",
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "properties": {
+    "type": {"const": "analysis.data_source_integrity"},
+    "category": {"const": "analysis"},
+    "sensitivity": {"const": "internal"},
+    "attributes": {
+      "type": "object",
+      "required": ["source_path", "algorithm", "status", "computed_hash", "expected_hash", "expected_hash_source", "notable", "hash_scope"],
+      "properties": {
+        "source_path": {"type": "string"},
+        "algorithm": {"enum": ["md5", "sha1", "sha256"]},
+        "status": {"enum": ["pass", "fail", "missing_expected"]},
+        "computed_hash": {"type": "string", "pattern": "^[0-9a-f]+$"},
+        "expected_hash": {"type": ["string", "null"], "pattern": "^[0-9a-f]+$"},
+        "expected_hash_source": {"type": ["string", "null"]},
+        "notable": {"type": "boolean"},
+        "hash_scope": {"enum": ["logical_data_source", "concatenated_segments", "container_segments"]}
+      },
+      "additionalProperties": true
+    },
+    "provenance": {"type": "object"}
+  },
+  "additionalProperties": true
+}

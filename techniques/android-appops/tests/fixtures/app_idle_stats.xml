@@ -1,0 +1,6 @@
+<?xml version='1.0' encoding='utf-8' standalone='yes' ?>
+<packages version="1">
+  <package name="com.example.camera" elapsedIdleTime="123" lastUsedByUserElapsedTime="100" screenIdleTime="20" lastPredictedTime="-2147483648" appLimitBucket="10" bucketReason="305" lastRestrictionAttemptReason="0" nextEstimatedAppLaunchTime="1740338456744">
+    <expiryTimes><item bucket="20" expiry="5000" /></expiryTimes>
+  </package>
+</packages>

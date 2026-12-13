@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://postmortem.local/schemas/linux-system-artifact.v1.json",
+  "title": "Postmortem Linux system artifact envelope",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "properties": {
+    "type": {
+      "enum": [
+        "analysis.unusual_startup_location",
+        "linux.desktop_launcher",
+        "linux.gtk_bookmark",
+        "linux.mime_association",
+        "linux.recent_document",
+        "linux.thumbnail",
+        "linux.trash_info",
+        "network.interface",
+        "os.account",
+        "os.account_membership",
+        "os.account_realm",
+        "os.autorun_entry",
+        "os.host_identity",
+        "os.installed_application",
+        "os.scheduled_task",
+        "os.service",
+        "os.shell_history",
+        "os.system_info",
+        "os.user_profile",
+        "os.volume_mount"
+      ]
+    },
+    "category": {"enum": ["data", "analysis"]},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "sensitivity": {"enum": ["public", "internal", "private", "restricted"]},
+    "attributes": {
+      "type": "object",
+      "required": ["semantic_type", "platform", "evidence_path"],
+      "properties": {
+        "semantic_type": {"type": "string"},
+        "platform": {"const": "linux"},
+        "evidence_path": {"type": "string", "minLength": 1}
+      }
+    },
+    "provenance": {"$ref": "#/$defs/provenance"}
+  },
+  "$defs": {
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "parser", "parserVersion", "format", "locator", "schemaVersion"],
+      "properties": {
+        "source": {"type": "string", "minLength": 1},
+        "sourceObjectId": {},
+        "parser": {"const": "org.postmortem.linux.system"},
+        "parserVersion": {"type": "string"},
+        "format": {"type": "string", "minLength": 1},
+        "locator": {"type": "string", "minLength": 1},
+        "schemaVersion": {"const": "1"},
+        "byteOffset": {"type": "integer", "minimum": 0},
+        "byteLength": {"type": "integer", "minimum": 0}
+      }
+    }
+  }
+}

@@ -1,0 +1,25 @@
+[package]
+name = "postmortem-registry-view"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Safe storage-neutral Windows Registry hive browsing contracts for Postmortem"
+publish = false
+
+[dependencies]
+base64 = "0.22"
+blake3 = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+notatin = "1.0.1"
+# notatin 1.0.1 uses nom 7's callable-parser API.
+nom = "=7.1.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[[bench]]
+name = "browse"
+harness = false

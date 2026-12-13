@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>System</key><dict><key>System</key><dict><key>ComputerName</key><string>Lab Mac</string></dict><key>Network</key><dict><key>HostNames</key><dict><key>LocalHostName</key><string>lab-mac</string></dict></dict></dict>
+<key>NetworkServices</key><dict><key>service-1</key><dict><key>UserDefinedName</key><string>Wi-Fi</string><key>Interface</key><dict><key>DeviceName</key><string>en0</string><key>Hardware</key><string>AirPort</string><key>Type</key><string>Ethernet</string></dict><key>IPv4</key><dict><key>ConfigMethod</key><string>DHCP</string><key>Addresses</key><array><string>192.0.2.10</string></array></dict></dict></dict>
+</dict></plist>

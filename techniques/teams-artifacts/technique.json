@@ -1,0 +1,15 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.chat.teams",
+  "name": "Teams offline Graph-exported chat artifacts",
+  "version": "0.1.0", "license": "Apache-2.0",
+  "executable": ["postmortem-teams-artifacts"], "mode": "file",
+  "selectors": [
+    {"basename":"teams-messages.json","sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":true,"maximumBytes":33554432},
+    {"basename":"graph-chat-messages.json","sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":true,"maximumBytes":33554432},
+    {"basename":"messages.json","pathContainsAny":["/teams/","/Microsoft Teams/"],"caseSensitive":false,"maximumBytes":33554432}
+  ],
+  "outputs": ["chat.message","chat.conversation","chat.contact","chat.attachment","chat.store"],
+  "network": false,
+  "limits": {"memoryMb":512,"timeoutSeconds":120,"maxOutputMb":128}
+}

@@ -1,0 +1,35 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://postmortem.local/schemas/os.application_trace/v1.json",
+  "type": "object", "additionalProperties": false,
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "properties": {
+    "type": {"const": "os.application_trace"},
+    "category": {"const": "operating-system"},
+    "sensitivity": {"const": "private"},
+    "attributes": {
+      "type": "object", "additionalProperties": false,
+      "required": ["platform", "application_name", "evidence_kind", "source_reference", "interpretation"],
+      "properties": {
+        "platform": {"const": "macos"},
+        "application_name": {"type": "string", "minLength": 1},
+        "bundle_identifier": {"type": "string", "minLength": 1},
+        "version": {"type": "string", "minLength": 1},
+        "source_reference": {"type": "string", "minLength": 1},
+        "interpretation": {"const": "Application reference only; not proof of installation or execution"},
+        "evidence_kind": {"enum": ["preferences_plist", "saved_application_state", "container_metadata", "application_support", "dock_tile", "launch_services_handler"]}
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "required": ["source", "parser", "parserVersion", "format", "locator", "schemaVersion"],
+      "properties": {
+        "source": {"type": "string", "minLength": 1},
+        "parser": {"const": "org.postmortem.macos.system"},
+        "format": {"enum": ["apple-property-list", "source-path"]},
+        "locator": {"type": "string", "minLength": 1},
+        "schemaVersion": {"const": "1"}
+      }
+    }
+  }
+}

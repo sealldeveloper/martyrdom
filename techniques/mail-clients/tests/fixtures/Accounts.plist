@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict><key>MailAccounts</key><array><dict><key>AccountUUID</key><string>apple-account-1</string><key>AccountName</key><string>Apple Research</string><key>EmailAddresses</key><array><string>user@example.test</string></array><key>Hostname</key><string>imap.example.test</string><key>Password</key><string>NEVER-EMIT-THIS</string></dict></array></dict></plist>

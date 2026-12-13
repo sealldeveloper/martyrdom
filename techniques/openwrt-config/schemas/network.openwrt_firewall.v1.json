@@ -1,0 +1,202 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "type",
+    "category",
+    "sensitivity",
+    "attributes",
+    "provenance"
+  ],
+  "properties": {
+    "type": {
+      "const": "network.openwrt_firewall"
+    },
+    "category": {
+      "const": "data"
+    },
+    "sensitivity": {
+      "const": "private"
+    },
+    "attributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "platform",
+        "name",
+        "config_package",
+        "section_type",
+        "section_name",
+        "section_type_index",
+        "options",
+        "option_sources",
+        "redacted_option_names",
+        "known_secret_option_values_emitted",
+        "unrecognized_option_values_emitted",
+        "configuration_only",
+        "runtime_effectiveness"
+      ],
+      "properties": {
+        "platform": {
+          "const": "linux"
+        },
+        "name": {
+          "type": "string",
+          "maxLength": 512
+        },
+        "config_package": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "section_type": {
+          "type": "string",
+          "maxLength": 128
+        },
+        "section_name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128
+        },
+        "section_type_index": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 4095
+        },
+        "options": {
+          "type": "object",
+          "maxProperties": 128,
+          "additionalProperties": {
+            "oneOf": [
+              {
+                "type": "string",
+                "maxLength": 4096
+              },
+              {
+                "type": "array",
+                "maxItems": 256,
+                "items": {
+                  "type": "string",
+                  "maxLength": 4096
+                }
+              }
+            ]
+          }
+        },
+        "option_sources": {
+          "type": "object",
+          "maxProperties": 128,
+          "additionalProperties": {
+            "type": "array",
+            "maxItems": 256,
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "offset",
+                "length",
+                "start_line",
+                "end_line"
+              ],
+              "properties": {
+                "offset": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "length": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "start_line": {
+                  "type": "integer",
+                  "minimum": 1
+                },
+                "end_line": {
+                  "type": "integer",
+                  "minimum": 1
+                }
+              }
+            }
+          }
+        },
+        "redacted_option_names": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "string",
+            "maxLength": 128
+          }
+        },
+        "known_secret_option_values_emitted": {
+          "const": false
+        },
+        "unrecognized_option_values_emitted": {
+          "const": false
+        },
+        "configuration_only": {
+          "const": true
+        },
+        "runtime_effectiveness": {
+          "const": "not_assessed"
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "parser",
+        "parserVersion",
+        "byteOffset",
+        "byteLength",
+        "startLine",
+        "endLine",
+        "sourceSha256",
+        "format",
+        "schemaVersion"
+      ],
+      "properties": {
+        "parserVersion": {
+          "const": "postmortem-openwrt-config/1"
+        },
+        "schemaVersion": {
+          "const": "1"
+        },
+        "source": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "parser": {
+          "const": "org.postmortem.linux.openwrt"
+        },
+        "format": {
+          "const": "openwrt_uci"
+        },
+        "sourceSha256": {
+          "type": "string",
+          "pattern": "^[a-f0-9]{64}$"
+        },
+        "byteOffset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "byteLength": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "startLine": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "endLine": {
+          "type": "integer",
+          "minimum": 1
+        }
+      }
+    }
+  },
+  "title": "network.openwrt_firewall"
+}

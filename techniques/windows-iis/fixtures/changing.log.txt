@@ -1,0 +1,10 @@
+#Software: Microsoft Internet Information Services 10.0
+#Version: 1.0
+#Fields: date time s-ip cs-method cs-uri-stem cs-uri-query s-port cs-username c-ip cs(User-Agent) cs(Cookie) cs(Referer) sc-status sc-substatus sc-win32-status time-taken custom-secret
+2026-01-02 03:04:05 127.0.0.1 GET /private-token password=DO_NOT_EMIT 443 password_DO_NOT_EMIT 192.0.2.2 DO_NOT_EMIT DO_NOT_EMIT DO_NOT_EMIT 200 0 0 12 DO_NOT_EMIT
+#Fields: time date sc-status cs-method
+23:59:59 2026-02-30 404 POST
+- - - -
+#Fields: date time sc-status
+2026-01-03 01:02:03 500
+bad arity

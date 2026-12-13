@@ -1,0 +1,42 @@
+# Python
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+
+# Legacy browser workbench and launcher are not part of the native app.
+/apps/web/
+/apps/launcher/
+
+# Node
+node_modules/
+dist/
+.vite/
+coverage/
+
+# Rust
+target/
+
+# Runtime case data
+.postmortem/
+cases/
+workspaces/
+*.sqlite
+*.sqlite-shm
+*.sqlite-wal
+*.duckdb
+*.duckdb.wal
+
+# IDE / OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+
+# Logs and temp
+*.log
+tmp/
+*.tmp

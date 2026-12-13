@@ -1,0 +1,24 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.firmware.layout",
+  "name": "Firmware layout characterization",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["postmortem-firmware-layout"],
+  "mode": "file",
+  "selectors": [
+    {"extension": "bin", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "rom", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "fw", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "firmware", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "img", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "001", "caseSensitive": false, "maximumBytes": 536870912}
+  ],
+  "outputs": ["firmware.image", "firmware.partition", "storage.filesystem_signature"],
+  "network": false,
+  "limits": {
+    "memoryMb": 96,
+    "timeoutSeconds": 3600,
+    "maxOutputMb": 64
+  }
+}

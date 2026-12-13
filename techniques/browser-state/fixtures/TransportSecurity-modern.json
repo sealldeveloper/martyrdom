@@ -1,0 +1,18 @@
+{
+  "expect_ct": [],
+  "pkp": [
+    {
+      "host": "unused-hash",
+      "spki_hashes": ["TRANSPORT_SECRET_DO_NOT_LEAK"]
+    }
+  ],
+  "sts": [
+    {
+      "expiry": 1730000000.0,
+      "host": "sha256/AbCdEf0123456789=",
+      "mode": "force-https",
+      "sts_include_subdomains": true
+    }
+  ],
+  "version": 2
+}

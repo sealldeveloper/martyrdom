@@ -1,0 +1,32 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.volatility",
+  "name": "Volatility 3 memory analysis adapter",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["postmortem-volatility"],
+  "mode": "data-source",
+  "selectors": [
+    {"extension": "raw", "caseSensitive": false, "maximumBytes": 8796093022208},
+    {"extension": "mem", "caseSensitive": false, "maximumBytes": 8796093022208},
+    {"extension": "vmem", "caseSensitive": false, "maximumBytes": 8796093022208},
+    {"extension": "dmp", "caseSensitive": false, "maximumBytes": 8796093022208},
+    {"extension": "dump", "caseSensitive": false, "maximumBytes": 8796093022208},
+    {"extension": "lime", "caseSensitive": false, "maximumBytes": 8796093022208},
+    {"extension": "core", "caseSensitive": false, "maximumBytes": 8796093022208}
+  ],
+  "outputs": [
+    "memory.process",
+    "memory.network",
+    "memory.module",
+    "memory.handle",
+    "memory.registry",
+    "timeline.event"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 4096,
+    "timeoutSeconds": 21600,
+    "maxOutputMb": 1024
+  }
+}

@@ -1,0 +1,34 @@
+{
+  "chromiumLocal": [
+    {
+      "origin": "https://example.test",
+      "key": "theme",
+      "value": "dark",
+      "sequence": 100
+    },
+    {
+      "origin": "https://example.test",
+      "key": "auth_token",
+      "value": "SYNTHETIC_SECRET_MUST_NOT_LEAK",
+      "sequence": 101
+    }
+  ],
+  "chromiumSession": {
+    "namespace": "11111111-2222-3333-4444-555555555555",
+    "origin": "https://session.example",
+    "mapId": "7",
+    "key": "cart",
+    "value": "active",
+    "sequence": 200
+  },
+  "firefoxLegacy": {
+    "scope": "tset.elpmaxe.:https:443",
+    "key": "colour",
+    "value": "blue"
+  },
+  "safari": {
+    "fileName": "https_example_test_0.localstorage",
+    "key": "layout",
+    "value": "compact"
+  }
+}

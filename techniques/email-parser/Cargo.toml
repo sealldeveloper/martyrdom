@@ -1,0 +1,26 @@
+[package]
+name = "postmortem-email-parser"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Bounded EML and MBOX forensic email parser for Postmortem"
+publish = false
+
+[lib]
+name = "postmortem_email_parser"
+path = "src/lib.rs"
+
+[[bin]]
+name = "postmortem-email-parser"
+path = "src/main.rs"
+
+[dependencies]
+libc = "0.2"
+mail-parser = "0.11.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"

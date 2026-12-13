@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://postmortem.local/schemas/file.hash/v1.json",
+  "title": "Postmortem file.hash artifact v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "properties": {
+    "type": { "const": "file.hash" },
+    "category": { "const": "data" },
+    "timestamp": { "type": ["string", "null"] },
+    "attributes": {
+      "type": "object",
+      "required": ["source_path", "size", "known_status", "hash_set_hit_count", "emitted_hash_set_hit_count", "matched_hash_sets"],
+      "properties": {
+        "source_path": { "type": "string", "minLength": 1 },
+        "source_object_id": {},
+        "size": { "type": "integer", "minimum": 0 },
+        "md5": { "type": "string", "pattern": "^[0-9a-f]{32}$" },
+        "sha1": { "type": "string", "pattern": "^[0-9a-f]{40}$" },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "known_status": { "enum": ["unknown", "known", "no_change", "notable"] },
+        "hash_set_hit_count": { "type": "integer", "minimum": 0 },
+        "emitted_hash_set_hit_count": { "type": "integer", "minimum": 0 },
+        "matched_hash_sets": { "type": "array", "items": { "type": "string", "minLength": 1 } }
+      },
+      "additionalProperties": false,
+      "anyOf": [
+        { "required": ["md5"] },
+        { "required": ["sha1"] },
+        { "required": ["sha256"] }
+      ]
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "byte_offset", "byte_length", "parser", "parser_version"],
+      "properties": {
+        "source": { "type": "string", "minLength": 1 },
+        "byte_offset": { "const": 0 },
+        "byte_length": { "type": "integer", "minimum": 0 },
+        "parser": { "const": "org.postmortem.hash.lookup" },
+        "parser_version": { "type": "string", "minLength": 1 }
+      }
+    },
+    "sensitivity": { "const": "internal" }
+  }
+}

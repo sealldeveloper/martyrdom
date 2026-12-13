@@ -1,0 +1,8 @@
+#!/bin/sh
+### BEGIN INIT INFO
+# Provides: fixture-init
+# Required-Start: $remote_fs
+# Default-Start: 2 3 4 5
+# Short-Description: Fixture SysV service
+### END INIT INFO
+/usr/local/sbin/fixture-daemon --start

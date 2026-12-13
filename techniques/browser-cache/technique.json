@@ -1,0 +1,143 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.browser.cache",
+  "name": "Browser HTTP cache metadata",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["postmortem-browser-cache"],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "Cache.db",
+      "pathContainsAny": [
+        "/Library/Caches/com.apple.Safari/",
+        "/Library/Caches/com.apple.MobileSafari/",
+        "/Library/Containers/com.apple.Safari/Data/Library/Caches/",
+        "/MobileSafari/Library/Caches/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 4294967296
+    },
+    {
+      "basename": "Cache.db",
+      "sourceRootOnly": true,
+      "caseSensitive": false,
+      "maximumBytes": 4294967296
+    },
+    {
+      "basename": "data_0",
+      "pathContains": "/Cache/",
+      "pathContainsAny": [
+        "/AppData/Local/Google/Chrome/User Data/",
+        "/AppData/Local/Chromium/User Data/",
+        "/AppData/Local/Microsoft/Edge/User Data/",
+        "/AppData/Local/BraveSoftware/Brave-Browser/User Data/",
+        "/AppData/Local/Vivaldi/User Data/",
+        "/AppData/Roaming/Opera Software/Opera Stable/",
+        "/.config/google-chrome/",
+        "/.config/chromium/",
+        "/.config/microsoft-edge/",
+        "/.config/BraveSoftware/Brave-Browser/",
+        "/.config/vivaldi/",
+        "/.config/opera/",
+        "/Library/Application Support/Google/Chrome/",
+        "/Library/Application Support/Chromium/",
+        "/Library/Application Support/Microsoft Edge/",
+        "/Library/Application Support/BraveSoftware/Brave-Browser/",
+        "/Library/Application Support/Vivaldi/",
+        "/Library/Application Support/com.operasoftware.Opera/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 4294967296
+    },
+    {
+      "basename": "data_1",
+      "pathContains": "/Cache/",
+      "pathContainsAny": [
+        "/AppData/Local/Google/Chrome/User Data/",
+        "/AppData/Local/Chromium/User Data/",
+        "/AppData/Local/Microsoft/Edge/User Data/",
+        "/AppData/Local/BraveSoftware/Brave-Browser/User Data/",
+        "/AppData/Local/Vivaldi/User Data/",
+        "/AppData/Roaming/Opera Software/Opera Stable/",
+        "/.config/google-chrome/",
+        "/.config/chromium/",
+        "/.config/microsoft-edge/",
+        "/.config/BraveSoftware/Brave-Browser/",
+        "/.config/vivaldi/",
+        "/.config/opera/",
+        "/Library/Application Support/Google/Chrome/",
+        "/Library/Application Support/Chromium/",
+        "/Library/Application Support/Microsoft Edge/",
+        "/Library/Application Support/BraveSoftware/Brave-Browser/",
+        "/Library/Application Support/Vivaldi/",
+        "/Library/Application Support/com.operasoftware.Opera/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 4294967296
+    },
+    {
+      "basename": "data_2",
+      "pathContains": "/Cache/",
+      "pathContainsAny": [
+        "/AppData/Local/Google/Chrome/User Data/",
+        "/AppData/Local/Chromium/User Data/",
+        "/AppData/Local/Microsoft/Edge/User Data/",
+        "/AppData/Local/BraveSoftware/Brave-Browser/User Data/",
+        "/AppData/Local/Vivaldi/User Data/",
+        "/AppData/Roaming/Opera Software/Opera Stable/",
+        "/.config/google-chrome/",
+        "/.config/chromium/",
+        "/.config/microsoft-edge/",
+        "/.config/BraveSoftware/Brave-Browser/",
+        "/.config/vivaldi/",
+        "/.config/opera/",
+        "/Library/Application Support/Google/Chrome/",
+        "/Library/Application Support/Chromium/",
+        "/Library/Application Support/Microsoft Edge/",
+        "/Library/Application Support/BraveSoftware/Brave-Browser/",
+        "/Library/Application Support/Vivaldi/",
+        "/Library/Application Support/com.operasoftware.Opera/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 4294967296
+    },
+    {
+      "basename": "data_3",
+      "pathContains": "/Cache/",
+      "pathContainsAny": [
+        "/AppData/Local/Google/Chrome/User Data/",
+        "/AppData/Local/Chromium/User Data/",
+        "/AppData/Local/Microsoft/Edge/User Data/",
+        "/AppData/Local/BraveSoftware/Brave-Browser/User Data/",
+        "/AppData/Local/Vivaldi/User Data/",
+        "/AppData/Roaming/Opera Software/Opera Stable/",
+        "/.config/google-chrome/",
+        "/.config/chromium/",
+        "/.config/microsoft-edge/",
+        "/.config/BraveSoftware/Brave-Browser/",
+        "/.config/vivaldi/",
+        "/.config/opera/",
+        "/Library/Application Support/Google/Chrome/",
+        "/Library/Application Support/Chromium/",
+        "/Library/Application Support/Microsoft Edge/",
+        "/Library/Application Support/BraveSoftware/Brave-Browser/",
+        "/Library/Application Support/Vivaldi/",
+        "/Library/Application Support/com.operasoftware.Opera/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 4294967296
+    },
+    { "basename": "data_0", "sourceRootOnly": true, "caseSensitive": false, "maximumBytes": 4294967296 },
+    { "basename": "data_1", "sourceRootOnly": true, "caseSensitive": false, "maximumBytes": 4294967296 },
+    { "basename": "data_2", "sourceRootOnly": true, "caseSensitive": false, "maximumBytes": 4294967296 },
+    { "basename": "data_3", "sourceRootOnly": true, "caseSensitive": false, "maximumBytes": 4294967296 }
+  ],
+  "outputs": ["web.cache"],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 900,
+    "maxOutputMb": 256
+  }
+}

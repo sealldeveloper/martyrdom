@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://postmortem.local/schemas/document.metadata.schema.json",
+  "title": "Document metadata artifact attributes",
+  "type": "object",
+  "required": ["format", "metadata", "raw_timestamps", "has_macros_or_active_content", "has_embedded_objects"],
+  "properties": {
+    "format": {"type": "string"},
+    "metadata": {"type": "object", "additionalProperties": {"type": ["string", "number", "boolean"]}},
+    "raw_timestamps": {"type": "object", "additionalProperties": {"type": "string"}},
+    "has_macros_or_active_content": {"type": "boolean"},
+    "has_embedded_objects": {"type": "boolean"},
+    "encrypted": {"type": "boolean"},
+    "archive_entry_count": {"type": "integer", "minimum": 0},
+    "macro_member_names": {"type": "array", "items": {"type": "string"}},
+    "embedded_object_member_names": {"type": "array", "items": {"type": "string"}}
+  },
+  "additionalProperties": true
+}

@@ -1,0 +1,24 @@
+[package]
+name = "postmortem-vm-extractor"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Read-only virtual-machine configuration and disk relationship analyzer for Postmortem"
+publish = false
+
+[lib]
+name = "postmortem_vm_extractor"
+path = "src/lib.rs"
+
+[[bin]]
+name = "postmortem-vm-extractor"
+path = "src/main.rs"
+
+[dependencies]
+quick-xml = "0.38"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"

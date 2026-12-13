@@ -1,0 +1,21 @@
+{
+  "protocol": "postmortem.plugin/v1",
+  "id": "org.postmortem.crypto.aes-recovery",
+  "name": "AES file recovery",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["postmortem-aes-recovery"],
+  "mode": "file",
+  "selectors": [
+    {"extension": "enc", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "encrypted", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "aes", "caseSensitive": false, "maximumBytes": 536870912}
+  ],
+  "outputs": ["file.decrypted"],
+  "network": false,
+  "limits": {
+    "memoryMb": 128,
+    "timeoutSeconds": 900,
+    "maxOutputMb": 512
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://postmortem.local/schemas/analysis.unusual_startup_location.v1.json",
+  "title": "Postmortem neutral unusual startup-location review artifact",
+  "type": "object",
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "properties": {
+    "type": {"const": "analysis.unusual_startup_location"},
+    "category": {"const": "analysis"},
+    "attributes": {
+      "type": "object",
+      "required": [
+        "semantic_type",
+        "platform",
+        "evidence_path",
+        "entry_name",
+        "source_kind",
+        "target_path",
+        "reason_code",
+        "assessment",
+        "maliciousness_asserted",
+        "explanation"
+      ],
+      "properties": {
+        "semantic_type": {"const": "analysis.unusual_startup_location"},
+        "platform": {"const": "linux"},
+        "evidence_path": {"type": "string"},
+        "entry_name": {"type": "string"},
+        "source_kind": {"type": "string"},
+        "target_path": {"type": "string", "pattern": "^/"},
+        "reason_code": {
+          "enum": [
+            "temporary-or-memory-backed-location",
+            "user-download-or-desktop-location",
+            "removable-or-mounted-location",
+            "per-user-runtime-location",
+            "hidden-user-location"
+          ]
+        },
+        "assessment": {"const": "location-only-review-signal"},
+        "maliciousness_asserted": {"const": false},
+        "explanation": {"type": "string", "minLength": 1}
+      }
+    },
+    "provenance": {"type": "object"},
+    "sensitivity": {"const": "private"}
+  }
+}
