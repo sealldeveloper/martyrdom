@@ -21,8 +21,10 @@ jobs:
       matrix:
         include:
           - {runner: ubuntu-24.04, platform: linux, arch: x86_64}
+          - {runner: ubuntu-24.04-arm, platform: linux, arch: aarch64}
           - {runner: windows-2025, platform: windows, arch: x86_64}
           - {runner: macos-15, platform: macos, arch: aarch64}
+          - {runner: macos-15-intel, platform: macos, arch: x86_64}
     env:
       CARGO_BUILD_JOBS: '2'
       CARGO_PROFILE_RELEASE_DEBUG: '0'
@@ -51,13 +53,22 @@ jobs:
       - name: Create Linux AppImage
         if: runner.os == 'Linux'
         env:
-          ARCH: x86_64
+          ARCH: ${{ matrix.arch }}
           NAME: ${{ steps.package.outputs.name }}
         run: |
-          curl -fsSL --retry 3 https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-x86_64.AppImage -o appimagetool
-          curl -fsSL --retry 3 https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-x86_64 -o runtime
-          echo 'ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0  appimagetool' | sha256sum -c -
-          echo '2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d  runtime' | sha256sum -c -
+          case "$ARCH" in
+            x86_64)
+              tool_hash=ed4ce84f0d9caff66f50bcca6ff6f35aae54ce8135408b3fa33abfc3cb384eb0
+              runtime_hash=2fca8b443c92510f1483a883f60061ad09b46b978b2631c807cd873a47ec260d ;;
+            aarch64)
+              tool_hash=f0837e7448a0c1e4e650a93bb3e85802546e60654ef287576f46c71c126a9158
+              runtime_hash=00cbdfcf917cc6c0ff6d3347d59e0ca1f7f45a6df1a428a0d6d8a78664d87444 ;;
+            *) exit 1 ;;
+          esac
+          curl -fsSL --retry 3 "https://github.com/AppImage/appimagetool/releases/download/1.9.1/appimagetool-$ARCH.AppImage" -o appimagetool
+          curl -fsSL --retry 3 "https://github.com/AppImage/type2-runtime/releases/download/20251108/runtime-$ARCH" -o runtime
+          echo "$tool_hash  appimagetool" | sha256sum -c -
+          echo "$runtime_hash  runtime" | sha256sum -c -
           chmod +x appimagetool
           mkdir AppDir
           mv build/Martyrdom AppDir/usr
