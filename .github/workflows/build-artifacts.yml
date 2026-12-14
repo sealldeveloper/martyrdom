@@ -21,6 +21,7 @@ jobs:
           - {platform: macos, arch: x86_64, runner: macos-15-intel}
           - {platform: macos, arch: aarch64, runner: macos-15}
     env:
+      GIT_DEFAULT_HASH: sha256
       CARGO_BUILD_JOBS: '3'
       CARGO_INCREMENTAL: '0'
       JOBS: '3'
@@ -29,6 +30,13 @@ jobs:
         shell: bash
     steps:
       - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.ref_name }}
+          persist-credentials: false
+      - name: Verify exact build commit
+        run: |
+          actual=$(git rev-parse HEAD)
+          test "$actual" = "$GITHUB_SHA" || { echo 'Branch moved; refusing to build a different commit'; exit 1; }
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
