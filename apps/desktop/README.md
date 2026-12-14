@@ -1,5 +1,15 @@
 # Martyrdom native desktop
 
+## Connect an MCP client
+
+Open a case and choose **More > MCP integration > Enable for this session**. Choose **Copy configuration** and merge the `martyrdom` server entry into a trusted local client's private MCP settings. Reload the client and ask it to check `martyrdom_status`. Copy the configuration before copying the skill, because both buttons use the clipboard. Never commit the configuration or share it in chat. Clear the clipboard after setup.
+
+The client starts the desktop executable with `--mcp` over stdio. A local, case-scoped connection supplies source summaries, artifact counts, session status and optional view navigation. No raw evidence, analysis execution or legacy HTTP server is involved. Closing the dialog leaves access enabled. Choose **Disable**, switch cases or quit to revoke access. Remove stale client settings after use.
+
+See [AGENTS.md](../../AGENTS.md) for a walkthrough. Install the [agent skill](skills/martyrdom/SKILL.md) using **Copy skill** or print it with `martyrdom-desktop --mcp-skill`. The skill contains no session configuration.
+
+## Build and run
+
 This is the current GUI. See [Desktop analysis tools](ANALYSIS.md) for the file inspector and case workspaces, and [Analysis verification](ANALYSIS_CHECKS.md) for reproducible fixtures, integration checks and interactive test procedures.
 
 A **real native-window** Rust application using eframe/egui; no HTML renderer, Electron, Tauri, webview, browser, or HTTP listener. It shares the existing Rust coordinator and databases through an in-process typed façade. Ingest techniques use separate worker processes. On-demand file inspector readers run on a dedicated analysis thread, using the in-process coordinator for indexed evidence reads and local utilities for media processing.

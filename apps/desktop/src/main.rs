@@ -38,6 +38,8 @@ mod source_summary;
 mod sqlite_preview;
 mod strings_view;
 mod structured;
+mod mcp;
+mod mcp_view;
 mod summary_navigation;
 mod group_icons;
 mod theme;
@@ -99,7 +101,7 @@ mod snapshots;
 mod technique_selection;
 type Result<T> = std::result::Result<T, String>;
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ResultsTab {
     Files,
     DeletedFiles,
@@ -2153,6 +2155,7 @@ enum CaseListState {
 }
 
 struct Desktop {
+    mcp: mcp_view::Integration,
     lab: lab::Lab,
     coverage: coverage::Dashboard,
     snapshots: snapshots::Window,
@@ -2430,6 +2433,7 @@ impl Desktop {
             pending_preference_close: None,
             allow_unflushed_exit: false,
             last_preference_write: Instant::now() - Duration::from_secs(2),
+            mcp: Default::default(),
             sources_verified: false,
             pending_source_scope: None,
             pending_explorer_source: None,
@@ -2795,6 +2799,7 @@ impl Desktop {
     }
 
     fn forget_active_case(&mut self) {
+        self.mcp = Default::default();
         self.invalidate_evidence();
         self.active_case = None;
         self.sources.clear();
@@ -5146,6 +5151,10 @@ impl Desktop {
         ui.spacing_mut().item_spacing.y = 2.;
         ui.spacing_mut().interact_size.y = 28.;
         let has_case = self.online && self.active_case.is_some();
+        if ui.add_enabled(has_case, egui::Button::new("MCP integration")).clicked() {
+            self.mcp.open = true;
+            ui.close();
+        }
         ui.label(
             RichText::new("Case tools")
                 .small()
@@ -10716,6 +10725,7 @@ impl eframe::App for Desktop {
         self.portability_dialogs(&ctx);
         self.quick_search_dialog(&ctx);
         self.deletion_dialog(&ctx);
+        self.mcp_ui(&ctx);
         self.discard_stale_inline_file();
         // Navigation may hide the inspector entirely. Stop playback even when
         // preview_ui is no longer being rendered, and reap off the render thread.
@@ -12567,6 +12577,14 @@ impl WindowCheck {
 }
 
 fn main() -> eframe::Result {
+    match std::env::args_os().nth(1).as_deref().and_then(|arg| arg.to_str()) {
+        Some("--mcp") => {
+            if mcp::stdio().is_err() { std::process::exit(1); }
+            return Ok(());
+        }
+        Some("--mcp-skill") => { print!("{}", mcp_view::SKILL); return Ok(()); }
+        _ => {}
+    }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_title("Martyrdom")
