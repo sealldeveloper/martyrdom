@@ -1,0 +1,55 @@
+mod ad1;
+pub mod analytics;
+#[cfg(feature = "http")]
+pub mod api;
+pub(crate) mod artifact_secrets;
+pub(crate) mod bitlocker;
+mod commands;
+pub mod config;
+mod content;
+pub mod control;
+pub mod deletion;
+pub mod email;
+pub mod error;
+pub mod events;
+pub mod favicon;
+pub mod hierarchy;
+pub mod image;
+pub mod image_content;
+pub mod image_representation;
+pub mod ingest;
+
+/// Ingest helpers communicate over pipes, not an interactive console.
+fn background_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {
+    let mut command = std::process::Command::new(program);
+    configure_background_child(&mut command);
+    command
+}
+
+fn configure_background_child(_command: &mut std::process::Command) {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        _command.creation_flags(CREATE_NO_WINDOW);
+    }
+}
+pub mod models;
+pub mod native;
+pub mod plugins;
+pub mod portability;
+pub mod registry;
+pub mod registry_catalog;
+mod state;
+pub mod strings;
+pub mod windows;
+
+#[cfg(feature = "http")]
+pub use api::router;
+pub use commands::PortableImportResult;
+pub use config::Config;
+pub use content::ContentSlice;
+pub use error::{AppError, AppResult};
+pub use hierarchy::{file_children, source_file_roots, source_summary};
+pub use native::{NativeCore, NativeService};
+pub use state::AppState;

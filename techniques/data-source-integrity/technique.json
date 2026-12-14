@@ -1,0 +1,25 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.data-source.integrity",
+  "name": "Data source integrity",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-data-source-integrity"],
+  "mode": "data-source",
+  "selectors": [
+    {
+      "pathContains": "/",
+      "caseSensitive": false
+    }
+  ],
+  "outputs": [
+    "data_source.hash",
+    "analysis.data_source_integrity"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 86400,
+    "maxOutputMb": 16
+  }
+}

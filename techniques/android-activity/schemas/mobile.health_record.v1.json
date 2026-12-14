@@ -1,0 +1,69 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/mobile.health_record/v1.json",
+  "title": "Martyrdom mobile.health_record artifact v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "type",
+    "category",
+    "attributes",
+    "provenance",
+    "sensitivity"
+  ],
+  "properties": {
+    "type": {
+      "const": "mobile.health_record"
+    },
+    "category": {
+      "const": "health"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "attributes": {
+      "type": "object",
+      "required": [
+        "platform",
+        "source_path"
+      ],
+      "properties": {
+        "platform": {
+          "const": "android"
+        },
+        "source_path": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": true
+    },
+    "provenance": {
+      "type": "object",
+      "required": [
+        "source",
+        "parser",
+        "parser_version"
+      ],
+      "properties": {
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "parser": {
+          "const": "org.martyrdom.android.activity"
+        },
+        "parser_version": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": true
+    },
+    "sensitivity": {
+      "type": "string",
+      "minLength": 1
+    }
+  }
+}

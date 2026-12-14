@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/os.quarantine_event.v1.json",
+  "title": "os.quarantine_event",
+  "type": "object",
+  "required": [
+    "event_semantics"
+  ],
+  "properties": {
+    "event_semantics": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

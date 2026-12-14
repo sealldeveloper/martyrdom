@@ -1,0 +1,42 @@
+[
+  {
+    "type": "web.download",
+    "category": "data",
+    "timestamp": "2023-03-08T20:26:40.000000Z",
+    "attributes": {
+      "url": "https://example.test/file.zip",
+      "target_path": "/Users/a/Downloads/file.zip",
+      "raw_date_added": "700000000",
+      "timestamps": {
+        "added": {
+          "raw": "700000000",
+          "sourceField": "Downloads.plist.DownloadHistory[0].DownloadEntryDateAddedKey",
+          "epoch": "cocoa-2001",
+          "unit": "seconds",
+          "precision": "second",
+          "timezone": "UTC",
+          "normalizedUtc": "2023-03-08T20:26:40.000000Z"
+        }
+      },
+      "source_metadata": {
+        "DownloadEntryDateAddedKey": 700000000.0,
+        "DownloadEntryPath": "/Users/a/Downloads/file.zip",
+        "DownloadEntryProgressTotalToLoad": 4096,
+        "DownloadEntryURL": "https://example.test/file.zip"
+      },
+      "total_bytes": 4096
+    },
+    "provenance": {
+      "table": "Downloads.plist/DownloadHistory",
+      "rowid": 1,
+      "schema_version": 0,
+      "columns": [
+        "DownloadEntryDateAddedKey",
+        "DownloadEntryPath",
+        "DownloadEntryProgressTotalToLoad",
+        "DownloadEntryURL"
+      ]
+    },
+    "sensitivity": "private"
+  }
+]

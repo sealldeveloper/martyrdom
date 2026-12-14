@@ -1,0 +1,39 @@
+{
+  "schemaVersion": "1",
+  "technique": "org.martyrdom.macos.pim",
+  "outputs": [
+    "communications.contact",
+    "calendar.event",
+    "calendar.attendee",
+    "calendar.alarm",
+    "macos.message",
+    "macos.facetime_call",
+    "macos.mail_message",
+    "macos.note",
+    "macos.reminder",
+    "macos.photo_asset",
+    "macos.voice_memo",
+    "macos.maps_history",
+    "macos.airdrop_quarantine"
+  ],
+  "platform": "macos",
+  "sqlitePolicy": {
+    "sourceOpenedDirectly": false,
+    "isolatedCopy": true,
+    "walAndShmCompanions": true,
+    "queryOnly": true,
+    "schemaIntrospection": true
+  },
+  "timestampPolicy": {
+    "rawAppleAbsoluteSecondsPreserved": true,
+    "normalization": "UTC only",
+    "eventTimezonePreservedWhenPresent": true,
+    "floatingOrLocalTimeInvented": false
+  },
+  "secretPolicy": {
+    "credentialMaterial": false,
+    "contactImageBlobs": false,
+    "opaqueCoreDataBlobs": false,
+    "contactNotes": false
+  }
+}

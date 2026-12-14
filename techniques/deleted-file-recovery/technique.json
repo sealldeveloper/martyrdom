@@ -1,0 +1,22 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.filesystem.deleted-recovery",
+  "name": "Deleted file recovery",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-deleted-file-recovery"],
+  "mode": "data-source",
+  "selectors": [
+    {
+      "pathContains": "/",
+      "caseSensitive": false
+    }
+  ],
+  "outputs": ["file.deleted_recovery"],
+  "network": false,
+  "limits": {
+    "memoryMb": 128,
+    "timeoutSeconds": 86400,
+    "maxOutputMb": 64
+  }
+}

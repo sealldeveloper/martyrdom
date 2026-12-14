@@ -1,0 +1,274 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/os.download_origin.v1.json",
+  "title": "Martyrdom Windows download-origin artifact",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "properties": {
+    "type": {"const": "os.download_origin"},
+    "category": {"const": "operating-system"},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "sensitivity": {"const": "private"},
+    "attributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "semantic_type",
+        "evidenceKind",
+        "platform",
+        "streamName",
+        "streamRepresentation",
+        "encoding",
+        "networkAccessed",
+        "parentEvidence",
+        "sectionProvenance",
+        "fieldProvenance"
+      ],
+      "properties": {
+        "semantic_type": {"const": "os.download_origin"},
+        "evidenceKind": {"const": "mark-of-the-web"},
+        "platform": {"const": "windows"},
+        "streamName": {"const": "Zone.Identifier"},
+        "streamRepresentation": {
+          "enum": ["ntfs-alternate-data-stream", "sidecar", "coordinator-staged-ads"]
+        },
+        "encoding": {"enum": ["utf-8", "utf-16le", "utf-16be"]},
+        "networkAccessed": {"const": false},
+        "zoneId": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "zoneIdRaw": {"type": "string"},
+        "zoneName": {
+          "enum": [
+            "local-machine",
+            "local-intranet",
+            "trusted-sites",
+            "internet",
+            "restricted-sites",
+            "unknown"
+          ]
+        },
+        "appZoneId": {
+          "oneOf": [
+            {"type": "string"},
+            {"$ref": "#/$defs/fingerprint"}
+          ]
+        },
+        "appZoneIdNumber": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "hostUrl": {"$ref": "#/$defs/safeUrl"},
+        "referrerUrl": {"$ref": "#/$defs/safeUrl"},
+        "lastWriterPackageFamilyName": {
+          "oneOf": [
+            {"type": "string"},
+            {"$ref": "#/$defs/fingerprint"}
+          ]
+        },
+        "parentEvidence": {"$ref": "#/$defs/parentEvidence"},
+        "timestamps": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "downloaded": {"$ref": "#/$defs/timestamp"},
+            "created": {"$ref": "#/$defs/timestamp"},
+            "modified": {"$ref": "#/$defs/timestamp"},
+            "accessed": {"$ref": "#/$defs/timestamp"},
+            "changed": {"$ref": "#/$defs/timestamp"}
+          }
+        },
+        "sectionProvenance": {"$ref": "#/$defs/sectionLocation"},
+        "fieldProvenance": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "zoneId": {"$ref": "#/$defs/fieldLocation"},
+            "appZoneId": {"$ref": "#/$defs/fieldLocation"},
+            "hostUrl": {"$ref": "#/$defs/fieldLocation"},
+            "referrerUrl": {"$ref": "#/$defs/fieldLocation"},
+            "lastWriterPackageFamilyName": {"$ref": "#/$defs/fieldLocation"}
+          },
+          "minProperties": 1
+        }
+      },
+      "anyOf": [
+        {"required": ["zoneIdRaw"]},
+        {"required": ["appZoneId"]},
+        {"required": ["hostUrl"]},
+        {"required": ["referrerUrl"]},
+        {"required": ["lastWriterPackageFamilyName"]}
+      ]
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "parser",
+        "parserVersion",
+        "format",
+        "locator",
+        "schemaVersion",
+        "byteOffset",
+        "byteLength"
+      ],
+      "properties": {
+        "source": {"type": "string"},
+        "sourceObjectId": {},
+        "parser": {"const": "org.martyrdom.windows.download-origin"},
+        "parserVersion": {"type": "string"},
+        "format": {"const": "Windows Zone.Identifier"},
+        "locator": {"const": "[ZoneTransfer]"},
+        "schemaVersion": {"const": "1"},
+        "byteOffset": {"const": 0},
+        "byteLength": {"type": "integer", "minimum": 1}
+      }
+    }
+  },
+  "$defs": {
+    "unsignedDecimal": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"},
+    "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+    "fingerprint": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["rawValueEmitted", "valueSha256", "valueLengthBytes", "redactionReason"],
+      "properties": {
+        "rawValueEmitted": {"const": false},
+        "valueSha256": {"$ref": "#/$defs/sha256"},
+        "valueLengthBytes": {"$ref": "#/$defs/unsignedDecimal"},
+        "redactionReason": {"type": "string"}
+      }
+    },
+    "safeUrl": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rawValueEmitted",
+        "valueSha256",
+        "valueLengthBytes",
+        "redactionPolicy",
+        "parseStatus",
+        "safeDisplay"
+      ],
+      "properties": {
+        "rawValueEmitted": {"const": false},
+        "valueSha256": {"$ref": "#/$defs/sha256"},
+        "valueLengthBytes": {"$ref": "#/$defs/unsignedDecimal"},
+        "redactionPolicy": {
+          "const": "userinfo, path, query, and fragment values are never emitted"
+        },
+        "parseStatus": {"enum": ["parsed", "invalid"]},
+        "scheme": {"type": "string"},
+        "host": {"type": "string"},
+        "port": {"type": "integer", "minimum": 1, "maximum": 65535},
+        "origin": {"type": "string"},
+        "safeDisplay": {"type": "string"},
+        "userinfoRedacted": {"type": "boolean"},
+        "pathRedacted": {"type": "boolean"},
+        "queryRedacted": {"type": "boolean"},
+        "fragmentRedacted": {"type": "boolean"}
+      }
+    },
+    "parentEvidence": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "relationship",
+        "sourceRole",
+        "targetRole",
+        "basis",
+        "targetResolved"
+      ],
+      "properties": {
+        "relationship": {"const": "download_origin_of"},
+        "sourceRole": {"const": "zone_identifier"},
+        "targetRole": {"const": "downloaded_file"},
+        "basis": {
+          "enum": ["logical ADS path", "sidecar filename", "coordinator metadata"]
+        },
+        "path": {"type": "string"},
+        "objectId": {},
+        "targetResolved": {"type": "boolean"}
+      }
+    },
+    "byteLocation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "coordinateSpace",
+        "lineNumber",
+        "lineByteOffset",
+        "lineByteLength",
+        "byteOffset",
+        "byteLength"
+      ],
+      "properties": {
+        "coordinateSpace": {"const": "source"},
+        "lineNumber": {"$ref": "#/$defs/unsignedDecimal"},
+        "lineByteOffset": {"$ref": "#/$defs/unsignedDecimal"},
+        "lineByteLength": {"$ref": "#/$defs/unsignedDecimal"},
+        "byteOffset": {"$ref": "#/$defs/unsignedDecimal"},
+        "byteLength": {"$ref": "#/$defs/unsignedDecimal"}
+      }
+    },
+    "fieldLocation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "coordinateSpace",
+        "sourceField",
+        "selection",
+        "occurrenceCount",
+        "effective",
+        "occurrences"
+      ],
+      "properties": {
+        "coordinateSpace": {"const": "source"},
+        "sourceField": {"type": "string"},
+        "selection": {"const": "last occurrence"},
+        "occurrenceCount": {"type": "integer", "minimum": 1},
+        "effective": {"$ref": "#/$defs/byteLocation"},
+        "occurrences": {
+          "type": "array",
+          "minItems": 1,
+          "items": {"$ref": "#/$defs/byteLocation"}
+        }
+      }
+    },
+    "sectionLocation": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["coordinateSpace", "sourceSection", "byteOffset", "byteLength"],
+      "properties": {
+        "coordinateSpace": {"const": "source"},
+        "sourceSection": {"const": "ZoneTransfer"},
+        "byteOffset": {"$ref": "#/$defs/unsignedDecimal"},
+        "byteLength": {"$ref": "#/$defs/unsignedDecimal"}
+      }
+    },
+    "timestamp": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["sourceField", "provenance"],
+      "properties": {
+        "raw": {"type": "string"},
+        "normalizedUtc": {"type": "string", "format": "date-time"},
+        "epoch": {"type": "string"},
+        "unit": {"type": "string"},
+        "precision": {"type": "string"},
+        "timezone": {"type": "string"},
+        "sourceField": {"type": "string"},
+        "provenance": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["coordinateSpace", "metadataKey"],
+          "properties": {
+            "coordinateSpace": {"const": "inputMetadata"},
+            "metadataKey": {"type": "string"}
+          }
+        }
+      },
+      "anyOf": [
+        {"required": ["raw"]},
+        {"required": ["normalizedUtc"]}
+      ]
+    }
+  }
+}

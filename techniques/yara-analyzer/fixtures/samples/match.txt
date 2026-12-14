@@ -1,0 +1,1 @@
+This controlled file contains MARTYRDOM_YARA_FIXTURE and no real malware.

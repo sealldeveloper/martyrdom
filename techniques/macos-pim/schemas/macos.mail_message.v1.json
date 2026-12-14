@@ -1,0 +1,160 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/macos.mail_message/v1.json",
+  "title": "Martyrdom macOS macos.mail_message artifact v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "type",
+    "category",
+    "attributes",
+    "provenance",
+    "sensitivity"
+  ],
+  "properties": {
+    "type": {
+      "const": "macos.mail_message"
+    },
+    "category": {
+      "const": "macos"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "attributes": {
+      "type": "object",
+      "required": [
+        "platform",
+        "evidence_kind",
+        "fields",
+        "times"
+      ],
+      "properties": {
+        "platform": {
+          "const": "macos"
+        },
+        "evidence_kind": {
+          "const": "mail_message"
+        },
+        "fields": {
+          "type": "object",
+          "required": [
+            "ROWID"
+          ],
+          "properties": {
+            "ROWID": {
+              "type": "number"
+            },
+            "message_id": {
+              "type": "number"
+            },
+            "mailbox": {
+              "type": "number"
+            },
+            "sender": {
+              "type": "number"
+            },
+            "subject": {
+              "type": "number"
+            },
+            "conversation_id": {
+              "type": "number"
+            },
+            "flags": {
+              "type": "number"
+            },
+            "read": {
+              "type": "number"
+            },
+            "deleted": {
+              "type": "number"
+            },
+            "flagged": {
+              "type": "number"
+            },
+            "size": {
+              "type": "number"
+            },
+            "date_received": {
+              "type": "number"
+            },
+            "date_sent": {
+              "type": "number"
+            }
+          },
+          "additionalProperties": false
+        },
+        "times": {
+          "type": "object",
+          "propertyNames": {
+            "enum": [
+              "date_received",
+              "date_sent"
+            ]
+          },
+          "additionalProperties": {
+            "type": "object",
+            "required": [
+              "unit",
+              "utc"
+            ],
+            "properties": {
+              "unit": {
+                "enum": [
+                  "unix_s",
+                  "apple_s",
+                  "apple_ns"
+                ]
+              },
+              "utc": {
+                "type": "string",
+                "format": "date-time"
+              }
+            }
+          }
+        }
+      },
+      "additionalProperties": false
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "parser",
+        "parserVersion",
+        "format",
+        "locator",
+        "schemaVersion"
+      ],
+      "properties": {
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceObjectId": {},
+        "parser": {
+          "const": "org.martyrdom.macos.pim"
+        },
+        "parserVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "format": {
+          "const": "sqlite/apple-pim-metadata"
+        },
+        "locator": {
+          "type": "string",
+          "minLength": 1
+        },
+        "schemaVersion": {
+          "const": "1"
+        }
+      }
+    },
+    "sensitivity": {
+      "const": "private"
+    }
+  }
+}

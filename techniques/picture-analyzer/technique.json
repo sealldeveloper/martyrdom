@@ -1,0 +1,40 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.picture.analyzer",
+  "name": "Picture Analyzer",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-picture-analyzer"],
+  "mode": "file",
+  "selectors": [
+    {"mimeType": "image/jpeg", "caseSensitive": false, "maximumBytes": 536870912},
+    {"mimeType": "image/tiff", "caseSensitive": false, "maximumBytes": 536870912},
+    {"mimeType": "image/png", "caseSensitive": false, "maximumBytes": 536870912},
+    {"mimeType": "image/gif", "caseSensitive": false, "maximumBytes": 536870912},
+    {"mimeType": "image/bmp", "caseSensitive": false, "maximumBytes": 536870912},
+    {"mimeType": "image/webp", "caseSensitive": false, "maximumBytes": 536870912},
+    {"mimeType": "image/heic", "caseSensitive": false, "maximumBytes": 536870912},
+    {"mimeType": "image/heif", "caseSensitive": false, "maximumBytes": 536870912},
+    {"mimeType": "image/avif", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "jpg", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "jpeg", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "jpe", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "jfif", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "tif", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "tiff", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "png", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "gif", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "bmp", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "webp", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "heic", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "heif", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "avif", "caseSensitive": false, "maximumBytes": 536870912}
+  ],
+  "outputs": ["media.image.metadata", "geo.location"],
+  "network": false,
+  "limits": {
+    "memoryMb": 768,
+    "timeoutSeconds": 180,
+    "maxOutputMb": 32
+  }
+}

@@ -1,0 +1,95 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/os.prefetch_execution/v1.json",
+  "title": "Martyrdom Windows Prefetch execution artifact v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "$defs": {
+    "location": {
+      "type": "object",
+      "required": ["coordinateSpace", "byteOffset", "byteLength"],
+      "properties": {
+        "coordinateSpace": {"enum": ["source", "decompressedPrefetch"]},
+        "byteOffset": {"type": "integer", "minimum": 0},
+        "byteLength": {"type": "integer", "minimum": 0},
+        "containerByteOffset": {"type": "integer", "minimum": 0},
+        "containerByteLength": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    },
+    "filetime": {
+      "type": "object",
+      "required": ["rawFiletime", "rawHex", "utc", "provenance"],
+      "properties": {
+        "slot": {"type": "integer", "minimum": 0, "maximum": 7},
+        "rawFiletime": {"type": "string", "pattern": "^[0-9]+$"},
+        "rawHex": {"type": "string", "pattern": "^[0-9A-F]{16}$"},
+        "utc": {"type": ["string", "null"], "format": "date-time"},
+        "provenance": {"$ref": "#/$defs/location"}
+      },
+      "additionalProperties": false
+    },
+    "path": {
+      "type": "object",
+      "required": ["path", "provenance"],
+      "properties": {
+        "path": {"type": "string"},
+        "provenance": {"$ref": "#/$defs/location"}
+      },
+      "additionalProperties": false
+    }
+  },
+  "properties": {
+    "type": {"const": "os.prefetch_execution"},
+    "category": {"const": "operating-system"},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "attributes": {
+      "type": "object",
+      "required": [
+        "semantic_type", "evidence_kind", "program", "platform", "run_count", "formatVersion", "executableName",
+        "prefetchHash", "prefetchHashRaw", "declaredFileSize", "runCount",
+        "lastRunTimes", "volumes", "referencedFiles", "compression",
+        "fieldProvenance"
+      ],
+      "properties": {
+        "semantic_type": {"const": "os.program_execution"},
+        "evidence_kind": {"const": "prefetch"},
+        "program": {"type": "string", "minLength": 1},
+        "platform": {"const": "windows"},
+        "run_count": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "formatVersion": {"enum": [17, 23, 26, 30, 31]},
+        "executableName": {"type": "string", "minLength": 1},
+        "executablePath": {"type": "string", "minLength": 1},
+        "executablePathBasis": {"const": "matching referenced filename string"},
+        "prefetchHash": {"type": "string", "pattern": "^[0-9A-F]{8}$"},
+        "prefetchHashRaw": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "declaredFileSize": {"type": "integer", "minimum": 84},
+        "runCount": {"type": "integer", "minimum": 0, "maximum": 4294967295},
+        "lastRunTimes": {"type": "array", "minItems": 1, "maxItems": 8, "items": {"$ref": "#/$defs/filetime"}},
+        "referencedFiles": {"type": "array", "items": {"$ref": "#/$defs/path"}},
+        "volumes": {"type": "array", "items": {"type": "object"}},
+        "compression": {"type": "object"},
+        "fieldProvenance": {"type": "object", "additionalProperties": {"$ref": "#/$defs/location"}}
+      },
+      "additionalProperties": false
+    },
+    "provenance": {
+      "type": "object",
+      "required": ["source", "parser", "parserVersion", "format", "locator", "schemaVersion", "byteOffset", "byteLength"],
+      "properties": {
+        "source": {"type": "string", "minLength": 1},
+        "sourceObjectId": {},
+        "parser": {"const": "org.martyrdom.windows.prefetch"},
+        "parserVersion": {"type": "string", "minLength": 1},
+        "format": {"type": "string", "minLength": 1},
+        "locator": {"type": "string", "minLength": 1},
+        "schemaVersion": {"const": "1"},
+        "byteOffset": {"const": 0},
+        "byteLength": {"type": "integer", "minimum": 1}
+      },
+      "additionalProperties": false
+    },
+    "sensitivity": {"const": "internal"}
+  }
+}

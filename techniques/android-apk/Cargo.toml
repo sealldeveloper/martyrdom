@@ -1,0 +1,26 @@
+[package]
+name = "martyrdom-android-apk"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Bounded Android APK manifest and package parser for Martyrdom"
+publish = false
+
+[lib]
+name = "martyrdom_android_apk"
+path = "src/lib.rs"
+
+[[bin]]
+name = "martyrdom-android-apk"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+x509-parser = "0.17"
+zip = { version = "4", default-features = false, features = ["deflate"] }
+
+[dev-dependencies]
+tempfile = "3"

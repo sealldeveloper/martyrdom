@@ -1,0 +1,655 @@
+//! Evidence-backed file biography and one-hop correlation graph.
+use super::{ArtifactQuery, FileQuery, FileRecord, NativeCore, Result, egui};
+
+#[derive(Debug, Clone)]
+pub struct Request {
+    file: FileRecord,
+    epoch: u64,
+}
+#[derive(Debug)]
+struct Link {
+    time: Option<String>,
+    label: String,
+    reference: String,
+    inferred: bool,
+    record: Option<String>,
+    target: Option<Box<FileRecord>>,
+}
+
+fn artifact_record(a: &super::ArtifactRecord) -> String {
+    super::artifact_display::redacted_record(a)
+}
+#[derive(Debug, Default)]
+pub struct History {
+    links: Vec<Link>,
+    partial: bool,
+    scanned: [usize; 2],
+    linked_sources: std::collections::BTreeSet<String>,
+}
+
+fn relation(file: &FileRecord, other: &FileRecord) -> Option<(&'static str, bool)> {
+    if file.case_id != other.case_id || file.id == other.id {
+        return None;
+    }
+    if file.parent_id.as_ref() == Some(&other.id) {
+        return Some(("Parent", false));
+    }
+    if other.parent_id.as_ref() == Some(&file.id) {
+        return Some(("Child", false));
+    }
+    if let Some((a, b)) = file.hash.as_ref().zip(other.hash.as_ref())
+        && !a.is_empty()
+        && a.eq_ignore_ascii_case(b)
+    {
+        return Some(("Matching digest", false));
+    }
+    if file.name == other.name && file.size.is_some() && file.size == other.size {
+        return Some(("Same name and size", true));
+    }
+    None
+}
+// Keep the original timestamp for display. Only timestamps
+// with an explicit zone can be ordered on the same absolute timeline.
+pub(crate) fn time_key(raw: Option<&str>) -> (u8, i64, u32) {
+    let Some(raw) = raw else { return (2, 0, 0) };
+    match chrono::DateTime::parse_from_rfc3339(raw) {
+        Ok(t) => (0, t.timestamp(), t.timestamp_subsec_nanos()),
+        Err(_) => (1, 0, 0),
+    }
+}
+fn short(s: &str) -> String {
+    s.chars().take(1024).collect()
+}
+
+fn attributes(details: &serde_json::Value) -> &serde_json::Value {
+    details
+        .get("attributes")
+        .filter(|v| v.is_object())
+        .unwrap_or(details)
+}
+
+fn inferred_match(
+    path: &str,
+    name: &str,
+    same_source: bool,
+    details: &serde_json::Value,
+) -> Option<&'static str> {
+    let fields = attributes(details);
+    for key in [
+        "original_path",
+        "originalPath",
+        "oldPath",
+        "newPath",
+        "old_path",
+        "new_path",
+        "target_path",
+        "path",
+        "local_path",
+    ] {
+        if let Some(raw) = fields.get(key).and_then(|v| v.as_str())
+            && !path.is_empty()
+        {
+            if raw == path {
+                return Some("Exact path attribute");
+            }
+            if raw.contains('\\')
+                && raw
+                    .replace('\\', "/")
+                    .eq_ignore_ascii_case(&path.replace('\\', "/"))
+            {
+                return Some("Normalized Windows path");
+            }
+        }
+    }
+    if same_source && !name.is_empty() {
+        if let Some(rename) = fields.get("rename")
+            && rename
+                .get("name")
+                .and_then(|v| v.as_str())
+                .is_some_and(|n| name.eq_ignore_ascii_case(n))
+        {
+            return match rename.get("role").and_then(|v| v.as_str()) {
+                Some("old-name") => Some("Rename old name only · unpaired"),
+                Some("new-name") => Some("Rename new name only · unpaired"),
+                _ => Some("Rename name only · ambiguous"),
+            };
+        }
+        if fields
+            .get("original_name")
+            .and_then(|v| v.as_str())
+            .is_some_and(|n| name.eq_ignore_ascii_case(n))
+        {
+            return Some("Original filename only · verify path");
+        }
+    }
+    None
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+    #[test]
+    fn cross_source_links_keep_evidence_and_inference_separate() {
+        use crate::{Config, CreateCase, CreateDataSource};
+        let root = tempfile::tempdir().unwrap();
+        let mut config = Config::for_data_dir(root.path().join("workspace"));
+        config.technique_root =
+            Some(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../techniques"));
+        let core = NativeCore::bootstrap(config).unwrap();
+        let case = core
+            .create_case(CreateCase {
+                name: "Correlation fixture".into(),
+                number: String::new(),
+                examiner: String::new(),
+                description: String::new(),
+            })
+            .unwrap();
+        let sources = ["alpha", "bravo"].map(|name| {
+            let folder = root.path().join(name);
+            std::fs::create_dir(&folder).unwrap();
+            std::fs::write(folder.join("meeting.txt"), name).unwrap();
+            core.create_source(
+                &case.id,
+                CreateDataSource {
+                    name: Some(name.into()),
+                    kind: "directory".into(),
+                    path: folder.to_string_lossy().into_owned(),
+                    technique_ids: Some(vec![]),
+                    bitlocker_unlock: None,
+                },
+            )
+            .unwrap()
+            .id
+        });
+        let start = std::time::Instant::now();
+        let files = loop {
+            let page = core
+                .list_files(
+                    &case.id,
+                    FileQuery {
+                        kind: Some("file".into()),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            if page.items.len() == 2 {
+                break page.items;
+            }
+            assert!(start.elapsed().as_secs() < 15, "Source indexing timed out");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        let file = files
+            .iter()
+            .find(|f| f.data_source_id == sources[0])
+            .unwrap()
+            .clone();
+        let other = files
+            .iter()
+            .find(|f| f.data_source_id == sources[1])
+            .unwrap();
+        let history = run(
+            &core,
+            &Request {
+                file: file.clone(),
+                epoch: 1,
+            },
+        )
+        .unwrap();
+        let link = history
+            .links
+            .iter()
+            .find(|l| l.label.contains("Same name and size"))
+            .unwrap();
+        assert!(
+            link.inferred
+                && link.reference.contains(&sources[1])
+                && link.reference.contains(&other.id)
+        );
+        assert!(
+            history
+                .links
+                .iter()
+                .any(|l| l.label == "Modified" && !l.inferred && l.reference.contains(&file.id))
+        );
+        let mut foreign = other.clone();
+        foreign.case_id = "different".into();
+        assert!(relation(&file, &foreign).is_none());
+        let source_list = core.list_sources(&case.id).unwrap();
+        let mut window = Window::default();
+        let request = window.start(file);
+        window.selected = history.links.iter().position(|l| l.inferred);
+        window.receive(request, Ok(history));
+        for graph in [false, true] {
+            window.graph = graph;
+            egui::__run_test_ctx(|ctx| window.show(ctx, Some(&case.id), &source_list));
+            assert!(window.open && window.selected.is_some());
+        }
+        let original = window.request.as_ref().unwrap().clone();
+        let index = window.selected.unwrap();
+        window.navigation = Some(Some(index));
+        let next = window.navigate(Some(&case.id), &source_list).unwrap();
+        assert_eq!(next.file.data_source_id, sources[1]);
+        assert!(window.graph && window.selected.is_none());
+        window.receive(original, Err("late response".into()));
+        assert!(window.result.is_none());
+        window.receive(next.clone(), run(&core, &next));
+        window.navigation = Some(None);
+        let back = window.navigate(Some(&case.id), &source_list).unwrap();
+        assert_eq!(back.file.data_source_id, sources[0]);
+        assert!(window.trail.is_empty());
+        window.receive(back.clone(), run(&core, &back));
+        let retained: Vec<_> = source_list
+            .iter()
+            .filter(|s| s.id == sources[0])
+            .cloned()
+            .collect();
+        egui::__run_test_ctx(|ctx| window.show(ctx, Some(&case.id), &retained));
+        assert!(matches!(window.result, Some(Err(_))) && window.selected.is_none());
+        egui::__run_test_ctx(|ctx| window.show(ctx, Some("different"), &source_list));
+        assert!(!window.open && window.request.is_none() && window.result.is_none());
+    }
+    #[test]
+    fn orders_by_instant_without_guessing_a_zone() {
+        let first = time_key(Some("2026-04-03T01:00:00+03:00"));
+        assert_eq!(first, time_key(Some("2026-04-02T22:00:00Z")));
+        assert!(first < time_key(Some("2026-04-02T22:00:00.001Z")));
+        assert!(first < time_key(Some("2026-04-02T23:00:00Z")));
+        assert!(first < time_key(Some("2026-01-01 01:00:00")));
+        assert!(time_key(Some("unknown")) < time_key(None));
+    }
+    #[test]
+    fn nested_recycle_metadata_and_unpaired_rename() {
+        let recycle = json!({"attributes":{"original_path":"C:\\Docs\\Note.txt", "original_name":"Note.txt"}});
+        assert_eq!(
+            inferred_match("c:/docs/note.txt", "note.txt", true, &recycle),
+            Some("Normalized Windows path")
+        );
+        assert_eq!(
+            inferred_match("elsewhere", "note.txt", false, &recycle),
+            None
+        );
+        let rename = json!({"rename":{"role":"old-name","name":"Note.txt","paired":false}});
+        assert_eq!(
+            inferred_match("elsewhere", "note.txt", true, &rename),
+            Some("Rename old name only · unpaired")
+        );
+        assert_eq!(
+            inferred_match("elsewhere", "different", true, &rename),
+            None
+        );
+        assert_eq!(
+            inferred_match("elsewhere", "note.txt", false, &rename),
+            None
+        );
+    }
+}
+fn reference(f: &FileRecord) -> String {
+    format!(
+        "Source {} · file {}\n{}\nAllocation: {} · digest: {}",
+        f.data_source_id,
+        f.id,
+        short(&f.path),
+        f.allocation,
+        f.hash.as_deref().unwrap_or("not reported")
+    )
+}
+
+pub fn run(core: &NativeCore, req: &Request) -> Result<History> {
+    let file = &req.file;
+    let mut history = History::default();
+    for (label, stamp) in [
+        ("Created", &file.created_at),
+        ("Modified", &file.modified_at),
+        ("Accessed", &file.accessed_at),
+    ] {
+        if stamp.is_some() {
+            history.links.push(Link {
+                time: stamp.clone(),
+                label: label.into(),
+                reference: reference(file),
+                inferred: false,
+                record: None,
+                target: None,
+            });
+        }
+    }
+    let mut cursor = None;
+    for _ in 0..100 {
+        let page = core
+            .list_artifacts(
+                &file.case_id,
+                ArtifactQuery {
+                    cursor: cursor.take(),
+                    limit: Some(250),
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        for a in page.items {
+            if a.case_id != file.case_id {
+                return Err("Artifact scope changed".into());
+            }
+            history.scanned[0] += 1;
+            let direct =
+                a.file_id.as_ref() == Some(&file.id) && a.data_source_id == file.data_source_id;
+            let reason = if direct {
+                "Indexed file reference"
+            } else if !file.path.is_empty() && (a.value == file.path || a.source == file.path) {
+                "Path match only"
+            } else if let Some(reason) = inferred_match(
+                &file.path,
+                &file.name,
+                a.data_source_id == file.data_source_id,
+                &a.details,
+            ) {
+                reason
+            } else {
+                continue;
+            };
+            if history.links.len() >= 1500 {
+                history.partial = true;
+                break;
+            }
+            history.linked_sources.insert(a.data_source_id.clone());
+            let mut detail = String::new();
+            if let Some(fields) = attributes(&a.details).as_object() {
+                for key in [
+                    "oldPath",
+                    "newPath",
+                    "oldName",
+                    "newName",
+                    "originalPath",
+                    "original_path",
+                    "original_name",
+                    "original_size",
+                    "deletedAt",
+                    "deletion_time",
+                    "reason",
+                    "action",
+                    "event",
+                    "application",
+                    "latitude",
+                    "longitude",
+                    "deviceName",
+                ] {
+                    if let Some(v) = fields.get(key)
+                        && (v.is_string() || v.is_number())
+                    {
+                        detail.push_str(&format!("\n{key}: {}", short(&v.to_string())));
+                    }
+                }
+            }
+            let title = super::artifact_display::table_title(&a);
+            let value = super::artifact_display::table_value(&a);
+            history.links.push(Link {
+                target: None,
+                record: Some(artifact_record(&a)),
+                time: a.timestamp.clone(),
+                label: format!("{} · {}", a.artifact_type, short(title)),
+                inferred: !direct,
+                reference: format!(
+                    "{reason} · source {} · artifact {}\n{} · {} {}\n{}{}",
+                    a.data_source_id,
+                    a.id,
+                    short(&a.source),
+                    a.parser_id,
+                    a.parser_version,
+                    short(value),
+                    detail
+                ),
+            });
+        }
+        cursor = page.next_cursor;
+        if cursor.is_none() || history.partial {
+            break;
+        }
+    }
+    history.partial |= cursor.is_some();
+    cursor = None;
+    for _ in 0..100 {
+        let page = core
+            .list_files(
+                &file.case_id,
+                FileQuery {
+                    cursor: cursor.take(),
+                    limit: Some(500),
+                    ..Default::default()
+                },
+            )
+            .map_err(|e| e.to_string())?;
+        for other in page.items {
+            history.scanned[1] += 1;
+            if let Some((reason, inferred)) = relation(file, &other) {
+                if history.links.len() >= 2000 {
+                    history.partial = true;
+                    break;
+                }
+                history.linked_sources.insert(other.data_source_id.clone());
+                history.links.push(Link {
+                    time: None,
+                    label: format!("{reason} · {}", short(&other.name)),
+                    reference: reference(&other),
+                    inferred,
+                    record: None,
+                    target: Some(Box::new(other)),
+                });
+            }
+        }
+        cursor = page.next_cursor;
+        if cursor.is_none() || history.links.len() >= 2000 {
+            break;
+        }
+    }
+    history.partial |= cursor.is_some();
+    history
+        .links
+        .sort_by_cached_key(|l| time_key(l.time.as_deref()));
+    Ok(history)
+}
+
+#[derive(Default)]
+pub struct Window {
+    pub open: bool,
+    epoch: u64,
+    request: Option<Request>,
+    result: Option<Result<History>>,
+    graph: bool,
+    inferred: bool,
+    page: usize,
+    selected: Option<usize>,
+    filter: String,
+    trail: Vec<FileRecord>,
+    navigation: Option<Option<usize>>,
+}
+impl Window {
+    pub fn start(&mut self, file: FileRecord) -> Request {
+        let epoch = self.epoch.wrapping_add(1);
+        let r = Request { file, epoch };
+        *self = Self {
+            open: true,
+            epoch,
+            request: Some(r.clone()),
+            inferred: true,
+            ..Default::default()
+        };
+        r
+    }
+    pub fn navigate(
+        &mut self,
+        case: Option<&str>,
+        sources: &[super::DataSourceRecord],
+    ) -> Option<Request> {
+        let action = self.navigation.take()?;
+        let current = &self.request.as_ref()?.file;
+        let available = |f: &FileRecord| {
+            case == Some(f.case_id.as_str())
+                && sources
+                    .iter()
+                    .any(|s| s.case_id == f.case_id && s.id == f.data_source_id)
+        };
+        if !available(current) {
+            return None;
+        }
+        self.trail.retain(available);
+        let next = if let Some(i) = action {
+            let link = self.result.as_ref()?.as_ref().ok()?.links.get(i)?;
+            if link.inferred && !self.inferred {
+                return None;
+            }
+            let file = link.target.as_deref()?;
+            if !available(file) {
+                return None;
+            }
+            if self.trail.len() == 32 {
+                self.trail.remove(0);
+            }
+            self.trail.push(current.clone());
+            file.clone()
+        } else {
+            self.trail.pop()?
+        };
+        let trail = std::mem::take(&mut self.trail);
+        let (graph, inferred) = (self.graph, self.inferred);
+        let request = self.start(next);
+        self.trail = trail;
+        self.graph = graph;
+        self.inferred = inferred;
+        Some(request)
+    }
+    pub fn receive(&mut self, r: Request, result: Result<History>) {
+        if self.epoch == r.epoch && self.request.is_some() {
+            self.result = Some(result);
+        }
+    }
+    pub fn show(
+        &mut self,
+        ctx: &egui::Context,
+        case: Option<&str>,
+        sources: &[super::DataSourceRecord],
+    ) {
+        let Some(req) = &self.request else { return };
+        let f = &req.file;
+        if case != Some(f.case_id.as_str())
+            || !sources
+                .iter()
+                .any(|s| s.case_id == f.case_id && s.id == f.data_source_id)
+        {
+            *self = Self {
+                epoch: self.epoch.wrapping_add(1),
+                ..Default::default()
+            };
+            return;
+        }
+        if let Some(Ok(history)) = &self.result {
+            let available: std::collections::HashSet<_> = sources
+                .iter()
+                .filter(|s| s.case_id == f.case_id)
+                .map(|s| s.id.as_str())
+                .collect();
+            if history
+                .linked_sources
+                .iter()
+                .any(|id| !available.contains(id.as_str()))
+            {
+                self.result=Some(Err("A linked source is no longer available. Reopen file history to refresh the graph.".into()));
+                self.selected = None;
+            }
+        }
+        let bounds = ctx.content_rect().shrink(12.);
+        let size = egui::vec2(800., 580.).min(bounds.size());
+        egui::Window::new("File biography & evidence graph")
+            .default_rect(egui::Rect::from_center_size(bounds.center(), size))
+            .min_size(egui::vec2(480., 280.).min(bounds.size()))
+            .constrain_to(bounds).max_size(bounds.size()).vscroll(true).open(&mut self.open).show(ctx,|ui|{
+            if !self.trail.is_empty() && ui.button("Back to previous file").clicked() {
+                self.navigation = Some(None);
+            }
+            let display_name = crate::display_file_name(&f.name).replace(['\r', '\n'], " ");
+            ui.add(egui::Label::new(egui::RichText::new(&display_name).heading()).truncate())
+                .on_hover_text(&f.name);
+            ui.add(egui::Label::new(short(&f.path).replace(['\r', '\n'], " ")).truncate())
+                .on_hover_text(&f.path);
+            let metadata = format!("Allocation: {} · digest: {}", f.allocation, f.hash.as_deref().unwrap_or("not reported"));
+            ui.add(egui::Label::new(&metadata).truncate()).on_hover_text(reference(f));
+            let h=match &self.result {None=>{ui.spinner();return;},Some(Err(e))=>{ui.label(e);return;},Some(Ok(h))=>h};
+            ui.label(format!("{} · {} and {} scanned",
+                crate::count_label(h.links.len() as u64, "linked record"),
+                crate::count_label(h.scanned[0] as u64, "artifact"),
+                crate::count_label(h.scanned[1] as u64, "file")));
+            if h.partial {ui.colored_label(ui.visuals().warn_fg_color,"Partial results · scan or relationship limit reached");}
+            let ordering = "Sorted by instant, then unrecognized and missing times. Original offsets shown.";
+            if bounds.height() < 420. {
+                ui.weak("Linked events may describe the artifact rather than the file.").on_hover_text(ordering);
+            } else {
+                ui.weak(format!("{ordering} Linked events may describe the artifact rather than the file."));
+            }
+            let search_width = (ui.available_width() - 327.).clamp(126., 280.);
+            ui.horizontal_wrapped(|ui|{
+                ui.selectable_value(&mut self.graph,false,"History");ui.selectable_value(&mut self.graph,true,"Evidence graph");
+                if ui.checkbox(&mut self.inferred,"Include inferred links").changed() {self.page=0;self.selected=None;}
+                if ui.add(egui::TextEdit::singleline(&mut self.filter).desired_width(search_width).hint_text("Find event or reference")).changed(){self.page=0;self.selected=None;}
+            });
+            let q=self.filter.to_lowercase();
+            let hits:Vec<_>=h.links.iter().enumerate().filter(|(_,l)|(self.inferred||!l.inferred) && (q.is_empty() || l.label.to_lowercase().contains(&q) || l.reference.to_lowercase().contains(&q))).collect();
+            ui.horizontal_wrapped(|ui|{
+                if self.page>0 && ui.button("Previous").clicked(){self.page-=1;self.selected=None;}
+                ui.label(format!("Page {} · {}", self.page + 1, crate::count_label(hits.len() as u64, "result")));
+                if hits.len()>(self.page+1)*8 && ui.button("Next").clicked(){self.page+=1;self.selected=None;}
+            });
+            crate::theme::tool_results(ui, "biography-results", |ui|{
+                if hits.is_empty() {
+                    if h.links.is_empty() {
+                        ui.weak("No linked records found in this scan.");
+                    } else {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.weak("No records match these filters.");
+                            if ui.button("Reset filters").clicked() {
+                                self.filter.clear();
+                                self.inferred = true;
+                                self.page = 0;
+                                self.selected = None;
+                            }
+                        });
+                    }
+                    return;
+                }
+                let mut nodes=vec![];
+                let root = if self.graph {
+                    Some(ui.horizontal(|ui| {
+                        let (dot, _) = ui.allocate_exact_size(egui::vec2(12., 12.), egui::Sense::hover());
+                        ui.painter().circle_filled(dot.center(), 3.5, ui.visuals().hyperlink_color);
+                        ui.add(egui::Label::new(egui::RichText::new(&display_name).strong()).truncate()).on_hover_text(&f.name);
+                        dot.center()
+                    }).inner)
+                } else { None };
+                for &(i,link) in hits.iter().skip(self.page*8).take(8) {
+                    let label=if link.inferred {"Inferred"} else {"Recorded"};
+                    let time=link.time.as_deref().unwrap_or("Undated");
+                    ui.horizontal(|ui|{
+                        if self.graph {ui.add_space(32.);}
+                        let row = egui::Button::selectable(self.selected == Some(i), format!("{time} · {label} · {}", link.label)).wrap();
+                        let response = ui.add(row);
+                        nodes.push(response.rect.left_center());
+                        if response.clicked(){self.selected=Some(i);}
+                    });
+                }
+                if let Some(r)=root {
+                    for p in nodes {ui.painter().line(vec![r,egui::pos2(r.x,p.y),p],egui::Stroke::new(1.,ui.visuals().hyperlink_color));}
+                }
+                if let Some(i)=self.selected {
+                    let link=&h.links[i];
+                    ui.separator();ui.strong("Supporting record");ui.monospace(&link.reference);
+                    if let Some(record)=&link.record {
+                        egui::CollapsingHeader::new("Indexed artifact & provenance").id_salt((&f.id,i)).show(ui,|ui|{
+                            ui.monospace(record);
+                        });
+                    }
+                    if link.target.is_some() && ui.button("Explore linked file").clicked() {
+                        self.navigation = Some(Some(i));
+                    }
+                }
+            });
+        });
+    }
+}

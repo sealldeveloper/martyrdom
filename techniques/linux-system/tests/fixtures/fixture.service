@@ -1,0 +1,8 @@
+[Unit]
+Description=Fixture service
+[Service]
+User=fixture
+ExecStart=/tmp/fixture-start.sh --serve
+Restart=on-failure
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,35 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.download-origin",
+  "name": "Windows Download Origin",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-windows-download-origin"],
+  "mode": "file",
+  "selectors": [
+    {
+      "pathSuffix": ":Zone.Identifier",
+      "caseSensitive": false,
+      "maximumBytes": 8388608
+    },
+    {
+      "pathSuffix": ".Zone.Identifier",
+      "caseSensitive": false,
+      "maximumBytes": 8388608
+    },
+    {
+      "basename": "Zone.Identifier",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 2,
+      "caseSensitive": false,
+      "maximumBytes": 8388608
+    }
+  ],
+  "outputs": ["os.download_origin"],
+  "network": false,
+  "limits": {
+    "memoryMb": 64,
+    "timeoutSeconds": 60,
+    "maxOutputMb": 16
+  }
+}

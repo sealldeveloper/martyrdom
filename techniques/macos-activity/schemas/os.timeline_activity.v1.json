@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/os.timeline_activity.v1.json",
+  "title": "os.timeline_activity",
+  "type": "object",
+  "required": [
+    "activity_semantics"
+  ],
+  "properties": {
+    "activity_semantics": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

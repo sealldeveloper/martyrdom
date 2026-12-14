@@ -1,0 +1,18 @@
+{
+  "roots": {
+    "synced": {
+      "children": [
+        {
+          "id": "90",
+          "name": "String timestamp",
+          "type": "url",
+          "url": "https://partial.example.test/"
+        },
+        "invalid child"
+      ],
+      "name": "Mobile bookmarks",
+      "type": "folder"
+    }
+  },
+  "version": "2"
+}

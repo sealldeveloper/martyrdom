@@ -1,0 +1,23 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.chat.slack",
+  "name": "Slack offline installation metadata and exported chat artifacts",
+  "version": "0.1.0", "license": "Apache-2.0",
+  "executable": ["martyrdom-slack-artifacts"], "mode": "file",
+  "selectors": [
+    {"basename":"com.slack.Slack.metainfo.xml","caseSensitive":true,"maximumBytes":524288},
+    {"basename":"com.slack.Slack.desktop","caseSensitive":true,"maximumBytes":524288},
+    {"basename":"slack.desktop","caseSensitive":false,"maximumBytes":524288},
+    {"basename":"RELEASES","pathContains":"/Slack/packages/","caseSensitive":false,"maximumBytes":524288},
+    {"basename":"Info.plist","pathContains":"/Slack.app/Contents/","caseSensitive":false,"maximumBytes":524288},
+    {"basename":"users.json","sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":true,"maximumBytes":33554432},
+    {"basename":"channels.json","sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":true,"maximumBytes":33554432},
+    {"basename":"groups.json","sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":true,"maximumBytes":33554432},
+    {"basename":"dms.json","sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":true,"maximumBytes":33554432},
+    {"basename":"mpims.json","sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":true,"maximumBytes":33554432},
+    {"basenamePrefix":"20","extension":"json","sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":true,"maximumBytes":33554432}
+  ],
+  "outputs": ["app.slack_installation","chat.message","chat.conversation","chat.contact","chat.attachment","chat.store"],
+  "network": false,
+  "limits": {"memoryMb":512,"timeoutSeconds":120,"maxOutputMb":128}
+}

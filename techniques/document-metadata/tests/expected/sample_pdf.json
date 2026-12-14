@@ -1,0 +1,10 @@
+{
+  "format": "pdf",
+  "title": "Quarterly Report",
+  "author": "Ada Analyst",
+  "created_at": "2024-01-02T01:22:33Z",
+  "modified_at": "2024-01-03T12:00:00Z",
+  "external_reference": "https://example.invalid/reference?q=one&two",
+  "has_macros_or_active_content": true,
+  "has_embedded_objects": true
+}

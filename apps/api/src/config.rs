@@ -1,0 +1,210 @@
+use std::{env, net::SocketAddr, path::PathBuf};
+
+use martyrdom_evidence::NoAtimePolicy;
+
+use crate::error::{AppError, AppResult};
+
+#[derive(Debug, Clone)]
+pub struct Config {
+    pub data_dir: PathBuf,
+    pub control_db: PathBuf,
+    pub analytics_db: PathBuf,
+    pub bind: SocketAddr,
+    pub ingest_batch_rows: usize,
+    pub max_ingest_jobs: usize,
+    pub max_content_bytes: u64,
+    /// No-atime policy applied to capability-based logical evidence previews.
+    pub evidence_no_atime: NoAtimePolicy,
+    pub event_backlog: usize,
+    pub technique_bin_dir: Option<PathBuf>,
+    /// Optional packaged technique root (`<root>/<package>/technique.json`).
+    pub technique_root: Option<PathBuf>,
+    /// Development technique root. Defaults to the repository `techniques/`
+    /// directory for source builds and may be disabled with an empty value.
+    pub technique_dev_root: Option<PathBuf>,
+    /// Coordinator-owned resources made available to selected techniques.
+    pub technique_resource_dir: PathBuf,
+    /// Optional coordinator-owned hash lookup configuration JSON.
+    pub hash_lookup_config: Option<PathBuf>,
+    pub tsk_icat_program: Option<PathBuf>,
+    pub tsk_fls_program: Option<PathBuf>,
+    pub max_technique_inputs: usize,
+    pub max_technique_stage_bytes: u64,
+    /// Maximum number of claimed derived files from one worker invocation.
+    pub max_derived_files: usize,
+    /// Maximum total bytes claimed by one worker invocation.
+    pub max_derived_bytes: u64,
+    /// Maximum parent/child derivation depth, including recursive archives.
+    pub max_derived_depth: u32,
+}
+
+impl Config {
+    /// HTTP startup validates its loopback listener address as before.
+    pub fn from_env() -> AppResult<Self> {
+        let bind = env::var("MARTYRDOM_BIND")
+            .unwrap_or_else(|_| "127.0.0.1:8080".to_owned())
+            .parse()
+            .map_err(|error| AppError::BadRequest(format!("invalid MARTYRDOM_BIND: {error}")))?;
+        Self::from_env_with_bind(bind)
+    }
+
+    /// Native startup uses every coordinator setting except the HTTP listener.
+    /// A malformed MARTYRDOM_BIND must never stop an application that does
+    /// not open a socket; the placeholder is never bound by NativeCore.
+    pub fn from_native_env() -> AppResult<Self> {
+        Self::from_env_with_bind("127.0.0.1:0".parse().expect("valid loopback address"))
+    }
+
+    fn from_env_with_bind(bind: SocketAddr) -> AppResult<Self> {
+        let data_dir = env::var_os("MARTYRDOM_DATA_DIR")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| dirs_home().join(".local").join("share").join("martyrdom"));
+        Ok(Self {
+            control_db: env::var_os("MARTYRDOM_CONTROL_DB")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| data_dir.join("control.sqlite")),
+            analytics_db: env::var_os("MARTYRDOM_ANALYTICS_DB")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| data_dir.join("analytics.duckdb")),
+            ingest_batch_rows: env_usize("MARTYRDOM_INGEST_BATCH_ROWS", 5_000).clamp(100, 100_000),
+            max_ingest_jobs: env_usize("MARTYRDOM_MAX_INGEST_JOBS", 2).clamp(1, 8),
+            max_content_bytes: env_u64("MARTYRDOM_MAX_CONTENT_BYTES", 4 * 1024 * 1024)
+                .clamp(4_096, 64 * 1024 * 1024),
+            evidence_no_atime: evidence_no_atime_from_env()?,
+            event_backlog: env_usize("MARTYRDOM_EVENT_BACKLOG", 4_096).clamp(256, 65_536),
+            technique_bin_dir: env::var_os("MARTYRDOM_TECHNIQUE_BIN_DIR").map(PathBuf::from),
+            technique_root: nonempty_env_path("MARTYRDOM_TECHNIQUE_ROOT"),
+            technique_dev_root: match env::var_os("MARTYRDOM_TECHNIQUE_DEV_ROOT") {
+                Some(value) if value.is_empty() => None,
+                Some(value) => Some(PathBuf::from(value)),
+                None => Some(default_technique_dev_root()),
+            },
+            technique_resource_dir: env::var_os("MARTYRDOM_TECHNIQUE_RESOURCE_DIR")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| data_dir.join("technique-resources")),
+            hash_lookup_config: nonempty_env_path("MARTYRDOM_HASH_LOOKUP_CONFIG"),
+            tsk_icat_program: env::var_os("MARTYRDOM_TSK_ICAT").map(PathBuf::from),
+            tsk_fls_program: env::var_os("MARTYRDOM_TSK_FLS").map(PathBuf::from),
+            max_technique_inputs: env_usize("MARTYRDOM_MAX_TECHNIQUE_INPUTS", 10_000)
+                .clamp(1, 100_000),
+            max_technique_stage_bytes: env_u64(
+                "MARTYRDOM_MAX_TECHNIQUE_STAGE_BYTES",
+                8 * 1024 * 1024 * 1024,
+            )
+            .clamp(1024 * 1024, 64 * 1024 * 1024 * 1024),
+            max_derived_files: env_usize("MARTYRDOM_MAX_DERIVED_FILES", 10_000).clamp(1, 100_000),
+            max_derived_bytes: env_u64("MARTYRDOM_MAX_DERIVED_BYTES", 4 * 1024 * 1024 * 1024)
+                .clamp(1024 * 1024, 64 * 1024 * 1024 * 1024),
+            max_derived_depth: env_u64("MARTYRDOM_MAX_DERIVED_DEPTH", 4).clamp(1, 16) as u32,
+            data_dir,
+            bind,
+        })
+    }
+
+    pub fn for_data_dir(data_dir: PathBuf) -> Self {
+        let technique_resource_dir = data_dir.join("technique-resources");
+        Self {
+            control_db: data_dir.join("control.sqlite"),
+            analytics_db: data_dir.join("analytics.duckdb"),
+            data_dir,
+            bind: "127.0.0.1:0".parse().expect("valid loopback address"),
+            ingest_batch_rows: 500,
+            max_ingest_jobs: 2,
+            max_content_bytes: 4 * 1024 * 1024,
+            evidence_no_atime: default_evidence_no_atime(),
+            event_backlog: 1_024,
+            technique_bin_dir: None,
+            technique_root: None,
+            technique_dev_root: Some(default_technique_dev_root()),
+            technique_resource_dir,
+            hash_lookup_config: None,
+            tsk_icat_program: None,
+            tsk_fls_program: None,
+            max_technique_inputs: 1_000,
+            max_technique_stage_bytes: 512 * 1024 * 1024,
+            max_derived_files: 1_000,
+            max_derived_bytes: 512 * 1024 * 1024,
+            max_derived_depth: 4,
+        }
+    }
+
+    pub fn prepare(&self) -> AppResult<()> {
+        std::fs::create_dir_all(&self.data_dir)?;
+        std::fs::create_dir_all(&self.technique_resource_dir)?;
+        Ok(())
+    }
+
+    pub fn technique_roots(&self) -> Vec<PathBuf> {
+        let mut roots = Vec::new();
+        if let Some(root) = &self.technique_root {
+            roots.push(root.clone());
+        }
+        if let Some(root) = &self.technique_dev_root {
+            roots.push(root.clone());
+        }
+        roots
+    }
+}
+
+fn evidence_no_atime_from_env() -> AppResult<NoAtimePolicy> {
+    let value = env::var("MARTYRDOM_EVIDENCE_NO_ATIME")
+        .unwrap_or_else(|_| default_evidence_no_atime_name().to_owned());
+    match value.trim().to_ascii_lowercase().as_str() {
+        "disabled" => Ok(NoAtimePolicy::Disabled),
+        "best-effort" | "best_effort" => Ok(NoAtimePolicy::BestEffort),
+        "required" => Ok(NoAtimePolicy::Required),
+        _ => Err(AppError::BadRequest(
+            "MARTYRDOM_EVIDENCE_NO_ATIME must be disabled, best-effort, or required".into(),
+        )),
+    }
+}
+
+const fn default_evidence_no_atime() -> NoAtimePolicy {
+    #[cfg(any(target_os = "linux", target_os = "android"))]
+    {
+        NoAtimePolicy::Required
+    }
+    #[cfg(not(any(target_os = "linux", target_os = "android")))]
+    {
+        NoAtimePolicy::Disabled
+    }
+}
+
+const fn default_evidence_no_atime_name() -> &'static str {
+    match default_evidence_no_atime() {
+        NoAtimePolicy::Disabled => "disabled",
+        NoAtimePolicy::BestEffort => "best-effort",
+        NoAtimePolicy::Required => "required",
+    }
+}
+
+fn default_technique_dev_root() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../techniques")
+}
+
+fn nonempty_env_path(name: &str) -> Option<PathBuf> {
+    env::var_os(name)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+fn dirs_home() -> PathBuf {
+    env::var_os("HOME")
+        .or_else(|| env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| PathBuf::from("."))
+}
+
+fn env_usize(name: &str, default: usize) -> usize {
+    env::var(name)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default)
+}
+
+fn env_u64(name: &str, default: u64) -> u64 {
+    env::var(name)
+        .ok()
+        .and_then(|value| value.parse().ok())
+        .unwrap_or(default)
+}

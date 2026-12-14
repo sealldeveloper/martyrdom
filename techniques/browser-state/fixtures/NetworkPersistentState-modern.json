@@ -1,0 +1,33 @@
+{
+  "net": {
+    "http_server_properties": {
+      "broken_alternative_services": [],
+      "servers": [
+        {
+          "alternative_service": [
+            {
+              "advertised_alpns": ["h3", "h3-29"],
+              "expiration": "13318000000000000",
+              "host": "alt.example.test",
+              "port": 443,
+              "protocol_str": "quic"
+            }
+          ],
+          "network_stats": {
+            "srtt": 43000
+          },
+          "server": "https://www.example.test",
+          "supports_spdy": true
+        }
+      ],
+      "supports_quic": {
+        "address": "192.0.2.20",
+        "used_quic": true
+      },
+      "version": 5
+    },
+    "quic_servers": {
+      "opaque": "NETWORK_SECRET_DO_NOT_LEAK"
+    }
+  }
+}

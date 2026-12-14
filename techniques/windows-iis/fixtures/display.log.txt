@@ -1,0 +1,5 @@
+#Fields: cs-method sc-status cs-uri-stem cs-uri-query cs-username cs(User-Agent) cs(Authorization) cs(Cookie) cs-host
+GET 200 /admin/login.aspx password=RAW_AUTH_SENTINEL analyst Mozilla/5.0+Untrusted/RAW_AUTH_SENTINEL RAW_AUTH_SENTINEL RAW_AUTH_SENTINEL example.test
+UNTRUSTED 999 /token/RAW_AUTH_SENTINEL token=RAW_AUTH_SENTINEL analyst RAW_AUTH_SENTINEL RAW_AUTH_SENTINEL RAW_AUTH_SENTINEL example.test
+GET 404 /bad%2FRAW_AUTH_SENTINEL token=RAW_AUTH_SENTINEL analyst RAW_AUTH_SENTINEL RAW_AUTH_SENTINEL RAW_AUTH_SENTINEL example.test
+- - - - - - - - -

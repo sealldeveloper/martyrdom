@@ -1,0 +1,21 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/os.mac_log.v1.json",
+  "title": "os.mac_log",
+  "description": "IPS or crash report header, or tracev3 chunk metadata.",
+  "type": "object",
+  "properties": {
+    "bug_type": {"type": "integer", "minimum": 0},
+    "bundle_id": {"type": "string"},
+    "exception_type": {"type": "string"},
+    "chunk_tag": {"type": "integer", "minimum": 0},
+    "chunk_subtag": {"type": "integer", "minimum": 0},
+    "payload_bytes": {"type": "integer", "minimum": 0}
+  },
+  "additionalProperties": false,
+  "oneOf": [
+    {"required": ["bug_type"]},
+    {"required": ["exception_type"]},
+    {"required": ["chunk_tag", "chunk_subtag", "payload_bytes"]}
+  ]
+}

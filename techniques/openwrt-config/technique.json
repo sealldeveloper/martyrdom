@@ -1,0 +1,25 @@
+{
+  "protocol":"martyrdom.plugin/v1",
+  "id":"org.martyrdom.linux.openwrt",
+  "name":"OpenWrt router configuration and packages",
+  "version":"0.1.0",
+  "license":"Apache-2.0",
+  "executable":["martyrdom-openwrt-config"],
+  "mode":"file",
+  "selectors":[
+    {"basename":"network","pathContains":"/etc/config/","maximumBytes":1048576},
+    {"basename":"wireless","pathContains":"/etc/config/","maximumBytes":1048576},
+    {"basename":"firewall","pathContains":"/etc/config/","maximumBytes":1048576},
+    {"basename":"dhcp","pathContains":"/etc/config/","maximumBytes":1048576},
+    {"basename":"dropbear","pathContains":"/etc/config/","maximumBytes":1048576},
+    {"basename":"system","pathContains":"/etc/config/","maximumBytes":1048576},
+    {"basename":"uhttpd","pathContains":"/etc/config/","maximumBytes":1048576},
+    {"basename":"rpcd","pathContains":"/etc/config/","maximumBytes":1048576},
+    {"basename":"fstab","pathContains":"/etc/config/","maximumBytes":1048576},
+    {"basename":"status","pathContains":"/usr/lib/opkg/","maximumBytes":16777216},
+    {"basename":"status","pathContains":"/var/lib/opkg/","maximumBytes":16777216}
+  ],
+  "outputs":["network.openwrt_interface","network.openwrt_route","network.openwrt_wifi","network.openwrt_firewall","os.router_configuration","os.installed_application","os.package_state"],
+  "network":false,
+  "limits":{"memoryMb":256,"timeoutSeconds":240,"maxOutputMb":32}
+}

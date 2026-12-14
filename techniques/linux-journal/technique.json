@@ -1,0 +1,23 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.linux.journal",
+  "name": "Linux systemd Journal Analysis",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-linux-journal"],
+  "mode": "file",
+  "selectors": [
+    {"extension":"journal","pathContains":"/var/log/journal/","caseSensitive":true,"maximumBytes":2147483648},
+    {"extension":"journal","pathContains":"/run/log/journal/","caseSensitive":true,"maximumBytes":2147483648},
+    {"basenamePrefix":"system@","pathContains":"/var/log/journal/","caseSensitive":true,"maximumBytes":2147483648},
+    {"basenamePrefix":"user@","pathContains":"/var/log/journal/","caseSensitive":true,"maximumBytes":2147483648}
+  ],
+  "outputs": [
+    "os.system_log_event",
+    "os.authentication_event",
+    "os.service_event",
+    "os.audit_event"
+  ],
+  "network": false,
+  "limits": {"memoryMb": 256, "timeoutSeconds": 1800, "maxOutputMb": 512}
+}

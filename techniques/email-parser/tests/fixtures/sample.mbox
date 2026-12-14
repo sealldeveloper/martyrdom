@@ -1,0 +1,20 @@
+From alice@example.test Tue Nov 12 09:10:11 2024
+From: Alice <alice@example.test>
+To: Bob <bob@example.test>
+Date: Tue, 12 Nov 2024 09:10:11 +1000
+Message-ID: <mbox-1@example.test>
+Subject: First message
+Content-Type: text/plain; charset=utf-8
+
+First body
+>From escaped body line
+
+From bob@example.test Wed Nov 13 10:11:12 2024
+From: Bob <bob@example.test>
+To: Alice <alice@example.test>
+Date: Wed, 13 Nov 2024 10:11:12 +1000
+Message-ID: <mbox-2@example.test>
+Subject: Second message
+Content-Type: text/plain; charset=utf-8
+
+Second body

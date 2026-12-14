@@ -1,0 +1,8 @@
+[Unit]
+Description=Fixture timer
+[Timer]
+OnCalendar=hourly
+Persistent=true
+Unit=fixture.service
+[Install]
+WantedBy=timers.target

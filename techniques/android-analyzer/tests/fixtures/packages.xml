@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<packages>
+  <package name="com.example.app" codePath="/data/app/example" version="42" ft="18bcfe56800" ut="18bcfe56be8" userId="10123" installer="com.android.vending"/>
+</packages>

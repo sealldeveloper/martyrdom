@@ -1,0 +1,2 @@
+UUID=fixture-root / ext4 defaults,errors=remount-ro 0 1
+server:/evidence /mnt/evidence nfs ro,nosuid 0 0

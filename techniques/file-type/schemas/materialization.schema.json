@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "File type bounded prefix materialization",
+  "description": "The metadata.materialization value for an intentionally staged, complete identification prefix. Runtime validation additionally checks actual staged length, declared logical size, and the configured read window.",
+  "$comment": "The worker requires JSON unsigned integer representations, not floats or numeric strings. JSON Schema integer semantics alone cannot distinguish 1 from 1.0. Senders must not send duplicate object keys; the worker validates an already-decoded metadata map.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["kind", "offset", "length", "logical_size"],
+  "properties": {
+    "kind": {
+      "const": "prefix"
+    },
+    "offset": {
+      "type": "integer",
+      "const": 0
+    },
+    "length": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 4194304,
+      "description": "Actual staged file length in bytes; must equal the staged file size, be no greater than logical_size, and be at least min(logical_size, config.maxReadBytes)."
+    },
+    "logical_size": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 18446744073709551615,
+      "description": "Original logical file size as an exact u64; must equal metadata.size and any legacy declared-size aliases when present."
+    }
+  }
+}

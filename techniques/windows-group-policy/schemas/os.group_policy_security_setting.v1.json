@@ -1,0 +1,12 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "$id":"https://martyrdom.local/schemas/os.group_policy_security_setting.v1.json",
+  "type":"object","additionalProperties":false,
+  "required":["type","category","attributes","provenance","sensitivity"],
+  "properties":{
+    "type":{"const":"os.group_policy_security_setting"},"category":{"const":"system"},"sensitivity":{"const":"private"},
+    "attributes":{"type":"object","required":["section","name","raw_value"],"properties":{"policy_guid":{"type":"string"},"scope":{"enum":["machine","user"]},"section":{"type":"string"},"name":{"type":"string"},"raw_value":{"type":"string"},"numeric_value":{"type":"integer"},"registry_type":{"type":"string"},"registry_data":{"type":"string"},"values":{"type":"array","items":{"type":"string"}}}},
+    "provenance":{"$ref":"#/$defs/provenance"}
+  },
+  "$defs":{"provenance":{"type":"object","required":["source","parser","parserVersion","format","locator","schemaVersion","byteOffset","byteLength"],"properties":{"source":{"type":"string"},"sourceObjectId":{},"parser":{"const":"org.martyrdom.windows.group-policy"},"parserVersion":{"type":"string"},"format":{"const":"group-policy-security-template"},"locator":{"type":"string"},"schemaVersion":{"const":"os.group_policy_security_setting/v1"},"byteOffset":{"type":"integer","minimum":0},"byteLength":{"type":"integer","minimum":1}}}}
+}

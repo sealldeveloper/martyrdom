@@ -1,0 +1,25 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/electron.web.cookie.v1.json",
+  "type": "object",
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "properties": {
+    "type": {"const": "web.cookie"},
+    "category": {"const": "data"},
+    "attributes": {
+      "type": "object",
+      "required": ["app", "host", "name", "source_store"],
+      "properties": {
+        "app": {"enum": ["discord", "signal", "slack", "teams", "zoom"]},
+        "host": {"type": "string"},
+        "name": {"type": "string"},
+        "source_store": {"type": "string"},
+        "secret_fields": {"type": "array", "uniqueItems": true, "items": {"type": "string"}}
+      },
+      "additionalProperties": true
+    },
+    "provenance": {"type": "object"},
+    "sensitivity": {"enum": ["private", "secret"]}
+  },
+  "additionalProperties": true
+}

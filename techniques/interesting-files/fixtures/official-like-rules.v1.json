@@ -1,0 +1,48 @@
+{
+  "schema": "martyrdom.interesting-files/v1",
+  "id": "org.example.downloaded-archives",
+  "name": "Downloaded archives",
+  "version": "1.0.0",
+  "description": "Example rule set modeled on the Autopsy documentation's downloaded archive example.",
+  "ignoreKnownFiles": true,
+  "defaultScore": 55,
+  "likelyNotableThreshold": 70,
+  "notableThreshold": 90,
+  "rules": [
+    {
+      "id": "archive-in-downloads",
+      "name": "Archive in a user Downloads directory",
+      "effect": "include",
+      "score": 75,
+      "conditions": [
+        {
+          "field": "path",
+          "operator": "regex",
+          "value": "(?:^|/)Users/[^/]+/Downloads(?:/|$)"
+        },
+        {
+          "field": "extension",
+          "operator": "in",
+          "values": ["zip", "rar", "7z"]
+        },
+        {
+          "field": "mime",
+          "operator": "in",
+          "values": ["application/zip", "application/vnd.rar", "application/x-7z-compressed"]
+        }
+      ]
+    },
+    {
+      "id": "exclude-browser-cache",
+      "name": "Exclude browser cache copies",
+      "effect": "exclude",
+      "conditions": [
+        {
+          "field": "path",
+          "operator": "regex",
+          "value": "(?:^|/)(?:Cache|Code Cache|cache2)(?:/|$)"
+        }
+      ]
+    }
+  ]
+}

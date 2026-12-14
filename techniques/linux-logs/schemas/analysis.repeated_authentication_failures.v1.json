@@ -1,0 +1,23 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/analysis.repeated_authentication_failures.v1.json",
+  "title": "Repeated Linux authentication failures",
+  "type": "object",
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "properties": {
+    "type": {"const": "analysis.repeated_authentication_failures"},
+    "category": {"const": "analysis"},
+    "attributes": {
+      "type": "object",
+      "required": ["finding_kind", "confidence", "source_address", "failure_count", "threshold", "claim"],
+      "properties": {
+        "finding_kind": {"const": "repeated-authentication-failures"},
+        "confidence": {"const": "high"},
+        "source_address": {"type": "string", "minLength": 1},
+        "failure_count": {"type": "string", "pattern": "^[0-9]+$"},
+        "threshold": {"type": "string", "pattern": "^[0-9]+$"},
+        "claim": {"type": "string", "minLength": 1}
+      }
+    }
+  }
+}

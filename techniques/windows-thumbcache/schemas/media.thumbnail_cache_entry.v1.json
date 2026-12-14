@@ -1,0 +1,51 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/media.thumbnail_cache_entry.v1.json",
+  "title": "Windows thumbnail cache entry artifact",
+  "type": "object",
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "properties": {
+    "type": { "const": "media.thumbnail_cache_entry" },
+    "category": { "const": "media" },
+    "timestamp": { "type": "string", "format": "date-time" },
+    "sensitivity": { "const": "private" },
+    "attributes": {
+      "type": "object",
+      "required": [
+        "semantic_type", "evidence_kind", "platform", "cache_format_version",
+        "cache_type_index", "entry_index", "entry_id", "entry_size",
+        "identifier_size", "padding_size", "data_size", "has_thumbnail",
+        "materialization", "derived_file_emitted", "timestamp_basis"
+      ],
+      "properties": {
+        "semantic_type": { "const": "os.thumbnail_cache" },
+        "evidence_kind": { "const": "windows_thumbcache" },
+        "platform": { "const": "windows" },
+        "cache_format_version": { "type": "integer", "enum": [20, 21, 26, 28, 30, 31, 32] },
+        "cache_type_index": { "type": "integer", "minimum": 0 },
+        "entry_index": { "type": "integer", "minimum": 0 },
+        "entry_id": { "type": "string", "pattern": "^[0-9A-F]{16}$" },
+        "entry_size": { "type": "integer", "minimum": 48 },
+        "identifier_size": { "type": "integer", "minimum": 0 },
+        "padding_size": { "type": "integer", "minimum": 0 },
+        "data_size": { "type": "integer", "minimum": 0 },
+        "data_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+        "detected_mime": { "enum": ["image/bmp", "image/png", "image/jpeg"] },
+        "width": { "type": "integer", "minimum": 1 },
+        "height": { "type": "integer", "minimum": 1 },
+        "materialization": { "const": "metadata_only" },
+        "derived_file_emitted": { "const": false }
+      },
+      "additionalProperties": true
+    },
+    "provenance": {
+      "type": "object",
+      "required": [
+        "source", "parser", "parserVersion", "format", "schemaVersion",
+        "locator", "byteOffset", "byteLength", "identifierByteOffset",
+        "identifierByteLength", "dataByteOffset", "dataByteLength"
+      ]
+    }
+  },
+  "additionalProperties": false
+}

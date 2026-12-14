@@ -1,0 +1,8 @@
+{
+  "case": "coordinated live E01 corpus",
+  "selectorResult": "no-match",
+  "matchedInputs": 0,
+  "artifacts": 0,
+  "reason": "The current TSK-backed catalog exposed no logical path ending in :Zone.Identifier or .Zone.Identifier and no explicitly staged Zone.Identifier ADS row. This is an honest coordinator/catalog ADS-enumeration or corpus-content boundary; the technique did not parse the unnamed parent file, invent Mark-of-the-Web evidence, or substitute a generic sidecar.",
+  "validatedAtImplementation": true
+}

@@ -1,0 +1,16 @@
+{
+  "techniqueId": "org.martyrdom.android.activity",
+  "version": "0.1.0",
+  "outputs": {
+    "mobile.calendar_event": ["record_kind", "platform", "source_path"],
+    "mobile.application_usage": ["package_name", "usage_timestamps", "platform", "source_path"],
+    "media.file_record": ["payload_emitted", "platform", "source_path"],
+    "mobile.health_record": ["record_type", "measurement_semantics", "platform", "source_path"]
+  },
+  "invariants": [
+    "SQLite inputs are parsed from temporary copies opened query-only",
+    "media payload bytes and SQLite BLOB values are not emitted",
+    "raw timestamps are retained alongside normalized UTC timestamps",
+    "package usage slot meanings and Health Connect measurement units are not guessed"
+  ]
+}

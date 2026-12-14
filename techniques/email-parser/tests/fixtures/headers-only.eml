@@ -1,0 +1,13 @@
+From: Reader <reader@example.invalid>
+To: Analyst <analyst@example.invalid>
+Subject: Safe folded
+ header metadata
+Date: Tue, 02 Jan 2024 03:04:05 +0000
+Message-ID: <header-fixture@example.invalid>
+MIME-Version: 1.0
+Content-Type: multipart/mixed; boundary=RAW_BOUNDARY_SENTINEL
+Content-Transfer-Encoding: 7bit
+Authorization: Bearer RAW_AUTH_SENTINEL
+X-Api-Token: RAW_TOKEN_SENTINEL
+
+BODY_MUST_NOT_BE_READ_OR_HASHED

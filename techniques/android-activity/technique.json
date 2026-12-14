@@ -1,0 +1,24 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.android.activity",
+  "name": "Android system activity",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-android-activity"],
+  "mode": "file",
+  "selectors": [
+    {"basename":"calendar.db","pathContainsAny":["/com.android.providers.calendar/","/com.google.android.calendar/"],"caseSensitive":false,"maximumBytes":4294967296},
+    {"basename":"package-usage.list","pathContainsAny":["/data/system/","/system/"],"caseSensitive":false,"maximumBytes":134217728},
+    {"basename":"internal.db","pathContainsAny":["/com.android.providers.media/","/com.google.android.providers.media.module/"],"caseSensitive":false,"maximumBytes":4294967296},
+    {"basename":"external.db","pathContainsAny":["/com.android.providers.media/","/com.google.android.providers.media.module/"],"caseSensitive":false,"maximumBytes":4294967296},
+    {"basename":"healthconnect.db","pathContainsAny":["/healthconnect/","/com.google.android.healthconnect/"],"caseSensitive":false,"maximumBytes":4294967296},
+    {"basename":"calendar.db","sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":false,"maximumBytes":4294967296},
+    {"basename":"package-usage.list","sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":false,"maximumBytes":134217728},
+    {"basename":"internal.db","pathContainsAny":["/providers.media/","/media.module/"],"sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":false,"maximumBytes":4294967296},
+    {"basename":"external.db","pathContainsAny":["/providers.media/","/media.module/"],"sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":false,"maximumBytes":4294967296},
+    {"basename":"healthconnect.db","sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":false,"maximumBytes":4294967296}
+  ],
+  "outputs": ["mobile.calendar_event","mobile.application_usage","media.file_record","mobile.health_record"],
+  "network": false,
+  "limits": {"memoryMb":512,"timeoutSeconds":900,"maxOutputMb":256}
+}

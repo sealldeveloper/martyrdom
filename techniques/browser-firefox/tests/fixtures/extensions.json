@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 32,
+  "addons": [
+    {
+      "id": "addon@example.test",
+      "syncGUID": "EXTENSION_SECRET_SENTINEL",
+      "defaultLocale": {
+        "name": "Example Add-on",
+        "description": "Safe metadata"
+      },
+      "version": "1.2.3",
+      "type": "extension",
+      "active": true,
+      "installDate": 1700000000000
+    }
+  ]
+}

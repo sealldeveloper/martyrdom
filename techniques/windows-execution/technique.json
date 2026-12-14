@@ -1,0 +1,25 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.execution",
+  "name": "Windows Execution and Persistence",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-windows-execution"],
+  "mode": "file",
+  "selectors": [
+    {"basename":"RecentFileCache.bcf","pathContains":"Windows/AppCompat/Programs/","caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"RecentFileCache.bcf","sourceRootOnly":true,"sourceRootMaxDepth":2,"caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"Amcache.hve","pathContains":"Windows/AppCompat/Programs/","caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"SYSTEM","pathContains":"Windows/System32/config/","caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"SOFTWARE","pathContains":"Windows/System32/config/","caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"NTUSER.DAT","pathContainsAny":["Users/","Documents and Settings/"],"caseSensitive":false,"maximumBytes":1073741824},
+    {"pathContains":"Windows/System32/Tasks/","caseSensitive":false,"maximumBytes":16777216},
+    {"basename":"Amcache.hve","sourceRootOnly":true,"sourceRootMaxDepth":2,"caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"SYSTEM","sourceRootOnly":true,"sourceRootMaxDepth":2,"caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"SOFTWARE","sourceRootOnly":true,"sourceRootMaxDepth":2,"caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"NTUSER.DAT","sourceRootOnly":true,"sourceRootMaxDepth":2,"caseSensitive":false,"maximumBytes":1073741824}
+  ],
+  "outputs": ["os.program_execution", "os.program_presence", "os.autorun_entry", "os.service", "os.scheduled_task", "os.application_mru"],
+  "network": false,
+  "limits": {"memoryMb":512,"timeoutSeconds":900,"maxOutputMb":256}
+}

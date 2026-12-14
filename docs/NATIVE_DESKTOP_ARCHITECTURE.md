@@ -1,0 +1,45 @@
+# Native desktop migration (branch `native-desktop`)
+
+## Non-negotiable constraints
+
+- The final examiner application is **one native GUI process**, not a browser, embedded web view, Electron, Tauri, localhost server, or HTML/CSS rendered in a window.
+- Linux, Windows, and macOS are release platforms. Build success on Linux is **not** evidence that the other two work; each requires its own CI build and real-platform acceptance.
+- The existing case format, evidence protections, forensic workers, provenance, output, query limits, and recovery behavior must survive the transition. Never use or delete a real case as a migration smoke test.
+- The old web/API implementation remains intact as a regression oracle until a feature-by-feature parity checklist has passing native tests. A basic native shell is not a replacement release.
+
+## Target shape
+
+```text
+Native window (Rust + egui/eframe, OS-native window/GPU; no webview)
+  ├── toolbar and case explorer | result grid | content inspector
+  ├── native input actions, keyboard/accessibility, bounded virtual rows
+  └── background command queue (never block render thread)
+          ↓ direct typed in-process calls (NO HTTP listener)
+Shared Rust coordinator / case service
+  ├── existing SQLite control state and DuckDB analytics
+  ├── immutable/read-only evidence source adapters
+  ├── bounded, isolated technique worker processes
+  └── case locks, audit, outbox, recovery, and configuration
+```
+
+The `apps/api/src/native.rs` façade is an **interim** typed, in-process entry point over existing stores. `AppState`/bootstrap/recovery now live in transport-free `state.rs`, and the desktop currently selects `postmortem-api` with its HTTP feature disabled; a Linux dependency-tree inspection found neither `axum` nor `tower-http` in the desktop tree. `crates/postmortem-core` now owns shared data models, re-exported by `postmortem-api::models`; its model tests and the latest 61-test desktop suite passed on Linux. This is **not** coordinator extraction or cross-platform proof: `AppState`, stores and `NativeCore` still live in `apps/api`, which the desktop links with HTTP disabled. Move that dependency closure into the core while keeping the API as a thin adapter; moving `AppError` requires an API-local HTTP error wrapper because the Axum trait implementation cannot be placed on a foreign core type. Recheck `cargo tree` and the final binary on every supported OS, not merely that the GUI opens no socket. The native GUI should not use `router`, `axum::serve`, `reqwest`, shelling out to an API, or embedded localhost requests. Desktop background tasks may use threads and bounded channels; the UI thread must never perform database queries, source reads, or parser work.
+
+Use the same case/control/analytics schemas and versioned technique protocol. The desktop prototype defaults to a **new** per-user `Martyrdom` data directory (XDG data home on Linux, Application Support on macOS, AppData on Windows); opening legacy cases requires an explicit `POSTMORTEM_DATA_DIR` and a backup first. Preserve case locks and rollback controls: never run both processes against the same databases, auto-convert real evidence, or claim cross-platform image support merely because the UI builds. Forensic source/worker availability must be probed and shown as an explicit capability with an actionable error, not silently simulated.
+
+## Parity gate before replacing the web interface
+
+1. Inventory actual implemented web actions, API paths, data model, and capability-gated states; distinguish demos and roadmap items. `NATIVE_GUI_PARITY.md` tracks each native equivalent and evidence.
+2. Extract platform-neutral application commands/queries and invariant tests from HTTP handlers; reuse their existing SQLite/DuckDB store and safety checks, not hand-written alternative logic.
+3. Port navigation, virtualized results, all viewers, search, ingest, review, reporting, case operations, failure/retry, and sensitive-value controls. Mirror the compact left explorer + upper results + lower inspector structure. Preserve keyboard and accessible labels; compare real populated/empty/error screens, not just mockups.
+4. Run deterministic API/core regression tests, headless GUI state tests, packaging tests, and *real* Linux/Windows/macOS UI acceptance against disposable cases plus existing-case **read-only** compatibility checks. Compare bounded response semantics, provenance, counts, audit events, and bytes for the same fixtures.
+5. Only when every implemented feature row passes on every supported OS and all unsupported external-tool boundaries are explicit may the HTTP service and React app be retired from the release package. Do not delete source until that gate is met.
+
+## Platform-specific blockers to close
+
+The current deletion implementation disables safe deletion outside Linux, so Windows/macOS native builds cannot be presented as feature-equivalent until their deletion/recovery path is implemented and tested. VMDK conversion currently relies on Unix-specific behavior and a hardcoded Python path; image-source capability must remain explicitly unavailable on platforms without a verified native adapter. Windows source admission/ingest still uses path-based directory traversal outside `EvidenceRoot`, and Windows worker cancellation lacks a verified process-tree/pipe shutdown boundary. A native Windows `EvidenceRoot` backend now implements handle-relative child opens, reparse-point refusal, handle identity, bounded enumeration and positioned reads, but the Windows target is unavailable on this Linux host: its ABI, runtime behavior and security boundary remain **unverified**, and the caller paths are not migrated. Route *admission, queued directory walks, original-evidence staging and parser companion files* through that same boundary; existing `std::fs::read_dir`/pathname-copy helpers must not bypass it. Verify root replacement and linked-child cases on both Unix and Windows, plus Windows-specific reparse/name/identity bounds, before advertising protected Windows ingest. Use tested worker-tree cancellation and cancellable pipes rather than treating direct-child termination as shutdown. These are separate from GUI rendering and remain no-regression release blockers.
+
+**Export safety is also an open blocker:** `NativeCore::export_destination` now checks the canonical destination against every registered evidence root rather than relying on the paged UI lists. Case packages and registry exports both use that checked path. The check still compares stored paths lexically, which can miss Windows case/8.3/junction aliases and Unix bind aliases, split-image segments, and parent-directory replacement between validation and writing. A no-clobber temporary file alone does not make an adversarial destination safe. Replace this with an all-roots, identity-based, admission-guarded save using pinned-directory operations where needed; fail closed when containment cannot be established. Tests must include >200 cases, >500 sources, original-byte preservation, Windows aliases/reparse/UNC/ADS, Unix bind/symlink aliases and parent-swap races. Until then, neither cross-platform export safety nor no-regression parity is verified.
+
+## Current status
+
+This branch begins with an untouched baseline commit shared with `main`. Native desktop and in-process core work are incremental. The native workbench has a four-tab source-summary renderer and background snapshot query. Its count links now target native file/artifact queries with strict source/filter validation and a derived-depth predicate. Linux API no-default-features tests and native desktop unit tests passed; the disposable Linux/X11 `gui_source_summary_linux.py` run also visibly verified four summary pages, Files-count navigation, unchanged original bytes and restart persistence (saved synthetic screenshots in `docs/native-gui-uat/source-summary/`). Those bounded checks do not cover parser execution, all summary values, Windows/macOS, or every native workflow. **No feature parity or no-regression claim is made at this stage.** The read-only `apps/desktop/scripts/audit_release_resources.py` is a fail-closed *resource inventory*, not an installer or OS acceptance test. Applied to the current checkout's debug binary and release-style shared bin directory, it found 71 non-example manifests and **0/71 workers in that bin directory** (example excluded), so the candidate fails resource audit; this does not assert whether development worker binaries exist elsewhere. `apps/desktop/scripts/package_native_release.py` can fail-closed stage an already-built native GUI, a validated technique catalog and all 71 separately built native workers into Linux, Windows or macOS layouts. Its 58 Python script-suite tests pass; the real workers are not present in this candidate and **no real package, installer, signature, dependency check, relocated launch or cross-OS runtime verification exists**. Catalog discovery, worker execution, optional backends, TSK tools and relocated launches still require independently verified installed artifacts on each OS.

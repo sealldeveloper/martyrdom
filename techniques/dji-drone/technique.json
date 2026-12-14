@@ -1,0 +1,61 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.dji.drone",
+  "name": "DJI Drone Analyzer",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-dji-drone"],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "dat",
+      "pathContainsAny": ["/DJI/", "/MISC/LOG/", "/FlightRecord/", "_FLY"],
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "dat",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 2,
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "jpg",
+      "pathContainsAny": ["/DCIM/", "/DJI/"],
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "extension": "jpeg",
+      "pathContainsAny": ["/DCIM/", "/DJI/"],
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "extension": "dng",
+      "pathContainsAny": ["/DCIM/", "/DJI/"],
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "extension": "tif",
+      "pathContainsAny": ["/DCIM/", "/DJI/"],
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "extension": "tiff",
+      "pathContainsAny": ["/DCIM/", "/DJI/"],
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    }
+  ],
+  "outputs": ["drone.flight", "drone.media.capture", "geo.location"],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 600,
+    "maxOutputMb": 256
+  }
+}

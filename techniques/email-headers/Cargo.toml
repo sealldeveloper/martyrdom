@@ -1,0 +1,16 @@
+[package]
+name = "martyrdom-email-headers"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+martyrdom-email-parser = { path = "../email-parser" }
+
+[dev-dependencies]
+libc = "0.2"
+serde_json = "1"
+tempfile = "3"
+
+[workspace]

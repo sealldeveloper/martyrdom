@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/os.privacy_consent.v1.json",
+  "title": "os.privacy_consent",
+  "type": "object",
+  "required": [
+    "consent_semantics"
+  ],
+  "properties": {
+    "consent_semantics": {
+      "type": "string"
+    }
+  },
+  "additionalProperties": true
+}

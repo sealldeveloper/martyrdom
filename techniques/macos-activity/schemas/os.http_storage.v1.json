@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/os.http_storage.v1.json",
+  "title": "os.http_storage",
+  "description": "HTTP alternate service host; timestamp epoch and unit are unknown.",
+  "type": "object",
+  "required": ["domain"],
+  "properties": {
+    "domain": {"type": "string"},
+    "app": {"type": "string"},
+    "timestamps": {
+      "type": "object",
+      "properties": {
+        "created": {
+          "type": "object",
+          "required": ["raw", "sourceField", "epoch", "unit"],
+          "properties": {
+            "raw": {"type": "string"},
+            "sourceField": {"const": "creation_time"},
+            "epoch": {"const": "unknown"},
+            "unit": {"const": "unknown"}
+          },
+          "additionalProperties": false
+        },
+        "expires": {
+          "type": "object",
+          "required": ["raw", "sourceField", "epoch", "unit"],
+          "properties": {
+            "raw": {"type": "string"},
+            "sourceField": {"const": "expires_time"},
+            "epoch": {"const": "unknown"},
+            "unit": {"const": "unknown"}
+          },
+          "additionalProperties": false
+        }
+      },
+      "additionalProperties": false,
+      "minProperties": 1
+    }
+  },
+  "additionalProperties": false
+}

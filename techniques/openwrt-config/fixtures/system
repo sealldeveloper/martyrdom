@@ -1,0 +1,5 @@
+# Synthetic configuration
+config system
+ option hostname 'synthetic-router'
+ option timezone 'UTC'
+ option unknown_private 'PRIVATE_SYSTEM_SENTINEL'

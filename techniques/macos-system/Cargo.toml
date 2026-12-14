@@ -1,0 +1,26 @@
+[package]
+name = "martyrdom-macos-system"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Bounded macOS system, account, application, startup, and activity forensic parser for Martyrdom"
+publish = false
+
+[lib]
+name = "martyrdom_macos_system"
+path = "src/lib.rs"
+
+[[bin]]
+name = "martyrdom-macos-system"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+plist = "1.10"
+quick-xml = "0.42"
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+tempfile = "3"

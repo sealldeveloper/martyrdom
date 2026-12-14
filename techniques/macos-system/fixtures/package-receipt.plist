@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>PackageIdentifier</key><string>org.example.viewer.pkg</string>
+<key>PackageVersion</key><string>2.4.1</string>
+<key>InstallPrefixPath</key><string>/</string>
+<key>BundlePath</key><string>Applications/Evidence Viewer.app</string>
+<key>InstallDate</key><date>2024-03-09T16:00:00Z</date>
+</dict></plist>

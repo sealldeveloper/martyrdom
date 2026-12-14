@@ -1,0 +1,4 @@
+{"__CURSOR":"s=test;i=1","__REALTIME_TIMESTAMP":"1719458499534260","__MONOTONIC_TIMESTAMP":"424296106","_BOOT_ID":"boot-a","SYSLOG_IDENTIFIER":"kernel","PRIORITY":"6","MESSAGE":"Linux version fixture"}
+{"__CURSOR":"s=test;i=2","__REALTIME_TIMESTAMP":"1719458499535260","_BOOT_ID":"boot-a","SYSLOG_IDENTIFIER":"sudo","MESSAGE":"pam_unix(sudo:session): session opened for user root"}
+{"__CURSOR":"s=test;i=3","__REALTIME_TIMESTAMP":"1719458499536260","_BOOT_ID":"boot-a","SYSLOG_IDENTIFIER":"systemd","_SYSTEMD_UNIT":"fixture.service","MESSAGE":"Started fixture service."}
+{"__CURSOR":"s=test;i=4","__REALTIME_TIMESTAMP":"1719458499537260","_BOOT_ID":"boot-a","_TRANSPORT":"audit","_AUDIT_TYPE":"1100","MESSAGE":"audit fixture"}

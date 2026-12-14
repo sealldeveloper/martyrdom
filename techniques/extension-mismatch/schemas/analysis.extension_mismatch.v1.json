@@ -1,0 +1,108 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/analysis.extension_mismatch/v1.json",
+  "title": "Martyrdom analysis.extension_mismatch artifact v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "properties": {
+    "type": {"const": "analysis.extension_mismatch"},
+    "category": {"const": "analysis"},
+    "timestamp": {"type": ["string", "null"]},
+    "attributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source_path",
+        "file_name",
+        "extension",
+        "extension_candidates",
+        "detected_mime_type",
+        "detected_mime_types",
+        "mime_family",
+        "allowed_extensions",
+        "mapping_origin",
+        "mismatch_kind",
+        "reason",
+        "score",
+        "likely_notable",
+        "ambiguous_type_evidence",
+        "confidence",
+        "confidence_score"
+      ],
+      "properties": {
+        "source_path": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "source_object_id": {},
+        "file_name": {"type": "string", "minLength": 1, "maxLength": 1024},
+        "extension": {"type": ["string", "null"], "maxLength": 64},
+        "extension_candidates": {
+          "type": "array",
+          "maxItems": 4,
+          "uniqueItems": true,
+          "items": {"type": "string", "minLength": 1, "maxLength": 64}
+        },
+        "detected_mime_type": {"type": "string", "pattern": "^[^/\\s]+/[^/\\s]+$", "maxLength": 255},
+        "detected_mime_types": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["mime_type", "confidence_score", "source"],
+            "properties": {
+              "mime_type": {"type": "string", "pattern": "^[^/\\s]+/[^/\\s]+$", "maxLength": 255},
+              "confidence_score": {"type": "integer", "minimum": 0, "maximum": 100},
+              "source": {"enum": ["local-signature", "file.type-artifact", "file.type-metadata", "detected-mime-metadata", "coordinator-mime-metadata"]}
+            }
+          }
+        },
+        "mime_family": {"type": "string", "pattern": "^[a-z_]+$", "maxLength": 64},
+        "allowed_extensions": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 256,
+          "uniqueItems": true,
+          "items": {"type": "string", "minLength": 1, "maxLength": 64}
+        },
+        "mapping_origin": {"enum": ["built-in", "custom", "custom-merged"]},
+        "mismatch_kind": {"enum": ["unexpected_extension", "missing_extension"]},
+        "reason": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "score": {"const": "likely_notable"},
+        "likely_notable": {"const": true},
+        "ambiguous_type_evidence": {"type": "boolean"},
+        "confidence": {"enum": ["certain", "high", "medium", "low", "unknown"]},
+        "confidence_score": {"type": "integer", "minimum": 0, "maximum": 100}
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "parser", "parserVersion", "mappingDatabase", "mappingVersion", "mimeEvidenceSource", "bytesExamined"],
+      "properties": {
+        "source": {"type": "string", "minLength": 1, "maxLength": 4096},
+        "parser": {"const": "org.martyrdom.extension.mismatch"},
+        "parserVersion": {"type": "string", "minLength": 1, "maxLength": 64},
+        "mappingDatabase": {"const": "martyrdom-extension-map"},
+        "mappingVersion": {"type": "string", "minLength": 1, "maxLength": 64},
+        "mimeEvidenceSource": {"enum": ["local-signature", "file.type-artifact", "file.type-metadata", "detected-mime-metadata", "coordinator-mime-metadata"]},
+        "signatureId": {"type": "string", "minLength": 1, "maxLength": 255},
+        "bytesExamined": {"type": "integer", "minimum": 0},
+        "byteRanges": {
+          "type": "array",
+          "maxItems": 32,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["offset", "length"],
+            "properties": {
+              "offset": {"type": "integer", "minimum": 0},
+              "length": {"type": "integer", "minimum": 1}
+            }
+          }
+        }
+      }
+    },
+    "sensitivity": {"const": "internal"}
+  }
+}

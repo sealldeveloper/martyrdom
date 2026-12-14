@@ -1,0 +1,39 @@
+{
+ "$schema":"https://json-schema.org/draft/2020-12/schema",
+ "title":"Explicit RFC5322 header-only metadata v1",
+ "type":"object","additionalProperties":false,
+ "required":["type","category","timestamp","sensitivity","attributes","provenance"],
+ "properties":{
+  "type":{"const":"email.message_headers"},"category":{"const":"email"},"sensitivity":{"const":"sensitive"},
+  "timestamp":{"type":["string","null"],"format":"date-time"},
+  "attributes":{
+   "type":"object","additionalProperties":false,
+   "required":["schema_version","analysis_mode","metadata_only","title","subject","from","to","date_raw","date_present","message_id","mime_version","media_type","content_transfer_encoding","mime_parameters_omitted","source_size_bytes","header_bytes","read_prefix_bytes","header_prefix_sha256","hash_scope","body_analysis","attachment_analysis","header_field_count","retained_field_names","omitted_field_count","classification"],
+   "properties":{
+    "schema_version":{"const":"1.0.0"},"analysis_mode":{"const":"headers_only"},"metadata_only":{"const":true},"title":{"const":"RFC 5322 header metadata only"},
+    "subject":{"type":["string","null"],"maxLength":4096},"from":{"$ref":"#/$defs/addresses"},"to":{"$ref":"#/$defs/addresses"},
+    "date_raw":{"type":["string","null"],"maxLength":4096},"date_present":{"type":"boolean"},"message_id":{"type":["string","null"],"maxLength":1024},
+    "mime_version":{"enum":[null,"1.0"]},"media_type":{"type":["string","null"],"maxLength":255,"pattern":"^[A-Za-z0-9.+_-]+/[A-Za-z0-9.+_-]+$"},
+    "content_transfer_encoding":{"enum":[null,"7bit","8bit","binary","quoted-printable","base64"]},"mime_parameters_omitted":{"const":true},
+    "source_size_bytes":{"type":"integer","minimum":1,"maximum":268435456},"header_bytes":{"type":"integer","minimum":1,"maximum":65536},"read_prefix_bytes":{"type":"integer","minimum":1,"maximum":65536},
+    "header_prefix_sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"hash_scope":{"const":"exact_header_bytes_including_blank_separator"},
+    "body_analysis":{"$ref":"#/$defs/not_performed"},"attachment_analysis":{"$ref":"#/$defs/not_performed"},
+    "header_field_count":{"type":"integer","minimum":1,"maximum":256},"retained_field_names":{"type":"array","minItems":1,"maxItems":8,"uniqueItems":true,"items":{"enum":["from","to","subject","date","message-id","mime-version","content-type","content-transfer-encoding"]}},"omitted_field_count":{"type":"integer","minimum":0,"maximum":256},
+    "classification":{"const":"sensitive_header_metadata_not_full_message_coverage"}
+   }
+  },
+  "provenance":{
+   "type":"object","additionalProperties":false,
+   "required":["source","sourceObjectId","parser","parserVersion","format","schemaVersion","byteOffset","byteLength","lineStart","lineEnd","locator"],
+   "properties":{
+    "source":{"type":"string","maxLength":4096},"sourceObjectId":{"type":["string","integer","null"],"minimum":0,"maxLength":1024},
+    "parser":{"const":"org.martyrdom.email.headers"},"parserVersion":{"const":"0.1.0"},"format":{"const":"rfc5322-headers-only"},"schemaVersion":{"const":"1.0.0"},
+    "byteOffset":{"const":0},"byteLength":{"type":"integer","minimum":1,"maximum":65536},"lineStart":{"const":1},"lineEnd":{"type":"integer","minimum":1,"maximum":65536},"locator":{"type":"string","pattern":"^bytes:0-[0-9]+;lines:1-[0-9]+$"}
+   }
+  }
+ },
+ "$defs":{
+  "not_performed":{"type":"object","additionalProperties":false,"required":["status","reason"],"properties":{"status":{"const":"not_performed"},"reason":{"const":"header_only_mode"}}},
+  "addresses":{"type":"array","maxItems":64,"items":{"type":"object","additionalProperties":false,"required":["name","address"],"properties":{"name":{"type":["string","null"],"maxLength":512},"address":{"type":["string","null"],"maxLength":320}}}}
+ }
+}

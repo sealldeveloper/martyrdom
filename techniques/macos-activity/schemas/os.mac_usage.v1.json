@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/os.mac_usage.v1.json",
+  "title": "os.mac_usage",
+  "description": "Nonempty Notification Center or Screen Time row; available fields vary by table.",
+  "type": "object",
+  "properties": {
+    "delivered_date": {"type": "number"},
+    "date_presented": {"type": "number"},
+    "app_id": {"type": "number"},
+    "presented": {"type": "number"},
+    "style": {"type": "number"},
+    "actually_presented": {"type": "number"},
+    "ZSTARTDATE": {"type": "number"},
+    "ZENDDATE": {"type": "number"},
+    "ZDURATION": {"type": "number"},
+    "ZTOTALTIMEINSECONDS": {"type": "number"},
+    "ZNUMBEROFPICKUPS": {"type": "number"},
+    "ZNUMBEROFNOTIFICATIONS": {"type": "number"},
+    "ZUSAGEBLOCK": {"type": "number"},
+    "delivered_date_utc": {"type": "string"},
+    "date_presented_utc": {"type": "string"},
+    "ZSTARTDATE_utc": {"type": "string"},
+    "ZENDDATE_utc": {"type": "string"},
+    "bundle_id": {"type": "string"},
+    "time_basis": {"const": "seconds since 2001-01-01T00:00:00Z"}
+  },
+  "additionalProperties": false,
+  "minProperties": 1,
+  "dependentRequired": {
+    "delivered_date": ["time_basis"],
+    "date_presented": ["time_basis"],
+    "ZSTARTDATE": ["time_basis"],
+    "ZENDDATE": ["time_basis"],
+    "delivered_date_utc": ["delivered_date"],
+    "date_presented_utc": ["date_presented"],
+    "ZSTARTDATE_utc": ["ZSTARTDATE"],
+    "ZENDDATE_utc": ["ZENDDATE"]
+  }
+}

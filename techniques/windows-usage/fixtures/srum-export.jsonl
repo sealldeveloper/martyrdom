@@ -1,0 +1,4 @@
+{"table":"SruDbIdMapTable","row":1,"columns":{"IdType":0,"IdIndex":10,"IdBlob":"C:\\Program Files\\Fixture\\fixture.exe"}}
+{"table":"SruDbIdMapTable","row":2,"columns":{"IdType":3,"IdIndex":20,"IdBlob":"S-1-5-21-111-222-333-1001"}}
+{"table":"{D10CA2FE-6FCF-4F6D-848E-B2E99266FA89}","row":9223372036854775806,"columns":{"AutoIncId":9223372036854775806,"TimeStamp":133444736001234567,"AppId":10,"UserId":20,"ForegroundCycleTime":9007199254740993,"BackgroundCycleTime":17,"ForegroundBytesRead":4096,"ForegroundBytesWritten":2048,"EnergyUsage":77}}
+{"table":"{973F5D5C-1D90-4944-BE8E-24B94231A174}","row":44,"columns":{"AutoIncId":44,"TimeStamp":"2023-11-14T22:13:20.1234567Z","AppId":10,"UserId":20,"BytesSent":1234567890123456789,"BytesRecvd":9876543210,"InterfaceLuid":77,"L2ProfileId":3}}

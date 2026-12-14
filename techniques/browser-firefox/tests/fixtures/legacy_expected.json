@@ -1,0 +1,12 @@
+[
+  {
+    "type":"web.history","category":"data","timestamp":"2000-01-01T00:00:00.000000Z",
+    "attributes":{"url":"https://legacy.test/","title":"Legacy","place_id":1,"raw_prtime":"946684800000000","raw_last_visit_date_prtime":"946684800000000","summary_only":true,"timestamps":{"placeLastVisit":{"raw":"946684800000000","sourceField":"moz_places.last_visit_date","epoch":"prtime","unit":"microseconds","precision":"microsecond","timezone":"UTC","normalizedUtc":"2000-01-01T00:00:00.000000Z"}}},
+    "provenance":{"table":"moz_places","rowid":1,"schema_version":31,"columns":["url","title","last_visit_date"]},"sensitivity":"private"
+  },
+  {
+    "type":"web.bookmark","category":"data","timestamp":"2000-01-01T00:00:01.000000Z",
+    "attributes":{"url":"https://legacy.test/","title":"Legacy saved","place_id":1,"raw_date_added_prtime":"946684801000000","timestamps":{"dateAdded":{"raw":"946684801000000","sourceField":"moz_bookmarks.dateAdded","epoch":"prtime","unit":"microseconds","precision":"microsecond","timezone":"UTC","normalizedUtc":"2000-01-01T00:00:01.000000Z"}}},
+    "provenance":{"table":"moz_bookmarks+moz_places","rowid":5,"schema_version":31,"columns":["title","dateAdded","fk","url"]},"sensitivity":"private"
+  }
+]

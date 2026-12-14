@@ -1,0 +1,2 @@
+# plain text and coreutils-compatible hash set
+41cbb8d07cf20159a6a4b29849c91f8e  sample.bin SECRET_COMMENT_MUST_BE_OPT_IN

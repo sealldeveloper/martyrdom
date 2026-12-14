@@ -1,0 +1,5 @@
+%FILES%
+usr/
+usr/bin/
+usr/bin/fixture-pacman
+usr/share/doc/fixture-pacman/readme

@@ -1,0 +1,16 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.ios.backup-recovery",
+  "name": "Encrypted iTunes/Finder backup recovery",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-ios-backup-recovery"],
+  "mode": "file",
+  "selectors": [
+    {"pathSuffix": ".iosbackup.zip", "caseSensitive": false, "maximumBytes": 68719476736},
+    {"pathSuffix": ".itunes-backup.zip", "caseSensitive": false, "maximumBytes": 68719476736}
+  ],
+  "outputs": ["file.decrypted"],
+  "network": false,
+  "limits": {"memoryMb": 1024, "timeoutSeconds": 7200, "maxOutputMb": 65536}
+}

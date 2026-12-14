@@ -1,0 +1,9 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/document.external_reference.schema.json",
+  "title": "Document external reference artifact attributes",
+  "type": "object",
+  "required": ["format", "target"],
+  "properties": {"format": {"type": "string"}, "target": {"type": "string", "maxLength": 16384}},
+  "additionalProperties": false
+}

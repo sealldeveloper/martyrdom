@@ -1,0 +1,16 @@
+{
+  "techniqueId": "org.martyrdom.android.appops",
+  "version": "0.1.0",
+  "outputs": {
+    "mobile.permission_access": ["package_name", "op_code", "outcome", "raw_state_attributes", "platform", "source_path"],
+    "mobile.permission_usage_summary": ["package_name", "op_code", "time_basis", "raw_state_attributes", "platform", "source_path"],
+    "mobile.application_idle_state": ["package_name", "app_limit_bucket_raw", "raw_attributes", "platform", "source_path"]
+  },
+  "invariants": [
+    "AppOps operation codes are preserved raw and mapped only through a conservative version-independent AOSP subset",
+    "an AppOps record is evidence of an operation accounting event, not proof that the corresponding protected data was obtained",
+    "historical interval values are retained as relative offsets and are never presented as absolute timestamps",
+    "application-idle elapsed-time fields are retained raw and are not converted to wall-clock timestamps",
+    "ABX node count, nesting depth, input bytes, artifacts, and protocol output are bounded"
+  ]
+}

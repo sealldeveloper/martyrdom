@@ -1,0 +1,40 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.event-logs",
+  "name": "Windows Event Logs",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-windows-event-logs"],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "evtx",
+      "pathContains": "/Windows/System32/winevt/Logs/",
+      "caseSensitive": false,
+      "maximumBytes": 4294967296
+    },
+    {
+      "extension": "evtx",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 2,
+      "caseSensitive": false,
+      "maximumBytes": 4294967296
+    }
+  ],
+  "outputs": [
+    "os.event_log_record",
+    "os.logon_event",
+    "os.account",
+    "os.service",
+    "os.program_execution",
+    "os.rdp_session",
+    "os.device_connection",
+    "os.system_time_change"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 1800,
+    "maxOutputMb": 512
+  }
+}

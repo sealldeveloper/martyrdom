@@ -1,0 +1,105 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/os.installed_application/v1.json",
+  "title": "Martyrdom macOS os.installed_application artifact v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "type",
+    "category",
+    "attributes",
+    "provenance",
+    "sensitivity"
+  ],
+  "properties": {
+    "type": {
+      "const": "os.installed_application"
+    },
+    "category": {
+      "const": "operating-system"
+    },
+    "timestamp": {
+      "type": "string",
+      "format": "date-time"
+    },
+    "attributes": {
+      "type": "object",
+      "required": [
+        "platform",
+        "evidence_kind",
+        "install_path"
+      ],
+      "properties": {
+        "platform": {
+          "const": "macos"
+        },
+        "evidence_kind": {
+          "type": "string",
+          "minLength": 1
+        },
+        "install_path": {
+          "type": "string",
+          "minLength": 1
+        },
+        "executable_path": {
+          "type": "string",
+          "minLength": 1
+        }
+      },
+      "additionalProperties": true
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "parser",
+        "parserVersion",
+        "format",
+        "locator",
+        "schemaVersion"
+      ],
+      "properties": {
+        "source": {
+          "type": "string",
+          "minLength": 1
+        },
+        "sourceObjectId": {},
+        "parser": {
+          "const": "org.martyrdom.macos.system"
+        },
+        "parserVersion": {
+          "type": "string",
+          "minLength": 1
+        },
+        "format": {
+          "type": "string",
+          "minLength": 1
+        },
+        "locator": {
+          "type": "string",
+          "minLength": 1
+        },
+        "schemaVersion": {
+          "const": "1"
+        },
+        "byteOffset": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "byteLength": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    },
+    "sensitivity": {
+      "enum": [
+        "public",
+        "internal",
+        "private",
+        "restricted"
+      ]
+    }
+  }
+}

@@ -1,0 +1,22 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.extension.mismatch",
+  "name": "Extension mismatch detector",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-extension-mismatch"],
+  "mode": "file",
+  "selectors": [
+    {
+      "pathContains": "/",
+      "caseSensitive": false
+    }
+  ],
+  "outputs": ["analysis.extension_mismatch"],
+  "network": false,
+  "limits": {
+    "memoryMb": 64,
+    "timeoutSeconds": 3600,
+    "maxOutputMb": 64
+  }
+}

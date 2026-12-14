@@ -1,0 +1,9 @@
+{"plugin":"windows.pslist.PsList","row":{"PID":4,"PPID":0,"ImageFileName":"System","CommandLine":"NOT_EXPORTED","CreateTime":"2024-01-02T03:04:05+00:00","__children":[{"PID":12,"Name":"NOT_EXPORTED"}]}}
+{"plugin":"windows.modules.Modules","row":{"Base":"0x1000","Size":8192,"Name":"example.sys","Path":"example.sys","Extra":{"secret":"NOT_EXPORTED"}}}
+{"plugin":"windows.netscan.NetScan","row":{"Proto":"TCPv4","LocalAddr":"10.0.0.2","LocalPort":49152,"ForeignAddr":"203.0.113.9","ForeignPort":443,"State":"ESTABLISHED","PID":1200,"Owner":"browser.exe"}}
+{"plugin":"windows.svcscan.SvcScan","row":{"PID":123,"Name":"example","Display":"Example service","Type":"shared","Start":"manual","State":"running","Binary":"NOT_EXPORTED","Binary (Registry)":"NOT_EXPORTED","Dll":"NOT_EXPORTED"}}
+{"plugin":"windows.registry.hivelist.HiveList","row":{"FileFullPath":"example.hive","Offset":1234,"File output":"NOT_EXPORTED"}}
+{"plugin":"linux.pslist.PsList","row":{"COMM":"example","PID":32,"PPID":1,"CREATION TIME":"2024-02-03T12:00:00+00:00","File output":"NOT_EXPORTED"}}
+{"plugin":"linux.lsmod.Lsmod","row":{"Module Name":"example.ko","Offset":256,"Code Size":512,"Load Arguments":"NOT_EXPORTED"}}
+{"plugin":"mac.pslist.PsList","row":{"NAME":"example","PID":32,"PPID":1,"Start Time":"2024-02-03T12:00:00+00:00","CommandLine":"NOT_EXPORTED"}}
+{"plugin":"mac.lsmod.Lsmod","row":{"Name":"example.kext","Offset":128,"Size":64,"Extra":"NOT_EXPORTED"}}

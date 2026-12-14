@@ -1,0 +1,47 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "title":"Verified NTFS resident encrypted master-key evidence recovery",
+  "type":"object",
+  "additionalProperties":false,
+  "required":["type","category","sensitivity","attributes","provenance"],
+  "properties":{
+    "type":{"const":"file.resident_recovery"},
+    "category":{"const":"file"},
+    "sensitivity":{"const":"private"},
+    "attributes":{
+      "type":"object",
+      "additionalProperties":false,
+      "required":["recordNumber","recordSequence","recordSize","recordByteOffset","originalPath","attributeId","attributeOffsetInRecord","residentValueOffsetInRecord","residentBytes","updateSequenceFixupOffsets","parentChain","sha256","encryptedMasterKeyFile","decrypted","credentialPlaintextEmitted"],
+      "properties":{
+        "recordNumber":{"type":"integer","minimum":0,"maximum":1999999},
+        "recordSequence":{"type":"integer","minimum":0,"maximum":65535},
+        "recordSize":{"type":"integer","minimum":1024,"maximum":65536},
+        "recordByteOffset":{"type":"integer","minimum":0},
+        "originalPath":{"type":"string","maxLength":4096},
+        "attributeId":{"type":"integer","minimum":0,"maximum":65535},
+        "attributeOffsetInRecord":{"type":"integer","minimum":0,"maximum":65535},
+        "residentValueOffsetInRecord":{"type":"integer","minimum":0,"maximum":65535},
+        "residentBytes":{"type":"integer","minimum":124,"maximum":65536},
+        "updateSequenceFixupOffsets":{"type":"array","maxItems":128,"items":{"type":"integer","minimum":0}},
+        "parentChain":{"type":"array","maxItems":64,"items":{"type":"object"}},
+        "sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+        "encryptedMasterKeyFile":{"const":true},
+        "decrypted":{"const":false},
+        "credentialPlaintextEmitted":{"const":false}
+      }
+    },
+    "provenance":{
+      "type":"object",
+      "required":["source","parser","parserVersion","sourceSha256","byteOffset","byteLength","schemaVersion"],
+      "properties":{
+        "source":{"type":"string","maxLength":4096},
+        "parser":{"const":"org.martyrdom.ntfs.resident-recovery"},
+        "parserVersion":{"const":"martyrdom-ntfs-resident-recovery/1"},
+        "sourceSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
+        "byteOffset":{"type":"integer","minimum":0},
+        "byteLength":{"type":"integer","minimum":1024,"maximum":65536},
+        "schemaVersion":{"const":"1"}
+      }
+    }
+  }
+}

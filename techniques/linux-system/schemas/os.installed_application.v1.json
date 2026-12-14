@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/os.installed_application.linux.v1.json",
+  "title": "Martyrdom Linux installed application/package artifact",
+  "type": "object",
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "properties": {
+    "type": {"const": "os.installed_application"},
+    "category": {"const": "data"},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "attributes": {
+      "type": "object",
+      "required": [
+        "semantic_type",
+        "platform",
+        "evidence_path",
+        "name",
+        "package_name",
+        "package_manager",
+        "installation_paths",
+        "executable_paths",
+        "path_evidence_sources",
+        "path_resolution",
+        "path_count",
+        "executable_path_count"
+      ],
+      "properties": {
+        "semantic_type": {"const": "os.installed_application"},
+        "platform": {"const": "linux"},
+        "evidence_path": {"type": "string", "minLength": 1},
+        "name": {"type": "string", "minLength": 1},
+        "package_name": {"type": "string", "minLength": 1},
+        "package_manager": {"enum": ["dpkg", "rpm", "pacman", "apk", "snap", "flatpak"]},
+        "installation_paths": {"type": "array", "items": {"type": "string", "pattern": "^/"}},
+        "executable_paths": {"type": "array", "items": {"type": "string", "pattern": "^/"}},
+        "path_evidence_sources": {"type": "array", "minItems": 1, "items": {"type": "string", "minLength": 1}},
+        "installation_path": {"type": "string", "pattern": "^/"},
+        "executable_path": {"type": "string", "pattern": "^/"},
+        "path_resolution": {"enum": ["evidence-backed-file-list", "not-present-in-selected-package-evidence"]},
+        "path_count": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"},
+        "executable_path_count": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"}
+      }
+    },
+    "provenance": {"type": "object"},
+    "sensitivity": {"const": "public"}
+  }
+}

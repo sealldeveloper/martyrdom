@@ -1,0 +1,42 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/linux-logs-artifact.v1.json",
+  "title": "Martyrdom Linux log artifact envelope",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "properties": {
+    "type": {"enum": ["analysis.repeated_authentication_failures", "os.audit_event", "os.authentication_event", "os.login_session", "os.package_transaction", "os.system_log_event"]},
+    "category": {"enum": ["data", "analysis"]},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "sensitivity": {"enum": ["public", "internal", "private", "restricted"]},
+    "attributes": {
+      "type": "object",
+      "required": ["semantic_type", "platform", "evidence_path"],
+      "properties": {
+        "semantic_type": {"type": "string"},
+        "platform": {"const": "linux"},
+        "evidence_path": {"type": "string", "minLength": 1}
+      }
+    },
+    "provenance": {"$ref": "#/$defs/provenance"}
+  },
+  "$defs": {
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "parser", "parserVersion", "format", "locator", "schemaVersion"],
+      "properties": {
+        "source": {"type": "string", "minLength": 1},
+        "sourceObjectId": {},
+        "parser": {"const": "org.martyrdom.linux.logs"},
+        "parserVersion": {"type": "string"},
+        "format": {"type": "string", "minLength": 1},
+        "locator": {"type": "string", "minLength": 1},
+        "schemaVersion": {"const": "1"},
+        "byteOffset": {"type": "integer", "minimum": 0},
+        "byteLength": {"type": "integer", "minimum": 0}
+      }
+    }
+  }
+}

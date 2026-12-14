@@ -1,0 +1,7 @@
+[ZoneTransfer]
+ZoneId=3
+ReferrerUrl=https://ref-user:ref-password@ref.example/private/start?token=REFERRER_SECRET#private-fragment
+HostUrl=https://download-user:download-password@downloads.example/private/build/payload.exe?sig=HOST_SECRET&key=ANOTHER_SECRET#download-fragment
+AppZoneId=4
+LastWriterPackageFamilyName=Microsoft.MicrosoftEdge_8wekyb3d8bbwe
+IgnoredSecret=SHOULD_NOT_LEAK

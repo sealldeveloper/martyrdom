@@ -1,0 +1,74 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/analysis.yara_match.v1.json",
+  "title": "YARA rule match",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "properties": {
+    "type": {"const": "analysis.yara_match"},
+    "category": {"const": "analysis"},
+    "attributes": {
+      "type": "object",
+      "required": [
+        "rule", "namespace", "tags", "metadata", "patterns",
+        "captured_match_count", "score", "disposition", "score_reasons",
+        "engine", "engine_version", "file_size"
+      ],
+      "properties": {
+        "rule": {"type": "string", "minLength": 1},
+        "namespace": {"type": "string", "minLength": 1},
+        "tags": {"type": "array", "items": {"type": "string"}},
+        "metadata": {"type": "array"},
+        "patterns": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["identifier", "kind", "private", "matches", "matches_may_be_truncated"],
+            "properties": {
+              "identifier": {"type": "string"},
+              "kind": {"enum": ["text", "hex", "regexp"]},
+              "private": {"type": "boolean"},
+              "matches": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "required": ["offset", "length", "xor_key"],
+                  "properties": {
+                    "offset": {"type": "integer", "minimum": 0},
+                    "length": {"type": "integer", "minimum": 0},
+                    "xor_key": {"type": ["integer", "null"], "minimum": 0, "maximum": 255}
+                  }
+                }
+              },
+              "matches_may_be_truncated": {"type": "boolean"}
+            }
+          }
+        },
+        "captured_match_count": {"type": "integer", "minimum": 0},
+        "score": {"type": "integer", "minimum": 0, "maximum": 100},
+        "disposition": {"enum": ["informational", "interesting", "notable"]},
+        "score_reasons": {"type": "array", "items": {"type": "string"}},
+        "engine": {"const": "YARA-X"},
+        "engine_version": {"type": "string"},
+        "rule_set": {"type": "string"},
+        "rule_source": {"type": "string"},
+        "rule_source_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "rule_source_bytes": {"type": "integer", "minimum": 0},
+        "file_name": {"type": "string"},
+        "file_size": {"type": "integer", "minimum": 0}
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "required": ["source", "parser", "parser_version"],
+      "properties": {
+        "source": {"type": "string"},
+        "source_object_id": {},
+        "parser": {"const": "org.martyrdom.yara.analyzer"},
+        "parser_version": {"type": "string"}
+      }
+    },
+    "sensitivity": {"const": "internal"}
+  }
+}

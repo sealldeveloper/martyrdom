@@ -1,0 +1,17 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.account-secrets",
+  "name": "Windows Account Secrets",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-windows-account-secrets"],
+  "mode": "file",
+  "selectors": [
+    {"basename":"SAM","pathSuffix":"/Windows/System32/config/SAM","caseSensitive":false,"maximumBytes":536870912},
+    {"basename":"SAM","sourceRootOnly":true,"sourceRootMaxDepth":4,"caseSensitive":false,"maximumBytes":536870912},
+    {"basename":"sam.bak","sourceRootOnly":true,"sourceRootMaxDepth":4,"caseSensitive":false,"maximumBytes":536870912}
+  ],
+  "outputs": ["os.account_credential", "os.system_secret"],
+  "network": false,
+  "limits": {"memoryMb":512,"timeoutSeconds":900,"maxOutputMb":64}
+}

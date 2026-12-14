@@ -1,0 +1,23 @@
+[package]
+name = "martyrdom-encryption-detection"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Bounded encrypted-content detection technique for Martyrdom"
+publish = false
+
+[lib]
+name = "martyrdom_encryption_detection"
+path = "src/lib.rs"
+
+[[bin]]
+name = "martyrdom-encryption-detection"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"

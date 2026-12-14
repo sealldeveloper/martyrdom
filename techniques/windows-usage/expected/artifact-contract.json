@@ -1,0 +1,26 @@
+{
+  "sum": {
+    "table": "CLIENTS",
+    "counter": "total_accesses",
+    "timestampPriority": ["lastAccess", "firstAccess", "inserted"],
+    "minimumEvidence": "counter or normalized timestamp"
+  },
+  "types": [
+    "os.user_access_logging",
+    "os.resource_usage",
+    "os.timeline_activity",
+    "os.network_usage",
+    "os.application_usage"
+  ],
+  "category": "data",
+  "requiredAttributes": [
+    "semantic_type",
+    "execution_inference",
+    "evidence_scope",
+    "source_table",
+    "source_row_id",
+    "timestamps"
+  ],
+  "counterEncoding": "decimal-string",
+  "topLevelTimestamp": "normalized-utc-only"
+}

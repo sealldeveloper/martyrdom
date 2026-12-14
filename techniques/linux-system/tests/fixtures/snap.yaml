@@ -1,0 +1,8 @@
+name: fixture-snap
+version: '4.2'
+summary: Fixture snap
+confinement: strict
+base: core24
+apps:
+  fixture:
+    command: bin/fixture-snap

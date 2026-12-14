@@ -1,0 +1,2 @@
+type=SYSCALL msg=audit(1737412692.123:77): arch=c000003e syscall=59 success=yes exit=0 exe="/usr/bin/id" key="exec"
+type=USER_AUTH msg=audit(1737412693.250:78): pid=100 uid=0 auid=1000 ses=2 msg='op=PAM:authentication grantors=pam_unix acct="root" exe="/usr/bin/sudo" res=success'

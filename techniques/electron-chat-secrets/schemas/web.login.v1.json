@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/electron.web.login.v1.json",
+  "type": "object",
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "properties": {
+    "type": {"const": "web.login"},
+    "category": {"const": "data"},
+    "attributes": {
+      "type": "object",
+      "required": ["app", "origin_url", "source_store"],
+      "properties": {
+        "app": {"enum": ["discord", "signal", "slack", "teams", "zoom"]},
+        "origin_url": {"type": "string"},
+        "source_store": {"type": "string"},
+        "secret_fields": {"type": "array", "uniqueItems": true, "items": {"type": "string"}}
+      },
+      "additionalProperties": true
+    },
+    "provenance": {"type": "object"},
+    "sensitivity": {"enum": ["private", "secret"]}
+  },
+  "additionalProperties": true
+}

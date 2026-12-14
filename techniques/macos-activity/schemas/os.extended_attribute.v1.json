@@ -1,0 +1,66 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/os.extended_attribute.v1.json",
+  "title": "os.extended_attribute",
+  "description": "AppleDouble attribute descriptor with optional decoded metadata, excluding raw values.",
+  "type": "object",
+  "required": ["target_name", "name", "flags", "value_length"],
+  "properties": {
+    "target_name": {"type": "string"},
+    "name": {"type": "string"},
+    "flags": {"type": "integer", "minimum": 0},
+    "value_length": {"type": "integer", "minimum": 0},
+    "tags": {
+      "type": "array",
+      "maxItems": 256,
+      "items": {
+        "type": "object",
+        "required": ["name", "color"],
+        "properties": {
+          "name": {"type": "string"},
+          "color": {"type": ["integer", "null"], "minimum": 0, "maximum": 7}
+        },
+        "additionalProperties": false
+      }
+    },
+    "quarantine": {
+      "type": "object",
+      "required": ["flags", "unix_seconds"],
+      "properties": {
+        "flags": {"type": "integer", "minimum": 0},
+        "unix_seconds": {"type": "integer", "minimum": 0},
+        "agent": {"type": "string"},
+        "event_id": {"type": "string"}
+      },
+      "additionalProperties": false
+    },
+    "finder_info": {
+      "type": "object",
+      "required": ["flags", "label_color", "invisible", "alias", "extended_flags"],
+      "properties": {
+        "flags": {"type": "integer", "minimum": 0},
+        "label_color": {"type": "integer", "minimum": 0, "maximum": 7},
+        "invisible": {"type": "boolean"},
+        "alias": {"type": "boolean"},
+        "extended_flags": {"type": "integer", "minimum": 0},
+        "file_type": {"type": "string"},
+        "creator": {"type": "string"}
+      },
+      "additionalProperties": false
+    },
+    "resource_fork": {
+      "type": "object",
+      "required": ["offset", "length"],
+      "properties": {
+        "offset": {"type": "integer", "minimum": 0},
+        "length": {"type": "integer", "minimum": 0},
+        "data_offset": {"type": "integer", "minimum": 0},
+        "data_length": {"type": "integer", "minimum": 0},
+        "map_offset": {"type": "integer", "minimum": 0},
+        "map_length": {"type": "integer", "minimum": 0}
+      },
+      "additionalProperties": false
+    }
+  },
+  "additionalProperties": false
+}

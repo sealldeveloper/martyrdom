@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=Martyrdom
+Comment=Native forensic analysis workbench
+Exec=martyrdom
+Icon=org.martyrdom.Martyrdom
+Categories=Utility;
+Keywords=forensics;analysis;incident response;
+Terminal=false
+StartupNotify=true

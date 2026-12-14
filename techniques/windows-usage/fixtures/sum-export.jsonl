@@ -1,0 +1,4 @@
+{"table":"CLIENTS","row":7,"columns":{"TotalAccesses":{"value":"18446744073709551615"},"InsertDate":133444736001234567,"LastAccess":"2024-01-02T01:00:00+01:00","UserName":"PRIVATE","Address":"PRIVATE","Password":"PRIVATE","AppId":"PRIVATE"}}
+{"table":"clients","row":"PRIVATE","values":{"total_accesses":0,"LastAccess":"PRIVATE","FirstAccess":0}}
+{"table":"CLIENTS","columns":{"TotalAccesses":-1,"InsertDate":{"data":"PRIVATE"}}}
+{"table":"OTHER","columns":{"TotalAccesses":20,"BytesSent":200,"UserId":"PRIVATE"}}

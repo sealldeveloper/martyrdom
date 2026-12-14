@@ -1,0 +1,32 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.mft",
+  "name": "Windows NTFS Master File Table",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": [
+    "martyrdom-windows-mft"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "$MFT",
+      "caseSensitive": false,
+      "maximumBytes": 68719476736
+    },
+    {
+      "pathSuffix": ".mft",
+      "caseSensitive": false,
+      "maximumBytes": 68719476736
+    }
+  ],
+  "outputs": [
+    "fs.mft_record"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 128,
+    "timeoutSeconds": 1800,
+    "maxOutputMb": 128
+  }
+}

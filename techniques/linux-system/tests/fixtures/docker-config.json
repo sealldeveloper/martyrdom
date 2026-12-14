@@ -1,0 +1,1 @@
+{"Name":"/fixture","Config":{"Image":"example/fixture:1","Entrypoint":["/tmp/container-start"],"Cmd":["--serve"],"Env":["TOKEN=THIS_MUST_NEVER_BE_EMITTED"]}}

@@ -1,0 +1,15 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.password.keepass-recovery",
+  "name": "KeePass KDBX recovery",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-keepass-recovery"],
+  "mode": "file",
+  "selectors": [
+    {"extension":"kdbx","caseSensitive":false,"maximumBytes":268435456}
+  ],
+  "outputs": ["password.vault_entry"],
+  "network": false,
+  "limits": {"memoryMb":768,"timeoutSeconds":900,"maxOutputMb":64}
+}

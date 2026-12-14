@@ -1,0 +1,192 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/fs.usn_record.v1.json",
+  "title": "Martyrdom NTFS USN journal record artifact",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "properties": {
+    "type": {"const": "fs.usn_record"},
+    "category": {"const": "file-system"},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "sensitivity": {"const": "internal"},
+    "attributes": {
+      "type": "object",
+      "required": [
+        "semantic_type",
+        "evidenceKind",
+        "platform",
+        "recordVersion",
+        "recordIndex",
+        "recordLength",
+        "usn",
+        "usnRawUnsigned",
+        "fileReference",
+        "parentFileReference",
+        "filename",
+        "filenameScope",
+        "pathResolved",
+        "reason",
+        "sourceInfo",
+        "securityId",
+        "fileAttributes",
+        "lifecycle",
+        "timestamps",
+        "recordProvenance",
+        "fieldProvenance"
+      ],
+      "properties": {
+        "semantic_type": {"const": "fs.usn_record"},
+        "evidenceKind": {"const": "ntfs-usn-journal"},
+        "platform": {"const": "windows"},
+        "recordVersion": {
+          "type": "object",
+          "required": ["major", "minor"],
+          "properties": {
+            "major": {"enum": [2, 3]},
+            "minor": {"const": 0}
+          }
+        },
+        "recordIndex": {"$ref": "#/$defs/unsignedDecimal"},
+        "recordLength": {"$ref": "#/$defs/unsignedDecimal"},
+        "usn": {"$ref": "#/$defs/signedDecimal"},
+        "usnRawUnsigned": {"$ref": "#/$defs/unsignedDecimal"},
+        "fileReference": {"$ref": "#/$defs/fileReference"},
+        "parentFileReference": {"$ref": "#/$defs/fileReference"},
+        "filename": {"type": "string"},
+        "filenameScope": {"const": "basename-only"},
+        "pathResolved": {"const": false},
+        "reason": {"$ref": "#/$defs/bitmask"},
+        "sourceInfo": {"$ref": "#/$defs/bitmask"},
+        "securityId": {"$ref": "#/$defs/unsignedDecimal"},
+        "fileAttributes": {"$ref": "#/$defs/bitmask"},
+        "lifecycle": {
+          "type": "object",
+          "required": [
+            "fileCreateReasonPresent",
+            "fileDeleteReasonPresent",
+            "renameReasonPresent",
+            "contentChangeReasonPresent",
+            "metadataChangeReasonPresent",
+            "closeReasonPresent",
+            "basis",
+            "pathResolved"
+          ],
+          "properties": {
+            "fileCreateReasonPresent": {"type": "boolean"},
+            "fileDeleteReasonPresent": {"type": "boolean"},
+            "renameReasonPresent": {"type": "boolean"},
+            "contentChangeReasonPresent": {"type": "boolean"},
+            "metadataChangeReasonPresent": {"type": "boolean"},
+            "closeReasonPresent": {"type": "boolean"},
+            "basis": {"const": "USN reason bitmask only; not current file state"},
+            "pathResolved": {"const": false}
+          }
+        },
+        "rename": {"type": "object"},
+        "timestamps": {
+          "type": "object",
+          "required": ["journal_recorded"],
+          "properties": {
+            "journal_recorded": {"$ref": "#/$defs/canonicalTimestamp"}
+          }
+        },
+        "recordProvenance": {"$ref": "#/$defs/byteLocation"},
+        "fieldProvenance": {"type": "object"}
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "required": [
+        "source",
+        "parser",
+        "parserVersion",
+        "format",
+        "locator",
+        "schemaVersion",
+        "byteOffset",
+        "byteLength"
+      ],
+      "properties": {
+        "source": {"type": "string"},
+        "sourceObjectId": {},
+        "parser": {"const": "org.martyrdom.windows.usn"},
+        "parserVersion": {"type": "string"},
+        "format": {"type": "string"},
+        "locator": {"type": "string"},
+        "schemaVersion": {"const": "1"},
+        "byteOffset": {"type": "integer", "minimum": 0},
+        "byteLength": {"type": "integer", "minimum": 60}
+      }
+    }
+  },
+  "$defs": {
+    "unsignedDecimal": {"type": "string", "pattern": "^(0|[1-9][0-9]*)$"},
+    "signedDecimal": {"type": "string", "pattern": "^-?(0|[1-9][0-9]*)$"},
+    "byteLocation": {
+      "type": "object",
+      "required": ["coordinateSpace", "byteOffset", "byteLength"],
+      "properties": {
+        "coordinateSpace": {"const": "source"},
+        "byteOffset": {"$ref": "#/$defs/unsignedDecimal"},
+        "byteLength": {"$ref": "#/$defs/unsignedDecimal"},
+        "recordRelativeOffset": {"$ref": "#/$defs/unsignedDecimal"},
+        "recordIndex": {"$ref": "#/$defs/unsignedDecimal"}
+      }
+    },
+    "bitmask": {
+      "type": "object",
+      "required": ["raw", "rawHex", "flags", "unknownMask", "unknownMaskHex"],
+      "properties": {
+        "raw": {"$ref": "#/$defs/unsignedDecimal"},
+        "rawHex": {"type": "string", "pattern": "^0x[0-9A-F]{8}$"},
+        "flags": {"type": "array", "items": {"type": "string"}},
+        "unknownMask": {"$ref": "#/$defs/unsignedDecimal"},
+        "unknownMaskHex": {"type": "string", "pattern": "^0x[0-9A-F]{8}$"}
+      }
+    },
+    "fileReference": {
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["kind", "raw", "rawHex", "recordNumber", "sequenceNumber", "widthBits", "provenance"],
+          "properties": {
+            "kind": {"const": "ntfs-file-reference-64"},
+            "raw": {"$ref": "#/$defs/unsignedDecimal"},
+            "rawHex": {"type": "string", "pattern": "^[0-9A-F]{16}$"},
+            "recordNumber": {"$ref": "#/$defs/unsignedDecimal"},
+            "sequenceNumber": {"$ref": "#/$defs/unsignedDecimal"},
+            "widthBits": {"const": 64},
+            "provenance": {"$ref": "#/$defs/byteLocation"}
+          }
+        },
+        {
+          "type": "object",
+          "required": ["kind", "rawLittleEndianHex", "low64", "high64", "widthBits", "provenance"],
+          "properties": {
+            "kind": {"const": "ntfs-file-id-128"},
+            "rawLittleEndianHex": {"type": "string", "pattern": "^[0-9A-F]{32}$"},
+            "low64": {"$ref": "#/$defs/unsignedDecimal"},
+            "high64": {"$ref": "#/$defs/unsignedDecimal"},
+            "widthBits": {"const": 128},
+            "provenance": {"$ref": "#/$defs/byteLocation"}
+          }
+        }
+      ]
+    },
+    "canonicalTimestamp": {
+      "type": "object",
+      "required": ["raw", "sourceField", "epoch", "unit", "precision", "timezone", "provenance"],
+      "properties": {
+        "raw": {"$ref": "#/$defs/unsignedDecimal"},
+        "sourceField": {"type": "string"},
+        "epoch": {"const": "windows-filetime"},
+        "unit": {"const": "100ns"},
+        "precision": {"const": "100ns"},
+        "timezone": {"const": "UTC"},
+        "normalizedUtc": {"type": "string", "format": "date-time"},
+        "provenance": {"$ref": "#/$defs/byteLocation"}
+      }
+    }
+  }
+}

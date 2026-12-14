@@ -1,0 +1,184 @@
+"""Build a versioned native distribution in a disposable Actions checkout."""
+import json
+import os
+from pathlib import Path
+import plistlib
+import re
+import shutil
+import subprocess
+import sys
+import tomllib
+
+import build_native_workers as workers
+import bundle_memprocfs
+import bundle_volatility
+import package_native_release as packaging
+
+
+BITLOCKER_PACKAGE_PLATFORMS = frozenset({'linux'})
+TSK_WORKER_NAME = 'martyrdom-tsk-worker'
+TSK_BRIDGE_NAME = 'libmartyrdom_tsk_bridge.so'
+
+
+def set_version(desktop, version):
+    manifest = desktop / 'Cargo.toml'
+    old = tomllib.loads(manifest.read_text(encoding='utf-8'))['package']['version']
+    version = version or old
+    if not re.fullmatch(r'(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}', version):
+        raise ValueError('Use a numeric version such as 1.2.0')
+    if version != old:
+        for path, prefix in [(manifest, ''), (desktop / 'Cargo.lock', 'name = "martyrdom-desktop"\n')]:
+            text = path.read_text(encoding='utf-8')
+            needle = prefix + f'version = "{old}"'
+            if needle not in text:
+                raise ValueError(f'Unexpected version in {path}')
+            path.write_text(text.replace(needle, prefix + f'version = "{version}"', 1), encoding='utf-8')
+    return version
+
+
+def _prepend_path(directory, current):
+    return str(directory) if not current else str(directory) + os.pathsep + current
+
+
+def verify_bitlocker_runtime(binary_dir):
+    """Require the packaged worker and bridge to advertise the reviewed backend."""
+    worker = binary_dir / TSK_WORKER_NAME
+    request = json.dumps({'type': 'capabilities', 'request_id': 'package-capabilities'}) + '\n'
+    environment = dict(os.environ)
+    environment.pop('MARTYRDOM_TSK_BRIDGE_PATH', None)
+    environment.pop('LD_LIBRARY_PATH', None)
+    probe = subprocess.run([worker], env=environment, timeout=30, input=request,
+                           text=True, encoding='utf-8', capture_output=True, check=True)
+    frames = [json.loads(line) for line in probe.stdout.splitlines() if line.strip()]
+    capabilities = next((frame['capabilities'] for frame in frames
+                         if frame.get('type') == 'capabilities'), None)
+    if not capabilities or not capabilities.get('backend_available') \
+            or not capabilities.get('supports_bitlocker_recovery_password') \
+            or not capabilities.get('bitlocker_random_access_only'):
+        raise RuntimeError('Packaged TSK worker could not load the bundled read-only BitLocker bridge')
+
+
+def stage_linux_bitlocker_runtime(root, build, bundle, binary_dir, cargo):
+    """Build and stage the Linux-only reviewed TSK/libbde runtime and launcher."""
+    bridge_source = root / 'native/tsk-bridge'
+    worker_manifest = root / 'crates/martyrdom-tsk-worker/Cargo.toml'
+    vendor_prefix = build / 'tsk-vendor'
+    bridge_build = build / 'tsk-bridge'
+    worker_target = build / 'tsk-worker'
+    build_environment = {
+        **os.environ,
+        'MARTYRDOM_VENDOR_PREFIX': str(vendor_prefix),
+    }
+    subprocess.run(['bash', bridge_source / 'vendor/build.sh'], env=build_environment, check=True)
+    subprocess.run(['cmake', '-S', bridge_source, '-B', bridge_build, '-G', 'Ninja',
+                    '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_SKIP_RPATH=ON',
+                    '-DMARTYRDOM_REQUIRE_NATIVE_BACKEND=ON',
+                    f'-DMARTYRDOM_VENDOR_PREFIX={vendor_prefix}'], check=True)
+    subprocess.run(['cmake', '--build', bridge_build, '--parallel',
+                    os.environ.get('CARGO_BUILD_JOBS', '2')], check=True)
+    runtime_environment = {
+        **os.environ,
+        'LD_LIBRARY_PATH': _prepend_path(vendor_prefix / 'lib',
+                                         os.environ.get('LD_LIBRARY_PATH', '')),
+    }
+    subprocess.run(['ctest', '--test-dir', bridge_build, '--output-on-failure'],
+                   env=runtime_environment, check=True)
+    subprocess.run([cargo, 'fetch', '--locked', '--manifest-path', worker_manifest], check=True)
+    subprocess.run([cargo, 'build', '--locked', '--release', '--features', 'native-tsk',
+                    '--manifest-path', worker_manifest, '--target-dir', worker_target], check=True)
+
+    worker = binary_dir / TSK_WORKER_NAME
+    real_worker = binary_dir / (TSK_WORKER_NAME + '-real')
+    shutil.copy2(worker_target / f'release/{TSK_WORKER_NAME}', real_worker)
+    shutil.copy2(bridge_build / TSK_BRIDGE_NAME, binary_dir)
+    # Copy regular files under their ELF SONAMEs. The launcher supplies a private
+    # lookup path, so neither absolute build RPATHs nor system TSK/libbde can win.
+    shutil.copy2(vendor_prefix / 'lib/libtsk.so.23.0.1', binary_dir / 'libtsk.so.23')
+    shutil.copy2(vendor_prefix / 'lib/libbde.so.1.0.0', binary_dir / 'libbde.so.1')
+    provenance = bundle / 'share/martyrdom/tsk-bridge'
+    shutil.copytree(vendor_prefix / 'share/doc/martyrdom-tsk-bridge', provenance)
+
+    worker.write_text("""#!/bin/sh
+set -eu
+binary_dir=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+export MARTYRDOM_TSK_BRIDGE_PATH="$binary_dir/libmartyrdom_tsk_bridge.so"
+if [ -n "${LD_LIBRARY_PATH:-}" ]; then
+    export LD_LIBRARY_PATH="$binary_dir:$LD_LIBRARY_PATH"
+else
+    export LD_LIBRARY_PATH="$binary_dir"
+fi
+exec "$binary_dir/martyrdom-tsk-worker-real" "$@"
+""", encoding='utf-8', newline='\n')
+    worker.chmod(0o755)
+    verify_bitlocker_runtime(binary_dir)
+
+
+def verify_volatility(binary_dir, platform):
+    """Exercise the packaged worker, not an engine on the build runner's PATH."""
+    suffix = '.exe' if platform == 'windows' else ''
+    worker = binary_dir / ('martyrdom-volatility' + suffix)
+    engine = binary_dir / 'volatility' / ('vol' + suffix)
+    request = {'type': 'start', 'protocol': 'martyrdom.plugin/v1', 'run_id': 'packaging',
+               'config': {'volatilityVersion': 3}}
+    probe = subprocess.run([worker], env={**os.environ, 'PATH': ''}, timeout=30,
+                           input=json.dumps(request) + '\n{"type":"finish"}\n',
+                           text=True, encoding='utf-8', capture_output=True, check=True)
+    capability = json.loads(probe.stdout)['capability']
+    if not (capability['available'] and capability['offline_enforced']
+            and engine.samefile(capability['invocation'])):
+        raise RuntimeError('Worker could not start the bundled offline Volatility 3 engine')
+
+
+def main(platform, arch):
+    root = Path(__file__).resolve().parents[3]
+    desktop = root / 'apps/desktop'
+    catalog = root / 'techniques'
+    build, dist = root / 'build', root / 'dist'
+    build.mkdir()
+    dist.mkdir()
+    version = set_version(desktop, os.environ.get('BUILD_VERSION', ''))
+    name = f'Martyrdom-{version}-{platform}-{arch}'
+    with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+        print(f'name={name}', file=output)
+
+    def tool(program):
+        return Path(subprocess.check_output(['rustup', 'which', program], text=True).strip()).resolve(strict=True)
+
+    cargo, rustc = tool('cargo'), tool('rustc')
+    target = workers.toolchain_host(rustc)
+    if platform != workers.host_platform() or workers.target_arch(target, platform) != arch:
+        raise RuntimeError(f'Unexpected runner: {target}')
+    inventory = workers.inventory(catalog)
+    for item in inventory:
+        subprocess.run([cargo, 'fetch', '--locked', '--target', target,
+                        '--manifest-path', item['cargo_manifest']], check=True)
+    binaries = build / 'workers'
+    workers.build(catalog, binaries, platform, target, cargo, rustc)
+    subprocess.run([cargo, 'build', '--locked', '--release', '--bin', packaging.GUI_NAME,
+                    '--manifest-path', desktop / 'Cargo.toml', '--target-dir', build / 'gui'], check=True)
+    exe = packaging.GUI_NAME + ('.exe' if platform == 'windows' else '')
+    bundle = build / ('Martyrdom.app' if platform == 'macos' else 'Martyrdom')
+    packaging.stage(build / 'gui/release' / exe, catalog, binaries, bundle, platform)
+    binary_dir = bundle / {'linux': 'bin', 'windows': '.', 'macos': 'Contents/MacOS'}[platform]
+    if platform in BITLOCKER_PACKAGE_PLATFORMS:
+        stage_linux_bitlocker_runtime(root, build, bundle, binary_dir, cargo)
+    bundle_memprocfs.stage(platform, arch, binary_dir)
+    bundle_volatility.stage(platform, arch, binary_dir)
+    verify_volatility(binary_dir, platform)
+    if platform == 'macos':
+        info = bundle / 'Contents/Info.plist'
+        properties = plistlib.loads(info.read_bytes())
+        properties.update(CFBundleShortVersionString=version, CFBundleVersion=os.environ['GITHUB_RUN_NUMBER'])
+        info.write_bytes(plistlib.dumps(properties))
+        subprocess.run(['codesign', '--force', '--sign', '-', bundle], check=True)
+        subprocess.run(['codesign', '--verify', '--deep', '--strict', bundle], check=True)
+        subprocess.run(['ditto', '-c', '-k', '--keepParent', bundle, dist / f'{name}.zip'], check=True)
+        subprocess.run(['hdiutil', 'create', '-volname', 'Martyrdom', '-srcfolder', bundle,
+                        '-format', 'UDZO', dist / f'{name}.dmg'], check=True)
+    else:
+        archive = 'zip' if platform == 'windows' else 'gztar'
+        shutil.make_archive(str(dist / name), archive, root_dir=build, base_dir=bundle.name)
+
+
+if __name__ == '__main__':
+    main(*sys.argv[1:])

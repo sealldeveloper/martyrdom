@@ -1,0 +1,16 @@
+{
+  "protocol":"martyrdom.plugin/v1",
+  "id":"org.martyrdom.ntfs.resident-recovery",
+  "name":"NTFS resident DPAPI evidence recovery",
+  "version":"0.1.0",
+  "license":"Apache-2.0",
+  "executable":["martyrdom-ntfs-resident-recovery"],
+  "mode":"file",
+  "selectors":[
+    {"basename":"$MFT","caseSensitive":false,"maximumBytes":4294967296},
+    {"extension":"mft","caseSensitive":false,"maximumBytes":4294967296}
+  ],
+  "outputs":["file.resident_recovery"],
+  "network":false,
+  "limits":{"memoryMb":256,"timeoutSeconds":900,"maxOutputMb":16}
+}

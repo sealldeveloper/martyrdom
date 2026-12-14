@@ -1,0 +1,21 @@
+{
+  "account_type": "user",
+  "username": "Fixture User",
+  "rid": "1001",
+  "fixed_record_processing_state": "PARSED",
+  "fixed_record_known": true,
+  "account_control_known": true,
+  "account_control_raw": "16",
+  "flags": ["normal_account"],
+  "status": "active",
+  "login_count": "17",
+  "bad_password_count": "2",
+  "credential_processing_state": "NOT_EXTRACTED",
+  "password_hashes_emitted": false,
+  "reset_data_present": true,
+  "security_question_processing_state": "PARSED",
+  "security_question_count_known": true,
+  "security_question_count": "2",
+  "security_questions": ["Fixture question one?", "Fixture question two?"],
+  "security_answers_emitted": false
+}

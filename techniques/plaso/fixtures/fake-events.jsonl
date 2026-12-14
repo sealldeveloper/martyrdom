@@ -1,0 +1,5 @@
+{"timestamp":1700000000123456,"timestamp_desc":"Written Time","source_short":"EVT","source_long":"Windows Event Log","data_type":"windows:evtx:record","parser":"winevtx","message":"An account was successfully logged on","short_message":"Successful logon","hostname":"LAB-PC","username":"analyst","pathspec":{"type_indicator":"TSK","location":"/Windows/System32/winevt/Logs/Security.evtx"},"offset":4096}
+{"timestamp":1700000001123456,"timestamp_desc":"Modification Time","source_short":"FILE","source_long":"File stat","data_type":"fs:stat","parser":"filestat","message":"Duplicate file-system event"}
+{"datetime":"2024-01-02T03:04:05+10:00","timestamp_desc":"Last Written Time","source_short":"REG","source_long":"Windows Registry Key","data_type":"windows:registry:key_value","parser":"winreg","message":"USB device key updated","display_name":"USBSTOR","path":"/Windows/System32/config/SYSTEM"}
+{"timestamp":1700000002123456,"timestamp_desc":"PE Import Time","source_short":"PE","data_type":"pe:header","parser":"pe","message":"Excluded compatibility event"}
+this is deliberately malformed json

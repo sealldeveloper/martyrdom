@@ -1,0 +1,34 @@
+{
+  "schemaVersion": "1",
+  "technique": "org.martyrdom.macos.activity",
+  "outputs": [
+    "os.quarantine_event",
+    "os.privacy_consent",
+    "os.timeline_activity",
+    "os.application_state",
+    "os.ds_store_entry",
+    "os.appledouble",
+    "os.extended_attribute",
+    "os.http_storage",
+    "os.webkit_origin",
+    "os.fsevent",
+    "os.quicklook",
+    "os.mac_usage",
+    "os.mac_log"
+  ],
+  "platform": "macos",
+  "timeContract": {
+    "appleDoubleQuarantine": "hex Unix seconds normalized to UTC; no sidecar event time inferred",
+    "launchServicesAndKnowledgeC": "raw Apple CF Absolute Time plus UTC normalization when valid",
+    "tcc": "raw Unix seconds plus UTC normalization when valid",
+    "savedState": "no timestamp invented"
+  },
+  "interpretationBoundaries": {
+    "dsStore": "Finder metadata reference only; not evidence of deletion, existence or event time",
+    "quarantine": "not proof of execution",
+    "tcc": "not proof of protected-resource access",
+    "knowledgeC": "not proof of user intent",
+    "savedState": "persisted UI state without precise event time"
+  },
+  "binaryPolicy": "recognized binary SQLite fields are represented by byte length only; saved-state opaque payloads are not deserialized"
+}

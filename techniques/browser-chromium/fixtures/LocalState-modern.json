@@ -1,0 +1,1 @@
+{"profile":{"last_used":"Default","info_cache":{"Default":{"name":"Person 1","user_name":"account@example.test","is_using_default_name":false,"active_time":1700000000.0},"Profile 1":{"name":"Work","user_name":"work@example.test","is_using_default_name":false,"active_time":1700000001.0}}},"os_crypt":{"encrypted_key":"LOCAL_STATE_SECRET_SHOULD_NOT_LEAK"}}

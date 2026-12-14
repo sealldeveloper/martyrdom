@@ -1,0 +1,25 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "$id":"https://martyrdom.invalid/schemas/android-adb-file-decrypted.v1.json",
+  "title":"Recovered Android ADB backup TAR",
+  "type":"object",
+  "required":["type","category","attributes","provenance","sensitivity"],
+  "properties":{
+    "type":{"const":"file.decrypted"},
+    "category":{"const":"file"},
+    "sensitivity":{"const":"restricted"},
+    "attributes":{
+      "type":"object","additionalProperties":false,
+      "required":["format","version","compressed","encryption","authentication","password_fallback_used","pbkdf_rounds","input_bytes","plaintext_bytes","plaintext_sha256","materialized","derived_name"],
+      "properties":{
+        "format":{"const":"android-adb-backup"},"version":{"type":"integer","minimum":1,"maximum":5},
+        "compressed":{"type":"boolean"},"encryption":{"enum":["none","AES-256"]},
+        "authentication":{"enum":["master_key_checksum","structural_tar_validation"]},
+        "password_fallback_used":{"type":"boolean"},"pbkdf_rounds":{"type":["integer","null"],"minimum":1,"maximum":10000000},
+        "input_bytes":{"type":"integer","minimum":1},"plaintext_bytes":{"type":"integer","minimum":512},
+        "plaintext_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"materialized":{"const":true},"derived_name":{"type":"string","minLength":1,"maxLength":255}
+      }
+    },
+    "provenance":{"type":"object","required":["source","input_id","operation","parser","parser_version"],"properties":{"operation":{"const":"android_adb_backup_recovery"},"parser":{"const":"org.martyrdom.android.adb-backup-recovery"}}}
+  }
+}

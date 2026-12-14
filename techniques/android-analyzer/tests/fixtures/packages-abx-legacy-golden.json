@@ -1,0 +1,6 @@
+{
+ "attributes":{"code_path":"/data/app/example","first_install_time_raw":1700000000000,"first_install_time_utc":"2023-11-14T22:13:20.000Z","installer_package":"com.android.vending","last_update_time_raw":1700000001000,"last_update_time_utc":"2023-11-14T22:13:21.000Z","package_name":"com.example.app","platform":"android","source_path":"data/system/packages.xml","staged_companion_count":0,"uid":10123,"version_code":42},
+ "category":"software",
+ "provenance":{"byte_length":326,"byte_offset":18,"format":"android_abx_v0","json_pointer":"/packages/package[1]","parser":"org.martyrdom.android.core","parser_version":"0.1.0","rowid":1,"source":"data/system/packages.xml","source_sha256":"31bb570e776da7fb504669308e2e26758f295b6cb9249788ddde925f73fb914b","table":"packages"},
+ "sensitivity":"normal","timestamp":"2023-11-14T22:13:20.000Z","type":"software.package"
+}

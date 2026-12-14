@@ -1,0 +1,19 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.volatility",
+  "name": "Volatility 2 and 3 memory inventory",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-volatility"],
+  "mode": "data-source",
+  "selectors": [
+    {"mimeType": "application/octet-stream", "maximumBytes": 8796093022208}
+  ],
+  "outputs": ["memory.process", "memory.network", "memory.module", "memory.service", "memory.hive"],
+  "network": false,
+  "limits": {
+    "memoryMb": 4096,
+    "timeoutSeconds": 21600,
+    "maxOutputMb": 1024
+  }
+}

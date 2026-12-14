@@ -1,0 +1,28 @@
+{
+  "evidence": "/home/n/Downloads/2020JimmyWilson.E01",
+  "profile": "8pp14cbi.default",
+  "sourceRoot": "USERS/Jimmy Wilson/AppData/Local/Mozilla/Firefox/Profiles/8pp14cbi.default/Cache",
+  "format": "firefox-cache-v1",
+  "groupedMembers": {
+    "map": 1,
+    "blockFiles": 3,
+    "allocatedSeparateFiles": 55,
+    "slackIncluded": false
+  },
+  "map": {
+    "version": "1.19",
+    "declaredEntries": 704,
+    "recordSlots": 1024,
+    "dirty": false
+  },
+  "result": {
+    "artifacts": 250,
+    "skippedAmbiguousOrCorruptRecords": 454,
+    "advisoryMetadataLocationCopyMismatches": 14,
+    "invalidOrMissingPayloadRelationships": 88,
+    "validBlockPayloadRelationships": 161,
+    "bodyBytesEmitted": false,
+    "sensitiveHeaderKeysEmitted": [],
+    "nonStringRawTimestamps": 0
+  }
+}

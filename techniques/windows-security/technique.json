@@ -1,0 +1,32 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.security",
+  "name": "Windows Security Configuration",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-windows-security"],
+  "mode": "file",
+  "selectors": [
+    {"basename":"SYSTEM","pathSuffix":"/Windows/System32/config/SYSTEM","caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"SYSTEM","sourceRootOnly":true,"sourceRootMaxDepth":4,"caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"SOFTWARE","pathSuffix":"/Windows/System32/config/SOFTWARE","caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"SOFTWARE","sourceRootOnly":true,"sourceRootMaxDepth":4,"caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"SECURITY","pathSuffix":"/Windows/System32/config/SECURITY","caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"SECURITY","sourceRootOnly":true,"sourceRootMaxDepth":4,"caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"NTUSER.DAT","pathContains":"/Users/","caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"NTUSER.DAT","sourceRootOnly":true,"sourceRootMaxDepth":5,"caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"Audit.csv","pathContains":"/GroupPolicy/","caseSensitive":false,"maximumBytes":16777216},
+    {"basename":"auditpol.csv","sourceRootOnly":true,"sourceRootMaxDepth":4,"caseSensitive":false,"maximumBytes":16777216},
+    {"pathContainsAny":["/AppData/Roaming/Microsoft/Protect/","/AppData/Local/Microsoft/Protect/","/AppData/Roaming/Microsoft/Credentials/","/AppData/Local/Microsoft/Credentials/","/AppData/Roaming/Microsoft/Vault/","/AppData/Local/Microsoft/Vault/"],"caseSensitive":false,"maximumBytes":16777216}
+  ],
+  "outputs": [
+    "os.security_product",
+    "os.firewall_rule",
+    "os.audit_policy",
+    "os.volume_encryption",
+    "os.credential_protection",
+    "analysis.security_finding"
+  ],
+  "network": false,
+  "limits": {"memoryMb":512,"timeoutSeconds":900,"maxOutputMb":256}
+}

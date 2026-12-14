@@ -1,0 +1,19 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.android.appops",
+  "name": "Android AppOps and application idle state",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-android-appops"],
+  "mode": "file",
+  "selectors": [
+    {"basename":"appops_accesses.xml","pathContainsAny":["/data/system/","/system/"],"caseSensitive":false,"maximumBytes":67108864},
+    {"extension":"xml","pathContains":"/data/system/appops/history/","caseSensitive":false,"maximumBytes":67108864},
+    {"basename":"app_idle_stats.xml","pathContainsAny":["/data/system/users/","/system/users/"],"caseSensitive":false,"maximumBytes":67108864},
+    {"basename":"appops_accesses.xml","sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":false,"maximumBytes":67108864},
+    {"basename":"app_idle_stats.xml","sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":false,"maximumBytes":67108864}
+  ],
+  "outputs": ["mobile.permission_access","mobile.permission_usage_summary","mobile.application_idle_state"],
+  "network": false,
+  "limits": {"memoryMb":512,"timeoutSeconds":900,"maxOutputMb":256}
+}

@@ -1,0 +1,20 @@
+{
+  "manifest_version": 3,
+  "name": "__MSG_extensionName__",
+  "description": "A deterministic test extension",
+  "version": "1.2.3",
+  "version_name": "1.2.3 Stable",
+  "default_locale": "en",
+  "minimum_chrome_version": "120",
+  "permissions": ["storage", "tabs"],
+  "optional_permissions": ["downloads"],
+  "host_permissions": ["https://*.example.test/*"],
+  "optional_host_permissions": ["https://optional.example.test/*"],
+  "content_scripts": [
+    {"matches": ["https://*.example.test/*"], "js": ["content.js"]}
+  ],
+  "update_url": "https://updates.example.test/service/update2/crx?token=SECRET_UPDATE_TOKEN#fragment",
+  "homepage_url": "https://user:password@example.test/product?session=SECRET_SESSION",
+  "action": {"default_title": "Open the extension"},
+  "background": {"service_worker": "worker.js"}
+}

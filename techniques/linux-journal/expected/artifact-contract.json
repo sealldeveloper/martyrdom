@@ -1,0 +1,18 @@
+{
+  "technique": "org.martyrdom.linux.journal",
+  "version": "0.1.0",
+  "artifactTypes": ["os.audit_event", "os.authentication_event", "os.service_event", "os.system_log_event"],
+  "adapterContract": {
+    "executable": "/usr/bin/journalctl",
+    "capabilityProbe": ["--file=", "--output-fields=", "json"],
+    "network": false,
+    "selectedFieldsOnly": true,
+    "arbitraryJournalFieldsEmitted": false
+  },
+  "timestampContract": {
+    "topLevel": "__REALTIME_TIMESTAMP converted from Unix epoch microseconds to UTC RFC3339",
+    "rawRealtime": "decimal microseconds retained",
+    "rawMonotonic": "decimal boot-relative microseconds retained",
+    "bootId": "retained when present"
+  }
+}

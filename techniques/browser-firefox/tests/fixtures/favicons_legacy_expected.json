@@ -1,0 +1,7 @@
+[
+  {
+    "type":"web.favicon","category":"data","timestamp":"2023-11-14T22:13:20.123456Z",
+    "attributes":{"url":"https://legacy.test/private","page_url":"https://legacy.test/private","icon_url":"https://legacy.test/favicon.ico","place_id":4,"favicon_id":8,"mime_type":"image/png","guid":"favicon-guid","raw_expiration_prtime":"1700000000123456","expires_at":"2023-11-14T22:13:20.123456Z","data_present":true,"data_size":3,"timestamps":{"expiry":{"raw":"1700000000123456","sourceField":"moz_favicons.expiration","epoch":"prtime","unit":"microseconds","precision":"microsecond","timezone":"UTC","normalizedUtc":"2023-11-14T22:13:20.123456Z"}}},
+    "provenance":{"table":"moz_favicons+moz_places","rowid":{"place_id":4,"favicon_id":8},"schema_version":23,"columns":["moz_favicons.id","moz_favicons.url","moz_favicons.mime_type","moz_favicons.expiration","moz_favicons.guid","moz_favicons.data","moz_places.id","moz_places.url","moz_places.favicon_id"]},"sensitivity":"private"
+  }
+]

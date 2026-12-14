@@ -1,0 +1,39 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/data_source.hash/v1.json",
+  "title": "Martyrdom data source hash artifact",
+  "type": "object",
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "properties": {
+    "type": {"const": "data_source.hash"},
+    "category": {"const": "data"},
+    "sensitivity": {"const": "internal"},
+    "attributes": {
+      "type": "object",
+      "required": ["source_path", "size", "segment_count", "segment_ordering", "hash_scope", "hashes", "verification_status", "segment_manifest_sha256"],
+      "properties": {
+        "source_path": {"type": "string"},
+        "size": {"type": "integer", "minimum": 0},
+        "segment_count": {"type": "integer", "minimum": 1},
+        "segment_ordering": {"enum": ["single", "explicit", "numeric_suffix", "ewf_suffix"]},
+        "hash_scope": {"enum": ["logical_data_source", "concatenated_segments", "container_segments"]},
+        "hashes": {
+          "type": "object",
+          "minProperties": 1,
+          "properties": {
+            "md5": {"type": "string", "pattern": "^[0-9a-f]{32}$"},
+            "sha1": {"type": "string", "pattern": "^[0-9a-f]{40}$"},
+            "sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"}
+          },
+          "additionalProperties": false
+        },
+        "verification_status": {"enum": ["pass", "fail", "missing_expected", "partial"]},
+        "segment_manifest_sha256": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
+        "resumed_from_checkpoint": {"type": "boolean"}
+      },
+      "additionalProperties": true
+    },
+    "provenance": {"type": "object"}
+  },
+  "additionalProperties": true
+}

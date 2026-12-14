@@ -1,0 +1,56 @@
+[
+  {
+    "type": "web.history",
+    "category": "data",
+    "timestamp": "2023-11-14T22:13:20.123456Z",
+    "attributes": {
+      "url": "https://example.test/",
+      "title": "Example",
+      "visit_type": 1,
+      "from_visit": 0,
+      "session": 7,
+      "source": 0,
+      "place_guid": "place-guid",
+      "place_id": 1,
+      "raw_prtime": "1700000000123456",
+      "raw_visit_date_prtime": "1700000000123456",
+      "raw_last_visit_date_prtime": "1700000000000000",
+      "timestamps": {
+        "visit": {"raw":"1700000000123456","sourceField":"moz_historyvisits.visit_date","epoch":"prtime","unit":"microseconds","precision":"microsecond","timezone":"UTC","normalizedUtc":"2023-11-14T22:13:20.123456Z"},
+        "placeLastVisit": {"raw":"1700000000000000","sourceField":"moz_places.last_visit_date","epoch":"prtime","unit":"microseconds","precision":"microsecond","timezone":"UTC","normalizedUtc":"2023-11-14T22:13:20.000000Z"}
+      }
+    },
+    "provenance": {"table":"moz_historyvisits+moz_places","rowid":11,"schema_version":74,"columns":["visit_date","visit_type","from_visit","session","source","url","title","guid","last_visit_date"]},
+    "sensitivity": "private"
+  },
+  {
+    "type": "web.bookmark",
+    "category": "data",
+    "timestamp": "2023-11-14T22:13:21.000000Z",
+    "attributes": {
+      "url":"https://example.test/","title":"Saved","parent_id":2,"position":0,"place_id":1,"bookmark_guid":"bookmark-guid",
+      "raw_date_added_prtime":"1700000001000000","raw_last_modified_prtime":"1700000002000000",
+      "timestamps": {
+        "dateAdded":{"raw":"1700000001000000","sourceField":"moz_bookmarks.dateAdded","epoch":"prtime","unit":"microseconds","precision":"microsecond","timezone":"UTC","normalizedUtc":"2023-11-14T22:13:21.000000Z"},
+        "lastModified":{"raw":"1700000002000000","sourceField":"moz_bookmarks.lastModified","epoch":"prtime","unit":"microseconds","precision":"microsecond","timezone":"UTC","normalizedUtc":"2023-11-14T22:13:22.000000Z"}
+      }
+    },
+    "provenance":{"table":"moz_bookmarks+moz_places","rowid":21,"schema_version":74,"columns":["title","parent","position","dateAdded","lastModified","guid","fk","url"]},
+    "sensitivity":"private"
+  },
+  {
+    "type":"web.download",
+    "category":"data",
+    "timestamp":"2023-11-14T22:13:23.000000Z",
+    "attributes":{
+      "source_url":"https://example.test/","destination_uri":"file:///tmp/report.pdf","raw_metadata":"{\"state\":1,\"fileSize\":99}","metadata_state":1,"metadata_fileSize":99,"place_id":1,
+      "raw_date_added_prtime":"1700000003000000","raw_last_modified_prtime":"1700000004000000",
+      "timestamps":{
+        "annotationDateAdded":{"raw":"1700000003000000","sourceField":"moz_annos.dateAdded","epoch":"prtime","unit":"microseconds","precision":"microsecond","timezone":"UTC","normalizedUtc":"2023-11-14T22:13:23.000000Z"},
+        "annotationLastModified":{"raw":"1700000004000000","sourceField":"moz_annos.lastModified","epoch":"prtime","unit":"microseconds","precision":"microsecond","timezone":"UTC","normalizedUtc":"2023-11-14T22:13:24.000000Z"}
+      }
+    },
+    "provenance":{"table":"moz_annos+moz_anno_attributes+moz_places","rowid":41,"schema_version":74,"columns":["content","dateAdded","lastModified","name","url"]},
+    "sensitivity":"private"
+  }
+]

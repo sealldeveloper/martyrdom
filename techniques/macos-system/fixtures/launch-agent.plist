@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>Label</key><string>org.example.review</string>
+<key>ProgramArguments</key><array><string>/Users/Shared/review.sh</string><string>--once</string></array>
+<key>RunAtLoad</key><true/>
+<key>StartInterval</key><integer>300</integer>
+</dict></plist>

@@ -1,0 +1,15 @@
+{
+  "version": 3,
+  "logins": [
+    {
+      "id": 5,
+      "hostname": "https://json-login.test",
+      "formSubmitURL": "https://json-login.test/auth",
+      "usernameField": "email",
+      "encryptedUsername": "JSON_USER_SENTINEL",
+      "encryptedPassword": "JSON_PASSWORD_SENTINEL",
+      "timeCreated": 1700000000000,
+      "timesUsed": 2
+    }
+  ]
+}

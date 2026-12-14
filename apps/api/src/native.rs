@@ -1,0 +1,2057 @@
+//! In-process, transport-free case access for a native desktop frontend.
+//!
+//! Bootstrapping retains the existing exclusive workspace/database locks and
+//! coordinator recovery, but deliberately does not construct a router or bind
+//! a socket. Call synchronous queries on a GUI-owned background thread rather
+//! than blocking the native event/render thread.
+
+use martyrdom_accounts::{
+    AccountAttribute, AccountCredential, AccountCredentialSummary, AccountDetails, AccountQuery,
+    AccountSummary, AssociatedObject, AssociationQuery, AttributeQuery, CredentialQuery,
+    CursorPage, MAX_PAGE_LIMIT, MAX_SEARCH_BYTES, OpaqueCursor,
+};
+use martyrdom_registry_view::{
+    CancellationToken as RegistryCancellationToken, CursorPage as RegistryCursorPage, HiveLocator,
+    HiveOpenResponse, KeyPageRequest, MAX_IDENTIFIER_BYTES, RegistryError, RegistryKeySummary,
+    RegistrySearchHit, RegistryValue, SearchRequest, ValuePageRequest,
+};
+use martyrdom_source_summary::DataSourceSummarySnapshot;
+use serde_json::json;
+use std::sync::Arc;
+use ulid::Ulid;
+
+use crate::{
+    AppState, Config,
+    commands::{
+        PortableImportResult, artifact_facets_command, cancel_analysis_job_command,
+        create_source_command, export_portable_case_command, import_portable_case_command,
+        probe_bitlocker_source_command, retry_analysis_job_command, start_analysis_command,
+        update_case_command,
+    },
+    content::{ContentOutcome, ContentRequest, ContentSlice, read_content},
+    control::now,
+    deletion::{DeleteScope, WorkLease},
+    error::{AppError, AppResult},
+    hierarchy,
+    models::{
+        AnalysisJobActionResponse, AnalysisRunResponse, ArtifactFacetsResponse, ArtifactQuery,
+        ArtifactRecord, ArtifactSecretReveal, BitlockerProbeResponse, CaseRecord,
+        CreateAnalysisRun, CreateCase, CreateDataSource, DataSourceRecord, FileHierarchyQuery,
+        FileQuery, FileRecord, HealthCapabilities, JobRecord, ModuleRunRecord, Page,
+        ProbeBitlockerSource, TechniqueSummary, UpdateCase, WebArtifactTree,
+    },
+    registry::map_registry_error,
+    strings::{self, StringsPage, StringsQuery},
+    windows::{
+        AccountAssociationQuery, AccountChildQuery, AccountCredentialQuery, AccountProjectionQuery,
+    },
+};
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileTypeGroup {
+    pub label: &'static str,
+    /// Opaque detected_mime_family selection, distinct from raw MIME families.
+    pub filter: String,
+    pub count: u64,
+    pub types: Vec<(String, u64)>,
+}
+
+/// Indexed results available in a case or a single source, before UI filters.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct NavigationPresence {
+    pub files: bool,
+    pub file_types: Vec<FileTypeGroup>,
+    pub artifacts: bool,
+    pub accounts: bool,
+    pub browser: bool,
+    pub registry: bool,
+    pub geo: bool,
+    pub deleted: bool,
+    pub notable: bool,
+    pub sensitive: bool,
+    pub browser_tag: bool,
+}
+
+/// A single-owner in-process handle to the existing coordinator and stores.
+/// Keeping the state private prevents desktop code from accidentally bypassing
+/// case checks through the underlying stores.
+#[derive(Clone)]
+pub struct NativeCore {
+    state: AppState,
+    // Keep the scheduler alive for the duration of the GUI process: spawned
+    // ingest tasks require a Tokio runtime even though the UI has no server.
+    runtime: Arc<tokio::runtime::Runtime>,
+}
+
+/// Bounded coordinator projections, not an atomic snapshot. Keep job and run
+/// messages, errors and warning counts separate, even when both are present.
+pub struct NativeProgress {
+    pub jobs: Vec<JobRecord>,
+    pub runs: Vec<ModuleRunRecord>,
+    pub at_limit: bool,
+}
+
+/// Stable desktop-facing name for the native coordinator handle.
+pub type NativeService = NativeCore;
+
+impl NativeCore {
+    /// Opens the configured workspace with the same exclusive locks and
+    /// recovery rules as the local service, without opening a network port.
+    pub fn bootstrap(config: Config) -> AppResult<Self> {
+        let runtime = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .thread_name("martyrdom-native-worker")
+            .build()
+            .map_err(|error| AppError::Task(error.to_string()))?;
+        Ok(Self {
+            state: AppState::bootstrap(config)?,
+            runtime: Arc::new(runtime),
+        })
+    }
+
+    pub fn list_cases(&self) -> AppResult<Vec<CaseRecord>> {
+        self.state.control.list_cases()
+    }
+
+    pub fn get_case(&self, case_id: &str) -> AppResult<CaseRecord> {
+        self.state
+            .control
+            .get_case(case_id)?
+            .ok_or_else(|| AppError::NotFound("case".into()))
+    }
+
+    /// Creates a case using the same fields, name validation, and durable
+    /// notice as the existing API. The workspace must not contain real user
+    /// cases in automated tests; use `Config::for_data_dir` with a temp dir.
+    pub fn create_case(&self, input: CreateCase) -> AppResult<CaseRecord> {
+        let name = input.name.trim();
+        if name.is_empty() || name.chars().count() > 160 {
+            return Err(AppError::BadRequest(
+                "case name must contain 1-160 characters".into(),
+            ));
+        }
+        let timestamp = now();
+        let record = CaseRecord {
+            id: Ulid::new().to_string(),
+            name: name.into(),
+            number: input.number.trim().into(),
+            examiner: input.examiner.trim().into(),
+            description: input.description,
+            created_at: timestamp.clone(),
+            updated_at: timestamp,
+            status: "open".into(),
+            data_source_count: 0,
+        };
+        self.state.control.create_case(&record)?;
+        if let Err(error) = self.state.events.publish(
+            &record.id,
+            "case.notice",
+            &json!({ "level": "info", "message": "Case created" }),
+        ) {
+            tracing::warn!(case_id = %record.id, error = %error, "case created but its notice could not be journaled");
+        }
+        Ok(record)
+    }
+
+    /// Report the same fail-closed filesystem capabilities as HTTP health.
+    /// On platforms without verified safe owned-tree removal, both are false.
+    pub fn deletion_capabilities(&self) -> HealthCapabilities {
+        let capable = self.state.deletion.capable();
+        HealthCapabilities {
+            delete_cases: capable,
+            delete_data_sources: capable,
+        }
+    }
+
+    /// Delete ONLY application-owned case data using the existing recoverable
+    /// deletion service. Original evidence is never a removal target. This
+    /// synchronous entry point must run on a desktop OS worker, never on the
+    /// render thread or within an async Tokio executor. The service itself
+    /// acquires deletion admission and transfers both fences to its blocking
+    /// cleanup task, so do not acquire admission here or attempt to cancel a
+    /// deletion after calling it.
+    pub fn delete_case(&self, case_id: &str) -> AppResult<()> {
+        let source_ids = self
+            .state
+            .control
+            .list_sources(case_id)?
+            .into_iter()
+            .map(|source| source.id)
+            .collect::<Vec<_>>();
+        self.runtime.block_on(self.state.deletion.clone().delete(
+            DeleteScope::case(case_id.to_owned()),
+            self.state.events.clone(),
+        ))?;
+        for source_id in source_ids {
+            crate::bitlocker::remove_lease(&source_id);
+        }
+        Ok(())
+    }
+
+    /// Delete one case-scoped source and its application-owned working tree;
+    /// sibling sources and original evidence are preserved. The same durable
+    /// intent, preflight, and recovery path is shared with HTTP DELETE.
+    pub fn delete_source(&self, case_id: &str, source_id: &str) -> AppResult<()> {
+        self.runtime.block_on(self.state.deletion.clone().delete(
+            DeleteScope::source(case_id.to_owned(), source_id.to_owned()),
+            self.state.events.clone(),
+        ))?;
+        crate::bitlocker::remove_lease(source_id);
+        Ok(())
+    }
+
+    /// Update case metadata, close, or reopen through the HTTP-shared optimistic
+    /// command. Run on an OS worker (never the GUI render thread or an async
+    /// executor thread). Admission covers validation, store commit, and event
+    /// publication; pending case or source cleanup blocks the update.
+    pub fn update_case(&self, case_id: &str, input: UpdateCase) -> AppResult<CaseRecord> {
+        let _admission = self
+            .runtime
+            .block_on(self.state.deletion.admission.clone().lock_owned());
+        update_case_command(&self.state, case_id, input)
+    }
+
+    /// Probe a disk image through the same read-only TSK worker used for
+    /// BitLocker admission. No worker handle or secret is retained by probing.
+    pub fn probe_bitlocker_source(
+        &self,
+        input: ProbeBitlockerSource,
+    ) -> AppResult<BitlockerProbeResponse> {
+        probe_bitlocker_source_command(&self.state, input)
+    }
+
+    /// Admit a read-only evidence source through the same validated command
+    /// used by HTTP. Run this on a desktop worker thread (not an async Tokio
+    /// executor thread, and never the render thread). The admission guard
+    /// serializes it with any deletion and the runtime runs ingest workers.
+    pub fn create_source(
+        &self,
+        case_id: &str,
+        input: CreateDataSource,
+    ) -> AppResult<DataSourceRecord> {
+        let _admission = self
+            .runtime
+            .block_on(self.state.deletion.admission.clone().lock_owned());
+        let _runtime = self.runtime.enter();
+        create_source_command(&self.state, case_id, input)
+    }
+
+    pub fn create_memory_source(
+        &self,
+        case_id: &str,
+        input: CreateDataSource,
+        config: serde_json::Value,
+    ) -> AppResult<DataSourceRecord> {
+        let _admission = self
+            .runtime
+            .block_on(self.state.deletion.admission.clone().lock_owned());
+        let _runtime = self.runtime.enter();
+        crate::commands::create_configured_source(&self.state, case_id, input, Some(config))
+    }
+
+    /// Point-in-time verification only. Recheck after any external snapshot operation.
+    pub fn verified_memory_path(
+        &self,
+        case_id: &str,
+        source_id: &str,
+    ) -> AppResult<std::path::PathBuf> {
+        let _lease = self.index_read_lease(case_id, Some(source_id))?;
+        let source = self
+            .state
+            .control
+            .get_source(case_id, source_id)?
+            .ok_or_else(|| AppError::NotFound("data source".into()))?;
+        self.state.ingest.verified_memory_path(&source)
+    }
+
+    pub fn start_memory_analysis(
+        &self,
+        case_id: &str,
+        source_id: &str,
+        input: CreateAnalysisRun,
+        config: serde_json::Value,
+    ) -> AppResult<AnalysisRunResponse> {
+        let _admission = self
+            .runtime
+            .block_on(self.state.deletion.admission.clone().lock_owned());
+        let _runtime = self.runtime.enter();
+        crate::commands::start_configured_analysis(
+            &self.state,
+            case_id,
+            source_id,
+            input,
+            Some(config),
+        )
+    }
+
+    /// Schedule a new analysis run through the HTTP-shared plan command. Call
+    /// on an OS worker: the guard and runtime enter must outlive the plan write
+    /// and scheduling, while ingest itself continues on this owned runtime.
+    pub fn start_analysis(
+        &self,
+        case_id: &str,
+        source_id: &str,
+        input: CreateAnalysisRun,
+    ) -> AppResult<AnalysisRunResponse> {
+        let _admission = self
+            .runtime
+            .block_on(self.state.deletion.admission.clone().lock_owned());
+        let _runtime = self.runtime.enter();
+        start_analysis_command(&self.state, case_id, source_id, input)
+    }
+
+    /// Terminal cancellations are idempotent; active cancellations emit the
+    /// same scoped notice and signal the same running coordinator as HTTP.
+    pub fn cancel_analysis_job(
+        &self,
+        case_id: &str,
+        source_id: &str,
+        job_id: &str,
+    ) -> AppResult<AnalysisJobActionResponse> {
+        let _admission = self
+            .runtime
+            .block_on(self.state.deletion.admission.clone().lock_owned());
+        cancel_analysis_job_command(&self.state, case_id, source_id, job_id)
+    }
+
+    /// Retry a replayable root or failed child without double-locking the
+    /// admission mutex: both lookup and new plan are inside one guard.
+    pub fn retry_analysis_job(
+        &self,
+        case_id: &str,
+        source_id: &str,
+        job_id: &str,
+    ) -> AppResult<AnalysisRunResponse> {
+        let _admission = self
+            .runtime
+            .block_on(self.state.deletion.admission.clone().lock_owned());
+        let _runtime = self.runtime.enter();
+        retry_analysis_job_command(&self.state, case_id, source_id, job_id)
+    }
+
+    /// Returns a bounded portable JSON package with the existing audited
+    /// indexed-case format. Evidence bytes and host paths are excluded and
+    /// declared recovered account-secret fields are redacted, but other
+    /// artifact values can contain sensitive material. The coordinator keeps
+    /// a scoped lease until snapshot and audit completion to prevent deletion
+    /// from racing either database; the GUI must save bytes to a path the user
+    /// explicitly selects, with an atomic non-destructive writer.
+    pub fn export_case(&self, case_id: &str) -> AppResult<Vec<u8>> {
+        export_portable_case_command(&self.state, case_id)
+    }
+
+    /// Import a bounded portable JSON package through the same validation,
+    /// remapping, detached-source, audit and compensating rollback commands
+    /// as HTTP. Caller must read no more than MAX_PACKAGE_BYTES + 1 bytes from
+    /// a user-selected file on a desktop worker before calling this method.
+    /// Admission is held through both SQLite and DuckDB commits.
+    pub fn import_case(&self, bytes: &[u8]) -> AppResult<PortableImportResult> {
+        let _admission = self
+            .runtime
+            .block_on(self.state.deletion.admission.clone().lock_owned());
+        import_portable_case_command(&self.state, bytes)
+    }
+
+    /// The native chooser uses the same discovered, versioned catalog as HTTP.
+    /// Compatibility and default selection remain coordinator-enforced.
+    pub fn list_techniques(&self) -> Vec<TechniqueSummary> {
+        self.state.techniques.summaries()
+    }
+
+    /// Check every registered root, including sources outside the UI list limits.
+    /// Return the path under the checked canonical parent, not a picker alias.
+    pub fn export_destination(&self, path: &std::path::Path) -> AppResult<std::path::PathBuf> {
+        let invalid = || AppError::BadRequest("Choose an absolute export file path".into());
+        if !path.is_absolute() {
+            return Err(invalid());
+        }
+        let destination = path
+            .parent()
+            .ok_or_else(invalid)?
+            .canonicalize()
+            .map_err(|e| AppError::BadRequest(format!("Export directory unavailable: {e}")))?
+            .join(path.file_name().ok_or_else(invalid)?);
+        let store = crate::control::SqliteControlStore::new(&self.state.config.control_db);
+        for root in store.evidence_roots()? {
+            if root.starts_with("portable://detached/") {
+                continue;
+            }
+            let root = std::path::Path::new(&root);
+            if !root.is_absolute() || destination.starts_with(root) {
+                return Err(AppError::Conflict(
+                    "Choose a destination outside registered evidence".into(),
+                ));
+            }
+        }
+        Ok(destination)
+    }
+
+    pub fn list_sources(&self, case_id: &str) -> AppResult<Vec<DataSourceRecord>> {
+        self.get_case(case_id)?;
+        self.state.control.list_sources(case_id)
+    }
+
+    /// Latest per-version child status across all plans, without diagnostic payloads.
+    pub fn technique_coverage(&self, case_id: &str) -> AppResult<Vec<JobRecord>> {
+        self.get_case(case_id)?;
+        self.state.control.technique_coverage(case_id)
+    }
+
+    pub fn list_jobs(&self, case_id: &str) -> AppResult<Vec<JobRecord>> {
+        self.get_case(case_id)?;
+        self.state.control.list_jobs(case_id)
+    }
+
+    /// Same oldest-first control-store projections and bounds as the progress
+    /// endpoint. No analysis plans, original evidence or worker calls required.
+    pub fn analysis_progress(
+        &self,
+        case_id: &str,
+        source_id: Option<&str>,
+    ) -> AppResult<NativeProgress> {
+        const LIMIT: usize = 5_000;
+        self.get_case(case_id)?;
+        let control = &self.state.control;
+        if let Some(id) = source_id {
+            control
+                .get_source(case_id, id)?
+                .ok_or_else(|| AppError::NotFound("data source".into()))?;
+        }
+        let jobs = control.list_progress_jobs(case_id, source_id, LIMIT)?;
+        let runs = control.list_case_module_runs(case_id, source_id, LIMIT)?;
+        Ok(NativeProgress {
+            at_limit: jobs.len() == LIMIT || runs.len() == LIMIT,
+            jobs,
+            runs,
+        })
+    }
+
+    /// Index pages are not metadata reads: a pending case/source deletion
+    /// must reject them and a scoped lease must prevent cleanup while DuckDB
+    /// materializes the page, just as for hierarchy and evidence-byte reads.
+    fn index_read_lease(
+        &self,
+        case_id: &str,
+        source_id: Option<&str>,
+    ) -> AppResult<crate::deletion::WorkLease> {
+        if self.state.deletion.pending(case_id, source_id)? {
+            return Err(AppError::Conflict(
+                "deletion cleanup remains pending; retry the same DELETE after resolving the cause"
+                    .into(),
+            ));
+        }
+        self.state.deletion.activity.track(case_id, source_id)
+    }
+
+    /// Uses exactly the existing analytical query planner: hard page-size
+    /// bounds, snapshot watermarks, filter validation, and opaque cursors.
+    pub fn list_files(&self, case_id: &str, query: FileQuery) -> AppResult<Page<FileRecord>> {
+        let _lease = self.index_read_lease(case_id, query.data_source_id.as_deref())?;
+        self.get_case(case_id)?;
+        self.state.analytics.list_files(case_id, &query)
+    }
+
+    /// Resolve an indexed artifact link, never a path supplied by a parser.
+    pub fn artifact_source_file(
+        &self,
+        case: &str,
+        source: &str,
+        id: &str,
+    ) -> AppResult<FileRecord> {
+        let _lease = self.index_read_lease(case, Some(source))?;
+        self.get_case(case)?;
+        let row = self
+            .state
+            .analytics
+            .get_artifact(case, id)?
+            .filter(|r| r.case_id == case && r.data_source_id == source && r.id == id)
+            .ok_or_else(|| AppError::NotFound("artifact".into()))?;
+        let file_id = row
+            .file_id
+            .ok_or_else(|| AppError::NotFound("linked file".into()))?;
+        self.state
+            .analytics
+            .get_file(case, &file_id)?
+            .filter(|f| {
+                f.id == file_id
+                    && f.case_id == case
+                    && f.data_source_id == source
+                    && f.kind == "file"
+            })
+            .ok_or_else(|| AppError::NotFound("linked file".into()))
+    }
+
+    pub fn list_artifacts(
+        &self,
+        case_id: &str,
+        query: ArtifactQuery,
+    ) -> AppResult<Page<ArtifactRecord>> {
+        let _lease = self.index_read_lease(case_id, query.data_source_id.as_deref())?;
+        self.get_case(case_id)?;
+        self.state.analytics.list_artifacts(case_id, &query)
+    }
+
+    /// Reveal one exact classified field from one current artifact. Source is
+    /// mandatory so a stale UI selection or cross-source identifier can never
+    /// widen the read. Associated credentials should normally use the scoped
+    /// account API; this exact field path also covers orphan credentials.
+    pub fn reveal_artifact_secret(
+        &self,
+        case_id: &str,
+        source_id: &str,
+        artifact_id: &str,
+        field_path: &str,
+    ) -> AppResult<ArtifactSecretReveal> {
+        let _lease = self.index_read_lease(case_id, Some(source_id))?;
+        self.get_case(case_id)?;
+        self.state
+            .control
+            .get_source(case_id, source_id)?
+            .filter(|source| source.case_id == case_id && source.id == source_id)
+            .ok_or_else(|| AppError::NotFound("data source".into()))?;
+        self.state
+            .analytics
+            .reveal_artifact_secret(case_id, source_id, artifact_id, field_path)?
+            .ok_or_else(|| AppError::NotFound("artifact".into()))
+    }
+
+    /// Read only the index. Keep source validation and the analytical snapshot
+    /// under the same deletion lease, even when the selected source is empty.
+    pub fn navigation_presence(
+        &self,
+        case_id: &str,
+        source_id: Option<&str>,
+    ) -> AppResult<NavigationPresence> {
+        let _lease = self.index_read_lease(case_id, source_id)?;
+        self.get_case(case_id)?;
+        let sources = match source_id {
+            Some(id) => vec![
+                self.state
+                    .control
+                    .get_source(case_id, id)?
+                    .filter(|source| source.case_id == case_id && source.id == id)
+                    .ok_or_else(|| AppError::NotFound("data source".into()))?,
+            ],
+            None => self.state.control.list_sources(case_id)?,
+        };
+        self.state
+            .analytics
+            .navigation_presence(case_id, source_id, &sources)
+    }
+
+    /// Page the persisted candidate index without opening any evidence bytes.
+    pub fn registry_hive_candidates(
+        &self,
+        case_id: &str,
+        source_id: Option<&str>,
+        cursor: Option<&str>,
+        limit: u16,
+    ) -> AppResult<(
+        Vec<crate::registry_catalog::RegistryHiveReference>,
+        Option<String>,
+    )> {
+        let _lease = self.index_read_lease(case_id, source_id)?;
+        self.get_case(case_id)?;
+        if let Some(id) = source_id {
+            self.state
+                .control
+                .get_source(case_id, id)?
+                .filter(|source| source.case_id == case_id && source.id == id)
+                .ok_or_else(|| AppError::NotFound("data source".into()))?;
+        }
+        let (rows, next) = self.state.analytics.registry_hive_candidate_page(
+            case_id,
+            source_id,
+            cursor,
+            usize::from(limit),
+        )?;
+        let items = rows
+            .into_iter()
+            .map(|row| crate::registry_catalog::reference_from_candidate(case_id, row))
+            .collect::<AppResult<Vec<_>>>()?;
+        Ok((items, next))
+    }
+
+    /// Resolve exactly the indexed file, not a name search or host pathname.
+    pub fn registry_file(&self, locator: &HiveLocator) -> AppResult<FileRecord> {
+        let (_lease, file) = self.registry_read_scope(locator)?;
+        Ok(file)
+    }
+
+    /// Hold the source-scoped deletion activity lease across source and indexed
+    /// file identity checks, evidence access, parser work, and response creation.
+    /// A file ID cannot be used to read another case or a sibling source. The
+    /// registry service still independently validates the locator and reparses
+    /// pinned evidence on every request; an indexed row is not proof of a hive.
+    fn registry_read_scope(&self, locator: &HiveLocator) -> AppResult<(WorkLease, FileRecord)> {
+        for (field, value) in [
+            ("caseId", locator.case_id.as_str()),
+            ("dataSourceId", locator.data_source_id.as_str()),
+            ("fileId", locator.file_id.as_str()),
+        ] {
+            if value.trim().is_empty()
+                || value.len() > MAX_IDENTIFIER_BYTES
+                || value.chars().any(char::is_control)
+            {
+                return Err(map_registry_error(RegistryError::InvalidRequest(field)));
+            }
+        }
+        let lease = self.index_read_lease(&locator.case_id, Some(&locator.data_source_id))?;
+        self.get_case(&locator.case_id)?;
+        let source = self
+            .state
+            .control
+            .get_source(&locator.case_id, &locator.data_source_id)?
+            .ok_or_else(|| AppError::NotFound("data source".into()))?;
+        if source.case_id != locator.case_id || source.id != locator.data_source_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let file = self
+            .state
+            .analytics
+            .get_file(&locator.case_id, &locator.file_id)?
+            .ok_or_else(|| AppError::NotFound("registry hive or key".into()))?;
+        if file.case_id != locator.case_id
+            || file.data_source_id != source.id
+            || file.id != locator.file_id
+            || file.kind != "file"
+            || !matches!(file.allocation.as_str(), "allocated" | "derived")
+        {
+            return Err(AppError::NotFound("registry hive or key".into()));
+        }
+        Ok((lease, file))
+    }
+
+    /// Browse a case-owned, indexed registry hive without HTTP or a webview.
+    /// Call synchronously on a desktop worker, never the GUI render thread.
+    pub fn open_registry_hive(
+        &self,
+        locator: &HiveLocator,
+        cancellation: &RegistryCancellationToken,
+    ) -> AppResult<HiveOpenResponse> {
+        let _lease = self.registry_read_scope(locator)?;
+        self.state
+            .registry()
+            .open_hive(locator, cancellation)
+            .map_err(map_registry_error)
+    }
+
+    /// A bounded, cursor-scoped page of child keys from the same parser as HTTP.
+    pub fn registry_subkeys(
+        &self,
+        request: &KeyPageRequest,
+        cancellation: &RegistryCancellationToken,
+    ) -> AppResult<RegistryCursorPage<RegistryKeySummary>> {
+        let _lease = self.registry_read_scope(&request.locator)?;
+        self.state
+            .registry()
+            .list_subkeys(request, cancellation)
+            .map_err(map_registry_error)
+    }
+
+    /// Inspect bounded, policy-redacted registry values at an exact key path.
+    pub fn registry_values(
+        &self,
+        request: &ValuePageRequest,
+        cancellation: &RegistryCancellationToken,
+    ) -> AppResult<RegistryCursorPage<RegistryValue>> {
+        let _lease = self.registry_read_scope(&request.locator)?;
+        self.state
+            .registry()
+            .list_values(request, cancellation)
+            .map_err(map_registry_error)
+    }
+
+    /// Search parser-backed keys/values with the service's authenticated cursor.
+    pub fn registry_search(
+        &self,
+        request: &SearchRequest,
+        cancellation: &RegistryCancellationToken,
+    ) -> AppResult<RegistryCursorPage<RegistrySearchHit>> {
+        let _lease = self.registry_read_scope(&request.locator)?;
+        self.state
+            .registry()
+            .search(request, cancellation)
+            .map_err(map_registry_error)
+    }
+
+    /// Exact declared/observed artifact types, scoped through the same shared
+    /// command as HTTP. A deletion activity lease covers both the analytical
+    /// count and the declaration projection. Run on a desktop worker, never
+    /// the render thread; the watermark is advisory during concurrent ingest.
+    pub fn artifact_facets(
+        &self,
+        case_id: &str,
+        source_id: Option<&str>,
+    ) -> AppResult<ArtifactFacetsResponse> {
+        artifact_facets_command(&self.state, case_id, source_id)
+    }
+
+    /// Worker-only: hold a case-wide deletion lease across artifact lookup,
+    /// local database staging, raster sanitization and staging cleanup. Expose
+    /// only the same bounded PNG as the HTTP preview, never the original blob.
+    pub fn favicon_png(&self, case_id: &str, artifact_id: &str) -> AppResult<Vec<u8>> {
+        let _lease = self.index_read_lease(case_id, None)?;
+        self.get_case(case_id)?;
+        let preview = crate::favicon::render_favicon_preview(
+            self.state.analytics.clone(),
+            self.state.control.clone(),
+            self.state.image_content.clone(),
+            &self.state.config.data_dir,
+            case_id,
+            artifact_id,
+            self.state.config.max_technique_stage_bytes,
+        )?;
+        Ok(preview.png)
+    }
+
+    /// The same browser profile/category projection as the HTTP case tree,
+    /// without constructing a router. Hold a case-scoped deletion lease across
+    /// source metadata and both bounded analytical scans. The desktop filters
+    /// the returned profiles by the selected source on its worker/UI boundary;
+    /// this method never invents a profile from a missing source.
+    pub fn web_artifact_tree(&self, case_id: &str) -> AppResult<WebArtifactTree> {
+        let _lease = self.index_read_lease(case_id, None)?;
+        self.get_case(case_id)?;
+        let sources = self.state.control.list_sources(case_id)?;
+        self.state.analytics.web_artifact_tree(case_id, &sources)
+    }
+
+    /// Keep a deletion activity lease across source validation and projection.
+    /// The source list is case-owned; an ID from another case is never silently
+    /// treated as a global search. A blank source selects the whole case, like
+    /// the corresponding HTTP query parameter.
+    fn account_read_scope(
+        &self,
+        case_id: &str,
+        source_id: Option<&str>,
+    ) -> AppResult<(WorkLease, Vec<DataSourceRecord>, Option<String>)> {
+        let source_id = source_id.filter(|id| !id.trim().is_empty());
+        let lease = self.index_read_lease(case_id, source_id)?;
+        self.get_case(case_id)?;
+        let sources = self.state.control.list_sources(case_id)?;
+        if let Some(source_id) = source_id
+            && !sources.iter().any(|source| source.id == source_id)
+        {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        Ok((lease, sources, source_id.map(str::to_owned)))
+    }
+
+    /// Search existing, current account artifacts; no second account store or
+    /// HTTP service is constructed. The typed cursor and integer fields remain
+    /// lossless until the desktop renders them. Run on an OS worker thread.
+    pub fn search_accounts(
+        &self,
+        case_id: &str,
+        source_id: Option<&str>,
+        query: AccountQuery,
+    ) -> AppResult<CursorPage<AccountSummary>> {
+        let (_lease, sources, source_id) = self.account_read_scope(case_id, source_id)?;
+        validate_account_filter(&query.search, "search")?;
+        for (field, value) in [
+            ("realm_id", query.realm_id.as_deref()),
+            ("host_id", query.host_id.as_deref()),
+        ] {
+            if let Some(value) = value {
+                validate_account_filter(value, field)?;
+            }
+        }
+        validate_account_cursor(query.cursor.as_ref())?;
+        let query = query
+            .normalized()
+            .map_err(|error| AppError::BadRequest(error.to_string()))?;
+        self.state.analytics.search_accounts(
+            case_id,
+            &sources,
+            &AccountProjectionQuery {
+                search: query.search,
+                data_source_id: source_id,
+                realm_id: query.realm_id,
+                host_id: query.host_id,
+                cursor: query.cursor.map(|cursor| cursor.expose().to_owned()),
+                limit: query.limit,
+            },
+        )
+    }
+
+    /// Matches the HTTP detail endpoint: an absent account is `None`, while
+    /// an absent case or source is an error. Source IDs are validated first.
+    pub fn get_account(
+        &self,
+        case_id: &str,
+        source_id: Option<&str>,
+        account_id: &str,
+    ) -> AppResult<Option<AccountDetails>> {
+        let (_lease, sources, source_id) = self.account_read_scope(case_id, source_id)?;
+        self.state
+            .analytics
+            .get_account(case_id, &sources, account_id, source_id.as_deref())
+    }
+
+    /// Like the HTTP child route, a missing account is NotFound (not an empty
+    /// page). The independent, opaque child cursor is scoped to account/source.
+    pub fn list_account_attributes(
+        &self,
+        case_id: &str,
+        source_id: Option<&str>,
+        query: AttributeQuery,
+    ) -> AppResult<CursorPage<AccountAttribute>> {
+        let (_lease, sources, source_id) = self.account_read_scope(case_id, source_id)?;
+        validate_account_cursor(query.cursor.as_ref())?;
+        self.state
+            .analytics
+            .list_account_attributes(
+                case_id,
+                &sources,
+                &query.account_id,
+                &AccountChildQuery {
+                    data_source_id: source_id,
+                    cursor: query.cursor.map(|cursor| cursor.expose().to_owned()),
+                    limit: query.limit.clamp(1, MAX_PAGE_LIMIT),
+                },
+            )?
+            .ok_or_else(|| AppError::NotFound("account".into()))
+    }
+
+    /// Associations keep their exact artifact, file, host and source
+    /// provenance through the production read-only projection.
+    pub fn list_account_associations(
+        &self,
+        case_id: &str,
+        source_id: Option<&str>,
+        query: AssociationQuery,
+    ) -> AppResult<CursorPage<AssociatedObject>> {
+        let (_lease, sources, source_id) = self.account_read_scope(case_id, source_id)?;
+        validate_account_cursor(query.cursor.as_ref())?;
+        self.state
+            .analytics
+            .list_account_associations(
+                case_id,
+                &sources,
+                &query.account_id,
+                &AccountAssociationQuery {
+                    data_source_id: source_id,
+                    kind: query.kind,
+                    cursor: query.cursor.map(|cursor| cursor.expose().to_owned()),
+                    limit: query.limit.clamp(1, MAX_PAGE_LIMIT),
+                },
+            )?
+            .ok_or_else(|| AppError::NotFound("account".into()))
+    }
+
+    /// Credential values are available only through this explicit selected-
+    /// account read. They never pass through account attributes or summaries.
+    pub fn list_account_credentials(
+        &self,
+        case_id: &str,
+        source_id: Option<&str>,
+        query: CredentialQuery,
+    ) -> AppResult<CursorPage<AccountCredentialSummary>> {
+        let (_lease, sources, source_id) = self.account_read_scope(case_id, source_id)?;
+        validate_account_cursor(query.cursor.as_ref())?;
+        self.state
+            .analytics
+            .list_account_credentials(
+                case_id,
+                &sources,
+                &query.account_id,
+                &AccountCredentialQuery {
+                    data_source_id: source_id,
+                    cursor: query.cursor.map(|cursor| cursor.expose().to_owned()),
+                    limit: query.limit.clamp(1, MAX_PAGE_LIMIT),
+                },
+            )?
+            .ok_or_else(|| AppError::NotFound("account".into()))
+    }
+
+    /// Reveal one exact credential only after the caller has confirmed the
+    /// action. The analytics projection revalidates case/source/account/current
+    /// association before returning any secret-bearing fields.
+    pub fn get_account_credential(
+        &self,
+        case_id: &str,
+        source_id: Option<&str>,
+        account_id: &str,
+        credential_id: &str,
+    ) -> AppResult<Option<AccountCredential>> {
+        let (_lease, sources, source_id) = self.account_read_scope(case_id, source_id)?;
+        self.state.analytics.get_account_credential(
+            case_id,
+            &sources,
+            account_id,
+            credential_id,
+            source_id.as_deref(),
+        )
+    }
+
+    /// Fetch a bounded root page using the same case/source-scoped hierarchy
+    /// planner as HTTP. Pending deletion and activity leases are enforced by
+    /// the transport-neutral hierarchy command.
+    pub fn source_file_roots(
+        &self,
+        case_id: &str,
+        source_id: &str,
+        query: FileHierarchyQuery,
+    ) -> AppResult<Page<FileRecord>> {
+        hierarchy::source_file_roots(&self.state, case_id, source_id, query)
+    }
+
+    /// A TSK slack row is forensic evidence, not a filesystem child to recreate.
+    pub fn is_image_slack(&self, entry: &FileRecord) -> AppResult<bool> {
+        if !entry
+            .id
+            .starts_with(&format!("{}:tsk:", entry.data_source_id))
+            || !entry.name.ends_with("-slack")
+        {
+            return Ok(false);
+        }
+        crate::image_content::is_slack_entry(
+            &self.state.config.data_dir,
+            &entry.case_id,
+            &entry.data_source_id,
+            &entry.id,
+        )
+    }
+
+    pub fn file_children(
+        &self,
+        case_id: &str,
+        source_id: &str,
+        parent_id: &str,
+        query: FileHierarchyQuery,
+    ) -> AppResult<Page<FileRecord>> {
+        hierarchy::file_children(&self.state, case_id, source_id, parent_id, query)
+    }
+
+    pub fn source_summary(
+        &self,
+        case_id: &str,
+        source_id: &str,
+        facet_limit: u16,
+    ) -> AppResult<DataSourceSummarySnapshot> {
+        hierarchy::source_summary(&self.state, case_id, source_id, facet_limit)
+    }
+
+    /// Read an indexed regular file through the same bounded, read-only,
+    /// no-atime-aware evidence reader used by the HTTP content endpoint. The
+    /// case-scoped pending check and lease match the HTTP content fence: file
+    /// source lookup happens inside the leased reader, so even source deletion
+    /// cannot race lookup or evidence materialization. Run on a desktop worker,
+    /// never the render thread.
+    pub fn read_file_range(
+        &self,
+        case_id: &str,
+        file_id: &str,
+        offset: u64,
+        length: u64,
+    ) -> AppResult<ContentSlice> {
+        let _lease = self.index_read_lease(case_id, None)?;
+        self.get_case(case_id)?;
+        let outcome = read_content(
+            self.state.analytics.clone(),
+            self.state.control.clone(),
+            self.state.image_content.clone(),
+            &self.state.config.data_dir,
+            case_id,
+            file_id,
+            ContentRequest {
+                range: None,
+                offset: Some(offset),
+                length: Some(length),
+            },
+            self.state.config.max_content_bytes,
+            self.state.config.evidence_no_atime,
+        )?;
+        match outcome {
+            ContentOutcome::Data(slice) => Ok(slice),
+            ContentOutcome::Empty { mime_type } => Ok(ContentSlice {
+                bytes: Vec::new(),
+                total: 0,
+                offset: 0,
+                mime_type,
+                partial: false,
+            }),
+            ContentOutcome::Unsatisfiable { .. } => Err(AppError::RangeNotSatisfiable(
+                "requested range starts beyond the opened evidence file".into(),
+            )),
+        }
+    }
+
+    /// Scan one bounded evidence window for live strings, preserving absolute
+    /// u64 offsets and a case/file/query-bound cursor. Each page goes through
+    /// the leased, case-scoped reader; it never searches or exports a whole
+    /// file. Call on the desktop worker, not the render thread.
+    pub fn read_strings_page(
+        &self,
+        case_id: &str,
+        file_id: &str,
+        query: StringsQuery,
+        cursor: Option<&str>,
+    ) -> AppResult<StringsPage> {
+        strings::read_strings_page(case_id, file_id, query, cursor, |offset, length| {
+            self.read_file_range(case_id, file_id, offset, length)
+        })
+    }
+}
+
+fn validate_account_filter(value: &str, field: &str) -> AppResult<()> {
+    if value.len() > MAX_SEARCH_BYTES || value.chars().any(char::is_control) {
+        return Err(AppError::BadRequest(format!(
+            "{field} is too long or contains control characters"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_account_cursor(cursor: Option<&OpaqueCursor>) -> AppResult<()> {
+    if let Some(cursor) = cursor {
+        OpaqueCursor::new(cursor.expose().to_owned())
+            .map_err(|error| AppError::BadRequest(error.to_string()))?;
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::models::{ArtifactBatch, DataSourceRecord, FileBatch, JobRecord};
+    use serde_json::Value;
+    use std::time::{Duration, Instant};
+    use tempfile::tempdir;
+
+    #[test]
+    fn native_case_lifecycle_is_isolated_and_transport_free() {
+        let temp = tempdir().unwrap();
+        let config = Config::for_data_dir(temp.path().join("state"));
+        let core = NativeCore::bootstrap(config.clone()).unwrap();
+        assert!(core.list_cases().unwrap().is_empty());
+        assert!(!core.list_techniques().is_empty());
+        assert!(
+            NativeCore::bootstrap(config).is_err(),
+            "a second owner must not open the same workspace"
+        );
+        assert!(matches!(
+            core.list_sources("missing"),
+            Err(AppError::NotFound(_))
+        ));
+        assert!(matches!(
+            core.list_jobs("missing"),
+            Err(AppError::NotFound(_))
+        ));
+        assert!(matches!(
+            core.list_files("missing", FileQuery::default()),
+            Err(AppError::NotFound(_))
+        ));
+        assert!(matches!(
+            core.list_artifacts("missing", ArtifactQuery::default()),
+            Err(AppError::NotFound(_))
+        ));
+        assert!(matches!(
+            core.create_case(CreateCase {
+                name: "  ".into(),
+                number: String::new(),
+                examiner: String::new(),
+                description: String::new(),
+            }),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(core.list_cases().unwrap().is_empty());
+
+        let record = core
+            .create_case(CreateCase {
+                name: "  Native test  ".into(),
+                number: "  CASE-1 ".into(),
+                examiner: "  Examiner ".into(),
+                description: "Disposable".into(),
+            })
+            .unwrap();
+        assert_eq!(record.name, "Native test");
+        assert_eq!(record.number, "CASE-1");
+        assert_eq!(record.examiner, "Examiner");
+        assert_eq!(core.get_case(&record.id).unwrap().id, record.id);
+        assert_eq!(core.list_cases().unwrap().len(), 1);
+        assert!(core.list_sources(&record.id).unwrap().is_empty());
+        assert!(core.list_jobs(&record.id).unwrap().is_empty());
+        assert_eq!(
+            core.list_files(&record.id, FileQuery::default())
+                .unwrap()
+                .total,
+            0
+        );
+        assert_eq!(
+            core.list_artifacts(&record.id, ArtifactQuery::default())
+                .unwrap()
+                .total,
+            0
+        );
+        let audit = core.state.control.list_audit_events(&record.id, 5).unwrap();
+        assert!(audit.iter().any(|event| event.action == "case.created"));
+    }
+
+    #[test]
+    fn native_registry_browses_only_case_owned_indexed_hives_with_deletion_fences() {
+        use martyrdom_registry_view::{DecimalU64, PageQuery as RegistryPageQuery, SearchScope};
+
+        const HIVE: &[u8] =
+            include_bytes!("../../../crates/martyrdom-registry-view/tests/fixtures/sanitized.regf");
+        let temp = tempdir().unwrap();
+        let evidence = temp.path().join("evidence");
+        std::fs::create_dir(&evidence).unwrap();
+        std::fs::write(evidence.join("FIXTURE"), HIVE).unwrap();
+        let core = NativeCore::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let case = core
+            .create_case(CreateCase {
+                name: "Disposable registry".into(),
+                number: String::new(),
+                examiner: String::new(),
+                description: String::new(),
+            })
+            .unwrap();
+        let other_case = core
+            .create_case(CreateCase {
+                name: "Unrelated case".into(),
+                number: String::new(),
+                examiner: String::new(),
+                description: String::new(),
+            })
+            .unwrap();
+        let source = |id: &str| DataSourceRecord {
+            id: id.into(),
+            case_id: case.id.clone(),
+            name: id.into(),
+            path: evidence.display().to_string(),
+            canonical_path: evidence.display().to_string(),
+            kind: "directory".into(),
+            status: "ready".into(),
+            file_count: 1,
+            artifact_count: 0,
+            technique_ids: vec![],
+            error: None,
+            created_at: case.created_at.clone(),
+            updated_at: case.updated_at.clone(),
+        };
+        core.state
+            .control
+            .create_source(&source("hive-source"))
+            .unwrap();
+        core.state
+            .control
+            .create_source(&source("other-source"))
+            .unwrap();
+        assert!(
+            core.export_destination(&evidence.join("copy.json"))
+                .is_err()
+        );
+        assert!(
+            core.export_destination(std::path::Path::new("relative.json"))
+                .is_err()
+        );
+        assert_eq!(
+            core.export_destination(&temp.path().join("export.json"))
+                .unwrap(),
+            temp.path().canonicalize().unwrap().join("export.json")
+        );
+        #[cfg(unix)]
+        {
+            let alias = temp.path().join("alias");
+            std::os::unix::fs::symlink(&evidence, &alias).unwrap();
+            assert!(core.export_destination(&alias.join("copy.json")).is_err());
+        }
+        core.state
+            .analytics
+            .append_file_batch(&FileBatch {
+                case_id: case.id.clone(),
+                source_id: "hive-source".into(),
+                batch_sequence: 1,
+                rows: vec![FileRecord {
+                    id: "hive-file".into(),
+                    case_id: case.id.clone(),
+                    data_source_id: "hive-source".into(),
+                    parent_id: None,
+                    name: "FIXTURE".into(),
+                    path: "FIXTURE".into(),
+                    extension: String::new(),
+                    mime_type: "application/octet-stream".into(),
+                    acquisition_mime_type: "application/octet-stream".into(),
+                    detected_mime_type: None,
+                    detected_mime_confidence: None,
+                    detected_mime_parser: None,
+                    detected_mime_version: None,
+                    size: Some(HIVE.len() as u64),
+                    modified_at: None,
+                    created_at: None,
+                    accessed_at: None,
+                    hash: None,
+                    kind: "file".into(),
+                    allocation: "allocated".into(),
+                    artifact_count: 0,
+                    tags: vec![],
+                    owner: None,
+                    permissions: None,
+                    preview_text: None,
+                    content_path: None,
+                    derivation_depth: 0,
+                    content_sha256: None,
+                    ancestry_hashes: vec![],
+                }],
+            })
+            .unwrap();
+        let locator = HiveLocator::new(&case.id, "hive-source", "hive-file");
+        assert_eq!(core.registry_file(&locator).unwrap().id, "hive-file");
+        assert!(
+            core.registry_file(&HiveLocator::new(&case.id, "other-source", "hive-file"))
+                .is_err()
+        );
+        // An arbitrary filename is not a catalog hint, but can still be opened directly.
+        assert!(
+            core.registry_hive_candidates(&case.id, Some("hive-source"), None, 25)
+                .unwrap()
+                .0
+                .is_empty()
+        );
+        assert!(
+            core.registry_hive_candidates(&case.id, Some("missing"), None, 25)
+                .is_err()
+        );
+        let cancel = RegistryCancellationToken::new();
+        let opened = core.open_registry_hive(&locator, &cancel).unwrap();
+        assert_eq!(opened.root.path, "ROOT");
+        assert_eq!(opened.root.subkey_count, DecimalU64(1));
+        assert_eq!(opened.metadata.identity.locator, locator);
+        assert_eq!(
+            opened.metadata.identity.byte_length,
+            DecimalU64(HIVE.len() as u64)
+        );
+        let root = core
+            .registry_subkeys(
+                &KeyPageRequest {
+                    locator: locator.clone(),
+                    parent_path: String::new(),
+                    page: RegistryPageQuery::default(),
+                },
+                &cancel,
+            )
+            .unwrap();
+        assert_eq!(root.items[0].path, "ROOT\\Software");
+        let values = core
+            .registry_values(
+                &ValuePageRequest {
+                    locator: locator.clone(),
+                    key_path: "ROOT\\Software\\Fixture".into(),
+                    page: RegistryPageQuery {
+                        limit: 2,
+                        ..Default::default()
+                    },
+                },
+                &cancel,
+            )
+            .unwrap();
+        assert_eq!(values.total, DecimalU64(6));
+        assert_eq!(values.items.len(), 2);
+        let next = core
+            .registry_values(
+                &ValuePageRequest {
+                    locator: locator.clone(),
+                    key_path: "ROOT\\Software\\Fixture".into(),
+                    page: RegistryPageQuery {
+                        cursor: values.next_cursor.clone(),
+                        limit: 2,
+                    },
+                },
+                &cancel,
+            )
+            .unwrap();
+        assert_eq!(next.items.len(), 2);
+        assert_ne!(values.items[0].name, next.items[0].name);
+        let hits = core
+            .registry_search(
+                &SearchRequest {
+                    locator: locator.clone(),
+                    query: "Fixture".into(),
+                    scope: SearchScope::Keys,
+                    page: RegistryPageQuery::default(),
+                },
+                &cancel,
+            )
+            .unwrap();
+        assert!(
+            hits.items
+                .iter()
+                .any(|hit| hit.key.path == "ROOT\\Software\\Fixture")
+        );
+        assert!(matches!(
+            core.open_registry_hive(
+                &HiveLocator::new("missing", "hive-source", "hive-file"),
+                &cancel
+            ),
+            Err(AppError::NotFound(_))
+        ));
+        assert!(matches!(
+            core.open_registry_hive(
+                &HiveLocator::new(&other_case.id, "hive-source", "hive-file"),
+                &cancel
+            ),
+            Err(AppError::NotFound(_))
+        ));
+        assert!(matches!(
+            core.open_registry_hive(
+                &HiveLocator::new(&case.id, "other-source", "hive-file"),
+                &cancel
+            ),
+            Err(AppError::NotFound(_))
+        ));
+        assert!(matches!(
+            core.open_registry_hive(
+                &HiveLocator::new(&case.id, "hive-source", "missing"),
+                &cancel
+            ),
+            Err(AppError::NotFound(_))
+        ));
+        assert!(matches!(
+            core.open_registry_hive(&HiveLocator::new(&case.id, "", "hive-file"), &cancel),
+            Err(AppError::BadRequest(_))
+        ));
+        let cancelled = RegistryCancellationToken::new();
+        cancelled.cancel();
+        assert!(matches!(
+            core.open_registry_hive(&locator, &cancelled),
+            Err(AppError::Unavailable(_))
+        ));
+        let lease = core.registry_read_scope(&locator).unwrap();
+        for scope in [
+            DeleteScope::case(case.id.clone()),
+            DeleteScope::source(case.id.clone(), "hive-source".into()),
+        ] {
+            assert!(matches!(
+                core.state.deletion.activity.reserve(&scope),
+                Err(AppError::Conflict(_))
+            ));
+        }
+        drop(lease);
+        let db = rusqlite::Connection::open(&core.state.config.control_db).unwrap();
+        db.execute(
+            "INSERT INTO deletion_intents VALUES('registry-pending',?,?, 'intent')",
+            rusqlite::params![&case.id, "hive-source"],
+        )
+        .unwrap();
+        assert!(matches!(
+            core.open_registry_hive(&locator, &cancel),
+            Err(AppError::Conflict(_))
+        ));
+        assert!(matches!(
+            core.registry_file(&locator),
+            Err(AppError::Conflict(_))
+        ));
+        assert!(matches!(
+            core.registry_hive_candidates(&case.id, Some("hive-source"), None, 25),
+            Err(AppError::Conflict(_))
+        ));
+        db.execute(
+            "DELETE FROM deletion_intents WHERE id='registry-pending'",
+            [],
+        )
+        .unwrap();
+        assert_eq!(std::fs::read(evidence.join("FIXTURE")).unwrap(), HIVE);
+    }
+
+    #[test]
+    fn native_memory_dump_indexes_one_file_without_disk_parsing() {
+        let temp = tempdir().unwrap();
+        let dump = temp.path().join("fixture.E01");
+        let bytes = b"synthetic non-disk fixture";
+        std::fs::write(&dump, bytes).unwrap();
+        std::fs::write(temp.path().join("fixture.E02"), b"not a companion").unwrap();
+        let mut config = Config::for_data_dir(temp.path().join("state"));
+        config.technique_bin_dir = Some(temp.path().join("no-workers"));
+        let core = NativeCore::bootstrap(config).unwrap();
+        let case = core
+            .create_case(CreateCase {
+                name: "Memory admission".into(),
+                number: String::new(),
+                examiner: String::new(),
+                description: String::new(),
+            })
+            .unwrap();
+        let input = || CreateDataSource {
+            name: None,
+            path: dump.display().to_string(),
+            kind: "memory-dump".into(),
+            technique_ids: None,
+            bitlocker_unlock: None,
+        };
+        let mut invalid = input();
+        invalid.technique_ids = Some(vec!["org.martyrdom.plaso".into()]);
+        assert!(core.create_source(&case.id, invalid).is_err());
+        assert!(
+            core.create_memory_source(
+                &case.id,
+                input(),
+                serde_json::json!({"volatilityPath":"/tmp/untrusted"})
+            )
+            .is_err()
+        );
+        assert!(core.list_sources(&case.id).unwrap().is_empty());
+        let source = core
+            .create_memory_source(
+                &case.id,
+                input(),
+                serde_json::json!({"volatilityVersion":3}),
+            )
+            .unwrap();
+        let mut ids = source.technique_ids;
+        ids.sort();
+        assert_eq!(
+            ids,
+            ["org.martyrdom.memory-overview", "org.martyrdom.volatility"]
+        );
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let current = core.list_sources(&case.id).unwrap().pop().unwrap();
+            if current.status == "ready" {
+                assert_eq!(current.file_count, 1);
+                break;
+            }
+            assert!(
+                current.status != "failed" && Instant::now() < deadline,
+                "{:?}",
+                current.error
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let files = core.list_files(&case.id, FileQuery::default()).unwrap();
+        assert_eq!(files.total, 1);
+        assert_eq!(files.items[0].path, "fixture.E01");
+        assert_eq!(files.items[0].size, Some(bytes.len() as u64));
+        assert_eq!(std::fs::read(&dump).unwrap(), bytes);
+        let verify = || core.verified_memory_path(&case.id, &source.id);
+        assert_eq!(verify().unwrap(), dump.canonicalize().unwrap());
+        let original = temp.path().join("original");
+        std::fs::rename(&dump, &original).unwrap();
+        std::fs::write(&dump, bytes).unwrap();
+        assert!(
+            verify().is_err(),
+            "an equal-size replacement is not the original"
+        );
+        std::fs::remove_file(&dump).unwrap();
+        std::fs::rename(&original, &dump).unwrap();
+        std::fs::write(&dump, b"short").unwrap();
+        assert!(verify().is_err(), "changed geometry must fail verification");
+    }
+
+    #[test]
+    fn native_source_admission_uses_safe_shared_plan_and_runs_ingest() {
+        let temp = tempdir().unwrap();
+        let evidence = temp.path().join("evidence");
+        std::fs::create_dir(&evidence).unwrap();
+        let original = b"disposable native source fixture\n";
+        std::fs::write(evidence.join("sample.txt"), original).unwrap();
+        let workspace = temp.path().join("state");
+        let mut config = Config::for_data_dir(workspace.clone());
+        config.max_content_bytes = 8;
+        let core = NativeCore::bootstrap(config).unwrap();
+        let case = core
+            .create_case(CreateCase {
+                name: "Source admission".into(),
+                number: String::new(),
+                examiner: String::new(),
+                description: String::new(),
+            })
+            .unwrap();
+        let source_input = |path: &std::path::Path, kind: &str| CreateDataSource {
+            name: Some("Native fixture".into()),
+            path: path.display().to_string(),
+            kind: kind.into(),
+            technique_ids: Some(vec![]),
+            bitlocker_unlock: None,
+        };
+        assert!(matches!(
+            core.create_source("missing", source_input(&evidence, "directory")),
+            Err(AppError::NotFound(_))
+        ));
+        assert!(matches!(
+            core.create_source(&case.id, source_input(&workspace, "directory")),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            core.create_source(&case.id, source_input(&evidence, "invalid-kind")),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(core.list_sources(&case.id).unwrap().is_empty());
+        let closed = core
+            .create_case(CreateCase {
+                name: "Closed fixture".into(),
+                number: String::new(),
+                examiner: String::new(),
+                description: String::new(),
+            })
+            .unwrap();
+        core.update_case(
+            &closed.id,
+            UpdateCase {
+                updated_at: closed.updated_at,
+                name: None,
+                number: None,
+                examiner: None,
+                description: None,
+                status: Some("closed".into()),
+            },
+        )
+        .unwrap();
+        assert!(matches!(
+            core.create_source(&closed.id, source_input(&evidence, "directory")),
+            Err(AppError::Conflict(_))
+        ));
+        let admitted = core
+            .create_source(&case.id, source_input(&evidence, "directory"))
+            .unwrap();
+        assert_eq!(admitted.name, "Native fixture");
+        assert_eq!(
+            admitted.canonical_path,
+            evidence.canonicalize().unwrap().display().to_string()
+        );
+        assert_eq!(admitted.technique_ids, Vec::<String>::new());
+        assert_eq!(core.list_sources(&case.id).unwrap().len(), 1);
+        let jobs = core.list_jobs(&case.id).unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].data_source_id, admitted.id);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let source = core.list_sources(&case.id).unwrap().pop().unwrap();
+            if source.status == "ready" {
+                // The indexed root directory itself is a file row.
+                assert_eq!(source.file_count, 2);
+                let files = core.list_files(&case.id, FileQuery::default()).unwrap();
+                assert_eq!(files.total, 2);
+                let sample = files
+                    .items
+                    .iter()
+                    .find(|row| row.name == "sample.txt")
+                    .unwrap();
+                let pending_db = rusqlite::Connection::open(&core.state.config.control_db).unwrap();
+                pending_db
+                    .execute(
+                        "INSERT INTO deletion_intents VALUES('content-pending',?,?, 'intent')",
+                        rusqlite::params![&case.id, &admitted.id],
+                    )
+                    .unwrap();
+                assert!(matches!(
+                    core.read_file_range(&case.id, &sample.id, 0, 8),
+                    Err(AppError::Conflict(_))
+                ));
+                assert!(matches!(
+                    core.list_files(&case.id, FileQuery::default()),
+                    Err(AppError::Conflict(_))
+                ));
+                assert!(matches!(
+                    core.list_files(
+                        &case.id,
+                        FileQuery {
+                            data_source_id: Some(admitted.id.clone()),
+                            ..Default::default()
+                        }
+                    ),
+                    Err(AppError::Conflict(_))
+                ));
+                assert!(matches!(
+                    core.list_artifacts(
+                        &case.id,
+                        ArtifactQuery {
+                            data_source_id: Some(admitted.id.clone()),
+                            ..Default::default()
+                        }
+                    ),
+                    Err(AppError::Conflict(_))
+                ));
+                pending_db
+                    .execute(
+                        "DELETE FROM deletion_intents WHERE id='content-pending'",
+                        [],
+                    )
+                    .unwrap();
+                let first = core
+                    .read_file_range(&case.id, &sample.id, 0, u64::MAX)
+                    .unwrap();
+                assert_eq!(
+                    &first.bytes[..],
+                    &original[..8],
+                    "coordinator max must cap native reads"
+                );
+                assert_eq!(first.total, original.len() as u64);
+                assert_eq!(first.offset, 0);
+                assert!(first.partial);
+                let middle = core.read_file_range(&case.id, &sample.id, 2, 5).unwrap();
+                assert_eq!(&middle.bytes[..], &original[2..7]);
+                assert_eq!(middle.offset, 2);
+                assert!(matches!(
+                    core.read_file_range(&case.id, &sample.id, 0, 0),
+                    Err(AppError::RangeNotSatisfiable(_))
+                ));
+                assert!(matches!(
+                    core.read_file_range(&case.id, &sample.id, original.len() as u64, 1),
+                    Err(AppError::RangeNotSatisfiable(_))
+                ));
+                assert!(matches!(
+                    core.read_file_range("missing", &sample.id, 0, 1),
+                    Err(AppError::NotFound(_))
+                ));
+                assert!(matches!(
+                    core.read_file_range(&closed.id, &sample.id, 0, 1),
+                    Err(AppError::NotFound(_))
+                ));
+                assert!(matches!(
+                    core.read_file_range(&case.id, "missing", 0, 1),
+                    Err(AppError::NotFound(_))
+                ));
+                let directory = files
+                    .items
+                    .iter()
+                    .find(|row| row.kind == "directory")
+                    .unwrap();
+                assert!(matches!(
+                    core.read_file_range(&case.id, &directory.id, 0, 1),
+                    Err(AppError::BadRequest(_))
+                ));
+                #[cfg(unix)]
+                {
+                    use std::os::unix::fs::symlink;
+                    let outside = temp.path().join("outside.txt");
+                    std::fs::write(&outside, b"must never be read through a symlink").unwrap();
+                    std::fs::remove_file(evidence.join("sample.txt")).unwrap();
+                    symlink(&outside, evidence.join("sample.txt")).unwrap();
+                    assert!(matches!(
+                        core.read_file_range(&case.id, &sample.id, 0, 4),
+                        Err(AppError::BadRequest(_))
+                    ));
+                    assert_eq!(
+                        std::fs::read(&outside).unwrap(),
+                        b"must never be read through a symlink"
+                    );
+                    std::fs::remove_file(evidence.join("sample.txt")).unwrap();
+                    std::fs::write(evidence.join("sample.txt"), original).unwrap();
+                }
+                break;
+            }
+            assert_ne!(
+                source.status, "failed",
+                "unexpected ingest failure: {:?}",
+                source.error
+            );
+            assert!(Instant::now() < deadline, "source ingest did not complete");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        assert_eq!(
+            std::fs::read(evidence.join("sample.txt")).unwrap(),
+            original
+        );
+    }
+
+    #[test]
+    fn native_portable_case_roundtrip_rejects_tampering_and_excludes_host_paths() {
+        let temp = tempdir().unwrap();
+        let core = NativeCore::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let case = core
+            .create_case(CreateCase {
+                name: "Native portable".into(),
+                number: "N-1".into(),
+                examiner: "Examiner".into(),
+                description: "Disposable synthetic fixture".into(),
+            })
+            .unwrap();
+        let source = DataSourceRecord {
+            id: "synthetic-portable-source".into(),
+            case_id: case.id.clone(),
+            name: "Synthetic".into(),
+            path: "/HOST_SECRET/evidence".into(),
+            canonical_path: "/HOST_SECRET/canonical".into(),
+            kind: "directory".into(),
+            status: "ready".into(),
+            file_count: 1,
+            artifact_count: 1,
+            technique_ids: vec![],
+            error: None,
+            created_at: case.created_at.clone(),
+            updated_at: case.updated_at.clone(),
+        };
+        core.state.control.create_source(&source).unwrap();
+        core.state
+            .analytics
+            .append_file_batch(&FileBatch {
+                case_id: case.id.clone(),
+                source_id: source.id.clone(),
+                rows: vec![FileRecord {
+                    id: "native-portable-file".into(),
+                    case_id: case.id.clone(),
+                    data_source_id: source.id.clone(),
+                    parent_id: None,
+                    name: "sample.txt".into(),
+                    path: "sample.txt".into(),
+                    extension: "txt".into(),
+                    mime_type: "text/plain".into(),
+                    acquisition_mime_type: "text/plain".into(),
+                    detected_mime_type: None,
+                    detected_mime_confidence: None,
+                    detected_mime_parser: None,
+                    detected_mime_version: None,
+                    size: Some(123),
+                    modified_at: None,
+                    created_at: None,
+                    accessed_at: None,
+                    hash: None,
+                    kind: "file".into(),
+                    allocation: "allocated".into(),
+                    artifact_count: 1,
+                    tags: vec![],
+                    owner: None,
+                    permissions: None,
+                    preview_text: Some("FILE_PREVIEW_SECRET_MUST_NOT_EXPORT".into()),
+                    content_path: Some("/HOST_SECRET/derived".into()),
+                    derivation_depth: 1,
+                    content_sha256: None,
+                    ancestry_hashes: vec![],
+                }],
+                batch_sequence: 1,
+            })
+            .unwrap();
+        core.state
+            .analytics
+            .append_artifact_batch(&ArtifactBatch {
+                case_id: case.id.clone(),
+                source_id: source.id.clone(),
+                rows: vec![ArtifactRecord {
+                    id: "native-portable-artifact".into(),
+                    case_id: case.id.clone(),
+                    data_source_id: source.id.clone(),
+                    file_id: Some("native-portable-file".into()),
+                    artifact_type: "browser.history".into(),
+                    title: "synthetic".into(),
+                    value: "SENSITIVE_INDEXED_VALUE".into(),
+                    source: "sample.txt".into(),
+                    timestamp: None,
+                    domain: None,
+                    details: Value::Object(Default::default()),
+                    parser_id: "synthetic".into(),
+                    parser_version: "1".into(),
+                    provenance: Value::Object(Default::default()),
+                }],
+                batch_sequence: 2,
+                module_run_id: None,
+                technique_id: None,
+            })
+            .unwrap();
+
+        assert!(matches!(
+            core.export_case("missing"),
+            Err(AppError::NotFound(_))
+        ));
+        let bytes = core.export_case(&case.id).unwrap();
+        let encoded = String::from_utf8(bytes.clone()).unwrap();
+        assert!(!encoded.contains("/HOST_SECRET"));
+        assert!(!encoded.contains("FILE_PREVIEW_SECRET_MUST_NOT_EXPORT"));
+        assert!(encoded.contains("SENSITIVE_INDEXED_VALUE"));
+        let original_audit = core.state.control.list_audit_events(&case.id, 5).unwrap();
+        assert_eq!(original_audit[0].action, "case.exported");
+        let before_import = core.list_cases().unwrap().len();
+        assert!(matches!(
+            core.import_case(&[]),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            core.import_case(b"not-json"),
+            Err(AppError::BadRequest(_))
+        ));
+        let mut tampered: Value = serde_json::from_slice(&bytes).unwrap();
+        tampered["payload"]["case"]["name"] = Value::String("tampered".into());
+        assert!(matches!(
+            core.import_case(&serde_json::to_vec(&tampered).unwrap()),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            core.import_case(&vec![b'x'; crate::portability::MAX_PACKAGE_BYTES + 1]),
+            Err(AppError::PayloadTooLarge(_))
+        ));
+        assert_eq!(core.list_cases().unwrap().len(), before_import);
+        let imported = core.import_case(&bytes).unwrap();
+        assert_eq!(
+            (
+                imported.source_count,
+                imported.file_count,
+                imported.artifact_count
+            ),
+            (1, 1, 1)
+        );
+        assert_ne!(imported.case.id, case.id);
+        assert_eq!(imported.case.name, "Native portable (imported)");
+        assert_eq!(imported.warnings.len(), 2);
+        let sources = core.list_sources(&imported.case.id).unwrap();
+        assert_eq!(sources[0].status, "detached");
+        assert!(sources[0].path.starts_with("portable://detached/"));
+        assert_eq!(
+            core.list_files(&imported.case.id, FileQuery::default())
+                .unwrap()
+                .total,
+            1
+        );
+        assert_eq!(
+            core.list_artifacts(&imported.case.id, ArtifactQuery::default())
+                .unwrap()
+                .total,
+            1
+        );
+        let imported_file = core
+            .list_files(&imported.case.id, FileQuery::default())
+            .unwrap()
+            .items
+            .pop()
+            .unwrap();
+        assert!(matches!(
+            core.read_file_range(&imported.case.id, &imported_file.id, 0, 1),
+            Err(AppError::Conflict(message)) if message == "portable source has no original evidence bytes"
+        ));
+        let imported_audit = core
+            .state
+            .control
+            .list_audit_events(&imported.case.id, 5)
+            .unwrap();
+        assert_eq!(imported_audit[0].action, "case.imported");
+        // The activity lease blocks delete reservation throughout an export.
+        let reservation = core
+            .state
+            .deletion
+            .activity
+            .reserve(&crate::deletion::DeleteScope::case(case.id.clone()))
+            .unwrap();
+        assert!(matches!(
+            core.export_case(&case.id),
+            Err(AppError::Conflict(_))
+        ));
+        drop(reservation);
+        assert!(core.export_case(&case.id).is_ok());
+    }
+
+    #[test]
+    fn native_queries_reuse_case_scoping_and_bounded_cursor_pages() {
+        let temp = tempdir().unwrap();
+        let core = NativeCore::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let make_case = |name: &str| {
+            core.create_case(CreateCase {
+                name: name.into(),
+                number: String::new(),
+                examiner: String::new(),
+                description: String::new(),
+            })
+            .unwrap()
+        };
+        let populated = make_case("Populated");
+        let empty = make_case("Empty");
+        let source_id = "synthetic-source";
+        core.state
+            .control
+            .create_source(&DataSourceRecord {
+                id: source_id.into(),
+                case_id: populated.id.clone(),
+                name: "Synthetic".into(),
+                path: temp.path().join("evidence").display().to_string(),
+                canonical_path: temp.path().join("evidence").display().to_string(),
+                kind: "directory".into(),
+                status: "ready".into(),
+                file_count: 2,
+                artifact_count: 2,
+                technique_ids: vec![],
+                error: None,
+                created_at: populated.created_at.clone(),
+                updated_at: populated.updated_at.clone(),
+            })
+            .unwrap();
+        let file = |id: &str| FileRecord {
+            id: id.into(),
+            case_id: populated.id.clone(),
+            data_source_id: source_id.into(),
+            parent_id: None,
+            name: id.into(),
+            path: id.into(),
+            extension: "txt".into(),
+            mime_type: "text/plain".into(),
+            acquisition_mime_type: "text/plain".into(),
+            detected_mime_type: None,
+            detected_mime_confidence: None,
+            detected_mime_parser: None,
+            detected_mime_version: None,
+            size: Some(1),
+            modified_at: None,
+            created_at: None,
+            accessed_at: None,
+            hash: None,
+            kind: "file".into(),
+            allocation: "allocated".into(),
+            artifact_count: 1,
+            tags: vec![],
+            owner: None,
+            permissions: None,
+            preview_text: None,
+            content_path: None,
+            derivation_depth: 0,
+            content_sha256: None,
+            ancestry_hashes: vec![],
+        };
+        core.state
+            .analytics
+            .append_file_batch(&FileBatch {
+                case_id: populated.id.clone(),
+                source_id: source_id.into(),
+                batch_sequence: 1,
+                rows: vec![file("a"), file("b")],
+            })
+            .unwrap();
+        let artifact = |id: &str| ArtifactRecord {
+            id: id.into(),
+            case_id: populated.id.clone(),
+            data_source_id: source_id.into(),
+            file_id: Some("a".into()),
+            artifact_type: "web.history".into(),
+            title: id.into(),
+            value: "synthetic".into(),
+            source: "synthetic".into(),
+            timestamp: None,
+            domain: None,
+            details: Value::Object(Default::default()),
+            parser_id: "synthetic-test".into(),
+            parser_version: "1".into(),
+            provenance: Value::Object(Default::default()),
+        };
+        core.state
+            .analytics
+            .append_artifact_batch(&ArtifactBatch {
+                case_id: populated.id.clone(),
+                source_id: source_id.into(),
+                batch_sequence: 2,
+                module_run_id: None,
+                technique_id: None,
+                rows: vec![artifact("a1"), artifact("a2")],
+            })
+            .unwrap();
+        core.state
+            .control
+            .create_job(&JobRecord {
+                id: "synthetic-job".into(),
+                case_id: populated.id.clone(),
+                data_source_id: source_id.into(),
+                technique_id: None,
+                technique_version: None,
+                parent_job_id: None,
+                status: "complete".into(),
+                phase: "done".into(),
+                processed: 2,
+                total: Some(2),
+                warning_count: 0,
+                message: String::new(),
+                error: None,
+                created_at: populated.created_at.clone(),
+                started_at: None,
+                completed_at: None,
+            })
+            .unwrap();
+        assert_eq!(core.list_sources(&populated.id).unwrap().len(), 1);
+        assert_eq!(core.list_jobs(&populated.id).unwrap().len(), 1);
+        let progress = core
+            .analysis_progress(&populated.id, Some(source_id))
+            .unwrap();
+        assert_eq!(progress.jobs.len(), 1);
+        assert_eq!(progress.jobs[0].id, "synthetic-job");
+        assert_eq!(progress.jobs[0].processed, 2);
+        assert!(progress.runs.is_empty() && !progress.at_limit);
+        assert!(
+            core.analysis_progress(&empty.id, None)
+                .unwrap()
+                .jobs
+                .is_empty()
+        );
+        assert!(matches!(
+            core.analysis_progress(&empty.id, Some(source_id)),
+            Err(AppError::NotFound(_))
+        ));
+        assert!(matches!(
+            core.analysis_progress("missing", None),
+            Err(AppError::NotFound(_))
+        ));
+        assert!(core.list_sources(&empty.id).unwrap().is_empty());
+        assert!(core.list_jobs(&empty.id).unwrap().is_empty());
+
+        let first = core
+            .list_files(
+                &populated.id,
+                FileQuery {
+                    limit: Some(1),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(first.items.len(), 1);
+        assert_eq!(first.total, 2);
+        let next = core
+            .list_files(
+                &populated.id,
+                FileQuery {
+                    limit: Some(1),
+                    page: Some(2),
+                    cursor: first.next_cursor,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(next.items.len(), 1);
+        assert_ne!(first.items[0].id, next.items[0].id);
+        let artifacts = core
+            .list_artifacts(
+                &populated.id,
+                ArtifactQuery {
+                    limit: Some(1),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(artifacts.items.len(), 1);
+        assert_eq!(artifacts.total, 2);
+        let second = core
+            .list_artifacts(
+                &populated.id,
+                ArtifactQuery {
+                    limit: Some(1),
+                    page: Some(2),
+                    cursor: artifacts.next_cursor,
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_ne!(artifacts.items[0].id, second.items[0].id);
+        let browser_tree = core.web_artifact_tree(&populated.id).unwrap();
+        assert!(
+            browser_tree
+                .profiles
+                .iter()
+                .all(|profile| profile.data_source_id == source_id)
+        );
+        assert!(
+            core.web_artifact_tree(&empty.id)
+                .unwrap()
+                .profiles
+                .is_empty()
+        );
+        assert!(matches!(
+            core.web_artifact_tree("missing"),
+            Err(AppError::NotFound(_))
+        ));
+        assert_eq!(
+            core.list_files(&empty.id, FileQuery::default())
+                .unwrap()
+                .total,
+            0
+        );
+        assert_eq!(
+            core.list_artifacts(&empty.id, ArtifactQuery::default())
+                .unwrap()
+                .total,
+            0
+        );
+    }
+}

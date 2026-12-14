@@ -1,0 +1,5 @@
+/cache/
+/work/
+/prefix/
+/prepare-*/
+*.part

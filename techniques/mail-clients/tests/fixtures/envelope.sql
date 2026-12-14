@@ -1,0 +1,11 @@
+CREATE TABLE addresses (ROWID INTEGER PRIMARY KEY, address TEXT);
+CREATE TABLE subjects (ROWID INTEGER PRIMARY KEY, subject TEXT);
+CREATE TABLE mailboxes (ROWID INTEGER PRIMARY KEY, url TEXT);
+CREATE TABLE recipients (message_id INTEGER, address_id INTEGER, type INTEGER);
+CREATE TABLE messages (ROWID INTEGER PRIMARY KEY, message_id TEXT, sender INTEGER, subject INTEGER, date_sent REAL, mailbox INTEGER, flags INTEGER, size INTEGER, conversation_id INTEGER);
+INSERT INTO addresses VALUES (1, 'apple-sender@example.test');
+INSERT INTO addresses VALUES (2, 'user@example.test');
+INSERT INTO subjects VALUES (3, 'Indexed Apple message');
+INSERT INTO mailboxes VALUES (4, 'imap://apple-account/INBOX');
+INSERT INTO messages VALUES (20, 'envelope@example.test', 1, 3, 694224000, 4, 17, 2048, 99);
+INSERT INTO recipients VALUES (20, 2, 0);

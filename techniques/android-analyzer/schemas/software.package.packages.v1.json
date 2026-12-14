@@ -1,0 +1,32 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "title":"Android packages.xml/list software.package observations",
+  "description":"Package-file subset only; not the Play library.db output schema.",
+  "type":"object","additionalProperties":false,
+  "required":["type","category","attributes","provenance","sensitivity"],
+  "properties":{
+    "type":{"const":"software.package"},"category":{"const":"software"},"sensitivity":{"const":"normal"},
+    "timestamp":{"type":"string","format":"date-time"},
+    "attributes":{"type":"object","additionalProperties":false,"required":["package_name","platform","source_path","staged_companion_count"],
+      "properties":{
+        "package_name":{"type":"string","maxLength":8195},"platform":{"const":"android"},"source_path":{"type":"string"},"staged_companion_count":{"type":"integer","minimum":0},
+        "source_object_id":{},"android_user_id":{},"androidUserId":{},"device_id":{},"deviceId":{},
+        "code_path":{"type":"string","maxLength":8195},"resource_path":{"type":"string","maxLength":8195},"native_library_path":{"type":"string","maxLength":8195},
+        "version_name":{"type":"string","maxLength":8195},"installer_package":{"type":"string","maxLength":8195},
+        "version_code":{"type":["integer","string"]},"uid":{"type":["integer","string"]},"shared_uid":{"type":["integer","string"]},
+        "public_flags":{"type":["integer","string"]},"private_flags":{"type":["integer","string"]},"enabled":{"type":"boolean"},
+        "first_install_time_raw":{"type":["integer","string"]},"last_update_time_raw":{"type":["integer","string"]},
+        "first_install_time_utc":{"type":"string","format":"date-time"},"last_update_time_utc":{"type":"string","format":"date-time"},
+        "debuggable":{"type":"boolean"},"data_path":{"type":"string","maxLength":8195},"seinfo":{"type":"string","maxLength":1027},"gids":{"type":"string","maxLength":8195}
+      }
+    },
+    "provenance":{"type":"object","additionalProperties":false,"required":["source","table","rowid","json_pointer","parser","parser_version"],
+      "properties":{
+        "source":{"type":"string"},"table":{"const":"packages"},"rowid":{"type":"integer","minimum":1},"json_pointer":{"type":"string"},
+        "parser":{"const":"org.martyrdom.android.core"},"parser_version":{"type":"string"},"schema_version":{"type":"integer"},
+        "format":{"const":"android_abx_v0"},"byte_offset":{"type":"integer","minimum":4},"byte_length":{"type":"integer","minimum":1},"source_sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}
+      },
+      "dependentRequired":{"format":["byte_offset","byte_length","source_sha256"],"byte_offset":["format"],"byte_length":["format"],"source_sha256":["format"]}
+    }
+  }
+}

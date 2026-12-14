@@ -1,0 +1,16 @@
+{
+  "protocol":"martyrdom.plugin/v1",
+  "id":"org.martyrdom.windows.licensing",
+  "name":"Windows product and licensing evidence",
+  "version":"0.1.0",
+  "license":"Apache-2.0",
+  "executable":["martyrdom-windows-licensing"],
+  "mode":"file",
+  "selectors":[
+    {"basename":"SOFTWARE","caseSensitive":false,"maximumBytes":536870912},
+    {"basename":"SOFTWARE.bak","caseSensitive":false,"maximumBytes":536870912}
+  ],
+  "outputs":["os.licensing_installation","os.software_license"],
+  "network":false,
+  "limits":{"memoryMb":1024,"timeoutSeconds":240,"maxOutputMb":8}
+}

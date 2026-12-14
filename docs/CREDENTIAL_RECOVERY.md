@@ -1,0 +1,221 @@
+# Offline credential recovery
+
+Martyrdom should offer actual decryption of supported **local case evidence**,
+not substitute credential-presence metadata for recovery. Recovery does not
+include testing credentials against online services.
+
+## Current paths
+
+| Evidence | Actual recovery | Required material / limitation |
+|---|---|---|
+| Chromium-family profile secrets | `org.martyrdom.browser.chromium` recovers supported cookie, login/password-note and Web Data values | Linux `v10` needs no secret; Linux `v11` and macOS use exact Safe Storage material. Windows `v10`/`v11` accepts an unwrapped profile key or performs consumer-local classic DPAPI Local State recovery from strict same-user companions. App-bound `v20` is not recovered. |
+| Chromium-compatible Electron chat profile secrets | Opt-in `org.martyrdom.chat.electron-secrets` recovers supported cookies/logins, Discord tokens, Signal database keys, and a restricted plaintext Signal database derived copy | Uses exact Linux/macOS Safe Storage material, an unwrapped Windows profile key, or consumer-local classic DPAPI recovery. Native Zoom `*.encks.db`, arbitrary DPAPI values and app-bound `v20` are not recovered. |
+| Firefox saved logins | `org.martyrdom.browser.firefox` decrypts `logins.json`, schema-compatible `logins-backup.json`, and supported `signons.sqlite` fields | A matching same-profile `key4.db` or supported `key3.db` is required. The empty Primary Password is tried automatically; otherwise supply the correct Primary Password. JSON `encryptedUnknownFields` and vulnerable-password entries use the same SDR path. Firefox payment-card/OSKeyStore and newer token-key JWE stores are not implemented. |
+| GPP Groups.xml cpassword | Existing `org.martyrdom.windows.group-policy` parser | Valid supported legacy GPP encrypted value; uses the published format key. Emits `recovered_password` only in the secret-sensitive preference artifact. |
+| Windows WLAN profile | `org.martyrdom.windows.wifi` remains metadata-only; opt-in `org.martyrdom.windows.wifi-recovery` authenticates classic DPAPI master-key and WLAN blobs | Requires exact coordinator-staged same-context master-key evidence and ephemeral password/NT hash/prekey/DPAPI_SYSTEM material. Recovered PSKs are restricted; raw master keys are never persisted. |
+| Windows DPAPI master-key files | Opt-in `org.martyrdom.windows.dpapi-masterkeys` performs bounded, embedded-HMAC-verified recovery and emits restricted unlock metadata | Requires an exact `Microsoft/Protect/<SID>/<GUID>` path plus an examiner-supplied password, NT hash, 20-byte prekey, or DPAPI_SYSTEM machine/user key through the ephemeral secret boundary. Raw keys are not persisted; Chromium/Electron/WLAN consumers recover and consume matching keys locally from strict companions. |
+| Windows SAM/SYSTEM/SECURITY account secrets | Opt-in `org.martyrdom.windows.account-secrets` correlates a same-context hive set and recovers supported account/system secret material into reveal-gated artifacts | Requires exactly one structurally valid SYSTEM companion for each SAM; SECURITY is optional for SAM hashes and required for LSA/security-question/DPAPI_SYSTEM material. Unsupported/corrupt/ambiguous sets fail closed. The existing registry-backup parser remains metadata-only. |
+| Windows Credential Manager / Vault | Opt-in `org.martyrdom.windows.credential-recovery` authenticates the exact referenced classic-DPAPI master key and recovers supported Credential Manager records plus the allowlisted Vault Web Password schema | Directory and disk-image staging remain same-user/same-vault and bounded. Unknown credential revisions and Vault schemas fail closed; no raw master key or Vault AES key is emitted. |
+| Windows EFS files | Opt-in `org.martyrdom.windows.efs-recovery` pairs exact NTFS `$DATA` and `$EFS` attributes from disk-image catalogs and publishes a restricted decrypted child under the original sanitized filename | Requires an examiner-supplied unencrypted PKCS#8 private key delivered ephemerally. Initial support is bounded Windows AES-256 EFS with supported certificate-thumbprint DDFs; DESX/3DES, ECC and unknown layouts fail closed. |
+| KeePass KDBX | Opt-in `org.martyrdom.password.keepass-recovery` recovers bounded KDBX 3.x/4.x entry fields into restricted vault-entry artifacts | Supports the validated AES-KDF/Argon2 and keyfile/password combinations documented by the worker; unsupported ciphers/KDFs and malformed resource parameters fail closed. |
+| Legacy macOS Keychain | `org.martyrdom.macos.keychain` decrypts supported legacy `kych` generic/internet password records and can hand exact Safe Storage values to selected Chromium/Electron consumers without desktop reveal | Accepts one ephemeral login password or 24-byte derived master key. Modern Data Protection `keychain-2.db` remains metadata-only because a login password alone cannot supply AKS/class keys. |
+| Android ADB backup | Opt-in `org.martyrdom.android.adb-backup-recovery` authenticates/decrypts supported `.ab` backups and publishes a restricted TAR for downstream processing | Supports bounded legacy ADB versions 1–5, compression and documented AES-256 password wrapping. Wrong/missing passwords and expansion/cancellation limits leave no partial output. |
+| Encrypted iTunes/Finder backup | Opt-in `org.martyrdom.ios.backup-recovery` unwraps supported software backup keybags and publishes a restricted logical TAR for iLEAPP | Initial scope is deliberately named Manifest.db-era ZIP inputs with supported software keybags; hardware/device-bound and legacy MBDB layouts fail closed. |
+| BitLocker volume | The vendored read-only TSK/libbde bridge authenticates an exact selected volume with an ephemeral 48-digit recovery password and exposes only a bounded random-access decrypted projection | No plaintext image is materialized. Source-admission/catalog integration in the native desktop/API is capability-gated and uses the exact worker-returned volume object identity. |
+| Investigator-supplied AES-CBC file recovery | Opt-in `org.martyrdom.crypto.aes-recovery` materializes a `decrypted_copy` derived file after bounded PKCS#7/digest validation | Requires a 16/24/32-byte hexadecimal key and 16-byte hexadecimal IV supplied ephemerally. CBC without an expected plaintext SHA-256 is not authenticated and must be independently validated. |
+
+`org.martyrdom.firefox.credential-audit` is supplemental readiness analysis. It
+does not recover saved logins; select the actual Firefox browser parser as well.
+
+## Windows account secret recovery
+
+The Windows secret worker is separate from the default metadata-only Windows account and registry techniques and is disabled by default. For each SAM primary input, the coordinator stages only same-directory, same-source SYSTEM and optional SECURITY companions plus their transaction logs. It refuses cross-directory, cross-snapshot and ambiguous pairing. Recovered per-user values are emitted as `os.account_credential` with canonical `account_id`/SID association; machine-wide values use `os.system_secret`. Secret values are never promoted into account summaries or ordinary account attributes. The OS-account Credentials list receives descriptor-only summaries. Each eye fetches the exact scoped credential row and displays only the chosen field; changing the row, page, tab, account or source scope clears the transient value. The general artifact inspector also supports one-field reveal for account credentials, orphan credentials and machine-wide system secrets. Generic artifact reads, tables, raw-record views and portable exports remain redacted. Reveal does not encrypt the persistent case database. A Copy button is available only beside the single currently revealed field; masked fields, sibling secrets and raw records cannot be copied through this control.
+
+Supported output depends on the hive generation and available material. The current worker recovers bounded current SAM NT/LM hashes, password hints, DCC1/DCC2 cached-domain verifiers, and recognized LSA secrets, including `DPAPI_SYSTEM`, service/machine secrets and known-version `L$_SQSA_<SID>` security-question records. Password-hash history is explicitly reported as not implemented rather than inferred from schema presence. A cached-domain value is a verifier, not a reusable NT hash, and a stored verifier/hash is never mislabeled as a plaintext answer. Boot keys and intermediate SAM/LSA keys are transient/zeroized and are not ordinary table summaries. The shared DPAPI library contains bounded, embedded-HMAC-verifying classic master-key primitives. The separate opt-in `org.martyrdom.windows.dpapi-masterkeys` worker now selects canonical user-profile master-key files and can try an examiner-supplied password, NT hash, direct 20-byte prekey, or DPAPI_SYSTEM machine/user key. It reports an explicit authenticated recovery state without emitting raw master-key bytes. CREDHIST traversal, domain backup keys, and broad cross-worker key handoff remain unimplemented. Classic Chromium/Electron Local State and WLAN consumers instead recover and consume the exact referenced master key privately inside their own worker. Credential Manager and the allowlisted Windows Vault Web Password schema are separately bounded and opt-in; both authenticate the exact referenced master key inside the recovery worker and never publish it.
+
+## Browser profile decryption
+
+### Chromium
+
+The Chromium worker uses one explicit platform mode: `auto`, `linux`, `macos`,
+or `windows`. `auto` relies only on unambiguous evidence metadata or source paths
+and fails closed for direct or unknown roots. It never tries several unauthenticated
+CBC schemes until one happens to produce plausible text.
+
+Supported envelopes are:
+
+- Linux `v10`: the documented `peanuts` basic-store key, PBKDF2-HMAC-SHA1,
+  AES-128-CBC, and no examiner secret.
+- Linux `v11`: the same envelope using the exact raw browser Secret
+  Service/GNOME Keyring secret, or offline recovery of that exact item from one
+  strict same-user legacy `.keyring` companion using the generic
+  `linuxKeyringPassword` slot. The raw Safe Storage value still takes precedence;
+  it and the keyring password are mutually exclusive. There is no empty-key fallback.
+- macOS `v10`/`v11`: the exact raw browser Keychain Safe Storage secret, with
+  Chromium's macOS PBKDF2-HMAC-SHA1/AES-128-CBC parameters. Supply the stored
+  secret value itself, not base64 text or a derived key.
+- Windows `v10`/`v11`: AES-256-GCM using an already-unwrapped 32-byte profile
+  key encoded as exactly 64 hexadecimal characters, or consumer-local classic
+  DPAPI recovery from one exact staged `Local State` and its referenced
+  same-user `Protect/<SID>/<GUID>` master-key file. Recovered keys remain transient.
+
+The shared decryptor applies to `Cookies`, `Network Cookies`, `Extension
+Cookies`, `Safe Browsing Cookies`, `Login Data`, `Login Data For Account`, `Web
+Data`, and `Account Web Data` when those stores are selected and staged. It can
+emit bounded UTF-8 cookie values, login passwords, associated password notes,
+card numbers (including bounded legacy plaintext `credit_cards.card_number`), IBANs across the legacy `ibans` and current `local_ibans` schemas, local/server CVCs, token-service tokens, and Autofill AI
+scalar values. Generic serialized payment-instrument and creation-option
+payloads remain opaque: after bounded decryption they expose only byte length and
+SHA-256, never raw or interpreted payload bytes. Token-service binding keys are
+inventory-only.
+
+Chromium schema version 24 or later cookies must also contain the correct
+`SHA256(host_key)` prefix before the value is exposed. Linux/macOS CBC has no
+authentication tag and is marked `decryption_authenticated:false`; Windows GCM
+is authenticated. Unsupported raw DPAPI blobs, Windows app-bound `v20`, missing
+keys, failed authentication/padding, invalid UTF-8, and oversized values remain
+metadata with an explicit decryption state. Ciphertext is not copied into the
+artifact.
+
+### Firefox
+
+The Firefox worker stages the login store with its same-profile NSS database,
+preferring `key4.db` over `key3.db`. Modern `key4.db` handling includes bounded
+NSS PBE/PBES2 decoding, password-check validation, PBKDF2-HMAC-SHA256 with
+AES-256-CBC as observed in Firefox 141 evidence, and supported legacy
+SHA-1/3DES forms. Legacy BSD DB 1.85 `key3.db`, 3DES login blobs, and supported
+AES-256-CBC login blobs are also handled. Username and password recovery are
+independent, so one missing, corrupt, or oversized field does not suppress a
+valid result from the other. JSON `encryptedUnknownFields` and
+`potentiallyVulnerablePasswords[].encryptedPassword` are independently bounded
+and recovered through the same SDR key; vulnerable-password entries are not
+assigned a fabricated origin/account. Ciphertext is represented only by
+presence/length metadata. Malformed/non-object JSON login entries are skipped individually and non-array/null collections are treated as empty, preserving other valid login evidence. Firefox OSKeyStore card numbers, `autofill.db` /
+`logins.db` token-key JWE records, and `signedInUser.json` tokens remain explicit
+unsupported stores rather than being guessed through the SDR key.
+
+### Electron chat profiles
+
+`org.martyrdom.chat.electron-secrets` is separate from the message/export
+parsers. It is catalog-disabled by default and must be selected explicitly.
+Selection can persist an existing plaintext cookie or exact plaintext Signal
+config key; `electronDecryptSecrets` separately controls protected-envelope
+decryption. It parses only coordinator-grouped Chromium-compatible profile stores for Discord,
+Signal, Slack, classic Microsoft Teams and Zoom:
+
+- `Cookies` and `Network Cookies` produce `web.cookie` artifacts;
+- `Login Data` produces `web.login` artifacts;
+- Discord `Local Storage/leveldb` entries with the exact supported marker can
+  produce authenticated `app.credential` token artifacts;
+- Signal `config.json` can produce a database-key `app.credential` artifact.
+
+The Electron platform is `auto`, `linux`, `macos` or `windows`. `auto` uses
+trusted evidence metadata/path conventions and fails closed when ambiguous.
+Linux `v10` basic-store values use the historical Chromium derivation without
+an examiner secret. Linux `v11` accepts the exact raw app keyring secret or
+recovers an exact app-specific Safe Storage item from one strict same-user
+legacy `.keyring` companion using `linuxKeyringPassword`; ambiguous item names
+fail closed. macOS needs the exact app Safe Storage password. Windows `v10`/`v11` and the supported
+Discord marker envelope need a 32-byte profile key, supplied directly or
+recovered locally from strict classic DPAPI companions. The worker does not
+query a live keychain or credential service and never emits recovered keys.
+
+Signal accepts either an exact 32-byte hexadecimal `key` or a bounded
+`encryptedKey` from `config.json`. An encrypted key is recovered only through a
+supported Electron envelope. If `db.sqlite` is staged, the candidate key is
+used ephemerally against a private copy and is persisted only after SQLCipher
+compatibility 4 or 3 can read `sqlite_master`. Failed verification emits no key
+value. A verified database is exported with WAL state into a restricted
+`decrypted_copy` derived SQLite file so the selected Signal parser can process it.
+
+Only Discord's documented marker layout is parsed from LevelDB. Slack, Teams,
+Signal and Zoom LevelDB credential/session formats are reported unsupported,
+not guessed. Native Zoom `*.encks.db` databases are outside this Chromium
+profile path and are not selected. Arbitrary DPAPI blobs, Chromium app-bound `v20`, modern
+non-Electron Teams storage and arbitrary Electron applications remain
+unsupported.
+
+## Local UI and API
+
+The native analysis dialog exposes opt-in **Recover and persist Firefox saved-login values**, **Recover and persist Chromium protected values**, and **Recover and persist Chromium-compatible Electron chat secrets** controls. It also exposes masked fields for shared DPAPI material used by Wi-Fi and Credential Manager/Vault recovery, KeePass, legacy macOS Keychain, Windows EFS, AES, Android ADB backup recovery, and encrypted iTunes/Finder backup recovery. Chromium and Electron Linux recovery distinguish the raw Safe Storage secret from the legacy GNOME keyring login password. Electron recovery uses the **Electron app profile platform** selector with Auto, Linux, macOS and Windows, plus the applicable raw Safe Storage secret, **Legacy GNOME keyring password**, macOS Safe Storage password, or **Unwrapped Windows Electron profile key** field. When explicitly selected, AES recovery adds masked hexadecimal key/IV fields, and DPAPI master-key recovery adds masked password, NT-hash, direct-prekey and DPAPI_SYSTEM key fields.
+
+The Electron API fields are `electronDecryptSecrets`, `electronPlatform`,
+`electronSafeStoragePassword`, and `electronMasterKeyHex`. Browser recovery uses
+`firefoxDecryptLogins`, `firefoxPrimaryPassword`, `chromiumDecryptSecrets`,
+`chromiumPlatform`, `chromiumSafeStoragePassword`, and
+`chromiumMasterKeyHex`. An eligible already-recovered legacy Keychain item can be selected by non-plaintext `analysisSecretReferences`; the API resolves its exact same-source classified field directly into transient worker memory, without desktop reveal or clipboard use. The separate `chromiumUseRecoveredKeychainSecret` and `electronUseRecoveredKeychainSecret` intents request a same-analysis Keychain producer dependency and never contain plaintext. Chromium and Electron additionally accept the generic
+password slot `linuxKeyringPassword` for strict legacy GNOME keyring recovery. Recovery defaults to disabled when neither an explicit
+recovery flag nor a decryption secret is supplied. Supplying a decryption secret
+is itself an explicit recovery request; explicitly setting the corresponding
+flag to `false` rejects that combination.
+
+Android ADB backup recovery uses the generic `password` slot when an encrypted
+legacy `.ab` container needs one; unencrypted backups need no secret. Encrypted
+iTunes/Finder backup recovery uses the generic `password` slot and intentionally
+selects only `*.iosbackup.zip` or `*.itunes-backup.zip` archives. Both produce
+restricted derived TAR content for downstream mobile parsers and never emit
+recovered key material.
+
+Examiner-supplied passwords and keys exist only in request/run memory and the
+worker start frame. Generic analysis-secret inputs are scoped to a selected
+technique and named slot, kind/shape validated before dispatch, masked in the
+dialog, zeroized when discarded, not persisted in jobs, events, provenance or
+replay plans, and never passed through argv. A run that used an examiner secret
+is non-retryable; start a new run and supply it again.
+
+Successfully recovered plaintext **is intentionally persisted** in sensitive
+case artifacts for examiner use. Canonical API artifact lists/details, native
+tables and portable exports redact classified browser, app, account and system
+secret fields. In the native inspector, an eye requests one exact sensitive
+field from the current case/source/artifact and reveals only that field. Other
+fields stay masked, and the raw-record view remains redacted even after a
+reveal. The OS Accounts Credentials view follows the same one-field-at-a-time
+presentation and clears transient values on context changes. This is
+**not encryption at rest or an authorization boundary**: workspace files and
+backups must be protected as sensitive evidence.
+
+## Fresh observations from the CTF recovery
+
+- **The Turn Chromium profile (26-icc):** the supplied Chrome 146 evidence had
+  95 encrypted Linux `v11` cookies across the regular and Extension Cookies
+  stores and one encrypted `v11` saved password. An isolated offline unlock of
+  the included GNOME login keyring produced the raw 24-byte Chrome secret
+  without disclosing it. That value decrypted all 95 cookies and the saved
+  password; every schema-24 cookie passed the `SHA256(host_key)` binding check.
+  No plaintext cookie values, `v10`, or `v20` records were observed. Protected
+  password-note and Web Data schemas existed but were empty, so this corpus does
+  not independently validate their plaintext recovery paths.
+- **Bad Policies:** one preference artifact contains a recovered password. Its
+  value was not printed in agent logs or progress summaries.
+- **Cursed Credential:** matching original `key4.db` and `logins.json` were
+  staged separately from solver material. The Firefox evidence uses the modern
+  Firefox 141 PBES2 family, but the actual parser completed with
+  `decryption_state=requires_secret`, with no plaintext password. A protected
+  Primary Password was independently confirmed by the readiness audit. Supply
+  the correct password in the local UI; a successful parser process alone is
+  not proof of credential decryption.
+- **WiFight:** two original WLAN profiles are available. The profile module has
+  synthetic test/build/manifest validation and passed explicit corpus validation
+  on both original profiles. The API start-config mismatch was fixed, all 11
+  Wi-Fi tests passed, and the API rerun committed two current profile artifacts.
+  These are metadata, not decrypted passwords. A separate bounded, no-atime
+  inspection found one profile with a
+  protected DPAPI blob and one with no stored key material. The protected blob's
+  referenced master-key filename is absent as a standalone extracted/ZIP file,
+  but deeper investigation found its **468-byte resident content in MFT record
+  2375**. Validated parent references reconstruct the SYSTEM-context Protect path;
+  recovery with NTFS fixups and provenance completed successfully. Reusable
+  module `org.martyrdom.ntfs.resident-recovery` subsequently recovered five
+  resident evidence files through the live API. The matching child, MFT parent
+  relationship and HTTP content-range hash were verified. The earlier assertion
+  that the key was absent from the supplied evidence is withdrawn. SYSTEM and
+  SECURITY hives are also present. See `docs/WIFIGHT_EVIDENCE_REVIEW.md` for exact
+  evidence. The historical review stopped before password decryption, but the
+  current opt-in `org.martyrdom.windows.wifi-recovery` worker now performs
+  authenticated DPAPI recovery when the exact LocalSystem master-key companion
+  and an authorized ephemeral recovery value are available. Directory and disk-
+  image staging both fail closed on missing, ambiguous, or cross-context evidence.
+
+Do not print recovered credentials, primary passwords, key bodies, tokens or
+private case contents in operational summaries. Keep decryption results and
+readiness/unsupported states distinguishable in the UI and reports.

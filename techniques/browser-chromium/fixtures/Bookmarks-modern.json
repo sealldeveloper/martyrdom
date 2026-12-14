@@ -1,0 +1,42 @@
+{
+  "checksum": "fixture-checksum",
+  "roots": {
+    "bookmark_bar": {
+      "children": [
+        {
+          "children": [
+            {
+              "date_added": "13348638245123456",
+              "date_last_used": "13348638247123456",
+              "guid": "bookmark-guid",
+              "id": "12",
+              "name": "Example bookmark",
+              "type": "url",
+              "url": "https://example.test/bookmark"
+            }
+          ],
+          "date_added": "13348638240123456",
+          "date_modified": "13348638246123456",
+          "guid": "folder-guid",
+          "id": "11",
+          "name": "Research",
+          "type": "folder"
+        }
+      ],
+      "date_added": "13348638200123456",
+      "date_modified": "13348638200123456",
+      "guid": "bar-guid",
+      "id": "1",
+      "name": "Bookmarks bar",
+      "type": "folder"
+    },
+    "other": {
+      "children": [],
+      "guid": "other-guid",
+      "id": "2",
+      "name": "Other bookmarks",
+      "type": "folder"
+    }
+  },
+  "version": 1
+}

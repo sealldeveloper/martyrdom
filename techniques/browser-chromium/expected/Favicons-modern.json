@@ -1,0 +1,32 @@
+{
+  "artifact_counts": {
+    "web.favicon": 2
+  },
+  "first": {
+    "timestamp": "2023-01-02T03:04:00.123456Z",
+    "page_url": "https://example.test/account",
+    "icon_url": "https://example.test/favicon.ico",
+    "mapping_id": 10,
+    "icon_id": 20,
+    "icon_type": 1,
+    "bitmap_id": 30,
+    "width": 32,
+    "height": 32,
+    "raw_last_updated": "13317102240123456",
+    "last_updated": "2023-01-02T03:04:00.123456Z",
+    "raw_last_requested": "13317102241123456",
+    "last_requested": "2023-01-02T03:04:01.123456Z",
+    "image_data_present": true,
+    "image_data_bytes": 5
+  },
+  "second": {
+    "timestamp": "2023-01-02T03:04:02.123456Z",
+    "bitmap_id": 31,
+    "width": 16,
+    "height": 16,
+    "raw_last_updated": "0",
+    "raw_last_requested": "13317102242123456",
+    "image_data_present": false,
+    "image_data_bytes": 0
+  }
+}

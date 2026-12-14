@@ -1,0 +1,13 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.memprocfs",
+  "name": "MemProcFS snapshot inventory",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-memprocfs"],
+  "mode": "file",
+  "selectors": [{"basename": "martyrdom-memprocfs.json", "caseSensitive": true, "maximumBytes": 8388608}],
+  "outputs": ["memory.overview", "memory.process", "memory.module", "memory.service"],
+  "network": false,
+  "limits": {"memoryMb": 128, "timeoutSeconds": 120, "maxOutputMb": 32}
+}

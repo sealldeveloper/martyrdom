@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>Title</key>
+  <string>BookmarksBar</string>
+  <key>WebBookmarkType</key>
+  <string>WebBookmarkTypeList</string>
+  <key>Children</key>
+  <array>
+    <dict>
+      <key>WebBookmarkType</key>
+      <string>WebBookmarkTypeLeaf</string>
+      <key>URLString</key>
+      <string>https://bookmark.test/</string>
+      <key>URIDictionary</key>
+      <dict><key>title</key><string>Saved page</string></dict>
+      <key>WebBookmarkUUID</key>
+      <string>bookmark-uuid</string>
+      <key>DateAdded</key>
+      <date>2020-01-02T03:04:05Z</date>
+    </dict>
+  </array>
+</dict>
+</plist>

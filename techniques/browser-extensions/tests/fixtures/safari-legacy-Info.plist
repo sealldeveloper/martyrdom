@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+  <key>CFBundleIdentifier</key><string>com.example.martyrdom.legacy-extension</string>
+  <key>CFBundleDisplayName</key><string>Legacy Test Extension</string>
+  <key>CFBundleShortVersionString</key><string>4.5.6</string>
+  <key>CFBundleVersion</key><string>456</string>
+  <key>Description</key><string>Legacy Safari extension metadata fixture</string>
+  <key>Author</key><string>Martyrdom</string>
+  <key>Website</key><string>https://example.test/extension?private=SECRET</string>
+  <key>Update Manifest URL</key><string>https://updates.example.test/safari.plist?token=SECRET</string>
+  <key>Permissions</key>
+  <dict>
+    <key>Website Access</key>
+    <dict>
+      <key>Allowed Domains</key>
+      <array><string>*.example.test</string><string>secure.example.test</string></array>
+      <key>Include Secure Pages</key><true/>
+    </dict>
+  </dict>
+</dict>
+</plist>

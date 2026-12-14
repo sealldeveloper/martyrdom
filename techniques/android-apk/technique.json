@@ -1,0 +1,17 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.android.apk",
+  "name": "Android APK Analysis",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-android-apk"],
+  "mode": "file",
+  "selectors": [
+    {"extension":"apk","pathContainsAny":["/data/app/","/system/app/","/system/priv-app/","/product/app/","/product/priv-app/","/system_ext/app/","/system_ext/priv-app/","/vendor/app/","/apex/","/mobile/","/android/","/apps/"],"caseSensitive":false,"maximumBytes":2147483648},
+    {"basename":"base.apk","pathContainsAny":["/data/app/","/data_mirror/","/user/"],"caseSensitive":false,"maximumBytes":2147483648},
+    {"extension":"apk","sourceRootOnly":true,"sourceRootMaxDepth":8,"caseSensitive":false,"maximumBytes":2147483648}
+  ],
+  "outputs": ["mobile.application_manifest","mobile.application_permission","mobile.application_component","analysis.mobile_finding"],
+  "network": false,
+  "limits": {"memoryMb":768,"timeoutSeconds":900,"maxOutputMb":256}
+}

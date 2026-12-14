@@ -1,0 +1,12 @@
+# Disk DescriptorFile
+version=1
+encoding="UTF-8"
+CID=fffffffe
+parentCID=ffffffff
+createType="twoGbMaxExtentSparse"
+
+RW 4192256 SPARSE "descriptor-s001.vmdk"
+RW 4192256 SPARSE "descriptor-s002.vmdk"
+
+# The Disk Data Base
+ddb.adapterType = "lsilogic"

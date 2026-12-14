@@ -1,0 +1,16 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.chat.telegram",
+  "name": "Telegram offline exported chat artifacts",
+  "version": "0.1.0", "license": "Apache-2.0",
+  "executable": ["martyrdom-telegram-artifacts"], "mode": "file",
+  "selectors": [
+    {"basename":"result.json","sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":true,"maximumBytes":33554432},
+    {"basename":"map0","pathContains":"/tdata/","caseSensitive":true,"maximumBytes":33554432},
+    {"basename":"map1","pathContains":"/tdata/","caseSensitive":true,"maximumBytes":33554432},
+    {"basename":"maps","pathContains":"/tdata/","caseSensitive":true,"maximumBytes":33554432}
+  ],
+  "outputs": ["chat.message","chat.conversation","chat.contact","chat.attachment","chat.store"],
+  "network": false,
+  "limits": {"memoryMb":512,"timeoutSeconds":120,"maxOutputMb":128}
+}

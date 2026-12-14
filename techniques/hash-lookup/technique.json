@@ -1,0 +1,25 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.hash.lookup",
+  "name": "Hash lookup and known-file classification",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-hash-lookup"],
+  "mode": "file",
+  "selectors": [
+    {
+      "pathContains": "/",
+      "caseSensitive": false
+    }
+  ],
+  "outputs": [
+    "file.hash",
+    "analysis.hash_set_hit"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 3600,
+    "maxOutputMb": 128
+  }
+}

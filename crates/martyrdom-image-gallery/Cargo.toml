@@ -1,0 +1,18 @@
+[package]
+name = "martyrdom-image-gallery"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Snapshot-stable image-gallery indexing and aggregation primitives for Martyrdom"
+
+[dependencies]
+base64 = "0.22"
+blake3 = "1"
+chrono = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[[bench]]
+name = "query"
+harness = false

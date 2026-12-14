@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/linux-journal-artifact.v1.json",
+  "title": "Martyrdom Linux journal artifact envelope",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "properties": {
+    "type": {"enum": ["os.system_log_event", "os.authentication_event", "os.service_event", "os.audit_event"]},
+    "category": {"const": "data"},
+    "timestamp": {"type": "string", "format": "date-time"},
+    "sensitivity": {"const": "private"},
+    "attributes": {
+      "type": "object",
+      "required": ["semantic_type", "platform", "evidence_path", "classification_reason", "cursor", "fields", "timestamp_interpretation"],
+      "properties": {
+        "semantic_type": {"type": "string"},
+        "platform": {"const": "linux"},
+        "evidence_path": {"type": "string", "minLength": 1},
+        "classification_reason": {"type": "string"},
+        "cursor": {"type": "string"},
+        "realtime_timestamp_raw_microseconds": {"type": "string", "pattern": "^[0-9]+$"},
+        "monotonic_timestamp_raw_microseconds": {"type": "string", "pattern": "^[0-9]+$"},
+        "boot_id": {"type": "string"},
+        "fields": {"type": "object"},
+        "truncated_fields": {"type": "array", "items": {"type": "string"}},
+        "timestamp_interpretation": {"type": "string"}
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "parser", "parserVersion", "adapter", "adapterVersion", "format", "locator", "schemaVersion"],
+      "properties": {
+        "source": {"type": "string", "minLength": 1},
+        "sourceObjectId": {},
+        "parser": {"const": "org.martyrdom.linux.journal"},
+        "parserVersion": {"type": "string"},
+        "adapter": {"const": "/usr/bin/journalctl"},
+        "adapterVersion": {"type": "string"},
+        "format": {"const": "systemd-journal-via-journalctl-json"},
+        "locator": {"type": "string", "minLength": 1},
+        "schemaVersion": {"const": "1"}
+      }
+    }
+  }
+}

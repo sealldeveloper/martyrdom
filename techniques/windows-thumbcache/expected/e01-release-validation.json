@@ -1,0 +1,45 @@
+{
+  "artifactTypes": {
+    "media.thumbnail_cache_entry": 201
+  },
+  "artifacts": 201,
+  "binary": "target/release/martyrdom-windows-thumbcache",
+  "corpus": "prepared Windows E01 extraction (raw files excluded)",
+  "derivedFileFrames": 0,
+  "errors": 0,
+  "firstEntry": {
+    "byteOffset": 24,
+    "entryId": "0924BC51F9B84EE8",
+    "sha256": null
+  },
+  "inputs": 6,
+  "lastEntry": {
+    "byteOffset": 827484,
+    "entryId": "C823F7A06D360F8D",
+    "sha256": "cf444650ac7d1ae190185ca2dda33626cab51c84ccad03a0013a1eb6f326d0f7"
+  },
+  "mediaTypes": {
+    "empty": 139,
+    "image/bmp": 42,
+    "image/jpeg": 10,
+    "image/png": 10
+  },
+  "semanticTypes": {
+    "os.thumbnail_cache": 201
+  },
+  "sourceEntryCounts": {
+    "USERS__Jimmy_Wilson__AppData__Local__Microsoft__Windows__Explorer__thumbcache_1024.db": 0,
+    "USERS__Jimmy_Wilson__AppData__Local__Microsoft__Windows__Explorer__thumbcache_256.db": 159,
+    "USERS__Jimmy_Wilson__AppData__Local__Microsoft__Windows__Explorer__thumbcache_32.db": 16,
+    "USERS__Jimmy_Wilson__AppData__Local__Microsoft__Windows__Explorer__thumbcache_96.db": 26,
+    "USERS__Jimmy_Wilson__AppData__Local__Microsoft__Windows__Explorer__thumbcache_idx.db": 0,
+    "USERS__Jimmy_Wilson__AppData__Local__Microsoft__Windows__Explorer__thumbcache_sr.db": 0
+  },
+  "stdoutSha256": "80d7ba989563437f32980a52f677f7f82323aeef84a8067035b42457d3579ebe",
+  "technique": "org.martyrdom.windows.thumbcache",
+  "validRasters": 62,
+  "warningCodes": {
+    "INDEX_DATABASE_SKIPPED": 1
+  },
+  "warnings": 1
+}

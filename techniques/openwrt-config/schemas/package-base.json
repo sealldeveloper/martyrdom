@@ -1,0 +1,21 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "type":"object","additionalProperties":false,
+  "required":["type","category","sensitivity","attributes","provenance"],
+  "properties":{
+    "type":{"type":"string"},"category":{"const":"data"},"sensitivity":{"const":"private"},
+    "attributes":{"type":"object","additionalProperties":false,
+      "required":["platform","name","package_name","package_manager","version","architecture","package_status","installed","depends","auto_installed","install_time_raw","installation_paths","executable_paths","path_resolution","runtime_effectiveness"],
+      "properties":{
+        "platform":{"const":"linux"},"name":{"type":"string","maxLength":256},"package_name":{"type":"string","maxLength":256},"package_manager":{"const":"opkg"},
+        "version":{"type":["string","null"],"maxLength":4096},"architecture":{"type":["string","null"],"maxLength":4096},"package_status":{"type":["string","null"],"maxLength":4096},"installed":{"type":"boolean"},
+        "depends":{"type":["string","null"],"maxLength":4096},"auto_installed":{"type":["string","null"],"maxLength":4096},"install_time_raw":{"type":["string","null"],"maxLength":4096},
+        "installation_paths":{"type":"array","maxItems":0},"executable_paths":{"type":"array","maxItems":0},
+        "path_resolution":{"const":"not-present-in-selected-status-evidence"},"runtime_effectiveness":{"const":"not_assessed"}
+      }
+    },
+    "provenance":{"type":"object","additionalProperties":false,"required":["source","parser","parserVersion","byteOffset","byteLength","startLine","endLine","sourceSha256","format","schemaVersion"],
+      "properties":{"parserVersion":{"const":"martyrdom-openwrt-config/1"},"schemaVersion":{"const":"1"},"source":{"type":"string","maxLength":4096},"parser":{"const":"org.martyrdom.linux.openwrt"},"format":{"const":"openwrt_opkg_status"},"sourceSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"byteOffset":{"type":"integer","minimum":0},"byteLength":{"type":"integer","minimum":1},"startLine":{"type":"integer","minimum":1},"endLine":{"type":"integer","minimum":1}}
+    }
+  }
+}

@@ -1,0 +1,25 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.password.vault-inventory",
+  "name": "Password Vault Inventory",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-password-vault-inventory"],
+  "mode": "file",
+  "selectors": [
+    {"extension":"kdbx","caseSensitive":false,"maximumBytes":17179869184},
+    {"extension":"kdb","caseSensitive":false,"maximumBytes":17179869184},
+    {"extension":"psafe3","caseSensitive":false,"maximumBytes":17179869184},
+    {"extension":"opvault","caseSensitive":false,"maximumBytes":17179869184},
+    {"extension":"1password","caseSensitive":false,"maximumBytes":17179869184},
+    {"extension":"1pux","caseSensitive":false,"maximumBytes":17179869184},
+    {"extension":"agilekeychain","caseSensitive":false,"maximumBytes":17179869184},
+    {"basename":"profile.js","pathContains":".opvault/","caseSensitive":false,"maximumBytes":17179869184},
+    {"basename":"folders.js","pathContains":".opvault/","caseSensitive":false,"maximumBytes":17179869184},
+    {"basenamePrefix":"band_","extension":"js","pathContains":".opvault/","caseSensitive":false,"maximumBytes":17179869184},
+    {"basename":"contents.js","pathContains":".agilekeychain/","caseSensitive":false,"maximumBytes":17179869184}
+  ],
+  "outputs": ["security.password_store"],
+  "network": false,
+  "limits": {"memoryMb":64,"timeoutSeconds":900,"maxOutputMb":16}
+}

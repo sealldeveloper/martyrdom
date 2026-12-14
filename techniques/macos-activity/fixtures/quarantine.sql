@@ -1,0 +1,2 @@
+CREATE TABLE LSQuarantineEvent (LSQuarantineEventIdentifier TEXT, LSQuarantineTimeStamp REAL, LSQuarantineAgentBundleIdentifier TEXT, LSQuarantineDataURLString TEXT, LSQuarantineOriginURLString TEXT, LSQuarantineOriginTitle TEXT, LSQuarantineOriginAlias BLOB, LSQuarantineTypeNumber INTEGER);
+INSERT INTO LSQuarantineEvent VALUES ('event-1',725846400.25,'com.apple.Safari','file:///Users/alice/Downloads/tool.zip','https://example.test/tool.zip','Example download',x'0102',1);

@@ -1,0 +1,34 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.object.detection",
+  "name": "Object Detection",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-object-detection"],
+  "mode": "file",
+  "selectors": [
+    {"mimeType": "image/jpeg", "caseSensitive": false, "maximumBytes": 268435456},
+    {"mimeType": "image/png", "caseSensitive": false, "maximumBytes": 268435456},
+    {"mimeType": "image/gif", "caseSensitive": false, "maximumBytes": 268435456},
+    {"mimeType": "image/bmp", "caseSensitive": false, "maximumBytes": 268435456},
+    {"mimeType": "image/tiff", "caseSensitive": false, "maximumBytes": 268435456},
+    {"mimeType": "image/webp", "caseSensitive": false, "maximumBytes": 268435456},
+    {"extension": "jpg", "caseSensitive": false, "maximumBytes": 268435456},
+    {"extension": "jpeg", "caseSensitive": false, "maximumBytes": 268435456},
+    {"extension": "jpe", "caseSensitive": false, "maximumBytes": 268435456},
+    {"extension": "jfif", "caseSensitive": false, "maximumBytes": 268435456},
+    {"extension": "png", "caseSensitive": false, "maximumBytes": 268435456},
+    {"extension": "gif", "caseSensitive": false, "maximumBytes": 268435456},
+    {"extension": "bmp", "caseSensitive": false, "maximumBytes": 268435456},
+    {"extension": "tif", "caseSensitive": false, "maximumBytes": 268435456},
+    {"extension": "tiff", "caseSensitive": false, "maximumBytes": 268435456},
+    {"extension": "webp", "caseSensitive": false, "maximumBytes": 268435456}
+  ],
+  "outputs": ["media.object.detection"],
+  "network": false,
+  "limits": {
+    "memoryMb": 1024,
+    "timeoutSeconds": 600,
+    "maxOutputMb": 64
+  }
+}

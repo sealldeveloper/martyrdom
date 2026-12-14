@@ -1,0 +1,17 @@
+[package]
+name = "martyrdom-geolocation"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Snapshot-stable geolocation indexing, clustering, and export contracts for Martyrdom"
+
+[dependencies]
+base64 = "0.22"
+blake3 = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[[bench]]
+name = "spatial_query"
+harness = false

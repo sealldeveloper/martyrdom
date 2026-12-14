@@ -1,0 +1,16 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.search-index",
+  "name": "Windows Search Index",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-windows-search-index"],
+  "mode": "file",
+  "selectors": [
+    {"basename":"Windows.db","pathContains":"/ProgramData/Microsoft/Search/Data/Applications/Windows/","caseSensitive":false,"maximumBytes":2147483648},
+    {"basename":"Windows.db","sourceRootOnly":true,"sourceRootMaxDepth":3,"caseSensitive":false,"maximumBytes":2147483648}
+  ],
+  "outputs": ["os.search_index_item"],
+  "network": false,
+  "limits": {"memoryMb":512,"timeoutSeconds":1800,"maxOutputMb":512}
+}

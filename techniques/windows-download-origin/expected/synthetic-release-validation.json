@@ -1,0 +1,15 @@
+{
+  "fixture": "fixtures/payload.exe.Zone.Identifier",
+  "techniqueId": "org.martyrdom.windows.download-origin",
+  "executable": "martyrdom-windows-download-origin",
+  "artifacts": 1,
+  "artifactTypes": {
+    "os.download_origin": 1
+  },
+  "zoneId": 3,
+  "zoneName": "internet",
+  "parentRelationship": "download_origin_of",
+  "urlPolicy": "userinfo, path, query, and fragment values are never emitted",
+  "networkAccessed": false,
+  "secretCanariesEmitted": false
+}

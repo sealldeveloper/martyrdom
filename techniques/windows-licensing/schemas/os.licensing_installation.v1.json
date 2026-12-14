@@ -1,0 +1,26 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "type":"object",
+  "required":["type","category","attributes","provenance","sensitivity"],
+  "additionalProperties":false,
+  "properties":{
+    "type":{"const":"os.licensing_installation"},"category":{"const":"software"},"sensitivity":{"const":"private"},
+    "attributes":{
+      "type":"object","additionalProperties":false,
+      "required":["productName","editionId","installationType","displayVersion","currentVersion","buildNumber","buildLabEx","productId","registeredOwner","registeredOrganization","fieldSources","activationValidity","licenseOwnershipOrTransferability","transactionLogNames","recoveredKeyCount"],
+      "properties":{
+        "productName":{"type":["string","null"],"maxLength":4096},"editionId":{"type":["string","null"],"maxLength":4096},
+        "installationType":{"type":["string","null"],"maxLength":4096},"displayVersion":{"type":["string","null"],"maxLength":4096},
+        "currentVersion":{"type":["string","null"],"maxLength":4096},"buildNumber":{"type":["string","null"],"maxLength":4096},
+        "buildLabEx":{"type":["string","null"],"maxLength":4096},"productId":{"type":["string","null"],"maxLength":4096},
+        "registeredOwner":{"type":["string","null"],"maxLength":4096},"registeredOrganization":{"type":["string","null"],"maxLength":4096},
+        "fieldSources":{"type":"object","maxProperties":10},"activationValidity":{"const":"not_assessed"},
+        "licenseOwnershipOrTransferability":{"const":"not_assessed"},"transactionLogNames":{"type":"array","maxItems":2,"items":{"type":"string","maxLength":255}},
+        "recoveredKeyCount":{"type":"integer","minimum":0,"maximum":2}
+      }
+    },
+    "provenance":{"type":"object","required":["source","parser","parserVersion","registryPath","registryLastWrittenFiletime","format","schemaVersion"],
+      "properties":{"source":{"type":"string","maxLength":4096},"parser":{"const":"org.martyrdom.windows.licensing"},"registryLastWrittenFiletime":{"type":"string","pattern":"^[0-9]+$"},"originalHiveDirty":{"type":"boolean"},"transactionLogNames":{"type":"array","maxItems":2}}
+    }
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.efs-recovery",
+  "name": "Windows EFS file recovery",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-windows-efs-recovery"],
+  "mode": "file",
+  "selectors": [
+    {"extension":"efsdata","caseSensitive":false,"maximumBytes":2147483648},
+    {"extension":"efs-encrypted","caseSensitive":false,"maximumBytes":2147483648}
+  ],
+  "outputs": ["file.decrypted"],
+  "network": false,
+  "limits": {"memoryMb":128,"timeoutSeconds":1800,"maxOutputMb":2048}
+}

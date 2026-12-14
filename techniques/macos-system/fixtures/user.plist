@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<plist version="1.0"><dict>
+<key>name</key><array><string>analyst</string></array>
+<key>uid</key><array><string>501</string></array>
+<key>gid</key><array><string>20</string></array>
+<key>realname</key><array><string>Forensic Analyst</string></array>
+<key>home</key><array><string>/Users/analyst</string></array>
+<key>shell</key><array><string>/bin/zsh</string></array>
+<key>generateduid</key><array><string>AAAAAAAA-BBBB-CCCC-DDDD-EEEEEEEEEEEE</string></array>
+<key>ShadowHashData</key><array><data>c2VjcmV0</data></array>
+</dict></plist>

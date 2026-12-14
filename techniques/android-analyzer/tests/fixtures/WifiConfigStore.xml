@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<WifiConfigStoreData>
+  <NetworkList>
+    <Network>
+      <WifiConfiguration>
+        <string name="SSID">&quot;Lab WiFi&quot;</string>
+        <string name="BSSID">00:11:22:33:44:55</string>
+        <string name="PreSharedKey">&quot;fixture-secret-must-not-emit&quot;</string>
+        <string name="KeyMgmt">WPA_PSK</string>
+        <long name="LastConnectedTime" value="1700000000123"/>
+        <boolean name="HasEverConnected" value="true"/>
+      </WifiConfiguration>
+    </Network>
+  </NetworkList>
+</WifiConfigStoreData>

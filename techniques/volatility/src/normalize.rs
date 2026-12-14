@@ -1,0 +1,262 @@
+use crate::{
+    ArtifactSink,
+    config::{PluginCategory, PluginSpec, VolatilityConfig},
+    model::{Artifact, InputMessage, ParseStats, PluginError, Warning},
+};
+use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::File,
+    io::{BufRead, BufReader},
+    path::Path,
+    sync::atomic::{AtomicBool, Ordering},
+    time::Instant,
+};
+
+#[derive(serde::Deserialize)]
+struct Table {
+    columns: Vec<String>,
+    rows: Vec<Vec<Value>>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn stream_export(
+    path: &Path,
+    input: &InputMessage,
+    config: &VolatilityConfig,
+    plugin: &PluginSpec,
+    version: &str,
+    backend: &str,
+    deadline: Instant,
+    cancelled: &AtomicBool,
+    total: &mut u64,
+    sink: &mut dyn ArtifactSink,
+) -> Result<ParseStats, PluginError> {
+    let mut reader = BufReader::new(File::open(path)?);
+    let mut stats = ParseStats::default();
+    let mut emit = |index: usize, row: Option<Map<String, Value>>| -> Result<(), PluginError> {
+        check_runtime(cancelled, deadline)?;
+        if *total >= config.max_rows {
+            return Err(PluginError::RowLimit(config.max_rows));
+        }
+        *total += 1;
+        let mut attrs = row
+            .map(|row| project(&row, plugin.category))
+            .unwrap_or_default();
+        if attrs.is_empty() {
+            stats.skipped += 1;
+            stats.warnings += 1;
+            return sink.warning(Warning {
+                code: "INVALID_VOLATILITY_ROW".into(),
+                message: format!("{} invalid inventory row {index}", plugin.name),
+            });
+        }
+        let timestamp = attrs
+            .get("create_time")
+            .or_else(|| attrs.get("created"))
+            .and_then(timestamp);
+        let digest = Sha256::digest(serde_json::to_vec(&attrs)?);
+        attrs.insert(
+            "engine_version".into(),
+            json!(if config.profile.is_some() { 2 } else { 3 }),
+        );
+        attrs.insert("volatility_version".into(), json!(version));
+        attrs.insert("backend".into(), json!(backend));
+        if backend == "fake" {
+            attrs.insert("test_only".into(), json!(true));
+        }
+        let mut provenance = Map::new();
+        provenance.insert(
+            "source_path".into(),
+            json!(
+                input
+                    .metadata
+                    .get("source_path")
+                    .and_then(Value::as_str)
+                    .map(str::to_owned)
+                    .unwrap_or_else(|| input.staged_path.display().to_string())
+            ),
+        );
+        if let Some(id) = &input.object_id
+            && (id.is_number() || id.is_string())
+        {
+            provenance.insert("source_object_id".into(), id.clone());
+        }
+        provenance.insert("volatility_plugin".into(), json!(plugin.name));
+        provenance.insert("inventory_sha256".into(), json!(format!("{digest:x}")));
+        if let Some(profile) = &config.profile {
+            provenance.insert("profile".into(), json!(profile));
+            provenance.insert("renderer".into(), json!("json"));
+            provenance.insert("output_row".into(), json!(index));
+        } else {
+            provenance.insert("renderer".into(), json!("jsonl"));
+            provenance.insert("output_line".into(), json!(index));
+        }
+        sink.artifact(Artifact {
+            artifact_type: plugin.category.artifact_type().into(),
+            category: "data".into(),
+            timestamp,
+            attributes: attrs,
+            provenance,
+            sensitivity: "private".into(),
+        })?;
+        stats.artifacts += 1;
+        Ok(())
+    };
+    if config.profile.is_some() {
+        let table: Table = serde_json::from_reader(reader)
+            .map_err(|_| PluginError::ExternalProcess("invalid v2 JSON table".into()))?;
+        if table.columns.is_empty()
+            || table.columns.len() > 128
+            || table.columns.iter().any(|c| c.len() > 128)
+        {
+            return Err(PluginError::ExternalProcess("invalid v2 column set".into()));
+        }
+        for (i, values) in table.rows.into_iter().enumerate() {
+            if serde_json::to_vec(&values)?.len() > config.max_row_bytes {
+                return Err(PluginError::RowTooLarge(config.max_row_bytes));
+            }
+            emit(
+                i + 1,
+                (values.len() == table.columns.len())
+                    .then(|| table.columns.iter().cloned().zip(values).collect()),
+            )?;
+        }
+    } else {
+        let mut index = 0;
+        while let Some(line) = read_bounded_line(&mut reader, config.max_row_bytes)? {
+            index += 1;
+            if !line.iter().all(u8::is_ascii_whitespace) {
+                emit(index, serde_json::from_slice(&line).ok())?;
+            }
+        }
+    }
+    Ok(stats)
+}
+
+fn project(row: &Map<String, Value>, kind: PluginCategory) -> Map<String, Value> {
+    let columns: &[(&str, &[&str])] = match kind {
+        PluginCategory::Process => &[
+            ("pid", &["PID"]),
+            ("ppid", &["PPID"]),
+            ("process_name", &["ImageFileName", "Name", "COMM"]),
+            ("threads", &["Threads", "Thds"]),
+            ("handles", &["Handles", "Hnds"]),
+            ("session_id", &["SessionId", "Sess"]),
+            ("wow64", &["Wow64"]),
+            (
+                "create_time",
+                &[
+                    "CreateTime",
+                    "Start",
+                    "Time created",
+                    "CREATION TIME",
+                    "Start Time",
+                ],
+            ),
+            ("exit_time", &["ExitTime", "Exit", "Time exited"]),
+        ],
+        PluginCategory::Module => &[
+            ("module_name", &["Name", "BaseDllName", "Module Name"]),
+            ("base", &["Base", "DllBase"]),
+            ("offset", &["Offset"]),
+            ("size", &["Size", "SizeOfImage"]),
+            ("code_size", &["Code Size"]),
+            ("path", &["Path", "FullDllName", "File"]),
+        ],
+        PluginCategory::Service => &[
+            ("service_name", &["Name"]),
+            ("display_name", &["Display"]),
+            ("pid", &["PID"]),
+            ("start_type", &["Start"]),
+            ("state", &["State"]),
+            ("service_type", &["Type"]),
+        ],
+        PluginCategory::Hive => &[("hive_path", &["FileFullPath"]), ("offset", &["Offset"])],
+        PluginCategory::Network => &[
+            ("protocol", &["Proto", "Protocol"]),
+            ("local_address", &["LocalAddr", "Local Address"]),
+            ("local_port", &["LocalPort", "Local Port"]),
+            (
+                "remote_address",
+                &["ForeignAddr", "Foreign Address", "RemoteAddr"],
+            ),
+            (
+                "remote_port",
+                &["ForeignPort", "Foreign Port", "RemotePort"],
+            ),
+            ("state", &["State"]),
+            ("pid", &["PID"]),
+            ("process_name", &["Owner", "Process"]),
+            ("created", &["Created", "CreateTime"]),
+        ],
+    };
+    let mut result = Map::new();
+    let offset = ("offset", ["Offset", "Offset(V)", "Offset(P)"].as_slice());
+    for (target, aliases) in columns.iter().chain([&offset]) {
+        if let Some(v) = aliases.iter().find_map(|name| {
+            row.iter()
+                .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                .map(|(_, v)| v)
+        }) && (v.is_number() || v.is_boolean() || v.as_str().is_some_and(|s| s.len() <= 4096))
+        {
+            result.insert((*target).into(), v.clone());
+        }
+    }
+    // v2 combines each endpoint in one field. Split from the right for IPv6.
+    if kind == PluginCategory::Network {
+        for (address, port) in [
+            ("local_address", "local_port"),
+            ("remote_address", "remote_port"),
+        ] {
+            if !result.contains_key(port)
+                && let Some((host, p)) = result
+                    .get(address)
+                    .and_then(Value::as_str)
+                    .and_then(|v| v.rsplit_once(':'))
+                && let Ok(number) = p.parse::<u16>()
+            {
+                let host = host.trim_matches(['[', ']']).to_string();
+                result.insert(address.into(), json!(host));
+                result.insert(port.into(), json!(number));
+            }
+        }
+    }
+    result
+}
+fn timestamp(value: &Value) -> Option<String> {
+    let t = if let Some(s) = value.as_str() {
+        let s = s.trim().replace(" UTC+", "+");
+        DateTime::parse_from_rfc3339(&s)
+            .or_else(|_| DateTime::parse_from_str(&s, "%Y-%m-%d %H:%M:%S%.f%z"))
+            .map(|d| d.with_timezone(&Utc))
+            .or_else(|_| {
+                NaiveDateTime::parse_from_str(&s, "%Y-%m-%d %H:%M:%S%.f").map(|d| d.and_utc())
+            })
+            .ok()?
+    } else {
+        DateTime::from_timestamp(value.as_i64()?, 0)?
+    };
+    Some(t.to_rfc3339_opts(SecondsFormat::Micros, true))
+}
+pub(crate) fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    max: usize,
+) -> Result<Option<Vec<u8>>, PluginError> {
+    let mut line = Vec::new();
+    let n = std::io::Read::take(reader, max as u64 + 1).read_until(b'\n', &mut line)?;
+    if n > max {
+        return Err(PluginError::RowTooLarge(max));
+    }
+    Ok((n > 0).then_some(line))
+}
+pub(crate) fn check_runtime(cancelled: &AtomicBool, deadline: Instant) -> Result<(), PluginError> {
+    if cancelled.load(Ordering::Relaxed) {
+        Err(PluginError::Cancelled)
+    } else if Instant::now() >= deadline {
+        Err(PluginError::Timeout)
+    } else {
+        Ok(())
+    }
+}

@@ -1,0 +1,23 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.archive.protection",
+  "name": "Archive password protection",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-archive-protection"],
+  "mode": "file",
+  "selectors": [
+    {"extension": "zip", "caseSensitive": false, "maximumBytes": 8589934592},
+    {"extension": "zipx", "caseSensitive": false, "maximumBytes": 8589934592},
+    {"extension": "jar", "caseSensitive": false, "maximumBytes": 8589934592},
+    {"extension": "apk", "caseSensitive": false, "maximumBytes": 8589934592},
+    {"extension": "rar", "caseSensitive": false, "maximumBytes": 8589934592},
+    {"extension": "7z", "caseSensitive": false, "maximumBytes": 8589934592},
+    {"mimeType": "application/zip", "caseSensitive": false, "maximumBytes": 8589934592},
+    {"mimeType": "application/vnd.rar", "caseSensitive": false, "maximumBytes": 8589934592},
+    {"mimeType": "application/x-7z-compressed", "caseSensitive": false, "maximumBytes": 8589934592}
+  ],
+  "outputs": ["analysis.archive_protection"],
+  "network": false,
+  "limits": {"memoryMb": 192, "timeoutSeconds": 900, "maxOutputMb": 16}
+}

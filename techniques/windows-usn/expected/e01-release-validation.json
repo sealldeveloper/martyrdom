@@ -1,0 +1,8 @@
+{
+  "case": "coordinated live E01 corpus",
+  "selectorResult": "no-match",
+  "matchedInputs": 0,
+  "artifacts": 0,
+  "reason": "The TSK-backed catalog exposed $Extend but no $UsnJrnl, $J, or stream row. This is a coordinator/catalog stream-enumeration gap; the technique did not substitute another NTFS log, $Max, unnamed data, or slack.",
+  "validatedAtImplementation": true
+}

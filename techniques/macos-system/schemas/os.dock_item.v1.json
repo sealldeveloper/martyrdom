@@ -1,0 +1,45 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/os.dock_item/v1.json",
+  "title": "Martyrdom macOS Dock configuration artifact v1",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "properties": {
+    "type": {"const": "os.dock_item"},
+    "category": {"const": "operating-system"},
+    "sensitivity": {"const": "private"},
+    "attributes": {
+      "type": "object", "additionalProperties": false,
+      "required": ["platform", "evidence_kind", "collection", "position", "interpretation", "field_provenance"],
+      "properties": {
+        "platform": {"const": "macos"},
+        "evidence_kind": {"const": "dock_configuration"},
+        "collection": {"enum": ["persistent-apps", "persistent-others", "recent-apps"]},
+        "position": {"type": "string", "pattern": "^[0-9]+$"},
+        "interpretation": {"const": "Recorded Dock configuration only; not proof of installation, execution, or event time"},
+        "guid": {"type": "string", "pattern": "^-?[0-9]+$"},
+        "tile_type": {"type": "string", "minLength": 1},
+        "label": {"type": "string", "minLength": 1},
+        "bundle_identifier": {"type": "string", "minLength": 1},
+        "target_url": {"type": "string", "minLength": 1},
+        "url_string_type": {"type": "string", "pattern": "^[0-9]+$"},
+        "redacted_fields": {"const": true},
+        "field_provenance": {"type": "object", "additionalProperties": {"type": "string", "pattern": "^/(persistent-apps|persistent-others|recent-apps)/[0-9]+/"}}
+      }
+    },
+    "provenance": {
+      "type": "object", "additionalProperties": false,
+      "required": ["source", "parser", "parserVersion", "format", "locator", "schemaVersion"],
+      "properties": {
+        "source": {"type": "string", "minLength": 1},
+        "sourceObjectId": {},
+        "parser": {"const": "org.martyrdom.macos.system"},
+        "parserVersion": {"type": "string", "minLength": 1},
+        "format": {"const": "apple-property-list"},
+        "locator": {"type": "string", "pattern": "^/(persistent-apps|persistent-others|recent-apps)/[0-9]+$"},
+        "schemaVersion": {"const": "1"}
+      }
+    }
+  }
+}

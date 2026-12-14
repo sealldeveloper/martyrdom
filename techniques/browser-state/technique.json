@@ -1,0 +1,62 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.browser.state",
+  "name": "Chromium browser profile state",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-browser-state"],
+  "mode": "file",
+  "selectors": [
+    { "basename": "Preferences", "pathContains": "/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Preferences", "pathContains": "/Google/Chrome/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Preferences", "pathContains": "/google-chrome/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Preferences", "pathContains": "/chromium/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Preferences", "pathContains": "/Microsoft Edge/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Preferences", "pathContains": "/microsoft-edge/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Preferences", "pathContains": "/BraveSoftware/Brave-Browser/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Preferences", "pathContains": "/Vivaldi/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Preferences", "pathContains": "/Opera Software/", "caseSensitive": false, "maximumBytes": 134217728 },
+
+    { "basename": "Secure Preferences", "pathContains": "/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Secure Preferences", "pathContains": "/Google/Chrome/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Secure Preferences", "pathContains": "/google-chrome/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Secure Preferences", "pathContains": "/chromium/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Secure Preferences", "pathContains": "/Microsoft Edge/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Secure Preferences", "pathContains": "/microsoft-edge/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Secure Preferences", "pathContains": "/BraveSoftware/Brave-Browser/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Secure Preferences", "pathContains": "/Vivaldi/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Secure Preferences", "pathContains": "/Opera Software/", "caseSensitive": false, "maximumBytes": 134217728 },
+
+    { "basename": "Network Persistent State", "pathContains": "/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Network Persistent State", "pathContains": "/Google/Chrome/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Network Persistent State", "pathContains": "/google-chrome/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Network Persistent State", "pathContains": "/chromium/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Network Persistent State", "pathContains": "/Microsoft Edge/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Network Persistent State", "pathContains": "/microsoft-edge/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Network Persistent State", "pathContains": "/BraveSoftware/Brave-Browser/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Network Persistent State", "pathContains": "/Vivaldi/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Network Persistent State", "pathContains": "/Opera Software/", "caseSensitive": false, "maximumBytes": 134217728 },
+
+    { "basename": "TransportSecurity", "pathContains": "/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "TransportSecurity", "pathContains": "/Google/Chrome/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "TransportSecurity", "pathContains": "/google-chrome/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "TransportSecurity", "pathContains": "/chromium/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "TransportSecurity", "pathContains": "/Microsoft Edge/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "TransportSecurity", "pathContains": "/microsoft-edge/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "TransportSecurity", "pathContains": "/BraveSoftware/Brave-Browser/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "TransportSecurity", "pathContains": "/Vivaldi/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "TransportSecurity", "pathContains": "/Opera Software/", "caseSensitive": false, "maximumBytes": 134217728 }
+  ],
+  "outputs": [
+    "web.permission",
+    "web.site_setting",
+    "web.network_state",
+    "web.transport_security"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 256
+  }
+}

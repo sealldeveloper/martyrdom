@@ -1,0 +1,30 @@
+[package]
+name = "martyrdom-ios-ileapp"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Bounded external iLEAPP iOS forensic adapter for Martyrdom"
+publish = false
+
+[lib]
+name = "martyrdom_ios_ileapp"
+path = "src/lib.rs"
+
+[[bin]]
+name = "martyrdom-ios-ileapp"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+csv = "1"
+libc = "0.2"
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+walkdir = "2"
+
+[dev-dependencies]
+jsonschema = { version = "0.33", default-features = false }

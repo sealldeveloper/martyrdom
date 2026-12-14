@@ -1,0 +1,25 @@
+[package]
+name = "martyrdom-macos-activity"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Bounded macOS quarantine, privacy consent, KnowledgeC, and saved-state parser for Martyrdom"
+publish = false
+
+[lib]
+name = "martyrdom_macos_activity"
+path = "src/lib.rs"
+
+[[bin]]
+name = "martyrdom-macos-activity"
+path = "src/main.rs"
+
+[dependencies]
+flate2 = "1"
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+plist = { version = "~1.10", features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"] }
+rusqlite = { version = "0.43", features = ["bundled", "hooks"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tempfile = "3"
+thiserror = "2"

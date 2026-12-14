@@ -1,0 +1,16 @@
+{
+  "artifact_counts": {
+    "web.bookmark": 1
+  },
+  "bookmark": {
+    "timestamp": "2024-01-02T03:04:05.123456Z",
+    "bookmark_id": "12",
+    "name": "Example bookmark",
+    "url": "https://example.test/bookmark",
+    "folder_path": ["bookmark_bar", "Bookmarks bar", "Research"],
+    "raw_date_added": 13348638245123456,
+    "table": "Bookmarks",
+    "rowid": "12",
+    "json_pointer": "/roots/bookmark_bar/children/0/children/0"
+  }
+}

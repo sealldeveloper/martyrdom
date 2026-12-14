@@ -1,0 +1,10 @@
+>>>  [Device Install (Hardware initiated) - USBSTOR\Disk&Ven_Fixture&Prod_Portable_Disk&Rev_1.00\SERIAL123&0]
+>>>  Section start 2024/01/02 03:04:05.006
+     inf: Selected driver node
+<<<  [Exit status: SUCCESS]
+<<<  Section end 2024/01/02 03:04:05.101
+
+>>>  [Device Install (Hardware initiated) - PCI\VEN_0000&DEV_0000]
+>>>  Section start 2024/01/02 04:05:06.007
+<<<  [Exit status: SUCCESS]
+<<<  Section end 2024/01/02 04:05:06.008

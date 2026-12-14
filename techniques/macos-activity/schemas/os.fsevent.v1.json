@@ -1,0 +1,41 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/os.fsevent.v1.json",
+  "title": "os.fsevent",
+  "description": "Filesystem event record with version-specific identifiers.",
+  "type": "object",
+  "required": ["path", "dls_version", "event_id", "flags"],
+  "properties": {
+    "path": {"type": "string"},
+    "dls_version": {"enum": [1, 2, 3]},
+    "event_id": {"type": "integer", "minimum": 0},
+    "flags": {"type": "integer", "minimum": 0},
+    "file_id": {"type": "integer", "minimum": 0},
+    "doc_id": {"type": "integer", "minimum": 0}
+  },
+  "additionalProperties": false,
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "dls_version": {"minimum": 2}
+        }
+      },
+      "then": {"required": ["file_id"]},
+      "else": {
+        "not": {"required": ["file_id"]}
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "dls_version": {"minimum": 3}
+        }
+      },
+      "then": {"required": ["doc_id"]},
+      "else": {
+        "not": {"required": ["doc_id"]}
+      }
+    }
+  ]
+}

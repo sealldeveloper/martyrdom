@@ -1,0 +1,30 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.embedded.extraction",
+  "name": "Embedded file extraction",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-embedded-extraction"],
+  "mode": "file",
+  "selectors": [
+    {"extension": "zip", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "tar", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "tgz", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "gz", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "docx", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "docm", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "pptx", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "pptm", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "xlsx", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "xlsm", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "7z", "caseSensitive": false, "maximumBytes": 536870912},
+    {"extension": "rar", "caseSensitive": false, "maximumBytes": 536870912}
+  ],
+  "outputs": ["file.embedded"],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 900,
+    "maxOutputMb": 256
+  }
+}

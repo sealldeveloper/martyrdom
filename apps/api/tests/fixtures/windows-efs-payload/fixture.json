@@ -1,0 +1,22 @@
+{
+  "files": {
+    "$EFS": {
+      "bytes": 424,
+      "sha256": "62315eefc70ffd5c379f64ddf0bc1863afd9d44986350d98f5a7a3cc250d12ff"
+    },
+    "encrypted-data.bin": {
+      "bytes": 512,
+      "sha256": "42cd2d4cd8e1786bb96be9833aace646e65eed69148ed9d016e159a8265a12a7"
+    },
+    "expected-plaintext.bin": {
+      "bytes": 17,
+      "sha256": "9b784816597c4032120c9dbfcd0837ce045c8c2500bf3d903e11ab923c715312"
+    },
+    "private-key.pkcs8.pem": {
+      "bytes": 1704,
+      "sha256": "a1fade90929032f4861d5041cfe0b691620780d66897b39286a1cdf69ea8d333"
+    }
+  },
+  "logicalSize": 17,
+  "thumbprintHex": "1111111111111111111111111111111111111111"
+}

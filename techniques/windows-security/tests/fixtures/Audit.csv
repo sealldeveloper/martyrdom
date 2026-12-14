@@ -1,0 +1,3 @@
+Machine Name,Policy Target,Subcategory,Subcategory GUID,Inclusion Setting,Exclusion Setting,Setting Value
+FIXTURE,Machine,Logon,{0CCE9215-69AE-11D9-BED3-505054503030},Success and Failure,,3
+FIXTURE,Machine,Process Creation,{0CCE922B-69AE-11D9-BED3-505054503030},Success,,1

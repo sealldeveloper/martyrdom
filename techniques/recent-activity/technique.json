@@ -1,0 +1,41 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.recent-activity",
+  "name": "Recent Activity",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-recent-activity"],
+  "mode": "file",
+  "selectors": [
+    {"basename":"NTUSER.DAT","pathContainsAny":["/Users/","/Documents and Settings/"],"caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"SYSTEM","pathSuffix":"/SYSTEM","caseSensitive":false,"maximumBytes":1073741824},
+    {"basename":"SOFTWARE","pathSuffix":"/SOFTWARE","caseSensitive":false,"maximumBytes":1073741824},
+    {"basenamePrefix":"$I","pathContains":"/$Recycle.Bin/","caseSensitive":false,"maximumBytes":1048576},
+    {"basename":"recently-used.xbel","pathContainsAny":["/.local/share/","/.recently-used"],"caseSensitive":false,"maximumBytes":67108864},
+    {"basename":".bash_history","pathContainsAny":["/home/","/Users/","/root/"],"caseSensitive":true,"maximumBytes":67108864},
+    {"basename":".zsh_history","pathContainsAny":["/home/","/Users/","/root/"],"caseSensitive":true,"maximumBytes":67108864},
+    {"basename":"fish_history","pathContains":"/.local/share/fish/","caseSensitive":true,"maximumBytes":67108864},
+    {"basename":"os-release","pathSuffix":"/etc/os-release","caseSensitive":true,"maximumBytes":1048576},
+    {"basename":"status","pathContains":"/var/lib/dpkg/","caseSensitive":true,"maximumBytes":268435456},
+    {"basename":"SystemVersion.plist","pathContains":"/System/Library/CoreServices/","caseSensitive":false,"maximumBytes":16777216},
+    {"basename":"Info.plist","pathContains":".app/Contents/","caseSensitive":false,"maximumBytes":16777216},
+    {"basename":"com.apple.recentitems.plist","pathContains":"/Library/Preferences/","caseSensitive":false,"maximumBytes":67108864},
+    {"extension":"webloc","pathContainsAny":["/Users/","/home/"],"caseSensitive":false,"maximumBytes":16777216},
+    {"extension":"sfl","pathContains":"/Library/Application Support/com.apple.sharedfilelist/","caseSensitive":false,"maximumBytes":67108864},
+    {"extension":"sfl2","pathContains":"/Library/Application Support/com.apple.sharedfilelist/","caseSensitive":false,"maximumBytes":67108864},
+    {"extension":"sfl3","pathContains":"/Library/Application Support/com.apple.sharedfilelist/","caseSensitive":false,"maximumBytes":67108864}
+  ],
+  "outputs": [
+    "os.deleted_item",
+    "os.installed_application",
+    "os.network_profile",
+    "os.program_execution",
+    "os.recent_document",
+    "os.recent_item",
+    "os.shell_history",
+    "os.system_info",
+    "os.usb_device"
+  ],
+  "network": false,
+  "limits": {"memoryMb":512,"timeoutSeconds":900,"maxOutputMb":256}
+}

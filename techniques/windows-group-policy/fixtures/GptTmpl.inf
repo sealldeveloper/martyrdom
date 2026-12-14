@@ -1,0 +1,10 @@
+[Unicode]
+Unicode=yes
+[System Access]
+MinimumPasswordLength = 6
+ClearTextPassword = 1
+[Registry Values]
+MACHINE\System\CurrentControlSet\Services\LanManServer\Parameters\RequireSecuritySignature=4,0
+[Version]
+signature="$CHICAGO$"
+Revision=1

@@ -1,0 +1,15 @@
+[
+  {
+    "type":"web.favicon","category":"data","timestamp":"2023-11-14T22:13:20.456Z",
+    "attributes":{
+      "url":"https://example.test/account","page_url":"https://example.test/account","icon_url":"https://example.test/favicon.ico","page_id":3,"icon_id":7,"width":32,"color":1122867,"root":true,"flags":5,"fixed_icon_url_hash":123,
+      "raw_icon_expire_ms":"1700000000123","raw_page_icon_expire_ms":"1700000000456","icon_expires_at":"2023-11-14T22:13:20.123Z","page_icon_expires_at":"2023-11-14T22:13:20.456Z","expires_at":"2023-11-14T22:13:20.456Z","data_present":true,"data_size":4,
+      "timestamps":{
+        "iconExpiry":{"raw":"1700000000123","sourceField":"moz_icons.expire_ms","epoch":"unix","unit":"milliseconds","precision":"millisecond","timezone":"UTC","normalizedUtc":"2023-11-14T22:13:20.123Z"},
+        "pageIconExpiry":{"raw":"1700000000456","sourceField":"moz_icons_to_pages.expire_ms","epoch":"unix","unit":"milliseconds","precision":"millisecond","timezone":"UTC","normalizedUtc":"2023-11-14T22:13:20.456Z"}
+      }
+    },
+    "provenance":{"table":"moz_icons+moz_icons_to_pages+moz_pages_w_icons","rowid":{"page_id":3,"icon_id":7},"schema_version":65,"columns":["moz_icons.id","moz_icons.icon_url","moz_icons.fixed_icon_url_hash","moz_icons.width","moz_icons.root","moz_icons.color","moz_icons.expire_ms","moz_icons.flags","moz_icons.data","moz_icons_to_pages.page_id","moz_icons_to_pages.icon_id","moz_icons_to_pages.expire_ms","moz_pages_w_icons.id","moz_pages_w_icons.page_url"]},
+    "sensitivity":"private"
+  }
+]
