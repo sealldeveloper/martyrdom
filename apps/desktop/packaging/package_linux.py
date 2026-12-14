@@ -109,7 +109,7 @@ def make_flatpak(bundle: Path, output: Path, version: str, arch: str, packaging:
         manifest = {
             "app-id": APP_ID,
             "runtime": "org.freedesktop.Platform",
-            "runtime-version": "24.08",
+            "runtime-version": "25.08",
             "sdk": "org.freedesktop.Sdk",
             "command": "martyrdom",
             "finish-args": [
@@ -139,7 +139,7 @@ def make_flatpak(bundle: Path, output: Path, version: str, arch: str, packaging:
         manifest_path = work / "manifest.json"
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         repository = work / "repo"
-        run("flatpak-builder", "--force-clean", f"--arch={arch}", f"--repo={repository}", work / "build", manifest_path)
+        run("flatpak-builder", "--user", "--force-clean", f"--arch={arch}", f"--repo={repository}", work / "build", manifest_path)
         run("flatpak", "build-bundle", f"--arch={arch}", repository, output, APP_ID, "stable")
         run("flatpak", "build-import-bundle", work / "verify-repo", output)
 
