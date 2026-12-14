@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::model::PluginError;
 
-pub const BUILTIN_DATABASE_NAME: &str = "postmortem-magic";
+pub const BUILTIN_DATABASE_NAME: &str = "martyrdom-magic";
 pub const BUILTIN_DATABASE_VERSION: &str = "2026.12.1";
 pub const MAX_CUSTOM_SIGNATURES: usize = 256;
 pub const MAX_PATTERN_BYTES: usize = 1_024;

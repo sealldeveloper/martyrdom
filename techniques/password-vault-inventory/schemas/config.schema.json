@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "urn:postmortem:password-vault-inventory:config:0.1.0",
+  "$id": "urn:martyrdom:password-vault-inventory:config:0.1.0",
   "title": "Password Vault Inventory configuration",
   "type": "object",
   "additionalProperties": false,

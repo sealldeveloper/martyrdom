@@ -1,4 +1,4 @@
-use postmortem_macos_activity::{CollectingSink, InputMessage, ParseConfig, parse_input};
+use martyrdom_macos_activity::{CollectingSink, InputMessage, ParseConfig, parse_input};
 use serde_json::{Map, json};
 use std::{
     path::{Path, PathBuf},
@@ -6,8 +6,8 @@ use std::{
 };
 #[test]
 fn optional_live_corpus_reports_honestly() {
-    let Some(root) = std::env::var_os("POSTMORTEM_MACOS_ACTIVITY_CORPUS").map(PathBuf::from) else {
-        eprintln!("POSTMORTEM_MACOS_ACTIVITY_CORPUS not set; live matches=0 parsed=0");
+    let Some(root) = std::env::var_os("MARTYRDOM_MACOS_ACTIVITY_CORPUS").map(PathBuf::from) else {
+        eprintln!("MARTYRDOM_MACOS_ACTIVITY_CORPUS not set; live matches=0 parsed=0");
         return;
     };
     let mut found = vec![];
@@ -42,7 +42,7 @@ fn optional_live_corpus_reports_honestly() {
     }
     eprintln!("macOS activity live parsed={parsed}");
     assert!(
-        parsed > 0 || std::env::var_os("POSTMORTEM_MACOS_ACTIVITY_ALLOW_ZERO").is_some(),
+        parsed > 0 || std::env::var_os("MARTYRDOM_MACOS_ACTIVITY_ALLOW_ZERO").is_some(),
         "configured corpus had no successfully parsed supported files"
     );
 }

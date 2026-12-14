@@ -29,7 +29,7 @@ impl ReadOnlySqlite {
     ) -> Result<Self, PluginError> {
         validate_header(&input.staged_path)?;
         let temporary = tempfile::Builder::new()
-            .prefix("postmortem-mail-sqlite-")
+            .prefix("martyrdom-mail-sqlite-")
             .tempdir()?;
         let target = temporary.path().join(database_name);
         let mut total = copy_bounded(

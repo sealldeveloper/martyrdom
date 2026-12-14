@@ -8,14 +8,14 @@ use std::{
     thread,
 };
 
-use postmortem_windows_iis::{
+use martyrdom_windows_iis::{
     Config, Input, MAX_OUTPUT, Result, VERSION, bounded_line, parse,
 };
 use serde_json::{Value, json};
 
 fn main() {
     if let Err(code) = run() {
-        eprintln!("postmortem-windows-iis: {code}");
+        eprintln!("martyrdom-windows-iis: {code}");
         std::process::exit(1);
     }
 }
@@ -83,7 +83,7 @@ fn run() -> Result<()> {
         match command.get("type").and_then(Value::as_str) {
             Some("start") if !started => {
                 started = true;
-                if command.get("protocol").and_then(Value::as_str) != Some("postmortem.plugin/v1")
+                if command.get("protocol").and_then(Value::as_str) != Some("martyrdom.plugin/v1")
                     || !command.get("run_id").is_some_and(Value::is_string)
                 {
                     frame(json!({"type":"error","code":"PROTOCOL_ERROR","message":"invalid start","recoverable":false}))?;

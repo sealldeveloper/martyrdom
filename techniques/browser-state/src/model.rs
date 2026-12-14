@@ -231,7 +231,7 @@ pub fn provenance(input: &InputMessage, source_kind: &str, json_pointer: String)
         rowid: None,
         schema_version: None,
         json_pointer: Some(json_pointer),
-        parser: "org.postmortem.browser.state".into(),
+        parser: "org.martyrdom.browser.state".into(),
         parser_version: PLUGIN_VERSION.into(),
     }
 }

@@ -1,6 +1,6 @@
 //! Navigation only: every leaf retains its exact indexed type, not a display label.
 use super::{ObservedType, groups};
-use postmortem_api::models::ArtifactDeclarationFacet;
+use martyrdom_api::models::ArtifactDeclarationFacet;
 use std::collections::BTreeMap;
 
 #[derive(Debug)]
@@ -54,6 +54,8 @@ impl Tree {
                     _ => section,
                 };
                 (&mut tree.results, category)
+            } else if kind.starts_with("memory.") {
+                (&mut tree.data, "Memory explorer")
             } else if let Some((platform, category)) = groups::platform_category(kind, platforms) {
                 tree.data.count += item.count;
                 (tree.data.subtrees.entry(platform).or_default(), category)
@@ -87,6 +89,13 @@ impl Tree {
             branch.categories.entry(category).or_default().push(Leaf {
                 kind: kind.into(),
                 name: match kind {
+                    "memory.overview" => "Dump overview".into(),
+                    "memory.process" => "Processes".into(),
+                    "memory.module" => "Kernel modules".into(),
+                    "memory.network" => "Network connections".into(),
+                    "memory.hive" => "Registry hives".into(),
+                    "memory.service" => "Services".into(),
+                    "memory.map" => "Page samples".into(),
                     "os.application_trace" => "Application traces".into(),
                     "os.ds_store_entry" => "Finder · .DS_Store".into(),
                     _ => name,

@@ -1,6 +1,6 @@
 # Android Analyzer (ALEAPP adapter)
 
-`postmortem-android-aleapp` is an isolated `postmortem.plugin/v1` worker for a separately packaged [ALEAPP](https://github.com/abrignoni/ALEAPP) executable. It runs ALEAPP against coordinator-staged Android evidence, retains the generated HTML report, normalizes bounded TSV exports into selected mobile artifact families, and converts ALEAPP's `_Timeline/tl.db` rows into `timeline.event` records.
+`martyrdom-android-aleapp` is an isolated `martyrdom.plugin/v1` worker for a separately packaged [ALEAPP](https://github.com/abrignoni/ALEAPP) executable. It runs ALEAPP against coordinator-staged Android evidence, retains the generated HTML report, normalizes bounded TSV exports into selected mobile artifact families, and converts ALEAPP's `_Timeline/tl.db` rows into `timeline.event` records.
 
 The adapter is Apache-2.0. ALEAPP is an independent MIT-licensed project and is **not vendored or downloaded by this crate**.
 
@@ -29,7 +29,7 @@ Primary references:
 The worker searches only controlled locations, in order:
 
 1. absolute `config.backendExecutable`;
-2. absolute `POSTMORTEM_ALEAPP`;
+2. absolute `MARTYRDOM_ALEAPP`;
 3. `aleapp`, `aleapp.exe`, `ALEAPP/aleapp`, or `ALEAPP/aleapp.exe` beside the worker.
 
 It never searches `PATH`. Before accepting a backend it:
@@ -59,7 +59,7 @@ All keys are optional; unknown keys fail closed.
 
 ```json
 {
-  "backendExecutable": "/opt/postmortem/aleapp",
+  "backendExecutable": "/opt/martyrdom/aleapp",
   "outputDirectory": "/case/tmp/aleapp",
   "inputType": "auto",
   "maxInputBytes": 549755813888,
@@ -134,7 +134,7 @@ The derived entry points at `index.html`; the coordinator must preserve the enti
 
 This package intentionally changes only `techniques/android-aleapp/**`. A later coordinator integration should:
 
-1. register `org.postmortem.android.aleapp` as an **opt-in** external-backend technique;
+1. register `org.martyrdom.android.aleapp` as an **opt-in** external-backend technique;
 2. package a compatible ALEAPP executable beside the worker or configure an administrator-controlled absolute path;
 3. dispatch `.zip`/`.tar` acquisitions, or stage an Android logical tree after checking indicators such as `build.prop`, `packages.xml`, or the settings database;
 4. preserve the complete report directory referenced by `aleapp_html_report`;

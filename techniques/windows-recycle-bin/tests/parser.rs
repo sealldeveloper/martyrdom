@@ -1,6 +1,6 @@
 use std::{fs, sync::{Arc, atomic::AtomicBool}};
 
-use postmortem_windows_recycle_bin::{CollectingSink, InputMessage, ParseConfig, PluginError, parse_input};
+use martyrdom_windows_recycle_bin::{CollectingSink, InputMessage, ParseConfig, PluginError, parse_input};
 use serde_json::{Map, json};
 use tempfile::tempdir;
 

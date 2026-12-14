@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-windows-recycle-bin"
+name = "martyrdom-windows-recycle-bin"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded Windows Recycle Bin metadata parser for Postmortem"
+description = "Bounded Windows Recycle Bin metadata parser for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_windows_recycle_bin"
+name = "martyrdom_windows_recycle_bin"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-windows-recycle-bin"
+name = "martyrdom-windows-recycle-bin"
 path = "src/main.rs"
 
 [dependencies]

@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.android.core",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.android.core",
   "name": "Android core artifacts",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-android-analyzer"],
+  "executable": ["martyrdom-android-analyzer"],
   "mode": "file",
   "selectors": [
     {"basename":"accounts.db","pathContainsAny":["/data/","/system/","/user_de/","/user/"],"caseSensitive":false,"maximumBytes":4294967296},

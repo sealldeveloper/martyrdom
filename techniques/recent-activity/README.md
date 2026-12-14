@@ -1,8 +1,8 @@
 # Recent Activity technique
 
-`org.postmortem.recent-activity` is Postmortem's offline, bounded equivalent of
+`org.martyrdom.recent-activity` is Martyrdom's offline, bounded equivalent of
 the operating-system and installed-program portions of Autopsy's **Recent
-Activity** ingest module. It speaks `postmortem.plugin/v1` JSONL on standard
+Activity** ingest module. It speaks `martyrdom.plugin/v1` JSONL on standard
 input/output and never writes to evidence or uses the network.
 
 Autopsy documents Recent Activity as extracting activity saved by web browsers,
@@ -19,13 +19,13 @@ downloads, bookmarks, cookies, logins, favicons, sessions, cache, storage,
 extensions, permissions, site settings, network state, and transport security
 are owned by these composable techniques:
 
-- `org.postmortem.browser.chromium`
-- `org.postmortem.browser.firefox`
-- `org.postmortem.browser.safari`
-- `org.postmortem.browser.cache`
-- `org.postmortem.browser.storage`
-- `org.postmortem.browser.extensions`
-- `org.postmortem.browser.state`
+- `org.martyrdom.browser.chromium`
+- `org.martyrdom.browser.firefox`
+- `org.martyrdom.browser.safari`
+- `org.martyrdom.browser.cache`
+- `org.martyrdom.browser.storage`
+- `org.martyrdom.browser.extensions`
+- `org.martyrdom.browser.state`
 
 A coordinator wishing to offer an “Autopsy Recent Activity” profile should
 schedule this technique alongside the applicable browser techniques and join

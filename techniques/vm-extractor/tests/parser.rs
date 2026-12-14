@@ -4,7 +4,7 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
-use postmortem_vm_extractor::{
+use martyrdom_vm_extractor::{
     CollectingSink, InputMessage, ParseConfig, PluginError, parse_input,
 };
 use serde_json::{Map, Value};

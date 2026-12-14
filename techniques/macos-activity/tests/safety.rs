@@ -1,4 +1,4 @@
-use postmortem_macos_activity::{
+use martyrdom_macos_activity::{
     CollectingSink, InputMessage, ParseConfig, PluginError, parse_input,
 };
 use rusqlite::Connection;

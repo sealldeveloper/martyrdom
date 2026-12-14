@@ -27,8 +27,8 @@ root = Path.cwd()
 manifest = json.loads((root / "technique.json").read_text())
 manifest_schema = json.loads((root.parent / "manifest.schema.json").read_text())
 jsonschema.Draft202012Validator(manifest_schema).validate(manifest)
-assert manifest["id"] == "org.postmortem.windows.download-origin"
-assert manifest["executable"] == ["postmortem-windows-download-origin"]
+assert manifest["id"] == "org.martyrdom.windows.download-origin"
+assert manifest["executable"] == ["martyrdom-windows-download-origin"]
 assert manifest["outputs"] == ["os.download_origin"]
 assert manifest["network"] is False
 selectors = json.dumps(manifest["selectors"])
@@ -42,7 +42,7 @@ tmp_out="$(mktemp)"
 trap 'rm -f "$tmp_in" "$tmp_out"' EXIT
 python3 - "$root/fixtures/payload.exe.Zone.Identifier" >"$tmp_in" <<'PY'
 import json, sys
-print(json.dumps({"type":"start","protocol":"postmortem.plugin/v1","run_id":"release-validation","config":{}}))
+print(json.dumps({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"release-validation","config":{}}))
 print(json.dumps({
     "type":"input",
     "input_id":"fixture",
@@ -65,7 +65,7 @@ print(json.dumps({
 print(json.dumps({"type":"finish"}))
 PY
 
-target/release/postmortem-windows-download-origin <"$tmp_in" >"$tmp_out"
+target/release/martyrdom-windows-download-origin <"$tmp_in" >"$tmp_out"
 python3 - "$tmp_out" "$root/schemas/os.download_origin.v1.json" "$root/expected/synthetic-release-validation.json" <<'PY'
 import json, sys
 import jsonschema
@@ -97,7 +97,7 @@ assert artifact["attributes"]["referrerUrl"]["rawValueEmitted"] is False
 print("validated release binary, artifact schema, parent relationship, timestamps, and URL secret redaction")
 PY
 
-corpus="${POSTMORTEM_WINDOWS_CORPUS:-/tmp/postmortem-windows-corpus}"
+corpus="${MARTYRDOM_WINDOWS_CORPUS:-/tmp/martyrdom-windows-corpus}"
 if [[ -f "$corpus/manifest.json" ]]; then
     python3 - "$corpus/manifest.json" "$root/expected/e01-release-validation.json" <<'PY'
 import json, sys

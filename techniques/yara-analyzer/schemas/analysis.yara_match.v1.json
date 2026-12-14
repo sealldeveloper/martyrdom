@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/analysis.yara_match.v1.json",
+  "$id": "https://martyrdom.local/schemas/analysis.yara_match.v1.json",
   "title": "YARA rule match",
   "type": "object",
   "additionalProperties": false,
@@ -65,7 +65,7 @@
       "properties": {
         "source": {"type": "string"},
         "source_object_id": {},
-        "parser": {"const": "org.postmortem.yara.analyzer"},
+        "parser": {"const": "org.martyrdom.yara.analyzer"},
         "parser_version": {"type": "string"}
       }
     },

@@ -6,7 +6,7 @@ use std::{
 };
 
 use chrono::{Duration, SecondsFormat, Utc};
-use postmortem_outbox::{AnalyticsReceipt, ControlApply, EventPayload, OutboxError};
+use martyrdom_outbox::{AnalyticsReceipt, ControlApply, EventPayload, OutboxError};
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde_json::Value;
 
@@ -493,7 +493,7 @@ impl ControlStore for SqliteControlStore {
         connection.execute_batch(SCHEMA)?;
         self.migrate(&connection)?;
         drop(connection);
-        postmortem_outbox::ControlStore::new(&self.path)
+        martyrdom_outbox::ControlStore::new(&self.path)
             .initialize()
             .map_err(outbox_app_error)?;
         Ok(())
@@ -1034,7 +1034,7 @@ impl ControlStore for SqliteControlStore {
                 "file-batch receipt does not match the target ingest job".into(),
             ));
         }
-        let outbox = postmortem_outbox::ControlStore::new(&self.path);
+        let outbox = martyrdom_outbox::ControlStore::new(&self.path);
         let created_at = now();
         outbox
             .apply_receipt_with_hooks(
@@ -1693,7 +1693,7 @@ fn outbox_app_error(error: OutboxError) -> AppError {
 
 impl SqliteControlStore {
     pub(crate) fn initialize_deletions(&self) -> AppResult<()> {
-        postmortem_outbox::ControlStore::new(&self.path)
+        martyrdom_outbox::ControlStore::new(&self.path)
             .initialize()
             .map_err(|_| AppError::Internal("outbox initialization failed".into()))?;
         self.connect()?.execute_batch("CREATE TABLE IF NOT EXISTS deletion_intents(

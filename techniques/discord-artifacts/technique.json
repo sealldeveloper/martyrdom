@@ -1,9 +1,9 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.chat.discord",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.chat.discord",
   "name": "Discord offline data-package chat artifacts",
   "version": "0.1.0", "license": "Apache-2.0",
-  "executable": ["postmortem-discord-artifacts"], "mode": "file",
+  "executable": ["martyrdom-discord-artifacts"], "mode": "file",
   "selectors": [
     {"basename":"channel.json","sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":true,"maximumBytes":33554432},
     {"basename":"messages.json","sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":true,"maximumBytes":33554432},

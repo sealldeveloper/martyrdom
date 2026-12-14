@@ -1,6 +1,6 @@
 use std::{collections::BTreeSet, path::{Path, PathBuf}, sync::{Arc, atomic::AtomicBool}};
 
-use postmortem_windows_devices::{CollectingSink, DeviceRun, InputMessage, ParseConfig};
+use martyrdom_windows_devices::{CollectingSink, DeviceRun, InputMessage, ParseConfig};
 use serde_json::{Map, Value};
 
 fn input(id: &str, path: PathBuf, basename: &str, source: &str, companions: Vec<PathBuf>) -> InputMessage {
@@ -18,7 +18,7 @@ fn input(id: &str, path: PathBuf, basename: &str, source: &str, companions: Vec<
 
 #[test]
 fn validates_prepared_read_only_windows_corpus_when_available() {
-    let root = std::env::var_os("POSTMORTEM_WINDOWS_REGISTRY_CORPUS")
+    let root = std::env::var_os("MARTYRDOM_WINDOWS_REGISTRY_CORPUS")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp/jimmy-registry-readonly"));
     let system = root.join("SYSTEM");

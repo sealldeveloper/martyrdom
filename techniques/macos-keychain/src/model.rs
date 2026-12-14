@@ -3,7 +3,7 @@ use serde_json::{Map, Value};
 use std::{collections::BTreeMap, path::PathBuf};
 use thiserror::Error;
 
-pub const PLUGIN_ID: &str = "org.postmortem.macos.keychain";
+pub const PLUGIN_ID: &str = "org.martyrdom.macos.keychain";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const SCHEMA_VERSION: &str = "1";
 const HARD_MAX_INPUT: u64 = 4 * 1024 * 1024 * 1024;

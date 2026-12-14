@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 #[test]
 fn jsonl_protocol_streams_normalized_email_without_payload_leakage() {
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sample.eml");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-email-parser"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-email-parser"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -19,7 +19,7 @@ fn jsonl_protocol_streams_normalized_email_without_payload_leakage() {
     for frame in [
         json!({
             "type":"start",
-            "protocol":"postmortem.plugin/v1",
+            "protocol":"martyrdom.plugin/v1",
             "run_id":"protocol-test",
             "config":{"maxArtifacts":100,"maxBodyChars":4096}
         }),

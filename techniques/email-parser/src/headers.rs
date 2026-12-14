@@ -14,7 +14,7 @@ use thiserror::Error;
 
 use crate::InputMessage;
 
-pub const HEADER_PLUGIN_ID: &str = "org.postmortem.email.headers";
+pub const HEADER_PLUGIN_ID: &str = "org.martyrdom.email.headers";
 pub const HEADER_PROTOCOL_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_HEADER_SOURCE_BYTES: u64 = 256 * 1024 * 1024;
 pub const MAX_HEADER_BYTES: usize = 65536;

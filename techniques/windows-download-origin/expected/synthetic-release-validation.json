@@ -1,7 +1,7 @@
 {
   "fixture": "fixtures/payload.exe.Zone.Identifier",
-  "techniqueId": "org.postmortem.windows.download-origin",
-  "executable": "postmortem-windows-download-origin",
+  "techniqueId": "org.martyrdom.windows.download-origin",
+  "executable": "martyrdom-windows-download-origin",
   "artifacts": 1,
   "artifactTypes": {
     "os.download_origin": 1

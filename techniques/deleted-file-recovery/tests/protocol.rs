@@ -4,14 +4,14 @@ use serde_json::Value;
 
 #[test]
 fn protocol_advertises_fail_closed_coordinator_boundary() {
-    let binary = env!("CARGO_BIN_EXE_postmortem-deleted-file-recovery");
+    let binary = env!("CARGO_BIN_EXE_martyrdom-deleted-file-recovery");
     let mut child = Command::new(binary)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
-    writeln!(stdin, "{{\"type\":\"start\",\"protocol\":\"postmortem.plugin/v1\",\"run_id\":\"run-1\",\"config\":{{}}}}").unwrap();
+    writeln!(stdin, "{{\"type\":\"start\",\"protocol\":\"martyrdom.plugin/v1\",\"run_id\":\"run-1\",\"config\":{{}}}}").unwrap();
     writeln!(stdin, "{{\"type\":\"input\",\"input_id\":\"source-1\",\"staged_path\":\"/not/opened/image.img\"}}").unwrap();
     writeln!(stdin, "{{\"type\":\"finish\"}}").unwrap();
     drop(stdin);

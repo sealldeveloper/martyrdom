@@ -1,6 +1,6 @@
 # Windows Thumbnail Cache technique
 
-`org.postmortem.windows.thumbcache` is a read-only `postmortem.plugin/v1`
+`org.martyrdom.windows.thumbcache` is a read-only `martyrdom.plugin/v1`
 file technique for Windows Explorer `thumbcache_*.db` databases. It emits one
 `media.thumbnail_cache_entry` artifact per allocated cache entry and marks the
 row with `semantic_type: os.thumbnail_cache` and
@@ -79,7 +79,7 @@ bytes, and sets `materialization: metadata_only` and
 
 A future coordinator change must explicitly:
 
-1. allow `org.postmortem.windows.thumbcache` to receive a fresh private output
+1. allow `org.martyrdom.windows.thumbcache` to receive a fresh private output
    root;
 2. accept a dedicated relationship such as `thumbnail_cache_preview`;
 3. containment-, symlink-, size-, count-, SHA-256-, and source-byte-range-
@@ -95,7 +95,7 @@ materialized.
 ## Protocol
 
 ```json
-{"type":"start","protocol":"postmortem.plugin/v1","run_id":"run-1","config":{}}
+{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"run-1","config":{}}
 {"type":"input","input_id":"cache-1","staged_path":"/staging/thumbcache_256.db","metadata":{"source_path":"/Users/Alex/AppData/Local/Microsoft/Windows/Explorer/thumbcache_256.db"}}
 {"type":"finish"}
 ```
@@ -107,7 +107,7 @@ coordinator contract.
 ## Tests and validation
 
 ```sh
-python3 ../../scripts/techniques.py validate org.postmortem.windows.thumbcache
+python3 ../../scripts/techniques.py validate org.martyrdom.windows.thumbcache
 cargo fmt --check
 cargo test --all-targets
 cargo clippy --all-targets -- -D warnings
@@ -119,6 +119,6 @@ modern entries, BMP/PNG/JPEG validation, an opaque payload, empty entries,
 exact offsets, truncation at every byte, cancellation, limits, index skipping,
 protocol errors, taxonomy, and the absence of derived-file frames. The optional
 read-only live-corpus test validates the prepared E01 cache set at
-`/tmp/postmortem-windows-corpus` (or `POSTMORTEM_WINDOWS_CORPUS`). The known
+`/tmp/martyrdom-windows-corpus` (or `MARTYRDOM_WINDOWS_CORPUS`). The known
 corpus contains 201 allocated entries: 139 empty, 42 BMP, 10 PNG, and 10 JPEG;
 all 62 raster payloads pass bounded structural validation.

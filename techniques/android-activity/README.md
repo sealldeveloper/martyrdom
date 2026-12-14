@@ -1,6 +1,6 @@
 # Android system activity
 
-`org.postmortem.android.activity` is an opt-in, file-mode Postmortem technique for high-value Android activity that is not emitted by the core Android account, communications, package-install, Wi-Fi, browser, or location parser.
+`org.martyrdom.android.activity` is an opt-in, file-mode Martyrdom technique for high-value Android activity that is not emitted by the core Android account, communications, package-install, Wi-Fi, browser, or location parser.
 
 ## Inputs and outputs
 
@@ -22,7 +22,7 @@ Inputs, directory fan-out, artifact count, output bytes, text size, and protocol
 ## Protocol example
 
 ```json
-{"type":"start","protocol":"postmortem.plugin/v1","run_id":"example","config":{"maxArtifacts":10000}}
+{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"example","config":{"maxArtifacts":10000}}
 {"type":"input","input_id":"usage","staged_path":"/staging/package-usage.list","metadata":{"source_path":"data/system/package-usage.list"}}
 {"type":"finish"}
 ```

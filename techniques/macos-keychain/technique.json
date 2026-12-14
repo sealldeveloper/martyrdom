@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.macos.keychain",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.macos.keychain",
   "name": "macOS Keychain Inventory",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-macos-keychain"],
+  "executable": ["martyrdom-macos-keychain"],
   "mode": "file",
   "selectors": [
     {"basename":"keychain-2.db","pathContains":"/Library/Keychains/","caseSensitive":false,"maximumBytes":1073741824},

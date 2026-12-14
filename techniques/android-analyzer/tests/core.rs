@@ -6,7 +6,7 @@ use std::{
     },
 };
 
-use postmortem_android_analyzer::{
+use martyrdom_android_analyzer::{
     CollectingSink, InputMessage, ParseConfig, PluginError, parse_input,
 };
 use rusqlite::Connection;

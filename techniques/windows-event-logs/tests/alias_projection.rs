@@ -1,6 +1,6 @@
 use std::{hash::{Hash, Hasher}, hint::black_box, path::PathBuf, time::Instant};
 
-use postmortem_windows_event_logs::{InputMessage, ParseConfig, normalize_record};
+use martyrdom_windows_event_logs::{InputMessage, ParseConfig, normalize_record};
 use serde_json::{Map, Value, json};
 
 fn input() -> InputMessage {

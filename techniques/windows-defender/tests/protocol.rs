@@ -6,7 +6,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
 }
 
 fn run(messages: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-windows-defender"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-windows-defender"))
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     {
         let stdin = child.stdin.as_mut().unwrap();
@@ -24,7 +24,7 @@ fn run(messages: &[Value]) -> Vec<Value> {
 #[test]
 fn protocol_emits_ready_artifacts_progress_and_complete() {
     let frames = run(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"fixture","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"fixture","config":{}}),
         json!({"type":"input","input_id":"log","object_id":"object-1","staged_path":fixture("MPLog-20250102-030405.log"),"metadata":{"source_path":"C:/ProgramData/Microsoft/Windows Defender/Support/MPLog-20250102-030405.log"}}),
         json!({"type":"finish"}),
     ]);
@@ -37,13 +37,13 @@ fn protocol_emits_ready_artifacts_progress_and_complete() {
 #[test]
 fn invalid_config_and_wrong_path_return_structured_errors() {
     let invalid = run(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"bad","config":{"maxRecords":0}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"bad","config":{"maxRecords":0}}),
         json!({"type":"finish"}),
     ]);
     assert_eq!(invalid[0]["code"], "INVALID_CONFIG");
 
     let unsupported = run(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"bad-path","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"bad-path","config":{}}),
         json!({"type":"input","input_id":"log","staged_path":fixture("MPLog-20250102-030405.log"),"metadata":{"source_path":"C:/Temp/MPLog-20250102-030405.log"}}),
         json!({"type":"finish"}),
     ]);

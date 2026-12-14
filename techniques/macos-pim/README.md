@@ -1,6 +1,6 @@
 # macOS personal information and app metadata technique
 
-`org.postmortem.macos.pim` is a bounded file-mode parser for the macOS personal information and app metadata SQLite stores.
+`org.martyrdom.macos.pim` is a bounded file-mode parser for the macOS personal information and app metadata SQLite stores.
 
 ## Recognized evidence
 
@@ -76,7 +76,7 @@ Hard caps are enforced by `ParseConfig`.
 ## Protocol example
 
 ```jsonl
-{"type":"start","protocol":"postmortem.plugin/v1","run_id":"example","config":{}}
+{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"example","config":{}}
 {"type":"input","input_id":"contacts","staged_path":"/staging/AddressBook-v22.abcddb","companions":["/staging/AddressBook-v22.abcddb-wal"],"metadata":{"source_path":"/Users/student/Library/Application Support/AddressBook/AddressBook-v22.abcddb"}}
 {"type":"finish"}
 ```

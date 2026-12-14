@@ -1,7 +1,7 @@
 # Windows Execution and Persistence
 
-`org.postmortem.windows.execution` is a read-only, bounded
-`postmortem.plugin/v1` parser for Windows execution-supporting evidence,
+`org.martyrdom.windows.execution` is a read-only, bounded
+`martyrdom.plugin/v1` parser for Windows execution-supporting evidence,
 persistence configuration, and application MRUs. It covers the Autopsy /
 RegRipper-style sources that are not owned by the Recent Activity technique.
 It never executes a referenced command, expands environment variables, opens a
@@ -200,11 +200,11 @@ The protocol tests assert that emitted types are declared by the manifest,
 source object IDs survive serialization, invalid limits fail closed, and
 cancellation produces a structured error. When the prepared read-only corpus
 exists at `/tmp/jimmy-registry-readonly` (or the directory named by
-`POSTMORTEM_WINDOWS_REGISTRY_CORPUS`), `tests/live_corpus.rs` also verifies
+`MARTYRDOM_WINDOWS_REGISTRY_CORPUS`), `tests/live_corpus.rs` also verifies
 service extraction and that every Shimcache presence row remains
 `execution_claim=false`; it skips when the corpus is absent. A directory of
 read-only task files staged from an image can be supplied through
-`POSTMORTEM_WINDOWS_TASK_CORPUS` (default `/tmp/postmortem-windows-corpus`).
+`MARTYRDOM_WINDOWS_TASK_CORPUS` (default `/tmp/martyrdom-windows-corpus`).
 When `manifest.json` is present, only entries whose original path is under
 `Windows/System32/Tasks` are selected, so unrelated corpus files are never fed
 to this parser. `tests/live_tasks.rs` verifies no-extension UTF-16 task parsing,

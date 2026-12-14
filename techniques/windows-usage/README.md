@@ -1,11 +1,11 @@
 # Windows Resource Usage and Timeline
 
-`org.postmortem.windows.usage` is a bounded, cancellable, file-mode Postmortem technique. The executable is `postmortem-windows-usage`. It covers the underlying Windows Server User Access Logging (SUM), SRUM and Windows Timeline evidence classes exposed by Autopsy 4.23, without claiming parity with every Autopsy-derived inference or black-box module field.
+`org.martyrdom.windows.usage` is a bounded, cancellable, file-mode Martyrdom technique. The executable is `martyrdom-windows-usage`. It covers the underlying Windows Server User Access Logging (SUM), SRUM and Windows Timeline evidence classes exposed by Autopsy 4.23, without claiming parity with every Autopsy-derived inference or black-box module field.
 
 ## Evidence covered
 
 - `ActivitiesCache.db` is parsed directly with SQLite opened read-only and `query_only=ON`. The database and recognized `-wal`/`-shm` companions are first copied with cancellation and byte bounds into a private temporary directory, so SQLite never writes beside staged evidence. Recognized `Activity` and `ActivityOperation` rows produce `os.timeline_activity`.
-- `SRUDB.dat` is an ESE database. The Rust process deliberately does **not** guess at ESE pages. It uses a separately installed, capability-probed `postmortem-libesedb-adapter` and accepts only its bounded JSONL export. Supported SRUM rows produce `os.application_usage`, `os.resource_usage`, and `os.network_usage`.
+- `SRUDB.dat` is an ESE database. The Rust process deliberately does **not** guess at ESE pages. It uses a separately installed, capability-probed `martyrdom-libesedb-adapter` and accepts only its bounded JSONL export. Supported SRUM rows produce `os.application_usage`, `os.resource_usage`, and `os.network_usage`.
 
 - `Windows/System32/LogFiles/SUM/*.mdb` (including Current and archived databases) uses the same offline ESE adapter and `srumAdapterPath` configuration, byte/row/artifact limits, timeout and cancellation. Preserve the original directory in `source_path` or `sourcePath` when staging. Arbitrary standalone MDBs are not selected.
 
@@ -20,8 +20,8 @@ No ESE backend is bundled. If the adapter is absent, cannot attest libesedb read
 The adapter path is selected, in order, from:
 
 1. start configuration `srumAdapterPath`;
-2. `POSTMORTEM_LIBESEDB_ADAPTER`;
-3. `postmortem-libesedb-adapter` on `PATH`.
+2. `MARTYRDOM_LIBESEDB_ADAPTER`;
+3. `martyrdom-libesedb-adapter` on `PATH`.
 
 The process is launched directly (never through a shell), receives fixed arguments, has proxy environment variables removed, and is killed on cancellation or timeout. It must be a trusted local adapter. The technique cannot independently prove OS-level network isolation of a child process, so orchestration must retain the manifest's `network: false` sandbox.
 
@@ -30,14 +30,14 @@ The process is launched directly (never through a shell), receives fixed argumen
 Capability probe:
 
 ```text
-postmortem-libesedb-adapter probe --protocol postmortem.libesedb-adapter/v1
+martyrdom-libesedb-adapter probe --protocol martyrdom.libesedb-adapter/v1
 ```
 
 The sole stdout JSON value must contain:
 
 ```json
 {
-  "protocol": "postmortem.libesedb-adapter/v1",
+  "protocol": "martyrdom.libesedb-adapter/v1",
   "backend": "libesedb",
   "backendVersion": "20240420",
   "capabilities": ["export-jsonl-v1"],
@@ -48,8 +48,8 @@ The sole stdout JSON value must contain:
 Export:
 
 ```text
-postmortem-libesedb-adapter export \
-  --protocol postmortem.libesedb-adapter/v1 \
+martyrdom-libesedb-adapter export \
+  --protocol martyrdom.libesedb-adapter/v1 \
   --input /staged/SRUDB.dat \
   --output /private-temp/srum.jsonl \
   --max-records 1000000
@@ -105,4 +105,4 @@ Configuration keys are `maxInputBytes`, `maxAdapterOutputBytes`, `maxArtifacts`,
 ./release-validate.sh
 ```
 
-Set `POSTMORTEM_WINDOWS_USAGE_CORPUS` to a directory containing extracted `SRUDB.dat`, `Windows/System32/LogFiles/SUM/*.mdb` and/or `ActivitiesCache.db` files for optional live-corpus parsing. The test reports zero matches honestly and skips when no corpus is configured. E01 mounting/extraction is outside this file-mode technique.
+Set `MARTYRDOM_WINDOWS_USAGE_CORPUS` to a directory containing extracted `SRUDB.dat`, `Windows/System32/LogFiles/SUM/*.mdb` and/or `ActivitiesCache.db` files for optional live-corpus parsing. The test reports zero matches honestly and skips when no corpus is configured. E01 mounting/extraction is outside this file-mode technique.

@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/network.interface/v1.json",
-  "title": "Postmortem macOS network.interface artifact v1",
+  "$id": "https://martyrdom.local/schemas/network.interface/v1.json",
+  "title": "Martyrdom macOS network.interface artifact v1",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -57,7 +57,7 @@
         },
         "sourceObjectId": {},
         "parser": {
-          "const": "org.postmortem.macos.system"
+          "const": "org.martyrdom.macos.system"
         },
         "parserVersion": {
           "type": "string",

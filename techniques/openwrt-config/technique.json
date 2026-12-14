@@ -1,10 +1,10 @@
 {
-  "protocol":"postmortem.plugin/v1",
-  "id":"org.postmortem.linux.openwrt",
+  "protocol":"martyrdom.plugin/v1",
+  "id":"org.martyrdom.linux.openwrt",
   "name":"OpenWrt router configuration and packages",
   "version":"0.1.0",
   "license":"Apache-2.0",
-  "executable":["postmortem-openwrt-config"],
+  "executable":["martyrdom-openwrt-config"],
   "mode":"file",
   "selectors":[
     {"basename":"network","pathContains":"/etc/config/","maximumBytes":1048576},

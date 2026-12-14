@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.file.type",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.file.type",
   "name": "File type identification",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-file-type"],
+  "executable": ["martyrdom-file-type"],
   "mode": "file",
   "selectors": [
     {

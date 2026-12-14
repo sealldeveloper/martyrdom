@@ -11,7 +11,7 @@ Contents/Resources/techniques and a minimal Contents/Info.plist.
 
 Only manifests and their named worker binaries are copied; no API/web server,
 source code, optional external backends, installer, signatures or dependencies.
-The staged resources are audited, not executed. Build all 75 worker binaries for
+The staged resources are audited, not executed. Build all 77 worker binaries for
 *the selected OS and architecture* beforehand. No cross-OS runtime claim is made.
 Source identities/content are checked across copying, but this command assumes
 trusted inputs and an output parent not concurrently writable by adversaries;
@@ -35,10 +35,10 @@ import tempfile
 
 import audit_release_resources as auditor
 
-EXPECTED_WORKERS = 75
+EXPECTED_WORKERS = 77
 GUI_NAME = "martyrdom-desktop"
 # These are never workers, even if a malformed catalog names one.
-FORBIDDEN_PROGRAMS = {"martyrdom-desktop", "martyrdom-api", "postmortem-api", "postmortem-web", "martyrdom-web"}
+FORBIDDEN_PROGRAMS = {"martyrdom-desktop", "martyrdom-api", "martyrdom-web"}
 
 
 class PackagingError(ValueError):
@@ -167,7 +167,7 @@ def collect(catalog: Path, workers: Path, platform: str, expected_workers: int) 
         if data["id"] == auditor.EXAMPLE_ID:
             continue  # Explicit example manifest is never examiner-facing.
         program = data["executable"][0]
-        if not program.startswith("postmortem-") or program.casefold().removesuffix(".exe") in FORBIDDEN_PROGRAMS:
+        if not program.startswith("martyrdom-") or program.casefold().removesuffix(".exe") in FORBIDDEN_PROGRAMS:
             raise PackagingError(f"not a technique worker executable: {program}")
         filename = worker_filename(program, platform)
         if filename.casefold() in seen_files or filename.casefold() == (GUI_NAME + (".exe" if platform == "windows" else "")).casefold():
@@ -263,7 +263,7 @@ def stage(app_binary: Path | str, catalog_root: Path | str, worker_root: Path | 
             (scratch / "Contents").mkdir()
             info = {
                 "CFBundleExecutable": GUI_NAME,
-                "CFBundleIdentifier": "org.postmortem.martyrdom-desktop",
+                "CFBundleIdentifier": "org.martyrdom.martyrdom-desktop",
                 "CFBundleName": "Martyrdom",
                 "CFBundleDisplayName": "Martyrdom",
                 "CFBundlePackageType": "APPL",
@@ -318,7 +318,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--output", required=True, type=Path, help="new distribution directory (new .app on macOS)")
     parser.add_argument("--platform", required=True, choices=("linux", "windows", "macos"))
     parser.add_argument("--expected-workers", type=int, default=EXPECTED_WORKERS,
-                        help="required count; default 75, override only with --fixture-catalog")
+                        help=f"required count; default {EXPECTED_WORKERS}, override only with --fixture-catalog")
     parser.add_argument("--fixture-catalog", action="store_true", help="mark non-production synthetic catalog staging")
     args = parser.parse_args(argv)
     try:

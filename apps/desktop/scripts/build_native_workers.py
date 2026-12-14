@@ -147,7 +147,7 @@ def inventory(catalog_root: Path | str, expected_workers: int = EXPECTED_WORKERS
         if len(data["executable"]) != 1:
             raise BuildError(f"worker manifest must name exactly one executable: {manifest}")
         program = data["executable"][0]
-        if (re.fullmatch(r"postmortem-[a-z0-9]+(?:-[a-z0-9]+)*", program) is None or
+        if (re.fullmatch(r"martyrdom-[a-z0-9]+(?:-[a-z0-9]+)*", program) is None or
             program.casefold() in packaging.FORBIDDEN_PROGRAMS):
             raise BuildError(f"not a technique-worker executable: {program}")
         # Manifest names are portable basenames, and Windows set_extension may
@@ -300,7 +300,7 @@ def build(catalog_root: Path | str, output: Path | str, platform: str, target: s
             "workers": records, "runnable_verified": False, "releasable": False,
             "runtime_configuration_required": [
                 "Stage this worker directory with package_native_release.py, beside the desktop executable.",
-                "Verify the native GUI selects workers beside its executable and POSTMORTEM_TECHNIQUE_BIN_DIR does not redirect lookup elsewhere.",
+                "Verify the native GUI selects workers beside its executable and MARTYRDOM_TECHNIQUE_BIN_DIR does not redirect lookup elsewhere.",
                 "The native GUI auto-discovers its packaged catalog; verify its installed first-choice catalog path and prevent conflicting development-root overrides.",
             ],
             "note": "Build and binary header verified only; transitive path-dependency sources and non-source assets are not fully inventoried. Technique runtime, optional backends, GUI integration, dependency bundling and OS parity are unverified.",

@@ -16,13 +16,13 @@ use axum::{
     http::{Method, Request, StatusCode},
 };
 use http_body_util::BodyExt;
-use postmortem_api::{AppState, Config, router};
+use martyrdom_api::{AppState, Config, router};
 use serde_json::{Value, json};
 use tempfile::tempdir;
 use tokio::time::{Instant, timeout};
 use tower::ServiceExt;
 
-const BIN_ENV: &str = "POSTMORTEM_OFFLINE_MODULE_BIN_DIR";
+const BIN_ENV: &str = "MARTYRDOM_OFFLINE_MODULE_BIN_DIR";
 const FORBIDDEN: [&str; 5] = [
     "FAKE_TOKEN_SENTINEL",
     "FAKE_PASSWORD_SENTINEL",
@@ -51,9 +51,9 @@ struct Module {
 const MODULES: [Module; 6] = [
     Module {
         service: "slack",
-        id: "org.postmortem.chat.slack",
+        id: "org.martyrdom.chat.slack",
         package: "slack-artifacts",
-        binary: "postmortem-slack-artifacts",
+        binary: "martyrdom-slack-artifacts",
         inputs: 17,
         messages: 18, // One ordinary post + one deleted previous version, then 16 singles.
         stores: 17,
@@ -61,9 +61,9 @@ const MODULES: [Module; 6] = [
     },
     Module {
         service: "signal",
-        id: "org.postmortem.chat.signal",
+        id: "org.martyrdom.chat.signal",
         package: "signal-artifacts",
-        binary: "postmortem-signal-artifacts",
+        binary: "martyrdom-signal-artifacts",
         inputs: 1,
         messages: 1,
         stores: 1,
@@ -71,9 +71,9 @@ const MODULES: [Module; 6] = [
     },
     Module {
         service: "telegram",
-        id: "org.postmortem.chat.telegram",
+        id: "org.martyrdom.chat.telegram",
         package: "telegram-artifacts",
-        binary: "postmortem-telegram-artifacts",
+        binary: "martyrdom-telegram-artifacts",
         inputs: 1,
         messages: 1,
         stores: 1,
@@ -81,9 +81,9 @@ const MODULES: [Module; 6] = [
     },
     Module {
         service: "discord",
-        id: "org.postmortem.chat.discord",
+        id: "org.martyrdom.chat.discord",
         package: "discord-artifacts",
-        binary: "postmortem-discord-artifacts",
+        binary: "martyrdom-discord-artifacts",
         inputs: 2,
         messages: 1,
         stores: 2,
@@ -91,9 +91,9 @@ const MODULES: [Module; 6] = [
     },
     Module {
         service: "teams",
-        id: "org.postmortem.chat.teams",
+        id: "org.martyrdom.chat.teams",
         package: "teams-artifacts",
-        binary: "postmortem-teams-artifacts",
+        binary: "martyrdom-teams-artifacts",
         inputs: 1,
         messages: 1,
         stores: 1,
@@ -101,9 +101,9 @@ const MODULES: [Module; 6] = [
     },
     Module {
         service: "passwordvault",
-        id: "org.postmortem.password.vault-inventory",
+        id: "org.martyrdom.password.vault-inventory",
         package: "password-vault-inventory",
-        binary: "postmortem-password-vault-inventory",
+        binary: "martyrdom-password-vault-inventory",
         inputs: 1,
         messages: 0,
         stores: 0,
@@ -303,7 +303,7 @@ fn make_fixture(root: &Path, module: &Module) -> Fixture {
     match module.service {
         "slack" => {
             write_fixture(&mut fixture, "general/2023-11-14.json", include_bytes!(
-                "../../../crates/postmortem-chat-forensics/tests/fixtures/slack-messages.json"
+                "../../../crates/martyrdom-chat-forensics/tests/fixtures/slack-messages.json"
             ));
             for day in 15..=30 {
                 write_json(&mut fixture, &format!("general/2023-11-{day:02}.json"), json!([{
@@ -333,7 +333,7 @@ fn make_fixture(root: &Path, module: &Module) -> Fixture {
         })),
         "discord" => {
             write_fixture(&mut fixture, "messages/c9007199254740991/messages.csv", include_bytes!(
-                "../../../crates/postmortem-chat-forensics/tests/fixtures/discord-messages.csv"
+                "../../../crates/martyrdom-chat-forensics/tests/fixtures/discord-messages.csv"
             ));
             write_json(&mut fixture, "messages/c9007199254740991/channel.json", json!({
                 "id": "9007199254740991", "type": "DM", "name": "Synthetic DM",
@@ -560,14 +560,14 @@ fn assert_artifacts(module: &Module, admission: &Admission, fixture: &Fixture, a
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-#[ignore = "requires all six real executables in POSTMORTEM_OFFLINE_MODULE_BIN_DIR; synthetic offline acceptance only"]
+#[ignore = "requires all six real executables in MARTYRDOM_OFFLINE_MODULE_BIN_DIR; synthetic offline acceptance only"]
 async fn offline_modules_run_through_coordinator() {
     // Explicit invocation MUST fail, rather than quietly skipping, if setup is
     // incomplete. Never mutate PATH or any process-global environment variable.
     let supplied = std::env::var_os(BIN_ENV).filter(|value| !value.is_empty())
-        .expect("set POSTMORTEM_OFFLINE_MODULE_BIN_DIR to a private directory containing all six built executables");
+        .expect("set MARTYRDOM_OFFLINE_MODULE_BIN_DIR to a private directory containing all six built executables");
     let binary_dir = PathBuf::from(supplied).canonicalize()
-        .expect("POSTMORTEM_OFFLINE_MODULE_BIN_DIR must exist");
+        .expect("MARTYRDOM_OFFLINE_MODULE_BIN_DIR must exist");
     assert!(binary_dir.is_dir(), "offline worker binary directory is required");
     let repo = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..").canonicalize().unwrap();
     for module in &MODULES {

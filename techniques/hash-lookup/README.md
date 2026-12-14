@@ -1,6 +1,6 @@
 # Hash lookup technique
 
-`org.postmortem.hash.lookup` is a read-only `postmortem.plugin/v1` worker for streaming file hashes and known-file classification. It follows the examiner-facing behavior of Autopsy 4.23's Hash Lookup module while keeping the Postmortem worker boundary explicit and bounded.
+`org.martyrdom.hash.lookup` is a read-only `martyrdom.plugin/v1` worker for streaming file hashes and known-file classification. It follows the examiner-facing behavior of Autopsy 4.23's Hash Lookup module while keeping the Martyrdom worker boundary explicit and bounded.
 
 ## Behavior
 

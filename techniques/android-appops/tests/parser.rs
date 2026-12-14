@@ -1,5 +1,5 @@
 use std::sync::{Arc,atomic::AtomicBool};
-use postmortem_android_appops::{Artifact,ArtifactSink,InputMessage,ParseConfig,PluginError,Warning,parse_input};
+use martyrdom_android_appops::{Artifact,ArtifactSink,InputMessage,ParseConfig,PluginError,Warning,parse_input};
 use serde_json::{Map,json};
 #[derive(Default)]struct Sink{a:Vec<Artifact>}impl ArtifactSink for Sink{fn artifact(&mut self,a:Artifact)->Result<(),PluginError>{self.a.push(a);Ok(())}fn warning(&mut self,_:Warning)->Result<(),PluginError>{Ok(())}fn progress(&mut self,_:u64,_:Option<u64>,_:&str)->Result<(),PluginError>{Ok(())}}
 fn run(name:&str,source:&str)->Sink{let mut s=Sink::default();let input=InputMessage{input_id:name.into(),object_id:None,staged_path:std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name),companions:vec![],metadata:Map::from_iter([("source_path".into(),json!(source))])};parse_input(&input,ParseConfig::default(),Arc::new(AtomicBool::new(false)),&mut s).unwrap();s}

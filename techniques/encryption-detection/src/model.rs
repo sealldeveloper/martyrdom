@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-pub const PLUGIN_ID: &str = "org.postmortem.encryption.detection";
+pub const PLUGIN_ID: &str = "org.martyrdom.encryption.detection";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const DETECTOR_VERSION: &str = "postmortem-encryption-signatures/1";
+pub const DETECTOR_VERSION: &str = "martyrdom-encryption-signatures/1";
 
 const DEFAULT_MINIMUM_ENTROPY: f64 = 7.5;
 const DEFAULT_MINIMUM_FILE_SIZE: u64 = 5 * 1024 * 1024;

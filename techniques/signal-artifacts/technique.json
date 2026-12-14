@@ -1,9 +1,9 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.chat.signal",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.chat.signal",
   "name": "Signal chat and desktop app log and SQLite metadata",
   "version": "0.1.0", "license": "Apache-2.0",
-  "executable": ["postmortem-signal-artifacts"], "mode": "file",
+  "executable": ["martyrdom-signal-artifacts"], "mode": "file",
   "selectors": [
     {"basename":"db.sqlite","pathContainsAny":["/.config/Signal/sql/","/AppData/Roaming/Signal/sql/","/Library/Application Support/Signal/sql/"],"caseSensitive":false,"maximumBytes":33554432},
     {"basename":"db.sqlite","sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":true,"maximumBytes":33554432},

@@ -1,6 +1,6 @@
 use std::sync::Arc;
 
-use postmortem_api::{
+use martyrdom_api::{
     analytics::{AnalyticsStore, DuckDbAnalyticsStore, OutboxAnalyticsAdapter},
     api::AppState,
     config::Config,
@@ -8,7 +8,7 @@ use postmortem_api::{
     events::EventBus,
     models::{CaseRecord, DataSourceRecord, FileBatch, FileRecord, JobRecord},
 };
-use postmortem_outbox::{CommitCoordinator, OutboxStatus, RunConsistency};
+use martyrdom_outbox::{CommitCoordinator, OutboxStatus, RunConsistency};
 use tempfile::tempdir;
 
 fn timestamp() -> String {
@@ -122,7 +122,7 @@ fn analytics_ahead_is_reconciled_once_and_pending_event_replays_by_durable_id() 
     // Crash boundary: DuckDB rows and receipt commit, while SQLite remains behind.
     let analytics_commit = analytics.append_file_batch_for_job(&batch, &job.id).unwrap();
     let receipt = analytics_commit.receipt.clone().unwrap();
-    let outbox_control = postmortem_outbox::ControlStore::new(&control_path);
+    let outbox_control = martyrdom_outbox::ControlStore::new(&control_path);
     let coordinator = CommitCoordinator::new(
         Arc::new(OutboxAnalyticsAdapter::new(analytics.clone())),
         outbox_control.clone(),
@@ -198,11 +198,11 @@ fn startup_recovers_analytics_ahead_without_duplicate_control_events() {
         batch_sequence: 1,
     };
     let receipt = analytics.append_file_batch_for_job(&batch, &job.id).unwrap().receipt.unwrap();
-    assert!(postmortem_outbox::ControlStore::new(&config.control_db).checkpoint(&job.id).unwrap().is_none());
+    assert!(martyrdom_outbox::ControlStore::new(&config.control_db).checkpoint(&job.id).unwrap().is_none());
     drop(analytics);
     for _ in 0..2 {
         let state = AppState::bootstrap(config.clone()).unwrap();
-        let checkpoint = postmortem_outbox::ControlStore::new(&config.control_db).checkpoint(&job.id).unwrap().unwrap();
+        let checkpoint = martyrdom_outbox::ControlStore::new(&config.control_db).checkpoint(&job.id).unwrap().unwrap();
         assert_eq!(checkpoint.last_sequence, receipt.id.sequence);
         assert_eq!(checkpoint.processed_rows, 2);
         let recovered = state.control.get_job("case", "source", &job.id).unwrap().unwrap();
@@ -212,8 +212,8 @@ fn startup_recovers_analytics_ahead_without_duplicate_control_events() {
         assert!(recovered.completed_at.is_some());
         assert_eq!(state.control.get_source("case", "source").unwrap().unwrap().status, "failed");
         assert_eq!(state.control.get_job("case", "source", &empty_job.id).unwrap().unwrap().processed, 0);
-        assert!(postmortem_outbox::ControlStore::new(&config.control_db).checkpoint(&empty_job.id).unwrap().is_none());
-        assert_eq!(postmortem_outbox::ControlStore::new(&config.control_db).outbox_count().unwrap(), 1);
+        assert!(martyrdom_outbox::ControlStore::new(&config.control_db).checkpoint(&empty_job.id).unwrap().is_none());
+        assert_eq!(martyrdom_outbox::ControlStore::new(&config.control_db).outbox_count().unwrap(), 1);
         drop(state);
     }
 }
@@ -258,7 +258,7 @@ fn changed_batch_content_is_rejected_without_advancing_control_state() {
         ..first
     };
     assert!(analytics.append_file_batch_for_job(&changed, &job.id).is_err());
-    let outbox = postmortem_outbox::ControlStore::new(control_path);
+    let outbox = martyrdom_outbox::ControlStore::new(control_path);
     assert!(outbox.checkpoint(&job.id).unwrap().is_none());
     assert_eq!(outbox.outbox_count().unwrap(), 0);
 }

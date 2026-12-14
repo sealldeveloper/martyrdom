@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.firmware.layout",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.firmware.layout",
   "name": "Firmware layout characterization",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-firmware-layout"],
+  "executable": ["martyrdom-firmware-layout"],
   "mode": "file",
   "selectors": [
     {"extension": "bin", "caseSensitive": false, "maximumBytes": 536870912},

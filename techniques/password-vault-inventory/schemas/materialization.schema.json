@@ -1,6 +1,6 @@
 {
   "$schema":"https://json-schema.org/draft/2020-12/schema",
-  "$id":"urn:postmortem:password-vault-inventory:materialization:0.1.0",
+  "$id":"urn:martyrdom:password-vault-inventory:materialization:0.1.0",
   "title":"Coordinator-owned prefix materialization marker",
   "description":"The worker additionally enforces length == staged size, min(logical_size,65536) <= length <= logical_size, and consistency with metadata.size when present. These cross-field/external-file relations are runtime checks.",
   "type":"object",

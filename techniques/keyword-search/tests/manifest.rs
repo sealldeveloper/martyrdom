@@ -3,8 +3,8 @@ use serde_json::Value;
 #[test]
 fn manifest_declares_bounded_offline_file_analysis() {
     let manifest: Value = serde_json::from_str(include_str!("../technique.json")).unwrap();
-    assert_eq!(manifest["protocol"], "postmortem.plugin/v1");
-    assert_eq!(manifest["id"], "org.postmortem.keyword.search");
+    assert_eq!(manifest["protocol"], "martyrdom.plugin/v1");
+    assert_eq!(manifest["id"], "org.martyrdom.keyword.search");
     assert_eq!(manifest["mode"], "file");
     assert_eq!(manifest["network"], false);
     assert_eq!(

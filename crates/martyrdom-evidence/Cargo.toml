@@ -1,0 +1,19 @@
+[package]
+name = "martyrdom-evidence"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Capability-based, read-only evidence access for Martyrdom"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+thiserror = "2"
+
+[target.'cfg(unix)'.dependencies]
+rustix = { version = "1.1", features = ["fs"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_Security"] }
+
+[dev-dependencies]
+tempfile = "3"

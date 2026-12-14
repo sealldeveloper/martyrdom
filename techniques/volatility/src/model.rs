@@ -73,6 +73,8 @@ pub enum PluginError {
     InputTooLarge { actual: u64, limit: u64 },
     #[error("Volatility plugin failed: {0}")]
     ExternalProcess(String),
+    #[error("{0}")]
+    SymbolsUnavailable(String),
     #[error("operation timed out")]
     Timeout,
     #[error("working output exceeded the {0} byte disk limit")]
@@ -83,8 +85,6 @@ pub enum PluginError {
     RowLimit(u64),
     #[error("one Volatility row exceeded the configured {0} byte line limit")]
     RowTooLarge(usize),
-    #[error("Volatility output tree exceeded the configured depth limit of {0}")]
-    TreeDepthLimit(usize),
     #[error("protocol output exceeded the {0} byte limit")]
     OutputLimit(u64),
     #[error("operation cancelled")]
@@ -101,12 +101,12 @@ impl PluginError {
             Self::UnsupportedInput(_) => "UNSUPPORTED_INPUT",
             Self::InputTooLarge { .. } => "INPUT_TOO_LARGE",
             Self::ExternalProcess(_) => "VOLATILITY_PLUGIN_FAILED",
+            Self::SymbolsUnavailable(_) => "VOLATILITY_SYMBOLS_UNAVAILABLE",
             Self::Timeout => "TIMEOUT",
             Self::DiskLimit(_) => "DISK_LIMIT",
             Self::ExportLimit(_) => "EXPORT_LIMIT",
             Self::RowLimit(_) => "ROW_LIMIT",
             Self::RowTooLarge(_) => "ROW_TOO_LARGE",
-            Self::TreeDepthLimit(_) => "TREE_DEPTH_LIMIT",
             Self::OutputLimit(_) => "OUTPUT_LIMIT",
             Self::Cancelled => "CANCELLED",
         }
@@ -120,18 +120,19 @@ impl PluginError {
                 | Self::UnsupportedInput(_)
                 | Self::InputTooLarge { .. }
                 | Self::ExternalProcess(_)
+                | Self::SymbolsUnavailable(_)
                 | Self::Timeout
                 | Self::DiskLimit(_)
                 | Self::ExportLimit(_)
                 | Self::RowLimit(_)
                 | Self::RowTooLarge(_)
-                | Self::TreeDepthLimit(_)
                 | Self::Cancelled
         )
     }
 }
 
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 pub(crate) struct RawConfig {
     #[serde(default)]
     pub backend: Option<String>,
@@ -141,10 +142,12 @@ pub(crate) struct RawConfig {
     pub volatility_path: Option<PathBuf>,
     #[serde(default, rename = "pythonPath")]
     pub python_path: Option<PathBuf>,
-    #[serde(default, rename = "volatilityModule")]
-    pub volatility_module: Option<String>,
-    #[serde(default)]
-    pub plugins: Vec<RawPlugin>,
+    #[serde(default, rename = "volatilityVersion")]
+    pub volatility_version: Option<u8>,
+    #[serde(default, rename = "includeVolatility2")]
+    pub include_volatility2: bool,
+    pub profile: Option<String>,
+    pub plugins: Option<Vec<String>>,
     #[serde(default, rename = "symbolDirectories")]
     pub symbol_directories: Vec<PathBuf>,
     #[serde(default, rename = "timeoutSeconds")]
@@ -161,19 +164,6 @@ pub(crate) struct RawConfig {
     pub max_rows: Option<u64>,
     #[serde(default, rename = "maxRowBytes")]
     pub max_row_bytes: Option<usize>,
-    #[serde(default, rename = "maxTreeDepth")]
-    pub max_tree_depth: Option<usize>,
     #[serde(default, rename = "tempDirectory")]
     pub temp_directory: Option<PathBuf>,
-}
-
-#[derive(Debug, Deserialize)]
-#[serde(untagged)]
-pub(crate) enum RawPlugin {
-    Name(String),
-    Detailed {
-        name: String,
-        #[serde(default)]
-        arguments: Vec<String>,
-    },
 }

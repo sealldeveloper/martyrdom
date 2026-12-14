@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/windows-profile-attributes/v1.json",
+  "$id": "https://martyrdom.local/schemas/windows-profile-attributes/v1.json",
   "title": "Observed Windows ProfileList load/unload metadata attributes",
   "type": "object",
   "required": ["id", "sid", "profile_load_time_state", "profile_load_time_raw_known", "profile_unload_time_state", "profile_unload_time_raw_known", "profile_time_semantics", "timestamps", "source_fields"],

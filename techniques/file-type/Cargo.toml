@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-file-type"
+name = "martyrdom-file-type"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded file-signature and MIME identification technique for Postmortem"
+description = "Bounded file-signature and MIME identification technique for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_file_type"
+name = "martyrdom_file_type"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-file-type"
+name = "martyrdom-file-type"
 path = "src/main.rs"
 
 [dependencies]

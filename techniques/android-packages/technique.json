@@ -1,10 +1,10 @@
 {
-  "protocol":"postmortem.plugin/v1",
-  "id":"org.postmortem.android.packages",
+  "protocol":"martyrdom.plugin/v1",
+  "id":"org.martyrdom.android.packages",
   "name":"Android package configuration files",
   "version":"0.1.0",
   "license":"Apache-2.0",
-  "executable":["postmortem-android-packages"],
+  "executable":["martyrdom-android-packages"],
   "mode":"file",
   "selectors":[
     {"basename":"packages.xml","pathContainsAny":["/data/system/","/system/"],"caseSensitive":false,"maximumBytes":134217728},

@@ -3,7 +3,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use postmortem_browser_state::{
+use martyrdom_browser_state::{
     CollectingSink, InputMessage, ParseConfig, PluginError, parse_input,
 };
 use serde_json::{Map, Value};

@@ -6,11 +6,11 @@ use std::{collections::BTreeMap, io::Write, path::Path, process::{Command,Stdio}
 
 #[test]
 fn prepared_jimmy_corpus_matches_known_accounts_and_profiles() {
-    let Ok(root)=std::env::var("POSTMORTEM_WINDOWS_REGISTRY_CORPUS") else { eprintln!("skipping: explicit registry corpus not configured; no hive read"); return; };
+    let Ok(root)=std::env::var("MARTYRDOM_WINDOWS_REGISTRY_CORPUS") else { eprintln!("skipping: explicit registry corpus not configured; no hive read"); return; };
     let root=Path::new(&root); if !root.join("SAM").is_file()||!root.join("SOFTWARE").is_file()||!root.join("SYSTEM").is_file(){eprintln!("skipping: prepared corpus is not mounted");return;}
-    let mut child=Command::new(env!("CARGO_BIN_EXE_postmortem-windows-accounts")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child=Command::new(env!("CARGO_BIN_EXE_martyrdom-windows-accounts")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let messages=[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"corpus","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"corpus","config":{}}),
         json!({"type":"input","input_id":"sam","object_id":"tsk:9104","staged_path":root.join("SAM"),"metadata":{"basename":"SAM","source_path":"/Windows/System32/config/SAM"}}),
         json!({"type":"input","input_id":"software","staged_path":root.join("SOFTWARE"),"metadata":{"basename":"SOFTWARE","source_path":"/Windows/System32/config/SOFTWARE"}}),
         json!({"type":"input","input_id":"system","staged_path":root.join("SYSTEM"),"metadata":{"basename":"SYSTEM","source_path":"/Windows/System32/config/SYSTEM"}}),

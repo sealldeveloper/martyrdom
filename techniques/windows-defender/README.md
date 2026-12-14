@@ -1,8 +1,8 @@
 # Microsoft Defender Logs technique
 
-`org.postmortem.windows.defender` is a read-only `postmortem.plugin/v1`
+`org.martyrdom.windows.defender` is a read-only `martyrdom.plugin/v1`
 file technique for bounded Microsoft Defender Antivirus support text logs. Its
-binary is `postmortem-windows-defender`.
+binary is `martyrdom-windows-defender`.
 
 ## Scope and ownership
 
@@ -22,7 +22,7 @@ The technique emits:
 - `analysis.malware_finding` only for explicit threat/detection records.
 
 Windows Defender Operational EVTX is deliberately excluded because it belongs
-to `org.postmortem.windows.event-logs`. `MpWppTracing-*.bin`, `MpDiag.bin`,
+to `org.martyrdom.windows.event-logs`. `MpWppTracing-*.bin`, `MpDiag.bin`,
 CacheManager data, quarantine ResourceData/Entries, and other opaque or
 protected binary stores are not selected, decrypted, heuristically decoded, or
 reported as findings. Their format/version/cryptographic context cannot be
@@ -57,7 +57,7 @@ Paths, users, and process names are private evidence, so artifacts use
 ## Protocol example
 
 ```json
-{"type":"start","protocol":"postmortem.plugin/v1","run_id":"run-1","config":{}}
+{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"run-1","config":{}}
 {"type":"input","input_id":"defender-log","object_id":"file-7","staged_path":"/sandbox/log-7","metadata":{"source_path":"C:/ProgramData/Microsoft/Windows Defender/Support/MPLog-20250513-172834.log"}}
 {"type":"finish"}
 ```

@@ -10,7 +10,7 @@ fn jsonl_worker_emits_ready_artifacts_and_complete() {
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("fixtures")
         .join("synthetic_dji_v3.dat");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-dji-drone"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-dji-drone"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -19,7 +19,7 @@ fn jsonl_worker_emits_ready_artifacts_and_complete() {
     {
         let stdin = child.stdin.as_mut().unwrap();
         for frame in [
-            json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"run-1","config":{}}),
+            json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"run-1","config":{}}),
             json!({
                 "type":"input",
                 "input_id":"dat-1",
@@ -66,7 +66,7 @@ fn jsonl_worker_emits_ready_artifacts_and_complete() {
 
 #[test]
 fn protocol_rejects_invalid_configuration_without_ready() {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-dji-drone"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-dji-drone"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
@@ -78,7 +78,7 @@ fn protocol_rejects_invalid_configuration_without_ready() {
             "{}",
             json!({
                 "type":"start",
-                "protocol":"postmortem.plugin/v1",
+                "protocol":"martyrdom.plugin/v1",
                 "run_id":"run-1",
                 "config":{"maxPoints":0}
             })

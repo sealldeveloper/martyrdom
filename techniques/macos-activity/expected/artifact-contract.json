@@ -1,6 +1,6 @@
 {
   "schemaVersion": "1",
-  "technique": "org.postmortem.macos.activity",
+  "technique": "org.martyrdom.macos.activity",
   "outputs": [
     "os.quarantine_event",
     "os.privacy_consent",

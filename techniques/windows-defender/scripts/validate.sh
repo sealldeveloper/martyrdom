@@ -8,10 +8,10 @@ cargo build --locked --release
 output="$(mktemp)"
 trap 'rm -f "$output"' EXIT
 printf '%s\n' \
-  '{"type":"start","protocol":"postmortem.plugin/v1","run_id":"release-validation","config":{}}' \
+  '{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"release-validation","config":{}}' \
   "{\"type\":\"input\",\"input_id\":\"detection\",\"object_id\":\"fixture-detection\",\"staged_path\":\"$PWD/fixtures/MPDetection-20250102-030405.log\",\"metadata\":{\"source_path\":\"C:/ProgramData/Microsoft/Windows Defender/Support/MPDetection-20250102-030405.log\"}}" \
   '{"type":"finish"}' \
-  | target/release/postmortem-windows-defender >"$output"
+  | target/release/martyrdom-windows-defender >"$output"
 
 cmp expected/synthetic-release-validation.jsonl "$output"
 python3 - "$output" <<'PY'

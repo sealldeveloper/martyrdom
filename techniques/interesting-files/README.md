@@ -1,12 +1,12 @@
 # Interesting Files Identifier
 
-`postmortem-interesting-files` is an isolated, read-only `postmortem.plugin/v1` worker for declarative file and directory classification. It follows the documented Autopsy 4.23 Interesting Files Identifier behavior: every condition in a rule must match, any inclusive rule can include an item, and a matching exclusion suppresses the entire rule set.
+`martyrdom-interesting-files` is an isolated, read-only `martyrdom.plugin/v1` worker for declarative file and directory classification. It follows the documented Autopsy 4.23 Interesting Files Identifier behavior: every condition in a rule must match, any inclusive rule can include an item, and a matching exclusion suppresses the entire rule set.
 
 Official behavior reference: <https://sleuthkit.org/autopsy/docs/user-docs/4.23.0/interesting_files_identifier_page.html>
 
 ## Rule-set semantics
 
-A rule set uses the versioned `postmortem.interesting-files/v1` document format. The JSON Schema is in [`schemas/interesting-file-rules.v1.schema.json`](schemas/interesting-file-rules.v1.schema.json).
+A rule set uses the versioned `martyrdom.interesting-files/v1` document format. The JSON Schema is in [`schemas/interesting-file-rules.v1.schema.json`](schemas/interesting-file-rules.v1.schema.json).
 
 - No rules: nothing matches.
 - Include rules only: at least one include rule must match.
@@ -33,7 +33,7 @@ Example:
 
 ```json
 {
-  "schema": "postmortem.interesting-files/v1",
+  "schema": "martyrdom.interesting-files/v1",
   "id": "org.example.downloaded-archives",
   "name": "Downloaded archives",
   "version": "1.0.0",
@@ -79,7 +79,7 @@ Defaults are 70 and 90. Thresholds are stored with the versioned rules and the r
 ```json
 {
   "type": "start",
-  "protocol": "postmortem.plugin/v1",
+  "protocol": "martyrdom.plugin/v1",
   "run_id": "run-1",
   "config": {
     "evaluationTime": "2026-01-10T00:00:00Z",
@@ -149,7 +149,7 @@ PY
 
 This package intentionally does not edit shared coordinator or web code. To bundle it, the coordinator must:
 
-1. add `org.postmortem.interesting.files` to the technique catalog and resolve `postmortem-interesting-files`;
+1. add `org.martyrdom.interesting.files` to the technique catalog and resolve `martyrdom-interesting-files`;
 2. provide an examiner-controlled rule-set configuration UI/import-export path;
 3. schedule the technique after file-type/hash-producing techniques when rules depend on those artifacts;
 4. pass prior artifacts and canonical source metadata to each input;

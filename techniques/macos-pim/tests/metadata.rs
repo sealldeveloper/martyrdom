@@ -1,5 +1,5 @@
 use std::sync::atomic::AtomicBool;
-use postmortem_macos_pim::{CollectingSink, InputMessage, ParseConfig, PluginError, parse_input};
+use martyrdom_macos_pim::{CollectingSink, InputMessage, ParseConfig, PluginError, parse_input};
 use rusqlite::Connection;
 use serde_json::{Map, json};
 

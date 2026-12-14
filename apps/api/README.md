@@ -1,6 +1,6 @@
-# Postmortem API
+# Martyrdom API
 
-Rust/Axum case coordinator and ingest service for the Postmortem forensic workbench.
+Rust/Axum case coordinator and ingest service for the Martyrdom forensic workbench.
 
 ## Storage boundary
 
@@ -37,25 +37,25 @@ Environment variables:
 
 | Name | Default |
 |---|---|
-| `POSTMORTEM_DATA_DIR` | `~/.local/share/postmortem` |
-| `POSTMORTEM_BIND` | `127.0.0.1:8080` |
-| `POSTMORTEM_CONTROL_DB` | `$DATA_DIR/control.sqlite` |
-| `POSTMORTEM_ANALYTICS_DB` | `$DATA_DIR/analytics.duckdb` |
-| `POSTMORTEM_INGEST_BATCH_ROWS` | `5000` |
-| `POSTMORTEM_MAX_INGEST_JOBS` | `2` |
-| `POSTMORTEM_MAX_CONTENT_BYTES` | `4194304` |
-| `POSTMORTEM_TECHNIQUE_ROOT` | unset; packaged `<root>/<package>/technique.json` discovery root |
-| `POSTMORTEM_TECHNIQUE_DEV_ROOT` | repository `techniques/`; set to an empty value to disable development discovery |
-| `POSTMORTEM_TECHNIQUE_BIN_DIR` | unset; authoritative packaged binary directory when set |
-| `POSTMORTEM_TECHNIQUE_RESOURCE_DIR` | `$DATA_DIR/technique-resources`; coordinator-owned parser resources |
-| `POSTMORTEM_HASH_LOOKUP_CONFIG` | unset; optional JSON beneath the resource root (default `hash-lookup/config.json` when present) |
-| `POSTMORTEM_TSK_ICAT` | `icat`; bounded TSK content extraction executable |
-| `POSTMORTEM_TSK_FLS` | `fls`; bounded exact NTFS named-stream enumeration executable |
-| `POSTMORTEM_MAX_TECHNIQUE_INPUTS` | `10000` per worker invocation; larger match sets are split into sequential batches |
-| `POSTMORTEM_MAX_TECHNIQUE_STAGE_BYTES` | `8589934592` per worker invocation |
-| `POSTMORTEM_MAX_DERIVED_FILES` | `10000` claimed derived files per worker invocation |
-| `POSTMORTEM_MAX_DERIVED_BYTES` | `4294967296` claimed derived bytes per worker invocation |
-| `POSTMORTEM_MAX_DERIVED_DEPTH` | `4` parent/child derivation levels (hard maximum `16`) |
+| `MARTYRDOM_DATA_DIR` | `~/.local/share/martyrdom` |
+| `MARTYRDOM_BIND` | `127.0.0.1:8080` |
+| `MARTYRDOM_CONTROL_DB` | `$DATA_DIR/control.sqlite` |
+| `MARTYRDOM_ANALYTICS_DB` | `$DATA_DIR/analytics.duckdb` |
+| `MARTYRDOM_INGEST_BATCH_ROWS` | `5000` |
+| `MARTYRDOM_MAX_INGEST_JOBS` | `2` |
+| `MARTYRDOM_MAX_CONTENT_BYTES` | `4194304` |
+| `MARTYRDOM_TECHNIQUE_ROOT` | unset; packaged `<root>/<package>/technique.json` discovery root |
+| `MARTYRDOM_TECHNIQUE_DEV_ROOT` | repository `techniques/`; set to an empty value to disable development discovery |
+| `MARTYRDOM_TECHNIQUE_BIN_DIR` | unset; authoritative packaged binary directory when set |
+| `MARTYRDOM_TECHNIQUE_RESOURCE_DIR` | `$DATA_DIR/technique-resources`; coordinator-owned parser resources |
+| `MARTYRDOM_HASH_LOOKUP_CONFIG` | unset; optional JSON beneath the resource root (default `hash-lookup/config.json` when present) |
+| `MARTYRDOM_TSK_ICAT` | `icat`; bounded TSK content extraction executable |
+| `MARTYRDOM_TSK_FLS` | `fls`; bounded exact NTFS named-stream enumeration executable |
+| `MARTYRDOM_MAX_TECHNIQUE_INPUTS` | `10000` per worker invocation; larger match sets are split into sequential batches |
+| `MARTYRDOM_MAX_TECHNIQUE_STAGE_BYTES` | `8589934592` per worker invocation |
+| `MARTYRDOM_MAX_DERIVED_FILES` | `10000` claimed derived files per worker invocation |
+| `MARTYRDOM_MAX_DERIVED_BYTES` | `4294967296` claimed derived bytes per worker invocation |
+| `MARTYRDOM_MAX_DERIVED_DEPTH` | `4` parent/child derivation levels (hard maximum `16`) |
 
 The binary refuses non-loopback binding, takes exclusive locks for the workspace and both configured database paths, rejects non-loopback `Host`/`Origin` values and cross-site browser requests, and limits CORS to the Vite loopback development origins. Launcher-issued session authentication and CSRF tokens remain a packaging milestone; this daemon is not yet intended to be exposed beyond the local workstation.
 
@@ -75,9 +75,9 @@ Both root and `/api`-prefixed routes are available during the frontend transitio
 - `GET /cases/{case_id}/files/{file_id}/children` — lazy child hierarchy page with case/source validation and the same cursor contract
 - `GET /cases/{case_id}/files/{file_id}/content` — `Range` or `offset`/`length`, hard-capped
 - `GET /cases/{case_id}/artifacts` — normalized artifact pages; `data_source_id` + boundary-safe `profile_path` scopes results to one browser profile. `analysis_reason=high_entropy` is accepted only with `artifact_type=analysis.encryption_suspected` and selects the bounded entropy-only conclusions without conflating them with confirmed encryption. `artifact_type=os.program_execution` also selects `os.prefetch_execution` rows that explicitly declare `attributes.semantic_type=os.program_execution`; the stored/source-specific type is preserved and no duplicate artifact is created. Source-summary activity facets group those rows into the single Program execution bucket.
-- `GET /cases/{case_id}/accounts` — case-wide or `data_source_id`-scoped first-class account projection over current `os.account` evidence. Search, realm/host filters, limits, and opaque cursors return the camel-cased `postmortem-accounts` `CursorPage<AccountSummary>` contract. EVTX account facts without a stable parser ID or SID remain event associations and are not invented as identities.
+- `GET /cases/{case_id}/accounts` — case-wide or `data_source_id`-scoped first-class account projection over current `os.account` evidence. Search, realm/host filters, limits, and opaque cursors return the camel-cased `martyrdom-accounts` `CursorPage<AccountSummary>` contract. EVTX account facts without a stable parser ID or SID remain event associations and are not invented as identities.
 - `GET /cases/{case_id}/accounts/{account_id}` plus `/attributes` and `/associations` — exact account identity, decimal-string evidence attributes, typed registry/EVTX provenance, and bounded artifact/file associations. Child collections use the same opaque cursor contract; `kind=file|artifact` limits associations.
-- `GET /cases/{case_id}/data-sources/{source_id}/summary?facet_limit=12` — one bounded `postmortem-source-summary` snapshot assembled against one DuckDB source watermark. The response includes source identity/counts, current `os.system_info`, account and activity facets, browser results, technique runs, timeline bounds, and notable results. Windows `record_kind=windows_version` is the primary OS row and is enriched with architecture/hostname from `windows_system_configuration`; the configuration evidence increments `evidenceCount` rather than appearing as a duplicate operating system. It returns a strong `ETag`; `If-None-Match` produces `304 Not Modified`. Storage geometry, hashes, volumes, and file-system topology remain empty where no materialized source adapter supplies them rather than being guessed.
+- `GET /cases/{case_id}/data-sources/{source_id}/summary?facet_limit=12` — one bounded `martyrdom-source-summary` snapshot assembled against one DuckDB source watermark. The response includes source identity/counts, current `os.system_info`, account and activity facets, browser results, technique runs, timeline bounds, and notable results. Windows `record_kind=windows_version` is the primary OS row and is enriched with architecture/hostname from `windows_system_configuration`; the configuration evidence increments `evidenceCount` rather than appearing as a duplicate operating system. It returns a strong `ETag`; `If-None-Match` produces `304 Not Modified`. Storage geometry, hashes, volumes, and file-system topology remain empty where no materialized source adapter supplies them rather than being guessed.
 - `GET /cases/{case_id}/web-artifacts/tree` — browser/profile/category catalog assembled from both normalized `web.*` rows and conservatively detected browser evidence files. Profiles expose a primary `profilePath` plus `profilePaths` for split stores such as Firefox Roaming/Local data; category counts distinguish parsed artifacts from indexed evidence and never include generic system caches outside a detected browser profile.
 - `GET /cases/{case_id}/artifacts/{artifact_id}/favicon` — current `web.favicon` records only. The API stages the exact provenance-linked SQLite database read-only, selects one identified BLOB, rejects non-raster/oversized/decompression-bomb content, and returns a bounded same-origin PNG with `nosniff` and `no-store`. Artifact JSON never contains favicon BLOB/base64 bytes.
 - `GET /cases/{case_id}/events` — durable journal replay plus SSE live deltas; reconnects recover lag and oversized backlogs explicitly reset to the latest replay window
@@ -96,7 +96,7 @@ Tree refresh performs one grouped `web.*` artifact query and one bounded evidenc
 
 Logical-directory ingest rejects workspace/database overlap, canonicalizes the root, revalidates every directory beneath it before enumeration, never intentionally follows symbolic links, skips special files, streams wide directory entries without collecting them all, limits concurrent ingest jobs, batches writes, and leaves already committed batches queryable if a later batch fails. Full handle-relative traversal is still required to eliminate every pathname TOCTOU race on hostile mutable source trees.
 
-On Linux, content ranges are opened with `O_NOATIME | O_NOFOLLOW`; if the examiner lacks permission for a no-atime open, Postmortem refuses the read rather than silently falling back. The web UI does not read original file content merely on row selection—Text and Hex tabs are explicit bounded reads. Windows deployments still require validated read-only media or a write blocker for the strongest source-metadata guarantees.
+On Linux, content ranges are opened with `O_NOATIME | O_NOFOLLOW`; if the examiner lacks permission for a no-atime open, Martyrdom refuses the read rather than silently falling back. The web UI does not read original file content merely on row selection—Text and Hex tabs are explicit bounded reads. Windows deployments still require validated read-only media or a write blocker for the strongest source-metadata guarantees.
 
 ## Parser techniques
 
@@ -105,7 +105,7 @@ On Linux, content ranges are opened with `O_NOATIME | O_NOFOLLOW`; if the examin
 ```json
 {
   "techniques": [{
-    "id": "org.postmortem.browser.chromium",
+    "id": "org.martyrdom.browser.chromium",
     "name": "Chromium browser artifacts",
     "description": "…",
     "version": "0.1.0",
@@ -118,7 +118,7 @@ On Linux, content ranges are opened with `O_NOATIME | O_NOFOLLOW`; if the examin
 
 `POST /cases/{case_id}/data-sources` accepts `techniqueIds`. Omitting it selects compatible trusted defaults: Chromium, Firefox, Safari, Chromium/Safari extensions, Chromium state, Recent Activity, and discovered core Windows accounts, Prefetch, shell, and download-origin packages whose directory/executable identities exactly match the bundled policy. Recent Activity performs core operating-system identification as well as supported recent-activity parsing. High-volume Windows EVTX, broad registry execution/persistence, SRUM/Timeline usage, thumbnail-cache, USN journal, device-correlation, and Windows security-configuration packages are deliberately default-off until their cost and selectors are validated, as are Browser cache, Web Storage, file typing, and hash lookup. Every unrecognized package remains opt-in (`enabledByDefault: false`). `"techniqueIds": []` deliberately performs catalog-only ingest. Unknown IDs, duplicates, and incompatible source kinds are rejected before the source is persisted. There is no arbitrary 64-technique selection ceiling: the complete compatible catalog may be selected. HTTP request-byte limits and each worker's input, memory, output, time and cancellation bounds remain unchanged. Disk-image ingest validates the resulting TSK SQLite catalog as well as the process exit status: at least one recognized filesystem and filesystem-backed record must exist, so unsupported/corrupt images cannot become misleading ready sources with only the synthetic image row. The coordinator can request raw/split raw, EWF, and AFF-family TSK adapters when they are enabled in the installed build; fixed VHD and flat VMDK inputs are forced through the raw adapter only when their container structure is raw-compatible. On Linux, narrowly supported standalone stream-optimized VMDK candidates use an isolated, durable app-owned RAW representation for cataloging and every subsequent TSK/content read, while source paths retain the selected VMDK identity. Mandatory helper/runtime/user-manager/isolation checks and strict embedded-descriptor refusal apply; unsupported sparse dialects, external descriptors/backing chains, dynamic VHD and VHDX remain rejected. See [VMDK representation workflow](../../docs/VMDK_DERIVED_WORKFLOW.md) for exact limits, recovery behavior and trust assumptions. File-mode techniques support directory and disk-image sources. Data-source-mode techniques advertise their actual source kinds (for example integrity on directories/images and Plaso/Volatility on disk-image sources), but currently terminate as `skipped/runner-unsupported` at the explicit source-adapter seam; they are never matched against or fed ordinary indexed files. Artifact-mode adapters remain non-selectable until an artifact dependency/query runner exists. The selected IDs are returned on the source and atomically stored with one child job and one `module_runs` row per selected manifest/version.
 
-`org.postmortem.browser.extensions` emits Chromium and Safari extension metadata; Firefox extension metadata remains part of the Firefox worker. `org.postmortem.browser.state` emits Chromium permissions, site settings, network state, and transport-security state only. `org.postmortem.browser.cache` emits HTTP cache metadata without cached bodies, while `org.postmortem.browser.storage` emits supported local-storage records.
+`org.martyrdom.browser.extensions` emits Chromium and Safari extension metadata; Firefox extension metadata remains part of the Firefox worker. `org.martyrdom.browser.state` emits Chromium permissions, site settings, network state, and transport-security state only. `org.martyrdom.browser.cache` emits HTTP cache metadata without cached bodies, while `org.martyrdom.browser.storage` emits supported local-storage records.
 
 After directory cataloging, the coordinator matches manifest selectors against indexed regular files, combining relative file paths with the canonical directory source root so path-aware selectors still work for direct profile-root imports. It enforces bounded input counts and staging bytes, copies matching files plus adjacent `-wal`, `-shm`, and `-journal` companions into a read-only case staging directory, and starts the exact selected JSONL worker version. Every selected registry-hive input named `SOFTWARE`, `SYSTEM`, `SAM`, `SECURITY`, `DEFAULT`, `NTUSER.DAT`, `UsrClass.dat`, or `Amcache.hve` receives allocated same-directory `.LOG1` and `.LOG2` transaction logs resolved case-insensitively within the same byte budget for both directory and TSK-backed disk-image sources. Evidence-relative transaction-log paths are retained on each normalized artifact as `provenance.registryTransactionLogSourcePaths`, so replay influence remains auditable. Normalized `os.system_info` rows use the detected operating-system name as their title and a composed version/build/architecture summary as their value. Windows EVTX semantic rows receive provider/event/action/account/process/service/device-aware display fields instead of raw type-name fallbacks. Worker stdout is frame/output bounded, stderr is bounded, execution is timed out, artifact types are checked against manifest outputs, and normalized `ArtifactRecord` batches retain module-run, input, source-file, parser ID, parser version, and worker provenance. Browser artifacts preserve the canonical `attributes.timestamps.<semantic>` object from [`../../docs/BROWSER_ARTIFACT_TIMESTAMP_CONTRACT.md`](../../docs/BROWSER_ARTIFACT_TIMESTAMP_CONTRACT.md); exact `raw` and legacy `raw_*` integer values are returned as decimal strings, including values above JavaScript's safe-integer limit. Technique failure is isolated from the already committed source catalog.
 
@@ -128,11 +128,11 @@ Firefox cache inputs use grouped staging rather than independent files. Cache2 s
 
 File selectors are bounded literal conjunctions, never regular expressions. A selector must include at least one of `basename`, `basenamePrefix`, `extension`, `mimeType`, `pathContains`, or `pathSuffix`; `maximumBytes` only adds a size ceiling and is not sufficient by itself. Evidence paths normalize `\\` to `/`, collapse repeated separators, and receive a leading `/`; selector path literals normalize separators before matching. `caseSensitive` defaults to `true`; bundled browser manifests explicitly use `false` because their parser dispatch is ASCII-case-insensitive. Multiple fields in one selector are ANDed, while selectors in the array are ORed. Path guards should include separators (for example `/Sessions/`) so generic prefixes such as Chromium `Session_` and `Tabs_` cannot select unrelated files. Name/MIME literals are limited to 255 bytes and path literals to 2,048 bytes, with control characters rejected by both schema and runtime validation.
 
-Manifest discovery and executable resolution are deterministic and fail closed. Each configured root is canonicalized; only immediate regular package directories and regular non-symlink `technique.json` files are read. Duplicate IDs, unknown manifest fields, traversal-bearing executables, network-enabled manifests, invalid selectors/outputs, and unsafe resource paths fail startup or selection. An explicit `POSTMORTEM_TECHNIQUE_BIN_DIR` is authoritative; otherwise the coordinator checks for a packaged binary beside the manifest, the package's `target/release` and `target/debug` binary, then `PATH`. A missing binary produces a terminal `skipped` job/module run with phase `runner-unavailable`; no parser result is claimed. A selector with no matches produces `skipped/no-matching-inputs`.
+Manifest discovery and executable resolution are deterministic and fail closed. Each configured root is canonicalized; only immediate regular package directories and regular non-symlink `technique.json` files are read. Duplicate IDs, unknown manifest fields, traversal-bearing executables, network-enabled manifests, invalid selectors/outputs, and unsafe resource paths fail startup or selection. An explicit `MARTYRDOM_TECHNIQUE_BIN_DIR` is authoritative; otherwise the coordinator checks for a packaged binary beside the manifest, the package's `target/release` and `target/debug` binary, then `PATH`. A missing binary produces a terminal `skipped` job/module run with phase `runner-unavailable`; no parser result is claimed. A selector with no matches produces `skipped/no-matching-inputs`.
 
-Universal file techniques are not truncated at `POSTMORTEM_MAX_TECHNIQUE_INPUTS`. Matches are partitioned by both input count and staging bytes into sequential worker invocations with distinct `workerRunId` provenance while retaining one examiner-visible module run. Progress and artifact commits are checkpointed after each bounded invocation. File Type Identification is ordered before dependent modules; trusted `file.type` results with confidence scores of at least 80 are projected as the effective MIME for subsequent selection and file views. The acquisition/catalog MIME remains stored separately in the `files` table and is never overwritten.
+Universal file techniques are not truncated at `MARTYRDOM_MAX_TECHNIQUE_INPUTS`. Matches are partitioned by both input count and staging bytes into sequential worker invocations with distinct `workerRunId` provenance while retaining one examiner-visible module run. Progress and artifact commits are checkpointed after each bounded invocation. File Type Identification is ordered before dependent modules; trusted `file.type` results with confidence scores of at least 80 are projected as the effective MIME for subsequent selection and file views. The acquisition/catalog MIME remains stored separately in the `files` table and is never overwritten.
 
-Hash Lookup accepts no plugin-selected arbitrary resource path. The coordinator loads its optional configuration only from `POSTMORTEM_TECHNIQUE_RESOURCE_DIR`, rejects symlinks and escapes, canonicalizes each `hashSets[].path`, and passes that bounded configuration in the start frame.
+Hash Lookup accepts no plugin-selected arbitrary resource path. The coordinator loads its optional configuration only from `MARTYRDOM_TECHNIQUE_RESOURCE_DIR`, rejects symlinks and escapes, canonicalizes each `hashSets[].path`, and passes that bounded configuration in the start frame.
 
 Embedded Extraction receives a fresh coordinator-owned `outputDirectory`. Each `derived_file` claim is containment-, symlink-, size-, hash-, count-, byte-, depth-, and ancestry-validated before a durable journal and transactional child/relationship import. Derived children are visible through normal file/content APIs and are queued for compatible selected downstream techniques; recursive archive processing is bounded by depth and ancestor hashes. Partial and unclaimed worker output is deleted. See [`../../docs/DERIVED_FILE_INGEST.md`](../../docs/DERIVED_FILE_INGEST.md).
 

@@ -1,6 +1,6 @@
 use std::{path::PathBuf, sync::atomic::AtomicBool};
 use plist::Value as Plist;
-use postmortem_macos_system::{CollectingSink, InputMessage, ParseConfig, PluginError, parse_input};
+use martyrdom_macos_system::{CollectingSink, InputMessage, ParseConfig, PluginError, parse_input};
 use serde_json::{Map, json};
 
 const SOURCE: &str = "/Users/fixture/Library/Preferences/com.apple.dock.plist";
@@ -98,7 +98,7 @@ fn secrets_and_opaque_bookmarks_do_not_escape() {
 #[test]
 fn optional_original_corpus_preserves_atime_and_reports_counts_only() {
     use std::{fs::OpenOptions, io::{Read, Write}, os::unix::fs::{MetadataExt, OpenOptionsExt}};
-    let Some(path) = std::env::var_os("POSTMORTEM_DOCK_CORPUS") else { return };
+    let Some(path) = std::env::var_os("MARTYRDOM_DOCK_CORPUS") else { return };
     let before = std::fs::symlink_metadata(&path).unwrap();
     assert!(before.file_type().is_file()); assert!(before.len() <= 1024 * 1024);
     let f = OpenOptions::new().read(true).custom_flags(0x40000 | 0x20000).open(&path).unwrap();

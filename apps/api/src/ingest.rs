@@ -14,13 +14,13 @@ use std::{
 };
 
 use chrono::{DateTime, SecondsFormat, Utc};
-use postmortem_deleted_file_recovery::{
+use martyrdom_deleted_file_recovery::{
     AllocationState as DeletedAllocationState, DeletedRecord, DeletedStream,
     EntryKind as DeletedEntryKind, SelectionPolicy as DeletedSelectionPolicy,
     SelectionRequest as DeletedSelectionRequest, StreamIdentity as DeletedStreamIdentity,
     StreamKind as DeletedStreamKind, plan_recovery, verify_materialized_recovery,
 };
-use postmortem_evidence::{
+use martyrdom_evidence::{
     DirectoryEnumerationOptions, EvidenceDirectory, EvidenceError, EvidenceFile, EvidenceRoot,
     RootOptions,
 };
@@ -84,8 +84,11 @@ impl AnalysisCancellation {
     }
 }
 
+pub(crate) mod memory;
+
 #[derive(Debug)]
 pub struct TechniqueRunConfig {
+    volatility: serde_json::Map<String, serde_json::Value>,
     firefox_primary_password: Option<EphemeralSecret>,
     firefox_decrypt_logins: bool,
     chromium_safe_storage_password: Option<EphemeralSecret>,
@@ -101,6 +104,7 @@ pub struct TechniqueRunConfig {
 impl Default for TechniqueRunConfig {
     fn default() -> Self {
         Self {
+            volatility: Default::default(),
             firefox_primary_password: None,
             firefox_decrypt_logins: false,
             chromium_safe_storage_password: None,
@@ -120,6 +124,7 @@ impl Clone for TechniqueRunConfig {
         // Clones are used only as persistence/status fallbacks if the owning
         // worker fails. Never duplicate an examiner-supplied secret.
         Self {
+            volatility: Default::default(),
             firefox_primary_password: None,
             firefox_decrypt_logins: self.firefox_decrypt_logins,
             chromium_safe_storage_password: None,
@@ -579,9 +584,9 @@ fn optional_technique_preflight(
     start_config: impl FnOnce() -> AppResult<ProtocolStartConfig>,
 ) -> AppResult<Option<TechniqueCompletion>> {
     let reason = match id {
-        "org.postmortem.object.detection" => "Object detection requires a configured local provider and model",
-        "org.postmortem.interesting.files" => "Interesting Files requires configured rule sets",
-        "org.postmortem.yara.analyzer" => "YARA requires configured rules",
+        "org.martyrdom.object.detection" => "Object detection requires a configured local provider and model",
+        "org.martyrdom.interesting.files" => "Interesting Files requires configured rule sets",
+        "org.martyrdom.yara.analyzer" => "YARA requires configured rules",
         _ => return Ok(None),
     };
     // The coordinator adds a selector limit even without analyst settings.
@@ -797,7 +802,7 @@ impl IngestService {
         Ok(())
     }
 
-    pub fn start_directory(
+    pub fn start_logical_source(
         &self,
         source: DataSourceRecord,
         job: JobRecord,
@@ -819,8 +824,12 @@ impl IngestService {
                 let _permit = permit;
                 let _activity_lease = _lease;
                 let fallback_techniques = techniques.clone();
-                if let Err(error) = guarded_ingest(|| worker.run_directory(source.clone(), job.clone(), techniques)) {
-                    tracing::error!(source_id = %source.id, job_id = %job.id, error = %error, "directory ingest failed");
+                if let Err(error) = guarded_ingest(|| match source.kind.as_str() {
+                    "memory-dump" => worker.run_memory_dump(source.clone(), job.clone(), techniques),
+                    "directory" => worker.run_directory(source.clone(), job.clone(), techniques),
+                    _ => Err(AppError::BadRequest("unsupported logical source".into())),
+                }) {
+                    tracing::error!(source_id = %source.id, job_id = %job.id, error = %error, "logical source ingest failed");
                     worker.mark_source_techniques_blocked(
                         fallback_techniques,
                         "Source indexing failed before technique execution",
@@ -830,7 +839,7 @@ impl IngestService {
             })
             .await;
             if let Err(error) = result {
-                tracing::error!(error = %error, "directory ingest worker terminated unexpectedly");
+                tracing::error!(error = %error, "logical source ingest worker terminated unexpectedly");
             }
         });
         Ok(())
@@ -973,6 +982,7 @@ impl IngestService {
         self.publish_nonfatal(&job.case_id, "job.updated", &job);
 
         let outcome = match source.kind.as_str() {
+            "memory-dump" => self.run_memory_techniques(&source, &mut techniques)?,
             "directory" => {
                 let root = PathBuf::from(&source.canonical_path);
                 validate_directory_root(&root)?;
@@ -1157,7 +1167,7 @@ impl IngestService {
 
         if source.kind == "disk-image" {
             if let Some(technique) = techniques.iter().find(|technique| {
-                technique.definition.manifest.id == "org.postmortem.windows.usn"
+                technique.definition.manifest.id == "org.martyrdom.windows.usn"
                     && technique.definition.uses_file_runner()
             }) {
                 let bucket = candidates
@@ -1549,7 +1559,7 @@ impl IngestService {
         spec: &crate::image::DiskImageSpec,
     ) -> AppResult<String> {
         let command_name =
-            std::env::var_os("POSTMORTEM_TSK_LOADDB").unwrap_or_else(|| "tsk_loaddb".into());
+            std::env::var_os("MARTYRDOM_TSK_LOADDB").unwrap_or_else(|| "tsk_loaddb".into());
         let mut catalog_command = crate::background_command(&command_name);
         if let Some(image_type) = spec.tsk_image_type {
             catalog_command.arg("-i").arg(image_type);
@@ -1779,7 +1789,7 @@ impl IngestService {
             }
         };
         let has_producers = techniques.iter().any(|item| technique_supports_derived_files(&item.definition.manifest.id));
-        let classifier = techniques.iter().position(|item| item.definition.manifest.id == "org.postmortem.file.type");
+        let classifier = techniques.iter().position(|item| item.definition.manifest.id == "org.martyrdom.file.type");
         let mut nodes = techniques.iter_mut().map(|item| {
             let definition = item.definition.clone();
             let id = &definition.manifest.id;
@@ -1795,8 +1805,8 @@ impl IngestService {
             let early_inputs = if early { initial.iter().map(|input| input.file_id.clone()).collect() } else { HashSet::new() };
             let producer = technique_supports_derived_files(id);
             let adapter = definition.manifest.mode != TechniqueMode::File
-                || id == "org.postmortem.photorec.carver"
-                || (root.is_none() && id == "org.postmortem.filesystem.deleted-recovery");
+                || id == "org.martyrdom.photorec.carver"
+                || (root.is_none() && id == "org.martyrdom.filesystem.deleted-recovery");
             let record = ScheduledTechnique { definition: definition.clone(), job: item.job.clone(), run: item.run.clone(), run_config: std::mem::take(&mut item.run_config) };
             let mut node = ScheduledExecution {
                 definition, record: Some(record), continuation: FileTechniqueContinuation::default(),
@@ -2098,7 +2108,7 @@ impl IngestService {
     ) -> AppResult<()> {
         let (mut selected, _) = self.collect_indexed_candidates(source, templates)?;
         for node in nodes {
-            if node.finalized || node.adapter || node.definition.manifest.id == "org.postmortem.file.type" { continue; }
+            if node.finalized || node.adapter || node.definition.manifest.id == "org.martyrdom.file.type" { continue; }
             if final_delta && !node.producer {
                 node.epoch = node.epoch.saturating_add(1);
                 node.attempted.clear();
@@ -2226,7 +2236,7 @@ impl IngestService {
                 self.remove_technique_stage_root(source, technique);
                 continue;
             }
-            if id == "org.postmortem.photorec.carver" {
+            if id == "org.martyrdom.photorec.carver" {
                 self.finish_technique(
                     technique, "skipped", "allocation-range-unavailable",
                     "PhotoRec requires coordinator-staged contiguous unallocated ranges; directory sources do not provide that allocation contract", None,
@@ -2304,7 +2314,7 @@ impl IngestService {
                 None => {
                     let program = technique.definition.manifest.executable.first().cloned().unwrap_or_default();
                     let message = format!(
-                        "Technique executable '{program}' is not installed; configure POSTMORTEM_TECHNIQUE_BIN_DIR or build the bundled technique release binary"
+                        "Technique executable '{program}' is not installed; configure MARTYRDOM_TECHNIQUE_BIN_DIR or build the bundled technique release binary"
                     );
                     self.finish_technique(technique, "skipped", "runner-unavailable", &message, None);
                     return TechniqueOutcome { warnings: 1, ..TechniqueOutcome::default() };
@@ -2564,7 +2574,7 @@ impl IngestService {
                 self.remove_technique_stage_root(source, technique);
                 continue;
             }
-            if technique_id == "org.postmortem.photorec.carver" {
+            if technique_id == "org.martyrdom.photorec.carver" {
                 // PhotoRec is deliberately excluded from ordinary allocated-file
                 // selection. It receives only coordinator-materialized, exact TSK
                 // unallocated layout rows through the container-aware blkcat seam.
@@ -2595,7 +2605,7 @@ impl IngestService {
                 merge_outcome(&mut aggregate, std::mem::take(&mut outcome));
                 continue;
             }
-            if technique_id == "org.postmortem.filesystem.deleted-recovery" {
+            if technique_id == "org.martyrdom.filesystem.deleted-recovery" {
                 // Deleted recovery is a coordinator-owned capability boundary:
                 // only exact deleted regular streams selected from the TSK
                 // catalog are materialized, verified and imported. The worker
@@ -2714,7 +2724,7 @@ impl IngestService {
                 .cloned()
                 .unwrap_or_default();
             let message = format!(
-                "Technique executable '{program}' is not installed; configure POSTMORTEM_TECHNIQUE_BIN_DIR or build the bundled technique release binary"
+                "Technique executable '{program}' is not installed; configure MARTYRDOM_TECHNIQUE_BIN_DIR or build the bundled technique release binary"
             );
             self.remove_technique_stage_root(source, technique);
             self.finish_technique(technique, "skipped", "runner-unavailable", &message, None);
@@ -3407,8 +3417,8 @@ impl IngestService {
         maximum_inputs: usize,
     ) -> Option<LightMaterializationPlan> {
         let id = &definition.manifest.id;
-        if technique_supports_derived_files(id) || id == "org.postmortem.file.type"
-            || id == "org.postmortem.browser.cache" || id == "org.postmortem.windows.usn"
+        if technique_supports_derived_files(id) || id == "org.martyrdom.file.type"
+            || id == "org.martyrdom.browser.cache" || id == "org.martyrdom.windows.usn"
             || windows_account_secret_technique(id) || electron_secret_technique(id)
         {
             return None;
@@ -3590,7 +3600,7 @@ impl IngestService {
                 &candidate.relative_path,
             );
             let grouped_cache = cache2_group || cache_v1_group;
-            let staged_path = if technique.definition.manifest.id == "org.postmortem.windows.usn" {
+            let staged_path = if technique.definition.manifest.id == "org.martyrdom.windows.usn" {
                 // Preserve the exact ADS source path in protocol metadata, but
                 // use a portable staging name because `:` is invalid on Windows.
                 input_directory.join("UsnJrnl-J.bin")
@@ -3640,7 +3650,7 @@ impl IngestService {
             let mut observed_companions = HashSet::new();
             if !skip_ordinary_companions(&technique.definition.manifest.id)
                 && !grouped_cache
-                && technique.definition.manifest.id != "org.postmortem.windows.usn"
+                && technique.definition.manifest.id != "org.martyrdom.windows.usn"
                 && original.is_some()
             {
                 let basename = candidate.relative_path.file_name().ok_or_else(|| {
@@ -4804,7 +4814,7 @@ impl IngestService {
                 &candidate.relative_path,
             );
             let grouped_cache = cache2_group || cache_v1_group;
-            let staged_path = if technique.definition.manifest.id == "org.postmortem.windows.usn" {
+            let staged_path = if technique.definition.manifest.id == "org.martyrdom.windows.usn" {
                 // Preserve the exact ADS source path in protocol metadata, but
                 // use a portable staging name because `:` is invalid on Windows.
                 input_directory.join("UsnJrnl-J.bin")
@@ -5149,7 +5159,7 @@ impl IngestService {
             if !skip_ordinary_companions(&technique.definition.manifest.id)
                 && candidate.content_path.is_none()
                 && !grouped_cache
-                && technique.definition.manifest.id != "org.postmortem.windows.usn"
+                && technique.definition.manifest.id != "org.martyrdom.windows.usn"
             {
                 match self.image_content.sqlite_companions(
                     &source.case_id,
@@ -5602,7 +5612,7 @@ impl IngestService {
         controlled_output_root: Option<&Path>,
     ) -> AppResult<ProtocolStartConfig> {
         let definition = &technique.definition;
-        let mut config = serde_json::Map::new();
+        let mut config = technique.run_config.volatility.clone();
         if let Some(maximum) = definition
             .manifest
             .selectors
@@ -5618,13 +5628,13 @@ impl IngestService {
             })?;
             config.insert("outputDirectory".into(), json!(root));
         }
-        if definition.manifest.id == "org.postmortem.browser.firefox" {
+        if definition.manifest.id == "org.martyrdom.browser.firefox" {
             config.insert(
                 "firefoxDecryptLogins".into(),
                 json!(technique.run_config.firefox_decrypt_logins),
             );
         }
-        if definition.manifest.id == "org.postmortem.browser.chromium" {
+        if definition.manifest.id == "org.martyrdom.browser.chromium" {
             config.insert(
                 "chromiumDecryptSecrets".into(),
                 json!(technique.run_config.chromium_decrypt_secrets),
@@ -5634,7 +5644,7 @@ impl IngestService {
                 json!(technique.run_config.chromium_platform.as_str()),
             );
         }
-        if definition.manifest.id == "org.postmortem.chat.electron-secrets" {
+        if definition.manifest.id == "org.martyrdom.chat.electron-secrets" {
             config.insert(
                 "electronDecryptSecrets".into(),
                 json!(technique.run_config.electron_decrypt_secrets),
@@ -5644,7 +5654,7 @@ impl IngestService {
                 json!(technique.run_config.electron_platform.as_str()),
             );
         }
-        if definition.manifest.id != "org.postmortem.hash.lookup" {
+        if definition.manifest.id != "org.martyrdom.hash.lookup" {
             return Ok(ProtocolStartConfig {
                 values: config,
                 // The run config remains the single long-lived owner. Each worker
@@ -5990,7 +6000,7 @@ impl IngestService {
             .join()
             .map_err(|_| AppError::Task("technique stderr reader panicked".into()))?;
         if let Some(message) = fatal_error {
-            return Err(AppError::Unavailable(message));
+            return Err(AppError::Unavailable(message.trim_start_matches("feature unavailable: ").to_owned()));
         }
         let status = status?;
         writer_result?;
@@ -6432,7 +6442,7 @@ impl IngestService {
                 .metadata
                 .get("parserId")
                 .and_then(serde_json::Value::as_str)
-                .unwrap_or("org.postmortem.unknown")
+                .unwrap_or("org.martyrdom.unknown")
                 .to_owned();
             let parser_version = record
                 .metadata
@@ -6682,7 +6692,7 @@ fn technique_terminal(technique: &ScheduledTechnique) -> bool {
 
 fn early_path_technique(definition: &TechniqueDefinition) -> bool {
     definition.uses_file_runner()
-        && definition.manifest.id != "org.postmortem.file.type"
+        && definition.manifest.id != "org.martyrdom.file.type"
         && !technique_supports_derived_files(&definition.manifest.id)
         && definition.manifest.selectors.iter().all(|selector| selector.mime_type.is_none())
         && definition.manifest.selectors.iter().any(|selector| {
@@ -6698,28 +6708,28 @@ fn early_path_technique(definition: &TechniqueDefinition) -> bool {
 /// Prefix materialization is an exact coordinator policy, never a manifest opt-in.
 fn materialization_prefix_bytes(id: &str) -> Option<u64> {
     match id {
-        "org.postmortem.file.type" => Some(FILE_TYPE_PREFIX_BYTES),
-        "org.postmortem.password.vault-inventory" => Some(64 * 1024),
+        "org.martyrdom.file.type" => Some(FILE_TYPE_PREFIX_BYTES),
+        "org.martyrdom.password.vault-inventory" => Some(64 * 1024),
         _ => None,
     }
 }
 
 fn chat_metadata_technique(id: &str) -> bool {
     matches!(id,
-        "org.postmortem.chat.slack"
-            | "org.postmortem.chat.signal"
-            | "org.postmortem.chat.telegram"
-            | "org.postmortem.chat.discord"
-            | "org.postmortem.chat.teams"
+        "org.martyrdom.chat.slack"
+            | "org.martyrdom.chat.signal"
+            | "org.martyrdom.chat.telegram"
+            | "org.martyrdom.chat.discord"
+            | "org.martyrdom.chat.teams"
     )
 }
 
 fn windows_account_secret_technique(id: &str) -> bool {
-    id == "org.postmortem.windows.account-secrets"
+    id == "org.martyrdom.windows.account-secrets"
 }
 
 fn electron_secret_technique(id: &str) -> bool {
-    id == "org.postmortem.chat.electron-secrets"
+    id == "org.martyrdom.chat.electron-secrets"
 }
 
 fn skip_ordinary_companions(id: &str) -> bool {
@@ -6753,8 +6763,8 @@ mod performance_policy_tests {
 
     #[test]
     fn exact_chat_budgets_partition_every_input_without_companions() {
-        for id in ["org.postmortem.chat.slack", "org.postmortem.chat.signal",
-            "org.postmortem.chat.telegram", "org.postmortem.chat.discord", "org.postmortem.chat.teams"]
+        for id in ["org.martyrdom.chat.slack", "org.martyrdom.chat.signal",
+            "org.martyrdom.chat.telegram", "org.martyrdom.chat.discord", "org.martyrdom.chat.teams"]
         {
             assert!(skip_ordinary_companions(id));
             for image in [false, true] {
@@ -6768,8 +6778,8 @@ mod performance_policy_tests {
                 assert_eq!(batches.iter().map(Vec::len).collect::<Vec<_>>(), vec![1, 1, 1]);
             }
         }
-        assert_eq!(worker_batch_limits("org.postmortem.chat.custom", true, 10_000, 99), (10_000, 99));
-        assert!(!skip_ordinary_companions("org.postmortem.chat.custom"));
+        assert_eq!(worker_batch_limits("org.martyrdom.chat.custom", true, 10_000, 99), (10_000, 99));
+        assert!(!skip_ordinary_companions("org.martyrdom.chat.custom"));
     }
 
     #[test]
@@ -6850,8 +6860,8 @@ mod performance_policy_tests {
 
     #[test]
     fn prefix_partition_accounts_materialized_bytes_not_logical_size() {
-        for (id, prefix) in [("org.postmortem.file.type", FILE_TYPE_PREFIX_BYTES),
-            ("org.postmortem.password.vault-inventory", 64 * 1024)]
+        for (id, prefix) in [("org.martyrdom.file.type", FILE_TYPE_PREFIX_BYTES),
+            ("org.martyrdom.password.vault-inventory", 64 * 1024)]
         {
             assert_eq!(materialization_prefix_bytes(id), Some(prefix));
             assert_eq!(worker_batch_limits(id, false, 10_000, prefix), (256, prefix));
@@ -6865,17 +6875,17 @@ mod performance_policy_tests {
             assert_eq!(batches.iter().map(Vec::len).collect::<Vec<_>>(), vec![1, 1]);
             assert_eq!(batches[0][0].size, 8 * 1024 * 1024 * 1024);
         }
-        assert_eq!(materialization_prefix_bytes("org.postmortem.test.header"), None);
+        assert_eq!(materialization_prefix_bytes("org.martyrdom.test.header"), None);
     }
 }
 
 fn technique_supports_derived_files(id: &str) -> bool {
     matches!(
         id,
-        "org.postmortem.embedded.extraction"
-            | "org.postmortem.photorec.carver"
-            | "org.postmortem.filesystem.deleted-recovery"
-            | "org.postmortem.ntfs.resident-recovery"
+        "org.martyrdom.embedded.extraction"
+            | "org.martyrdom.photorec.carver"
+            | "org.martyrdom.filesystem.deleted-recovery"
+            | "org.martyrdom.ntfs.resident-recovery"
     )
 }
 
@@ -6988,9 +6998,9 @@ fn validate_derived_file_frame(
         relationship.as_str(),
         "archive_member" | "carved_from_unallocated"
     ) || (relationship == "recovered_deleted_file"
-        && technique.definition.manifest.id == "org.postmortem.filesystem.deleted-recovery")
+        && technique.definition.manifest.id == "org.martyrdom.filesystem.deleted-recovery")
         || (relationship == "recovered_resident_file"
-            && technique.definition.manifest.id == "org.postmortem.ntfs.resident-recovery");
+            && technique.definition.manifest.id == "org.martyrdom.ntfs.resident-recovery");
     if !relationship_allowed {
         return Err(AppError::BadRequest(format!(
             "unsupported derived relationship '{relationship}' for technique '{}'",
@@ -7787,7 +7797,7 @@ fn is_registry_hive_candidate(path: &Path) -> bool {
 }
 
 fn is_firefox_login_candidate(technique_id: &str, path: &Path) -> bool {
-    technique_id == "org.postmortem.browser.firefox"
+    technique_id == "org.martyrdom.browser.firefox"
         && path
             .file_name()
             .and_then(|name| name.to_str())
@@ -7799,7 +7809,7 @@ fn is_firefox_login_candidate(technique_id: &str, path: &Path) -> bool {
 }
 
 fn is_firefox_cache2_candidate(technique_id: &str, path: &Path) -> bool {
-    if technique_id != "org.postmortem.browser.cache"
+    if technique_id != "org.martyrdom.browser.cache"
         || !path
             .file_name()
             .and_then(|name| name.to_str())
@@ -7821,7 +7831,7 @@ fn is_firefox_cache2_entry_name(name: &str) -> bool {
 }
 
 fn is_firefox_cache_v1_candidate(technique_id: &str, path: &Path) -> bool {
-    technique_id == "org.postmortem.browser.cache"
+    technique_id == "org.martyrdom.browser.cache"
         && path
             .file_name()
             .and_then(|name| name.to_str())
@@ -8643,7 +8653,7 @@ fn normalize_artifact(
             hive_paths.clone(),
         );
     }
-    if technique.definition.manifest.id == "org.postmortem.chat.electron-secrets" {
+    if technique.definition.manifest.id == "org.martyrdom.chat.electron-secrets" {
         if let Some(paths) = input.metadata.get("companion_source_paths") {
             provenance.insert("electronCompanionSourcePaths".into(), paths.clone());
         }
@@ -9996,7 +10006,7 @@ fn open_staging_dir(
 fn staging_entries(
     root: &EvidenceRoot,
     parent: Option<&EvidenceDirectory>,
-) -> AppResult<Vec<postmortem_evidence::EvidenceDirectoryEntry>> {
+) -> AppResult<Vec<martyrdom_evidence::EvidenceDirectoryEntry>> {
     let options = DirectoryEnumerationOptions::default();
     match parent {
         Some(parent) => parent.entries(options),
@@ -10210,9 +10220,9 @@ mod tests {
     #[test]
     fn optional_workers_skip_only_absent_configuration() {
         for (id, reason, explicit) in [
-            ("org.postmortem.object.detection", "provider", json!({"enabled": true})),
-            ("org.postmortem.interesting.files", "rule sets", json!({"ruleSets": null})),
-            ("org.postmortem.yara.analyzer", "rules", json!({"rules": false})),
+            ("org.martyrdom.object.detection", "provider", json!({"enabled": true})),
+            ("org.martyrdom.interesting.files", "rule sets", json!({"ruleSets": null})),
+            ("org.martyrdom.yara.analyzer", "rules", json!({"rules": false})),
         ] {
             let check = |config: serde_json::Value| {
                 optional_technique_preflight(id, || Ok(ProtocolStartConfig {
@@ -10237,11 +10247,11 @@ mod tests {
 
     #[test]
     fn optional_preflight_propagates_errors_and_leaves_other_workers_alone() {
-        let result = optional_technique_preflight("org.postmortem.interesting.files", || {
+        let result = optional_technique_preflight("org.martyrdom.interesting.files", || {
             Err(AppError::BadRequest("invalid configuration".into()))
         });
         assert!(matches!(result, Err(AppError::BadRequest(_))));
-        assert!(optional_technique_preflight("org.postmortem.hash.lookup", || unreachable!())
+        assert!(optional_technique_preflight("org.martyrdom.hash.lookup", || unreachable!())
             .unwrap().is_none());
     }
 
@@ -10437,7 +10447,7 @@ mod tests {
         let definition = TechniqueCatalog::bundled()
             .unwrap()
             .resolve_selection(
-                Some(&["org.postmortem.embedded.extraction".into()]),
+                Some(&["org.martyrdom.embedded.extraction".into()]),
                 "directory",
             )
             .unwrap()
@@ -10447,7 +10457,7 @@ mod tests {
 
     fn scheduled_deleted_recovery() -> ScheduledTechnique {
         let mut technique = scheduled_embedded();
-        technique.definition.manifest.id = "org.postmortem.filesystem.deleted-recovery".into();
+        technique.definition.manifest.id = "org.martyrdom.filesystem.deleted-recovery".into();
         technique.definition.manifest.outputs = vec!["file.deleted_recovery".into()];
         technique.run.technique_id = technique.definition.manifest.id.clone();
         technique
@@ -10455,7 +10465,7 @@ mod tests {
 
     fn scheduled_windows_account_secrets() -> ScheduledTechnique {
         let mut technique = scheduled_embedded();
-        technique.definition.manifest.id = "org.postmortem.windows.account-secrets".into();
+        technique.definition.manifest.id = "org.martyrdom.windows.account-secrets".into();
         technique.definition.manifest.outputs =
             vec!["os.account_credential".into(), "os.system_secret".into()];
         technique.run.technique_id = technique.definition.manifest.id.clone();
@@ -10638,7 +10648,7 @@ mod tests {
         frame["relationship"] = json!("recovered_resident_file");
         let config = Config::for_data_dir(temp.path().join("state"));
         let mut resident = scheduled_embedded();
-        resident.definition.manifest.id = "org.postmortem.ntfs.resident-recovery".into();
+        resident.definition.manifest.id = "org.martyrdom.ntfs.resident-recovery".into();
         assert!(technique_supports_derived_files(
             &resident.definition.manifest.id
         ));
@@ -10829,7 +10839,7 @@ mod tests {
             ancestry_hashes: Vec::new(),
             status: "pending".into(),
             metadata: json!({
-                "parserId":"org.postmortem.embedded.extraction",
+                "parserId":"org.martyrdom.embedded.extraction",
                 "parserVersion":"0.1.0"
             }),
             created_at: timestamp.clone(),
@@ -10855,7 +10865,7 @@ mod tests {
         let catalog = TechniqueCatalog::bundled().unwrap();
         let embedded = catalog
             .resolve_selection(
-                Some(&["org.postmortem.embedded.extraction".into()]),
+                Some(&["org.martyrdom.embedded.extraction".into()]),
                 "directory",
             )
             .unwrap()
@@ -11025,7 +11035,7 @@ mod tests {
         let (none, omitted) = take_execution_batch(&mut pending, 256, 10, None);
         assert!(none.is_empty()); assert_eq!(omitted.len(), 44); assert!(pending.is_empty());
 
-        let (count, bytes) = worker_batch_limits("org.postmortem.chat.slack", false, 10000, u64::MAX);
+        let (count, bytes) = worker_batch_limits("org.martyrdom.chat.slack", false, 10000, u64::MAX);
         let mut pending = VecDeque::from(vec![candidate(0, 20 * 1024 * 1024), candidate(1, 20 * 1024 * 1024)]);
         let (first, omitted) = take_execution_batch(&mut pending, count, bytes, None);
         assert_eq!(first.len(), 1); assert_eq!(pending.len(), 1); assert!(omitted.is_empty());
@@ -11115,7 +11125,7 @@ mod tests {
         source.canonical_path = evidence.canonicalize().unwrap().to_string_lossy().into_owned();
         source.path = source.canonical_path.clone();
         let mut record = scheduled_embedded();
-        record.definition.manifest.id = "org.postmortem.test.bounded-reader".into();
+        record.definition.manifest.id = "org.martyrdom.test.bounded-reader".into();
         record.definition.manifest.executable = vec!["bounded-reader".into()];
         let program = bins.join("bounded-reader");
         fs::write(&program, format!(
@@ -11490,7 +11500,7 @@ mod tests {
         let definition = TechniqueCatalog::bundled()
             .unwrap()
             .resolve_selection(
-                Some(&["org.postmortem.browser.chromium".into()]),
+                Some(&["org.martyrdom.browser.chromium".into()]),
                 "directory",
             )
             .unwrap()
@@ -11509,7 +11519,7 @@ mod tests {
         let definition = TechniqueCatalog::bundled()
             .unwrap()
             .resolve_selection(
-                Some(&["org.postmortem.browser.chromium".into()]),
+                Some(&["org.martyrdom.browser.chromium".into()]),
                 "directory",
             )
             .unwrap()
@@ -11904,7 +11914,7 @@ mod tests {
         assert!(!stage.join("key3.db").exists());
 
         assert!(is_firefox_login_candidate(
-            "org.postmortem.browser.firefox",
+            "org.martyrdom.browser.firefox",
             Path::new("Users/a/Profiles/p/logins-backup.json")
         ));
         let backup_stage = temp.path().join("backup-stage");
@@ -12238,7 +12248,7 @@ mod tests {
         let firefox = state
             .techniques
             .resolve_selection(
-                Some(&["org.postmortem.browser.firefox".into()]),
+                Some(&["org.martyrdom.browser.firefox".into()]),
                 "directory",
             )
             .unwrap()
@@ -12278,7 +12288,7 @@ mod tests {
         let chromium = state
             .techniques
             .resolve_selection(
-                Some(&["org.postmortem.browser.chromium".into()]),
+                Some(&["org.martyrdom.browser.chromium".into()]),
                 "directory",
             )
             .unwrap()
@@ -12327,7 +12337,7 @@ mod tests {
         let electron = state
             .techniques
             .resolve_selection(
-                Some(&["org.postmortem.chat.electron-secrets".into()]),
+                Some(&["org.martyrdom.chat.electron-secrets".into()]),
                 "directory",
             )
             .unwrap()
@@ -12509,7 +12519,7 @@ mod tests {
         let definition = TechniqueCatalog::bundled()
             .unwrap()
             .resolve_selection(
-                Some(&["org.postmortem.recent-activity".into()]),
+                Some(&["org.martyrdom.recent-activity".into()]),
                 "directory",
             )
             .unwrap()
@@ -12525,7 +12535,7 @@ mod tests {
             status: "ready".into(),
             file_count: 1,
             artifact_count: 0,
-            technique_ids: vec!["org.postmortem.recent-activity".into()],
+            technique_ids: vec!["org.martyrdom.recent-activity".into()],
             error: None,
             created_at: String::new(),
             updated_at: String::new(),
@@ -12649,7 +12659,7 @@ mod tests {
         let state = AppState::bootstrap(config).unwrap();
         let definition = state
             .techniques
-            .resolve_selection(Some(&["org.postmortem.hash.lookup".into()]), "directory")
+            .resolve_selection(Some(&["org.martyrdom.hash.lookup".into()]), "directory")
             .unwrap()
             .remove(0);
         let mut technique = scheduled_for_test(definition);
@@ -12703,7 +12713,7 @@ mod tests {
         let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
         let definition = state
             .techniques
-            .resolve_selection(Some(&["org.postmortem.linux.logs".into()]), "directory")
+            .resolve_selection(Some(&["org.martyrdom.linux.logs".into()]), "directory")
             .unwrap()
             .remove(0);
         let (submitted, receipt) = mpsc::channel();
@@ -12806,7 +12816,7 @@ mod tests {
         let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
         let definition = state
             .techniques
-            .resolve_selection(Some(&["org.postmortem.linux.logs".into()]), "directory")
+            .resolve_selection(Some(&["org.martyrdom.linux.logs".into()]), "directory")
             .unwrap()
             .remove(0);
         let mut technique = scheduled_for_test(definition);

@@ -1,4 +1,4 @@
-//! Streaming, read-only hash calculation and hash-set lookup for Postmortem.
+//! Streaming, read-only hash calculation and hash-set lookup for Martyrdom.
 //!
 //! The technique calculates MD5, SHA-1 and SHA-256 without loading evidence
 //! files into memory. Configured hash sets are normalized into a bounded,

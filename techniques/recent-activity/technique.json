@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.recent-activity",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.recent-activity",
   "name": "Recent Activity",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-recent-activity"],
+  "executable": ["martyrdom-recent-activity"],
   "mode": "file",
   "selectors": [
     {"basename":"NTUSER.DAT","pathContainsAny":["/Users/","/Documents and Settings/"],"caseSensitive":false,"maximumBytes":1073741824},

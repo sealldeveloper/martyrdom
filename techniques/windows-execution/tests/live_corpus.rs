@@ -6,11 +6,11 @@ use std::{
     },
 };
 
-use postmortem_windows_execution::{CollectingSink, InputMessage, ParseConfig, parse_input};
+use martyrdom_windows_execution::{CollectingSink, InputMessage, ParseConfig, parse_input};
 use serde_json::{Map, json};
 
 fn corpus_root() -> PathBuf {
-    std::env::var_os("POSTMORTEM_WINDOWS_REGISTRY_CORPUS")
+    std::env::var_os("MARTYRDOM_WINDOWS_REGISTRY_CORPUS")
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from("/tmp/jimmy-registry-readonly"))
 }

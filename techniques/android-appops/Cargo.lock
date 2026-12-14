@@ -39,7 +39,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "postmortem-android-appops"
+name = "martyrdom-android-appops"
 version = "0.1.0"
 dependencies = [
  "chrono",

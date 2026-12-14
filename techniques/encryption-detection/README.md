@@ -1,6 +1,6 @@
 # Encryption detection
 
-`org.postmortem.encryption.detection` is a read-only `postmortem.plugin/v1` file technique inspired by Autopsy 4.23's **Encryption Detection Module**. It reports structural encryption evidence as `analysis.encryption_detected` and entropy-only evidence as `analysis.encryption_suspected`. It never attempts decryption, password recovery, mounting, or key validation.
+`org.martyrdom.encryption.detection` is a read-only `martyrdom.plugin/v1` file technique inspired by Autopsy 4.23's **Encryption Detection Module**. It reports structural encryption evidence as `analysis.encryption_detected` and entropy-only evidence as `analysis.encryption_suspected`. It never attempts decryption, password recovery, mounting, or key validation.
 
 ## Autopsy parity and deliberate safeguards
 

@@ -3,7 +3,7 @@ use notatin::{cell_key_node::CellKeyNode,cell_value::CellValue,parser_builder::P
 use serde_json::{Value,json};
 use sha2::{Digest,Sha256};
 
-pub const ID:&str="org.postmortem.windows.licensing";
+pub const ID:&str="org.martyrdom.windows.licensing";
 pub const MAX_BYTES:usize=512*1024*1024;
 const MAX_TEXT:usize=4096;
 const CURRENT:&str=r"Microsoft\Windows NT\CurrentVersion";
@@ -48,7 +48,7 @@ fn field_provenance(values:&Values,name:&str,path:&str)->Value{
 }
 fn artifact(kind:&str,source:&str,locator:&str,raw_time:u64,fields:Value,sensitivity:&str)->Value{
     json!({"type":kind,"category":"software","sensitivity":sensitivity,"attributes":fields,
-        "provenance":{"source":source,"parser":ID,"parserVersion":"postmortem-windows-licensing/1",
+        "provenance":{"source":source,"parser":ID,"parserVersion":"martyrdom-windows-licensing/1",
         "registryPath":locator,"registryLastWrittenFiletime":raw_time.to_string(),"format":"windows_registry_software","schemaVersion":"1"}})
 }
 

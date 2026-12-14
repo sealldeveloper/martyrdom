@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-linux-journal"
+name = "martyrdom-linux-journal"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded systemd journal adapter for Postmortem"
+description = "Bounded systemd journal adapter for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_linux_journal"
+name = "martyrdom_linux_journal"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-linux-journal"
+name = "martyrdom-linux-journal"
 path = "src/main.rs"
 
 [dependencies]

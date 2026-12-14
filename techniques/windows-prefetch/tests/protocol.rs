@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 #[test]
 fn protocol_emits_ready_artifact_and_complete() {
-    let binary = env!("CARGO_BIN_EXE_postmortem-windows-prefetch");
+    let binary = env!("CARGO_BIN_EXE_martyrdom-windows-prefetch");
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("fixtures/synthetic-v30.pf");
     let mut child = Command::new(binary)
@@ -16,7 +16,7 @@ fn protocol_emits_ready_artifact_and_complete() {
     {
         let stdin = child.stdin.as_mut().unwrap();
         for frame in [
-            json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"test","config":{}}),
+            json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"test","config":{}}),
             json!({
                 "type":"input",
                 "input_id":"one",
@@ -53,8 +53,8 @@ fn manifest_uses_dotted_coordinated_id() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(manifest["protocol"], "postmortem.plugin/v1");
-    assert_eq!(manifest["id"], "org.postmortem.windows.prefetch");
+    assert_eq!(manifest["protocol"], "martyrdom.plugin/v1");
+    assert_eq!(manifest["id"], "org.martyrdom.windows.prefetch");
     assert!(manifest["outputs"].as_array().unwrap().contains(&json!("os.prefetch_execution")));
     assert!(manifest["outputs"].as_array().unwrap().contains(&json!("os.program_execution")));
 }

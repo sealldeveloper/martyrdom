@@ -179,7 +179,7 @@ def protocol(binary, states, timeout):
 
     def write():
         try:
-            commands = [dict(type='start', protocol='postmortem.plugin/v1', run_id=RUN_ID,
+            commands = [dict(type='start', protocol='martyrdom.plugin/v1', run_id=RUN_ID,
                              config={'maxInputBytes': MAX_INPUT})]
             for command in commands:
                 process.stdin.write((json.dumps(command, separators=(',', ':')) + '\n').encode())
@@ -315,7 +315,7 @@ def selected_logs(corpus):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--binary', type=Path, default=ROOT / 'target/debug/postmortem-windows-iis')
+    parser.add_argument('--binary', type=Path, default=ROOT / 'target/debug/martyrdom-windows-iis')
     parser.add_argument('--corpus', type=Path, help='explicit supplied LogFiles directory')
     parser.add_argument('--source-root', type=Path, help='source directory used by modeled API-relative provenance')
     parser.add_argument('--single-process', action='store_true', help='eagerly send all corpus inputs to ONE child')

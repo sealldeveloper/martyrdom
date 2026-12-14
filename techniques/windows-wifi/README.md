@@ -1,6 +1,6 @@
 # Windows Wi-Fi profile metadata
 
-`org.postmortem.windows.wifi` is a local, file-mode Windows WLAN XML profile
+`org.martyrdom.windows.wifi` is a local, file-mode Windows WLAN XML profile
 parser. It emits one `network.wifi_profile` per supported profile, with exact
 source-file offset/length and SHA-256 provenance.
 

@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-macos-pim"
+name = "martyrdom-macos-pim"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded macOS Contacts and Calendar forensic parser for Postmortem"
+description = "Bounded macOS Contacts and Calendar forensic parser for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_macos_pim"
+name = "martyrdom_macos_pim"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-macos-pim"
+name = "martyrdom-macos-pim"
 path = "src/main.rs"
 
 [dependencies]

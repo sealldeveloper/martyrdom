@@ -1,6 +1,6 @@
 # YARA Analyzer
 
-`org.postmortem.yara.analyzer` is an offline, bounded `postmortem.plugin/v1`
+`org.martyrdom.yara.analyzer` is an offline, bounded `martyrdom.plugin/v1`
 file technique backed by the pure-Rust **YARA-X 1.25.0** compiler and scanner.
 It compiles configured rule files once at `start`, scans staged read-only file
 copies, and emits one `analysis.yara_match` artifact per matching public rule.
@@ -110,7 +110,7 @@ or claim that a YARA match proves maliciousness.
 ## Protocol example
 
 ```jsonl
-{"type":"start","protocol":"postmortem.plugin/v1","run_id":"run-1","config":{"ruleDirectories":["/case/rules"]}}
+{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"run-1","config":{"ruleDirectories":["/case/rules"]}}
 {"type":"input","input_id":"file-1","staged_path":"/staging/file","metadata":{"source_path":"Users/alice/file.bin"}}
 {"type":"finish"}
 ```

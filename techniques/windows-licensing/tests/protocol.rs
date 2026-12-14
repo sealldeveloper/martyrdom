@@ -1,8 +1,8 @@
 use std::{io::Write,path::PathBuf,process::{Command,Stdio}};
 use serde_json::{Value,json};
 fn run(config:Value,path:PathBuf)->std::process::Output{
-    let mut child=Command::new(env!("CARGO_BIN_EXE_postmortem-windows-licensing")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
-    let mut stdin=child.stdin.take().unwrap();for frame in [json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"test","config":config}),json!({"type":"input","input_id":"one","staged_path":path,"metadata":{"source_path":"evidence/SOFTWARE"}}),json!({"type":"finish"})]{writeln!(stdin,"{frame}").unwrap();}drop(stdin);child.wait_with_output().unwrap()
+    let mut child=Command::new(env!("CARGO_BIN_EXE_martyrdom-windows-licensing")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut stdin=child.stdin.take().unwrap();for frame in [json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"test","config":config}),json!({"type":"input","input_id":"one","staged_path":path,"metadata":{"source_path":"evidence/SOFTWARE"}}),json!({"type":"finish"})]{writeln!(stdin,"{frame}").unwrap();}drop(stdin);child.wait_with_output().unwrap()
 }
 #[test]
 fn coordinator_configuration_emits_private_installation_and_secret_key_artifact(){

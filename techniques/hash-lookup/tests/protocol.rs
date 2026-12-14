@@ -12,7 +12,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
 }
 
 fn run_protocol(messages: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-hash-lookup"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-hash-lookup"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -43,7 +43,7 @@ fn speaks_protocol_and_emits_typed_hash_and_hit_results() {
     let frames = run_protocol(&[
         json!({
             "type":"start",
-            "protocol":"postmortem.plugin/v1",
+            "protocol":"martyrdom.plugin/v1",
             "run_id":"hash-1",
             "config":{
                 "artifactBatchSize":2,
@@ -103,7 +103,7 @@ fn speaks_protocol_and_emits_typed_hash_and_hit_results() {
 #[test]
 fn computes_hashes_without_configured_sets() {
     let frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"hash-empty","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"hash-empty","config":{}}),
         json!({"type":"input","input_id":"sample","staged_path":fixture("sample.bin"),"metadata":{}}),
         json!({"type":"finish"}),
     ]);
@@ -127,7 +127,7 @@ fn computes_hashes_without_configured_sets() {
 #[test]
 fn cancel_before_input_returns_cancelled_completion() {
     let frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"hash-cancel","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"hash-cancel","config":{}}),
         json!({"type":"cancel"}),
         json!({"type":"input","input_id":"cancelled","staged_path":fixture("sample.bin"),"metadata":{"source_path":"/sample.bin"}}),
         json!({"type":"finish"}),
@@ -145,7 +145,7 @@ fn cancel_before_input_returns_cancelled_completion() {
 #[test]
 fn invalid_start_never_becomes_ready() {
     let frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"hash-invalid","config":{"algorithms":[]}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"hash-invalid","config":{"algorithms":[]}}),
         json!({"type":"finish"}),
     ]);
     assert!(!frames.iter().any(|frame| frame["type"] == "ready"));

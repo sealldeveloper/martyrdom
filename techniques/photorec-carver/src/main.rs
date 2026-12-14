@@ -8,14 +8,14 @@ use std::{
     thread,
 };
 
-use postmortem_photorec_carver::{
+use martyrdom_photorec_carver::{
     Artifact, ArtifactSink, BackendInfo, CarverConfig, DerivedFile, InputMessage, PluginError,
     Warning, carve_input, probe_backend,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const PROTOCOL: &str = "postmortem.plugin/v1";
+const PROTOCOL: &str = "martyrdom.plugin/v1";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_OUTPUT_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -56,7 +56,7 @@ struct ActiveRun {
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("postmortem-photorec-carver: {error}");
+        eprintln!("martyrdom-photorec-carver: {error}");
         std::process::exit(1);
     }
 }

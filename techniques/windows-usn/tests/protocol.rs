@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 #[test]
 fn protocol_emits_ready_records_and_complete() {
-    let binary = env!("CARGO_BIN_EXE_postmortem-windows-usn");
+    let binary = env!("CARGO_BIN_EXE_martyrdom-windows-usn");
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("fixtures/synthetic-v2-v3.j");
     let mut child = Command::new(binary)
@@ -19,7 +19,7 @@ fn protocol_emits_ready_records_and_complete() {
     {
         let stdin = child.stdin.as_mut().unwrap();
         for frame in [
-            json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"test","config":{}}),
+            json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"test","config":{}}),
             json!({
                 "type":"input",
                 "input_id":"one",
@@ -69,7 +69,7 @@ fn protocol_emits_ready_records_and_complete() {
 
 #[test]
 fn invalid_configuration_is_rejected_before_input() {
-    let binary = env!("CARGO_BIN_EXE_postmortem-windows-usn");
+    let binary = env!("CARGO_BIN_EXE_martyrdom-windows-usn");
     let output = Command::new(binary)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -78,7 +78,7 @@ fn invalid_configuration_is_rejected_before_input() {
             writeln!(
                 child.stdin.as_mut().unwrap(),
                 "{}",
-                json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"test","config":{"maxRecords":0}})
+                json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"test","config":{"maxRecords":0}})
             )?;
             drop(child.stdin.take());
             child.wait_with_output()

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/media.thumbnail_cache_entry.v1.json",
+  "$id": "https://martyrdom.local/schemas/media.thumbnail_cache_entry.v1.json",
   "title": "Windows thumbnail cache entry artifact",
   "type": "object",
   "required": ["type", "category", "attributes", "provenance", "sensitivity"],

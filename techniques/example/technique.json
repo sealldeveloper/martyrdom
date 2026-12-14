@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.example.metadata",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.example.metadata",
   "name": "Example metadata technique",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-example-technique"],
+  "executable": ["martyrdom-example-technique"],
   "mode": "file",
   "selectors": [
     {

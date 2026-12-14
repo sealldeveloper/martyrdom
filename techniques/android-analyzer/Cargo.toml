@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-android-analyzer"
+name = "martyrdom-android-analyzer"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded Android core artifact parser for Postmortem"
+description = "Bounded Android core artifact parser for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_android_analyzer"
+name = "martyrdom_android_analyzer"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-android-analyzer"
+name = "martyrdom-android-analyzer"
 path = "src/main.rs"
 
 [dependencies]

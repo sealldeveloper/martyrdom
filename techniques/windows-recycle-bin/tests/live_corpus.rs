@@ -1,16 +1,16 @@
 use std::{process::Command, sync::{Arc, atomic::AtomicBool}};
 
-use postmortem_windows_recycle_bin::{CollectingSink, InputMessage, ParseConfig, parse_input};
+use martyrdom_windows_recycle_bin::{CollectingSink, InputMessage, ParseConfig, parse_input};
 use serde_json::{Map, json};
 use tempfile::tempdir;
 
 #[test]
 fn parses_first_recycle_record_from_opt_in_disk_image_read_only() {
-    let Some(vhd) = std::env::var_os("POSTMORTEM_WINDOWS_RECYCLE_VHD") else {
-        eprintln!("skipping: set POSTMORTEM_WINDOWS_RECYCLE_VHD to a Windows disk image");
+    let Some(vhd) = std::env::var_os("MARTYRDOM_WINDOWS_RECYCLE_VHD") else {
+        eprintln!("skipping: set MARTYRDOM_WINDOWS_RECYCLE_VHD to a Windows disk image");
         return;
     };
-    let offset = std::env::var("POSTMORTEM_WINDOWS_RECYCLE_OFFSET").unwrap_or_else(|_| "128".into());
+    let offset = std::env::var("MARTYRDOM_WINDOWS_RECYCLE_OFFSET").unwrap_or_else(|_| "128".into());
     let listing = Command::new("fls").args(["-r", "-p", "-o", &offset]).arg(&vhd).output().expect("fls is required for opt-in live validation");
     assert!(listing.status.success(), "fls failed: {}", String::from_utf8_lossy(&listing.stderr));
     let listing = String::from_utf8_lossy(&listing.stdout);

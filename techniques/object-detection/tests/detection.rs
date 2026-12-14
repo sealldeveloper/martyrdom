@@ -4,7 +4,7 @@ use std::{
 };
 
 use image::{ColorType, ImageFormat};
-use postmortem_object_detection::{
+use martyrdom_object_detection::{
     BoundingBox, Detection, DetectionEngine, DetectionProvider, InputMessage, ModelSpec,
     ParseConfig, PluginError, PreparedImage, ProviderImageResult, ProviderMetadata, VerifiedModel,
     sha256_file,
@@ -311,7 +311,7 @@ fn command_provider_verifies_files_and_uses_the_local_contract() {
         concat!(
             "#!/bin/sh\n",
             "/bin/cat >/dev/null\n",
-            "printf '%s\\n' '{\"protocol\":\"postmortem.object-detection-provider/v1\",",
+            "printf '%s\\n' '{\"protocol\":\"martyrdom.object-detection-provider/v1\",",
             "\"provider\":{\"name\":\"fixture-local\",\"version\":\"1\"},",
             "\"results\":[{\"inputId\":\"image-command\",\"detections\":[{",
             "\"label\":\"fixture-object\",\"confidence\":0.75,",

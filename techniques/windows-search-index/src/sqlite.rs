@@ -22,7 +22,7 @@ struct Property { name:String,output:String,variant_type:i64,storage_type:i64 }
 
 pub fn parse_store(input:&InputMessage,config:ParseConfig,cancelled:&AtomicBool,sink:&mut dyn ArtifactSink)->Result<ParseStats,PluginError>{
  validate_header(&input.staged_path)?;
- let temp=tempfile::Builder::new().prefix("postmortem-windows-search-").tempdir()?;
+ let temp=tempfile::Builder::new().prefix("martyrdom-windows-search-").tempdir()?;
  let (db,bytes_read)=prepare_copy(input,temp.path(),config,cancelled)?;
  let connection=Connection::open_with_flags(&db,OpenFlags::SQLITE_OPEN_READ_ONLY|OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
  connection.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=OFF;")?;

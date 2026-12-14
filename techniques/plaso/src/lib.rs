@@ -94,7 +94,7 @@ pub fn analyze_input(
         )));
     }
     let work = tempfile::Builder::new()
-        .prefix("postmortem-plaso-")
+        .prefix("martyrdom-plaso-")
         .tempdir_in(&temp_root)?;
     let deadline = Instant::now() + config.timeout;
     sink.progress(0, None, "Collecting Plaso events")?;

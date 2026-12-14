@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/windows-account-attributes/v1.json",
+  "$id": "https://martyrdom.local/schemas/windows-account-attributes/v1.json",
   "title": "Windows os.account user attributes: observed metadata and explicit processing states",
   "type": "object",
   "required": ["account_type", "username", "rid", "fixed_record_processing_state", "fixed_record_known", "account_control_known", "status", "credential_processing_state", "password_hashes_emitted", "security_answers_emitted", "reset_data_present", "security_question_processing_state", "security_question_count_known"],

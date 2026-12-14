@@ -1,6 +1,6 @@
 # Archive password protection
 
-`org.postmortem.archive.protection` is an offline, read-only file worker that determines whether a ZIP/ZIP64, RAR4, RAR5, or 7-Zip archive is password/encryption protected. It never guesses a password, derives a key, decrypts a byte, or extracts archive content.
+`org.martyrdom.archive.protection` is an offline, read-only file worker that determines whether a ZIP/ZIP64, RAR4, RAR5, or 7-Zip archive is password/encryption protected. It never guesses a password, derives a key, decrypts a byte, or extracts archive content.
 
 It emits one `analysis.archive_protection` artifact for each structurally valid supported archive. The status is deliberately three-valued:
 
@@ -12,7 +12,7 @@ Malformed, truncated, split/multi-disk, excessive, or CRC-inconsistent archives 
 
 ## Relationship to encryption detection
 
-The existing `org.postmortem.encryption.detection` technique is the broad discovery layer. It identifies positive structural encryption indicators across archives, encrypted documents, databases, disk containers, and generic high-entropy content, emitting `analysis.encryption_detected` or the deliberately weaker `analysis.encryption_suspected` result.
+The existing `org.martyrdom.encryption.detection` technique is the broad discovery layer. It identifies positive structural encryption indicators across archives, encrypted documents, databases, disk containers, and generic high-entropy content, emitting `analysis.encryption_detected` or the deliberately weaker `analysis.encryption_suspected` result.
 
 This worker is a separate archive-characterization layer rather than a replacement or second entropy detector. It adds information that a positive-signature scanner cannot safely provide:
 
@@ -65,7 +65,7 @@ ZIP central directories, 7-Zip next headers, and size-validated decoded 7-Zip he
 ## Protocol example
 
 ```json
-{"type":"start","protocol":"postmortem.plugin/v1","run_id":"run-1","config":{}}
+{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"run-1","config":{}}
 {"type":"input","input_id":"archive-1","object_id":42,"staged_path":"/controlled/staging/archive.zip","metadata":{"source_path":"Users/Alice/archive.zip"}}
 {"type":"finish"}
 ```

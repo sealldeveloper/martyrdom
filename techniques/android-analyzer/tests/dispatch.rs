@@ -1,6 +1,6 @@
 #![cfg(target_os="linux")]
 use std::{path::Path, sync::{Arc, atomic::AtomicBool}};
-use postmortem_android_analyzer::{AndroidDispatch as Mode, CollectingSink, InputMessage, ParseConfig, PluginError, parse_dispatch_input, parse_input};
+use martyrdom_android_analyzer::{AndroidDispatch as Mode, CollectingSink, InputMessage, ParseConfig, PluginError, parse_dispatch_input, parse_input};
 use serde_json::{Map, Value, json};
 #[path="support/dispatch_fixtures.rs"] mod fixtures;
 
@@ -22,7 +22,7 @@ fn parity(mode: Mode, input: &InputMessage, expected: usize) {
     assert_eq!(stats.artifacts,expected as u64); assert_eq!(core_stats,stats);
     assert_eq!(serde_json::to_vec(&core.artifacts).unwrap(),serde_json::to_vec(&dispatch.artifacts).unwrap());
     assert_eq!(serde_json::to_value(core.warnings).unwrap(),serde_json::to_value(dispatch.warnings).unwrap());
-    assert!(dispatch.artifacts.iter().all(|a|a.provenance.parser=="org.postmortem.android.core"));
+    assert!(dispatch.artifacts.iter().all(|a|a.provenance.parser=="org.martyrdom.android.core"));
 }
 #[test] fn package_abx_payload_serialization_is_exact_core_parity() { let(_d,i)=source(&fixtures::packages(),"packages.xml"); parity(Mode::Packages,&i,2); }
 #[test] fn package_text_xml_payload_serialization_is_exact_core_parity() { let(_d,i)=source(b"<packages><package name=\"com.example.first\" version=\"1\"/></packages>","packages.xml"); parity(Mode::Packages,&i,1); }

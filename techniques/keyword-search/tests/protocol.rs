@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 use tempfile::NamedTempFile;
 
 fn run_protocol(messages: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-keyword-search"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-keyword-search"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -41,7 +41,7 @@ fn speaks_protocol_and_emits_keyword_hit_frames() {
     let frames = run_protocol(&[
         json!({
             "type":"start",
-            "protocol":"postmortem.plugin/v1",
+            "protocol":"martyrdom.plugin/v1",
             "run_id":"keyword-1",
             "config":{
                 "builtInLists":["email_addresses"],
@@ -99,7 +99,7 @@ fn invalid_configuration_never_becomes_ready() {
     let frames = run_protocol(&[
         json!({
             "type":"start",
-            "protocol":"postmortem.plugin/v1",
+            "protocol":"martyrdom.plugin/v1",
             "run_id":"keyword-bad",
             "config":{
                 "keywordLists":[{

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/os.mac_log.v1.json",
+  "$id": "https://martyrdom.local/schemas/os.mac_log.v1.json",
   "title": "os.mac_log",
   "description": "IPS or crash report header, or tracev3 chunk metadata.",
   "type": "object",

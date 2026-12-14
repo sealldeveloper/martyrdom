@@ -94,11 +94,11 @@ fn locate_backend(config: &AdapterConfig) -> Result<Option<(PathBuf, &'static st
     if let Some(path) = &config.backend_executable {
         return Ok(Some((path.clone(), "config")));
     }
-    if let Some(path) = env::var_os("POSTMORTEM_ALEAPP") {
+    if let Some(path) = env::var_os("MARTYRDOM_ALEAPP") {
         let path = PathBuf::from(path);
         if !path.is_absolute() {
             return Err(PluginError::Config(
-                "POSTMORTEM_ALEAPP must be an absolute path".into(),
+                "MARTYRDOM_ALEAPP must be an absolute path".into(),
             ));
         }
         return Ok(Some((path, "environment")));
@@ -294,7 +294,7 @@ pub fn run_backend(
     }
     let base = match &config.output_directory {
         Some(path) => path.clone(),
-        None => env::temp_dir().join("postmortem-android-aleapp"),
+        None => env::temp_dir().join("martyrdom-android-aleapp"),
     };
     fs::create_dir_all(&base)?;
     let prefix = format!(

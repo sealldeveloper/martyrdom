@@ -1,6 +1,6 @@
 use std::{path::{Path, PathBuf}, sync::{Arc, atomic::AtomicBool}};
 
-use postmortem_document_metadata::{Artifact, ArtifactSink, InputMessage, ParseConfig, PluginError, Warning, parse_input};
+use martyrdom_document_metadata::{Artifact, ArtifactSink, InputMessage, ParseConfig, PluginError, Warning, parse_input};
 use serde_json::{Map, Value, json};
 
 #[derive(Default)]

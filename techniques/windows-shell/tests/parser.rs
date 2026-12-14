@@ -1,6 +1,6 @@
 use std::{io::Write, sync::{Arc, atomic::AtomicBool}};
 
-use postmortem_windows_shell::{CollectingSink, InputMessage, ParseConfig, PluginError, parse_input};
+use martyrdom_windows_shell::{CollectingSink, InputMessage, ParseConfig, PluginError, parse_input};
 use serde_json::{Map, Value};
 
 fn fixture(name: &str) -> std::path::PathBuf {

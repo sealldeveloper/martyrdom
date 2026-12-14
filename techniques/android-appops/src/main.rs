@@ -9,14 +9,14 @@ use std::{
     thread,
 };
 
-use postmortem_android_appops::{
+use martyrdom_android_appops::{
     Artifact, ArtifactSink, InputMessage, PLUGIN_VERSION, ParseConfig, PluginError, Warning,
     parse_input,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-const PROTOCOL: &str = "postmortem.plugin/v1";
+const PROTOCOL: &str = "martyrdom.plugin/v1";
 const MAX_OUTPUT_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
@@ -50,7 +50,7 @@ enum Inbound {
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("postmortem-android-appops: {error}");
+        eprintln!("martyrdom-android-appops: {error}");
         std::process::exit(1)
     }
 }

@@ -1,5 +1,5 @@
 use std::{path::Path,sync::{Arc,atomic::{AtomicBool,Ordering}}};
-use postmortem_android_analyzer::{Artifact,ArtifactSink,CollectingSink,InputMessage,ParseConfig,PluginError,Warning,parse_input};
+use martyrdom_android_analyzer::{Artifact,ArtifactSink,CollectingSink,InputMessage,ParseConfig,PluginError,Warning,parse_input};
 use serde_json::{Map,json};
 use sha2::{Digest,Sha256};
 
@@ -19,7 +19,7 @@ impl Abx{
 }
 fn package_document()->Vec<u8>{let mut b=Abx::new();b.start("packages");b.start("package");b.string("name","com.example.app");b.string("codePath","/data/app/example");b.int("version",42);b.long("ft",1700000000000);b.long("ut",1700000001000);b.int("userId",10123);b.string("installer","com.android.vending");b.string("unknownCredential","PRIVATE_UNKNOWN_SENTINEL");b.bytes("unknownBinary",b"PRIVATE_BINARY_SENTINEL");b.start("sigs");b.start("cert");b.string("key","PRIVATE_CERT_SENTINEL");b.end("cert");b.end("sigs");b.end("package");b.end("packages");b.finish()}
 fn input(path:&Path)->InputMessage{InputMessage{input_id:"abx".into(),object_id:Some(42.into()),staged_path:path.into(),companions:vec![],metadata:Map::from_iter([("source_path".into(),json!("data/system/packages.xml")),("basename".into(),json!("packages.xml"))])}}
-fn parse(bytes:&[u8],config:ParseConfig,cancel:Arc<AtomicBool>)->(Result<postmortem_android_analyzer::ParseStats,PluginError>,CollectingSink){let temp=tempfile::tempdir().unwrap();let path=temp.path().join("packages.xml");std::fs::write(&path,bytes).unwrap();let mut sink=CollectingSink::default();let result=parse_input(&input(&path),config,cancel,&mut sink);(result,sink)}
+fn parse(bytes:&[u8],config:ParseConfig,cancel:Arc<AtomicBool>)->(Result<martyrdom_android_analyzer::ParseStats,PluginError>,CollectingSink){let temp=tempfile::tempdir().unwrap();let path=temp.path().join("packages.xml");std::fs::write(&path,bytes).unwrap();let mut sink=CollectingSink::default();let result=parse_input(&input(&path),config,cancel,&mut sink);(result,sink)}
 fn normal(bytes:&[u8])->CollectingSink{let(result,sink)=parse(bytes,ParseConfig::default(),Arc::new(AtomicBool::new(false)));result.unwrap();sink}
 
 #[test]fn abx_and_existing_text_xml_have_identical_package_attributes(){
@@ -79,7 +79,7 @@ impl ArtifactSink for CancellingSink{
 #[ignore="explicit private real-corpus validation; no evidence contents logged"]
 fn readonly_packages_corpus(){
     use std::{fs::OpenOptions,io::Read,os::unix::fs::OpenOptionsExt};
-    let path=std::env::var_os("POSTMORTEM_PACKAGES_CORPUS").expect("set corpus path");let path=Path::new(&path);let before=std::fs::metadata(path).unwrap();
+    let path=std::env::var_os("MARTYRDOM_PACKAGES_CORPUS").expect("set corpus path");let path=Path::new(&path);let before=std::fs::metadata(path).unwrap();
     let mut bytes=Vec::new();OpenOptions::new().read(true).custom_flags(libc::O_NOATIME|libc::O_NOFOLLOW).open(path).unwrap().take(128*1024*1024+1).read_to_end(&mut bytes).unwrap();assert!(bytes.starts_with(b"ABX\0"));
     // Reproduce the old text-XML loop against in-memory no-atime evidence.
     let mut reader=quick_xml::Reader::from_reader(bytes.as_slice());reader.config_mut().trim_text(true);let(mut baseline_count,mut baseline_error)=(0, false);

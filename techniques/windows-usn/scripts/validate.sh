@@ -27,8 +27,8 @@ root = Path.cwd()
 manifest = json.loads((root / "technique.json").read_text())
 manifest_schema = json.loads((root.parent / "manifest.schema.json").read_text())
 jsonschema.Draft202012Validator(manifest_schema).validate(manifest)
-assert manifest["id"] == "org.postmortem.windows.usn"
-assert manifest["executable"] == ["postmortem-windows-usn"]
+assert manifest["id"] == "org.martyrdom.windows.usn"
+assert manifest["executable"] == ["martyrdom-windows-usn"]
 assert manifest["outputs"] == ["fs.usn_record"]
 encoded = json.dumps(manifest["selectors"])
 assert "$Max" not in encoded and "slack" not in encoded
@@ -42,12 +42,12 @@ tmp_out="$(mktemp)"
 trap 'rm -f "$tmp_in" "$tmp_out"' EXIT
 python3 - "$root/fixtures/synthetic-v2-v3.j" >"$tmp_in" <<'PY'
 import json, sys
-print(json.dumps({"type":"start","protocol":"postmortem.plugin/v1","run_id":"release-validation","config":{}}))
+print(json.dumps({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"release-validation","config":{}}))
 print(json.dumps({"type":"input","input_id":"fixture","staged_path":sys.argv[1],"metadata":{"source_path":"/$Extend/$UsnJrnl:$J"}}))
 print(json.dumps({"type":"finish"}))
 PY
 
-target/release/postmortem-windows-usn <"$tmp_in" >"$tmp_out"
+target/release/martyrdom-windows-usn <"$tmp_in" >"$tmp_out"
 python3 - "$tmp_out" "$root/schemas/fs.usn_record.v1.json" <<'PY'
 import json, sys
 import jsonschema
@@ -65,7 +65,7 @@ for artifact in artifacts:
 print("validated release binary against synthetic V2/V3 fixture and artifact schema")
 PY
 
-corpus="${POSTMORTEM_WINDOWS_CORPUS:-/tmp/postmortem-windows-corpus}"
+corpus="${MARTYRDOM_WINDOWS_CORPUS:-/tmp/martyrdom-windows-corpus}"
 if [[ -f "$corpus/manifest.json" ]]; then
     python3 - "$corpus/manifest.json" "$root/expected/e01-release-validation.json" <<'PY'
 import json, sys

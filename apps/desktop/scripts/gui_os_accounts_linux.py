@@ -385,9 +385,9 @@ def launch(binary, workspace, working, name):
     env.pop("WAYLAND_SOCKET", None)
     env.update({"HOME": str(working / "home"), "XDG_CONFIG_HOME": str(working / "home/config"),
                 "XDG_DATA_HOME": str(working / "home/data"),
-                "POSTMORTEM_DATA_DIR": str(workspace),
-                "POSTMORTEM_TECHNIQUE_ROOT": str(working / "empty-catalog"),
-                "POSTMORTEM_TECHNIQUE_DEV_ROOT": "", "LIBGL_ALWAYS_SOFTWARE": "1"})
+                "MARTYRDOM_DATA_DIR": str(workspace),
+                "MARTYRDOM_TECHNIQUE_ROOT": str(working / "empty-catalog"),
+                "MARTYRDOM_TECHNIQUE_DEV_ROOT": "", "LIBGL_ALWAYS_SOFTWARE": "1"})
     with (working / f"{name}.stdout").open("wb") as stdout, \
          (working / f"{name}.stderr").open("wb") as stderr:
         return subprocess.Popen((str(binary),), env=env, stdout=stdout, stderr=stderr)

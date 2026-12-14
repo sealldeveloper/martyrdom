@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-pub const PLUGIN_ID: &str = "org.postmortem.object.detection";
+pub const PLUGIN_ID: &str = "org.martyrdom.object.detection";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const PROVIDER_PROTOCOL: &str = "postmortem.object-detection-provider/v1";
+pub const PROVIDER_PROTOCOL: &str = "martyrdom.object-detection-provider/v1";
 
 const DEFAULT_MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 const HARD_MAX_INPUT_BYTES: u64 = 256 * 1024 * 1024;

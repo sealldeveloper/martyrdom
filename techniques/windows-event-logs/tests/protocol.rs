@@ -3,7 +3,7 @@ use std::{io::Write, process::{Command, Stdio}};
 use serde_json::{Value, json};
 
 fn run(messages: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-windows-event-logs"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-windows-event-logs"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -29,7 +29,7 @@ fn empty_file_protocol_run_is_ready_warning_complete() {
     let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("tests/fixtures/empty.evtx");
     let frames = run(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"test","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"test","config":{}}),
         json!({"type":"input","input_id":"empty","staged_path":path,"metadata":{"allocated":true,"fileType":"regular"}}),
         json!({"type":"finish"}),
     ]);
@@ -45,7 +45,7 @@ fn empty_file_protocol_run_is_ready_warning_complete() {
 #[test]
 fn invalid_config_is_rejected_before_input() {
     let frames = run(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"test","config":{"maxRecords":0}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"test","config":{"maxRecords":0}}),
         json!({"type":"finish"}),
     ]);
     assert_eq!(frames[0]["type"], "error");

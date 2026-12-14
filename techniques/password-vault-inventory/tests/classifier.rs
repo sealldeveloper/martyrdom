@@ -1,6 +1,6 @@
 mod support;
 
-use postmortem_password_vault_inventory::{
+use martyrdom_password_vault_inventory::{
     DetectionState, EncryptionAssessment, HeaderReason, HeaderState, KDB_MAGIC, StoreFormat,
     classify,
 };

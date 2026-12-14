@@ -1,4 +1,4 @@
-//! Streaming, read-only data-source integrity calculation for Postmortem.
+//! Streaming, read-only data-source integrity calculation for Martyrdom.
 //!
 //! The worker hashes a single logical source or an explicitly ordered set of
 //! split-image segments, verifies examiner/acquisition hashes, and emits

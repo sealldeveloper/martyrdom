@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-extension-mismatch"
+name = "martyrdom-extension-mismatch"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Forensic filename-extension mismatch analysis technique for Postmortem"
+description = "Forensic filename-extension mismatch analysis technique for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_extension_mismatch"
+name = "martyrdom_extension_mismatch"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-extension-mismatch"
+name = "martyrdom-extension-mismatch"
 path = "src/main.rs"
 
 [dependencies]

@@ -1,5 +1,5 @@
 use std::{fs, sync::atomic::AtomicBool};
-use postmortem_archive_protection::{analyze_input, CollectingSink, InputMessage, ParseConfig, PluginError};
+use martyrdom_archive_protection::{analyze_input, CollectingSink, InputMessage, ParseConfig, PluginError};
 use serde_json::{Map, Value, json};
 
 fn fixture(name: &str) -> std::path::PathBuf { std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(name) }

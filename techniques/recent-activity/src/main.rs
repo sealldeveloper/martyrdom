@@ -8,14 +8,14 @@ use std::{
     thread,
 };
 
-use postmortem_recent_activity::{
+use martyrdom_recent_activity::{
     Artifact, ArtifactSink, InputMessage, PLUGIN_VERSION, ParseConfig, PluginError, Warning,
     parse_input,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const PROTOCOL: &str = "postmortem.plugin/v1";
+const PROTOCOL: &str = "martyrdom.plugin/v1";
 const MAX_OUTPUT_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
@@ -49,7 +49,7 @@ enum Inbound {
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("postmortem-recent-activity: {error}");
+        eprintln!("martyrdom-recent-activity: {error}");
         std::process::exit(1);
     }
 }

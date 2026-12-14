@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-aes-recovery"
+name = "martyrdom-aes-recovery"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Analyst-configured bounded AES-CBC file recovery worker for Postmortem"
+description = "Analyst-configured bounded AES-CBC file recovery worker for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_aes_recovery"
+name = "martyrdom_aes_recovery"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-aes-recovery"
+name = "martyrdom-aes-recovery"
 path = "src/main.rs"
 
 [dependencies]

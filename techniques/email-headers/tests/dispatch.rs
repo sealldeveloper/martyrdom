@@ -2,7 +2,7 @@ use std::{io::{Read,Write},process::{Command,Stdio},sync::mpsc,thread,time::Dura
 use serde_json::{Value,json};
 
 fn protocol(commands:Vec<Value>)->Vec<Value> {
-    let mut child=Command::new(env!("CARGO_BIN_EXE_postmortem-email-headers")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut child=Command::new(env!("CARGO_BIN_EXE_martyrdom-email-headers")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let pid=child.id();let mut stdin=child.stdin.take().unwrap();let stdout=child.stdout.take().unwrap();
     let writer=thread::spawn(move||{for command in commands {writeln!(stdin,"{command}")?;stdin.flush()?;}Ok::<_,std::io::Error>(())});
     let(sender,receiver)=mpsc::sync_channel(1);
@@ -15,7 +15,7 @@ fn protocol(commands:Vec<Value>)->Vec<Value> {
     let(read,status,bytes)=result.unwrap();writer.join().unwrap().unwrap();collector.join().unwrap();read.unwrap();assert!(status.unwrap().success());assert!(bytes.len()<=2*1024*1024);
     String::from_utf8(bytes).unwrap().lines().map(|s|serde_json::from_str(s).unwrap()).collect()
 }
-fn start(config:Value)->Value {json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"01J00000000000000000000000:batch-000000","config":config})}
+fn start(config:Value)->Value {json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"01J00000000000000000000000:batch-000000","config":config})}
 fn input(path:&std::path::Path,id:&str)->Value {json!({"type":"input","input_id":id,"object_id":"01J00000000000000000000001","staged_path":path,"companions":[],"metadata":{"source_path":"mail/original.eml"}})}
 #[test] fn app_shaped_max_input_bytes_dispatches_sparse_large_file_as_headers_only() {
     let dir=tempfile::tempdir().unwrap();let path=dir.path().join("large.eml");let prefix=b"From: a@example.invalid\r\nSubject: opt-in\r\nAuthorization: RAW_AUTH_SENTINEL\r\n\r\n";
@@ -39,6 +39,6 @@ fn input(path:&std::path::Path,id:&str)->Value {json!({"type":"input","input_id"
 }
 #[test] fn separate_opt_in_manifest_and_normal_selector_contract() {
     let header:Value=serde_json::from_str(include_str!("../technique.json")).unwrap();let normal:Value=serde_json::from_str(include_str!("../../email-parser/technique.json")).unwrap();
-    assert_eq!(header["id"],"org.postmortem.email.headers");assert_eq!(header["selectors"][0]["maximumBytes"],268435456u64);assert_eq!(header["outputs"],json!(["email.message_headers"]));assert_eq!(header["limits"]["maxOutputMb"],16);
+    assert_eq!(header["id"],"org.martyrdom.email.headers");assert_eq!(header["selectors"][0]["maximumBytes"],268435456u64);assert_eq!(header["outputs"],json!(["email.message_headers"]));assert_eq!(header["limits"]["maxOutputMb"],16);
     assert_eq!(normal["selectors"][0]["maximumBytes"],134217728u64);assert!(!normal["outputs"].as_array().unwrap().contains(&json!("email.message_headers")));
 }

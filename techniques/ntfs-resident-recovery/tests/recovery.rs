@@ -1,6 +1,6 @@
 mod common;
 use std::sync::atomic::AtomicBool;
-use postmortem_ntfs_resident_recovery::{parse_record,recover_path,MAX_INPUT};
+use martyrdom_ntfs_resident_recovery::{parse_record,recover_path,MAX_INPUT};
 
 #[test]
 fn restores_sector_fixups_inside_payload() {

@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.android.activity",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.android.activity",
   "name": "Android system activity",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-android-activity"],
+  "executable": ["martyrdom-android-activity"],
   "mode": "file",
   "selectors": [
     {"basename":"calendar.db","pathContainsAny":["/com.android.providers.calendar/","/com.google.android.calendar/"],"caseSensitive":false,"maximumBytes":4294967296},

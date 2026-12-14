@@ -1,8 +1,8 @@
-# Postmortem email parser
+# Martyrdom email parser
 
-Read-only `postmortem.plugin/v1` worker for forensic email normalization.
+Read-only `martyrdom.plugin/v1` worker for forensic email normalization.
 
-An explicitly separate, opt-in **`org.postmortem.email.headers`** dispatch package reuses this library for bounded header-only observations of EML sources up to 256 MiB. It emits only `email.message_headers`, never silently replaces this worker's full-message/attachment analysis, and leaves the full parser's 128-MiB selectors and limits unchanged. See [the dedicated header-only contract](docs/header-only.md).
+An explicitly separate, opt-in **`org.martyrdom.email.headers`** dispatch package reuses this library for bounded header-only observations of EML sources up to 256 MiB. It emits only `email.message_headers`, never silently replaces this worker's full-message/attachment analysis, and leaves the full parser's 128-MiB selectors and limits unchanged. See [the dedicated header-only contract](docs/header-only.md).
 
 ## Autopsy parity and honest coverage
 
@@ -52,7 +52,7 @@ Cancellation is checked between container reads, messages, MIME parts, nested me
 ## Protocol example
 
 ```json
-{"type":"start","protocol":"postmortem.plugin/v1","run_id":"run-1","config":{"includeBodies":true,"maxBodyChars":65536}}
+{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"run-1","config":{"includeBodies":true,"maxBodyChars":65536}}
 {"type":"input","input_id":"mail-1","staged_path":"/staging/Inbox.mbox","companions":[],"metadata":{"source_path":"Users/alice/Library/Thunderbird/Profiles/demo/Mail/Inbox"}}
 {"type":"finish"}
 ```

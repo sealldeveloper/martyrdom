@@ -24,7 +24,7 @@ use thiserror::Error;
 mod question_metadata;
 use question_metadata::QuestionMetadata;
 
-pub const PLUGIN_ID: &str = "org.postmortem.windows.accounts";
+pub const PLUGIN_ID: &str = "org.martyrdom.windows.accounts";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const HARD_MAX_INPUT_BYTES: u64 = 1024 * 1024 * 1024;
 pub const HARD_MAX_TOTAL_BYTES: u64 = 3 * 1024 * 1024 * 1024;

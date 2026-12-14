@@ -1,6 +1,6 @@
 # Linux System Analysis
 
-`org.postmortem.linux.system` is a bounded, read-only `postmortem.plugin/v1` worker for Linux host identity, local accounts, installed software, startup configuration, mounts, interfaces, and recent shell activity. It does not execute evidence, contact a network, expand environment variables, or make malware determinations.
+`org.martyrdom.linux.system` is a bounded, read-only `martyrdom.plugin/v1` worker for Linux host identity, local accounts, installed software, startup configuration, mounts, interfaces, and recent shell activity. It does not execute evidence, contact a network, expand environment variables, or make malware determinations.
 
 ## Output types
 
@@ -95,7 +95,7 @@ Because dpkg and pacman file lists are separate evidence objects, their installa
 - No journal, auditd, login database, package transaction-log, container-layer, deleted-row/file recovery, or live namespace inspection is performed.
 - Shell history may be incomplete by design of the shell and is not proof that a command executed successfully.
 - File modes are not part of the current plugin input contract, so paths under executable directories are labelled evidence-backed executable paths based on package placement, not an asserted executable mode bit.
-- Existing `org.postmortem.recent-activity` Linux selectors overlap `os-release`, dpkg status, and shell history. Coordinator current-run supersession or disabling those legacy Linux selectors is required before both are enabled together.
+- Existing `org.martyrdom.recent-activity` Linux selectors overlap `os-release`, dpkg status, and shell history. Coordinator current-run supersession or disabling those legacy Linux selectors is required before both are enabled together.
 
 ## Default policy recommendation
 

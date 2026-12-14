@@ -1,5 +1,5 @@
 use std::{fs::{self, File, FileTimes}, io::Write, path::{Path,PathBuf}, sync::{Arc,atomic::AtomicBool}, time::{Duration,UNIX_EPOCH}};
-use postmortem_email_parser::{HeaderArtifact,HeaderConfig,HeaderError,InputMessage,ParseConfig,CollectingSink,parse_headers_input,parse_input};
+use martyrdom_email_parser::{HeaderArtifact,HeaderConfig,HeaderError,InputMessage,ParseConfig,CollectingSink,parse_headers_input,parse_input};
 use serde_json::{Value,json};
 use sha2::{Digest,Sha256};
 use tempfile::TempDir;
@@ -8,7 +8,7 @@ fn input(path:PathBuf)->InputMessage {
     InputMessage {input_id:"headers-test".into(),object_id:Some(json!("source-1")),staged_path:path,companions:vec![],metadata:serde_json::Map::from_iter([("source_path".into(),json!("evidence/mail.eml"))])}
 }
 fn fixture(name:&str)->PathBuf {Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)}
-fn parse(path:PathBuf,c:HeaderConfig)->(Result<postmortem_email_parser::HeaderStats,HeaderError>,Vec<HeaderArtifact>) {
+fn parse(path:PathBuf,c:HeaderConfig)->(Result<martyrdom_email_parser::HeaderStats,HeaderError>,Vec<HeaderArtifact>) {
     let mut artifacts=vec![];
     let stats=parse_headers_input(&input(path),c,Arc::new(AtomicBool::new(false)),|a|{artifacts.push(a);Ok(())});
     (stats,artifacts)

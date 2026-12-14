@@ -3,13 +3,13 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
-use postmortem_mail_clients::{CollectingSink, InputMessage, ParseConfig, parse_input};
+use martyrdom_mail_clients::{CollectingSink, InputMessage, ParseConfig, parse_input};
 use serde_json::{Map, json};
 
 #[test]
 fn optional_live_corpus_reports_matches_honestly() {
-    let Some(root) = std::env::var_os("POSTMORTEM_MAIL_CLIENT_CORPUS").map(PathBuf::from) else {
-        eprintln!("POSTMORTEM_MAIL_CLIENT_CORPUS not set; live matches=0 parsed=0");
+    let Some(root) = std::env::var_os("MARTYRDOM_MAIL_CLIENT_CORPUS").map(PathBuf::from) else {
+        eprintln!("MARTYRDOM_MAIL_CLIENT_CORPUS not set; live matches=0 parsed=0");
         return;
     };
     let mut matches = Vec::new();

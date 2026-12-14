@@ -1,6 +1,6 @@
 #![cfg(target_os="linux")]
 use std::{collections::BTreeMap,path::Path,sync::{Arc,atomic::{AtomicBool,Ordering}}};
-use postmortem_android_analyzer::{Artifact,ArtifactSink,CollectingSink,InputMessage,ParseConfig,PluginError,Warning,parse_input};
+use martyrdom_android_analyzer::{Artifact,ArtifactSink,CollectingSink,InputMessage,ParseConfig,PluginError,Warning,parse_input};
 use serde_json::{Map,Value,json};
 use sha2::{Digest,Sha256};
 
@@ -31,7 +31,7 @@ fn document()->Abx{
     b.start("allow-secure-notifications-on-lockscreen");b.boolean("value",true);b.end();b.end();b.finish()
 }
 fn input(path:&Path,id:&str)->InputMessage{InputMessage{input_id:id.into(),object_id:Some(json!(42)),staged_path:path.into(),companions:vec![],metadata:Map::from_iter([("source_path".into(),json!("data/system/notification_policy.xml")),("basename".into(),json!("notification_policy.xml"))])}}
-fn parse(bytes:&[u8],config:ParseConfig,id:&str)->(Result<postmortem_android_analyzer::ParseStats,PluginError>,CollectingSink){let dir=tempfile::tempdir().unwrap();let path=dir.path().join("notification_policy.xml");std::fs::write(&path,bytes).unwrap();let mut sink=CollectingSink::default();let result=parse_input(&input(&path,id),config,Arc::new(AtomicBool::new(false)),&mut sink);(result,sink)}
+fn parse(bytes:&[u8],config:ParseConfig,id:&str)->(Result<martyrdom_android_analyzer::ParseStats,PluginError>,CollectingSink){let dir=tempfile::tempdir().unwrap();let path=dir.path().join("notification_policy.xml");std::fs::write(&path,bytes).unwrap();let mut sink=CollectingSink::default();let result=parse_input(&input(&path,id),config,Arc::new(AtomicBool::new(false)),&mut sink);(result,sink)}
 fn normal(bytes:&[u8])->CollectingSink{let(s,out)=parse(bytes,ParseConfig::default(),"policy-input");s.unwrap();out}
 #[test]fn typed_settings_useful_identifiers_exact_spans_hashes_and_no_private_text(){
     let d=document();let out=normal(&d.bytes);assert_eq!(out.artifacts.len(),8);
@@ -90,5 +90,5 @@ impl ArtifactSink for CancelSink{fn artifact(&mut self,_:Artifact)->Result<(),Pl
     let parent=dir.path().join("link");symlink(&sub,&parent).unwrap();let mut out=CollectingSink::default();let e=parse_input(&input(&parent.join("notification_policy.xml"),"link"),ParseConfig::default(),Arc::new(AtomicBool::new(false)),&mut out).unwrap_err();assert_eq!(e.code(),"UNSUPPORTED_INPUT");assert!(out.artifacts.is_empty());
 }
 #[test]fn manifest_addition_does_not_change_identity_or_existing_package_selectors(){
-    let m:Value=serde_json::from_str(include_str!("../technique.json")).unwrap();assert_eq!(m["id"],"org.postmortem.android.core");assert!(m["outputs"].as_array().unwrap().contains(&json!("mobile.notification_policy")));let selectors=m["selectors"].as_array().unwrap();assert_eq!(selectors.iter().filter(|s|s["basename"]=="notification_policy.xml").count(),2);assert!(selectors.iter().filter(|s|s["basename"]=="notification_policy.xml").all(|s|s["maximumBytes"]==8388608));assert!(selectors.iter().filter(|s|s["basename"]=="packages.xml").all(|s|s["maximumBytes"]==134217728));
+    let m:Value=serde_json::from_str(include_str!("../technique.json")).unwrap();assert_eq!(m["id"],"org.martyrdom.android.core");assert!(m["outputs"].as_array().unwrap().contains(&json!("mobile.notification_policy")));let selectors=m["selectors"].as_array().unwrap();assert_eq!(selectors.iter().filter(|s|s["basename"]=="notification_policy.xml").count(),2);assert!(selectors.iter().filter(|s|s["basename"]=="notification_policy.xml").all(|s|s["maximumBytes"]==8388608));assert!(selectors.iter().filter(|s|s["basename"]=="packages.xml").all(|s|s["maximumBytes"]==134217728));
 }

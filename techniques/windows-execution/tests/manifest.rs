@@ -3,7 +3,7 @@ use serde_json::Value;
 #[test]
 fn manifest_declares_exact_semantic_outputs_and_bounded_selectors() {
     let manifest: Value = serde_json::from_slice(include_bytes!("../technique.json")).unwrap();
-    assert_eq!(manifest["protocol"], "postmortem.plugin/v1");
+    assert_eq!(manifest["protocol"], "martyrdom.plugin/v1");
     assert_eq!(manifest["network"], false);
     let outputs = manifest["outputs"].as_array().unwrap();
     for expected in [

@@ -1,6 +1,6 @@
 //! Worker-only export. Evidence paths are never interpreted as host paths.
 use super::{ContentSlice, FileRecord, NativeCore, Result};
-use postmortem_api::models::{FileHierarchyQuery, Page};
+use martyrdom_api::models::{FileHierarchyQuery, Page};
 use std::{
     collections::HashSet,
     fs::{self, File},

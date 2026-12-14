@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/file.hash/v1.json",
-  "title": "Postmortem file.hash artifact v1",
+  "$id": "https://martyrdom.local/schemas/file.hash/v1.json",
+  "title": "Martyrdom file.hash artifact v1",
   "type": "object",
   "additionalProperties": false,
   "required": ["type", "category", "attributes", "provenance", "sensitivity"],
@@ -39,7 +39,7 @@
         "source": { "type": "string", "minLength": 1 },
         "byte_offset": { "const": 0 },
         "byte_length": { "type": "integer", "minimum": 0 },
-        "parser": { "const": "org.postmortem.hash.lookup" },
+        "parser": { "const": "org.martyrdom.hash.lookup" },
         "parser_version": { "type": "string", "minLength": 1 }
       }
     },

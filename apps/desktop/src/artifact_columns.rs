@@ -149,7 +149,7 @@ fn default_fields(kind: &str, records: &[ArtifactRecord]) -> Vec<Field> {
     }
     if kind == "os.account"
         && records.iter().all(|row| {
-            row.parser_id == "org.postmortem.linux.system"
+            row.parser_id == "org.martyrdom.linux.system"
                 || row.details["attributes"]["platform"] == "linux"
                 || matches!(
                     row.source.trim_start_matches('/'),
@@ -188,7 +188,7 @@ fn linux_account_defaults_keep_item_and_rooted_source() {
         source: "etc/passwd".into(),
         timestamp: Some("2025-01-01".into()),
         domain: None,
-        parser_id: "org.postmortem.linux.system".into(),
+        parser_id: "org.martyrdom.linux.system".into(),
         parser_version: "1".into(),
         provenance: serde_json::Value::Null,
         details: serde_json::json!({"attributes":{"username":"alex"}}),

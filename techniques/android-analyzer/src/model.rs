@@ -233,7 +233,7 @@ pub fn provenance(
         rowid,
         schema_version,
         json_pointer,
-        parser: "org.postmortem.android.core".into(),
+        parser: "org.martyrdom.android.core".into(),
         parser_version: PLUGIN_VERSION.into(),
         format: None,
         byte_offset: None,

@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.linux.journal",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.linux.journal",
   "name": "Linux systemd Journal Analysis",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-linux-journal"],
+  "executable": ["martyrdom-linux-journal"],
   "mode": "file",
   "selectors": [
     {"extension":"journal","pathContains":"/var/log/journal/","caseSensitive":true,"maximumBytes":2147483648},

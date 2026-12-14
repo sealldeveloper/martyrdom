@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-browser-cache"
+name = "martyrdom-browser-cache"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Read-only browser HTTP cache metadata parser for Postmortem"
+description = "Read-only browser HTTP cache metadata parser for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_browser_cache"
+name = "martyrdom_browser_cache"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-browser-cache"
+name = "martyrdom-browser-cache"
 path = "src/main.rs"
 
 [dependencies]

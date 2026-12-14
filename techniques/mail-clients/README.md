@@ -1,6 +1,6 @@
 # Desktop mail clients technique
 
-`org.postmortem.mail.clients` is a read-only, bounded `postmortem.plugin/v1` worker for mail downloaded by Mozilla Thunderbird, Apple Mail, and Microsoft Outlook. It maps messages and attachments to stable client, profile, account, identity, and folder entities instead of presenting every mailbox as an unrelated loose email file.
+`org.martyrdom.mail.clients` is a read-only, bounded `martyrdom.plugin/v1` worker for mail downloaded by Mozilla Thunderbird, Apple Mail, and Microsoft Outlook. It maps messages and attachments to stable client, profile, account, identity, and folder entities instead of presenting every mailbox as an unrelated loose email file.
 
 ## Supported evidence
 
@@ -77,4 +77,4 @@ cargo build --locked --manifest-path techniques/mail-clients/Cargo.toml --releas
 techniques/mail-clients/release-validate.sh
 ```
 
-Synthetic fixtures cover Thunderbird preferences, duplicated MBOX messages and MIME attachments, Gloda rows, Apple accounts, EMLX state, Envelope Index joins, Outlook fail-closed behavior, schema/manifest validation, and JSONL framing. Optional read-only corpus validation is enabled with `POSTMORTEM_MAIL_CLIENT_CORPUS=/path`; it scans at most 256 files to depth 20, disables bodies, and reports matches and parse outcomes honestly. No PST/OST/MSG corpus is claimed as parsed by the production worker.
+Synthetic fixtures cover Thunderbird preferences, duplicated MBOX messages and MIME attachments, Gloda rows, Apple accounts, EMLX state, Envelope Index joins, Outlook fail-closed behavior, schema/manifest validation, and JSONL framing. Optional read-only corpus validation is enabled with `MARTYRDOM_MAIL_CLIENT_CORPUS=/path`; it scans at most 256 files to depth 20, disables bodies, and reports matches and parse outcomes honestly. No PST/OST/MSG corpus is claimed as parsed by the production worker.

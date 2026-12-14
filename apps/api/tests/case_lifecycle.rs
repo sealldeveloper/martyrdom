@@ -3,7 +3,7 @@ use axum::{
     http::{Method, Request, StatusCode},
 };
 use http_body_util::BodyExt;
-use postmortem_api::{AppState, Config, router};
+use martyrdom_api::{AppState, Config, router};
 use serde_json::{Value, json};
 use tempfile::tempdir;
 use tower::ServiceExt;

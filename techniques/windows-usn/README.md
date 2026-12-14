@@ -1,8 +1,8 @@
 # Windows NTFS USN Journal technique
 
-`org.postmortem.windows.usn` is a read-only `postmortem.plugin/v1` file
+`org.martyrdom.windows.usn` is a read-only `martyrdom.plugin/v1` file
 technique for the NTFS Update Sequence Number journal data stream
-`$Extend/$UsnJrnl:$J`. Its executable is `postmortem-windows-usn`; its sole
+`$Extend/$UsnJrnl:$J`. Its executable is `martyrdom-windows-usn`; its sole
 output type is `fs.usn_record`.
 
 ## Coverage
@@ -94,7 +94,7 @@ protocol frames.
 ## Protocol
 
 ```json
-{"type":"start","protocol":"postmortem.plugin/v1","run_id":"run-1","config":{}}
+{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"run-1","config":{}}
 {"type":"input","input_id":"usn-1","staged_path":"/staging/usn-journal-j","metadata":{"source_path":"/$Extend/$UsnJrnl:$J"}}
 {"type":"finish"}
 ```

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/windows-defender/os.security_product_event.v1.json",
+  "$id": "https://martyrdom.local/schemas/windows-defender/os.security_product_event.v1.json",
   "title": "Microsoft Defender security-product event",
   "type": "object",
   "additionalProperties": false,
@@ -29,7 +29,7 @@
       "required": ["source", "parser", "parserVersion", "format", "locator", "schemaVersion", "byteOffset", "byteLength"],
       "properties": {
         "source": {"type": "string"},
-        "parser": {"const": "org.postmortem.windows.defender"},
+        "parser": {"const": "org.martyrdom.windows.defender"},
         "parserVersion": {"type": "string"},
         "format": {"enum": ["Microsoft Defender MPLog text log", "Microsoft Defender MPDetection text log"]},
         "locator": {"type": "string"},

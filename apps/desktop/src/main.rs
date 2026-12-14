@@ -38,11 +38,17 @@ mod source_summary;
 mod sqlite_preview;
 mod strings_view;
 mod structured;
-mod mcp;
-mod mcp_view;
 mod summary_navigation;
 mod group_icons;
 mod theme;
+mod memory_view;
+mod memory_explorer;
+mod memory_process;
+mod memory_compare;
+mod memory_related;
+mod memory_snapshot;
+mod mcp;
+mod mcp_view;
 mod tiff_preflight;
 mod web_artifact_tree_view;
 mod wifi_preview;
@@ -79,7 +85,7 @@ use web_artifact_tree_view::{
 
 use eframe::egui::{self, Align, Color32, RichText};
 use egui_extras::{Column, TableBuilder};
-use postmortem_api::{
+use martyrdom_api::{
     Config, ContentSlice, NativeCore, PortableImportResult,
     models::{
         AnalysisJobActionResponse, AnalysisRunResponse, ArtifactFacetsResponse, ArtifactQuery,
@@ -90,7 +96,7 @@ use postmortem_api::{
     portability::MAX_PACKAGE_BYTES,
     strings::StringsPage,
 };
-use postmortem_source_summary::DataSourceSummarySnapshot;
+use martyrdom_source_summary::DataSourceSummarySnapshot;
 use zeroize::Zeroize;
 
 mod biography;
@@ -101,7 +107,7 @@ mod snapshots;
 mod technique_selection;
 type Result<T> = std::result::Result<T, String>;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum ResultsTab {
     Files,
     DeletedFiles,
@@ -953,11 +959,13 @@ enum Command {
     CreateSource {
         case_id: String,
         input: CreateDataSource,
+        memory_config: Option<serde_json::Value>,
     },
     StartAnalysis {
         case_id: String,
         source_id: String,
         input: CreateAnalysisRun,
+        memory_config: Option<serde_json::Value>,
     },
     CancelAnalysis {
         case_id: String,
@@ -983,7 +991,7 @@ enum Command {
     Explorer(ExplorerRequest),
     Registry(
         registry_view::Request,
-        postmortem_registry_view::CancellationToken,
+        martyrdom_registry_view::CancellationToken,
     ),
     ExportRegistry(PathBuf, String, usize),
     DeletedFiles(DeletedFilesRequest),
@@ -1017,6 +1025,8 @@ enum Command {
     Strings(StringsRequest),
     Preview(PreviewRequest),
     Favicon(favicon_view::Ticket),
+    MemoryInventory(memory_explorer::Request),
+    MemorySnapshot(String, String, PathBuf),
     Extract(Box<FileRecord>, PathBuf, Arc<extract::Progress>),
     OpenEditor(Box<FileRecord>, &'static str),
     Mail(u64, Box<ArtifactRecord>),
@@ -1041,7 +1051,7 @@ enum Event {
     Navigation(
         navigation::Scope,
         u64,
-        Result<postmortem_api::native::NavigationPresence>,
+        Result<martyrdom_api::native::NavigationPresence>,
     ),
     QuickResults {
         case_id: String,
@@ -1152,6 +1162,8 @@ enum Event {
         page: Result<StringsPage>,
     },
     Favicon(favicon_view::Ticket, Result<egui::ColorImage>),
+    MemoryInventory(memory_explorer::Request, Result<memory_explorer::Snapshot>),
+    MemorySnapshotReady(String, Result<PathBuf>),
     Extracted(Result<String>),
     EditorOpened(String, Result<()>),
     Mail(u64, String, Result<artifact_reader::Preview>),
@@ -1410,7 +1422,7 @@ fn use_packaged_catalog(config: &mut Config, executable: &Path) -> Result<bool> 
 }
 
 /// Use a fresh desktop workspace by default. Existing API case data is opened
-/// only by an explicit POSTMORTEM_DATA_DIR, never silently migrated in place.
+/// only by an explicit MARTYRDOM_DATA_DIR, never silently migrated in place.
 fn missing_release_catalog(release: bool, configured: bool, explicit_dev: bool) -> bool {
     release && !configured && !explicit_dev
 }
@@ -1428,21 +1440,21 @@ fn desktop_config() -> Result<Config> {
     if missing_release_catalog(
         !cfg!(debug_assertions),
         config.technique_root.is_some(),
-        env::var_os("POSTMORTEM_TECHNIQUE_DEV_ROOT").is_some_and(|path| !path.is_empty()),
+        env::var_os("MARTYRDOM_TECHNIQUE_DEV_ROOT").is_some_and(|path| !path.is_empty()),
     ) {
-        return Err("Bundled technique catalog is missing. Install Resources/techniques alongside Martyrdom or explicitly configure POSTMORTEM_TECHNIQUE_ROOT.".into());
+        return Err("Bundled technique catalog is missing. Install Resources/techniques alongside Martyrdom or explicitly configure MARTYRDOM_TECHNIQUE_ROOT.".into());
     }
     // The development default embeds a build-machine checkout path. Its
     // presence would break relocation or duplicate IDs in installed packages.
     // Preserve explicit dev overrides for developers using multiple roots.
-    if config.technique_root.is_some() && env::var_os("POSTMORTEM_TECHNIQUE_DEV_ROOT").is_none() {
+    if config.technique_root.is_some() && env::var_os("MARTYRDOM_TECHNIQUE_DEV_ROOT").is_none() {
         config.technique_dev_root = None;
     }
-    if env::var_os("POSTMORTEM_DATA_DIR").is_none() {
+    if env::var_os("MARTYRDOM_DATA_DIR").is_none() {
         let home = env::var_os("HOME")
             .or_else(|| env::var_os("USERPROFILE"))
             .map(PathBuf::from)
-            .ok_or("Set POSTMORTEM_DATA_DIR: user home is unavailable")?;
+            .ok_or("Set MARTYRDOM_DATA_DIR: user home is unavailable")?;
         let root = if cfg!(target_os = "windows") {
             env::var_os("APPDATA")
                 .map(PathBuf::from)
@@ -1455,13 +1467,13 @@ fn desktop_config() -> Result<Config> {
                 .unwrap_or_else(|| home.join(".local/share"))
         };
         let data_dir = root.join("Martyrdom");
-        if env::var_os("POSTMORTEM_CONTROL_DB").is_none() {
+        if env::var_os("MARTYRDOM_CONTROL_DB").is_none() {
             config.control_db = data_dir.join("control.sqlite");
         }
-        if env::var_os("POSTMORTEM_ANALYTICS_DB").is_none() {
+        if env::var_os("MARTYRDOM_ANALYTICS_DB").is_none() {
             config.analytics_db = data_dir.join("analytics.duckdb");
         }
-        if env::var_os("POSTMORTEM_TECHNIQUE_RESOURCE_DIR").is_none() {
+        if env::var_os("MARTYRDOM_TECHNIQUE_RESOURCE_DIR").is_none() {
             config.technique_resource_dir = data_dir.join("technique-resources");
         }
         config.data_dir = data_dir;
@@ -1704,19 +1716,23 @@ fn run_core(
                 let package = read_bounded_package(&path)?;
                 core.import_case(&package).map_err(|e| e.to_string())
             })()),
-            Command::CreateSource { case_id, input } => Event::SourceCreated {
-                result: core
-                    .create_source(&case_id, input)
+            Command::CreateSource { case_id, input, memory_config } => Event::SourceCreated {
+                result: match memory_config {
+                    Some(config) => core.create_memory_source(&case_id, input, config),
+                    None => core.create_source(&case_id, input),
+                }
                     .map_err(|e| e.to_string()),
                 case_id,
             },
             Command::StartAnalysis {
                 case_id,
                 source_id,
-                input,
+                input, memory_config,
             } => Event::AnalysisStarted {
-                result: core
-                    .start_analysis(&case_id, &source_id, input)
+                result: match memory_config {
+                    Some(config) => core.start_memory_analysis(&case_id, &source_id, input, config),
+                    None => core.start_analysis(&case_id, &source_id, input),
+                }
                     .map_err(|e| e.to_string()),
                 case_id,
             },
@@ -1929,6 +1945,32 @@ fn run_core(
                     .map_err(|error| error.to_string()),
                 request,
             },
+            Command::MemoryInventory(request) => {
+                let reader = core.clone();
+                let replies = tx.clone();
+                let repaint = ctx.clone();
+                let original = request.clone();
+                match std::thread::Builder::new().name("memory-inventory".into()).spawn(move || {
+                    let result = request.load(&reader);
+                    send_event(&replies, &repaint, Event::MemoryInventory(request, result));
+                }) {
+                    Ok(_) => continue,
+                    Err(e) => Event::MemoryInventory(original, Err(e.to_string())),
+                }
+            }
+            Command::MemorySnapshot(case, source, parent) => {
+                let reader = core.clone();
+                let replies = tx.clone();
+                let repaint = ctx.clone();
+                let original = case.clone();
+                match std::thread::Builder::new().name("memory-snapshot".into()).spawn(move || {
+                    let result = memory_snapshot::run(&reader, &case, &source, &parent);
+                    send_event(&replies, &repaint, Event::MemorySnapshotReady(case, result));
+                }) {
+                    Ok(_) => continue,
+                    Err(e) => Event::MemorySnapshotReady(original, Err(e.to_string())),
+                }
+            }
             Command::Extract(file, destination, progress) => {
                 let reader = core.clone();
                 let replies = tx.clone();
@@ -2155,7 +2197,6 @@ enum CaseListState {
 }
 
 struct Desktop {
-    mcp: mcp_view::Integration,
     lab: lab::Lab,
     coverage: coverage::Dashboard,
     snapshots: snapshots::Window,
@@ -2183,6 +2224,7 @@ struct Desktop {
     deletion_confirmation: String,
     deletion_pending: Option<DeletionTarget>,
     error: Option<String>,
+    snapshot_busy: bool,
     extraction: extract_view::Extraction,
     notice: Option<String>,
     cases: Vec<CaseRecord>,
@@ -2340,6 +2382,9 @@ struct Desktop {
     source_path: String,
     source_name: String,
     source_kind: String,
+    memory_explorer: memory_explorer::Explorer,
+    memory_options: memory_view::MemoryOptions,
+    mcp: mcp_view::Integration,
     custom_techniques: bool,
     selected_techniques: Vec<String>,
     last_poll: Instant,
@@ -2397,6 +2442,7 @@ impl Desktop {
             deletion_confirmation: String::new(),
             deletion_pending: None,
             error: None,
+            snapshot_busy: false,
             extraction: Default::default(),
             notice: None,
             case_list: CaseListState::Loading,
@@ -2433,7 +2479,6 @@ impl Desktop {
             pending_preference_close: None,
             allow_unflushed_exit: false,
             last_preference_write: Instant::now() - Duration::from_secs(2),
-            mcp: Default::default(),
             sources_verified: false,
             pending_source_scope: None,
             pending_explorer_source: None,
@@ -2561,6 +2606,9 @@ impl Desktop {
             source_path: String::new(),
             source_name: String::new(),
             source_kind: "directory".into(),
+            memory_options: Default::default(),
+            memory_explorer: Default::default(),
+            mcp: Default::default(),
             custom_techniques: false,
             selected_techniques: vec![],
             last_poll: Instant::now(),
@@ -2799,6 +2847,7 @@ impl Desktop {
     }
 
     fn forget_active_case(&mut self) {
+        self.memory_explorer = Default::default();
         self.mcp = Default::default();
         self.invalidate_evidence();
         self.active_case = None;
@@ -3222,6 +3271,7 @@ impl Desktop {
     }
 
     fn open_case(&mut self, id: String) {
+        self.memory_explorer = Default::default();
         self.registry_view.clear();
         self.registry_file_only = false;
         if self.deletion_pending.is_some() {
@@ -3480,7 +3530,7 @@ impl Desktop {
         let catalog =
             self.registry_view
                 .select_scope(&file.case_id, self.source_filter.as_deref(), None);
-        let locator = postmortem_registry_view::HiveLocator::new(
+        let locator = martyrdom_registry_view::HiveLocator::new(
             &file.case_id,
             &file.data_source_id,
             &file.id,
@@ -4896,6 +4946,23 @@ impl Desktop {
                         }
                     }
                 }
+                Event::MemoryInventory(request, result) => self.memory_explorer.apply(request, result),
+                Event::MemorySnapshotReady(case, result) => {
+                    self.snapshot_busy = false;
+                    match result {
+                        Ok(path) if self.active_case.as_ref() == Some(&case) && !self.new_source => {
+                            self.source_path = path.to_string_lossy().into_owned();
+                            self.source_kind = "directory".into();
+                            self.source_name = "MemProcFS metadata snapshot".into();
+                            self.custom_techniques = false;
+                            self.selected_techniques.clear();
+                            self.new_source = true;
+                            self.notice = Some("Snapshot saved. Choose directory techniques and click Add source to index it.".into());
+                        }
+                        Ok(_) => self.notice = Some("MemProcFS snapshot saved. Add the folder to the original case to index it.".into()),
+                        Err(error) => { self.notice = None; self.error = Some(error); }
+                    }
+                }
                 Event::Extracted(result) => {
                     self.extraction.busy = false;
                     self.extraction.result = Some(result);
@@ -5151,16 +5218,21 @@ impl Desktop {
         ui.spacing_mut().item_spacing.y = 2.;
         ui.spacing_mut().interact_size.y = 28.;
         let has_case = self.online && self.active_case.is_some();
-        if ui.add_enabled(has_case, egui::Button::new("MCP integration")).clicked() {
-            self.mcp.open = true;
-            ui.close();
-        }
         ui.label(
             RichText::new("Case tools")
                 .small()
                 .strong()
                 .color(theme::ACCENT),
         );
+        if ui.add_enabled(has_case, egui::Button::new("Memory explorer")).clicked() {
+            self.memory_explorer.open = true;
+            if let Some(source) = &self.source_filter { self.memory_explorer.source.clone_from(source); }
+            ui.close();
+        }
+        if ui.add_enabled(has_case, egui::Button::new("MCP integration")).clicked() {
+            self.mcp.open = true;
+            ui.close();
+        }
         if ui
             .add_enabled(has_case, egui::Button::new("Advanced media gallery"))
             .clicked()
@@ -5904,6 +5976,7 @@ impl Desktop {
                                 _ => false,
                             });
                             let mut group = header(category, count, active);
+                            if *category == "Memory explorer" { group = group.default_open(true); }
                             if let Some(platform) = parent {
                                 group = group.id_salt((scope, title, platform, category));
                             }
@@ -6246,7 +6319,7 @@ impl Desktop {
                         ui.push_id(&id, |ui| {
                             let selected = self.source_filter.as_deref() == Some(&id);
                             let display = if name.trim().is_empty() { &path } else { &name };
-                            let info = if kind == "disk-image" { "Disk image" } else { "Directory" };
+                            let info = if kind == "disk-image" { "Disk image" } else if kind == "memory-dump" { "Memory dump" } else { "Directory" };
                             let color = match status.as_str() { "ready" => Color32::from_rgb(114,189,145), "failed" => ui.visuals().error_fg_color, _ => ui.visuals().warn_fg_color };
                             let counts = format!("{} · {}", count_label(file_count, "indexed entry"), count_label(artifact_count, "artifact"));
                             let key = ui.make_persistent_id(("source-details", &case, &id));
@@ -6273,6 +6346,21 @@ impl Desktop {
                             ui.separator();
                             ui.spacing_mut().button_padding = egui::vec2(6., 4.);
                             ui.spacing_mut().interact_size.y = 26.;
+                            if kind == "memory-dump" && ui.button("Memory explorer").clicked() {
+                                self.memory_explorer.open = true;
+                                self.memory_explorer.source.clone_from(&id);
+                                ui.close();
+                            }
+                            if kind == "memory-dump" && ui.add_enabled(case_is_open && status == "ready" && !self.snapshot_busy,
+                                egui::Button::new("Create MemProcFS snapshot…"))
+                                .on_hover_text("Save system and process metadata as a new folder, then choose normal directory techniques. No raw memory is exported.").clicked() {
+                                ui.close();
+                                if let Some(parent) = rfd::FileDialog::new().set_title("Save MemProcFS metadata folder in").pick_folder()
+                                    && let Some(case) = self.active_id() {
+                                    self.snapshot_busy = self.dispatch(Command::MemorySnapshot(case, id.clone(), parent));
+                                    if self.snapshot_busy { self.notice = Some("Creating MemProcFS metadata snapshot…".into()); }
+                                }
+                            }
                             if file_count > 0 && ui.button("Explore").clicked() {
                                 ui.close();
                                 self.explorer_tab(ResultsTab::Explorer);
@@ -9459,6 +9547,7 @@ impl Desktop {
                         self.source_path.clear();
                     }
                     ui.radio_value(&mut self.source_kind, "disk-image".to_owned(), "Disk image");
+                    ui.radio_value(&mut self.source_kind, "memory-dump".to_owned(), "Memory dump");
                     if self.source_kind == "disk-image" { ui.weak("VMDK and AD1 · drag and drop supported"); }
                 });
                 let path_label = ui.strong("Absolute local path");
@@ -9470,6 +9559,9 @@ impl Desktop {
                     if ui.add_sized([80., 26.], egui::Button::new("Browse…")).on_hover_text("Open the operating system's native file or folder picker").clicked() {
                         let picked = if self.source_kind == "directory" {
                             rfd::FileDialog::new().pick_folder()
+                        } else if self.source_kind == "memory-dump" {
+                            rfd::FileDialog::new().add_filter("Memory dumps", &["raw","vmem","vmsn","vmss","sav","mem","dmp","mdmp","dump","lime","core","bin","img","aff4","e01","E01"])
+                                .add_filter("All files", &["*"]).pick_file()
                         } else {
                             rfd::FileDialog::new()
                                 .add_filter("Disk images", &["raw","img","dd","001","e01","E01","ex01","Ex01","iso","aff","afd","afm","vhd","vmdk","VMDK","ad1","AD1"])
@@ -9484,7 +9576,7 @@ impl Desktop {
                     }
                 });
                 let vmdk = Self::is_vmdk(&self.source_path);
-                if (vmdk || Self::is_ad1(&self.source_path)) && self.source_kind != "disk-image" {
+                if (vmdk || Self::is_ad1(&self.source_path)) && self.source_kind == "directory" {
                     self.source_kind = "disk-image".into();
                     ctx.request_repaint();
                 }
@@ -9493,10 +9585,12 @@ impl Desktop {
                         ui.strong("VMDK · read-only forensic image");
                         ui.label("Use a standalone flat or supported streamOptimized VMDK. Sparse images require space for a derived RAW copy in the case workspace. External descriptor chains are unsupported.");
                     } else {
-                        ui.label(postmortem_api::image::supported_image_extensions());
+                        ui.label(martyrdom_api::image::supported_image_extensions());
                         ui.label("Select a regular image file. Physical devices, VHDX and dynamic VHD are unsupported.");
                     }
                     ui.label(&self.image_tools);
+                } else if self.source_kind == "memory-dump" {
+                    self.memory_options.ui(ui);
                 }
                 let name_label = ui.strong("Display name (optional)");
                 let field = ui.add(egui::TextEdit::singleline(&mut self.source_name)
@@ -9527,9 +9621,11 @@ impl Desktop {
                     let technique_ids = self.custom_techniques.then(|| technique_selection::runnable(
                         &self.techniques, &self.source_kind, &self.selected_techniques));
                     let count = technique_ids.as_ref().map_or(0, Vec::len);
-                    let ready = editable && self.online && self.sources_verified && !self.source_path.trim().is_empty();
+                    let memory_config = self.memory_options.config(&self.source_kind, &technique_ids);
+                    let ready = editable && self.online && self.sources_verified && !self.source_path.trim().is_empty()
+                        && (memory_config.is_none() || self.memory_options.valid());
                     if ui.add_enabled(ready, egui::Button::new("Add source").fill(theme::PRIMARY)).clicked() {
-                        self.dispatch(Command::CreateSource { case_id, input: CreateDataSource {
+                        self.dispatch(Command::CreateSource { case_id, memory_config, input: CreateDataSource {
                             name: nonempty(self.source_name.trim()), path: self.source_path.trim().to_owned(),
                             kind: self.source_kind.clone(),
                             technique_ids,
@@ -9597,6 +9693,7 @@ impl Desktop {
                     .max_height((ctx.content_rect().height() - 170.).clamp(100., 580.))
                     .auto_shrink([false, true]).show(ui, |ui| {
                 ui.label("The indexed source stays read-only. Plans, progress and results stay in this case.");
+                if source.kind == "memory-dump" { self.memory_options.ui(ui); }
                 let coverage = self.latest_techniques.as_deref().map(|jobs| coverage::SourceCoverage::new(&source, &self.techniques, jobs));
                 if let Some(c) = &coverage {
                     ui.label(c.caption());
@@ -9632,13 +9729,13 @@ impl Desktop {
                     &self.techniques, &source.kind, &self.analysis_selection));
                 let selected_count = technique_ids.as_ref().map_or_else(
                     || compatible.iter().filter(|item| item.4).count(), Vec::len);
-                let firefox_selected = compatible.iter().any(|item| item.0 == "org.postmortem.browser.firefox"
+                let firefox_selected = compatible.iter().any(|item| item.0 == "org.martyrdom.browser.firefox"
                     && if self.analysis_custom { self.analysis_selection.contains(&item.0) } else { item.4 });
-                let chromium_selected = compatible.iter().any(|item| item.0 == "org.postmortem.browser.chromium"
+                let chromium_selected = compatible.iter().any(|item| item.0 == "org.martyrdom.browser.chromium"
                     && if self.analysis_custom { self.analysis_selection.contains(&item.0) } else { item.4 });
-                let electron_selected = compatible.iter().any(|item| item.0 == "org.postmortem.chat.electron-secrets"
+                let electron_selected = compatible.iter().any(|item| item.0 == "org.martyrdom.chat.electron-secrets"
                     && if self.analysis_custom { self.analysis_selection.contains(&item.0) } else { item.4 });
-                let windows_account_secrets_selected = compatible.iter().any(|item| item.0 == "org.postmortem.windows.account-secrets"
+                let windows_account_secrets_selected = compatible.iter().any(|item| item.0 == "org.martyrdom.windows.account-secrets"
                     && if self.analysis_custom { self.analysis_selection.contains(&item.0) } else { item.4 });
                 if windows_account_secrets_selected {
                     ui.separator();
@@ -9849,7 +9946,8 @@ impl Desktop {
                 }).inner;
                 ui.separator();
                 ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 28.), egui::Layout::right_to_left(Align::Center), |ui| {
-                    if ui.add_enabled(selected_count > 0 && secrets_ok && !self.analysis_busy,
+                    let memory_config = self.memory_options.config(&source.kind, &technique_ids);
+                    if ui.add_enabled(selected_count > 0 && secrets_ok && !self.analysis_busy && (memory_config.is_none() || self.memory_options.valid()),
                         egui::Button::new("Run analysis").fill(theme::PRIMARY)).clicked() {
                         if let Some(case_id) = self.active_id() {
                             let firefox_primary_password = (!self.analysis_password.is_empty())
@@ -9886,7 +9984,7 @@ impl Desktop {
                                 electron_platform,
                             };
                             self.analysis_busy = self.dispatch(Command::StartAnalysis {
-                                case_id, source_id: source.id.clone(), input,
+                                case_id, source_id: source.id.clone(), input, memory_config,
                             });
                             if self.analysis_busy { self.analysis_open = false; }
                         }
@@ -10610,7 +10708,7 @@ impl eframe::App for Desktop {
             self.quick_just_opened = true;
         }
         if ctx.input(|input| input.viewport().close_requested()) {
-            if self.extraction.busy {
+            if self.extraction.busy || self.snapshot_busy {
                 self.notice =
                     Some("Extraction in progress. Wait for it to finish before closing.".into());
                 ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
@@ -10722,10 +10820,15 @@ impl eframe::App for Desktop {
         self.extract_dialog(&ctx);
         self.source_dialog(&ctx);
         self.analysis_dialog(&ctx);
+        self.mcp_ui(&ctx);
+        if self.sources_verified && let Some(case) = self.active_case.as_deref()
+            && let Some(request) = self.memory_explorer.show(&ctx, case, &self.sources, self.latest_techniques.as_deref().unwrap_or(&self.jobs))
+            && !self.dispatch(Command::MemoryInventory(request)) {
+            self.memory_explorer.failed();
+        }
         self.portability_dialogs(&ctx);
         self.quick_search_dialog(&ctx);
         self.deletion_dialog(&ctx);
-        self.mcp_ui(&ctx);
         self.discard_stale_inline_file();
         // Navigation may hide the inspector entirely. Stop playback even when
         // preview_ui is no longer being rendered, and reap off the render thread.
@@ -11312,7 +11415,7 @@ mod tests {
         preview_preflight_for_file, read_bounded_package, safe_preview, same_source_catalog,
         use_packaged_catalog, write_new_package,
     };
-    use postmortem_api::{
+    use martyrdom_api::{
         Config,
         models::{ArtifactQuery, ArtifactRecord, DataSourceRecord, FileQuery, Page},
     };
@@ -11654,7 +11757,7 @@ mod tests {
         assert!(current_browser_route(&tampered, Some("case-a"), None, true, &[source]).is_none());
     }
 
-    use postmortem_api::models::{CaseRecord, FileRecord, HealthCapabilities};
+    use martyrdom_api::models::{CaseRecord, FileRecord, HealthCapabilities};
 
     #[test]
     fn deleted_navigation_requires_verified_catalog_and_matching_bounded_page() {
@@ -12492,7 +12595,7 @@ mod tests {
             assert_eq!(config.technique_bin_dir.as_deref(), executable.parent());
         }
     }
-    use postmortem_api::portability::MAX_PACKAGE_BYTES;
+    use martyrdom_api::portability::MAX_PACKAGE_BYTES;
 
     #[test]
     fn hex_dump_is_bounded_offset_aware_and_binary_safe() {
@@ -12577,7 +12680,7 @@ impl WindowCheck {
 }
 
 fn main() -> eframe::Result {
-    match std::env::args_os().nth(1).as_deref().and_then(|arg| arg.to_str()) {
+    match std::env::args_os().nth(1).as_deref().and_then(|s| s.to_str()) {
         Some("--mcp") => {
             if mcp::stdio().is_err() { std::process::exit(1); }
             return Ok(());

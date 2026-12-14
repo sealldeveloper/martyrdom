@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.crypto.aes-recovery",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.crypto.aes-recovery",
   "name": "AES file recovery",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-aes-recovery"],
+  "executable": ["martyrdom-aes-recovery"],
   "mode": "file",
   "selectors": [
     {"extension": "enc", "caseSensitive": false, "maximumBytes": 536870912},

@@ -27,7 +27,7 @@
    "required":["source","sourceObjectId","parser","parserVersion","format","schemaVersion","byteOffset","byteLength","lineStart","lineEnd","locator"],
    "properties":{
     "source":{"type":"string","maxLength":4096},"sourceObjectId":{"type":["string","integer","null"],"minimum":0,"maxLength":1024},
-    "parser":{"const":"org.postmortem.email.headers"},"parserVersion":{"const":"0.1.0"},"format":{"const":"rfc5322-headers-only"},"schemaVersion":{"const":"1.0.0"},
+    "parser":{"const":"org.martyrdom.email.headers"},"parserVersion":{"const":"0.1.0"},"format":{"const":"rfc5322-headers-only"},"schemaVersion":{"const":"1.0.0"},
     "byteOffset":{"const":0},"byteLength":{"type":"integer","minimum":1,"maximum":65536},"lineStart":{"const":1},"lineEnd":{"type":"integer","minimum":1,"maximum":65536},"locator":{"type":"string","pattern":"^bytes:0-[0-9]+;lines:1-[0-9]+$"}
    }
   }

@@ -1,6 +1,6 @@
 use std::{path::PathBuf,sync::atomic::AtomicBool};
 use notatin::cell_value::CellValue;
-use postmortem_windows_licensing::{Values,RegistryValue,MAX_BYTES,audit_file_limited,parse_values,decode_legacy_product_id,valid_product_key};
+use martyrdom_windows_licensing::{Values,RegistryValue,MAX_BYTES,audit_file_limited,parse_values,decode_legacy_product_id,valid_product_key};
 fn fixture(name:&str)->PathBuf{PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(name)}
 fn string(values:&mut Values,name:&str,value:&str){values.insert(name.to_ascii_lowercase(),RegistryValue{value:CellValue::String(value.into()),offset:123});}
 #[test]

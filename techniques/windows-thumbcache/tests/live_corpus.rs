@@ -3,13 +3,13 @@
 
 use std::{collections::BTreeMap, path::Path, sync::{Arc, atomic::AtomicBool}};
 
-use postmortem_windows_thumbcache::{CollectingSink, InputMessage, ParseConfig, parse_input};
+use martyrdom_windows_thumbcache::{CollectingSink, InputMessage, ParseConfig, parse_input};
 use serde_json::{Map, Value};
 
 #[test]
 fn prepared_jimmy_corpus_matches_known_entry_and_media_counts() {
-    let root = std::env::var("POSTMORTEM_WINDOWS_CORPUS")
-        .unwrap_or_else(|_| "/tmp/postmortem-windows-corpus".into());
+    let root = std::env::var("MARTYRDOM_WINDOWS_CORPUS")
+        .unwrap_or_else(|_| "/tmp/martyrdom-windows-corpus".into());
     let root = Path::new(&root);
     if !root.is_dir() {
         eprintln!("skipping: prepared Windows corpus is not mounted");

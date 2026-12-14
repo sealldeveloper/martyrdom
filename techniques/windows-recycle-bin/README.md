@@ -1,6 +1,6 @@
 # Windows Recycle Bin Metadata
 
-`org.postmortem.windows.recycle-bin` is a bounded, cancellable, file-mode parser for Windows Recycle Bin `$I` metadata. Its executable is `postmortem-windows-recycle-bin`.
+`org.martyrdom.windows.recycle-bin` is a bounded, cancellable, file-mode parser for Windows Recycle Bin `$I` metadata. Its executable is `martyrdom-windows-recycle-bin`.
 
 ## Evidence and claims
 
@@ -40,8 +40,8 @@ The first recovered `$I` record was a version 2 record with a 52-byte declared s
 Run the same opt-in validation with:
 
 ```bash
-POSTMORTEM_WINDOWS_RECYCLE_VHD="$HOME/Documents/CTFs/24-ISITDTUQuals/CorruptedHardDrive/Deleted.vhd" \
-POSTMORTEM_WINDOWS_RECYCLE_OFFSET=128 \
+MARTYRDOM_WINDOWS_RECYCLE_VHD="$HOME/Documents/CTFs/24-ISITDTUQuals/CorruptedHardDrive/Deleted.vhd" \
+MARTYRDOM_WINDOWS_RECYCLE_OFFSET=128 \
 ./scripts/validate.sh
 ```
 

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/os.deleted_item.recycle-bin.v1.json",
+  "$id": "https://martyrdom.local/schemas/os.deleted_item.recycle-bin.v1.json",
   "title": "Windows Recycle Bin deleted-item metadata",
   "type": "object",
   "additionalProperties": false,
@@ -39,7 +39,7 @@
       "properties": {
         "source": {"type": "string"},
         "sourceObjectId": {},
-        "parser": {"const": "org.postmortem.windows.recycle-bin"},
+        "parser": {"const": "org.martyrdom.windows.recycle-bin"},
         "parserVersion": {"type": "string"},
         "format": {"pattern": "^windows-recycle-bin-\\$I-v[12]$"},
         "locator": {"type": "string"},

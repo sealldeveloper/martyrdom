@@ -1,6 +1,6 @@
 use std::{fs, path::Path};
 
-use postmortem_deleted_file_recovery::{
+use martyrdom_deleted_file_recovery::{
     AllocationState, DeletedRecord, DeletedStream, EntryKind, RecoveryError, SelectionPolicy,
     SelectionRequest, StreamIdentity, StreamKind, plan_recovery, plan_recovery_batch,
     verify_materialized_recovery,

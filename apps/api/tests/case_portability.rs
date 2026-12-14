@@ -3,7 +3,7 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use http_body_util::BodyExt;
-use postmortem_api::{
+use martyrdom_api::{
     AppState, Config,
     models::{
         ArtifactBatch, ArtifactQuery, ArtifactRecord, CaseRecord, DataSourceRecord, FileBatch,
@@ -29,7 +29,7 @@ fn file(case_id: &str, source_id: &str) -> FileRecord {
         acquisition_mime_type: "application/octet-stream".into(),
         detected_mime_type: Some("application/vnd.sqlite3".into()),
         detected_mime_confidence: Some(99),
-        detected_mime_parser: Some("org.postmortem.file-type".into()),
+        detected_mime_parser: Some("org.martyrdom.file-type".into()),
         detected_mime_version: Some("1.0.0".into()),
         size: Some(4096),
         modified_at: Some("2026-01-01T00:00:00Z".into()),
@@ -72,7 +72,7 @@ fn artifact(case_id: &str, source_id: &str) -> ArtifactRecord {
             },
             "contentPath": "/host/private/content"
         }),
-        parser_id: "org.postmortem.browser.chromium".into(),
+        parser_id: "org.martyrdom.browser.chromium".into(),
         parser_version: "1.0.0".into(),
         provenance: json!({
             "sourcePath": "Users/alice/Browser/Cookies.sqlite",
@@ -136,7 +136,7 @@ fn fixture_state() -> (tempfile::TempDir, AppState, String) {
         status: "ready".into(),
         file_count: 1,
         artifact_count: 5,
-        technique_ids: vec!["org.postmortem.browser.chromium".into()],
+        technique_ids: vec!["org.martyrdom.browser.chromium".into()],
         error: None,
         created_at: timestamp.clone(),
         updated_at: timestamp,

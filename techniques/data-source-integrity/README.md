@@ -1,6 +1,6 @@
 # Data source integrity technique
 
-`org.postmortem.data-source.integrity` is a read-only `postmortem.plugin/v1` data-source worker for calculating and verifying acquisition hashes. It follows the examiner-facing behavior of Autopsy 4.23's Data Source Integrity module:
+`org.martyrdom.data-source.integrity` is a read-only `martyrdom.plugin/v1` data-source worker for calculating and verifying acquisition hashes. It follows the examiner-facing behavior of Autopsy 4.23's Data Source Integrity module:
 
 - when a data source has associated hashes (examiner-entered or supplied from acquisition metadata such as E01 metadata), verify them;
 - when it has no associated hashes, calculate hashes for later review;
@@ -96,7 +96,7 @@ Hard bounds: 16 TiB source bytes, 16,384 segments, 4 KiB–16 MiB read buffers, 
 
 This package intentionally changes only `techniques/data-source-integrity/**`. Coordinator integration must:
 
-1. bundle `technique.json` and resolve `postmortem-data-source-integrity`;
+1. bundle `technique.json` and resolve `martyrdom-data-source-integrity`;
 2. schedule it once per directory/disk-image data source rather than once per file (the manifest selector is a schema-required placeholder for data-source mode);
 3. expose the logical data-source read stream for container formats when acquisition hashes describe logical bytes;
 4. pass all split segments together with canonical evidence names, optional explicit ordering, expected/acquisition hashes, and hash scope;

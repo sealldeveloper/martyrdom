@@ -1,7 +1,7 @@
 # Windows Registry Backup Inventory
 
-`org.postmortem.windows.registry-backups` is a bounded, read-only
-`postmortem.plugin/v1` file worker for exported and backup Windows registry
+`org.martyrdom.windows.registry-backups` is a bounded, read-only
+`martyrdom.plugin/v1` file worker for exported and backup Windows registry
 hives whose filenames cannot be trusted to describe their role. It was
 validated against DownUnderCTF 2024 **SAM I Am** `sam.bak` and `system.bak`.
 
@@ -119,7 +119,7 @@ cargo build --release --all-targets --locked
 /home/n/Documents/CTFs/24-DownUnderCTF/samiam/samiam/system.bak
 ```
 
-Set `POSTMORTEM_WINDOWS_REGISTRY_BACKUP_CORPUS` to use another directory. The
+Set `MARTYRDOM_WINDOWS_REGISTRY_BACKUP_CORPUS` to use another directory. The
 test skips when both files are unavailable. It expects two accounts,
 structural SAM/SYSTEM roles, complete boot-key metadata availability, safe
 same-context correlation, and zero secret derivation or emission.
@@ -127,7 +127,7 @@ same-context correlation, and zero secret derivation or emission.
 ## Known boundaries
 
 - This package inventories backup hives. Full active-host accounts and profiles
-  belong to `org.postmortem.windows.accounts`.
+  belong to `org.martyrdom.windows.accounts`.
 - SECURITY, SOFTWARE, and NTUSER are characterized and inventoried but their
   detailed contents are left to dedicated parsers.
 - Hive-role evidence is conservative and version-tolerant, not a filename

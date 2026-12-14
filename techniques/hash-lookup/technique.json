@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.hash.lookup",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.hash.lookup",
   "name": "Hash lookup and known-file classification",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-hash-lookup"],
+  "executable": ["martyrdom-hash-lookup"],
   "mode": "file",
   "selectors": [
     {

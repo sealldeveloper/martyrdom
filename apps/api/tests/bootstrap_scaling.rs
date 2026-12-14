@@ -2,14 +2,14 @@
 //! reconciliation. This is not a benchmark of that phase in isolation.
 use std::{sync::Arc, time::Instant};
 
-use postmortem_api::{
+use martyrdom_api::{
     analytics::OutboxAnalyticsAdapter,
     api::AppState,
     config::Config,
     control::{ControlStore, SqliteControlStore},
     models::{CaseRecord, DataSourceRecord},
 };
-use postmortem_outbox::{CommitCoordinator, RunConsistency};
+use martyrdom_outbox::{CommitCoordinator, RunConsistency};
 use rusqlite::params;
 use tempfile::tempdir;
 
@@ -88,7 +88,7 @@ fn full_bootstrap_scales_with_file_batch_history() {
                 println!("startup_component reused_latest_duckdb_ms={:.3}", started.elapsed().as_secs_f64() * 1_000.0);
                 assert_eq!(latest.len(), jobs.len());
                 assert!(latest.iter().all(Option::is_none));
-                let outbox_control = postmortem_outbox::ControlStore::new(&config.control_db);
+                let outbox_control = martyrdom_outbox::ControlStore::new(&config.control_db);
                 let started = Instant::now();
                 for job in &jobs {
                     assert!(outbox_control.checkpoint(&job.id).unwrap().is_none());

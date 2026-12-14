@@ -1,6 +1,6 @@
 # Windows Search Index technique
 
-`org.postmortem.windows.search-index` parses the modern SQLite-backed Windows Search `Windows.db` PropertyStore. It emits one `os.search_index_item` per WorkId for which a supported safe property exists.
+`org.martyrdom.windows.search-index` parses the modern SQLite-backed Windows Search `Windows.db` PropertyStore. It emits one `os.search_index_item` per WorkId for which a supported safe property exists.
 
 ## Scope
 

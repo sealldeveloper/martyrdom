@@ -1,4 +1,4 @@
-//! Read-only browser extension metadata parser for Postmortem.
+//! Read-only browser extension metadata parser for Martyrdom.
 //!
 //! The worker accepts only coordinator-staged files. It recognizes canonical
 //! Chromium `Extensions/<id>/<version>/manifest.json` records and Safari

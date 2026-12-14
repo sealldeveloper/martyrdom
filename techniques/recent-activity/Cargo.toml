@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-recent-activity"
+name = "martyrdom-recent-activity"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded cross-platform recent activity parser for Postmortem"
+description = "Bounded cross-platform recent activity parser for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_recent_activity"
+name = "martyrdom_recent_activity"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-recent-activity"
+name = "martyrdom-recent-activity"
 path = "src/main.rs"
 
 [dependencies]

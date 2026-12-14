@@ -1,6 +1,6 @@
 # NTFS resident DPAPI evidence recovery
 
-`org.postmortem.ntfs.resident-recovery` turns the WiFight resident-file recovery
+`org.martyrdom.ntfs.resident-recovery` turns the WiFight resident-file recovery
 into an opt-in, reusable file-mode technique. **No challenge directory, record
 number, key GUID, username or output hash is hard-coded in the parser.**
 
@@ -79,7 +79,7 @@ The opt-in real-corpus test cross-checks the independently recovered WiFight
 record and SHA-256 without printing payload bytes:
 
 ```bash
-POSTMORTEM_NTFS_RESIDENT_MFT='/path/to/original/$MFT' \
+MARTYRDOM_NTFS_RESIDENT_MFT='/path/to/original/$MFT' \
   cargo test --locked --test live_corpus -- --nocapture
 ```
 

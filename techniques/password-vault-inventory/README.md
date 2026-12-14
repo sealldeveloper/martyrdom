@@ -1,7 +1,7 @@
 # Password Vault Inventory
 
-`org.postmortem.password.vault-inventory` is a metadata-only, read-only
-`postmortem.plugin/v1` file worker. It identifies password-store files, **not
+`org.martyrdom.password.vault-inventory` is a metadata-only, read-only
+`martyrdom.plugin/v1` file worker. It identifies password-store files, **not
 passwords or credentials**. Its only artifact is `security.password_store`.
 
 The existing discovery policy makes this new, non-browser package **opt-in/off
@@ -181,7 +181,7 @@ Only one start is allowed per worker process. An output ceiling terminates
 instead of emitting a truncated JSON frame.
 
 ```json
-{"type":"start","protocol":"postmortem.plugin/v1","run_id":"inventory","config":{"maxInputBytes":17179869184}}
+{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"inventory","config":{"maxInputBytes":17179869184}}
 {"type":"input","input_id":"file-1","staged_path":"/controlled-staging/1","metadata":{"source_path":"/evidence/vault.kdbx","size":123456}}
 {"type":"finish"}
 ```
@@ -225,7 +225,7 @@ cargo fmt --all -- --check
 cargo test --offline --locked --all-targets
 cargo clippy --offline --locked --all-targets -- -D warnings
 cargo build --offline --locked --all-targets
-python3 tests/check_schemas.py --binary target/debug/postmortem-password-vault-inventory
+python3 tests/check_schemas.py --binary target/debug/martyrdom-password-vault-inventory
 ```
 
 The parent owns `Cargo.lock`, test/build/schema execution and any repository-wide

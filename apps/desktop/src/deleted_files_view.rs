@@ -12,7 +12,7 @@
 use std::collections::{HashSet, VecDeque};
 
 use eframe::egui::{self, Color32};
-use postmortem_api::models::{FileQuery, FileRecord, Page};
+use martyrdom_api::models::{FileQuery, FileRecord, Page};
 
 const PAGE_SIZE: u64 = 50;
 const MAX_HISTORY: usize = 64;

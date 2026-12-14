@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 use chrono::NaiveDateTime;
 mod privacy;
 
-pub const ID: &str = "org.postmortem.windows.iis";
+pub const ID: &str = "org.martyrdom.windows.iis";
 pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_OUTPUT: u64 = 256 * 1024 * 1024;
 pub type Result<T> = std::result::Result<T, &'static str>;

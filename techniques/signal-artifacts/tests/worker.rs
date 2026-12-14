@@ -2,9 +2,9 @@ use serde_json::{json,Value};
 use std::{io::Write,process::{Command,Stdio}};
 fn run(source:&str,bytes:&[u8])->Vec<Value>{
  let mut file=tempfile::NamedTempFile::new().unwrap();file.write_all(bytes).unwrap();
- let mut child=Command::new(env!("CARGO_BIN_EXE_postmortem-signal-artifacts")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+ let mut child=Command::new(env!("CARGO_BIN_EXE_martyrdom-signal-artifacts")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
  let mut stdin=child.stdin.take().unwrap();
- for frame in [json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"test"}),json!({"type":"input","input_id":"i","staged_path":file.path(),"metadata":{"source_path":source}}),json!({"type":"finish"})]{writeln!(stdin,"{frame}").unwrap();}drop(stdin);
+ for frame in [json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"test"}),json!({"type":"input","input_id":"i","staged_path":file.path(),"metadata":{"source_path":source}}),json!({"type":"finish"})]{writeln!(stdin,"{frame}").unwrap();}drop(stdin);
  let out=child.wait_with_output().unwrap();let text=String::from_utf8(out.stdout).unwrap();assert!(out.status.success(),"{text}");assert!(out.stderr.is_empty());assert!(!text.contains("CANARY"));
  let frames:Vec<Value>=text.lines().map(|s|serde_json::from_str(s).unwrap()).collect();assert_eq!(frames.last().unwrap()["type"],"complete");frames.iter().filter_map(|f|f.get("artifact").cloned()).collect()
 }

@@ -1,4 +1,4 @@
-//! Bounded file-signature and MIME identification for Postmortem.
+//! Bounded file-signature and MIME identification for Martyrdom.
 //!
 //! The technique identifies coordinator-staged regular files from content,
 //! never from their extension. Its versioned built-in signature database is a

@@ -1,6 +1,6 @@
 # DJI Drone Analyzer technique
 
-`postmortem-dji-drone` is a read-only `postmortem.plugin/v1` worker for bounded DJI flight-track and media-metadata analysis.
+`martyrdom-dji-drone` is a read-only `martyrdom.plugin/v1` worker for bounded DJI flight-track and media-metadata analysis.
 
 Autopsy 4.23 documents its DJI Drone Analyzer as locating aircraft/controller `.DAT` files, processing them with DatCon, publishing extracted GPS content, and making the resulting path available to its geolocation and KML views. The Autopsy documentation names Phantom 3/4/4 Pro, Inspire 1/2, Mavic Pro, and Mavic Air media as its intended evidence sources. DatCon's own documentation is more specific: many newer onboard Mavic/Air/Mini logs are encrypted and cannot be decoded by DatCon. This technique therefore identifies exact supported structures and fails closed on unknown/encrypted record definitions instead of treating arbitrary `.DAT` bytes as telemetry.
 
@@ -65,7 +65,7 @@ This is not a bundled copy of DatCon and does not claim all DatCon/Autopsy model
 ## Protocol example
 
 ```jsonl
-{"type":"start","protocol":"postmortem.plugin/v1","run_id":"run-1","config":{"maxPoints":50000}}
+{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"run-1","config":{"maxPoints":50000}}
 {"type":"input","input_id":"flight-1","staged_path":"/controlled/staging/FLY005.DAT","metadata":{"source_path":"card/MISC/LOG/FLY005.DAT"}}
 {"type":"finish"}
 ```

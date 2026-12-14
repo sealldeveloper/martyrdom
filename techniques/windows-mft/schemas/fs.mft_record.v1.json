@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/fs.mft_record.v1.json",
+  "$id": "https://martyrdom.local/schemas/fs.mft_record.v1.json",
   "$defs": {
     "reference": {
       "type": "object",
@@ -276,7 +276,7 @@
         },
         "sourceObjectId": {},
         "parser": {
-          "const": "org.postmortem.windows.mft"
+          "const": "org.martyrdom.windows.mft"
         },
         "parserVersion": {
           "type": "string"

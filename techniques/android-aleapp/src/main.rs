@@ -9,14 +9,14 @@ use std::{
     thread,
 };
 
-use postmortem_android_aleapp::{
+use martyrdom_android_aleapp::{
     AdapterConfig, Artifact, ArtifactSink, BackendInfo, DerivedFile, InputMessage, PLUGIN_VERSION,
     PluginError, Warning, analyze_input, probe_backend,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-const PROTOCOL: &str = "postmortem.plugin/v1";
+const PROTOCOL: &str = "martyrdom.plugin/v1";
 const MAX_PROTOCOL_OUTPUT_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
@@ -56,7 +56,7 @@ struct ActiveRun {
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("postmortem-android-aleapp: {error}");
+        eprintln!("martyrdom-android-aleapp: {error}");
         std::process::exit(1);
     }
 }
@@ -146,7 +146,7 @@ fn run() -> Result<(), PluginError> {
                 let Some(backend) = active.backend.as_ref() else {
                     output.frame(&json!({
                         "type":"error","input_id":input_id,"code":"BACKEND_UNAVAILABLE",
-                        "message":"ALEAPP was not packaged beside the worker and no absolute backendExecutable or POSTMORTEM_ALEAPP path was configured",
+                        "message":"ALEAPP was not packaged beside the worker and no absolute backendExecutable or MARTYRDOM_ALEAPP path was configured",
                         "recoverable":true
                     }))?;
                     output.frame(&json!({

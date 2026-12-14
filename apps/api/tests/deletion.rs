@@ -3,7 +3,7 @@
 use std::{path::PathBuf,time::Duration};
 use axum::{body::Body,http::{Method,Request,StatusCode}};
 use http_body_util::BodyExt;
-use postmortem_api::{AppState,Config,router,control::now,deletion::DeleteScope,models::{CaseRecord,DataSourceRecord,JobRecord,ModuleRunRecord,FileRecord,FileBatch,ArtifactRecord,ArtifactBatch}};
+use martyrdom_api::{AppState,Config,router,control::now,deletion::DeleteScope,models::{CaseRecord,DataSourceRecord,JobRecord,ModuleRunRecord,FileRecord,FileBatch,ArtifactRecord,ArtifactBatch}};
 use serde_json::{Value,json};
 use tempfile::TempDir;
 use tower::ServiceExt;
@@ -154,7 +154,7 @@ fn job(case:&str,source:&str,status:&str)->JobRecord{JobRecord{id:format!("JOB-{
     let appended=f.state.analytics.append_artifact_batch(&ArtifactBatch{case_id:"CASEA".into(),source_id:"SOURCEA".into(),rows:vec![artifact],batch_sequence:1,module_run_id:Some("RUN-AFTER".into()),technique_id:Some("fixture.after".into())}).unwrap();assert!(appended.watermark>previous);previous=appended.watermark;
     f.state.analytics.promote_artifact_run("CASEA","SOURCEA","fixture.after","1","RUN-AFTER").unwrap();assert!(f.state.analytics.watermark()>previous);previous=f.state.analytics.watermark();
     let mut derived=f.state.analytics.get_file("CASEA","AFTER-DELETE").unwrap().unwrap();derived.id="DERIVED-AFTER".into();derived.parent_id=Some("AFTER-DELETE".into());derived.path="derived-after.txt".into();
-    let derived_commit=f.state.analytics.import_derived_batch(&postmortem_api::models::DerivedFileBatch{case_id:"CASEA".into(),source_id:"SOURCEA".into(),files:vec![derived],relationships:vec![postmortem_api::models::DerivedRelationshipRecord{id:"REL-AFTER".into(),case_id:"CASEA".into(),data_source_id:"SOURCEA".into(),parent_file_id:"AFTER-DELETE".into(),child_file_id:"DERIVED-AFTER".into(),relationship:"derived".into(),original_name:"derived-after.txt".into(),relative_path:"derived-after.txt".into(),parser_id:"fixture.after".into(),parser_version:"1".into(),module_run_id:"RUN-AFTER".into(),worker_run_id:"WORKER-AFTER".into(),input_id:"INPUT-AFTER".into(),source_offset:None,source_length:None,metadata:json!({})}]}).unwrap();assert!(derived_commit.watermark>previous);
+    let derived_commit=f.state.analytics.import_derived_batch(&martyrdom_api::models::DerivedFileBatch{case_id:"CASEA".into(),source_id:"SOURCEA".into(),files:vec![derived],relationships:vec![martyrdom_api::models::DerivedRelationshipRecord{id:"REL-AFTER".into(),case_id:"CASEA".into(),data_source_id:"SOURCEA".into(),parent_file_id:"AFTER-DELETE".into(),child_file_id:"DERIVED-AFTER".into(),relationship:"derived".into(),original_name:"derived-after.txt".into(),relative_path:"derived-after.txt".into(),parser_id:"fixture.after".into(),parser_version:"1".into(),module_run_id:"RUN-AFTER".into(),worker_run_id:"WORKER-AFTER".into(),input_id:"INPUT-AFTER".into(),source_offset:None,source_length:None,metadata:json!({})}]}).unwrap();assert!(derived_commit.watermark>previous);
     let Fixture{temp,config,state,originals}=f;let last=state.analytics.watermark();drop(state);let restarted=AppState::bootstrap(config).unwrap();assert!(restarted.analytics.watermark()>=last);assert!(restarted.analytics.get_file("CASEA","AFTER-DELETE").unwrap().is_some());for path in originals{assert!(path.exists());}drop(restarted);drop(temp);
 }
 
@@ -188,5 +188,5 @@ fn job(case:&str,source:&str,status:&str)->JobRecord{JobRecord{id:format!("JOB-{
 
 #[tokio::test]async fn health_capabilities_are_explicit_and_old_health_deserializes_disabled(){
     let f=Fixture::new();let(status,value)=request(&f.state,Method::GET,"/health",None).await;assert_eq!(status,StatusCode::OK);assert_eq!(value["capabilities"],json!({"deleteCases":true,"deleteDataSources":true}));
-    let old:postmortem_api::models::HealthResponse=serde_json::from_value(json!({"status":"ok","service":"old","version":"1","analytics":"duckdb"})).unwrap();assert!(!old.capabilities.delete_cases&&!old.capabilities.delete_data_sources);
+    let old:martyrdom_api::models::HealthResponse=serde_json::from_value(json!({"status":"ok","service":"old","version":"1","analytics":"duckdb"})).unwrap();assert!(!old.capabilities.delete_cases&&!old.capabilities.delete_data_sources);
 }

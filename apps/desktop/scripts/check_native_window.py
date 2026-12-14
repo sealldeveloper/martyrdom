@@ -19,7 +19,7 @@ def main():
         root = Path(temp).resolve()
         workspace = root / 'Disposable case data'
         env = {key: value for key, value in os.environ.items()
-               if not key.upper().startswith('POSTMORTEM_')}
+               if not key.upper().startswith('MARTYRDOM_')}
         # A nested Xvfb display must not accidentally send its windows to the
         # logged-in Wayland session. Keep genuine Wayland-only launches intact.
         if (sys.platform.startswith('linux') and env.get('DISPLAY')
@@ -27,8 +27,8 @@ def main():
             env.pop('WAYLAND_DISPLAY', None)
             env.pop('WAYLAND_SOCKET', None)
             env.setdefault('LIBGL_ALWAYS_SOFTWARE', '1')
-        env['POSTMORTEM_DATA_DIR'] = str(workspace)
-        env['POSTMORTEM_TECHNIQUE_ROOT'] = str(ROOT / 'techniques')
+        env['MARTYRDOM_DATA_DIR'] = str(workspace)
+        env['MARTYRDOM_TECHNIQUE_ROOT'] = str(ROOT / 'techniques')
         for count, mode in enumerate(('empty', 'reopened')):
             result = subprocess.run([binary, f'--check-{mode}-window'], cwd=root,
                                     env=env, capture_output=True, text=True,

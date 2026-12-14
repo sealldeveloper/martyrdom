@@ -145,7 +145,7 @@ pub fn provenance(input: &InputMessage, size: u64) -> Provenance {
         source: source_name(input),
         byte_offset: 0,
         byte_length: size,
-        parser: "org.postmortem.hash.lookup".into(),
+        parser: "org.martyrdom.hash.lookup".into(),
         parser_version: PLUGIN_VERSION.into(),
     }
 }

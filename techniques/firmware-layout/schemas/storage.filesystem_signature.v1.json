@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/storage.filesystem_signature/v1.json",
-  "title": "Postmortem storage.filesystem_signature artifact v1",
+  "$id": "https://martyrdom.local/schemas/storage.filesystem_signature/v1.json",
+  "title": "Martyrdom storage.filesystem_signature artifact v1",
   "type": "object",
   "additionalProperties": false,
   "required": ["type", "category", "attributes", "provenance", "sensitivity"],

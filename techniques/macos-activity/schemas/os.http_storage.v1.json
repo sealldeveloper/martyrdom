@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/os.http_storage.v1.json",
+  "$id": "https://martyrdom.local/schemas/os.http_storage.v1.json",
   "title": "os.http_storage",
   "description": "HTTP alternate service host; timestamp epoch and unit are unknown.",
   "type": "object",

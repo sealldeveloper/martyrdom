@@ -1,17 +1,17 @@
 // Reuse the shared v1 transport, staged-file guard and legacy parser unchanged.
 // The library's public run() has no dispatch hook; protocol calls crate::parse_input.
 #[rustfmt::skip]
-#[path = "../../../crates/postmortem-chat-forensics/src/protocol.rs"]
+#[path = "../../../crates/martyrdom-chat-forensics/src/protocol.rs"]
 mod protocol;
 #[rustfmt::skip]
 #[allow(dead_code)]
-#[path = "../../../crates/postmortem-chat-forensics/src/model.rs"]
+#[path = "../../../crates/martyrdom-chat-forensics/src/model.rs"]
 mod model;
 #[rustfmt::skip]
-#[path = "../../../crates/postmortem-chat-forensics/src/input.rs"]
+#[path = "../../../crates/martyrdom-chat-forensics/src/input.rs"]
 mod input;
 #[rustfmt::skip]
-#[path = "../../../crates/postmortem-chat-forensics/src/signal.rs"]
+#[path = "../../../crates/martyrdom-chat-forensics/src/signal.rs"]
 mod signal;
 mod logs;
 mod store;

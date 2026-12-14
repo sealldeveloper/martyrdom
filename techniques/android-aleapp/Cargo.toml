@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-android-aleapp"
+name = "martyrdom-android-aleapp"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded external ALEAPP Android forensic adapter for Postmortem"
+description = "Bounded external ALEAPP Android forensic adapter for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_android_aleapp"
+name = "martyrdom_android_aleapp"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-android-aleapp"
+name = "martyrdom-android-aleapp"
 path = "src/main.rs"
 
 [dependencies]

@@ -6,7 +6,7 @@ use thiserror::Error;
 
 use crate::mapping::ExtensionCatalog;
 
-pub const PLUGIN_ID: &str = "org.postmortem.extension.mismatch";
+pub const PLUGIN_ID: &str = "org.martyrdom.extension.mismatch";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DEFAULT_MAX_READ_BYTES: usize = 1024 * 1024;
 pub const HARD_MAX_READ_BYTES: usize = 4 * 1024 * 1024;

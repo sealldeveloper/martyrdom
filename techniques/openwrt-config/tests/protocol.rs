@@ -2,12 +2,12 @@ use std::{io::Write,process::{Command,Stdio}};
 use serde_json::{Value,json};
 fn fixture(name:&str)->std::path::PathBuf{std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(name)}
 fn run(messages:&[Value])->Vec<Value>{
-    let mut child=Command::new(env!("CARGO_BIN_EXE_postmortem-openwrt-config")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child=Command::new(env!("CARGO_BIN_EXE_martyrdom-openwrt-config")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     {let stdin=child.stdin.as_mut().unwrap();for m in messages{serde_json::to_writer(&mut *stdin,m).unwrap();stdin.write_all(b"\n").unwrap();}}
     let output=child.wait_with_output().unwrap();assert!(output.status.success(),"worker failed");assert!(output.stderr.is_empty());
     String::from_utf8(output.stdout).unwrap().lines().map(|l|serde_json::from_str(l).unwrap()).collect()
 }
-fn start(config:Value)->Value{json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"synthetic","config":config})}
+fn start(config:Value)->Value{json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"synthetic","config":config})}
 fn input(source:Option<&str>)->Value{json!({"type":"input","input_id":"one","staged_path":fixture("network"),"metadata":source.map(|s|json!({"source_path":s})).unwrap_or(json!({}))})}
 #[test]fn protocol_only_emits_manifested_redacted_artifacts(){
     let frames=run(&[start(json!({})),input(Some("etc/config/network")),json!({"type":"finish"})]);
@@ -32,7 +32,7 @@ fn input(source:Option<&str>)->Value{json!({"type":"input","input_id":"one","sta
 }
 #[test]fn malformed_and_oversized_frames_never_echo_input(){
     for payload in [b"{SECRET_MALFORMED\n".to_vec(),vec![b'x';65538]]{
-        let mut child=Command::new(env!("CARGO_BIN_EXE_postmortem-openwrt-config")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+        let mut child=Command::new(env!("CARGO_BIN_EXE_martyrdom-openwrt-config")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
         child.stdin.take().unwrap().write_all(&payload).unwrap();let output=child.wait_with_output().unwrap();
         assert!(output.status.success());let frames:Value=serde_json::from_slice(&output.stdout).unwrap();assert_eq!(frames["code"],"PROTOCOL_ERROR");assert!(!String::from_utf8(output.stdout).unwrap().contains("SECRET_MALFORMED"));
     }

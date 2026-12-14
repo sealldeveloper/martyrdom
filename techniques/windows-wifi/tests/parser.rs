@@ -1,5 +1,5 @@
 use std::sync::atomic::AtomicBool;
-use postmortem_windows_wifi::{audit_bytes, audit_file, MAX_BYTES};
+use martyrdom_windows_wifi::{audit_bytes, audit_file, MAX_BYTES};
 
 const NS: &str = "http://www.microsoft.com/networking/WLAN/profile/v1";
 fn profile() -> String {

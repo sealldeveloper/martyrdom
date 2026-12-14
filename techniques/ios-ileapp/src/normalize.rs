@@ -812,7 +812,7 @@ fn provenance(
 ) -> Provenance {
     Provenance {
         source: source_name(input),
-        parser: "org.postmortem.ios.ileapp".into(),
+        parser: "org.martyrdom.ios.ileapp".into(),
         parser_version: env!("CARGO_PKG_VERSION").into(),
         backend: "iLEAPP".into(),
         backend_version: backend.version.clone(),

@@ -25,7 +25,7 @@ use crate::{
 
 mod sum;
 
-const ADAPTER_PROTOCOL: &str = "postmortem.libesedb-adapter/v1";
+const ADAPTER_PROTOCOL: &str = "martyrdom.libesedb-adapter/v1";
 const ADAPTER_CAPABILITY: &str = "export-jsonl-v1";
 const ADAPTER_STDIO_LIMIT: usize = 64 * 1024;
 
@@ -74,7 +74,7 @@ pub fn parse(
     let adapter = find_adapter(config)?;
     let capabilities = probe_adapter(&adapter, config, cancelled.clone())?;
     let temporary = tempfile::Builder::new()
-        .prefix("postmortem-srum-")
+        .prefix("martyrdom-srum-")
         .tempdir()?;
     let output_path = temporary.path().join("srum.jsonl");
     export_ese(
@@ -142,18 +142,18 @@ fn find_adapter(config: &ParseConfig) -> Result<PathBuf, PluginError> {
             ))
         });
     }
-    if let Some(path) = std::env::var_os("POSTMORTEM_LIBESEDB_ADAPTER") {
+    if let Some(path) = std::env::var_os("MARTYRDOM_LIBESEDB_ADAPTER") {
         let path = PathBuf::from(path);
         return resolve_command(&path).ok_or_else(|| {
             PluginError::EseBackendUnavailable(format!(
-                "POSTMORTEM_LIBESEDB_ADAPTER={} was not found",
+                "MARTYRDOM_LIBESEDB_ADAPTER={} was not found",
                 path.display()
             ))
         });
     }
-    resolve_command(Path::new("postmortem-libesedb-adapter")).ok_or_else(|| {
+    resolve_command(Path::new("martyrdom-libesedb-adapter")).ok_or_else(|| {
         PluginError::EseBackendUnavailable(
-            "postmortem-libesedb-adapter is not on PATH; ActivitiesCache.db remains supported without it"
+            "martyrdom-libesedb-adapter is not on PATH; ActivitiesCache.db remains supported without it"
                 .into(),
         )
     })
@@ -272,7 +272,7 @@ where
         .env_remove("http_proxy")
         .env_remove("https_proxy")
         .env_remove("all_proxy")
-        .env("POSTMORTEM_NETWORK", "disabled");
+        .env("MARTYRDOM_NETWORK", "disabled");
     if let Some(directory) = working_directory {
         command.current_dir(directory);
     }

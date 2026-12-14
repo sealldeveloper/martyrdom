@@ -5,11 +5,11 @@ use std::{
     thread,
 };
 
-use postmortem_windows_registry_backups::{RegistryBackupRun, Artifact, ArtifactSink, InputMessage, PLUGIN_VERSION, ParseConfig, ParseStats, PluginError, Warning};
+use martyrdom_windows_registry_backups::{RegistryBackupRun, Artifact, ArtifactSink, InputMessage, PLUGIN_VERSION, ParseConfig, ParseStats, PluginError, Warning};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const PROTOCOL: &str = "postmortem.plugin/v1";
+const PROTOCOL: &str = "martyrdom.plugin/v1";
 const MAX_OUTPUT_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
@@ -22,7 +22,7 @@ enum Command {
 }
 enum Inbound { Command(Command), Invalid(String), End }
 
-fn main(){if let Err(error)=run(){eprintln!("postmortem-windows-registry-backups: {error}");std::process::exit(1);}}
+fn main(){if let Err(error)=run(){eprintln!("martyrdom-windows-registry-backups: {error}");std::process::exit(1);}}
 fn run()->Result<(),PluginError>{
     let cancelled=Arc::new(AtomicBool::new(false));let(sender,receiver)=mpsc::channel();let reader_cancelled=cancelled.clone();thread::Builder::new().name("protocol-reader".into()).spawn(move||read_commands(sender,reader_cancelled)).map_err(PluginError::Io)?;
     let stdout=io::stdout();let mut output=ProtocolOutput::new(BufWriter::new(stdout.lock()),MAX_OUTPUT_BYTES);let mut run:Option<RegistryBackupRun>=None;let mut failed:BTreeMap<String,ParseStats>=BTreeMap::new();

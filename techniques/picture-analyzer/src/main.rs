@@ -8,14 +8,14 @@ use std::{
     thread,
 };
 
-use postmortem_picture_analyzer::{
+use martyrdom_picture_analyzer::{
     Artifact, ArtifactSink, InputMessage, PLUGIN_VERSION, ParseConfig, PluginError, Warning,
     parse_input,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const PROTOCOL: &str = "postmortem.plugin/v1";
+const PROTOCOL: &str = "martyrdom.plugin/v1";
 const MAX_OUTPUT_BYTES: u64 = 32 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
@@ -50,7 +50,7 @@ enum Inbound {
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("postmortem-picture-analyzer: {error}");
+        eprintln!("martyrdom-picture-analyzer: {error}");
         std::process::exit(1);
     }
 }

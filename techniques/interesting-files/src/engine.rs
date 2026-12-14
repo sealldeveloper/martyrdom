@@ -833,7 +833,7 @@ mod tests {
             "evaluationTime":"2026-01-10T00:00:00Z",
             "ruleBatchSize":1,
             "ruleSets":[{
-                "schema":"postmortem.interesting-files/v1",
+                "schema":"martyrdom.interesting-files/v1",
                 "id":"test.rules",
                 "name":"Test rules",
                 "version":"1.2.3",
@@ -944,7 +944,7 @@ mod tests {
         fs::write(&path, b"report").unwrap();
         let rule_set = |id: &str| {
             json!({
-                "schema":"postmortem.interesting-files/v1",
+                "schema":"martyrdom.interesting-files/v1",
                 "id":id,
                 "name":id,
                 "version":"1",

@@ -160,7 +160,7 @@
       ],
       "properties": {
         "parserVersion": {
-          "const": "postmortem-openwrt-config/1"
+          "const": "martyrdom-openwrt-config/1"
         },
         "schemaVersion": {
           "const": "1"
@@ -170,7 +170,7 @@
           "maxLength": 4096
         },
         "parser": {
-          "const": "org.postmortem.linux.openwrt"
+          "const": "org.martyrdom.linux.openwrt"
         },
         "format": {
           "const": "openwrt_uci"

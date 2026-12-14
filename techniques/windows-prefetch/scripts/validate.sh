@@ -23,15 +23,15 @@ import json
 from pathlib import Path
 root = Path.cwd()
 manifest = json.loads((root / "technique.json").read_text())
-assert manifest["protocol"] == "postmortem.plugin/v1"
-assert manifest["id"] == "org.postmortem.windows.prefetch"
+assert manifest["protocol"] == "martyrdom.plugin/v1"
+assert manifest["id"] == "org.martyrdom.windows.prefetch"
 assert "os.prefetch_execution" in manifest["outputs"]
 assert "os.program_execution" in manifest["outputs"]
 assert any(s.get("extension") == "pf" and s.get("pathContains") == "/Windows/Prefetch/" for s in manifest["selectors"])
 json.loads((root / "schemas/os.prefetch_execution.v1.json").read_text())
 PY
 
-corpus="${POSTMORTEM_WINDOWS_CORPUS:-/tmp/postmortem-windows-corpus}"
+corpus="${MARTYRDOM_WINDOWS_CORPUS:-/tmp/martyrdom-windows-corpus}"
 if [[ -d "$corpus" && -f "$corpus/manifest.json" ]]; then
     tmp_in="$(mktemp)"
     tmp_out="$(mktemp)"
@@ -39,14 +39,14 @@ if [[ -d "$corpus" && -f "$corpus/manifest.json" ]]; then
     python3 - "$corpus" >"$tmp_in" <<'PY'
 import glob, json, os, sys
 corpus = sys.argv[1]
-print(json.dumps({"type":"start","protocol":"postmortem.plugin/v1","run_id":"release-validation","config":{}}))
+print(json.dumps({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"release-validation","config":{}}))
 files = sorted(glob.glob(os.path.join(corpus, "Windows__Prefetch__*.pf")))
 for index, path in enumerate(files):
     source = "/Windows/Prefetch/" + os.path.basename(path).split("__")[-1]
     print(json.dumps({"type":"input","input_id":str(index),"staged_path":path,"metadata":{"source_path":source}}))
 print(json.dumps({"type":"finish"}))
 PY
-    target/release/postmortem-windows-prefetch <"$tmp_in" >"$tmp_out"
+    target/release/martyrdom-windows-prefetch <"$tmp_in" >"$tmp_out"
     python3 - "$tmp_out" "$root/expected/e01-release-validation.json" "$corpus" <<'PY'
 import hashlib, json, sys
 frames = [json.loads(line) for line in open(sys.argv[1])]

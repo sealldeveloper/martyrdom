@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.windows.prefetch",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.prefetch",
   "name": "Windows Prefetch",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-windows-prefetch"],
+  "executable": ["martyrdom-windows-prefetch"],
   "mode": "file",
   "selectors": [
     {

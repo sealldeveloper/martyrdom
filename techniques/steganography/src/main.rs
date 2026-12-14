@@ -105,7 +105,7 @@ fn analyze(output: &mut Output<impl Write>, id: &str, path: &Path, object_id: Va
                 },
                 "provenance":{
                     "source":source, "sourceObjectId":object_id, "fileSize":bytes.len(),
-                    "parser":"org.postmortem.steganography", "parserVersion":VERSION
+                    "parser":"org.martyrdom.steganography", "parserVersion":VERSION
                 }
             }
         }))?;
@@ -125,7 +125,7 @@ fn main() -> io::Result<()> {
         if line.iter().all(u8::is_ascii_whitespace) && n <= MAX_COMMAND as usize { continue; }
         let command = (n <= MAX_COMMAND as usize).then(|| serde_json::from_slice::<Command>(&line).ok()).flatten();
         match command {
-            Some(Command::Start { protocol }) if !started && protocol == "postmortem.plugin/v1" => {
+            Some(Command::Start { protocol }) if !started && protocol == "martyrdom.plugin/v1" => {
                 started = true;
                 output.frame(json!({"type":"ready", "plugin_version":VERSION}))?;
             }

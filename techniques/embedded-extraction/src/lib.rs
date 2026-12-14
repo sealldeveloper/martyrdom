@@ -1,4 +1,4 @@
-//! Bounded embedded-file extraction for Postmortem.
+//! Bounded embedded-file extraction for Martyrdom.
 //!
 //! The worker implements ZIP, common OOXML package payloads, TAR and GZIP in
 //! process. It recognizes RAR and 7z and reports that a sandboxed adapter is

@@ -9,12 +9,12 @@ use std::{
     thread,
 };
 
-use postmortem_password_vault_inventory::{MAX_OUTPUT_BYTES, protocol::run_protocol};
+use martyrdom_password_vault_inventory::{MAX_OUTPUT_BYTES, protocol::run_protocol};
 use serde_json::{Value, json};
 use support::{SENTINEL, kdbx};
 
 fn start() -> Value {
-    json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"process-regression","config":{"maxInputBytes":17179869184_u64}})
+    json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"process-regression","config":{"maxInputBytes":17179869184_u64}})
 }
 
 fn input(path: &Path, identifier: &str, padding: usize) -> Value {
@@ -33,7 +33,7 @@ fn encode(frames: &[Value]) -> Vec<u8> {
 
 fn execute(frames: &[Value]) -> Output {
     let bytes = encode(frames);
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-password-vault-inventory"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-password-vault-inventory"))
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped())
         .spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();

@@ -1,6 +1,6 @@
 # Windows product and licensing evidence
 
-`org.postmortem.windows.licensing` is an opt-in offline SOFTWARE-hive parser,
+`org.martyrdom.windows.licensing` is an opt-in offline SOFTWARE-hive parser,
 inspired by the **capability** of NirSoft ProduKey, not its implementation.
 No NirSoft binary/code is included and no remote/live-machine collection occurs.
 
@@ -80,7 +80,7 @@ Fixtures contain only synthetic names and invented non-activation product keys.
 An explicit real-corpus run can be enabled without printing key values:
 
 ```bash
-POSTMORTEM_LICENSING_SOFTWARE=/path/to/original/SOFTWARE \
+MARTYRDOM_LICENSING_SOFTWARE=/path/to/original/SOFTWARE \
   cargo test --locked --test live_corpus -- --nocapture
 ```
 

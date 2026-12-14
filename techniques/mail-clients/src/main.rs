@@ -9,14 +9,14 @@ use std::{
     thread,
 };
 
-use postmortem_mail_clients::{
+use martyrdom_mail_clients::{
     Artifact, ArtifactSink, InputMessage, PLUGIN_VERSION, ParseConfig, PluginError, Warning,
     parse_input,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
-const PROTOCOL: &str = "postmortem.plugin/v1";
+const PROTOCOL: &str = "martyrdom.plugin/v1";
 const MAX_OUTPUT_BYTES: u64 = 256 * 1024 * 1024;
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -48,7 +48,7 @@ enum Inbound {
 }
 fn main() {
     if let Err(error) = run() {
-        eprintln!("postmortem-mail-clients: {error}");
+        eprintln!("martyrdom-mail-clients: {error}");
         std::process::exit(1)
     }
 }

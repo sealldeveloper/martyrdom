@@ -58,7 +58,7 @@ pub fn provenance(
         schema_version,
         fields,
         related: Vec::new(),
-        parser: "org.postmortem.browser.cache".into(),
+        parser: "org.martyrdom.browser.cache".into(),
         parser_version: PLUGIN_VERSION.into(),
     }
 }

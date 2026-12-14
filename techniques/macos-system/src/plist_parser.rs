@@ -1126,7 +1126,7 @@ fn plist_to_json_bounded(
 }
 fn stable_id(kind: &str, value: &str, input: &InputMessage) -> String {
     let mut hash = Sha256::new();
-    hash.update(b"postmortem-macos-system-v1\0");
+    hash.update(b"martyrdom-macos-system-v1\0");
     hash.update(kind.as_bytes());
     hash.update(b"\0");
     hash.update(value.as_bytes());

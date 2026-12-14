@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/document.external_reference.schema.json",
+  "$id": "https://martyrdom.local/schemas/document.external_reference.schema.json",
   "title": "Document external reference artifact attributes",
   "type": "object",
   "required": ["format", "target"],

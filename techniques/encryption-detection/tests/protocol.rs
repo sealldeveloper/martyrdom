@@ -12,7 +12,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
 }
 
 fn run_protocol(messages: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-encryption-detection"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-encryption-detection"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -41,7 +41,7 @@ fn run_protocol(messages: &[Value]) -> Vec<Value> {
 #[test]
 fn detects_bitlocker_without_claiming_decryption() {
     let frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"bitlocker","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"bitlocker","config":{}}),
         json!({
             "type":"input",
             "input_id":"volume",
@@ -75,7 +75,7 @@ fn detects_bitlocker_without_claiming_decryption() {
 #[test]
 fn encrypted_zip_flag_is_structurally_detected() {
     let frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"zip","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"zip","config":{}}),
         json!({
             "type":"input",
             "input_id":"zip",
@@ -100,7 +100,7 @@ fn high_entropy_file_is_only_suspected_and_sampling_is_bounded() {
     let frames = run_protocol(&[
         json!({
             "type":"start",
-            "protocol":"postmortem.plugin/v1",
+            "protocol":"martyrdom.plugin/v1",
             "run_id":"entropy",
             "config":{
                 "minimumEntropy":7.5,
@@ -144,7 +144,7 @@ fn high_entropy_file_is_only_suspected_and_sampling_is_bounded() {
 #[test]
 fn pdf_marker_is_detected_but_file_content_is_not_emitted() {
     let frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"pdf","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"pdf","config":{}}),
         json!({
             "type":"input",
             "input_id":"pdf",
@@ -168,7 +168,7 @@ fn pdf_marker_is_detected_but_file_content_is_not_emitted() {
 #[test]
 fn cancellation_is_recoverable() {
     let frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"cancel","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"cancel","config":{}}),
         json!({"type":"cancel"}),
         json!({
             "type":"input",
@@ -189,7 +189,7 @@ fn invalid_threshold_fails_before_ready() {
     let frames = run_protocol(&[
         json!({
             "type":"start",
-            "protocol":"postmortem.plugin/v1",
+            "protocol":"martyrdom.plugin/v1",
             "run_id":"invalid",
             "config":{"minimumEntropy":8.1}
         }),

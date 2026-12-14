@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-encryption-detection"
+name = "martyrdom-encryption-detection"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded encrypted-content detection technique for Postmortem"
+description = "Bounded encrypted-content detection technique for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_encryption_detection"
+name = "martyrdom_encryption_detection"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-encryption-detection"
+name = "martyrdom-encryption-detection"
 path = "src/main.rs"
 
 [dependencies]

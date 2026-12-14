@@ -1,13 +1,13 @@
 # File type identification
 
-`org.postmortem.file.type` is a read-only `postmortem.plugin/v1` worker that identifies a staged regular file from its bytes rather than its name or extension. It emits one `file.type` data artifact for every input, including empty and unknown files.
+`org.martyrdom.file.type` is a read-only `martyrdom.plugin/v1` worker that identifies a staged regular file from its bytes rather than its name or extension. It emits one `file.type` data artifact for every input, including empty and unknown files.
 
 This follows the behavior of Autopsy 4.23's **File Type Identification** ingest module: Autopsy identifies file types from internal signatures, applies its built-in Apache Tika rules plus user-defined offset rules, and makes the detected MIME type available to downstream modules and the `Views → File Types → By MIME Type` tree. Autopsy's documentation also notes that Extension Mismatch Detector and Keyword Search depend on these results:
 
 - <https://www.sleuthkit.org/autopsy/docs/user-docs/4.23.0/file_type_identification_page.html>
 - <https://www.sleuthkit.org/autopsy/docs/user-docs/4.23.0/ingest_page.html>
 
-Postmortem does not embed the JVM or claim byte-for-byte Apache Tika parity. It implements the same forensic boundary with a versioned local signature catalog, bounded text heuristics, and a compatible custom-rule seam.
+Martyrdom does not embed the JVM or claim byte-for-byte Apache Tika parity. It implements the same forensic boundary with a versioned local signature catalog, bounded text heuristics, and a compatible custom-rule seam.
 
 ## Detection and provenance
 
@@ -61,7 +61,7 @@ The coordinator may translate globally managed user rules into `start.config.cus
 ```json
 {
   "type": "start",
-  "protocol": "postmortem.plugin/v1",
+  "protocol": "martyrdom.plugin/v1",
   "run_id": "run-1",
   "config": {
     "customSignatures": [
@@ -113,17 +113,17 @@ cargo clippy --all-targets -- -D warnings
 cargo build --release --all-targets
 
 printf '%s\n' \
-  '{"type":"start","protocol":"postmortem.plugin/v1","run_id":"smoke","config":{}}' \
+  '{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"smoke","config":{}}' \
   '{"type":"input","input_id":"pdf","staged_path":"fixtures/disguised.bin","metadata":{"source_path":"/evidence/disguised.bin"}}' \
   '{"type":"finish"}' \
-  | target/release/postmortem-file-type
+  | target/release/martyrdom-file-type
 ```
 
 ## Integration requirements
 
 This package intentionally changes only `techniques/file-type/**`. To bundle it, the coordinator still needs to:
 
-1. register `techniques/file-type/technique.json` and resolve `postmortem-file-type` from this crate's release output;
+1. register `techniques/file-type/technique.json` and resolve `martyrdom-file-type` from this crate's release output;
 2. register and validate the `file.type` data artifact schema;
 3. schedule it once for every regular file (the manifest's `/` selector is intentionally universal after coordinator path normalization), preferably early because other analyzers consume MIME type; batch very large sources across worker runs or add the protocol's Arrow path so the current 64 MiB JSONL ceiling cannot terminate a million-file source;
 4. project the latest high-confidence `file.type.attributes.mime_type` into the file catalog and File Types view without overwriting acquisition provenance;

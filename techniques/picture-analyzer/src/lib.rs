@@ -1,4 +1,4 @@
-//! Bounded, read-only image metadata analysis for Postmortem.
+//! Bounded, read-only image metadata analysis for Martyrdom.
 //!
 //! The worker identifies common image containers by signature, extracts a
 //! curated set of EXIF, XMP, and IPTC-IIM fields, and emits normalized media

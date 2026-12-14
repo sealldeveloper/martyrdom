@@ -1,6 +1,6 @@
 # Browser HTTP cache metadata technique
 
-`org.postmortem.browser.cache` is a standalone, read-only `postmortem.plugin/v1` JSONL worker for bounded browser HTTP-cache metadata. It emits `web.cache` artifacts and never emits response bodies, request bodies, cookies, authorization headers, encrypted cache blocks, or arbitrary serialized payloads.
+`org.martyrdom.browser.cache` is a standalone, read-only `martyrdom.plugin/v1` JSONL worker for bounded browser HTTP-cache metadata. It emits `web.cache` artifacts and never emits response bodies, request bodies, cookies, authorization headers, encrypted cache blocks, or arbitrary serialized payloads.
 
 ## Supported evidence
 
@@ -135,13 +135,13 @@ The grouped v1 parser was validated read-only against `/home/n/Downloads/2020Jim
 cd techniques/browser-cache
 cargo build --release
 cargo test --all-targets
-./target/release/postmortem-browser-cache
+./target/release/martyrdom-browser-cache
 ```
 
 Example exchange:
 
 ```jsonl
-{"type":"start","protocol":"postmortem.plugin/v1","run_id":"cache-1","config":{"maxArtifacts":250000}}
+{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"cache-1","config":{"maxArtifacts":250000}}
 {"type":"input","input_id":"entry-1","staged_path":"/case/staging/0123456789abcdef_0","companions":[],"metadata":{"basename":"0123456789abcdef_0","source_path":"/Users/alice/AppData/Local/Google/Chrome/User Data/Default/Cache/Cache_Data/0123456789abcdef_0"}}
 {"type":"finish"}
 ```

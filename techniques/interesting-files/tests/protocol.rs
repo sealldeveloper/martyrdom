@@ -12,7 +12,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
 }
 
 fn run_protocol(messages: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-interesting-files"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-interesting-files"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -43,7 +43,7 @@ fn loads_versioned_rules_and_emits_provenanced_analysis_result() {
     let frames = run_protocol(&[
         json!({
             "type":"start",
-            "protocol":"postmortem.plugin/v1",
+            "protocol":"martyrdom.plugin/v1",
             "run_id":"interesting-1",
             "config":{
                 "evaluationTime":"2026-01-10T00:00:00Z",
@@ -116,7 +116,7 @@ fn loads_versioned_rules_and_emits_provenanced_analysis_result() {
 fn known_good_file_is_skipped_when_rule_set_requests_it() {
     let frames = run_protocol(&[
         json!({
-            "type":"start","protocol":"postmortem.plugin/v1","run_id":"known",
+            "type":"start","protocol":"martyrdom.plugin/v1","run_id":"known",
             "config":{"ruleSetPaths":[fixture("official-like-rules.v1.json")]}
         }),
         json!({
@@ -139,7 +139,7 @@ fn known_good_file_is_skipped_when_rule_set_requests_it() {
 fn cancel_before_input_returns_cancelled_completion() {
     let frames = run_protocol(&[
         json!({
-            "type":"start","protocol":"postmortem.plugin/v1","run_id":"cancel",
+            "type":"start","protocol":"martyrdom.plugin/v1","run_id":"cancel",
             "config":{"ruleSetPaths":[fixture("official-like-rules.v1.json")]}
         }),
         json!({"type":"cancel"}),
@@ -163,9 +163,9 @@ fn cancel_before_input_returns_cancelled_completion() {
 fn invalid_rule_set_never_becomes_ready() {
     let frames = run_protocol(&[
         json!({
-            "type":"start","protocol":"postmortem.plugin/v1","run_id":"invalid",
+            "type":"start","protocol":"martyrdom.plugin/v1","run_id":"invalid",
             "config":{"ruleSets":[{
-                "schema":"postmortem.interesting-files/v1","id":"bad","name":"Bad","version":"1",
+                "schema":"martyrdom.interesting-files/v1","id":"bad","name":"Bad","version":"1",
                 "rules":[{"id":"bad-regex","effect":"include","conditions":[
                     {"field":"name","operator":"regex","value":"(?=secret)secret"}
                 ]}]

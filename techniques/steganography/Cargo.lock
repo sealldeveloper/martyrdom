@@ -245,7 +245,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "postmortem-steganography"
+name = "martyrdom-steganography"
 version = "0.1.0"
 dependencies = [
  "image",

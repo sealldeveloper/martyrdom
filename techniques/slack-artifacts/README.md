@@ -1,6 +1,6 @@
 # Slack offline chat artifacts (opt-in)
 
-ID `org.postmortem.chat.slack`; package/executable `postmortem-slack-artifacts`.
+ID `org.martyrdom.chat.slack`; package/executable `martyrdom-slack-artifacts`.
 Linux/macOS/Windows staged directory and disk-image files. Network disabled;
 keep default-off. The shared protocol runner dispatches installation files locally
 and passes exports through the shared offline parser.
@@ -39,8 +39,8 @@ access, attachment binaries, or live Slack API. Untrusted message text must be
 escaped, not actively rendered. Malformed supported input fails nonzero without
 per-input completion, even if earlier observations were emitted.
 
-See [support, exact schema, limits, safety, references and synthetic acceptance](../../crates/postmortem-chat-forensics/README.md).
-Schema: [chat-artifact.v1.json](../../crates/postmortem-chat-forensics/schemas/chat-artifact.v1.json).
+See [support, exact schema, limits, safety, references and synthetic acceptance](../../crates/martyrdom-chat-forensics/README.md).
+Schema: [chat-artifact.v1.json](../../crates/martyrdom-chat-forensics/schemas/chat-artifact.v1.json).
 
 ## Offline verification (synthetic inputs only)
 

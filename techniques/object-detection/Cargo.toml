@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-object-detection"
+name = "martyrdom-object-detection"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded provider-neutral local object detection worker for Postmortem"
+description = "Bounded provider-neutral local object detection worker for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_object_detection"
+name = "martyrdom_object_detection"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-object-detection"
+name = "martyrdom-object-detection"
 path = "src/main.rs"
 
 [dependencies]

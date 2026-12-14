@@ -3,9 +3,9 @@ use serde_json::{Value, json};
 #[test]
 fn manifest_has_fixed_identity_outputs_and_safe_selectors() {
     let manifest: Value = serde_json::from_str(include_str!("../technique.json")).unwrap();
-    assert_eq!(manifest["protocol"], "postmortem.plugin/v1");
-    assert_eq!(manifest["id"], "org.postmortem.windows.security");
-    assert_eq!(manifest["executable"][0], "postmortem-windows-security");
+    assert_eq!(manifest["protocol"], "martyrdom.plugin/v1");
+    assert_eq!(manifest["id"], "org.martyrdom.windows.security");
+    assert_eq!(manifest["executable"][0], "martyrdom-windows-security");
     assert_eq!(manifest["mode"], "file");
     assert_eq!(manifest["network"], false);
     let outputs = manifest["outputs"].as_array().unwrap();

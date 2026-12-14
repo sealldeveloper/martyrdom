@@ -1,9 +1,9 @@
 //! Disposable, synthetic account fixtures: native queries use the same
 //! current-artifact projection as HTTP without starting an HTTP service.
-use postmortem_accounts::{
+use martyrdom_accounts::{
     AccountQuery, AssociationKind, AssociationQuery, AttributeQuery, AttributeValue, OpaqueCursor,
 };
-use postmortem_api::{
+use martyrdom_api::{
     AppError, AppState, Config,
     models::{ArtifactBatch, ArtifactRecord, CaseRecord, DataSourceRecord, FileBatch, FileRecord},
     native::NativeCore,
@@ -37,7 +37,7 @@ fn source(case_id: &str, id: &str) -> DataSourceRecord {
         status: "ready".into(),
         file_count: 0,
         artifact_count: 0,
-        technique_ids: vec!["org.postmortem.windows.accounts".into()],
+        technique_ids: vec!["org.martyrdom.windows.accounts".into()],
         error: None,
         created_at: "2026-01-01T00:00:00Z".into(),
         updated_at: "2026-01-01T00:00:00Z".into(),
@@ -61,7 +61,7 @@ fn account_artifact(case_id: &str, source_id: &str, id: &str, login: &str) -> Ar
             "account_type": "user", "rid": 9_007_199_254_740_993_u64,
             "status": "active", "enabled": true,
         }}),
-        parser_id: "org.postmortem.windows.accounts".into(),
+        parser_id: "org.martyrdom.windows.accounts".into(),
         parser_version: "0.1.0".into(),
         provenance: json!({
             "source": "SAM", "sourcePath": "Windows/System32/config/SAM",

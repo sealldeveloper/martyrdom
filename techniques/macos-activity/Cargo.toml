@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-macos-activity"
+name = "martyrdom-macos-activity"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded macOS quarantine, privacy consent, KnowledgeC, and saved-state parser for Postmortem"
+description = "Bounded macOS quarantine, privacy consent, KnowledgeC, and saved-state parser for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_macos_activity"
+name = "martyrdom_macos_activity"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-macos-activity"
+name = "martyrdom-macos-activity"
 path = "src/main.rs"
 
 [dependencies]

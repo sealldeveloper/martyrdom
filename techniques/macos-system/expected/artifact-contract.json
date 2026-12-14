@@ -1,6 +1,6 @@
 {
   "schemaVersion": "1",
-  "technique": "org.postmortem.macos.system",
+  "technique": "org.martyrdom.macos.system",
   "outputs": [
     "network.interface",
     "os.account",

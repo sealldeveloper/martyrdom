@@ -1,6 +1,6 @@
 # Android core analyzer
 
-Read-only, bounded Android artifact parser for `postmortem.plugin/v1`. It is the Postmortem core equivalent of Autopsy 4.23's legacy **Android Analyzer**, not an aLEAPP replacement. Autopsy documents the legacy module as a starting point for physical/file-system Android acquisitions, with SMS/MMS, calls, contacts, browser/Maps GPS, legacy network-location caches, and selected application data. Android and vendor schemas vary, so this parser discovers tables and columns and records explicit supported partial-schema observations rather than treating one expected schema as universal. Input-level parse/resource errors are fatal, not warning-success results.
+Read-only, bounded Android artifact parser for `martyrdom.plugin/v1`. It is the Martyrdom core equivalent of Autopsy 4.23's legacy **Android Analyzer**, not an aLEAPP replacement. Autopsy documents the legacy module as a starting point for physical/file-system Android acquisitions, with SMS/MMS, calls, contacts, browser/Maps GPS, legacy network-location caches, and selected application data. Android and vendor schemas vary, so this parser discovers tables and columns and records explicit supported partial-schema observations rather than treating one expected schema as universal. Input-level parse/resource errors are fatal, not warning-success results.
 
 ## Parsed evidence
 
@@ -23,7 +23,7 @@ Every SQLite database is opened `READ_ONLY`, `NO_MUTEX`, `query_only`, and with 
 ## Protocol
 
 ```jsonl
-{"type":"start","protocol":"postmortem.plugin/v1","run_id":"demo","config":{"maxArtifacts":250000,"maxInputBytes":4294967296,"maxDirectoryFiles":4096}}
+{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"demo","config":{"maxArtifacts":250000,"maxInputBytes":4294967296,"maxDirectoryFiles":4096}}
 {"type":"input","input_id":"sms","staged_path":"/staging/mmssms.db","companions":["/staging/mmssms.db-wal"],"metadata":{"source_path":"data/user_de/0/com.android.providers.telephony/databases/mmssms.db"}}
 {"type":"finish"}
 ```
@@ -54,8 +54,8 @@ Validate `technique.json` against `../manifest.schema.json` before catalog integ
 
 ## packages.xml ABX support and validation
 
-The existing `org.postmortem.android.core` executable
-`postmortem-android-analyzer` accepts both textual XML and Android Binary XML
+The existing `org.martyrdom.android.core` executable
+`martyrdom-android-analyzer` accepts both textual XML and Android Binary XML
 **ABX version 0** under the unchanged `packages.xml` selector and
 `software.package` output contract. This is not APK binary resource XML (AXML).
 No second technique or API/catalog change is introduced. The strict wire layer is now the shared private `src/abx.rs`, extracted from the existing packages reader and reused by the notification-policy visitor. `packages_abx.rs` is a thin packages visitor, not another decoder. The original reader was independently implemented after inspecting the repository's AppOps decoder; AppOps was neither modified nor imported. The AOSP ABX parser/serializer was
@@ -107,11 +107,11 @@ From repository root (Python validation requires `jsonschema`):
 
 ```bash
 cargo test --locked --manifest-path techniques/android-analyzer/Cargo.toml
-POSTMORTEM_PACKAGES_CORPUS=/original/data/system/packages.xml \\
+MARTYRDOM_PACKAGES_CORPUS=/original/data/system/packages.xml \\
   cargo test --locked --manifest-path techniques/android-analyzer/Cargo.toml readonly_packages_corpus -- --ignored --nocapture
 CARGO_BUILD_JOBS=1 cargo build --locked --release --manifest-path techniques/android-analyzer/Cargo.toml
 python3 techniques/android-analyzer/scripts/validate_packages.py \\
-  --binary techniques/android-analyzer/target/release/postmortem-android-analyzer \\
+  --binary techniques/android-analyzer/target/release/martyrdom-android-analyzer \\
   --corpus /original/data/system/packages.xml
 ```
 

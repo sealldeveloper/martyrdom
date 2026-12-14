@@ -436,12 +436,12 @@ def main():
             "XDG_CONFIG_HOME": str(home / "config"),
             "XDG_CACHE_HOME": str(home / "cache"),
             "XDG_DATA_HOME": str(home / "data"),
-            "POSTMORTEM_DATA_DIR": str(workspace),
-            "POSTMORTEM_TECHNIQUE_ROOT": str(technique_root),
-            "POSTMORTEM_TECHNIQUE_DEV_ROOT": "",
+            "MARTYRDOM_DATA_DIR": str(workspace),
+            "MARTYRDOM_TECHNIQUE_ROOT": str(technique_root),
+            "MARTYRDOM_TECHNIQUE_DEV_ROOT": "",
             # Pin a private 4 MiB per-range cap, not an inherited host override.
             # Both fixtures are far smaller than their specific decoder caps.
-            "POSTMORTEM_MAX_CONTENT_BYTES": str(MAX_IMAGE_BYTES),
+            "MARTYRDOM_MAX_CONTENT_BYTES": str(MAX_IMAGE_BYTES),
             "LIBGL_ALWAYS_SOFTWARE": "1",
         })
         db = workspace / "control.sqlite"

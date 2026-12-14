@@ -1,6 +1,6 @@
 use std::sync::{Arc, atomic::AtomicBool};
 
-use postmortem_linux_system::{CollectingSink, InputMessage, LinuxRun, ParseConfig};
+use martyrdom_linux_system::{CollectingSink, InputMessage, LinuxRun, ParseConfig};
 use rusqlite::{Connection, params};
 use serde_json::{Map, Value};
 use tempfile::tempdir;

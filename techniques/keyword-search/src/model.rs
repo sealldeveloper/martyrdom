@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-pub const PLUGIN_ID: &str = "org.postmortem.keyword.search";
+pub const PLUGIN_ID: &str = "org.martyrdom.keyword.search";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const HARD_MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
 pub const HARD_MAX_EXTRACTED_TEXT_BYTES: usize = 32 * 1024 * 1024;

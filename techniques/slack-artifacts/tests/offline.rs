@@ -4,9 +4,9 @@ use std::{fs,io::Write,process::{Command,Stdio}};
 fn run(label:&str, files:&[(&str,&[u8])], success:bool)->Vec<Value>{
  let dir=std::path::PathBuf::from(format!("target/synthetic-{}-{label}",std::process::id()));
  fs::create_dir(&dir).unwrap();
- let mut child=Command::new(env!("CARGO_BIN_EXE_postmortem-slack-artifacts")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+ let mut child=Command::new(env!("CARGO_BIN_EXE_martyrdom-slack-artifacts")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
  let mut stdin=child.stdin.take().unwrap();
- writeln!(stdin,"{}",json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"test"})).unwrap();
+ writeln!(stdin,"{}",json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"test"})).unwrap();
  for (i,(name,data)) in files.iter().enumerate(){
  let path=dir.join(i.to_string()); fs::write(&path,data).unwrap();
  writeln!(stdin,"{}",json!({"type":"input","input_id":i.to_string(),"staged_path":path,"metadata":{"source_path":name}})).unwrap();

@@ -82,7 +82,7 @@ def main() -> None:
         ("marked", "marked.txt", header(0x00040001).ljust(65536, b"\x00"), "FRAMING_VALID"),
     ]
     with tempfile.TemporaryDirectory(prefix="password-vault-schema-") as directory:
-        frames = [{"type": "start", "protocol": "postmortem.plugin/v1", "run_id": "schema",
+        frames = [{"type": "start", "protocol": "martyrdom.plugin/v1", "run_id": "schema",
                    "config": {"maxInputBytes": 17179869184}}]
         for identifier, name, payload, _expected in cases:
             path = Path(directory) / name

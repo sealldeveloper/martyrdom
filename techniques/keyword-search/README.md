@@ -1,6 +1,6 @@
 # Keyword Search technique
 
-`postmortem-keyword-search` is a read-only `postmortem.plugin/v1` worker for bounded in-line keyword searching during ingest. It implements the defensible core of Autopsy 4.23 Keyword Search without coupling the technique to Postmortem's API, analytical stores, or rebuildable full-text index.
+`martyrdom-keyword-search` is a read-only `martyrdom.plugin/v1` worker for bounded in-line keyword searching during ingest. It implements the defensible core of Autopsy 4.23 Keyword Search without coupling the technique to Martyrdom's API, analytical stores, or rebuildable full-text index.
 
 ## Behavior
 
@@ -14,7 +14,7 @@ A list name and stable list ID are copied to every `analysis.keyword_hit`. Lists
 
 Search fields are explicit. Expressions search `content` by default and may instead or additionally search `filename` and `path`. This preserves Autopsy's ability to locate names using regular expressions without silently searching metadata for every content term.
 
-The technique borrows Postmortem search-boundary concepts without depending on or modifying `crates/postmortem-search`: bounded document text, safe regex planning, plain-text snippets, character highlight ranges, cancellation, and deterministic query-plan fingerprints.
+The technique borrows Martyrdom search-boundary concepts without depending on or modifying `crates/martyrdom-search`: bounded document text, safe regex planning, plain-text snippets, character highlight ranges, cancellation, and deterministic query-plan fingerprints.
 
 ## Text extraction
 
@@ -71,7 +71,7 @@ Hard limits reject more than 128 lists, 2,048 expressions, 512 KiB of expression
 ## Protocol example
 
 ```json
-{"type":"start","protocol":"postmortem.plugin/v1","run_id":"kw-1","config":{"keywordLists":[{"name":"Triage","keywords":[{"value":"password","matchType":"exact"}]}]}}
+{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"kw-1","config":{"keywordLists":[{"name":"Triage","keywords":[{"value":"password","matchType":"exact"}]}]}}
 {"type":"input","input_id":"file-1","staged_path":"/controlled/stage/42","metadata":{"source_path":"Users/alice/notes.txt","basename":"notes.txt","known_status":"unknown"}}
 {"type":"finish"}
 ```
@@ -80,7 +80,7 @@ The worker emits `ready`, `artifact`, `warning`, `progress`, `error`, and per-in
 
 ## Honest differences and gaps
 
-- This package implements **in-line ingest search only**. It does not build the case-wide Tantivy index and does not enable post-ingest ad-hoc searching. API integration should separately feed authoritative extracted-text documents into `postmortem-search` if full-text retention is enabled.
+- This package implements **in-line ingest search only**. It does not build the case-wide Tantivy index and does not enable post-ingest ad-hoc searching. API integration should separately feed authoritative extracted-text documents into `martyrdom-search` if full-text retention is enabled.
 - Regex semantics are Rust regex semantics, not Java or Lucene regex semantics. The selected engine is recorded by the parser identity and documented rather than claiming exact Autopsy/Solr parity.
 - There is no OCR, Tesseract language-pack integration, PDF layout parser, legacy binary Office parser, PST/OST parser, or decryption. PDFs and unsupported documents receive bounded binary-string fallback only.
 - Unknown XML entities are not expanded, external entities are never fetched, and encrypted archives are not searched.
@@ -89,7 +89,7 @@ The worker emits `ready`, `artifact`, `warning`, `progress`, `error`, and per-in
 
 ## Integration requirements
 
-To bundle the technique, the coordinator must add `org.postmortem.keyword.search` to its technique catalog, resolve `postmortem-keyword-search`, and provide investigator-authored configuration at run start. It should remain opt-in until the UI can configure lists and show that full-text indexing is separate. The manifest intentionally selects all staged files up to its hard byte ceiling because keyword ingest is content-wide analysis.
+To bundle the technique, the coordinator must add `org.martyrdom.keyword.search` to its technique catalog, resolve `martyrdom-keyword-search`, and provide investigator-authored configuration at run start. It should remain opt-in until the UI can configure lists and show that full-text indexing is separate. The manifest intentionally selects all staged files up to its hard byte ceiling because keyword ingest is content-wide analysis.
 
 ## Build and verification
 

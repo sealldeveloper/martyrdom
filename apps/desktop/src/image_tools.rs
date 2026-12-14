@@ -4,9 +4,9 @@ use std::{env, path::Path};
 pub fn availability() -> String {
     let mut missing = vec![];
     for (variable, tool) in [
-        ("POSTMORTEM_TSK_LOADDB", "tsk_loaddb"),
-        ("POSTMORTEM_TSK_ICAT", "icat"),
-        ("POSTMORTEM_TSK_FLS", "fls"),
+        ("MARTYRDOM_TSK_LOADDB", "tsk_loaddb"),
+        ("MARTYRDOM_TSK_ICAT", "icat"),
+        ("MARTYRDOM_TSK_FLS", "fls"),
     ] {
         let configured = env::var_os(variable).unwrap_or_else(|| tool.into());
         let path = Path::new(&configured);

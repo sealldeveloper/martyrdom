@@ -10,7 +10,7 @@ use std::{
 
 use axum::{body::Body, http::{Request, StatusCode}};
 use http_body_util::BodyExt;
-use postmortem_api::{
+use martyrdom_api::{
     AppState, Config, control::now, router,
     models::{ArtifactQuery, CaseRecord, DataSourceRecord, FileBatch, FileRecord, JobRecord},
 };
@@ -18,12 +18,12 @@ use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
 use tower::ServiceExt;
 
-const KNOWN: &str = "org.postmortem.test.known";
-const MIME: &str = "org.postmortem.test.mime";
-const MIXED: &str = "org.postmortem.test.mixed";
-const TYPE: &str = "org.postmortem.file.type";
-const PRODUCER: &str = "org.postmortem.embedded.extraction";
-const VAULT: &str = "org.postmortem.password.vault-inventory";
+const KNOWN: &str = "org.martyrdom.test.known";
+const MIME: &str = "org.martyrdom.test.mime";
+const MIXED: &str = "org.martyrdom.test.mixed";
+const TYPE: &str = "org.martyrdom.file.type";
+const PRODUCER: &str = "org.martyrdom.embedded.extraction";
+const VAULT: &str = "org.martyrdom.password.vault-inventory";
 
 struct Seed {
     name: String,
@@ -67,7 +67,7 @@ fn worker(root: &Path, bins: &Path, base: &Path, id: &str, role: &str, selectors
     fs::create_dir_all(&package).unwrap();
     let program = format!("fixture-{role}");
     fs::write(package.join("technique.json"), serde_json::to_vec(&json!({
-        "protocol":"postmortem.plugin/v1", "id":id, "name":role, "version":"0.1.0",
+        "protocol":"martyrdom.plugin/v1", "id":id, "name":role, "version":"0.1.0",
         "license":"Apache-2.0", "executable":[program], "mode":"file",
         "selectors":selectors, "outputs":outputs, "network":false,
         "limits":{"memoryMb":64,"timeoutSeconds":30,"maxOutputMb":64},
@@ -180,7 +180,7 @@ fn fixture(kind: &str, seeds: Vec<Seed>, stage_bytes: u64, input_limit: usize) -
         worker(&roots, &bins, &base, id, role, selectors, outputs);
     }
     for name in ["slack", "signal", "telegram", "discord", "teams"] {
-        worker(&roots, &bins, &base, &format!("org.postmortem.chat.{name}"),
+        worker(&roots, &bins, &base, &format!("org.martyrdom.chat.{name}"),
             &format!("chat-{name}"), json!([{"pathContains":"/","maximumBytes":32*1024*1024}]),
             json!([format!("test.chat-{name}")]),
         );
@@ -319,18 +319,18 @@ async fn terminal(fixture: &Fixture, id: &str) -> JobRecord {
     fixture.state.control.get_job("CASE", "SOURCE", id).unwrap().unwrap()
 }
 
-fn selected_run(fixture: &Fixture, parent: &Value, technique_id: &str) -> postmortem_api::models::ModuleRunRecord {
+fn selected_run(fixture: &Fixture, parent: &Value, technique_id: &str) -> martyrdom_api::models::ModuleRunRecord {
     let id = parent["techniqueRuns"].as_array().unwrap().iter()
         .find(|run| run["techniqueId"] == technique_id).unwrap()["id"].as_str().unwrap();
     fixture.state.control.list_module_runs("CASE", "SOURCE").unwrap().into_iter()
         .find(|run| run.id == id).unwrap()
 }
 
-fn known_run(fixture: &Fixture, parent: &Value) -> postmortem_api::models::ModuleRunRecord {
+fn known_run(fixture: &Fixture, parent: &Value) -> martyrdom_api::models::ModuleRunRecord {
     selected_run(fixture, parent, KNOWN)
 }
 
-fn visible_known(fixture: &Fixture) -> Vec<postmortem_api::models::ArtifactRecord> {
+fn visible_known(fixture: &Fixture) -> Vec<martyrdom_api::models::ArtifactRecord> {
     let query: ArtifactQuery = serde_json::from_value(json!({})).unwrap();
     fixture.state.analytics.list_artifacts("CASE", &query).unwrap().items.into_iter()
         .filter(|artifact| artifact.artifact_type == "test.known").collect()
@@ -756,7 +756,7 @@ async fn exact_chat_modules_split_directory_and_image_inputs_without_companion_r
         seeds.extend((2..17).map(|index| Seed::small(&format!("file-{index:03}.bin"))));
         let fixture = fixture(kind, seeds, 64 * 1024 * 1024, 1000);
         for name in ["slack", "signal", "telegram", "discord", "teams"] {
-            let id = format!("org.postmortem.chat.{name}");
+            let id = format!("org.martyrdom.chat.{name}");
             let role = format!("chat-{name}");
             let run = start(&fixture, &[&id]).await;
             let parent = terminal(&fixture, run["job"]["id"].as_str().unwrap()).await;

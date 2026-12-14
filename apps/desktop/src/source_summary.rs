@@ -7,7 +7,7 @@
 //! new source's heading.
 
 use eframe::egui::{self, Color32, RichText};
-use postmortem_source_summary::{
+use martyrdom_source_summary::{
     AllocationState, BoundedFacet, Confidence, DataSourceSummarySnapshot, DecimalCount,
     HashAlgorithm, HashScope, HashState, IngestModuleSummary, ModuleState, NavigationTarget,
     NotableSeverity, OsFamily, SourceKind, SourceState, TimelinePrecision,

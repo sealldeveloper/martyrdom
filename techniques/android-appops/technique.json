@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.android.appops",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.android.appops",
   "name": "Android AppOps and application idle state",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-android-appops"],
+  "executable": ["martyrdom-android-appops"],
   "mode": "file",
   "selectors": [
     {"basename":"appops_accesses.xml","pathContainsAny":["/data/system/","/system/"],"caseSensitive":false,"maximumBytes":67108864},

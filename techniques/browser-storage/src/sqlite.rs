@@ -618,7 +618,7 @@ fn sqlite_provenance(
         entry_index: None,
         sequence: None,
         leveldb_key_hex: None,
-        parser: "org.postmortem.browser.storage".into(),
+        parser: "org.martyrdom.browser.storage".into(),
         parser_version: PLUGIN_VERSION.into(),
     }
 }

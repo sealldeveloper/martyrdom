@@ -1,13 +1,13 @@
 //! Compatibility surface for the native coordinator and legacy HTTP adapter.
 //!
 //! Shared case, source, query and result types are owned by the transport-free
-//! `postmortem-core` crate. Preserve this re-export so existing HTTP handlers,
+//! `martyrdom-core` crate. Preserve this re-export so existing HTTP handlers,
 //! native callers and integrations use the *same concrete types*. Only DTOs
 //! specific to the legacy HTTP health and local filesystem browser remain here.
 
 use serde::{Deserialize, Serialize};
 
-pub use postmortem_core::models::*;
+pub use martyrdom_core::models::*;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]

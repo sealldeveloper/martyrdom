@@ -1,4 +1,4 @@
-//! Safe, streaming GPX 1.0/1.1 analysis for Postmortem.
+//! Safe, streaming GPX 1.0/1.1 analysis for Martyrdom.
 //!
 //! The parser converts GPX waypoints, routes, and tracks into the same three
 //! logical result groups documented by Autopsy's GPX Analyzer (GPS Bookmark,

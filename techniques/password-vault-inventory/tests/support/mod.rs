@@ -1,5 +1,5 @@
 #![allow(dead_code)]
-use postmortem_password_vault_inventory::{InputMessage, KDBX_MAGIC};
+use martyrdom_password_vault_inventory::{InputMessage, KDBX_MAGIC};
 use serde_json::{Map, Value};
 use std::path::Path;
 

@@ -15,7 +15,7 @@ fn speaks_jsonl_and_emits_typed_android_artifacts() {
         "com.example 10123 0 /data/user/0/com.example default 3003\n",
     )
     .unwrap();
-    let binary = env!("CARGO_BIN_EXE_postmortem-android-analyzer");
+    let binary = env!("CARGO_BIN_EXE_martyrdom-android-analyzer");
     let mut child = Command::new(binary)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -23,7 +23,7 @@ fn speaks_jsonl_and_emits_typed_android_artifacts() {
         .spawn()
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
-    writeln!(stdin,"{}",json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"test","config":{"maxArtifacts":100}})).unwrap();
+    writeln!(stdin,"{}",json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"test","config":{"maxArtifacts":100}})).unwrap();
     writeln!(stdin,"{}",json!({"type":"input","input_id":"packages","staged_path":path,"metadata":{"source_path":"data/system/packages.list"}})).unwrap();
     writeln!(stdin, "{}", json!({"type":"finish"})).unwrap();
     drop(stdin);
@@ -46,7 +46,7 @@ fn speaks_jsonl_and_emits_typed_android_artifacts() {
     assert_eq!(artifact["artifact"]["type"], "software.package");
     assert_eq!(
         artifact["artifact"]["provenance"]["parser"],
-        "org.postmortem.android.core"
+        "org.martyrdom.android.core"
     );
     assert!(
         frames
@@ -57,7 +57,7 @@ fn speaks_jsonl_and_emits_typed_android_artifacts() {
 
 #[test]
 fn rejects_inputs_before_start() {
-    let binary = env!("CARGO_BIN_EXE_postmortem-android-analyzer");
+    let binary = env!("CARGO_BIN_EXE_martyrdom-android-analyzer");
     let mut child = Command::new(binary)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

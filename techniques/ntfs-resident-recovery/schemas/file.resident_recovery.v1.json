@@ -35,8 +35,8 @@
       "required":["source","parser","parserVersion","sourceSha256","byteOffset","byteLength","schemaVersion"],
       "properties":{
         "source":{"type":"string","maxLength":4096},
-        "parser":{"const":"org.postmortem.ntfs.resident-recovery"},
-        "parserVersion":{"const":"postmortem-ntfs-resident-recovery/1"},
+        "parser":{"const":"org.martyrdom.ntfs.resident-recovery"},
+        "parserVersion":{"const":"martyrdom-ntfs-resident-recovery/1"},
         "sourceSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},
         "byteOffset":{"type":"integer","minimum":0},
         "byteLength":{"type":"integer","minimum":1024,"maximum":65536},

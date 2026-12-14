@@ -5,7 +5,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
 }
 fn run(messages: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-windows-shell"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-windows-shell"))
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     {
         let stdin = child.stdin.as_mut().unwrap();
@@ -22,7 +22,7 @@ fn run(messages: &[Value]) -> Vec<Value> {
 #[test]
 fn speaks_protocol_and_preserves_source_object() {
     let frames = run(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"shell-1","config":{"progressInterval":1}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"shell-1","config":{"progressInterval":1}}),
         json!({"type":"input","input_id":"lnk-1","object_id":"object-7","staged_path":fixture("sample.lnk"),"metadata":{"basename":"sample.lnk","source_path":"C:/Users/alice/AppData/Roaming/Microsoft/Windows/Recent/sample.lnk"}}),
         json!({"type":"finish"}),
     ]);
@@ -36,12 +36,12 @@ fn speaks_protocol_and_preserves_source_object() {
 #[test]
 fn invalid_config_and_cancel_are_structured() {
     let invalid = run(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"bad","config":{"maxStreams":0}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"bad","config":{"maxStreams":0}}),
         json!({"type":"finish"}),
     ]);
     assert_eq!(invalid[0]["code"], "INVALID_CONFIG");
     let cancelled = run(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"cancel","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"cancel","config":{}}),
         json!({"type":"cancel"}),
         json!({"type":"input","input_id":"lnk","staged_path":fixture("sample.lnk"),"metadata":{"basename":"sample.lnk"}}),
         json!({"type":"finish"}),

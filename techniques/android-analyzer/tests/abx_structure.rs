@@ -1,5 +1,5 @@
 use std::{path::Path,sync::{Arc,atomic::AtomicBool}};
-use postmortem_android_analyzer::{CollectingSink,InputMessage,ParseConfig,parse_input};
+use martyrdom_android_analyzer::{CollectingSink,InputMessage,ParseConfig,parse_input};
 use serde_json::{Map,json};
 
 struct Abx(Vec<u8>);
@@ -14,7 +14,7 @@ impl Abx{
     fn finish(mut self)->Vec<u8>{self.0.push(0x11);self.0}
 }
 fn input(path:&Path,file:&str)->InputMessage{InputMessage{input_id:"structure".into(),object_id:None,staged_path:path.into(),companions:vec![],metadata:Map::from_iter([("basename".into(),json!(file)),("source_path".into(),json!(format!("data/system/{file}")))])}}
-fn parse(bytes:&[u8],file:&str)->(Result<postmortem_android_analyzer::ParseStats,postmortem_android_analyzer::PluginError>,CollectingSink){let dir=tempfile::tempdir().unwrap();let p=dir.path().join(file);std::fs::write(&p,bytes).unwrap();let mut sink=CollectingSink::default();let result=parse_input(&input(&p,file),ParseConfig::default(),Arc::new(AtomicBool::new(false)),&mut sink);(result,sink)}
+fn parse(bytes:&[u8],file:&str)->(Result<martyrdom_android_analyzer::ParseStats,martyrdom_android_analyzer::PluginError>,CollectingSink){let dir=tempfile::tempdir().unwrap();let p=dir.path().join(file);std::fs::write(&p,bytes).unwrap();let mut sink=CollectingSink::default();let result=parse_input(&input(&p,file),ParseConfig::default(),Arc::new(AtomicBool::new(false)),&mut sink);(result,sink)}
 fn reject(bytes:&[u8],file:&str){let(result,sink)=parse(bytes,file);let error=result.unwrap_err();assert_eq!(error.code(),"MALFORMED_ABX");assert!(!error.recoverable());assert!(sink.artifacts.is_empty());assert!(!error.to_string().contains("PRIVATE"));}
 
 #[cfg(target_os="linux")]

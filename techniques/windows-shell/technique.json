@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.windows.shell",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.shell",
   "name": "Windows Shell Evidence",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-windows-shell"],
+  "executable": ["martyrdom-windows-shell"],
   "mode": "file",
   "selectors": [
     {"extension":"lnk","pathContainsAny":["/Users/","/Documents and Settings/","/ProgramData/","/Windows/"],"caseSensitive":false,"maximumBytes":67108864},

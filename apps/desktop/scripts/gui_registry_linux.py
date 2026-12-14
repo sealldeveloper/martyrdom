@@ -18,7 +18,7 @@ import gui_smoke_linux as gui
 import gui_strings_linux as screen
 
 
-FIXTURE = (Path(__file__).resolve().parents[3] / 'crates/postmortem-registry-view'
+FIXTURE = (Path(__file__).resolve().parents[3] / 'crates/martyrdom-registry-view'
            / 'tests/fixtures/sanitized.regf')
 
 

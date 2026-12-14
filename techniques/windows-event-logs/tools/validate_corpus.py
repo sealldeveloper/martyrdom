@@ -41,7 +41,7 @@ def validate_file(binary: pathlib.Path, path: pathlib.Path) -> tuple[int, collec
     messages = [
         {
             "type": "start",
-            "protocol": "postmortem.plugin/v1",
+            "protocol": "martyrdom.plugin/v1",
             "run_id": "release-validation",
             "config": {},
         },

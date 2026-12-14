@@ -3,7 +3,7 @@ use serde_json::Value;
 #[test]
 fn manifest_is_tightly_scoped_to_recycle_metadata() {
     let manifest: Value = serde_json::from_str(include_str!("../technique.json")).unwrap();
-    assert_eq!(manifest["id"], "org.postmortem.windows.recycle-bin");
+    assert_eq!(manifest["id"], "org.martyrdom.windows.recycle-bin");
     assert_eq!(manifest["mode"], "file");
     assert_eq!(manifest["network"], false);
     assert_eq!(manifest["outputs"], serde_json::json!(["os.deleted_item"]));

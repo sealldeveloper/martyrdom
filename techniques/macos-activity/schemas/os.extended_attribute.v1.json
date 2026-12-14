@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/os.extended_attribute.v1.json",
+  "$id": "https://martyrdom.local/schemas/os.extended_attribute.v1.json",
   "title": "os.extended_attribute",
   "description": "AppleDouble attribute descriptor with optional decoded metadata, excluding raw values.",
   "type": "object",

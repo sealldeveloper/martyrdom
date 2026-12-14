@@ -264,7 +264,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f120c8d5021b34abd2f2ffd7ee96687cbcd6c54a3e68d86b6169f4a5cd480ffe"
 
 [[package]]
-name = "postmortem-interesting-files"
+name = "martyrdom-interesting-files"
 version = "0.1.0"
 dependencies = [
  "chrono",

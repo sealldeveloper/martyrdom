@@ -1,4 +1,5 @@
 """Build a versioned native distribution in a disposable Actions checkout."""
+import json
 import os
 from pathlib import Path
 import plistlib
@@ -9,6 +10,8 @@ import sys
 import tomllib
 
 import build_native_workers as workers
+import bundle_memprocfs
+import bundle_volatility
 import package_native_release as packaging
 
 
@@ -26,6 +29,22 @@ def set_version(desktop, version):
                 raise ValueError(f'Unexpected version in {path}')
             path.write_text(text.replace(needle, prefix + f'version = "{version}"', 1), encoding='utf-8')
     return version
+
+
+def verify_volatility(binary_dir, platform):
+    """Exercise the packaged worker, not an engine on the build runner's PATH."""
+    suffix = '.exe' if platform == 'windows' else ''
+    worker = binary_dir / ('martyrdom-volatility' + suffix)
+    engine = binary_dir / 'volatility' / ('vol' + suffix)
+    request = {'type': 'start', 'protocol': 'martyrdom.plugin/v1', 'run_id': 'packaging',
+               'config': {'volatilityVersion': 3}}
+    probe = subprocess.run([worker], env={**os.environ, 'PATH': ''}, timeout=30,
+                           input=json.dumps(request) + '\n{"type":"finish"}\n',
+                           text=True, encoding='utf-8', capture_output=True, check=True)
+    capability = json.loads(probe.stdout)['capability']
+    if not (capability['available'] and capability['offline_enforced']
+            and engine.samefile(capability['invocation'])):
+        raise RuntimeError('Worker could not start the bundled offline Volatility 3 engine')
 
 
 def main(platform, arch):
@@ -58,6 +77,10 @@ def main(platform, arch):
     exe = packaging.GUI_NAME + ('.exe' if platform == 'windows' else '')
     bundle = build / ('Martyrdom.app' if platform == 'macos' else 'Martyrdom')
     packaging.stage(build / 'gui/release' / exe, catalog, binaries, bundle, platform)
+    binary_dir = bundle / {'linux': 'bin', 'windows': '.', 'macos': 'Contents/MacOS'}[platform]
+    bundle_memprocfs.stage(platform, arch, binary_dir)
+    bundle_volatility.stage(platform, arch, binary_dir)
+    verify_volatility(binary_dir, platform)
     if platform == 'macos':
         info = bundle / 'Contents/Info.plist'
         properties = plistlib.loads(info.read_bytes())

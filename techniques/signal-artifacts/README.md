@@ -1,6 +1,6 @@
 # Signal chat and desktop app metadata (opt-in)
 
-`org.postmortem.chat.signal` / `postmortem-signal-artifacts`, offline plugin v1.
+`org.martyrdom.chat.signal` / `martyrdom-signal-artifacts`, offline plugin v1.
 Only explicitly staged files are opened. The new selectors use the source path
 (`metadata.source_path`, legacy `sourcePath`, otherwise staging path) to identify
 an app, not to open files. App attribution is path-based, not authenticated.
@@ -40,7 +40,7 @@ correlate via the protocol input ID. AppleDouble `._` files are ignored.
 `signal.sqlite` selectors retain the original shared `chat.*` parser, including
 readable message content for recognized schemas. Do not supply these inputs for
 metadata-only analysis. Opaque Signal stores remain unsupported inventory.
-See [shared parser contract](../../crates/postmortem-chat-forensics/README.md).
+See [shared parser contract](../../crates/martyrdom-chat-forensics/README.md).
 The worker compiles the shared protocol, model, input guard and Signal modules
 from this checkout to reuse v1 limits and cancellation with a local dispatcher.
 Default run limits include 32 MiB aggregate input, 100,000 records (including

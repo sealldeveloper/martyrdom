@@ -33,7 +33,7 @@
   },
   "provenance":{
    "type":"object","additionalProperties":false,"required":["source","table","rowid","parser","parser_version","format","byte_offset","byte_length","source_sha256"],
-   "properties":{"source":{"type":"string","maxLength":4096},"table":{"const":"notification-policy"},"rowid":{"type":"integer","minimum":1,"maximum":10000},"parser":{"const":"org.postmortem.android.core"},"parser_version":{"const":"0.1.0"},"format":{"const":"android_abx_v0"},"byte_offset":{"type":"integer","minimum":5,"maximum":8388608},"byte_length":{"type":"integer","minimum":1,"maximum":8388608},"source_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}
+   "properties":{"source":{"type":"string","maxLength":4096},"table":{"const":"notification-policy"},"rowid":{"type":"integer","minimum":1,"maximum":10000},"parser":{"const":"org.martyrdom.android.core"},"parser_version":{"const":"0.1.0"},"format":{"const":"android_abx_v0"},"byte_offset":{"type":"integer","minimum":5,"maximum":8388608},"byte_length":{"type":"integer","minimum":1,"maximum":8388608},"source_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}
   }
  },
  "$defs":{

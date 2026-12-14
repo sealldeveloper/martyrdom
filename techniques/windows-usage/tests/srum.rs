@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
-use postmortem_windows_usage::{CollectingSink, InputMessage, ParseConfig, parse_input};
+use martyrdom_windows_usage::{CollectingSink, InputMessage, ParseConfig, parse_input};
 use serde_json::Map;
 
 fn fake_adapter(directory: &std::path::Path) -> std::path::PathBuf {
@@ -21,7 +21,7 @@ fn fixture_adapter(directory: &std::path::Path, name: &str) -> std::path::PathBu
 set -eu
 case "$1" in
   probe)
-    printf '%s\n' '{{"protocol":"postmortem.libesedb-adapter/v1","backend":"libesedb","backendVersion":"fixture-1","capabilities":["export-jsonl-v1"],"safeReadOnly":true}}'
+    printf '%s\n' '{{"protocol":"martyrdom.libesedb-adapter/v1","backend":"libesedb","backendVersion":"fixture-1","capabilities":["export-jsonl-v1"],"safeReadOnly":true}}'
     ;;
   export)
     shift
@@ -85,7 +85,7 @@ fn sleeping_adapter(directory: &std::path::Path) -> std::path::PathBuf {
     let script = r#"#!/bin/sh
 set -eu
 if [ "$1" = probe ]; then
-  printf '%s\n' '{"protocol":"postmortem.libesedb-adapter/v1","backend":"libesedb","backendVersion":"fixture-1","capabilities":["export-jsonl-v1"],"safeReadOnly":true}'
+  printf '%s\n' '{"protocol":"martyrdom.libesedb-adapter/v1","backend":"libesedb","backendVersion":"fixture-1","capabilities":["export-jsonl-v1"],"safeReadOnly":true}'
 else
   sleep 30
 fi

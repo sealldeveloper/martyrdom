@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-browser-extensions"
+name = "martyrdom-browser-extensions"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Read-only Chromium and Safari browser extension metadata parser for Postmortem"
+description = "Read-only Chromium and Safari browser extension metadata parser for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_browser_extensions"
+name = "martyrdom_browser_extensions"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-browser-extensions"
+name = "martyrdom-browser-extensions"
 path = "src/main.rs"
 
 [dependencies]

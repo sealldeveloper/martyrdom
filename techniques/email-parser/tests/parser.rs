@@ -3,7 +3,7 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
-use postmortem_email_parser::{
+use martyrdom_email_parser::{
     ArtifactSink, CollectingSink, CompoundFormat, CompoundMailAdapter, InputMessage, ParseConfig,
     ParseStats, PluginError, parse_input, parse_input_with_adapter,
 };
@@ -359,5 +359,5 @@ fn artifact_json_contract_uses_expected_types() {
     );
     let value = serde_json::to_value(&sink.artifacts[0]).unwrap();
     assert_eq!(value["category"], Value::String("communications".into()));
-    assert_eq!(value["provenance"]["parser"], "org.postmortem.email.parser");
+    assert_eq!(value["provenance"]["parser"], "org.martyrdom.email.parser");
 }

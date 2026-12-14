@@ -1,6 +1,6 @@
 //! Synthetic-only opaque value regressions. No original corpus reads.
 use std::{path::PathBuf,sync::{Arc,atomic::AtomicBool}};
-use postmortem_android_appops::{Artifact,ArtifactSink,InputMessage,ParseConfig,PluginError,Warning,parse_input};
+use martyrdom_android_appops::{Artifact,ArtifactSink,InputMessage,ParseConfig,PluginError,Warning,parse_input};
 use serde_json::{Map,json};
 
 struct Document(Vec<u8>);
@@ -26,7 +26,7 @@ struct SyntheticDirectory(PathBuf);
 impl SyntheticDirectory {
     fn new()->Self {
         let suffix=std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos();
-        let path=std::env::temp_dir().join(format!("postmortem-appops-opaque-{}-{suffix}",std::process::id()));
+        let path=std::env::temp_dir().join(format!("martyrdom-appops-opaque-{}-{suffix}",std::process::id()));
         std::fs::create_dir(&path).unwrap();Self(path)
     }
 }

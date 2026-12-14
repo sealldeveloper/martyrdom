@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.yara.analyzer",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.yara.analyzer",
   "name": "YARA Analyzer",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-yara-analyzer"],
+  "executable": ["martyrdom-yara-analyzer"],
   "mode": "file",
   "selectors": [
     {

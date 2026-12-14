@@ -8,7 +8,7 @@ pub fn icon(label: &str, active: bool) -> egui::Atom<'static> {
         "macOS" => "apple",
         "Linux" => "penguin",
         "Network" | "Network activity" | "Networking & devices" => "network",
-        "Operating systems" | "Virtualization & memory" => "screen",
+        "Operating systems" | "Virtualization & memory" | "Memory explorer" => "screen",
         "System & identities" | "OS Accounts" | "All profiles" | "Profile" => "person",
         "Authentication & sessions" | "Encryption indicators" => "lock",
         "Security & privacy" | "Security" | "Malware & rule matches" => "shield",

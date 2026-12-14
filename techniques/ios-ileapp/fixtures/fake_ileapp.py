@@ -7,7 +7,7 @@ import sys
 import time
 
 if "--version" in sys.argv:
-    print("iLEAPP 9.9.9-postmortem-fixture")
+    print("iLEAPP 9.9.9-martyrdom-fixture")
     raise SystemExit(0)
 
 args = sys.argv[1:]

@@ -418,7 +418,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f6b464fbc74e149a392436b17d523f769e057cb6877f6a5c4618bc6f11800548"
 
 [[package]]
-name = "postmortem-chat-forensics"
+name = "martyrdom-chat-forensics"
 version = "0.1.0"
 dependencies = [
  "chrono",
@@ -433,10 +433,10 @@ dependencies = [
 ]
 
 [[package]]
-name = "postmortem-telegram-artifacts"
+name = "martyrdom-telegram-artifacts"
 version = "0.1.0"
 dependencies = [
- "postmortem-chat-forensics",
+ "martyrdom-chat-forensics",
 ]
 
 [[package]]

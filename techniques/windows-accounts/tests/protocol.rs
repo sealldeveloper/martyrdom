@@ -5,7 +5,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
     std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name)
 }
 fn run(messages: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-windows-accounts"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-windows-accounts"))
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     { let stdin=child.stdin.as_mut().unwrap(); for message in messages { serde_json::to_writer(&mut *stdin,message).unwrap(); stdin.write_all(b"\n").unwrap(); } }
     let output=child.wait_with_output().unwrap();
@@ -15,10 +15,10 @@ fn run(messages: &[Value]) -> Vec<Value> {
 
 #[test]
 fn rejects_invalid_config_and_malformed_hive_without_crashing() {
-    let invalid=run(&[json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"bad","config":{"maxRecords":0}}),json!({"type":"finish"})]);
+    let invalid=run(&[json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"bad","config":{"maxRecords":0}}),json!({"type":"finish"})]);
     assert_eq!(invalid[0]["code"],"INVALID_CONFIG");
     let malformed=run(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"bad-hive","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"bad-hive","config":{}}),
         json!({"type":"input","input_id":"sam-bad","object_id":"fixture","staged_path":fixture("not-a-hive.bin"),"metadata":{"basename":"SAM","source_path":"/Windows/System32/config/SAM"}}),
         json!({"type":"finish"}),
     ]);
@@ -30,7 +30,7 @@ fn rejects_invalid_config_and_malformed_hive_without_crashing() {
 #[test]
 fn cancellation_is_recoverable() {
     let frames=run(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"cancel","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"cancel","config":{}}),
         json!({"type":"cancel"}),
         json!({"type":"input","input_id":"cancelled","staged_path":fixture("not-a-hive.bin"),"metadata":{"basename":"SAM","source_path":"/Windows/System32/config/SAM"}}),
         json!({"type":"finish"}),
@@ -41,9 +41,9 @@ fn cancellation_is_recoverable() {
 #[test]
 fn manifest_has_stable_taxonomy_and_path_aware_selectors() {
     let manifest:Value=serde_json::from_slice(&std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("technique.json")).unwrap()).unwrap();
-    assert_eq!(manifest["protocol"],"postmortem.plugin/v1");
-    assert_eq!(manifest["id"],"org.postmortem.windows.accounts");
-    assert_eq!(manifest["executable"][0],"postmortem-windows-accounts");
+    assert_eq!(manifest["protocol"],"martyrdom.plugin/v1");
+    assert_eq!(manifest["id"],"org.martyrdom.windows.accounts");
+    assert_eq!(manifest["executable"][0],"martyrdom-windows-accounts");
     let outputs=manifest["outputs"].as_array().unwrap();
     for required in ["os.account","os.user_profile","os.account_membership","os.account_realm","os.host_identity"] { assert!(outputs.iter().any(|v|v==required),"missing {required}"); }
     let selectors=manifest["selectors"].as_array().unwrap();

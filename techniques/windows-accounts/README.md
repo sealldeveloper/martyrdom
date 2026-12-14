@@ -1,6 +1,6 @@
 # Windows Accounts and Profiles
 
-`org.postmortem.windows.accounts` is a read-only, bounded `postmortem.plugin/v1`
+`org.martyrdom.windows.accounts` is a read-only, bounded `martyrdom.plugin/v1`
 parser for Windows local-account evidence. It targets the account capability of
 Autopsy 4.23 without invoking RegRipper and without extracting credential
 material.
@@ -152,7 +152,7 @@ cargo build --release --all-targets
 ```
 
 `tests/live_corpus.rs` is now strictly opt-in via an explicitly supplied
-`POSTMORTEM_WINDOWS_REGISTRY_CORPUS`; it does not automatically inspect a
+`MARTYRDOM_WINDOWS_REGISTRY_CORPUS`; it does not automatically inspect a
 `/tmp` corpus. Private-hive validation requires separate authorization.
 Leave that variable unset for synthetic-only tests. No private hive was read
 or scheduled for the additive metadata-state change.

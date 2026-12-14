@@ -61,7 +61,7 @@ def validate(binary, path, fixture=False):
 
         def write():
             try:
-                commands = [dict(type='start', protocol='postmortem.plugin/v1',
+                commands = [dict(type='start', protocol='martyrdom.plugin/v1',
                                  run_id='01J00000000000000000000000:batch-000000',
                                  config={'maxInputBytes': 268435456}),
                             dict(type='input', input_id='01J00000000000000000000000:batch-000000:0',
@@ -171,7 +171,7 @@ def validate(binary, path, fixture=False):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--binary', type=Path, default=DISPATCH / 'target/debug/postmortem-email-headers')
+    parser.add_argument('--binary', type=Path, default=DISPATCH / 'target/debug/martyrdom-email-headers')
     parser.add_argument('--original', type=Path, help='optional explicit original EML; header prefix only, no body reads')
     args = parser.parse_args()
     jsonschema.Draft202012Validator.check_schema(SCHEMA)

@@ -8,14 +8,14 @@ use std::{
     thread,
 };
 
-use postmortem_embedded_extraction::{
+use martyrdom_embedded_extraction::{
     Artifact, ArtifactSink, DerivedFile, InputMessage, ParseConfig, PluginError, Warning,
     parse_input,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const PROTOCOL: &str = "postmortem.plugin/v1";
+const PROTOCOL: &str = "martyrdom.plugin/v1";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_OUTPUT_BYTES: u64 = 256 * 1024 * 1024;
 
@@ -51,7 +51,7 @@ enum Inbound {
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("postmortem-embedded-extraction: {error}");
+        eprintln!("martyrdom-embedded-extraction: {error}");
         std::process::exit(1);
     }
 }

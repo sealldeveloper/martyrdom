@@ -22,7 +22,7 @@ const APPLE_UNIX_EPOCH_DELTA: f64 = 978_307_200.0;
 
 pub fn parse_store(input: &InputMessage, config: ParseConfig, cancelled: &AtomicBool, sink: &mut dyn ArtifactSink) -> Result<ParseStats, PluginError> {
     validate_sqlite_header(&input.staged_path)?;
-    let temporary = tempfile::Builder::new().prefix("postmortem-macos-pim-").tempdir()?;
+    let temporary = tempfile::Builder::new().prefix("martyrdom-macos-pim-").tempdir()?;
     let (database_path, bytes_read) = prepare_sqlite_copy(input, temporary.path(), config, cancelled)?;
     let connection = Connection::open_with_flags(&database_path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX)?;
     connection.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=OFF;")?;

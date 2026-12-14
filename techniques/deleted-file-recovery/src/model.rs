@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use thiserror::Error;
 
-pub const TECHNIQUE_ID: &str = "org.postmortem.filesystem.deleted-recovery";
+pub const TECHNIQUE_ID: &str = "org.martyrdom.filesystem.deleted-recovery";
 pub const TECHNIQUE_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const RELATIONSHIP: &str = "recovered_deleted_file";
 pub const RECOVERY_METHOD: &str = "coordinator_tsk_icat_recover_v1";

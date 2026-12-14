@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 #[test]
 fn protocol_emits_ready_secret_safe_artifact_and_complete() {
-    let binary = env!("CARGO_BIN_EXE_postmortem-windows-download-origin");
+    let binary = env!("CARGO_BIN_EXE_martyrdom-windows-download-origin");
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("fixtures/payload.exe.Zone.Identifier");
     let mut child = Command::new(binary)
@@ -19,7 +19,7 @@ fn protocol_emits_ready_secret_safe_artifact_and_complete() {
     {
         let stdin = child.stdin.as_mut().unwrap();
         for frame in [
-            json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"test","config":{}}),
+            json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"test","config":{}}),
             json!({
                 "type":"input",
                 "input_id":"motw-1",

@@ -8,13 +8,13 @@ use std::{
     thread,
 };
 
-use postmortem_browser_extensions::{
+use martyrdom_browser_extensions::{
     Artifact, ArtifactSink, InputMessage, ParseConfig, PluginError, Warning, parse_input,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const PROTOCOL: &str = "postmortem.plugin/v1";
+const PROTOCOL: &str = "martyrdom.plugin/v1";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -50,7 +50,7 @@ enum Inbound {
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("postmortem-browser-extensions: {error}");
+        eprintln!("martyrdom-browser-extensions: {error}");
         std::process::exit(1);
     }
 }

@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-pub const PLUGIN_ID: &str = "org.postmortem.document.metadata";
+pub const PLUGIN_ID: &str = "org.martyrdom.document.metadata";
 pub const HARD_MAX_INPUT_BYTES: u64 = 256 * 1024 * 1024;
 pub const HARD_MAX_ARCHIVE_ENTRIES: usize = 10_000;
 pub const HARD_MAX_UNCOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;

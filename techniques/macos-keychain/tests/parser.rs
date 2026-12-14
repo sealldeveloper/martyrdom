@@ -1,4 +1,4 @@
-use postmortem_macos_keychain::{CollectingSink,InputMessage,ParseConfig,PluginError,parse_input};
+use martyrdom_macos_keychain::{CollectingSink,InputMessage,ParseConfig,PluginError,parse_input};
 use rusqlite::{Connection,params};
 use serde_json::{Map,json};
 use std::{path::Path,sync::{Arc,atomic::AtomicBool}};

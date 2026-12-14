@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-deleted-file-recovery"
+name = "martyrdom-deleted-file-recovery"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Fail-closed deleted-file recovery planning and claim validation for Postmortem"
+description = "Fail-closed deleted-file recovery planning and claim validation for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_deleted_file_recovery"
+name = "martyrdom_deleted_file_recovery"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-deleted-file-recovery"
+name = "martyrdom-deleted-file-recovery"
 path = "src/main.rs"
 
 [dependencies]

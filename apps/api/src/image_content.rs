@@ -1139,8 +1139,8 @@ impl TskImageContentReader {
     pub fn new(data_dir: PathBuf) -> Self {
         Self::with_programs(
             data_dir,
-            std::env::var_os("POSTMORTEM_TSK_ICAT").unwrap_or_else(|| "icat".into()),
-            std::env::var_os("POSTMORTEM_TSK_FLS").unwrap_or_else(|| "fls".into()),
+            std::env::var_os("MARTYRDOM_TSK_ICAT").unwrap_or_else(|| "icat".into()),
+            std::env::var_os("MARTYRDOM_TSK_FLS").unwrap_or_else(|| "fls".into()),
         )
     }
 
@@ -1148,7 +1148,7 @@ impl TskImageContentReader {
         Self::with_programs(
             data_dir,
             program,
-            std::env::var_os("POSTMORTEM_TSK_FLS").unwrap_or_else(|| "fls".into()),
+            std::env::var_os("MARTYRDOM_TSK_FLS").unwrap_or_else(|| "fls".into()),
         )
     }
 
@@ -1161,7 +1161,7 @@ impl TskImageContentReader {
             data_dir,
             program: program.into(),
             fls_program: fls_program.into(),
-            blkcat_program: std::env::var_os("POSTMORTEM_TSK_BLKCAT")
+            blkcat_program: std::env::var_os("MARTYRDOM_TSK_BLKCAT")
                 .unwrap_or_else(|| "blkcat".into()),
             timeout: Duration::from_secs(30),
             runner: Arc::new(CliTskCommandRunner),
@@ -1608,11 +1608,11 @@ impl TskImageContentReader {
         let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
         let connection = Connection::open(&catalog_path)?;
         connection.execute_batch(
-            "CREATE INDEX IF NOT EXISTS postmortem_companions_by_parent_name \
+            "CREATE INDEX IF NOT EXISTS martyrdom_companions_by_parent_name \
              ON tsk_files(fs_obj_id, COALESCE(parent_path,''), name, obj_id); \
-             CREATE INDEX IF NOT EXISTS postmortem_companions_by_normalized_parent \
+             CREATE INDEX IF NOT EXISTS martyrdom_companions_by_normalized_parent \
              ON tsk_files(fs_obj_id, lower(replace(COALESCE(parent_path,''),char(92),'/')), obj_id); \
-             CREATE INDEX IF NOT EXISTS postmortem_slack_base_by_stream \
+             CREATE INDEX IF NOT EXISTS martyrdom_slack_base_by_stream \
              ON tsk_files(fs_obj_id,meta_addr,COALESCE(attr_type,-1),COALESCE(attr_id,-1),obj_id) \
              WHERE type=0;",
         )?;
@@ -1754,7 +1754,7 @@ fn discover_ntfs_usn_journal_streams(
 ) -> AppResult<Vec<ImageNamedStream>> {
     let mut connection = Connection::open(catalog_path)?;
     connection.execute_batch(
-        "CREATE TABLE IF NOT EXISTS postmortem_ntfs_usn_streams(
+        "CREATE TABLE IF NOT EXISTS martyrdom_ntfs_usn_streams(
             fs_obj_id INTEGER NOT NULL,
             meta_addr INTEGER NOT NULL,
             attr_type INTEGER NOT NULL,
@@ -1764,7 +1764,7 @@ fn discover_ntfs_usn_journal_streams(
             size INTEGER NOT NULL CHECK(size >= 0),
             PRIMARY KEY(fs_obj_id,meta_addr,attr_type,attr_id)
          );
-         CREATE TABLE IF NOT EXISTS postmortem_ntfs_usn_scans(
+         CREATE TABLE IF NOT EXISTS martyrdom_ntfs_usn_scans(
             fs_obj_id INTEGER PRIMARY KEY,
             extend_meta_addr INTEGER NOT NULL
          );",
@@ -1782,7 +1782,7 @@ fn discover_ntfs_usn_journal_streams(
                      OR (lower(stream.name)=lower('$J')
                          AND lower(replace(COALESCE(stream.parent_path,''),'\\','/'))=lower('/$Extend/$UsnJrnl/')))
                 UNION ALL
-                SELECT fs_obj_id FROM postmortem_ntfs_usn_streams
+                SELECT fs_obj_id FROM martyrdom_ntfs_usn_streams
              )",
         )?;
         let rows = statement.query_map([], |row| row.get::<_, i64>(0))?;
@@ -1790,7 +1790,7 @@ fn discover_ntfs_usn_journal_streams(
     };
     let scanned = {
         let mut statement =
-            connection.prepare("SELECT fs_obj_id FROM postmortem_ntfs_usn_scans")?;
+            connection.prepare("SELECT fs_obj_id FROM martyrdom_ntfs_usn_scans")?;
         let rows = statement.query_map([], |row| row.get::<_, i64>(0))?;
         rows.collect::<Result<std::collections::HashSet<_>, _>>()?
     };
@@ -1825,7 +1825,7 @@ fn discover_ntfs_usn_journal_streams(
                 AppError::Conflict("NTFS USN journal size exceeds the catalog range".into())
             })?;
             transaction.execute(
-                "INSERT INTO postmortem_ntfs_usn_streams(
+                "INSERT INTO martyrdom_ntfs_usn_streams(
                     fs_obj_id,meta_addr,attr_type,attr_id,parent_obj_id,name,size
                  ) VALUES(?,?,?,?,?,?,?)
                  ON CONFLICT(fs_obj_id,meta_addr,attr_type,attr_id) DO UPDATE SET
@@ -1844,7 +1844,7 @@ fn discover_ntfs_usn_journal_streams(
             )?;
         }
         transaction.execute(
-            "INSERT INTO postmortem_ntfs_usn_scans(fs_obj_id,extend_meta_addr)
+            "INSERT INTO martyrdom_ntfs_usn_scans(fs_obj_id,extend_meta_addr)
              VALUES(?,?) ON CONFLICT(fs_obj_id) DO UPDATE SET
              extend_meta_addr=excluded.extend_meta_addr",
             params![directory.filesystem_object_id, directory.metadata_address],
@@ -1906,7 +1906,7 @@ fn load_cataloged_usn_streams(
     {
         let mut statement = connection.prepare(
             "SELECT fs_obj_id,meta_addr,attr_type,attr_id,parent_obj_id,name,size
-             FROM postmortem_ntfs_usn_streams ORDER BY fs_obj_id,meta_addr,attr_type,attr_id",
+             FROM martyrdom_ntfs_usn_streams ORDER BY fs_obj_id,meta_addr,attr_type,attr_id",
         )?;
         let rows = statement.query_map([], |row| {
             Ok((
@@ -3612,7 +3612,7 @@ fn load_ntfs_stream_invocation(
     )?;
     let table_exists = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master
-         WHERE type='table' AND name='postmortem_ntfs_usn_streams')",
+         WHERE type='table' AND name='martyrdom_ntfs_usn_streams')",
         [],
         |row| row.get::<_, bool>(0),
     )?;
@@ -3622,7 +3622,7 @@ fn load_ntfs_stream_invocation(
     let record = connection
         .query_row(
             "SELECT stream.size,fs.img_offset,COALESCE(NULLIF(img.ssize,0),512),stream.name
-             FROM postmortem_ntfs_usn_streams stream
+             FROM martyrdom_ntfs_usn_streams stream
              JOIN tsk_fs_info fs ON fs.obj_id=stream.fs_obj_id
              JOIN tsk_image_info img ON img.obj_id=(
                 SELECT data_source_obj_id FROM tsk_files
@@ -4818,11 +4818,11 @@ mod tests {
                 ("SOURCE1:tsk:42", 3054, "99-128-4", 1042)
             } else {
                 connection.execute_batch(
-                    "CREATE TABLE postmortem_ntfs_usn_streams(
+                    "CREATE TABLE martyrdom_ntfs_usn_streams(
                         fs_obj_id INTEGER,meta_addr INTEGER,attr_type INTEGER,attr_id INTEGER,
                         parent_obj_id INTEGER,name TEXT,size INTEGER
                      );
-                     INSERT INTO postmortem_ntfs_usn_streams
+                     INSERT INTO martyrdom_ntfs_usn_streams
                         VALUES(7,35,128,3,42,'$UsnJrnl:$J',4096);",
                 ).unwrap();
                 ("SOURCE1:ntfs-usn:7:35:128:3", 4096, "35-128-3", 0)
@@ -5156,7 +5156,7 @@ mod tests {
                     .collect::<Result<Vec<_>, _>>()
                     .unwrap();
                 let base_plan = plan.iter().find(|step| {
-                    step.contains("postmortem_slack_base_by_stream")
+                    step.contains("martyrdom_slack_base_by_stream")
                 }).unwrap_or_else(|| panic!(
                     "exact slack-base index must be used by the production query: {plan:?}"
                 ));
@@ -5920,7 +5920,7 @@ mod tests {
             )
             .unwrap();
         assert!(
-            plan.contains("postmortem_companions_by_parent_name"),
+            plan.contains("martyrdom_companions_by_parent_name"),
             "{plan}"
         );
         let companions = reader

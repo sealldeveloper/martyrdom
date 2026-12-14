@@ -26,7 +26,7 @@ pub fn parse_macports(
     check_cancelled(cancelled)?;
     validate_sqlite_header(&input.staged_path)?;
     let temporary = tempfile::Builder::new()
-        .prefix("postmortem-macports-")
+        .prefix("martyrdom-macports-")
         .tempdir()?;
     let (database_path, bytes_read) =
         prepare_sqlite_copy(input, temporary.path(), config, cancelled)?;

@@ -6,7 +6,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use http_body_util::BodyExt;
-use postmortem_api::{
+use martyrdom_api::{
     AppState, Config, NativeCore,
     models::{CreateAnalysisRun, CreateCase, CreateDataSource},
     router,
@@ -64,7 +64,7 @@ fn native_analysis_starts_with_persisted_plan_and_scoped_actions() {
         std::thread::sleep(Duration::from_millis(30));
     }
     let bad_secret: CreateAnalysisRun = serde_json::from_value(json!({
-        "techniqueIds": ["org.postmortem.file.type"], "firefoxPrimaryPassword": "must not persist",
+        "techniqueIds": ["org.martyrdom.file.type"], "firefoxPrimaryPassword": "must not persist",
     }))
     .unwrap();
     assert!(
@@ -72,7 +72,7 @@ fn native_analysis_starts_with_persisted_plan_and_scoped_actions() {
             .is_err()
     );
     let bad_chromium_secret: CreateAnalysisRun = serde_json::from_value(json!({
-        "techniqueIds": ["org.postmortem.file.type"],
+        "techniqueIds": ["org.martyrdom.file.type"],
         "chromiumSafeStoragePassword": "must not persist",
     }))
     .unwrap();
@@ -82,7 +82,7 @@ fn native_analysis_starts_with_persisted_plan_and_scoped_actions() {
             .is_err()
     );
     let bad_electron_secret: CreateAnalysisRun = serde_json::from_value(json!({
-        "techniqueIds": ["org.postmortem.file.type"],
+        "techniqueIds": ["org.martyrdom.file.type"],
         "electronSafeStoragePassword": "must not persist either",
     }))
     .unwrap();
@@ -93,38 +93,38 @@ fn native_analysis_starts_with_persisted_plan_and_scoped_actions() {
     );
     for invalid in [
         json!({
-            "techniqueIds": ["org.postmortem.file.type"],
+            "techniqueIds": ["org.martyrdom.file.type"],
             "chromiumPlatform": "linux",
         }),
         json!({
-            "techniqueIds": ["org.postmortem.browser.chromium"],
+            "techniqueIds": ["org.martyrdom.browser.chromium"],
             "chromiumPlatform": "plan9",
         }),
         json!({
-            "techniqueIds": ["org.postmortem.browser.chromium"],
+            "techniqueIds": ["org.martyrdom.browser.chromium"],
             "chromiumDecryptSecrets": false,
             "chromiumPlatform": "windows",
         }),
         json!({
-            "techniqueIds": ["org.postmortem.file.type"],
+            "techniqueIds": ["org.martyrdom.file.type"],
             "electronDecryptSecrets": false,
         }),
         json!({
-            "techniqueIds": ["org.postmortem.chat.electron-secrets"],
+            "techniqueIds": ["org.martyrdom.chat.electron-secrets"],
             "electronPlatform": "plan9",
         }),
         json!({
-            "techniqueIds": ["org.postmortem.chat.electron-secrets"],
+            "techniqueIds": ["org.martyrdom.chat.electron-secrets"],
             "electronDecryptSecrets": false,
             "electronPlatform": "windows",
         }),
         json!({
-            "techniqueIds": ["org.postmortem.chat.electron-secrets"],
+            "techniqueIds": ["org.martyrdom.chat.electron-secrets"],
             "electronPlatform": "windows",
             "electronSafeStoragePassword": "wrong-platform-secret",
         }),
         json!({
-            "techniqueIds": ["org.postmortem.chat.electron-secrets"],
+            "techniqueIds": ["org.martyrdom.chat.electron-secrets"],
             "electronPlatform": "linux",
             "electronMasterKeyHex": "1111111111111111111111111111111111111111111111111111111111111111",
         }),
@@ -138,7 +138,7 @@ fn native_analysis_starts_with_persisted_plan_and_scoped_actions() {
             &case.id,
             &source.id,
             serde_json::from_value(json!({
-                "techniqueIds": ["org.postmortem.browser.chromium"],
+                "techniqueIds": ["org.martyrdom.browser.chromium"],
                 "chromiumPlatform": "linux",
                 "chromiumSafeStoragePassword": browser_secret,
             }))
@@ -181,7 +181,7 @@ fn native_analysis_starts_with_persisted_plan_and_scoped_actions() {
             &case.id,
             &source.id,
             serde_json::from_value(json!({
-                "techniqueIds": ["org.postmortem.chat.electron-secrets"],
+                "techniqueIds": ["org.martyrdom.chat.electron-secrets"],
                 "electronPlatform": "macos",
                 "electronSafeStoragePassword": electron_secret,
             }))
@@ -215,11 +215,11 @@ fn native_analysis_starts_with_persisted_plan_and_scoped_actions() {
             .is_err()
     );
     assert!(
-        core.start_analysis("wrong", &source.id, request(&["org.postmortem.file.type"]))
+        core.start_analysis("wrong", &source.id, request(&["org.martyrdom.file.type"]))
             .is_err()
     );
     let started = core
-        .start_analysis(&case.id, &source.id, request(&["org.postmortem.file.type"]))
+        .start_analysis(&case.id, &source.id, request(&["org.martyrdom.file.type"]))
         .unwrap();
     assert_eq!(started.job.parent_job_id, None);
     assert_eq!(started.technique_runs.len(), 1);
@@ -322,7 +322,7 @@ async fn http_analysis_uses_same_validation_and_plan_shape() {
             tokio::time::sleep(Duration::from_millis(25)).await;
         }
     }
-    use postmortem_api::{
+    use martyrdom_api::{
         control::now,
         models::{CaseRecord, DataSourceRecord},
     };
@@ -378,7 +378,7 @@ async fn http_analysis_uses_same_validation_and_plan_shape() {
         app.clone(),
         run_url.clone(),
         json!({
-            "techniqueIds":["org.postmortem.file.type"], "firefoxPrimaryPassword":"not allowed",
+            "techniqueIds":["org.martyrdom.file.type"], "firefoxPrimaryPassword":"not allowed",
         }),
     )
     .await;
@@ -388,7 +388,7 @@ async fn http_analysis_uses_same_validation_and_plan_shape() {
         app.clone(),
         run_url.clone(),
         json!({
-            "techniqueIds":["org.postmortem.browser.chromium"],
+            "techniqueIds":["org.martyrdom.browser.chromium"],
             "chromiumMasterKeyHex":"not-a-32-byte-key",
         }),
     )
@@ -398,7 +398,7 @@ async fn http_analysis_uses_same_validation_and_plan_shape() {
         app.clone(),
         run_url.clone(),
         json!({
-            "techniqueIds":["org.postmortem.file.type"],
+            "techniqueIds":["org.martyrdom.file.type"],
             "chromiumDecryptSecrets":true,
         }),
     )
@@ -408,7 +408,7 @@ async fn http_analysis_uses_same_validation_and_plan_shape() {
         app.clone(),
         run_url.clone(),
         json!({
-            "techniqueIds":["org.postmortem.browser.chromium"],
+            "techniqueIds":["org.martyrdom.browser.chromium"],
             "chromiumDecryptSecrets":true,
             "chromiumPlatform":"windows",
             "chromiumSafeStoragePassword":"platform-mismatch-secret",
@@ -421,7 +421,7 @@ async fn http_analysis_uses_same_validation_and_plan_shape() {
         app.clone(),
         run_url.clone(),
         json!({
-            "techniqueIds":["org.postmortem.browser.chromium"],
+            "techniqueIds":["org.martyrdom.browser.chromium"],
             "chromiumDecryptSecrets":true,
             "chromiumPlatform":"linux",
             "chromiumMasterKeyHex":"0000000000000000000000000000000000000000000000000000000000000000",
@@ -432,7 +432,7 @@ async fn http_analysis_uses_same_validation_and_plan_shape() {
     let (status, defaults_off) = http_json(
         app.clone(),
         run_url.clone(),
-        json!({"techniqueIds":["org.postmortem.browser.chromium"]}),
+        json!({"techniqueIds":["org.martyrdom.browser.chromium"]}),
     )
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{defaults_off}");
@@ -447,7 +447,7 @@ async fn http_analysis_uses_same_validation_and_plan_shape() {
     let (status, firefox_defaults_off) = http_json(
         app.clone(),
         "/cases/case/data-sources/source/analysis-runs".into(),
-        json!({"techniqueIds":["org.postmortem.browser.firefox"]}),
+        json!({"techniqueIds":["org.martyrdom.browser.firefox"]}),
     )
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{firefox_defaults_off}");
@@ -462,7 +462,7 @@ async fn http_analysis_uses_same_validation_and_plan_shape() {
     let (status, started) = http_json(
         app.clone(),
         run_url,
-        json!({"techniqueIds":["org.postmortem.file.type"]}),
+        json!({"techniqueIds":["org.martyrdom.file.type"]}),
     )
     .await;
     assert_eq!(status, StatusCode::ACCEPTED, "{started}");
@@ -474,13 +474,13 @@ async fn http_analysis_uses_same_validation_and_plan_shape() {
         .unwrap()
         .unwrap();
     assert!(plan.replayable);
-    assert_eq!(plan.technique_ids, vec!["org.postmortem.file.type"]);
+    assert_eq!(plan.technique_ids, vec!["org.martyrdom.file.type"]);
     wait_for_terminal(&state, job_id).await;
     let (status, secret_run) = http_json(
         app.clone(),
         "/cases/case/data-sources/source/analysis-runs".into(),
         json!({
-            "techniqueIds": ["org.postmortem.browser.firefox"],
+            "techniqueIds": ["org.martyrdom.browser.firefox"],
             "firefoxPrimaryPassword": "disposable-private-secret",
         }),
     )
@@ -503,7 +503,7 @@ async fn http_analysis_uses_same_validation_and_plan_shape() {
         app.clone(),
         "/cases/case/data-sources/source/analysis-runs".into(),
         json!({
-            "techniqueIds": ["org.postmortem.browser.chromium"],
+            "techniqueIds": ["org.martyrdom.browser.chromium"],
             "chromiumSafeStoragePassword": "disposable-chromium-secret",
         }),
     )

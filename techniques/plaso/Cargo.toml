@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-plaso"
+name = "martyrdom-plaso"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded external Plaso timeline adapter for Postmortem"
+description = "Bounded external Plaso timeline adapter for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_plaso"
+name = "martyrdom_plaso"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-plaso"
+name = "martyrdom-plaso"
 path = "src/main.rs"
 
 [dependencies]

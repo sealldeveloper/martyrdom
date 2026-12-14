@@ -1,6 +1,6 @@
 use std::{env, net::SocketAddr, path::PathBuf};
 
-use postmortem_evidence::NoAtimePolicy;
+use martyrdom_evidence::NoAtimePolicy;
 
 use crate::error::{AppError, AppResult};
 
@@ -41,61 +41,61 @@ pub struct Config {
 impl Config {
     /// HTTP startup validates its loopback listener address as before.
     pub fn from_env() -> AppResult<Self> {
-        let bind = env::var("POSTMORTEM_BIND")
+        let bind = env::var("MARTYRDOM_BIND")
             .unwrap_or_else(|_| "127.0.0.1:8080".to_owned())
             .parse()
-            .map_err(|error| AppError::BadRequest(format!("invalid POSTMORTEM_BIND: {error}")))?;
+            .map_err(|error| AppError::BadRequest(format!("invalid MARTYRDOM_BIND: {error}")))?;
         Self::from_env_with_bind(bind)
     }
 
     /// Native startup uses every coordinator setting except the HTTP listener.
-    /// A malformed POSTMORTEM_BIND must never stop an application that does
+    /// A malformed MARTYRDOM_BIND must never stop an application that does
     /// not open a socket; the placeholder is never bound by NativeCore.
     pub fn from_native_env() -> AppResult<Self> {
         Self::from_env_with_bind("127.0.0.1:0".parse().expect("valid loopback address"))
     }
 
     fn from_env_with_bind(bind: SocketAddr) -> AppResult<Self> {
-        let data_dir = env::var_os("POSTMORTEM_DATA_DIR")
+        let data_dir = env::var_os("MARTYRDOM_DATA_DIR")
             .map(PathBuf::from)
-            .unwrap_or_else(|| dirs_home().join(".local").join("share").join("postmortem"));
+            .unwrap_or_else(|| dirs_home().join(".local").join("share").join("martyrdom"));
         Ok(Self {
-            control_db: env::var_os("POSTMORTEM_CONTROL_DB")
+            control_db: env::var_os("MARTYRDOM_CONTROL_DB")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| data_dir.join("control.sqlite")),
-            analytics_db: env::var_os("POSTMORTEM_ANALYTICS_DB")
+            analytics_db: env::var_os("MARTYRDOM_ANALYTICS_DB")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| data_dir.join("analytics.duckdb")),
-            ingest_batch_rows: env_usize("POSTMORTEM_INGEST_BATCH_ROWS", 5_000).clamp(100, 100_000),
-            max_ingest_jobs: env_usize("POSTMORTEM_MAX_INGEST_JOBS", 2).clamp(1, 8),
-            max_content_bytes: env_u64("POSTMORTEM_MAX_CONTENT_BYTES", 4 * 1024 * 1024)
+            ingest_batch_rows: env_usize("MARTYRDOM_INGEST_BATCH_ROWS", 5_000).clamp(100, 100_000),
+            max_ingest_jobs: env_usize("MARTYRDOM_MAX_INGEST_JOBS", 2).clamp(1, 8),
+            max_content_bytes: env_u64("MARTYRDOM_MAX_CONTENT_BYTES", 4 * 1024 * 1024)
                 .clamp(4_096, 64 * 1024 * 1024),
             evidence_no_atime: evidence_no_atime_from_env()?,
-            event_backlog: env_usize("POSTMORTEM_EVENT_BACKLOG", 4_096).clamp(256, 65_536),
-            technique_bin_dir: env::var_os("POSTMORTEM_TECHNIQUE_BIN_DIR").map(PathBuf::from),
-            technique_root: nonempty_env_path("POSTMORTEM_TECHNIQUE_ROOT"),
-            technique_dev_root: match env::var_os("POSTMORTEM_TECHNIQUE_DEV_ROOT") {
+            event_backlog: env_usize("MARTYRDOM_EVENT_BACKLOG", 4_096).clamp(256, 65_536),
+            technique_bin_dir: env::var_os("MARTYRDOM_TECHNIQUE_BIN_DIR").map(PathBuf::from),
+            technique_root: nonempty_env_path("MARTYRDOM_TECHNIQUE_ROOT"),
+            technique_dev_root: match env::var_os("MARTYRDOM_TECHNIQUE_DEV_ROOT") {
                 Some(value) if value.is_empty() => None,
                 Some(value) => Some(PathBuf::from(value)),
                 None => Some(default_technique_dev_root()),
             },
-            technique_resource_dir: env::var_os("POSTMORTEM_TECHNIQUE_RESOURCE_DIR")
+            technique_resource_dir: env::var_os("MARTYRDOM_TECHNIQUE_RESOURCE_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| data_dir.join("technique-resources")),
-            hash_lookup_config: nonempty_env_path("POSTMORTEM_HASH_LOOKUP_CONFIG"),
-            tsk_icat_program: env::var_os("POSTMORTEM_TSK_ICAT").map(PathBuf::from),
-            tsk_fls_program: env::var_os("POSTMORTEM_TSK_FLS").map(PathBuf::from),
-            max_technique_inputs: env_usize("POSTMORTEM_MAX_TECHNIQUE_INPUTS", 10_000)
+            hash_lookup_config: nonempty_env_path("MARTYRDOM_HASH_LOOKUP_CONFIG"),
+            tsk_icat_program: env::var_os("MARTYRDOM_TSK_ICAT").map(PathBuf::from),
+            tsk_fls_program: env::var_os("MARTYRDOM_TSK_FLS").map(PathBuf::from),
+            max_technique_inputs: env_usize("MARTYRDOM_MAX_TECHNIQUE_INPUTS", 10_000)
                 .clamp(1, 100_000),
             max_technique_stage_bytes: env_u64(
-                "POSTMORTEM_MAX_TECHNIQUE_STAGE_BYTES",
+                "MARTYRDOM_MAX_TECHNIQUE_STAGE_BYTES",
                 8 * 1024 * 1024 * 1024,
             )
             .clamp(1024 * 1024, 64 * 1024 * 1024 * 1024),
-            max_derived_files: env_usize("POSTMORTEM_MAX_DERIVED_FILES", 10_000).clamp(1, 100_000),
-            max_derived_bytes: env_u64("POSTMORTEM_MAX_DERIVED_BYTES", 4 * 1024 * 1024 * 1024)
+            max_derived_files: env_usize("MARTYRDOM_MAX_DERIVED_FILES", 10_000).clamp(1, 100_000),
+            max_derived_bytes: env_u64("MARTYRDOM_MAX_DERIVED_BYTES", 4 * 1024 * 1024 * 1024)
                 .clamp(1024 * 1024, 64 * 1024 * 1024 * 1024),
-            max_derived_depth: env_u64("POSTMORTEM_MAX_DERIVED_DEPTH", 4).clamp(1, 16) as u32,
+            max_derived_depth: env_u64("MARTYRDOM_MAX_DERIVED_DEPTH", 4).clamp(1, 16) as u32,
             data_dir,
             bind,
         })
@@ -147,14 +147,14 @@ impl Config {
 }
 
 fn evidence_no_atime_from_env() -> AppResult<NoAtimePolicy> {
-    let value = env::var("POSTMORTEM_EVIDENCE_NO_ATIME")
+    let value = env::var("MARTYRDOM_EVIDENCE_NO_ATIME")
         .unwrap_or_else(|_| default_evidence_no_atime_name().to_owned());
     match value.trim().to_ascii_lowercase().as_str() {
         "disabled" => Ok(NoAtimePolicy::Disabled),
         "best-effort" | "best_effort" => Ok(NoAtimePolicy::BestEffort),
         "required" => Ok(NoAtimePolicy::Required),
         _ => Err(AppError::BadRequest(
-            "POSTMORTEM_EVIDENCE_NO_ATIME must be disabled, best-effort, or required".into(),
+            "MARTYRDOM_EVIDENCE_NO_ATIME must be disabled, best-effort, or required".into(),
         )),
     }
 }

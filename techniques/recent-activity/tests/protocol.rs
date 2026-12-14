@@ -10,7 +10,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
         .join(name)
 }
 fn run(messages: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-recent-activity"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-recent-activity"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -39,7 +39,7 @@ fn run(messages: &[Value]) -> Vec<Value> {
 #[test]
 fn speaks_plugin_protocol_and_preserves_provenance() {
     let frames = run(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"recent-1","config":{"progressInterval":1}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"recent-1","config":{"progressInterval":1}}),
         json!({"type":"input","input_id":"xbel-1","object_id":"file-42","staged_path":fixture("recently-used.xbel"),"metadata":{"basename":"recently-used.xbel","source_path":"/home/alice/.local/share/recently-used.xbel"}}),
         json!({"type":"finish"}),
     ]);
@@ -60,14 +60,14 @@ fn speaks_plugin_protocol_and_preserves_provenance() {
 #[test]
 fn invalid_configuration_and_cancellation_are_reported() {
     let invalid = run(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"bad","config":{"maxXmlDepth":1}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"bad","config":{"maxXmlDepth":1}}),
         json!({"type":"finish"}),
     ]);
     assert_eq!(invalid[0]["code"], "INVALID_CONFIG");
     assert_eq!(invalid[0]["recoverable"], false);
 
     let cancelled = run(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"cancel","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"cancel","config":{}}),
         json!({"type":"cancel"}),
         json!({"type":"input","input_id":"cancelled","staged_path":fixture("os-release"),"metadata":{"basename":"os-release","source_path":"/etc/os-release"}}),
         json!({"type":"finish"}),

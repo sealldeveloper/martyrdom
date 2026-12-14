@@ -5,13 +5,13 @@ use std::{collections::HashSet, fs, os::unix::fs::PermissionsExt, path::Path, ti
 
 use axum::{Router, body::Body, http::{Request, StatusCode}};
 use http_body_util::BodyExt;
-use postmortem_api::{AppState, Config, router};
+use martyrdom_api::{AppState, Config, router};
 use serde_json::{Value, json};
 use tempfile::tempdir;
 use tokio::time::{sleep, timeout};
 use tower::ServiceExt;
 
-const TECHNIQUE: &str = "org.postmortem.test.live";
+const TECHNIQUE: &str = "org.martyrdom.test.live";
 
 fn coordinator(root: &Path) -> Router {
     let techniques = root.join("techniques");
@@ -20,7 +20,7 @@ fn coordinator(root: &Path) -> Router {
     fs::create_dir_all(&package).unwrap();
     fs::create_dir(&bin).unwrap();
     fs::write(package.join("technique.json"), json!({
-        "protocol":"postmortem.plugin/v1", "id":TECHNIQUE, "name":"Live fixture",
+        "protocol":"martyrdom.plugin/v1", "id":TECHNIQUE, "name":"Live fixture",
         "version":"0.1.0", "license":"Apache-2.0", "executable":["fixture-live"],
         "mode":"file", "selectors":[{"basename":"seed.txt"}], "outputs":["test.live"],
         "network":false, "limits":{"memoryMb":64,"timeoutSeconds":60,"maxOutputMb":16}

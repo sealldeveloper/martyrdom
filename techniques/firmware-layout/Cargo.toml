@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-firmware-layout"
+name = "martyrdom-firmware-layout"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded firmware layout and embedded filesystem characterization for Postmortem"
+description = "Bounded firmware layout and embedded filesystem characterization for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_firmware_layout"
+name = "martyrdom_firmware_layout"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-firmware-layout"
+name = "martyrdom-firmware-layout"
 path = "src/main.rs"
 
 [dependencies]

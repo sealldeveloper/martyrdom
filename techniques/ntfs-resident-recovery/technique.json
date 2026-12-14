@@ -1,10 +1,10 @@
 {
-  "protocol":"postmortem.plugin/v1",
-  "id":"org.postmortem.ntfs.resident-recovery",
+  "protocol":"martyrdom.plugin/v1",
+  "id":"org.martyrdom.ntfs.resident-recovery",
   "name":"NTFS resident DPAPI evidence recovery",
   "version":"0.1.0",
   "license":"Apache-2.0",
-  "executable":["postmortem-ntfs-resident-recovery"],
+  "executable":["martyrdom-ntfs-resident-recovery"],
   "mode":"file",
   "selectors":[
     {"basename":"$MFT","caseSensitive":false,"maximumBytes":4294967296},

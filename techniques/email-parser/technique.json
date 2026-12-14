@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.email.parser",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.email.parser",
   "name": "Email parser",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-email-parser"],
+  "executable": ["martyrdom-email-parser"],
   "mode": "file",
   "selectors": [
     {"extension": "eml", "caseSensitive": false, "maximumBytes": 134217728},

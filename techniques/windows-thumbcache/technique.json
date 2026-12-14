@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.windows.thumbcache",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.thumbcache",
   "name": "Windows Thumbnail Cache",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-windows-thumbcache"],
+  "executable": ["martyrdom-windows-thumbcache"],
   "mode": "file",
   "selectors": [
     {

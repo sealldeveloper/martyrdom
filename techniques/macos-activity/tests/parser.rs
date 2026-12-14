@@ -1,4 +1,4 @@
-use postmortem_macos_activity::{CollectingSink, InputMessage, ParseConfig, parse_input};
+use martyrdom_macos_activity::{CollectingSink, InputMessage, ParseConfig, parse_input};
 use rusqlite::Connection;
 use serde_json::{Map, json};
 use std::{

@@ -4,11 +4,11 @@ use std::{
     thread,
 };
 
-use postmortem_document_metadata::{Artifact, ArtifactSink, InputMessage, ParseConfig, PluginError, Warning, parse_input};
+use martyrdom_document_metadata::{Artifact, ArtifactSink, InputMessage, ParseConfig, PluginError, Warning, parse_input};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const PROTOCOL: &str = "postmortem.plugin/v1";
+const PROTOCOL: &str = "martyrdom.plugin/v1";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_OUTPUT_BYTES: u64 = 32 * 1024 * 1024;
 
@@ -31,7 +31,7 @@ enum Inbound { Command(Command), Invalid(String), End }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("postmortem-document-metadata: {error}");
+        eprintln!("martyrdom-document-metadata: {error}");
         std::process::exit(1);
     }
 }

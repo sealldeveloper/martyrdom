@@ -3,12 +3,12 @@
 use std::{collections::HashSet, os::unix::fs::PermissionsExt, path::PathBuf, time::{Duration, Instant}};
 use axum::{body::Body, http::{Method, Request, StatusCode}};
 use http_body_util::BodyExt;
-use postmortem_api::{AppState, Config, router};
+use martyrdom_api::{AppState, Config, router};
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
 use tower::ServiceExt;
 
-const TECHNIQUE: &str = "org.postmortem.linux.logs";
+const TECHNIQUE: &str = "org.martyrdom.linux.logs";
 const ARTIFACT_PAGE_SIZE: usize = 10;
 
 async fn request(app: &axum::Router, method: Method, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
@@ -43,7 +43,7 @@ impl Fixture {
         let technique_dir = temp.path().join("techniques/linux-logs");
         std::fs::create_dir_all(&technique_dir).unwrap();
         std::fs::write(technique_dir.join("technique.json"), json!({
-            "protocol":"postmortem.plugin/v1", "id":TECHNIQUE, "name":"Synthetic offline log output", "version":"1.0.0",
+            "protocol":"martyrdom.plugin/v1", "id":TECHNIQUE, "name":"Synthetic offline log output", "version":"1.0.0",
             "license":"Apache-2.0", "executable":["synthetic-log-worker"], "mode":"file",
             "selectors":[{"basename":"syslog", "caseSensitive":false, "maximumBytes":1048576}],
             "outputs":["os.system_log_event"], "network":false,

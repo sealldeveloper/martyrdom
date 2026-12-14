@@ -1,9 +1,9 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.chat.teams",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.chat.teams",
   "name": "Teams offline Graph-exported chat artifacts",
   "version": "0.1.0", "license": "Apache-2.0",
-  "executable": ["postmortem-teams-artifacts"], "mode": "file",
+  "executable": ["martyrdom-teams-artifacts"], "mode": "file",
   "selectors": [
     {"basename":"teams-messages.json","sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":true,"maximumBytes":33554432},
     {"basename":"graph-chat-messages.json","sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":true,"maximumBytes":33554432},

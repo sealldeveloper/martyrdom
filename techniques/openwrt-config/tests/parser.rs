@@ -1,5 +1,5 @@
 use std::{path::PathBuf,sync::atomic::AtomicBool};
-use postmortem_openwrt_config::{parse_uci,parse_opkg,audit_file_limited,MAX_BYTES};
+use martyrdom_openwrt_config::{parse_uci,parse_opkg,audit_file_limited,MAX_BYTES};
 #[test]
 fn typed_interface_route_and_source_spans_are_preserved_without_passwords(){
     let text=include_str!("../fixtures/network");let a=parse_uci(text,"network","etc/config/network",&AtomicBool::new(false)).unwrap();

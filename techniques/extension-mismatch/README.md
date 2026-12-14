@@ -1,6 +1,6 @@
 # Extension mismatch detector
 
-`org.postmortem.extension.mismatch` is a read-only `postmortem.plugin/v1` file technique that compares a filename extension with a MIME type determined from file content. It emits an `analysis.extension_mismatch` result only when a supported MIME-to-extension rule is violated.
+`org.martyrdom.extension.mismatch` is a read-only `martyrdom.plugin/v1` file technique that compares a filename extension with a MIME type determined from file content. It emits an `analysis.extension_mismatch` result only when a supported MIME-to-extension rule is violated.
 
 The design follows Autopsy 4.23's **Extension Mismatch Detector**:
 
@@ -18,7 +18,7 @@ References:
 
 ## Input contract
 
-The preferred input is the output of `org.postmortem.file.type`, supplied by the coordinator in one of these forms:
+The preferred input is the output of `org.martyrdom.file.type`, supplied by the coordinator in one of these forms:
 
 ```json
 {
@@ -55,7 +55,7 @@ If no trusted detected MIME is present, the worker reads at most a bounded prefi
 
 ## Mapping database
 
-[`resources/mime_extensions.json`](resources/mime_extensions.json) is the curated, versioned `postmortem-extension-map` database. It begins with Autopsy's permissive defaults and adds modern formats and aliases. Only MIME types in this allowlist are analyzed; an unknown MIME is skipped instead of being called a mismatch.
+[`resources/mime_extensions.json`](resources/mime_extensions.json) is the curated, versioned `martyrdom-extension-map` database. It begins with Autopsy's permissive defaults and adds modern formats and aliases. Only MIME types in this allowlist are analyzed; an unknown MIME is skipped instead of being called a mismatch.
 
 Rules intentionally avoid common false positives:
 
@@ -119,7 +119,7 @@ Matches and safe skips are represented only in completion statistics, not as art
 - Evidence is opened read-only. The worker does not write temporary files or use the network.
 - Total file size is not a rejection condition because local inspection is prefix-bounded.
 - The JSONL worker enforces a 64 MiB run-output ceiling, though it emits at most one artifact per input.
-- Local signature coverage is intentionally smaller than `org.postmortem.file.type`; scheduling after that technique gives broader and more precise results.
+- Local signature coverage is intentionally smaller than `org.martyrdom.file.type`; scheduling after that technique gives broader and more precise results.
 - A generic container signature cannot always identify its inner document subtype within the read window. The permissive container rules intentionally prefer a missed mismatch over a false accusation.
 - Encrypted, truncated, damaged, sparse, or cross-linked files may not yield reliable local detection.
 - This analysis identifies naming disguise indicators; it is not a malware verdict.
@@ -132,18 +132,18 @@ cargo clippy --all-targets -- -D warnings
 cargo build --release --all-targets
 
 printf '%s\n' \
-  '{"type":"start","protocol":"postmortem.plugin/v1","run_id":"smoke","config":{}}' \
+  '{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"smoke","config":{}}' \
   '{"type":"input","input_id":"invoice","staged_path":"fixtures/disguised.exe","metadata":{"source_path":"/evidence/invoice.exe","detected_mime_type":"application/pdf"}}' \
   '{"type":"finish"}' \
-  | target/release/postmortem-extension-mismatch
+  | target/release/martyrdom-extension-mismatch
 ```
 
 ## Integration requirements
 
 This package intentionally changes only `techniques/extension-mismatch/**`. To bundle it, the coordinator still needs to:
 
-1. register and validate `technique.json`, resolve the `postmortem-extension-mismatch` executable, and register the `analysis.extension_mismatch` schema;
-2. schedule it after `org.postmortem.file.type` and Hash Lookup so detected MIME and known-good state can be supplied in input metadata;
+1. register and validate `technique.json`, resolve the `martyrdom-extension-mismatch` executable, and register the `analysis.extension_mismatch` schema;
+2. schedule it after `org.martyrdom.file.type` and Hash Lookup so detected MIME and known-good state can be supplied in input metadata;
 3. run it only for allocated regular files, even though the worker defensively rejects non-files and skips deletion metadata;
 4. expose the bounded per-run settings and globally managed custom mappings without allowing arbitrary filesystem paths;
 5. show results under an Analysis Results / Extension Mismatch node with the `likely_notable` score, while retaining the source file relationship.

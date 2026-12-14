@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.browser.state",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.browser.state",
   "name": "Chromium browser profile state",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-browser-state"],
+  "executable": ["martyrdom-browser-state"],
   "mode": "file",
   "selectors": [
     { "basename": "Preferences", "pathContains": "/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },

@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.ios.ileapp",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.ios.ileapp",
   "name": "iOS Analyzer (iLEAPP adapter)",
   "version": "0.1.0",
   "license": "Apache-2.0 (adapter); MIT iLEAPP executable required separately",
-  "executable": ["postmortem-ios-ileapp"],
+  "executable": ["martyrdom-ios-ileapp"],
   "mode": "file",
   "selectors": [
     {

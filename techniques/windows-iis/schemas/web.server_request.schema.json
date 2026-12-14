@@ -9,7 +9,7 @@
    "type":"object","additionalProperties":false,
    "required":["source","sourceObjectId","parser","parserVersion","format","locator","schemaVersion","byteOffset","byteLength","lineNumber"],
    "properties":{
-    "source":{"type":"string","maxLength":4096},"sourceObjectId":{"type":["string","integer","null"],"minimum":0,"maxLength":1024},"parser":{"const":"org.postmortem.windows.iis"},"parserVersion":{"const":"0.1.0"},"format":{"const":"iis-w3c"},"locator":{"type":"string","pattern":"^line:[1-9][0-9]*$"},"schemaVersion":{"const":"1.0.0"},"byteOffset":{"type":"integer","minimum":0},"byteLength":{"type":"integer","minimum":1,"maximum":65536},"lineNumber":{"type":"integer","minimum":1}
+    "source":{"type":"string","maxLength":4096},"sourceObjectId":{"type":["string","integer","null"],"minimum":0,"maxLength":1024},"parser":{"const":"org.martyrdom.windows.iis"},"parserVersion":{"const":"0.1.0"},"format":{"const":"iis-w3c"},"locator":{"type":"string","pattern":"^line:[1-9][0-9]*$"},"schemaVersion":{"const":"1.0.0"},"byteOffset":{"type":"integer","minimum":0},"byteLength":{"type":"integer","minimum":1,"maximum":65536},"lineNumber":{"type":"integer","minimum":1}
    }
   },
   "attributes":{

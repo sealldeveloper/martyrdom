@@ -1,4 +1,4 @@
-use postmortem_macos_activity::{
+use martyrdom_macos_activity::{
     CollectingSink, InputMessage, ParseConfig, PluginError, parse_input,
 };
 use serde_json::{Value, json};
@@ -158,13 +158,13 @@ fn respects_worker_limits() {
 fn protocol_routes_renamed_staged_file() {
     let file = tempfile::NamedTempFile::new().unwrap();
     std::fs::write(file.path(), fixture()).unwrap();
-    let mut worker = Command::new(env!("CARGO_BIN_EXE_postmortem-macos-activity"))
+    let mut worker = Command::new(env!("CARGO_BIN_EXE_martyrdom-macos-activity"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
     for msg in [
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"test"}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"test"}),
         json!({"type":"input","input_id":"ds","object_id":13,"staged_path":file.path(),"metadata":{"basename":".ds_store","sourcePath":"/folder/.DS_Store"}}),
         json!({"type":"finish"}),
     ] {

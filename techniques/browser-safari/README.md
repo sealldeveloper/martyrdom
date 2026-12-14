@@ -1,6 +1,6 @@
 # Safari browser technique
 
-Isolated, read-only parser for staged Safari profile artifacts. It implements `postmortem.plugin/v1` over JSON Lines and has no Postmortem database credentials or network access.
+Isolated, read-only parser for staged Safari profile artifacts. It implements `martyrdom.plugin/v1` over JSON Lines and has no Martyrdom database credentials or network access.
 
 ## Dedicated artifacts
 
@@ -36,13 +36,13 @@ Each safe category has a distinct manifest output so the profile UI can give it 
 
 ```bash
 cargo build --release
-./target/release/postmortem-browser-safari
+./target/release/martyrdom-browser-safari
 ```
 
 Example JSONL input:
 
 ```json
-{"type":"start","protocol":"postmortem.plugin/v1","run_id":"demo","config":{"maxArtifacts":100000}}
+{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"demo","config":{"maxArtifacts":100000}}
 {"type":"input","input_id":"history-1","staged_path":"/staging/Safari/History.db","companions":["/staging/Safari/History.db-wal"],"metadata":{"source_path":"Users/alice/Library/Safari/History.db","profile_name":"Default"}}
 {"type":"input","input_id":"cookies-1","staged_path":"/staging/Cookies/Cookies.binarycookies","metadata":{"source_path":"Users/alice/Library/Cookies/Cookies.binarycookies"}}
 {"type":"input","input_id":"session-1","staged_path":"/staging/Safari/LastSession.plist","metadata":{"source_path":"Users/alice/Library/Safari/LastSession.plist"}}

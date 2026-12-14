@@ -1,4 +1,4 @@
-//! Read-only, bounded browser Web Storage parser for Postmortem.
+//! Read-only, bounded browser Web Storage parser for Martyrdom.
 //!
 //! The worker accepts coordinator-staged SQLite stores and explicitly staged
 //! Chromium Local/Session Storage LevelDB directories or members. It never opens

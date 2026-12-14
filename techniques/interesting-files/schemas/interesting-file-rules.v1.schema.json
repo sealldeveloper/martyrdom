@@ -1,12 +1,12 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/interesting-file-rules/v1.json",
-  "title": "Postmortem interesting-file rule set v1",
+  "$id": "https://martyrdom.local/schemas/interesting-file-rules/v1.json",
+  "title": "Martyrdom interesting-file rule set v1",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "id", "name", "version", "rules"],
   "properties": {
-    "schema": {"const": "postmortem.interesting-files/v1"},
+    "schema": {"const": "martyrdom.interesting-files/v1"},
     "id": {"type": "string", "pattern": "^[A-Za-z0-9._-]{1,160}$"},
     "name": {"type": "string", "minLength": 1, "maxLength": 160},
     "version": {"type": "string", "minLength": 1, "maxLength": 160},

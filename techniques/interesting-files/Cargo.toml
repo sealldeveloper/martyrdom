@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-interesting-files"
+name = "martyrdom-interesting-files"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Declarative interesting-file rule evaluation technique for Postmortem"
+description = "Declarative interesting-file rule evaluation technique for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_interesting_files"
+name = "martyrdom_interesting_files"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-interesting-files"
+name = "martyrdom-interesting-files"
 path = "src/main.rs"
 
 [dependencies]

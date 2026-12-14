@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.data-source.integrity",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.data-source.integrity",
   "name": "Data source integrity",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-data-source-integrity"],
+  "executable": ["martyrdom-data-source-integrity"],
   "mode": "data-source",
   "selectors": [
     {

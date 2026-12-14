@@ -5,7 +5,7 @@ use std::{
 };
 
 use flate2::{Compression, write::GzEncoder};
-use postmortem_embedded_extraction::{
+use martyrdom_embedded_extraction::{
     CollectingSink, ContainerFormat, InputMessage, ParseConfig, PluginError, adapter_plan,
     parse_input,
 };

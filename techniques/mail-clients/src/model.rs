@@ -5,7 +5,7 @@ use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
-pub const PLUGIN_ID: &str = "org.postmortem.mail.clients";
+pub const PLUGIN_ID: &str = "org.martyrdom.mail.clients";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const HARD_MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 pub const HARD_MAX_MESSAGE_BYTES: u64 = 128 * 1024 * 1024;

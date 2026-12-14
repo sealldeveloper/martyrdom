@@ -1,9 +1,9 @@
 [package]
-name = "postmortem-browser-safari"
+name = "martyrdom-browser-safari"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Isolated Safari browser artifact parser for Postmortem"
+description = "Isolated Safari browser artifact parser for Martyrdom"
 
 [dependencies]
 anyhow = "1"

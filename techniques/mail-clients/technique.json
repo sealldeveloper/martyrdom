@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.mail.clients",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.mail.clients",
   "name": "Desktop mail clients",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-mail-clients"],
+  "executable": ["martyrdom-mail-clients"],
   "mode": "file",
   "selectors": [
     {"basename":"global-messages-db.sqlite","pathContainsAny":["/Thunderbird/Profiles/","/.thunderbird/","/.mozilla-thunderbird/"],"caseSensitive":false,"maximumBytes":4294967296},

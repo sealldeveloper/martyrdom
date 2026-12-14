@@ -50,7 +50,7 @@ time.sleep(30)
 }
 
 fn run_protocol(messages: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-photorec-carver"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-photorec-carver"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -88,7 +88,7 @@ fn fake_backend_emits_controlled_file_and_exact_byte_run_provenance() {
 
     let frames = run_protocol(&[
         json!({
-            "type":"start","protocol":"postmortem.plugin/v1","run_id":"carve-run",
+            "type":"start","protocol":"martyrdom.plugin/v1","run_id":"carve-run",
             "config":{
                 "backendExecutable":backend,
                 "outputDirectory":output_root,
@@ -182,7 +182,7 @@ fn allocated_or_ambiguous_input_is_rejected_before_backend_execution() {
     fs::create_dir(&output_root).unwrap();
     let frames = run_protocol(&[
         json!({
-            "type":"start","protocol":"postmortem.plugin/v1","run_id":"reject",
+            "type":"start","protocol":"martyrdom.plugin/v1","run_id":"reject",
             "config":{"backendExecutable":backend,"outputDirectory":output_root,"minFreeBytes":0}
         }),
         json!({
@@ -210,7 +210,7 @@ fn cancellation_before_input_creates_no_output() {
     fs::create_dir(&output_root).unwrap();
     let frames = run_protocol(&[
         json!({
-            "type":"start","protocol":"postmortem.plugin/v1","run_id":"cancel",
+            "type":"start","protocol":"martyrdom.plugin/v1","run_id":"cancel",
             "config":{"backendExecutable":backend,"outputDirectory":output_root,"minFreeBytes":0}
         }),
         json!({"type":"cancel"}),
@@ -237,7 +237,7 @@ fn in_flight_cancellation_kills_backend_and_removes_partial_output() {
     let output_root = temp.path().join("controlled-output");
     fs::create_dir(&output_root).unwrap();
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-photorec-carver"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-photorec-carver"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -246,7 +246,7 @@ fn in_flight_cancellation_kills_backend_and_removes_partial_output() {
     let stdin = child.stdin.as_mut().unwrap();
     for message in [
         json!({
-            "type":"start","protocol":"postmortem.plugin/v1","run_id":"cancel-live",
+            "type":"start","protocol":"martyrdom.plugin/v1","run_id":"cancel-live",
             "config":{
                 "backendExecutable":backend,"outputDirectory":output_root,
                 "minFreeBytes":0,"timeoutSeconds":20
@@ -304,7 +304,7 @@ fn recovered_byte_limit_fails_closed_and_removes_partial_output() {
     fs::create_dir(&output_root).unwrap();
     let frames = run_protocol(&[
         json!({
-            "type":"start","protocol":"postmortem.plugin/v1","run_id":"limit",
+            "type":"start","protocol":"martyrdom.plugin/v1","run_id":"limit",
             "config":{
                 "backendExecutable":backend,"outputDirectory":output_root,
                 "minFreeBytes":0,"maxRecoveredBytes":8
@@ -334,7 +334,7 @@ fn manifest_is_conservative_and_declares_external_license_boundary() {
         &fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("technique.json")).unwrap(),
     )
     .unwrap();
-    assert_eq!(manifest["protocol"], "postmortem.plugin/v1");
+    assert_eq!(manifest["protocol"], "martyrdom.plugin/v1");
     assert_eq!(manifest["mode"], "file");
     assert_eq!(manifest["outputs"], json!(["file.carved"]));
     assert_eq!(manifest["network"], false);

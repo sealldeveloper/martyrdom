@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.linux.logs",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.linux.logs",
   "name": "Linux Logs and Login Accounting",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-linux-logs"],
+  "executable": ["martyrdom-linux-logs"],
   "mode": "file",
   "selectors": [
     {"basename":"auth.log","pathContains":"/var/log/","caseSensitive":true,"maximumBytes":2147483648},

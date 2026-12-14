@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-macos-keychain"
+name = "martyrdom-macos-keychain"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Metadata-only modern macOS keychain inventory parser for Postmortem"
+description = "Metadata-only modern macOS keychain inventory parser for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_macos_keychain"
+name = "martyrdom_macos_keychain"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-macos-keychain"
+name = "martyrdom-macos-keychain"
 path = "src/main.rs"
 
 [dependencies]

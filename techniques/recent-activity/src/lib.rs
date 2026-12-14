@@ -1,8 +1,8 @@
-//! Cross-platform recent activity extraction for Postmortem.
+//! Cross-platform recent activity extraction for Martyrdom.
 //!
 //! This technique covers operating-system and installed-program evidence that
 //! Autopsy groups under Recent Activity. Browser evidence is deliberately left
-//! to Postmortem's dedicated Chromium, Firefox, Safari, cache, storage,
+//! to Martyrdom's dedicated Chromium, Firefox, Safari, cache, storage,
 //! extension, and browser-state techniques.
 
 mod linux;

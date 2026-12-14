@@ -1,4 +1,4 @@
-use postmortem_linux_logs::{Artifact,CollectingSink,InputMessage,LinuxLogsRun,ParseConfig};
+use martyrdom_linux_logs::{Artifact,CollectingSink,InputMessage,LinuxLogsRun,ParseConfig};
 use serde_json::{Map,json};
 use std::sync::{Arc,atomic::AtomicBool};
 fn parse(name:&str,data:&str,offset:Option<i32>)->Vec<Artifact>{

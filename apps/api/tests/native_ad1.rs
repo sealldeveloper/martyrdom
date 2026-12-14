@@ -1,12 +1,12 @@
 //! Opt-in, read-only corpus regression. No member names or contents in output.
-use postmortem_api::{
+use martyrdom_api::{
     Config, NativeCore,
     models::{CreateCase, CreateDataSource, FileQuery},
 };
 use std::time::{Duration, Instant};
 
 #[test]
-#[ignore = "set POSTMORTEM_CONFINEMENT_AD1 to the single-segment v4 fixture"]
+#[ignore = "set MARTYRDOM_CONFINEMENT_AD1 to the single-segment v4 fixture"]
 fn confinement_import_and_preview() {
     let tmp = tempfile::tempdir().unwrap();
     let core = NativeCore::bootstrap(Config::for_data_dir(tmp.path().join("state"))).unwrap();
@@ -23,7 +23,7 @@ fn confinement_import_and_preview() {
             &case.id,
             CreateDataSource {
                 name: None,
-                path: std::env::var("POSTMORTEM_CONFINEMENT_AD1").unwrap(),
+                path: std::env::var("MARTYRDOM_CONFINEMENT_AD1").unwrap(),
                 kind: "disk-image".into(),
                 technique_ids: Some(vec![]),
             },

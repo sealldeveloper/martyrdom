@@ -8,9 +8,9 @@ use crate::{Artifact, ArtifactSink, InputMessage, ParseConfig, ParseStats, Plugi
 pub enum AndroidDispatch { Core, Packages, NotificationPolicy }
 impl AndroidDispatch {
     pub fn technique_id(self) -> &'static str { match self {
-        Self::Core => "org.postmortem.android.core",
-        Self::Packages => "org.postmortem.android.packages",
-        Self::NotificationPolicy => "org.postmortem.android.notification-policy",
+        Self::Core => "org.martyrdom.android.core",
+        Self::Packages => "org.martyrdom.android.packages",
+        Self::NotificationPolicy => "org.martyrdom.android.notification-policy",
     }}
     pub fn maximum_input_bytes(self) -> u64 { match self {
         Self::Core => crate::HARD_MAX_INPUT_BYTES,

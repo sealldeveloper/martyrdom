@@ -8,14 +8,14 @@ use std::{
     thread,
 };
 
-use postmortem_interesting_files::{
+use martyrdom_interesting_files::{
     Artifact, ArtifactSink, InputMessage, PLUGIN_VERSION, ParseConfig, PluginError, Warning,
     analyze_input,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const PROTOCOL: &str = "postmortem.plugin/v1";
+const PROTOCOL: &str = "martyrdom.plugin/v1";
 const MAX_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_PROTOCOL_LINE_BYTES: usize = 8 * 1024 * 1024;
 
@@ -57,7 +57,7 @@ enum BoundedLine {
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("postmortem-interesting-files: {error}");
+        eprintln!("martyrdom-interesting-files: {error}");
         std::process::exit(1);
     }
 }

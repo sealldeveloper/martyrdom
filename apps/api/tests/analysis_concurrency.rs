@@ -4,20 +4,20 @@
 use std::{collections::HashSet, fs, os::unix::fs::PermissionsExt, path::{Path, PathBuf}, time::{Duration, Instant}};
 use axum::{body::Body, http::{Request, StatusCode}};
 use http_body_util::BodyExt;
-use postmortem_api::{AppState, Config, control::now, deletion::DeleteScope, models::{ArtifactQuery, CaseRecord, DataSourceRecord, FileBatch, FileRecord, JobRecord}, router};
+use martyrdom_api::{AppState, Config, control::now, deletion::DeleteScope, models::{ArtifactQuery, CaseRecord, DataSourceRecord, FileBatch, FileRecord, JobRecord}, router};
 use serde_json::{Value, json};
 use tempfile::{TempDir, tempdir};
 use tower::ServiceExt;
 
-const HASH: &str = "org.postmortem.hash.lookup";
-const HEAVY: &str = "org.postmortem.test.heavy";
-const TARGET: &str = "org.postmortem.test.target";
-const TYPE: &str = "org.postmortem.file.type";
-const PRODUCER: &str = "org.postmortem.embedded.extraction";
-const MIME: &str = "org.postmortem.test.mime-late";
-const MIXED: &str = "org.postmortem.test.mixed-late";
-const MIME_OLD: &str = "org.postmortem.test.mime-old";
-const MIXED_OLD: &str = "org.postmortem.test.mixed-old";
+const HASH: &str = "org.martyrdom.hash.lookup";
+const HEAVY: &str = "org.martyrdom.test.heavy";
+const TARGET: &str = "org.martyrdom.test.target";
+const TYPE: &str = "org.martyrdom.file.type";
+const PRODUCER: &str = "org.martyrdom.embedded.extraction";
+const MIME: &str = "org.martyrdom.test.mime-late";
+const MIXED: &str = "org.martyrdom.test.mixed-late";
+const MIME_OLD: &str = "org.martyrdom.test.mime-old";
+const MIXED_OLD: &str = "org.martyrdom.test.mixed-old";
 
 struct Fixture { state: AppState, base: PathBuf, originals: Vec<PathBuf>, _temp: TempDir }
 impl Drop for Fixture {
@@ -40,7 +40,7 @@ fn install(root: &Path, bins: &Path, base: &Path, id: &str, role: &str, selector
     let program = format!("scheduler-{role}");
     let output = if role == "type" { "file.type".into() } else { format!("test.{role}") };
     fs::write(package.join("technique.json"), serde_json::to_vec(&json!({
-        "protocol":"postmortem.plugin/v1","id":id,"name":role,"version":"0.1.0","license":"Apache-2.0",
+        "protocol":"martyrdom.plugin/v1","id":id,"name":role,"version":"0.1.0","license":"Apache-2.0",
         "executable":[program],"mode":"file","selectors":selectors,"outputs":[output],"network":false,
         "limits":{"memoryMb":64,"timeoutSeconds":30,"maxOutputMb":64}
     })).unwrap()).unwrap();
@@ -226,7 +226,7 @@ async fn terminal(f: &Fixture, source: usize, run: &Value) -> JobRecord {
     job(f,source,id)
 }
 fn child<'a>(run: &'a Value, id: &str) -> &'a Value { run["techniqueRuns"].as_array().unwrap().iter().find(|child| child["techniqueId"]==id).unwrap() }
-fn visible(f: &Fixture, kind: &str) -> Vec<postmortem_api::models::ArtifactRecord> {
+fn visible(f: &Fixture, kind: &str) -> Vec<martyrdom_api::models::ArtifactRecord> {
     let query: ArtifactQuery=serde_json::from_value(json!({"pageSize":500})).unwrap();
     f.state.analytics.list_artifacts("CASE",&query).unwrap().items.into_iter().filter(|artifact| artifact.artifact_type==kind).collect()
 }

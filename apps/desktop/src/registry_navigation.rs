@@ -1,7 +1,7 @@
 //! Session-only navigation. Resolve addresses through the same validated branch
 //! cache as the tree. A walk never selects intermediate keys or loads their values.
 use super::*;
-use postmortem_registry_view::MAX_PATH_BYTES;
+use martyrdom_registry_view::MAX_PATH_BYTES;
 
 const MAX_TABS: usize = 16;
 const MAX_HISTORY: usize = 64;

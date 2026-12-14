@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/os.quarantine_event.v1.json",
+  "$id": "https://martyrdom.local/schemas/os.quarantine_event.v1.json",
   "title": "os.quarantine_event",
   "type": "object",
   "required": [

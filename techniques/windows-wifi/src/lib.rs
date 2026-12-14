@@ -3,7 +3,7 @@ use roxmltree::{Document, Node, ParsingOptions};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-pub const ID: &str = "org.postmortem.windows.wifi";
+pub const ID: &str = "org.martyrdom.windows.wifi";
 pub const MAX_BYTES: usize = 1024 * 1024;
 const WLAN_NS: &str = "http://www.microsoft.com/networking/WLAN/profile/v1";
 
@@ -80,7 +80,7 @@ pub fn audit_bytes(bytes: &[u8], source: &str, object: Option<&Value>, cancelled
     Ok(json!({"type":"network.wifi_profile", "category":"network", "sensitivity":"private",
         "attributes": fields,
         "provenance": {"source":source, "sourceObjectId":object,
-            "parser":ID, "parserVersion":"postmortem-windows-wifi/1",
+            "parser":ID, "parserVersion":"martyrdom-windows-wifi/1",
             "format":"windows_wlan_profile_xml", "schemaVersion":"1",
             "locator":"WLANProfile", "byteOffset":0, "byteLength":bytes.len(),
             "sha256":format!("{:x}", Sha256::digest(bytes))}}))

@@ -3,7 +3,7 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
-use postmortem_keyword_search::{CollectingSink, InputMessage, KeywordSearchConfig, analyze_input};
+use martyrdom_keyword_search::{CollectingSink, InputMessage, KeywordSearchConfig, analyze_input};
 use serde_json::{Map, Value, json};
 use tempfile::NamedTempFile;
 use zip::{ZipWriter, write::SimpleFileOptions};

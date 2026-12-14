@@ -4,8 +4,8 @@ use serde_json::Value;
 fn manifest_and_schemas_have_stable_taxonomy(){
     let root=std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     let manifest:Value=serde_json::from_slice(&std::fs::read(root.join("technique.json")).unwrap()).unwrap();
-    assert_eq!(manifest["protocol"],"postmortem.plugin/v1");
-    assert_eq!(manifest["id"],"org.postmortem.windows.registry-backups");
+    assert_eq!(manifest["protocol"],"martyrdom.plugin/v1");
+    assert_eq!(manifest["id"],"org.martyrdom.windows.registry-backups");
     assert_eq!(manifest["mode"],"file");
     assert_eq!(manifest["network"],false);
     let outputs=manifest["outputs"].as_array().unwrap();

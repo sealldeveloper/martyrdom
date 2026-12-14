@@ -1,6 +1,6 @@
 use std::{fs, sync::atomic::AtomicBool};
 
-use postmortem_macos_system::{CollectingSink, InputMessage, ParseConfig, parse_input};
+use martyrdom_macos_system::{CollectingSink, InputMessage, ParseConfig, parse_input};
 use rusqlite::Connection;
 use serde_json::{Map, Value, json};
 use tempfile::tempdir;

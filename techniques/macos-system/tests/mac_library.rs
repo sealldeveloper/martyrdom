@@ -1,4 +1,4 @@
-use postmortem_macos_system::{
+use martyrdom_macos_system::{
     CollectingSink, InputMessage, ParseConfig, PluginError, parse_input,
 };
 use serde_json::json;

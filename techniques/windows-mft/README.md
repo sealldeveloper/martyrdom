@@ -1,16 +1,16 @@
 # Windows NTFS Master File Table
 
-`org.postmortem.windows.mft` is an offline `postmortem.plugin/v1` file worker. `technique.json` selects `$MFT` by basename and `.mft` by suffix, case-insensitively. Stage a raw table, not a disk image. No network, companions, filesystem traversal, data extraction, secret or credential parsing. The reader buffers one FILE slot at a time; it skips `$DATA` and other unrelated attribute values, including resident payloads. Names and source paths are evidence and may themselves be sensitive.
+`org.martyrdom.windows.mft` is an offline `martyrdom.plugin/v1` file worker. `technique.json` selects `$MFT` by basename and `.mft` by suffix, case-insensitively. Stage a raw table, not a disk image. No network, companions, filesystem traversal, data extraction, secret or credential parsing. The reader buffers one FILE slot at a time; it skips `$DATA` and other unrelated attribute values, including resident payloads. Names and source paths are evidence and may themselves be sensitive.
 
 ```sh
 cargo build --release --locked --offline -j1
 cargo test --release --locked --offline -j1
 ```
 
-Run `target/release/postmortem-windows-mft` with newline-delimited JSON on stdin, for example:
+Run `target/release/martyrdom-windows-mft` with newline-delimited JSON on stdin, for example:
 
 ```jsonl
-{"type":"start","protocol":"postmortem.plugin/v1","run_id":"demo","config":{"maxRecords":100}}
+{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"demo","config":{"maxRecords":100}}
 {"type":"input","input_id":"1","staged_path":"/staged/example.mft","metadata":{"sourcePath":"/$MFT"}}
 {"type":"finish"}
 ```

@@ -1,4 +1,4 @@
-use postmortem_macos_activity::{
+use martyrdom_macos_activity::{
     Artifact, CollectingSink, InputMessage, ParseConfig, PluginError, parse_input,
 };
 use std::sync::{Arc, atomic::AtomicBool};

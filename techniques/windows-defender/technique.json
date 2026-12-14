@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.windows.defender",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.defender",
   "name": "Microsoft Defender Logs",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-windows-defender"],
+  "executable": ["martyrdom-windows-defender"],
   "mode": "file",
   "selectors": [
     {

@@ -43,17 +43,17 @@ class NativePackagingTests(unittest.TestCase):
         self.workers = root / "workers"
         self.workers.mkdir()
         self.output = root / "dist"
-        self.add_resource("alpha", "postmortem-alpha")
-        self.add_resource("beta", "postmortem-beta")
+        self.add_resource("alpha", "martyrdom-alpha")
+        self.add_resource("beta", "martyrdom-beta")
 
     def add_resource(self, name, program):
         directory = self.catalog / name
         directory.mkdir()
         manifest = {
-            "protocol": "postmortem.plugin/v1", "id": f"org.postmortem.{name}",
+            "protocol": "martyrdom.plugin/v1", "id": f"org.martyrdom.{name}",
             "name": name, "version": "0.1.0", "license": "Apache-2.0",
             "executable": [program], "mode": "file", "selectors": [{"extension": "txt"}],
-            "outputs": [f"org.postmortem.{name}.result"], "network": False,
+            "outputs": [f"org.martyrdom.{name}.result"], "network": False,
             "limits": {"memoryMb": 64, "timeoutSeconds": 30, "maxOutputMb": 1},
         }
         (directory / "technique.json").write_text(json.dumps(manifest))
@@ -73,10 +73,10 @@ class NativePackagingTests(unittest.TestCase):
         self.assertFalse(result["production_worker_count_verified"])
         if os.name == "posix":
             self.assertTrue((self.output / "bin/martyrdom-desktop").stat().st_mode & 0o111)
-            self.assertEqual((self.output / "bin/postmortem-alpha").stat().st_mode & 0o111, 0o111)
+            self.assertEqual((self.output / "bin/martyrdom-alpha").stat().st_mode & 0o111, 0o111)
         self.assertTrue((self.output / "share/martyrdom/techniques/alpha/technique.json").is_file())
         self.assertEqual(sorted(p.name for p in (self.output / "bin").iterdir()),
-                         ["martyrdom-desktop", "postmortem-alpha", "postmortem-beta"])
+                         ["martyrdom-alpha", "martyrdom-beta", "martyrdom-desktop"])
         # Verify the result is independently auditable after relocation.
         moved = self.output.parent / "relocated"
         self.output.rename(moved)
@@ -91,7 +91,7 @@ class NativePackagingTests(unittest.TestCase):
 
     def test_copy_time_source_change_fails_and_cleans_staging(self):
         original_copy = package.shutil.copy2
-        victim = self.workers / "postmortem-beta"
+        victim = self.workers / "martyrdom-beta"
 
         def change_after_copy(source, destination, **kwargs):
             original_copy(source, destination, **kwargs)
@@ -114,12 +114,12 @@ class NativePackagingTests(unittest.TestCase):
 
     def test_copy_time_symlink_substitution_fails(self):
         original_copy = package.shutil.copy2
-        victim = self.workers / "postmortem-beta"
+        victim = self.workers / "martyrdom-beta"
 
         def replace_before_copy(source, destination, **kwargs):
             if source == victim:
                 victim.unlink()
-                self.symlink(victim, self.workers / "postmortem-alpha")
+                self.symlink(victim, self.workers / "martyrdom-alpha")
             original_copy(source, destination, **kwargs)
 
         with patch.object(package.shutil, "copy2", side_effect=replace_before_copy):
@@ -135,7 +135,7 @@ class NativePackagingTests(unittest.TestCase):
         self.assertFalse((self.output / "share/martyrdom/techniques/manifest.schema.json").exists())
 
     def test_missing_worker_and_manifest_count_fail_before_publish(self):
-        (self.workers / "postmortem-beta").unlink()
+        (self.workers / "martyrdom-beta").unlink()
         with self.assertRaisesRegex(package.PackagingError, "missing/inaccessible"):
             self.stage()
         self.assertFalse(self.output.exists())
@@ -162,9 +162,9 @@ class NativePackagingTests(unittest.TestCase):
         manifest.unlink()
         manifest.write_bytes(original_manifest)
         # Fail if a worker is a link, even when it resolves to a regular file.
-        source = self.workers / "postmortem-alpha"
+        source = self.workers / "martyrdom-alpha"
         source.unlink()
-        self.symlink(source, self.workers / "postmortem-beta")
+        self.symlink(source, self.workers / "martyrdom-beta")
         with self.assertRaisesRegex(package.PackagingError, "symlink forbidden"):
             self.stage()
         self.assertFalse(self.output.exists())
@@ -180,11 +180,11 @@ class NativePackagingTests(unittest.TestCase):
     def test_duplicate_worker_casefold_and_server_exclusion(self):
         manifest = self.catalog / "beta/technique.json"
         data = json.loads(manifest.read_text())
-        data["executable"] = ["postmortem-alpha"]
+        data["executable"] = ["martyrdom-alpha"]
         manifest.write_text(json.dumps(data))
         with self.assertRaisesRegex(package.PackagingError, "duplicate/colliding"):
             self.stage()
-        data["executable"] = ["postmortem-api"]
+        data["executable"] = ["martyrdom-api"]
         manifest.write_text(json.dumps(data))
         with self.assertRaisesRegex(package.PackagingError, "not a technique worker"):
             self.stage()
@@ -226,14 +226,14 @@ class NativePackagingTests(unittest.TestCase):
         result = self.stage(platform="windows", app=app)
         self.assertTrue(result["resource_audit_passed"])
         self.assertTrue((self.output / "martyrdom-desktop.exe").is_file())
-        self.assertTrue((self.output / "postmortem-alpha.exe").is_file())
+        self.assertTrue((self.output / "martyrdom-alpha.exe").is_file())
         self.assertTrue((self.output / "techniques/beta/technique.json").is_file())
 
     def test_macos_minimal_app_layout_not_signature(self):
         app = self.output.parent / "Martyrdom.app"
         result = self.stage(platform="macos", output=app)
         self.assertTrue(result["resource_audit_passed"])
-        self.assertTrue((app / "Contents/MacOS/postmortem-beta").is_file())
+        self.assertTrue((app / "Contents/MacOS/martyrdom-beta").is_file())
         self.assertTrue((app / "Contents/Resources/techniques/alpha/technique.json").is_file())
         info = plistlib.loads((app / "Contents/Info.plist").read_bytes())
         self.assertEqual(info["CFBundleExecutable"], "martyrdom-desktop")
@@ -275,11 +275,11 @@ class NativePackagingTests(unittest.TestCase):
 
     def test_full_count_production_stage_rejects_wrong_machine_without_publishing(self):
         for index in range(package.EXPECTED_WORKERS - 2):
-            self.add_resource(f"worker-{index:02d}", f"postmortem-worker-{index:02d}")
+            self.add_resource(f"worker-{index:02d}", f"martyrdom-worker-{index:02d}")
         self.app.write_bytes(binary_header("linux"))
         for worker in self.workers.iterdir():
             worker.write_bytes(binary_header("linux"))
-        wrong = self.workers / "postmortem-beta"
+        wrong = self.workers / "martyrdom-beta"
         wrong.write_bytes(binary_header("linux", "aarch64"))
         with self.assertRaisesRegex(package.PackagingError, "architecture mismatch"):
             package.stage(self.app, self.catalog, self.workers, self.output, "linux")

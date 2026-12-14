@@ -1,4 +1,4 @@
-use postmortem_macos_system::{Artifact, CollectingSink, InputMessage, ParseConfig, PluginError, parse_input};
+use martyrdom_macos_system::{Artifact, CollectingSink, InputMessage, ParseConfig, PluginError, parse_input};
 use serde_json::{Map, json};
 use std::sync::atomic::AtomicBool;
 

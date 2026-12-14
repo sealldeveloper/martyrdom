@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.windows.devices",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.devices",
   "name": "Windows Devices and Networks",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-windows-devices"],
+  "executable": ["martyrdom-windows-devices"],
   "mode": "file",
   "selectors": [
     {"basename":"SYSTEM","pathContains":"Windows/System32/config/","caseSensitive":false,"maximumBytes":1073741824},

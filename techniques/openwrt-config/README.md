@@ -1,7 +1,7 @@
 # OpenWrt configuration and opkg forensics
 
-`org.postmortem.linux.openwrt` is an opt-in file-mode JSONL worker. It uses the
-independent `crates/postmortem-uci` grammar, not OpenWrt/libuci code. First-party
+`org.martyrdom.linux.openwrt` is an opt-in file-mode JSONL worker. It uses the
+independent `crates/martyrdom-uci` grammar, not OpenWrt/libuci code. First-party
 UCI parser source was consulted for syntax only; no upstream source was copied.
 It executes no commands and makes no network requests or companion-file reads.
 
@@ -64,7 +64,7 @@ authentication success, effective policy, package execution or installation path
 
 ```sh
 cargo test --manifest-path techniques/openwrt-config/Cargo.toml
-cargo test --manifest-path crates/postmortem-uci/Cargo.toml
+cargo test --manifest-path crates/martyrdom-uci/Cargo.toml
 cargo build --manifest-path techniques/openwrt-config/Cargo.toml
 python3 techniques/openwrt-config/scripts/generate_schemas.py
 # Python jsonschema is required; never prints or saves evidence contents.

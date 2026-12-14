@@ -168,7 +168,7 @@ def validate(binary, path, fixture_spans=None):
 
         def write():
             try:
-                commands = [dict(type='start', protocol='postmortem.plugin/v1', run_id='policy-validation', config={'maxInputBytes': MAX_INPUT}),
+                commands = [dict(type='start', protocol='martyrdom.plugin/v1', run_id='policy-validation', config={'maxInputBytes': MAX_INPUT}),
                             dict(type='input', input_id='policy-validation', object_id='policy-source', staged_path=str(path), companions=[],
                                  metadata={'basename': 'notification_policy.xml', 'source_path': 'data/system/notification_policy.xml'}),
                             dict(type='finish')]
@@ -297,18 +297,18 @@ def validate(binary, path, fixture_spans=None):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--binary', type=Path, default=ROOT / 'target/debug/postmortem-android-analyzer')
+    parser.add_argument('--binary', type=Path, default=ROOT / 'target/debug/martyrdom-android-analyzer')
     parser.add_argument('--corpus', type=Path)
     args = parser.parse_args()
     jsonschema.Draft202012Validator.check_schema(SCHEMA)
     manifest = json.loads((ROOT / 'technique.json').read_text())
     jsonschema.Draft202012Validator(json.loads((ROOT.parent / 'manifest.schema.json').read_text())).validate(manifest)
-    assert manifest['id'] == 'org.postmortem.android.core'
+    assert manifest['id'] == 'org.martyrdom.android.core'
     policy_selectors = [s for s in manifest['selectors'] if s.get('basename') == 'notification_policy.xml']
     assert len(policy_selectors) == 2 and all(s['maximumBytes'] == MAX_INPUT for s in policy_selectors)
     assert 'mobile.notification_policy' in manifest['outputs']
     data, spans = synthetic()
-    with tempfile.TemporaryDirectory(prefix='postmortem-policy-fixture-') as folder:
+    with tempfile.TemporaryDirectory(prefix='martyrdom-policy-fixture-') as folder:
         path = Path(folder) / 'notification_policy.xml'
         path.write_bytes(data)
         fixture = validate(args.binary, path, spans)

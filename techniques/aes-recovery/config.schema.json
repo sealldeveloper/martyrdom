@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.invalid/schemas/aes-recovery-config.json",
+  "$id": "https://martyrdom.invalid/schemas/aes-recovery-config.json",
   "title": "AES recovery worker configuration",
   "type": "object",
   "additionalProperties": false,

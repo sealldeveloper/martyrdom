@@ -4,7 +4,7 @@ use serde_json::Value;
 #[test]
 fn manifest_declares_exact_bounded_contract() {
     let manifest: Value = serde_json::from_slice(&std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("technique.json")).unwrap()).unwrap();
-    assert_eq!(manifest["id"], "org.postmortem.linux.journal");
+    assert_eq!(manifest["id"], "org.martyrdom.linux.journal");
     assert_eq!(manifest["mode"], "file");
     assert_eq!(manifest["network"], false);
     let outputs = manifest["outputs"].as_array().unwrap().iter().map(|value| value.as_str().unwrap()).collect::<BTreeSet<_>>();

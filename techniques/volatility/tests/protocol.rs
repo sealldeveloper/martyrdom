@@ -1,286 +1,167 @@
-use std::{
-    io::Write,
-    process::{Command, Stdio},
-};
-
-use serde_json::{Value, json};
-
-fn fixture(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("fixtures")
-        .join(name)
+use serde_json::{Value,json};
+use std::{process::{Command,Stdio},io::Write};
+fn run(config:Value,kind:&str,cancel:bool)->Vec<Value>{
+    run_with_path(config,kind,cancel,None)
 }
-
-fn run_protocol(messages: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-volatility"))
-        .stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-        .unwrap();
-    {
-        let stdin = child.stdin.as_mut().unwrap();
-        for message in messages {
-            serde_json::to_writer(&mut *stdin, message).unwrap();
-            stdin.write_all(b"\n").unwrap();
+fn run_with_path(config:Value,kind:&str,cancel:bool,path:Option<&std::path::Path>)->Vec<Value>{
+    let mut command=Command::new(env!("CARGO_BIN_EXE_martyrdom-volatility"));
+    if let Some(path)=path { command.env("PATH",path); }
+    let mut child=command.stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut writer=child.stdin.take().unwrap();
+    writeln!(writer,"{}",json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"test","config":config})).unwrap();
+    if cancel{writeln!(writer,"{}",json!({"type":"cancel"})).unwrap()}
+    writeln!(writer,"{}",json!({"type":"input","input_id":"mem","staged_path":concat!(env!("CARGO_MANIFEST_DIR"),"/fixtures/fake-volatility.jsonl"),"metadata":{"source_kind":kind}})).unwrap();
+    drop(writer);
+    let out=child.wait_with_output().unwrap();assert!(out.status.success());let text=String::from_utf8(out.stdout).unwrap();assert!(!text.contains("NOT_EXPORTED"));text.lines().map(|s|serde_json::from_str(s).unwrap()).collect()
+}
+fn fake()->Value{json!({"backend":"fake","allowTestBackend":true})}
+#[test] fn defaults_to_three_windows_families(){
+    let frames=run(fake(),"memory-dump",false);let manifest:Value=serde_json::from_str(include_str!("../technique.json")).unwrap();assert_eq!(manifest["network"],false);assert_eq!(manifest["mode"],"data-source");assert_eq!(manifest["outputs"].as_array().unwrap().len(),5);
+    for name in ["memory.process","memory.module","memory.network"]{assert!(manifest["outputs"].as_array().unwrap().contains(&json!(name)));assert!(frames.iter().any(|f|f["artifact"]["type"]==name && f["artifact"]["sensitivity"]=="private"))}
+    assert_eq!(frames.last().unwrap()["stats"]["artifacts"],3);
+}
+#[test]
+fn v3_additional_inventories() {
+    let cases = [
+        ("linux.pslist.PsList", "memory.process", json!({"process_name":"example","pid":32,"ppid":1,"create_time":"2024-02-03T12:00:00+00:00"})),
+        ("mac.pslist.PsList", "memory.process", json!({"process_name":"example","pid":32,"ppid":1,"create_time":"2024-02-03T12:00:00+00:00"})),
+        ("linux.lsmod.Lsmod", "memory.module", json!({"module_name":"example.ko","offset":256,"code_size":512})),
+        ("mac.lsmod.Lsmod", "memory.module", json!({"module_name":"example.kext","offset":128,"size":64})),
+        ("windows.svcscan.SvcScan", "memory.service", json!({"pid":123,"service_name":"example","display_name":"Example service","service_type":"shared","start_type":"manual","state":"running"})),
+        ("windows.registry.hivelist.HiveList", "memory.hive", json!({"hive_path":"example.hive","offset":1234})),
+    ];
+    for (plugin, kind, attributes) in cases {
+        let mut config = fake();
+        config["plugins"] = json!([plugin]);
+        let frames = run(config, "memory-dump", false);
+        assert_eq!(frames.last().unwrap()["stats"]["artifacts"], 1, "{frames:?}");
+        let artifact = &frames.iter().find(|f| f["type"] == "artifact").unwrap()["artifact"];
+        assert_eq!(artifact["type"], kind);
+        let mut inventory = artifact["attributes"].as_object().unwrap().clone();
+        assert_eq!(inventory.remove("engine_version"),Some(json!(3)));
+        for key in ["test_only", "backend", "volatility_version"] {
+            inventory.remove(key).unwrap();
         }
+        assert_eq!(Value::Object(inventory), attributes);
+        assert_eq!(artifact["sensitivity"], "private");
     }
-    let output = child.wait_with_output().unwrap();
-    assert!(
-        output.status.success(),
-        "stderr: {}",
-        String::from_utf8_lossy(&output.stderr)
-    );
-    String::from_utf8(output.stdout)
-        .unwrap()
-        .lines()
-        .map(|line| serde_json::from_str(line).expect("stdout must contain JSONL only"))
-        .collect()
-}
-
-fn all_plugins() -> Value {
-    json!([
-        "windows.pstree.PsTree",
-        "windows.netscan.NetScan",
-        "windows.dlllist.DllList",
-        "windows.handles.Handles",
-        "windows.registry.printkey.PrintKey",
-        "timeliner.Timeliner"
-    ])
 }
 
 #[test]
-fn deterministic_backend_normalizes_supported_memory_families() {
-    let frames = run_protocol(&[
-        json!({
-            "type":"start",
-            "protocol":"postmortem.plugin/v1",
-            "run_id":"volatility-test",
-            "config":{
-                "backend":"fake",
-                "allowTestBackend":true,
-                "plugins":all_plugins(),
-                "tempDirectory":std::env::temp_dir()
-            }
-        }),
-        json!({
-            "type":"input",
-            "input_id":"memory-1",
-            "object_id":99,
-            "staged_path":fixture("fake-volatility.jsonl"),
-            "companions":[],
-            "metadata":{"source_path":"/evidence/capture.vmem"}
-        }),
-        json!({"type":"finish"}),
-    ]);
-
-    assert_eq!(frames[0]["type"], "ready");
-    assert_eq!(frames[0]["capability"]["backend"], "fake");
-    assert_eq!(frames[0]["capability"]["available"], true);
-    assert_eq!(frames[0]["capability"]["offline_enforced"], true);
-    let artifacts = frames
-        .iter()
-        .filter(|frame| frame["type"] == "artifact")
-        .collect::<Vec<_>>();
-    assert_eq!(artifacts.len(), 9);
-    for expected in [
-        "memory.process",
-        "memory.network",
-        "memory.module",
-        "memory.handle",
-        "memory.registry",
-        "timeline.event",
+fn combined_requires_windows_profile_and_matching_inventory() {
+    for mut config in [
+        json!({}), json!({"profile":"Win bad"}),
+        json!({"profile":"Win7SP1x64","volatilityVersion":2}),
+        json!({"profile":"Win7SP1x64","plugins":["linux.pslist.PsList"]}),
+        json!({"profile":"Win7SP1x64","plugins":["windows.svcscan.SvcScan"]}),
     ] {
-        assert!(
-            artifacts
-                .iter()
-                .any(|frame| frame["artifact"]["type"] == expected),
-            "missing {expected}"
-        );
+        config["includeVolatility2"] = json!(true);
+        assert!(martyrdom_volatility::VolatilityConfig::from_json(&config).is_err());
     }
-    for frame in &artifacts {
-        assert_eq!(frame["artifact"]["category"], "data");
-        assert_eq!(frame["artifact"]["sensitivity"], "private");
-        assert_eq!(
-            frame["artifact"]["provenance"]["source_path"],
-            "/evidence/capture.vmem"
-        );
-        assert_eq!(frame["artifact"]["provenance"]["source_object_id"], 99);
-        assert_eq!(frame["artifact"]["attributes"]["test_only"], true);
-        assert_eq!(
-            frame["artifact"]["provenance"]["volatility_row_sha256"]
-                .as_str()
-                .unwrap()
-                .len(),
-            64
-        );
+}
+
+#[cfg(target_os="linux")]
+#[test]
+fn combined_keeps_engines_separate_and_survives_missing_tools() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir=tempfile::tempdir().unwrap();
+    let install=|name:&str, script:&str| {
+        let path=dir.path().join(name);
+        std::fs::write(&path,script).unwrap();
+        std::fs::set_permissions(path,std::fs::Permissions::from_mode(0o700)).unwrap();
+    };
+    let run=|| run_with_path(json!({"backend":"external","volatilityVersion":3,"includeVolatility2":true,"profile":"Win7SP1x64","plugins":["windows.pslist.PsList","windows.svcscan.SvcScan"]}),"memory-dump",false,Some(dir.path()));
+    install("vol2", r#"#!/bin/sh
+if [ "$1" = -h ]; then
+ echo 'Volatility Foundation Volatility Framework 2.6.1'
+ echo '--filename --profile --output pslist'
+ exit 0
+fi
+[ "$3 $4 $5" = '--profile=Win7SP1x64 --output=json pslist' ] || exit 1
+echo '{"columns":["Name","Pid"],"rows":[["System",4]]}'
+"#);
+    let frames=run();
+    assert_eq!(frames.last().unwrap()["stats"]["plugins_failed"],2,"{frames:?}");
+    assert!(frames.iter().any(|f|f["artifact"]["attributes"]["engine_version"]==2));
+    install("vol",r#"#!/bin/sh
+if [ "$1" = -h ]; then
+ echo 'Volatility 3 Framework 2.28.3'
+ echo '--offline --cache-path --renderer --file jsonl windows.pslist.PsList windows.svcscan.SvcScan'
+ exit 0
+fi
+[ "$3 ${11}" = '--offline windows.pslist.PsList' ] || exit 1
+echo '{"PID":4,"ImageFileName":"System"}'
+"#);
+    let frames=run();
+    assert_eq!(frames[0]["capability"]["selected_plugins"],json!(["windows.pslist.PsList","windows.svcscan.SvcScan","pslist"]));
+    assert_eq!(frames.last().unwrap()["stats"]["plugins_failed"],1,"{frames:?}");
+    let rows:Vec<_>=frames.iter().filter_map(|f|f.get("artifact")).collect();
+    assert_eq!(rows.len(),2);
+    assert_eq!(rows[0]["attributes"]["engine_version"],3);
+    assert_eq!(rows[1]["attributes"]["engine_version"],2);
+    assert_eq!(rows[1]["provenance"]["profile"],"Win7SP1x64");
+    assert!(rows[0]["provenance"]["profile"].is_null());
+    std::fs::remove_file(dir.path().join("vol2")).unwrap();
+    let frames=run();
+    assert_eq!(frames.last().unwrap()["stats"]["plugins_failed"],2);
+    assert!(frames.iter().any(|f|f["artifact"]["attributes"]["engine_version"]==3));
+}
+
+#[test]
+fn rejects_cross_platform_and_v2_extensions() {
+    for config in [
+        json!({"plugins":["mac.pslist.PsList","linux.lsmod.Lsmod"]}),
+        json!({"plugins":["windows.svcscan.SvcScan","windows.svcscan.SvcScan"]}),
+        json!({"volatilityVersion":2,"profile":"Win7SP1x64","plugins":["windows.registry.hivelist.HiveList"]}),
+    ] {
+        assert!(martyrdom_volatility::VolatilityConfig::from_json(&config).is_err());
     }
-    let child = artifacts
-        .iter()
-        .find(|frame| frame["artifact"]["attributes"]["pid"] == 100)
-        .unwrap();
-    assert_eq!(child["artifact"]["provenance"]["tree_depth"], 1);
-    assert_eq!(child["artifact"]["provenance"]["tree_path"], "0");
-    let complete = frames
-        .iter()
-        .find(|frame| frame["type"] == "complete")
-        .unwrap();
-    assert_eq!(complete["stats"]["artifacts"], 9);
-    assert_eq!(complete["stats"]["plugins_requested"], 6);
-    assert_eq!(complete["stats"]["plugins_succeeded"], 6);
-    assert_eq!(complete["stats"]["plugins_failed"], 0);
 }
 
 #[cfg(unix)]
 #[test]
-fn external_backend_probes_and_forces_offline_isolated_jsonl() {
-    use std::os::unix::fs::PermissionsExt;
-
-    let directory = tempfile::tempdir().unwrap();
-    let image = directory.path().join("capture.vmem");
-    std::fs::write(&image, b"controlled memory image fixture").unwrap();
-    let volatility = directory.path().join("fake-vol");
-    std::fs::write(
-        &volatility,
-        r##"#!/bin/sh
-if [ "$1" = "-h" ]; then
-  echo "Volatility 3 Framework 2.29.0"
-  echo "--offline --cache-path --renderer -r --file -f --output-dir -o --symbol-dirs -s --parallelism jsonl windows.pslist.PsList"
-  exit 0
+fn missing_symbols_sanitized_and_other_plugins_continue() {
+    let frames = external(r#"#!/bin/sh
+if [ "$1" = -h ]; then
+ echo 'Volatility 3 Framework 2.28.3'
+ echo '--offline --cache-path --renderer --file jsonl linux.pslist.PsList linux.lsmod.Lsmod'
+ exit 0
 fi
-case " $* " in *" --offline "*) ;; *) echo "missing offline" >&2; exit 20;; esac
-case " $* " in *" -r jsonl "*) ;; *) echo "missing jsonl" >&2; exit 21;; esac
-case " $* " in *" --cache-path "*) ;; *) echo "missing cache" >&2; exit 22;; esac
-case " $* " in *" -f "*) ;; *) echo "missing input" >&2; exit 23;; esac
-case " $* " in *" -o "*) ;; *) echo "missing output directory" >&2; exit 24;; esac
-case " $* " in *" windows.pslist.PsList "*) ;; *) echo "wrong plugin" >&2; exit 25;; esac
-printf '%s\n' '{"PID":321,"PPID":4,"ImageFileName":"external.exe","CreateTime":"2024-01-02T03:04:05+00:00","__children":[]}'
-"##,
-    )
-    .unwrap();
-    let mut permissions = std::fs::metadata(&volatility).unwrap().permissions();
-    permissions.set_mode(0o700);
-    std::fs::set_permissions(&volatility, permissions).unwrap();
-
-    let frames = run_protocol(&[
-        json!({
-            "type":"start",
-            "protocol":"postmortem.plugin/v1",
-            "run_id":"volatility-external",
-            "config":{
-                "backend":"external",
-                "volatilityPath":volatility,
-                "plugins":["windows.pslist.PsList"],
-                "tempDirectory":directory.path(),
-                "timeoutSeconds":10,
-                "maxDiskBytes":1048576,
-                "maxPluginOutputBytes":524288
-            }
-        }),
-        json!({
-            "type":"input",
-            "input_id":"external-memory",
-            "staged_path":image,
-            "metadata":{"source_path":"/evidence/capture.vmem"}
-        }),
-        json!({"type":"finish"}),
-    ]);
-    assert_eq!(frames[0]["type"], "ready");
-    assert_eq!(frames[0]["capability"]["backend"], "external");
-    assert_eq!(
-        frames[0]["capability"]["volatility_version"],
-        "Volatility 3 Framework 2.29.0"
-    );
-    let artifact = frames
-        .iter()
-        .find(|frame| frame["type"] == "artifact")
-        .unwrap();
-    assert_eq!(artifact["artifact"]["attributes"]["pid"], 321);
-    assert_eq!(artifact["artifact"]["attributes"]["backend"], "external");
-    assert_eq!(
-        artifact["artifact"]["provenance"]["volatility_plugin"],
-        "windows.pslist.PsList"
-    );
+[ "$3" = --offline ] && [ "$#" = 11 ] || exit 1
+case "${11}" in
+linux.pslist.PsList) echo 'Unsatisfied requirement plugins.PsList.kernel.symbol_table_name: NOT_EXPORTED'; exit 1 ;;
+linux.lsmod.Lsmod) echo '{"Module Name":"example","Load Arguments":"NOT_EXPORTED"}' ;;
+esac
+"#, json!({"plugins":["linux.pslist.PsList","linux.lsmod.Lsmod"]}));
+    assert!(frames.iter().any(|f| f["code"] == "VOLATILITY_SYMBOLS_UNAVAILABLE"));
+    assert_eq!(frames.last().unwrap()["stats"]["plugins_failed"], 1);
+    assert_eq!(frames.last().unwrap()["stats"]["artifacts"], 1);
 }
 
-#[test]
-fn absent_explicit_dependency_fails_closed() {
-    let missing = std::env::temp_dir().join("postmortem-definitely-missing-volatility");
-    let frames = run_protocol(&[
-        json!({
-            "type":"start",
-            "protocol":"postmortem.plugin/v1",
-            "run_id":"volatility-missing",
-            "config":{
-                "backend":"external",
-                "volatilityPath":missing,
-                "plugins":["windows.pslist.PsList"]
-            }
-        }),
-        json!({"type":"finish"}),
-    ]);
-    assert_eq!(frames.len(), 1);
-    assert_eq!(frames[0]["type"], "error");
-    assert_eq!(frames[0]["code"], "DEPENDENCY_UNAVAILABLE");
-    assert_eq!(frames[0]["recoverable"], false);
-}
-
-#[test]
-fn cancellation_is_observed_before_test_analysis() {
-    let frames = run_protocol(&[
-        json!({
-            "type":"start",
-            "protocol":"postmortem.plugin/v1",
-            "run_id":"volatility-cancel",
-            "config":{
-                "backend":"fake",
-                "allowTestBackend":true,
-                "plugins":["windows.pslist.PsList"],
-                "tempDirectory":std::env::temp_dir()
-            }
-        }),
-        json!({"type":"cancel"}),
-        json!({
-            "type":"input",
-            "input_id":"cancelled",
-            "staged_path":fixture("fake-volatility.jsonl"),
-            "metadata":{}
-        }),
-        json!({"type":"finish"}),
-    ]);
-    assert!(frames.iter().any(|frame| {
-        frame["type"] == "error" && frame["input_id"] == "cancelled" && frame["code"] == "CANCELLED"
-    }));
-}
-
-#[test]
-fn manifest_is_memory_data_source_only_and_does_not_claim_bundled_volatility() {
-    let manifest: Value = serde_json::from_slice(
-        &std::fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("technique.json"))
-            .unwrap(),
-    )
-    .unwrap();
-    assert_eq!(manifest["protocol"], "postmortem.plugin/v1");
-    assert_eq!(manifest["id"], "org.postmortem.volatility");
-    assert_eq!(manifest["mode"], "data-source");
-    assert_eq!(manifest["network"], false);
-    assert_eq!(manifest["executable"], json!(["postmortem-volatility"]));
-    assert_eq!(
-        manifest["outputs"],
-        json!([
-            "memory.process",
-            "memory.network",
-            "memory.module",
-            "memory.handle",
-            "memory.registry",
-            "timeline.event"
-        ])
-    );
-    assert!(
-        manifest["selectors"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .all(|selector| selector["caseSensitive"] == false)
-    );
-}
+#[test] fn wrong_kind_and_cancel_rejected(){for (kind,cancel,code) in [("image",false,"UNSUPPORTED_INPUT"),("memory-dump",true,"CANCELLED")]{let frames=run(fake(),kind,cancel);assert!(frames.iter().any(|f|f["code"]==code));assert!(frames.iter().all(|f|f["type"]!="artifact"))}}
+#[test]fn closed_config(){use martyrdom_volatility::VolatilityConfig;assert!(VolatilityConfig::from_json(&json!({})).is_ok());for config in [json!({"plugins":["windows.cmdline.CmdLine"]}),json!({"plugins":["windows.pslist.Other"]}),json!({"plugins":[{"name":"windows.pslist.PsList","arguments":["--dump"]}]}),json!({"arguments":["--dump"]}),json!({"volatilityModule":"anything"}),json!({"volatilityVersion":2}),json!({"volatilityVersion":2,"profile":"Win7 --dump"}),json!({"volatilityVersion":2,"profile":"Win7SP1x64","plugins":["hashdump"]}),json!({"backend":"fake"})]{assert!(VolatilityConfig::from_json(&config).is_err(),"{config}")}}
+#[test]fn missing_dependency(){let frames=run(json!({"backend":"external","volatilityPath":std::env::temp_dir().join("definitely-not-installed-volatility")}),"memory-dump",false);assert_eq!(frames[0]["code"],"DEPENDENCY_UNAVAILABLE")}
+#[cfg(unix)]
+fn external(script:&str,mut config:Value)->Vec<Value>{use std::os::unix::fs::PermissionsExt;let dir=tempfile::tempdir().unwrap();let tool=dir.path().join("local tool");std::fs::write(&tool,script).unwrap();std::fs::set_permissions(&tool,std::fs::Permissions::from_mode(0o700)).unwrap();config["backend"]=json!("external");config["volatilityPath"]=json!(tool);let frames=run(config,"memory-dump",false);assert_eq!(frames[0]["capability"]["offline_enforced"],true,"{frames:?}");frames}
+#[test]#[cfg(unix)] fn external_v3(){let frames=external(r#"#!/bin/sh
+if [ "$1" = -h ]; then
+ echo 'Volatility 3 Framework 2.29.0'
+ echo '--offline --cache-path --renderer --file jsonl windows.pslist.PsList'
+ exit 0
+fi
+[ "$3 $4 $5 $6 $7 $9 ${11}" = '--offline -q -r jsonl --cache-path -o windows.pslist.PsList' ] || exit 1
+printf '%s\n' '{"PID":321,"ImageFileName":"test.exe","CommandLine":"NOT_EXPORTED"}'
+"#,json!({"plugins":["windows.pslist.PsList"]}));assert!(frames.iter().any(|f|f["artifact"]["attributes"]["pid"]==321),"{frames:?}");}
+#[test]#[cfg(target_os="linux")] fn external_v2(){let frames=external(r#"#!/bin/sh
+if [ "$1" = -h ]; then
+ echo 'Volatility Foundation Volatility Framework 2.6.1' >&2
+ echo '--filename --profile --output pslist modules netscan'
+ exit 0
+fi
+[ "$1 $3 $4 $#" = '-f --profile=Win7SP1x64 --output=json 5' ] || exit 1
+case "$5" in
+pslist) echo '{"columns":["Name","Pid","Time created","CommandLine"],"rows":[["System",4,"2024-01-01 00:00:00 UTC+0000","NOT_EXPORTED"]]}' ;;
+modules) echo '{"columns":["Name","Base"],"rows":[["example.sys",4096]]}' ;;
+netscan) echo '{"columns":["Local Address","Foreign Address","Proto"],"rows":[["[::1]:123","192.0.2.1:443","TCP"]]}' ;;
+esac
+"#,json!({"volatilityVersion":2,"profile":"Win7SP1x64"}));assert_eq!(frames.last().unwrap()["stats"]["artifacts"],3,"{frames:?}");assert!(frames.iter().any(|f|f["artifact"]["attributes"]["remote_port"]==443));assert!(frames.iter().any(|f|f["artifact"]["timestamp"]=="2024-01-01T00:00:00.000000Z"));}

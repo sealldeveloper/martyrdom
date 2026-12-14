@@ -3,9 +3,9 @@ use serde_json::Value;
 #[test]
 fn manifest_contract_is_exact_and_path_aware() {
     let manifest: Value = serde_json::from_str(include_str!("../technique.json")).unwrap();
-    assert_eq!(manifest["protocol"], "postmortem.plugin/v1");
-    assert_eq!(manifest["id"], "org.postmortem.windows.usage");
-    assert_eq!(manifest["executable"][0], "postmortem-windows-usage");
+    assert_eq!(manifest["protocol"], "martyrdom.plugin/v1");
+    assert_eq!(manifest["id"], "org.martyrdom.windows.usage");
+    assert_eq!(manifest["executable"][0], "martyrdom-windows-usage");
     assert_eq!(manifest["network"], false);
     let outputs = manifest["outputs"].as_array().unwrap();
     let contract: Value = serde_json::from_str(include_str!("../expected/artifact-contract.json")).unwrap();

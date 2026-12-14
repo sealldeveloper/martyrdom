@@ -1,6 +1,6 @@
 # Android AppOps and application idle state
 
-`org.postmortem.android.appops` is a bounded, read-only Postmortem worker for Android framework operation-accounting evidence.
+`org.martyrdom.android.appops` is a bounded, read-only Martyrdom worker for Android framework operation-accounting evidence.
 
 ## Inputs
 

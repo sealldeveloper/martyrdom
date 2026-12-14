@@ -31,10 +31,10 @@ PY
 
 fixture="$(pwd)/fixtures/Calendar Cache"
 printf '%s\n' \
-  '{"type":"start","protocol":"postmortem.plugin/v1","run_id":"smoke","config":{}}' \
+  '{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"smoke","config":{}}' \
   "{\"type\":\"input\",\"input_id\":\"calendar\",\"staged_path\":\"$fixture\",\"metadata\":{\"source_path\":\"/Users/fixture/Library/Calendars/Calendar Cache\"}}" \
   '{"type":"finish"}' \
-  | target/release/postmortem-macos-pim \
+  | target/release/martyrdom-macos-pim \
   | python3 -c 'import json,sys; f=[json.loads(x) for x in sys.stdin if x.strip()]; assert sum(x.get("type")=="artifact" for x in f)==3; assert any(x.get("type")=="complete" for x in f)'
 
 live_root="${HOME}/Documents/CTFs/26-icc/an-apple-adventure/tmp/student/Library"
@@ -42,18 +42,18 @@ contacts="$live_root/Application Support/AddressBook/AddressBook-v22.abcddb"
 calendar="$live_root/Calendars/Calendar Cache"
 if [[ -f "$contacts" ]]; then
   printf '%s\n' \
-    '{"type":"start","protocol":"postmortem.plugin/v1","run_id":"live-contacts","config":{}}' \
+    '{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"live-contacts","config":{}}' \
     "{\"type\":\"input\",\"input_id\":\"contacts\",\"staged_path\":\"$contacts\",\"metadata\":{\"source_path\":\"/Users/student/Library/Application Support/AddressBook/AddressBook-v22.abcddb\"}}" \
     '{"type":"finish"}' \
-    | target/release/postmortem-macos-pim \
+    | target/release/martyrdom-macos-pim \
     | python3 -c 'import json,sys; f=[json.loads(x) for x in sys.stdin if x.strip()]; assert any(x.get("type")=="artifact" and x["artifact"]["type"]=="communications.contact" for x in f); assert any(x.get("type")=="complete" for x in f)'
 fi
 if [[ -f "$calendar" ]]; then
   printf '%s\n' \
-    '{"type":"start","protocol":"postmortem.plugin/v1","run_id":"live-calendar","config":{}}' \
+    '{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"live-calendar","config":{}}' \
     "{\"type\":\"input\",\"input_id\":\"calendar\",\"staged_path\":\"$calendar\",\"metadata\":{\"source_path\":\"/Users/student/Library/Calendars/Calendar Cache\"}}" \
     '{"type":"finish"}' \
-    | target/release/postmortem-macos-pim \
+    | target/release/martyrdom-macos-pim \
     | python3 -c 'import json,sys; f=[json.loads(x) for x in sys.stdin if x.strip()]; assert any(x.get("type")=="complete" for x in f); assert not any(x.get("type")=="error" for x in f)'
 fi
 

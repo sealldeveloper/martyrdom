@@ -3,7 +3,7 @@ use std::{fs::{self, File, OpenOptions}, io::{BufReader, Read, Seek, SeekFrom}, 
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 
-pub const ID: &str = "org.postmortem.ntfs.resident-recovery";
+pub const ID: &str = "org.martyrdom.ntfs.resident-recovery";
 pub const MAX_INPUT: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_RECORDS: u64 = 2_000_000;
 const MAX_FILES: usize = 256;

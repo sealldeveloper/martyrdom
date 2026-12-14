@@ -30,19 +30,19 @@ assert contract['outputs'] == manifest['outputs']
 PY
 fixture="$(pwd)/fixtures/SystemVersion.plist"
 printf '%s\n' \
-  '{"type":"start","protocol":"postmortem.plugin/v1","run_id":"smoke","config":{}}' \
+  '{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"smoke","config":{}}' \
   "{\"type\":\"input\",\"input_id\":\"system\",\"staged_path\":\"$fixture\",\"metadata\":{\"source_path\":\"/System/Library/CoreServices/SystemVersion.plist\"}}" \
   '{"type":"finish"}' \
-  | target/release/postmortem-macos-system \
+  | target/release/martyrdom-macos-system \
   | python3 -c 'import json,sys; f=[json.loads(x) for x in sys.stdin if x.strip()]; assert any(x.get("type")=="artifact" and x["artifact"]["type"]=="os.system_info" for x in f); assert any(x.get("type")=="complete" for x in f)'
 python3 - <<'PY'
 import json, pathlib, subprocess
 from jsonschema import Draft202012Validator
 root=pathlib.Path.cwd()
-frames=[{'type':'start','protocol':'postmortem.plugin/v1','run_id':'dock-smoke','config':{}},
+frames=[{'type':'start','protocol':'martyrdom.plugin/v1','run_id':'dock-smoke','config':{}},
         {'type':'input','input_id':'dock','staged_path':str(root/'fixtures/dock.plist'),'metadata':{'source_path':'/Users/fixture/Library/Preferences/com.apple.dock.plist'}},
         {'type':'finish'}]
-result=subprocess.run([str(root/'target/release/postmortem-macos-system')], input=''.join(json.dumps(f)+'\n' for f in frames), text=True, capture_output=True, check=True)
+result=subprocess.run([str(root/'target/release/martyrdom-macos-system')], input=''.join(json.dumps(f)+'\n' for f in frames), text=True, capture_output=True, check=True)
 frames=[json.loads(line) for line in result.stdout.splitlines() if line.strip()]
 artifacts=[f['artifact'] for f in frames if f.get('type')=='artifact']
 assert [a['type'] for a in artifacts].count('os.dock_item') == 3

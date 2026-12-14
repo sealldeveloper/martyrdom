@@ -1,224 +1,37 @@
-# Volatility 3 memory analysis adapter
+# Offline Volatility inventory
 
-`org.postmortem.volatility` is an isolated `postmortem.plugin/v1` adapter for an
-**external Volatility 3 installation**. It analyzes a coordinator-staged memory
-image with an explicitly selected set of non-dumping plugins and streams typed
-process, network, module, handle, registry, and timeline artifacts. This crate
-does not contain Volatility, its Python dependencies, or symbol packs.
+`org.martyrdom.volatility` accepts a single local regular file with an absolute `staged_path`, no companions and `metadata.source_kind` set to `memory-dump` in a `martyrdom.plugin/v1` input. The coordinator selects the source kind; the manifest's octet-stream selector does not authorize other kinds. The worker never downloads Volatility, profiles or symbols.
 
-## Autopsy 4.23 parity and deliberate differences
+## Start configuration
 
-Autopsy's experimental Volatility Data Source Processor adds a **Memory Image
-File** data source, lets the examiner choose a Volatility profile and plugins,
-saves each plugin's module output, and—when an associated disk image was
-previously ingested—attempts to create Interesting Item links to matching disk
-files. Ordinary ingest modules are not run on that memory-image source.
+- `{}` selects Volatility 3 with the three default Windows inventories (processes, modules and network). Install symbols locally. Example: `{"volatilityVersion":3,"symbolDirectories":["/opt/local/symbols"]}`.
+- `{"volatilityVersion":3,"includeVolatility2":true,"profile":"Win7SP1x64"}` runs both generations for Windows. Select v3 plugin names; at least one must have a v2 equivalent (pslist, modules or netscan). Services and hives stay v3-only. `volatilityPath`, `pythonPath` and `symbolDirectories` apply only to v3 in this mode; install `vol2` or `volatility2` separately. If one engine is unavailable or a plugin fails, check warnings for incomplete coverage. Global time, disk and row limits still apply to the combined run. Results are not merged: use numeric `attributes.engine_version` (2 or 3) to distinguish observations.
+- `{"volatilityVersion":2,"profile":"Win7SP1x64"}` requires an appropriate local Windows profile. Volatility 2 has no offline flag, so this backend requires Linux with seccomp support.
+- Automatic discovery searches next to the worker (`volatility/vol` or `volatility2/vol2`, corresponding `resources/` subdirectories and the worker directory), then absolute PATH entries. Volatility 2 looks for `vol2` or `volatility2`. A trusted operator can instead set an absolute `volatilityPath`, and optionally an absolute `pythonPath` to interpret that script. Only use trusted tools, Python environments, search paths and symbols. The desktop release workflow bundles the offline Volatility 3 inventory engine and Python runtime beside this worker. For local Linux x86_64 development, run `python3 apps/desktop/scripts/bundle_volatility.py linux x86_64 techniques/volatility/target/release` from the repository root after building the release worker. Volatility 2 remains external.
+- `backend` defaults to `auto`, reporting missing dependencies in `ready.capability`. `external` fails startup instead. `fake` requires `allowTestBackend:true` and reads only the synthetic JSONL fixture format for v3 tests.
+- Optional `plugins` is a nonempty array of unique exact strings from the selected version's column, for a single OS. For example: `{"plugins":["linux.pslist.PsList","linux.lsmod.Lsmod"]}`. No arbitrary arguments, Python module entry points, custom plugin directories or unknown configuration keys are accepted.
 
-This adapter preserves the important boundary: a memory image is analyzed as a
-data source, plugin selection is explicit, each plugin is independently
-identified in provenance, and a failed plugin does not erase successful plugin
-results. It targets current Volatility 3 rather than emulating Autopsy's older
-profile-oriented interface. Volatility 3 normally uses automagic plus symbol
-tables; local symbol directories replace the old profile selector.
+| Output | Volatility 3 | Volatility 2 |
+| --- | --- | --- |
+| `memory.process` | `windows.pslist.PsList` | `pslist` |
+| `memory.module` | `windows.modules.Modules` | `modules` |
+| `memory.network` | `windows.netscan.NetScan` | `netscan` |
+| `memory.service` | `windows.svcscan.SvcScan` | — |
+| `memory.hive` | `windows.registry.hivelist.HiveList` | — |
+| `memory.process` | `linux.pslist.PsList`, `mac.pslist.PsList` | — |
+| `memory.module` | `linux.lsmod.Lsmod`, `mac.lsmod.Lsmod` | — |
 
-Postmortem does not yet create Autopsy-style disk-file Interesting Item links.
-The normalized path/process/module fields and source object IDs are the stable
-inputs for a later correlation step. Raw per-plugin JSONL is temporary worker
-output and is deleted when the input completes; durable preservation of raw
-module output is also a coordinator integration gap.
+Service records include only name, display name, PID, start type, state and service type. Hive records include path and offset, not contents. Module offsets and code sizes are distinct from load addresses and full sizes. A Volatility 3 symbol requirement failure emits `VOLATILITY_SYMBOLS_UNAVAILABLE`; check the image format and OS before installing matching symbols locally. An unavailable translation layer can also prevent symbol resolution. The remaining selected inventories still run.
 
-Primary references:
+Only projected scalar inventory fields are published. No command lines, raw field maps, nested objects, diagnostic output or extracted files are returned. Artifacts are private and include plugin, renderer, record number and a hash of projected metadata. A failed inventory emits a warning without forwarding external stderr.
 
-- <https://sleuthkit.org/autopsy/docs/user-docs/4.23.0/volatility_dsp_page.html>
-- <https://volatility3.readthedocs.io/en/v2.28.0/vol-cli.html>
-- <https://volatility3.readthedocs.io/en/stable/basics.html>
-- <https://github.com/volatilityfoundation/volatility3>
-- <https://github.com/volatilityfoundation/volatility3/blob/develop/volatility3/cli/text_renderer.py>
+Volatility 3 runs with `--offline` and a temporary cache. On Linux a child process filter also blocks native socket creation for both generations, including help probes. This is not a sandbox for untrusted executables. The worker clears inherited tool configuration and uses a disposable home and work directory. Keep `tempDirectory` on trusted local storage. The v3 JSONL parser bounds each line (`maxRowBytes`, default 4 MiB); v2 `columns`/`rows` JSON is capped at 16 MiB per invocation. Other limits include `timeoutSeconds`, `probeTimeoutSeconds`, `maxInputBytes`, `maxPluginOutputBytes`, `maxDiskBytes` and `maxRows`.
 
-The adapter is Apache-2.0. An installed Volatility distribution is governed by
-the Volatility Software License and is not redistributed here.
+## Local verification
 
-## Dependency discovery and honest capability reporting
-
-At `start`, the worker validates configuration and probes one external CLI:
-
-1. `pythonPath` plus a fixed bootstrap that imports `volatilityModule` and calls
-   its `main()` entry point, when both are explicitly configured;
-2. `pythonPath volatilityPath`, for an explicitly configured `vol.py` script;
-3. an explicitly configured executable `volatilityPath`;
-4. `vol`, `vol.py`, `volatility3`, `volatility`, or `vol.exe` under
-   `volatility/`, `resources/volatility/`, or beside the worker; then
-5. the same executable names on `PATH`.
-
-The bounded `-h` probe captures the Volatility banner/version and verifies
-support for `--offline`, a private `--cache-path`, file input, JSONL rendering,
-local symbols when requested, and every selected plugin. In `auto` mode a
-missing dependency produces `ready` with `capability.available: false`; input
-then fails with `DEPENDENCY_UNAVAILABLE`. In `external` mode the start fails.
-The adapter never reports Volatility as available merely because this worker is
-installed.
-
-A Python module invocation is explicit because Python environments differ and
-not every package exposes the same module entry point. The current PyPI package
-normally installs the `vol` executable.
-
-## Configuration
-
-At least one plugin is mandatory:
-
-```json
-{
-  "backend": "external",
-  "volatilityPath": "/opt/volatility/bin/vol",
-  "plugins": [
-    "windows.pstree.PsTree",
-    "windows.netscan.NetScan",
-    {"name": "windows.registry.printkey.PrintKey", "arguments": ["--key", "Software\\Microsoft"]},
-    "timeliner.Timeliner"
-  ],
-  "symbolDirectories": ["/opt/volatility-symbols"],
-  "timeoutSeconds": 21600,
-  "probeTimeoutSeconds": 15,
-  "maxInputBytes": 8796093022208,
-  "maxDiskBytes": 17179869184,
-  "maxPluginOutputBytes": 2147483648,
-  "maxRows": 5000000,
-  "maxRowBytes": 4194304,
-  "maxTreeDepth": 256,
-  "tempDirectory": "/coordinator-controlled/plugin-temp"
-}
+```sh
+cargo build --offline --locked
+cargo test --offline --locked
 ```
 
-Supported plugin families are intentionally restricted:
-
-- process: `pslist`, `pstree`, and `psscan` implementations;
-- network: `netscan`, `netstat`, and `sockstat` implementations;
-- modules: `dlllist`, `modules`, `modscan`, and `lsmod` implementations;
-- handles/open files: `handles` and `lsof` implementations;
-- registry: the exact Windows `hivelist`, `hivescan`, `printkey`, and
-  `userassist` plugins; and
-- timeline: `timeliner.Timeliner`.
-
-Dumping, credential-dump, arbitrary custom-plugin, and executable-content
-plugins are not in this allowlist. Plugin arguments are passed as literal argv
-without a shell, but worker-controlled global options, dumping options, custom
-plugin/symbol paths, renderer, input, cache, output, config, and network-mode
-overrides are rejected.
-
-## Offline symbols and configuration isolation
-
-Every real invocation includes:
-
-```text
--q -r jsonl -f <staged-memory> --cache-path <private-cache> --offline
--o <private-generated-output> [--parallelism off] [-s <local-symbol-dirs>]
-<explicit-plugin> <validated-plugin-arguments>
-```
-
-`--offline` disables online JSON/ISF discovery, Windows symbol downloads, and
-Linux/macOS banner-repository searches. No symbol pack is downloaded or
-installed by this worker. Symbol directory paths must already exist and are
-canonicalized before use. Volatility's `HOME`, `USERPROFILE`,
-`XDG_CONFIG_HOME`, `APPDATA`, and `LOCALAPPDATA` point inside the private work
-directory, preventing ambient user configuration from adding plugin paths or
-changing online behavior. Proxy and Python injection environment variables are
-removed.
-
-Volatility may build its symbol cache inside the bounded private cache. Large
-symbol packs can make the first run slow; examiners should provision and verify
-them separately. The worker records the canonical symbol directories used, but
-the coordinator still needs a release-time symbol-pack hashing/inventory UI.
-
-## Normalized output
-
-| Artifact type | Typical source plugins | Canonical fields |
-|---|---|---|
-| `memory.process` | pslist, pstree, psscan | PID/PPID, name, offsets, counts, session, create/exit time, path, command line |
-| `memory.network` | netscan, netstat, sockstat | protocol, local/remote endpoint, state, PID/process, created time, offset |
-| `memory.module` | dlllist, modules, modscan, lsmod | PID/process, base, size, module name/path, offset |
-| `memory.handle` | handles, lsof | PID/process, handle, type, access, name/path, offset |
-| `memory.registry` | hivelist, hivescan, printkey, userassist | hive, key/value/type/data, last-write time, volatile flag |
-| `timeline.event` | timeliner | source plugin, description/path, one event for each present created/modified/accessed/changed timestamp |
-
-Every artifact includes:
-
-- the exact selected Volatility plugin and literal plugin arguments;
-- canonical evidence source path and source object ID;
-- JSONL output line, nested tree depth/path, renderer, and SHA-256 of the
-  plugin row after removing `__children`;
-- canonical symbol directories and observed Volatility version;
-- curated category fields plus a bounded `volatility_fields` copy of all row
-  columns; and
-- `sensitivity: "private"`.
-
-Volatility JSON/JSONL represents tree plugins with nested `__children` arrays.
-The worker iteratively flattens them, preserves their tree position, and caps
-depth and total rows. Volatility datetime values are normalized to UTC RFC 3339
-when parseable; raw values are retained.
-
-## Safety and resource behavior
-
-- Evidence must be a regular staged file; no evidence path is written.
-- Evidence bytes are parsed, never launched as code.
-- The external dependency is started without a shell and receives null stdin.
-- Custom Volatility plugin directories are not supported because Volatility
-  evaluates Python files found there.
-- Each plugin writes stdout to a bounded private JSONL file; stderr is drained
-  continuously and retained only up to 64 KiB for diagnostics.
-- Unix children receive their own process group so timeout/cancellation kills
-  spawned Python processes too.
-- One wall-clock deadline covers all selected plugins. Input size, per-plugin
-  JSONL size, work-directory disk use, row count, line size, tree depth, and
-  protocol output are bounded.
-- Plugin exit failures produce `VOLATILITY_PLUGIN_FAILED` warnings and later
-  plugins continue. Dependency, cancellation, deadline, and hard resource
-  failures stop the input honestly.
-- The per-input temporary directory, private config, cache, JSONL, and any
-  generated files are deleted on completion.
-- The manifest declares `network: false`; the coordinator should still enforce
-  OS-level network denial as defense in depth.
-
-## Deterministic test backend
-
-`backend: "fake"` reads the staged fixture envelope format:
-
-```json
-{"plugin":"windows.pslist.PsList","row":{"PID":4,"ImageFileName":"System","__children":[]}}
-```
-
-It is rejected unless `allowTestBackend: true` is also present, never selected
-as an automatic fallback, and marks every artifact `test_only: true`. It tests
-normalization and protocol behavior without installing Volatility or processing
-a real memory sample.
-
-## Build and verify
-
-```bash
-cargo test --all-targets
-cargo build --release --all-targets
-
-python3 - <<'PY'
-import json
-from jsonschema import Draft202012Validator
-schema = json.load(open('../manifest.schema.json'))
-manifest = json.load(open('technique.json'))
-Draft202012Validator(schema).validate(manifest)
-print('manifest valid')
-PY
-```
-
-## Native and integration gaps
-
-- Real Volatility execution needs a separately installed and licensed Volatility
-  3 CLI plus compatible local symbols; CI tests use fake executables only.
-- The coordinator does not yet expose Memory Image File setup, plugin selection,
-  symbol inventory, or this data-source technique in the Add Source workflow.
-- Current data-source staging must pass the complete memory image directly;
-  split acquisitions and swap layers are not yet modeled.
-- Raw module-output preservation and associated disk-image path correlation are
-  pending coordinator/storage work.
-- Volatility output schemas vary by OS/plugin/version. Bounded raw columns are
-  retained so mappings remain explainable, but real Windows/Linux/macOS corpus
-  validation is still required.
-- JSONL is appropriate for the first adapter. Very large results should later
-  negotiate Arrow batches without changing the logical artifact types.
+Protocol tests exercise disposable executable stand-ins, not real memory images.

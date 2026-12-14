@@ -1,8 +1,8 @@
 # Steganography indicators
 
-`org.postmortem.steganography` runs `postmortem-steganography` offline in file mode. It reads staged regular files up to 64 MiB and passes the same bytes to pixel, container, audio and marker checks. Selectors cover PNG, JPEG, GIF, TIFF, BMP, WebP, WAV, FLAC, AIFF, MP3, text, HTML, PDF and ZIP. Selection does not imply codec support: FLAC and MP3 samples are not decoded.
+`org.martyrdom.steganography` runs `martyrdom-steganography` offline in file mode. It reads staged regular files up to 64 MiB and passes the same bytes to pixel, container, audio and marker checks. Selectors cover PNG, JPEG, GIF, TIFF, BMP, WebP, WAV, FLAC, AIFF, MP3, text, HTML, PDF and ZIP. Selection does not imply codec support: FLAC and MP3 samples are not decoded.
 
-The `postmortem.plugin/v1` JSONL worker accepts `start`, successive `input` commands, then `finish`. It handles cancellation between files. Commands are limited to 1 MiB each and stdout to 32 MiB per process. Unreadable or oversized inputs receive a warning and completion without findings.
+The `martyrdom.plugin/v1` JSONL worker accepts `start`, successive `input` commands, then `finish`. It handles cancellation between files. Commands are limited to 1 MiB each and stdout to 32 MiB per process. Unreadable or oversized inputs receive a warning and completion without findings.
 
 Each `stego.indicator` records method, confidence, diagnostic reason, byte offset (null when unavailable), and `unresolved` status. Provenance includes the original source path when supplied, otherwise the input ID, plus object ID, size and parser version. No payloads are exported. See [artifact schema](schemas/stego.indicator.v1.json).
 

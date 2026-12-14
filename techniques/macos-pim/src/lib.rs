@@ -1,4 +1,4 @@
-//! Bounded, read-only macOS Contacts and Calendar parsing for Postmortem.
+//! Bounded, read-only macOS Contacts and Calendar parsing for Martyrdom.
 //!
 //! The parser recognizes Core Data SQLite stores by structure, copies the
 //! database and supplied WAL/SHM companions to an isolated temporary directory,

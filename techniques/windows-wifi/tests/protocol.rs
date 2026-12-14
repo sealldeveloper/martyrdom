@@ -2,7 +2,7 @@ use std::{io::Write, process::{Command, Stdio}};
 use serde_json::{Value, json};
 
 fn run(frames: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-windows-wifi"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-windows-wifi"))
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     for frame in frames { writeln!(stdin, "{frame}").unwrap(); }
@@ -19,7 +19,7 @@ fn protocol_roundtrip_never_emits_key_material_or_staging_path() {
     let path = dir.path().join("profile.xml");
     std::fs::write(&path, r#"<WLANProfile xmlns="http://www.microsoft.com/networking/WLAN/profile/v1"><name>Test</name><MSM><security><sharedKey><keyMaterial>SECRET_SENTINEL</keyMaterial></sharedKey></security></MSM></WLANProfile>"#).unwrap();
     let output = run(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"test","config":{"maxInputBytes":1048576}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"test","config":{"maxInputBytes":1048576}}),
         json!({"type":"input","input_id":"one","staged_path":path,"metadata":{"source_path":"evidence/profile.xml"}}),
         json!({"type":"finish"}),
     ]);
@@ -48,7 +48,7 @@ fn coordinator_input_limit_is_enforced_and_invalid_config_is_rejected() {
     let path = dir.path().join("profile.xml");
     std::fs::write(&path, "<WLANProfile/>").unwrap();
     let frames = run(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"small","config":{"maxInputBytes":1}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"small","config":{"maxInputBytes":1}}),
         json!({"type":"input","input_id":"one","staged_path":path,"metadata":{"source_path":"p.xml"}}),
         json!({"type":"finish"}),
     ]);
@@ -57,7 +57,7 @@ fn coordinator_input_limit_is_enforced_and_invalid_config_is_rejected() {
     assert!(!frames.iter().any(|frame| frame["type"] == "artifact"));
     for config in [json!({"maxInputBytes":0}), json!({"maxInputBytes":1048577}), json!({"maxInputBytes":"1"}), json!({"unknown":true})] {
         let frames = run(&[
-            json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"bad","config":config}),
+            json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"bad","config":config}),
             json!({"type":"finish"}),
         ]);
         assert_eq!(frames[0]["type"], "error");
@@ -68,7 +68,7 @@ fn coordinator_input_limit_is_enforced_and_invalid_config_is_rejected() {
 fn manifest_and_schema_are_local_and_consistent() {
     let manifest: Value = serde_json::from_str(include_str!("../technique.json")).unwrap();
     let schema: Value = serde_json::from_str(include_str!("../schemas/network.wifi_profile.v1.json")).unwrap();
-    assert_eq!(manifest["id"], "org.postmortem.windows.wifi");
+    assert_eq!(manifest["id"], "org.martyrdom.windows.wifi");
     assert_eq!(manifest["network"], false);
     assert_eq!(manifest["outputs"][0], schema["properties"]["type"]["const"]);
     assert_eq!(manifest["limits"]["maxOutputMb"], 8);

@@ -3,7 +3,7 @@ use std::{fs::{self, OpenOptions}, io::{self, BufRead, BufReader, BufWriter, Rea
 use serde::Deserialize;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use postmortem_ntfs_resident_recovery::{ID, MAX_INPUT, recover_path};
+use martyrdom_ntfs_resident_recovery::{ID, MAX_INPUT, recover_path};
 
 const MAX_FRAME: u64 = 64*1024;
 const MAX_OUTPUT: usize = 16*1024*1024;
@@ -33,7 +33,7 @@ fn config(value: &Value) -> Option<(PathBuf,u64)> {
     let limit=match map.get("maxInputBytes") { None=>MAX_INPUT,Some(v)=>v.as_u64()? };
     (limit>0&&limit<=MAX_INPUT).then_some((root,limit))
 }
-fn main() { if run().is_err() { eprintln!("postmortem-ntfs-resident-recovery: bounded recovery failed");std::process::exit(1); } }
+fn main() { if run().is_err() { eprintln!("martyrdom-ntfs-resident-recovery: bounded recovery failed");std::process::exit(1); } }
 fn run() -> io::Result<()> {
     let cancelled=Arc::new(AtomicBool::new(false));let reader_cancel=cancelled.clone();
     let (sender,receiver)=mpsc::sync_channel(16);
@@ -52,7 +52,7 @@ fn run() -> io::Result<()> {
     while let Ok(inbound)=receiver.recv() {
         match inbound {
             Inbound::Command(Command::Start{protocol,run_id:_,config:requested})=>{
-                active=if protocol=="postmortem.plugin/v1" {config(&requested)} else {None};
+                active=if protocol=="martyrdom.plugin/v1" {config(&requested)} else {None};
                 if active.is_some() {out.frame(json!({"type":"ready","plugin_version":env!("CARGO_PKG_VERSION"),"capabilities":{"derived_file":true}}))?;}
                 else {out.frame(json!({"type":"error","code":"INVALID_CONFIG","message":"valid private outputDirectory and bounded maxInputBytes required","recoverable":false}))?;}
             },
@@ -81,7 +81,7 @@ fn run() -> io::Result<()> {
                             let metadata=file.metadata();
                             out.frame(json!({"type":"artifact","input_id":input_id,"artifact":{
                                 "type":"file.resident_recovery","category":"file","sensitivity":"private","attributes":metadata,
-                                "provenance":{"source":source,"parser":ID,"parserVersion":"postmortem-ntfs-resident-recovery/1",
+                                "provenance":{"source":source,"parser":ID,"parserVersion":"martyrdom-ntfs-resident-recovery/1",
                                     "sourceSha256":result.source_sha256,"byteOffset":file.record_number*file.record_size as u64,"byteLength":file.record_size,"schemaVersion":"1"}}}))?;
                             out.frame(json!({"type":"derived_file","input_id":input_id,"path":path,"name":name,
                                 "relative_path":format!("{directory_name}/{name}"),"relationship":"recovered_resident_file",

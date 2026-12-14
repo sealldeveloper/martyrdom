@@ -1,10 +1,10 @@
 use std::{path::PathBuf, sync::atomic::AtomicBool};
-use postmortem_windows_wifi::audit_file;
+use martyrdom_windows_wifi::audit_file;
 
 #[test]
 fn validates_explicit_wifight_wlan_profiles_without_disclosing_keys() {
-    let Some(root) = std::env::var_os("POSTMORTEM_WIFI_PROFILE_ROOT") else {
-        eprintln!("not run: set POSTMORTEM_WIFI_PROFILE_ROOT to an original Interfaces directory");
+    let Some(root) = std::env::var_os("MARTYRDOM_WIFI_PROFILE_ROOT") else {
+        eprintln!("not run: set MARTYRDOM_WIFI_PROFILE_ROOT to an original Interfaces directory");
         return;
     };
     let root = PathBuf::from(root);

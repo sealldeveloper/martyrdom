@@ -20,11 +20,11 @@ fn manifest_declares_bounded_metadata_only_file_worker() {
     let manifest: Value = serde_json::from_slice(&std::fs::read(
         std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("technique.json")
     ).unwrap()).unwrap();
-    assert_eq!(manifest["protocol"], "postmortem.plugin/v1");
-    assert_eq!(manifest["id"], "org.postmortem.firmware.layout");
+    assert_eq!(manifest["protocol"], "martyrdom.plugin/v1");
+    assert_eq!(manifest["id"], "org.martyrdom.firmware.layout");
     assert_eq!(manifest["mode"], "file");
     assert_eq!(manifest["network"], false);
-    assert_eq!(manifest["executable"], json!(["postmortem-firmware-layout"]));
+    assert_eq!(manifest["executable"], json!(["martyrdom-firmware-layout"]));
     assert_eq!(manifest["outputs"], json!(["firmware.image", "firmware.partition", "storage.filesystem_signature"]));
     let selectors = manifest["selectors"].as_array().unwrap();
     assert!(!selectors.is_empty());

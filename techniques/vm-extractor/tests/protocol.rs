@@ -12,7 +12,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
 }
 
 fn run_protocol(messages: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-vm-extractor"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-vm-extractor"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -41,7 +41,7 @@ fn run_protocol(messages: &[Value]) -> Vec<Value> {
 #[test]
 fn speaks_protocol_and_emits_read_only_candidates() {
     let frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"run-1","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"run-1","config":{}}),
         json!({
             "type":"input",
             "input_id":"vm-1",
@@ -73,7 +73,7 @@ fn speaks_protocol_and_emits_read_only_candidates() {
 #[test]
 fn cancel_before_input_is_recoverable_and_completes() {
     let frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"cancel","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"cancel","config":{}}),
         json!({"type":"cancel"}),
         json!({
             "type":"input",

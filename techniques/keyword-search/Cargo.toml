@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-keyword-search"
+name = "martyrdom-keyword-search"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded in-line keyword-search ingest technique for Postmortem"
+description = "Bounded in-line keyword-search ingest technique for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_keyword_search"
+name = "martyrdom_keyword_search"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-keyword-search"
+name = "martyrdom-keyword-search"
 path = "src/main.rs"
 
 [dependencies]

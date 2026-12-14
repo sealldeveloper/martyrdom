@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-yara-analyzer"
+name = "martyrdom-yara-analyzer"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded, offline YARA-X analysis technique for Postmortem"
+description = "Bounded, offline YARA-X analysis technique for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_yara_analyzer"
+name = "martyrdom_yara_analyzer"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-yara-analyzer"
+name = "martyrdom-yara-analyzer"
 path = "src/main.rs"
 
 [dependencies]

@@ -8,13 +8,13 @@ use std::{
     thread,
 };
 
-use postmortem_data_source_integrity::{
+use martyrdom_data_source_integrity::{
     Artifact, ArtifactSink, InputMessage, IntegrityConfig, PluginError, Warning, analyze_input,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const PROTOCOL: &str = "postmortem.plugin/v1";
+const PROTOCOL: &str = "martyrdom.plugin/v1";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
 
@@ -50,7 +50,7 @@ enum Inbound {
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("postmortem-data-source-integrity: {error}");
+        eprintln!("martyrdom-data-source-integrity: {error}");
         std::process::exit(1);
     }
 }

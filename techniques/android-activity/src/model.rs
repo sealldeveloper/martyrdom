@@ -220,7 +220,7 @@ pub fn provenance(
         rowid,
         schema_version,
         json_pointer,
-        parser: "org.postmortem.android.activity".into(),
+        parser: "org.martyrdom.android.activity".into(),
         parser_version: PLUGIN_VERSION.into(),
     }
 }

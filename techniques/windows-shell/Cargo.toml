@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-windows-shell"
+name = "martyrdom-windows-shell"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded Windows shortcut, Jump List, and ShellBag parser for Postmortem"
+description = "Bounded Windows shortcut, Jump List, and ShellBag parser for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_windows_shell"
+name = "martyrdom_windows_shell"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-windows-shell"
+name = "martyrdom-windows-shell"
 path = "src/main.rs"
 
 [dependencies]

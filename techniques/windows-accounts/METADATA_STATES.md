@@ -146,7 +146,7 @@ requires separate explicit authorization/environment configuration.
 Parent acceptance, from this package (no private corpus):
 
 ```sh
-env -u POSTMORTEM_WINDOWS_REGISTRY_CORPUS cargo test --all-targets
+env -u MARTYRDOM_WINDOWS_REGISTRY_CORPUS cargo test --all-targets
 RUSTFLAGS='-D warnings' cargo check --all-targets
 cargo build --release --all-targets
 python3 ../../scripts/techniques.py validate windows-accounts

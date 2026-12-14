@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/mobile.application_usage/v1.json",
-  "title": "Postmortem mobile.application_usage artifact v1",
+  "$id": "https://martyrdom.local/schemas/mobile.application_usage/v1.json",
+  "title": "Martyrdom mobile.application_usage artifact v1",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -52,7 +52,7 @@
           "minLength": 1
         },
         "parser": {
-          "const": "org.postmortem.android.activity"
+          "const": "org.martyrdom.android.activity"
         },
         "parser_version": {
           "type": "string",

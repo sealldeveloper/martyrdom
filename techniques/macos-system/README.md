@@ -1,6 +1,6 @@
 # macOS System Analysis
 
-`org.postmortem.macos.system` is a bounded, offline `postmortem.plugin/v1`
+`org.martyrdom.macos.system` is a bounded, offline `martyrdom.plugin/v1`
 file worker for macOS operating-system evidence. It complements, rather than
 replaces, the browser, email, picture, Plaso, and recent-activity techniques.
 
@@ -76,8 +76,8 @@ with `includeShellCommands=false` for stricter privacy policy.
 
 ## Integration seams
 
-The API/catalog must package `postmortem-macos-system`, register
-`org.postmortem.macos.system`, and map every exact manifest output. The
+The API/catalog must package `martyrdom-macos-system`, register
+`org.martyrdom.macos.system`, and map every exact manifest output. The
 coordinator should:
 
 1. Preserve the original source path and object ID in input metadata.

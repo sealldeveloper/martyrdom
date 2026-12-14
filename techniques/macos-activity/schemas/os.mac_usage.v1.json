@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/os.mac_usage.v1.json",
+  "$id": "https://martyrdom.local/schemas/os.mac_usage.v1.json",
   "title": "os.mac_usage",
   "description": "Nonempty Notification Center or Screen Time row; available fields vary by table.",
   "type": "object",

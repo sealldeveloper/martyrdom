@@ -4,14 +4,14 @@ use std::{
     thread,
 };
 
-use postmortem_windows_security::{
+use martyrdom_windows_security::{
     Artifact, ArtifactSink, InputMessage, PLUGIN_VERSION, ParseConfig, PluginError, Warning,
     parse_input,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const PROTOCOL: &str = "postmortem.plugin/v1";
+const PROTOCOL: &str = "martyrdom.plugin/v1";
 const MAX_OUTPUT_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
@@ -33,7 +33,7 @@ enum Inbound { Command(Command), Invalid(String), End }
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("postmortem-windows-security: {error}");
+        eprintln!("martyrdom-windows-security: {error}");
         std::process::exit(1);
     }
 }

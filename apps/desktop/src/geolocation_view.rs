@@ -13,7 +13,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use eframe::egui::{self, Color32, Pos2, RichText, Sense, Stroke, Vec2};
-use postmortem_api::models::{ArtifactQuery, ArtifactRecord, Page};
+use martyrdom_api::models::{ArtifactQuery, ArtifactRecord, Page};
 use serde_json::{Map, Value};
 
 const PAGE_SIZE: u64 = 500;

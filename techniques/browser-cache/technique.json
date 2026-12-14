@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.browser.cache",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.browser.cache",
   "name": "Browser HTTP cache metadata",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-browser-cache"],
+  "executable": ["martyrdom-browser-cache"],
   "mode": "file",
   "selectors": [
     {

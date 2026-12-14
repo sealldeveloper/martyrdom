@@ -1,5 +1,5 @@
 [package]
-name = "postmortem-signal-artifacts"
+name = "martyrdom-signal-artifacts"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"

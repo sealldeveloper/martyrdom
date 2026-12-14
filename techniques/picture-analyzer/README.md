@@ -1,6 +1,6 @@
 # Picture Analyzer technique
 
-`postmortem-picture-analyzer` is a read-only `postmortem.plugin/v1` worker for bounded image-container and metadata analysis. It provides the core forensic behavior of Autopsy 4.23's Picture Analyzer/EXIF Parser while also handling curated XMP and IPTC-IIM fields that are commonly present in modern image evidence.
+`martyrdom-picture-analyzer` is a read-only `martyrdom.plugin/v1` worker for bounded image-container and metadata analysis. It provides the core forensic behavior of Autopsy 4.23's Picture Analyzer/EXIF Parser while also handling curated XMP and IPTC-IIM fields that are commonly present in modern image evidence.
 
 ## Evidence and outputs
 
@@ -66,7 +66,7 @@ Configuration keys accepted in the `start` frame are `maxInputBytes`, `maxXmpByt
 ## Protocol example
 
 ```jsonl
-{"type":"start","protocol":"postmortem.plugin/v1","run_id":"run-1","config":{}}
+{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"run-1","config":{}}
 {"type":"input","input_id":"photo-1","staged_path":"/controlled/staging/input","metadata":{"source_path":"Users/alice/Pictures/IMG_0001.HEIC","timezone_offset_minutes":600}}
 {"type":"finish"}
 ```

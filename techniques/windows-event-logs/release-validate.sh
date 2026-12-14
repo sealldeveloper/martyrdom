@@ -10,8 +10,8 @@ import pathlib
 import sys
 manifest = json.loads(pathlib.Path(sys.argv[1]).read_text())
 schema = json.loads(pathlib.Path(sys.argv[2]).read_text())
-assert manifest["protocol"] == "postmortem.plugin/v1"
-assert manifest["id"] == "org.postmortem.windows.event-logs"
+assert manifest["protocol"] == "martyrdom.plugin/v1"
+assert manifest["id"] == "org.martyrdom.windows.event-logs"
 assert manifest["network"] is False
 try:
     import jsonschema
@@ -39,7 +39,7 @@ fi
 if [[ -n "${EVTX_CORPUS:-}" ]]; then
     python3 "$ROOT/tools/validate_corpus.py" \
         "$EVTX_CORPUS" \
-        "$ROOT/target/release/postmortem-windows-event-logs"
+        "$ROOT/target/release/martyrdom-windows-event-logs"
 else
     echo "EVTX_CORPUS is unset; live corpus validation skipped"
 fi

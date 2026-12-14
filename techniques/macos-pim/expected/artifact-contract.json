@@ -1,6 +1,6 @@
 {
   "schemaVersion": "1",
-  "technique": "org.postmortem.macos.pim",
+  "technique": "org.martyrdom.macos.pim",
   "outputs": [
     "communications.contact",
     "calendar.event",

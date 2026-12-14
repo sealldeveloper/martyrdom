@@ -1,11 +1,11 @@
 # Android package-file dispatch (opt-in)
 
-`org.postmortem.android.packages` version **0.1.0**, executable
-`postmortem-android-packages`, is a thin dispatcher into `android-analyzer`.
+`org.martyrdom.android.packages` version **0.1.0**, executable
+`martyrdom-android-packages`, is a thin dispatcher into `android-analyzer`.
 It is not a second parser. It selects only `packages.xml` (supported text XML or
 Android ABX v0) and `packages.list`, and emits only `software.package`.
 It intentionally does **not** select `library.db` or any SQLite database.
-The existing `org.postmortem.android.core` identity, selectors, default policy,
+The existing `org.martyrdom.android.core` identity, selectors, default policy,
 outputs, config and failure semantics are unchanged. The API's generic discovered
 technique policy requires explicit selection for this new identity; no API code
 or catalog mutation is needed. Discovery/reload and real runs are operator-owned,
@@ -32,15 +32,15 @@ exercise the admission/delegation boundary without production race hooks.
 App-shaped JSONL (paths and identifiers below are synthetic):
 
 ```json
-{"type":"start","protocol":"postmortem.plugin/v1","run_id":"synthetic-run","config":{"maxInputBytes":134217728}}
+{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"synthetic-run","config":{"maxInputBytes":134217728}}
 {"type":"input","input_id":"synthetic-input","object_id":"synthetic-file","staged_path":"/controlled/staging/uuid.bin","companions":[],"metadata":{"basename":"packages.xml","source_path":"synthetic/data/system/packages.xml"}}
 {"type":"finish"}
 ```
 
-Ready frames carry exact `plugin_id: org.postmortem.android.packages` and
+Ready frames carry exact `plugin_id: org.martyrdom.android.packages` and
 `plugin_version: 0.1.0`. The host currently checks ready version and declared
 outputs; tests additionally require exact wrapper identity. Payload
-`provenance.parser` **truthfully remains `org.postmortem.android.core`**, the shared
+`provenance.parser` **truthfully remains `org.martyrdom.android.core`**, the shared
 backend, with identical artifact bytes/spans/hashes/context. `schemas/output.v1.json`
 references the unchanged strict canonical schema; it is not a copied/loosened
 schema. Scheduler identity and delegated parser provenance are distinct.
@@ -79,7 +79,7 @@ From repository root:
 cargo test --locked --offline --manifest-path techniques/android-analyzer/Cargo.toml
 cargo test --locked --offline --manifest-path techniques/android-packages/Cargo.toml
 cargo build --release --locked --offline --manifest-path techniques/android-packages/Cargo.toml
-python3 techniques/android-analyzer/scripts/validate_packages.py --binary techniques/android-packages/target/release/postmortem-android-packages
+python3 techniques/android-analyzer/scripts/validate_packages.py --binary techniques/android-packages/target/release/martyrdom-android-packages
 ```
 
 Synthetic tests cover payload serialization parity (text XML, ABX, list), strict

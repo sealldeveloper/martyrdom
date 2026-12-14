@@ -1,4 +1,4 @@
-//! Bounded PhotoRec executable adapter for Postmortem.
+//! Bounded PhotoRec executable adapter for Martyrdom.
 //!
 //! This crate intentionally does not link PhotoRec internals. PhotoRec is a
 //! GPL-2.0-or-later executable without a stable public library API; the adapter

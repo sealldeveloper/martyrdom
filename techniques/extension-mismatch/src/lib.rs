@@ -1,4 +1,4 @@
-//! Read-only filename extension mismatch analysis for Postmortem.
+//! Read-only filename extension mismatch analysis for Martyrdom.
 //!
 //! The technique consumes coordinator file metadata and high-confidence content
 //! type evidence. When no trusted detected MIME type is supplied it can inspect

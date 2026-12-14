@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.interesting.files",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.interesting.files",
   "name": "Interesting files identifier",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-interesting-files"],
+  "executable": ["martyrdom-interesting-files"],
   "mode": "file",
   "selectors": [
     {

@@ -22,10 +22,10 @@ for path in [root/'technique.json',*sorted((root/'schemas').glob('*.json'))]:
 PY
 OUT="$(mktemp)"; trap 'rm -f "$OUT"' EXIT
 printf '%s\n' \
- '{"type":"start","protocol":"postmortem.plugin/v1","run_id":"smoke","config":{"syslogYear":2025,"timezoneOffsetMinutes":0}}' \
+ '{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"smoke","config":{"syslogYear":2025,"timezoneOffsetMinutes":0}}' \
  "{\"type\":\"input\",\"input_id\":\"auth\",\"staged_path\":\"$TECHNIQUE/tests/fixtures/auth.log\",\"metadata\":{\"basename\":\"auth.log\",\"source_path\":\"/var/log/auth.log\"}}" \
  "{\"type\":\"input\",\"input_id\":\"wtmp\",\"staged_path\":\"$TECHNIQUE/tests/fixtures/wtmp\",\"metadata\":{\"basename\":\"wtmp\",\"source_path\":\"/var/log/wtmp\"}}" \
- '{"type":"finish"}' | target/release/postmortem-linux-logs > "$OUT"
+ '{"type":"finish"}' | target/release/martyrdom-linux-logs > "$OUT"
 python3 - "$OUT" <<'PY'
 import json,sys
 from pathlib import Path

@@ -3,14 +3,14 @@ use serde_json::{Value, json};
 
 #[test]
 fn protocol_emits_ready_artifact_and_complete() {
-    let binary = env!("CARGO_BIN_EXE_postmortem-windows-recycle-bin");
+    let binary = env!("CARGO_BIN_EXE_martyrdom-windows-recycle-bin");
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/$IABC123.txt");
     let payload = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/$RABC123.txt");
     let mut child = Command::new(binary).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     {
         let stdin = child.stdin.as_mut().unwrap();
         for frame in [
-            json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"test","config":{}}),
+            json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"test","config":{}}),
             json!({"type":"input","input_id":"one","object_id":"object-1","staged_path":fixture,"companions":[payload],"metadata":{"source_path":"C:/$Recycle.Bin/S-1-5-18/$IABC123.txt"}}),
             json!({"type":"finish"}),
         ] { writeln!(stdin, "{}", frame).unwrap(); }
@@ -28,9 +28,9 @@ fn protocol_emits_ready_artifact_and_complete() {
 
 #[test]
 fn invalid_configuration_is_rejected() {
-    let binary = env!("CARGO_BIN_EXE_postmortem-windows-recycle-bin");
+    let binary = env!("CARGO_BIN_EXE_martyrdom-windows-recycle-bin");
     let output = Command::new(binary).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().and_then(|mut child| {
-        writeln!(child.stdin.as_mut().unwrap(), "{}", json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"test","config":{"maxPathUnits":0}}))?;
+        writeln!(child.stdin.as_mut().unwrap(), "{}", json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"test","config":{"maxPathUnits":0}}))?;
         drop(child.stdin.take());
         child.wait_with_output()
     }).unwrap();

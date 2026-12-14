@@ -1,6 +1,6 @@
 # Linux Logs and Login Accounting
 
-`org.postmortem.linux.logs` is a bounded, cancellable, network-free file-mode technique for Linux text logs and glibc login-accounting databases. Its executable is `postmortem-linux-logs`.
+`org.martyrdom.linux.logs` is a bounded, cancellable, network-free file-mode technique for Linux text logs and glibc login-accounting databases. Its executable is `martyrdom-linux-logs`.
 
 ## Evidence covered
 
@@ -15,7 +15,7 @@
 
 Plain and gzip-compressed numbered rotations are accepted. Gzip content is streamed and bounded by `maxDecodedBytes`; it is never expanded beside evidence. `.xz`, `.zst`, and journal files are not guessed or shell-decompressed.
 
-Shell histories remain owned by `org.postmortem.linux.system`. This technique does not duplicate them because standalone history rows do not establish a login-session boundary.
+Shell histories remain owned by `org.martyrdom.linux.system`. This technique does not duplicate them because standalone history rows do not establish a login-session boundary.
 
 ## Timestamp honesty
 
@@ -68,7 +68,7 @@ All image selectors are path-aware and limited to Linux log locations. Explicit 
 ./scripts/release-validate.sh
 ```
 
-Set `POSTMORTEM_LINUX_LOGS_CORPUS` to a directory containing extracted supported log files for optional read-only corpus validation. The repository implementation was also exercised read-only against:
+Set `MARTYRDOM_LINUX_LOGS_CORPUS` to a directory containing extracted supported log files for optional read-only corpus validation. The repository implementation was also exercised read-only against:
 
 - `~/Documents/CTFs/24-ASDCTF/DFIRnixmalchal/uploads/auto/var/log/auth.log`
 - `~/Documents/CTFs/24-ASDCTF/DFIRnixmalchal/uploads/auto/var/log/wtmp`

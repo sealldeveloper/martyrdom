@@ -66,7 +66,7 @@ pub fn run_headers_protocol() -> Result<(), HeaderError> {
         match command.get("type").and_then(Value::as_str) {
             Some("start") if !started => {
                 started = true;
-                if command.get("protocol").and_then(Value::as_str)!=Some("postmortem.plugin/v1")
+                if command.get("protocol").and_then(Value::as_str)!=Some("martyrdom.plugin/v1")
                     || !command.get("run_id").and_then(Value::as_str).is_some_and(|s|s.len()<=256) {
                     frame(json!({"type":"error","code":"PROTOCOL_ERROR","message":"invalid start","recoverable":false}))?;
                     continue;

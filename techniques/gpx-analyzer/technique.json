@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.gpx.analyzer",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.gpx.analyzer",
   "name": "GPX Analyzer",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-gpx-analyzer"],
+  "executable": ["martyrdom-gpx-analyzer"],
   "mode": "file",
   "selectors": [
     {

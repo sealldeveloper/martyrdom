@@ -1640,7 +1640,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "postmortem-accounts"
+name = "martyrdom-accounts"
 version = "0.1.0"
 dependencies = [
  "serde",
@@ -1649,7 +1649,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "postmortem-api"
+name = "martyrdom-api"
 version = "0.1.0"
 dependencies = [
  "async-stream",
@@ -1666,13 +1666,13 @@ dependencies = [
  "libc",
  "mime_guess",
  "nom",
- "postmortem-accounts",
- "postmortem-core",
- "postmortem-deleted-file-recovery",
- "postmortem-evidence",
- "postmortem-outbox",
- "postmortem-registry-view",
- "postmortem-source-summary",
+ "martyrdom-accounts",
+ "martyrdom-core",
+ "martyrdom-deleted-file-recovery",
+ "martyrdom-evidence",
+ "martyrdom-outbox",
+ "martyrdom-registry-view",
+ "martyrdom-source-summary",
  "rusqlite",
  "serde",
  "serde_json",
@@ -1690,7 +1690,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "postmortem-core"
+name = "martyrdom-core"
 version = "0.1.0"
 dependencies = [
  "serde",
@@ -1699,7 +1699,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "postmortem-deleted-file-recovery"
+name = "martyrdom-deleted-file-recovery"
 version = "0.1.0"
 dependencies = [
  "hex",
@@ -1710,7 +1710,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "postmortem-evidence"
+name = "martyrdom-evidence"
 version = "0.1.0"
 dependencies = [
  "rustix",
@@ -1720,7 +1720,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "postmortem-outbox"
+name = "martyrdom-outbox"
 version = "0.1.0"
 dependencies = [
  "blake3",
@@ -1731,7 +1731,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "postmortem-registry-view"
+name = "martyrdom-registry-view"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
@@ -1745,7 +1745,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "postmortem-source-summary"
+name = "martyrdom-source-summary"
 version = "0.1.0"
 dependencies = [
  "serde",

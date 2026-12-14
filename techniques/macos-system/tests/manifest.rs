@@ -7,8 +7,8 @@ fn manifest_declares_exact_contract() {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
     let manifest: Value =
         serde_json::from_slice(&fs::read(root.join("technique.json")).unwrap()).unwrap();
-    assert_eq!(manifest["protocol"], "postmortem.plugin/v1");
-    assert_eq!(manifest["id"], "org.postmortem.macos.system");
+    assert_eq!(manifest["protocol"], "martyrdom.plugin/v1");
+    assert_eq!(manifest["id"], "org.martyrdom.macos.system");
     assert_eq!(manifest["mode"], "file");
     assert_eq!(manifest["network"], false);
     let outputs: BTreeSet<_> = manifest["outputs"]

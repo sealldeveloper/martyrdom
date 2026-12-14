@@ -4,7 +4,7 @@
 
 use std::{env, process::Command};
 
-use postmortem_api::Config;
+use martyrdom_api::Config;
 
 #[test]
 fn native_config_ignores_invalid_http_bind_without_losing_coordinator_settings() {
@@ -12,10 +12,10 @@ fn native_config_ignores_invalid_http_bind_without_losing_coordinator_settings()
     let output = Command::new(env::current_exe().expect("current test executable"))
         .arg("--exact")
         .arg("native_config_isolated_child")
-        .env("POSTMORTEM_NATIVE_CONFIG_PROBE", "1")
-        .env("POSTMORTEM_DATA_DIR", workspace.path())
-        .env("POSTMORTEM_BIND", "not-a-socket")
-        .env("POSTMORTEM_MAX_CONTENT_BYTES", "8192")
+        .env("MARTYRDOM_NATIVE_CONFIG_PROBE", "1")
+        .env("MARTYRDOM_DATA_DIR", workspace.path())
+        .env("MARTYRDOM_BIND", "not-a-socket")
+        .env("MARTYRDOM_MAX_CONTENT_BYTES", "8192")
         .output()
         .expect("launch isolated configuration check");
     assert!(
@@ -28,7 +28,7 @@ fn native_config_ignores_invalid_http_bind_without_losing_coordinator_settings()
 
 #[test]
 fn native_config_isolated_child() {
-    if env::var_os("POSTMORTEM_NATIVE_CONFIG_PROBE").is_none() {
+    if env::var_os("MARTYRDOM_NATIVE_CONFIG_PROBE").is_none() {
         return;
     }
     assert!(Config::from_env().is_err(), "HTTP still validates its bind");
@@ -36,7 +36,7 @@ fn native_config_isolated_child() {
     assert_eq!(native.bind.to_string(), "127.0.0.1:0");
     assert_eq!(
         native.data_dir,
-        std::path::PathBuf::from(env::var_os("POSTMORTEM_DATA_DIR").unwrap())
+        std::path::PathBuf::from(env::var_os("MARTYRDOM_DATA_DIR").unwrap())
     );
     assert_eq!(native.max_content_bytes, 8192);
     assert_eq!(native.control_db, native.data_dir.join("control.sqlite"));

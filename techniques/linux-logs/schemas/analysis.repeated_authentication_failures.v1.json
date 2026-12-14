@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/analysis.repeated_authentication_failures.v1.json",
+  "$id": "https://martyrdom.local/schemas/analysis.repeated_authentication_failures.v1.json",
   "title": "Repeated Linux authentication failures",
   "type": "object",
   "required": ["type", "category", "attributes", "provenance", "sensitivity"],

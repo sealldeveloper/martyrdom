@@ -4,7 +4,7 @@ use serde_json::{Value,json};
 
 struct Run{status:ExitStatus,frames:Vec<Value>,lengths:Vec<usize>,stderr:String}
 fn run(bytes:Vec<u8>,allow_broken_pipe:bool)->Run{
-    let mut child=Command::new(env!("CARGO_BIN_EXE_postmortem-android-analyzer")).env("RUST_BACKTRACE","0")
+    let mut child=Command::new(env!("CARGO_BIN_EXE_martyrdom-android-analyzer")).env("RUST_BACKTRACE","0")
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let pid=child.id();let mut stdin=child.stdin.take().unwrap();let stdout=child.stdout.take().unwrap();let stderr=child.stderr.take().unwrap();
     let writer=thread::spawn(move||{let result=stdin.write_all(&bytes);drop(stdin);result});
@@ -43,7 +43,7 @@ fn policy(two:bool)->Vec<u8>{
 }
 fn packages()->Vec<u8>{let mut b=b"ABX\0\x10".to_vec();tag(&mut b,"packages",false);for p in ["com.example.first","com.example.second"]{tag(&mut b,"package",false);string(&mut b,"name",p);tag(&mut b,"package",true);}tag(&mut b,"packages",true);b.push(0x11);b}
 fn source(b:&[u8],file:&str)->(tempfile::TempDir,std::path::PathBuf){let d=tempfile::tempdir().unwrap();let p=d.path().join(file);std::fs::write(&p,b).unwrap();(d,p)}
-fn start(config:Value)->Value{json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"bounded","config":config})}
+fn start(config:Value)->Value{json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"bounded","config":config})}
 fn input(path:&std::path::Path,id:&str)->Value{json!({"type":"input","input_id":id,"staged_path":path,"metadata":{"source_path":format!("data/system/{}",path.file_name().unwrap().to_str().unwrap())}})}
 fn one(path:&std::path::Path,config:Value)->Run{run(encode(vec![start(config),input(path,"case"),json!({"type":"finish"})]),true)}
 fn eager(path:&std::path::Path)->Vec<Value>{let mut out=vec![start(json!({"maxInputBytes":8388608}))];for n in 0..96{out.push(input(path,&format!("input-{n}")));}out}

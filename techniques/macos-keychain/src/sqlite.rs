@@ -19,7 +19,7 @@ const KEYS:&[&str]=&["kcls","bsiz","esiz","sdat","edat","perm","priv","sens","as
 
 pub fn parse(input:&InputMessage,config:ParseConfig,cancelled:Arc<AtomicBool>,sink:&mut dyn ArtifactSink)->Result<ParseStats,PluginError>{
  validate_header(&input.staged_path)?;
- let dir=tempfile::Builder::new().prefix("postmortem-macos-keychain-").tempdir()?;
+ let dir=tempfile::Builder::new().prefix("martyrdom-macos-keychain-").tempdir()?;
  let (db,total)=copy_database(input,dir.path(),config,&cancelled)?;
  let mut conn=open(&db,&cancelled)?;
  let blob_conn=open(&db,&cancelled)?;

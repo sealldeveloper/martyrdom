@@ -1,7 +1,7 @@
 use std::{collections::{BTreeMap,BTreeSet},fs::{self,OpenOptions},io::Read,path::{Path,PathBuf},sync::atomic::{AtomicBool,Ordering}};
 use serde_json::{Value,json};
 use sha2::{Digest,Sha256};
-pub const ID:&str="org.postmortem.linux.openwrt";
+pub const ID:&str="org.martyrdom.linux.openwrt";
 pub const MAX_BYTES:usize=16*1024*1024;
 type Result<T>=std::result::Result<T,&'static str>;
 fn check(c:&AtomicBool)->Result<()>{if c.load(Ordering::Relaxed){Err("cancelled")}else{Ok(())}}
@@ -26,16 +26,16 @@ fn embedded_secret(value:&str)->bool{
         value.split('@').next().is_some_and(|prefix|value.contains('@')&&prefix.contains(':'))
 }
 fn provenance(source:&str,offset:usize,length:usize,start_line:usize,end_line:usize,digest:&str,format:&str)->Value{
-    json!({"source":source,"parser":ID,"parserVersion":"postmortem-openwrt-config/1","byteOffset":offset,"byteLength":length,
+    json!({"source":source,"parser":ID,"parserVersion":"martyrdom-openwrt-config/1","byteOffset":offset,"byteLength":length,
         "startLine":start_line,"endLine":end_line,"sourceSha256":digest,"format":format,"schemaVersion":"1"})
 }
-fn artifact(kind:&str,source:&str,fields:Value,span:postmortem_uci::Span,digest:&str,format:&str)->Value{
+fn artifact(kind:&str,source:&str,fields:Value,span:martyrdom_uci::Span,digest:&str,format:&str)->Value{
     json!({"type":kind,"category":"data","sensitivity":"private","attributes":fields,
         "provenance":provenance(source,span.offset,span.length,span.start_line,span.end_line,digest,format)})
 }
 
 pub fn parse_uci(text:&str,package:&str,source:&str,cancelled:&AtomicBool)->Result<Vec<Value>>{
-    check(cancelled)?;let sections=postmortem_uci::parse(text,Some(package))?;
+    check(cancelled)?;let sections=martyrdom_uci::parse(text,Some(package))?;
     let digest=format!("{:x}",Sha256::digest(text.as_bytes()));let mut out=Vec::new();
     for section in sections{
         check(cancelled)?;let mut options=serde_json::Map::new();let mut redacted=Vec::new();let mut sources=serde_json::Map::new();
@@ -62,7 +62,7 @@ pub fn parse_uci(text:&str,package:&str,source:&str,cancelled:&AtomicBool)->Resu
     }Ok(out)
 }
 
-fn emit_package(fields:&BTreeMap<String,String>,source:&str,span:postmortem_uci::Span,digest:&str)->Result<Option<Value>>{
+fn emit_package(fields:&BTreeMap<String,String>,source:&str,span:martyrdom_uci::Span,digest:&str)->Result<Option<Value>>{
     let name=fields.get("package").ok_or("opkg record has no Package field")?;
     if name.is_empty()||name.len()>256||!name.bytes().all(|b|b.is_ascii_alphanumeric()||matches!(b,b'_'|b'-'|b'+'|b'.')){return Err("invalid opkg package name");}
     let status=fields.get("status");
@@ -88,7 +88,7 @@ pub fn parse_opkg(text:&str,source:&str,cancelled:&AtomicBool)->Result<Vec<Value
         if body.trim().is_empty(){
             if let Some(begin)=start.take(){
                 records+=1;if records>10000{return Err("opkg package count exceeds bound");}
-                if let Some(artifact)=emit_package(&fields,source,postmortem_uci::Span{offset:begin,length:offset+line.len()-begin,start_line,end_line:line_number},&digest)?{out.push(artifact);}
+                if let Some(artifact)=emit_package(&fields,source,martyrdom_uci::Span{offset:begin,length:offset+line.len()-begin,start_line,end_line:line_number},&digest)?{out.push(artifact);}
             }
             fields.clear();seen.clear();previous=None;
         }else{
@@ -109,7 +109,7 @@ pub fn parse_opkg(text:&str,source:&str,cancelled:&AtomicBool)->Result<Vec<Value
     }
     if let Some(begin)=start{
         records+=1;if records>10000{return Err("opkg package count exceeds bound");}
-        if let Some(artifact)=emit_package(&fields,source,postmortem_uci::Span{offset:begin,length:offset-begin,start_line,end_line:line_number},&digest)?{out.push(artifact);}
+        if let Some(artifact)=emit_package(&fields,source,martyrdom_uci::Span{offset:begin,length:offset-begin,start_line,end_line:line_number},&digest)?{out.push(artifact);}
     }Ok(out)
 }
 

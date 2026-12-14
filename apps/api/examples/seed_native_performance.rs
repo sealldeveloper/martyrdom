@@ -6,7 +6,7 @@
 //! Usage: seed_native_performance [--check] /absolute/disposable/workspace
 use std::{collections::HashSet, env, error::Error, fs, io, io::Write, path::PathBuf};
 
-use postmortem_api::{
+use martyrdom_api::{
     AppState, Config,
     models::{
         ArtifactBatch, ArtifactQuery, ArtifactRecord, CaseRecord, DataSourceRecord, FileBatch,
@@ -34,7 +34,7 @@ fn source(id: &str, name: &str, count: usize) -> DataSourceRecord {
         status: "ready".into(),
         file_count: count as u64,
         artifact_count: count as u64,
-        technique_ids: vec!["org.postmortem.synthetic.performance".into()],
+        technique_ids: vec!["org.martyrdom.synthetic.performance".into()],
         error: None,
         created_at: DATE.into(),
         updated_at: DATE.into(),
@@ -89,7 +89,7 @@ fn indexed_artifact(source: &str, index: usize) -> ArtifactRecord {
         timestamp: Some(DATE.into()),
         domain: None,
         details: json!({"synthetic": true, "ordinal": index}),
-        parser_id: "org.postmortem.synthetic.performance".into(),
+        parser_id: "org.martyrdom.synthetic.performance".into(),
         parser_version: "0.1.0".into(),
         provenance: json!({"fixture": "indexed-only", "sourceId": source}),
     }

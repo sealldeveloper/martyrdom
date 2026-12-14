@@ -1,5 +1,5 @@
 use flate2::{Compression, write::GzEncoder};
-use postmortem_macos_activity::{CollectingSink, InputMessage, ParseConfig, parse_input};
+use martyrdom_macos_activity::{CollectingSink, InputMessage, ParseConfig, parse_input};
 use rusqlite::Connection;
 use serde_json::json;
 use std::io::Write;

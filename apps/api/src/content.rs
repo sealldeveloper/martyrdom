@@ -10,7 +10,7 @@ use std::{
     sync::Arc,
 };
 
-use postmortem_evidence::{
+use martyrdom_evidence::{
     EvidenceError, EvidenceRoot, MAX_READ_LENGTH, NoAtimePolicy, RootOptions, platform_capabilities,
 };
 

@@ -2,7 +2,7 @@
 //! are synthetic; no network, evidence acquisition or original-file reads.
 #![cfg(target_os="linux")]
 use std::{io::{Read,Write},path::{Path,PathBuf},process::{Command,ExitStatus,Stdio},sync::{Arc,atomic::AtomicBool,mpsc},thread,time::Duration};
-use postmortem_android_analyzer::{AndroidDispatch,CollectingSink,InputMessage,ParseConfig,parse_input};
+use martyrdom_android_analyzer::{AndroidDispatch,CollectingSink,InputMessage,ParseConfig,parse_input};
 use serde_json::{Value,json};
 use crate::{BINARY,MODE};
 #[path="dispatch_fixtures.rs"] mod fixtures;
@@ -22,7 +22,7 @@ fn run(bytes:Vec<u8>)->Run{
     Run{status:status.unwrap(),frames,lengths,stderr:String::from_utf8(diagnostic).unwrap()}
 }
 fn encode(commands:Vec<Value>)->Vec<u8>{let mut out=vec![];for c in commands{out.extend_from_slice(c.to_string().as_bytes());out.push(b'\n');}out}
-fn start(config:Value)->Value{json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"01SYNTHETICAPISHAPEDRUN","config":config})}
+fn start(config:Value)->Value{json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"01SYNTHETICAPISHAPEDRUN","config":config})}
 fn basename()->&'static str{if MODE==AndroidDispatch::Packages{"packages.xml"}else{"notification_policy.xml"}}
 fn output_type()->&'static str{if MODE==AndroidDispatch::Packages{"software.package"}else{"mobile.notification_policy"}}
 fn fixture()->Vec<u8>{if MODE==AndroidDispatch::Packages{fixtures::packages()}else{fixtures::policy(true)}}
@@ -41,7 +41,7 @@ fn fatal(r:&Run,id:&str,code:&str){assert!(!r.status.success());assert!(!host_ac
 
 #[test]fn api_shaped_uuid_inputs_complete_with_exact_dispatch_handshake_and_only_declared_outputs(){
     let(_d,p)=source();let result=one(&p,json!({"maxInputBytes":MODE.maximum_input_bytes()}));assert!(host_accepts(&result,&["api-input"]));assert_eq!(result.frames.iter().filter(|f|f["type"]=="artifact").count(),2);
-    for f in result.frames.iter().filter(|f|f["type"]=="artifact"){assert_eq!(f["artifact"]["provenance"]["parser"],"org.postmortem.android.core");assert_eq!(f["artifact"]["attributes"]["source_object_id"],"01SYNTHETICFILEID");}
+    for f in result.frames.iter().filter(|f|f["type"]=="artifact"){assert_eq!(f["artifact"]["provenance"]["parser"],"org.martyrdom.android.core");assert_eq!(f["artifact"]["attributes"]["source_object_id"],"01SYNTHETICFILEID");}
 }
 #[test]fn delegated_artifact_bytes_match_the_existing_core_library_exactly(){
     let(_d,p)=source();let frame=input(&p,"api-input");let parsed:InputMessage=serde_json::from_value(frame).unwrap();let mut sink=CollectingSink::default();parse_input(&parsed,ParseConfig::default(),Arc::new(AtomicBool::new(false)),&mut sink).unwrap();

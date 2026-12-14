@@ -1,6 +1,6 @@
 use std::sync::atomic::AtomicBool;
 
-use postmortem_macos_pim::{CollectingSink, InputMessage, ParseConfig, parse_input};
+use martyrdom_macos_pim::{CollectingSink, InputMessage, ParseConfig, parse_input};
 use serde_json::{Map, Value};
 
 fn input(name: &str, source: &str) -> InputMessage {

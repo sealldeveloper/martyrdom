@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-pub const PLUGIN_ID: &str = "org.postmortem.archive.protection";
+pub const PLUGIN_ID: &str = "org.martyrdom.archive.protection";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const PARSER_VERSION: &str = "postmortem-archive-protection/1";
+pub const PARSER_VERSION: &str = "martyrdom-archive-protection/1";
 
 const DEFAULT_MAX_INPUT_BYTES: u64 = 8 * 1024 * 1024 * 1024;
 const HARD_MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024 * 1024;

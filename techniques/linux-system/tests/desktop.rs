@@ -1,4 +1,4 @@
-use postmortem_linux_system::{CollectingSink, InputMessage, LinuxRun, ParseConfig, PluginError};
+use martyrdom_linux_system::{CollectingSink, InputMessage, LinuxRun, ParseConfig, PluginError};
 use serde_json::json;
 use std::sync::{Arc, atomic::AtomicBool};
 

@@ -961,7 +961,7 @@ fn provenance(
 ) -> Provenance {
     Provenance {
         source: source_name(input),
-        parser: "org.postmortem.android.aleapp".into(),
+        parser: "org.martyrdom.android.aleapp".into(),
         parser_version: env!("CARGO_PKG_VERSION").into(),
         backend: "ALEAPP".into(),
         backend_version: backend.version.clone(),

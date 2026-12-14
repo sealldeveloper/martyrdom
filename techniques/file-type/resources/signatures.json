@@ -1,5 +1,5 @@
 {
-  "name": "postmortem-magic",
+  "name": "martyrdom-magic",
   "version": "2026.12.1",
   "rules": [
     {"id":"image.png","mimeType":"image/png","description":"Portable Network Graphics image","confidence":100,"priority":50,"patterns":[{"offset":0,"hex":"89504e470d0a1a0a"}]},

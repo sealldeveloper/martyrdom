@@ -4,7 +4,7 @@ use std::{
     time::{Duration, Instant},
 };
 
-use postmortem_api::{
+use martyrdom_api::{
     AppError, Config, NativeCore,
     models::{CreateCase, CreateDataSource, FileQuery},
     strings::{StringEncoding, StringsQuery, WINDOW_BYTES},

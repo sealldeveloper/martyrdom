@@ -34,7 +34,7 @@ fn start_config(batch_size: usize) -> Value {
 }
 
 fn spawn_worker() -> std::process::Child {
-    Command::new(env!("CARGO_BIN_EXE_postmortem-object-detection"))
+    Command::new(env!("CARGO_BIN_EXE_martyrdom-object-detection"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -109,7 +109,7 @@ fn protocol_batches_inputs_and_emits_typed_detections() {
     let second = fixture(&directory, "second.png", 4);
     let frames = run_protocol(&[
         json!({
-            "type":"start", "protocol":"postmortem.plugin/v1", "run_id":"objects-1",
+            "type":"start", "protocol":"martyrdom.plugin/v1", "run_id":"objects-1",
             "config":start_config(2)
         }),
         json!({
@@ -149,7 +149,7 @@ fn protocol_batches_inputs_and_emits_typed_detections() {
 #[test]
 fn empty_config_stays_disabled_and_never_becomes_ready() {
     let frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"disabled","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"disabled","config":{}}),
         json!({"type":"finish"}),
     ]);
     assert_eq!(frames.len(), 1);
@@ -164,7 +164,7 @@ fn cancellation_returns_a_bounded_completion() {
     let path = fixture(&directory, "cancel.png", 2);
     let frames = run_after_ready(
         json!({
-            "type":"start", "protocol":"postmortem.plugin/v1", "run_id":"cancel",
+            "type":"start", "protocol":"martyrdom.plugin/v1", "run_id":"cancel",
             "config":start_config(1)
         }),
         &[

@@ -1,6 +1,6 @@
 # Android APK Analysis
 
-`org.postmortem.android.apk` is a bounded, read-only, file-mode Martyrdom technique for Android application packages. The executable is `postmortem-android-apk` and speaks `postmortem.plugin/v1` JSONL.
+`org.martyrdom.android.apk` is a bounded, read-only, file-mode Martyrdom technique for Android application packages. The executable is `martyrdom-android-apk` and speaks `martyrdom.plugin/v1` JSONL.
 
 It is intended for extracted Android system/application trees and standalone APK evidence such as the packages in `25-Kashi/donotredeem`. It never installs, executes, extracts, decompiles, or sends an APK to another service.
 
@@ -60,7 +60,7 @@ Selectors match `.apk` files in Android installation/system and application-orie
 For optional read-only live-corpus validation:
 
 ```bash
-POSTMORTEM_ANDROID_APK_CORPUS="$HOME/Documents/CTFs/25-Kashi/donotredeem" \
+MARTYRDOM_ANDROID_APK_CORPUS="$HOME/Documents/CTFs/25-Kashi/donotredeem" \
   cargo test --test live_corpus -- --ignored --nocapture
 ```
 

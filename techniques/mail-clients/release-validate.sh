@@ -25,12 +25,12 @@ jsonschema.Draft202012Validator.check_schema(artifact)
 print("manifest and artifact schemas valid")
 PY
 
-binary="$root/techniques/mail-clients/target/release/postmortem-mail-clients"
+binary="$root/techniques/mail-clients/target/release/martyrdom-mail-clients"
 fixture="$root/techniques/mail-clients/tests/fixtures/inbox.mbox"
 output="$(mktemp)"
 trap 'rm -f "$output"' EXIT
 printf '%s\n' \
-  '{"type":"start","protocol":"postmortem.plugin/v1","run_id":"release-smoke","config":{"includeBodies":false}}' \
+  '{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"release-smoke","config":{"includeBodies":false}}' \
   "{\"type\":\"input\",\"input_id\":\"mail\",\"staged_path\":\"$fixture\",\"metadata\":{\"source_path\":\"/home/alice/.thunderbird/demo.default/ImapMail/imap.example.test/Inbox.mbox\"}}" \
   '{"type":"finish"}' | "$binary" > "$output"
 python3 - "$output" <<'PY'

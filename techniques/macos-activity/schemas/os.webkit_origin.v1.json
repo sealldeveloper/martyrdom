@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/os.webkit_origin.v1.json",
+  "$id": "https://martyrdom.local/schemas/os.webkit_origin.v1.json",
   "title": "os.webkit_origin",
   "description": "WebKit observed domain metadata, not proof of a visit.",
   "type": "object",

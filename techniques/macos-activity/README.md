@@ -1,6 +1,6 @@
 # macOS Activity and Privacy
 
-`org.postmortem.macos.activity` is a bounded, cancellable, network-disabled file-mode technique for activity evidence not owned by `macos-system`.
+`org.martyrdom.macos.activity` is a bounded, cancellable, network-disabled file-mode technique for activity evidence not owned by `macos-system`.
 
 ## Evidence
 
@@ -41,7 +41,7 @@ Quarantine URLs, TCC clients/services, window titles, and KnowledgeC strings may
 
 ```bash
 ./release-validate.sh
-POSTMORTEM_MACOS_ACTIVITY_CORPUS="$HOME/Documents/CTFs/26-icc/an-apple-adventure" cargo test --test live_corpus -- --nocapture
+MARTYRDOM_MACOS_ACTIVITY_CORPUS="$HOME/Documents/CTFs/26-icc/an-apple-adventure" cargo test --test live_corpus -- --nocapture
 ```
 
-The referenced CTF corpus contains real binary `windows.plist` files under `Library/Saved Application State`. Set `POSTMORTEM_MACOS_ACTIVITY_ALLOW_ZERO=1` only when intentionally testing a corpus with no supported files.
+The referenced CTF corpus contains real binary `windows.plist` files under `Library/Saved Application State`. Set `MARTYRDOM_MACOS_ACTIVITY_ALLOW_ZERO=1` only when intentionally testing a corpus with no supported files.

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/artifacts/file.deleted_recovery.json",
+  "$id": "https://martyrdom.local/schemas/artifacts/file.deleted_recovery.json",
   "title": "Recovered deleted file",
   "type": "object",
   "additionalProperties": false,
@@ -39,7 +39,7 @@
         "stream": {"$ref": "#/$defs/streamIdentity"},
         "recovery_method": {"const": "coordinator_tsk_icat_recover_v1"},
         "candidate_digest": {"type": "string", "pattern": "^[0-9a-f]{64}$"},
-        "parser": {"const": "org.postmortem.filesystem.deleted-recovery"},
+        "parser": {"const": "org.martyrdom.filesystem.deleted-recovery"},
         "parser_version": {"type": "string", "minLength": 1, "maxLength": 64}
       },
       "additionalProperties": false

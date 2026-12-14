@@ -1,9 +1,9 @@
 # Windows Download Origin technique
 
-`org.postmortem.windows.download-origin` is a read-only
-`postmortem.plugin/v1` file technique for Windows `Zone.Identifier`
+`org.martyrdom.windows.download-origin` is a read-only
+`martyrdom.plugin/v1` file technique for Windows `Zone.Identifier`
 alternate data streams (Mark-of-the-Web). Its executable is
-`postmortem-windows-download-origin` and its only artifact type is
+`martyrdom-windows-download-origin` and its only artifact type is
 `os.download_origin`.
 
 The worker parses the allowlisted `[ZoneTransfer]` fields `ZoneId`,
@@ -126,7 +126,7 @@ an unstaged ADS.
 Native/logical ADS representation:
 
 ```json
-{"type":"start","protocol":"postmortem.plugin/v1","run_id":"run-1","config":{}}
+{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"run-1","config":{}}
 {"type":"input","input_id":"motw-1","object_id":"ads-9","staged_path":"/sandbox/stream-9","metadata":{"source_path":"/Users/Alice/Downloads/payload.exe:Zone.Identifier","stream_name":"Zone.Identifier","parent_object_id":"file-8","parent_source_path":"/Users/Alice/Downloads/payload.exe"}}
 {"type":"finish"}
 ```

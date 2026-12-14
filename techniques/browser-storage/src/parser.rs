@@ -424,7 +424,7 @@ fn leveldb_provenance(entry: &RawEntry) -> Provenance {
         entry_index: Some(entry.entry_index),
         sequence: Some(entry.sequence),
         leveldb_key_hex: Some(hex(&entry.key, entry.key.len())),
-        parser: "org.postmortem.browser.storage".into(),
+        parser: "org.martyrdom.browser.storage".into(),
         parser_version: PLUGIN_VERSION.into(),
     }
 }

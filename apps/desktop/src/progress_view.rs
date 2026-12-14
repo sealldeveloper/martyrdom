@@ -1,6 +1,6 @@
 //! Read-only, bounded job/run drilldown. Queries and joins run on the case worker.
 use eframe::egui;
-use postmortem_api::{
+use martyrdom_api::{
     NativeCore,
     models::{DataSourceRecord, JobRecord, ModuleRunRecord, TechniqueSummary},
     native::NativeProgress,

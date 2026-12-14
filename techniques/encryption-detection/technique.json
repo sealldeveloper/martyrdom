@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.encryption.detection",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.encryption.detection",
   "name": "Encryption detection",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-encryption-detection"],
+  "executable": ["martyrdom-encryption-detection"],
   "mode": "file",
   "selectors": [
     {"mimeType": "application/octet-stream", "caseSensitive": false},

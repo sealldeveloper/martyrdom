@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/os.prefetch_execution/v1.json",
-  "title": "Postmortem Windows Prefetch execution artifact v1",
+  "$id": "https://martyrdom.local/schemas/os.prefetch_execution/v1.json",
+  "title": "Martyrdom Windows Prefetch execution artifact v1",
   "type": "object",
   "additionalProperties": false,
   "required": ["type", "category", "attributes", "provenance", "sensitivity"],
@@ -80,7 +80,7 @@
       "properties": {
         "source": {"type": "string", "minLength": 1},
         "sourceObjectId": {},
-        "parser": {"const": "org.postmortem.windows.prefetch"},
+        "parser": {"const": "org.martyrdom.windows.prefetch"},
         "parserVersion": {"type": "string", "minLength": 1},
         "format": {"type": "string", "minLength": 1},
         "locator": {"type": "string", "minLength": 1},

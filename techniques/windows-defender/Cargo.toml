@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-windows-defender"
+name = "martyrdom-windows-defender"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded Microsoft Defender text-log parser for Postmortem"
+description = "Bounded Microsoft Defender text-log parser for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_windows_defender"
+name = "martyrdom_windows_defender"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-windows-defender"
+name = "martyrdom-windows-defender"
 path = "src/main.rs"
 
 [dependencies]

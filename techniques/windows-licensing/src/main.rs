@@ -1,7 +1,7 @@
 use std::{io::{self,BufRead,BufReader,BufWriter,Read,Write},path::PathBuf,sync::{Arc,atomic::{AtomicBool,Ordering},mpsc},thread};
 use serde::Deserialize;
 use serde_json::{Value,json};
-use postmortem_windows_licensing::{MAX_BYTES,audit_file_limited};
+use martyrdom_windows_licensing::{MAX_BYTES,audit_file_limited};
 const FRAME_LIMIT:u64=64*1024;const OUTPUT_LIMIT:usize=8*1024*1024;
 #[derive(Deserialize)]
 #[serde(tag="type",rename_all="lowercase")]
@@ -17,7 +17,7 @@ fn config_limit(value:&Value)->Option<usize>{
     if value.is_null(){return Some(MAX_BYTES);}let map=value.as_object()?;if map.keys().any(|k|k!="maxInputBytes"){return None;}
     let limit=match map.get("maxInputBytes"){None=>MAX_BYTES,Some(v)=>usize::try_from(v.as_u64()?).ok()?};(4096..=MAX_BYTES).contains(&limit).then_some(limit)
 }
-fn main(){if run().is_err(){eprintln!("postmortem-windows-licensing: bounded worker failed");std::process::exit(1);}}
+fn main(){if run().is_err(){eprintln!("martyrdom-windows-licensing: bounded worker failed");std::process::exit(1);}}
 fn run()->io::Result<()>{
     let cancelled=Arc::new(AtomicBool::new(false));let reader_cancel=cancelled.clone();let(sender,receiver)=mpsc::sync_channel(16);
     thread::Builder::new().name("licensing-control".into()).spawn(move||{
@@ -28,7 +28,7 @@ fn run()->io::Result<()>{
     })?;
     let stdout=io::stdout();let mut out=Output{writer:BufWriter::new(stdout.lock()),bytes:0};let mut active=None;
     while let Ok(inbound)=receiver.recv(){match inbound{
-        Inbound::Command(Command::Start{protocol,run_id:_,config})=>{active=if protocol=="postmortem.plugin/v1"{config_limit(&config)}else{None};if active.is_some(){out.frame(json!({"type":"ready","plugin_version":env!("CARGO_PKG_VERSION")}))?;}else{out.frame(json!({"type":"error","code":"INVALID_CONFIG","message":"unsupported protocol or maxInputBytes","recoverable":false}))?;}},
+        Inbound::Command(Command::Start{protocol,run_id:_,config})=>{active=if protocol=="martyrdom.plugin/v1"{config_limit(&config)}else{None};if active.is_some(){out.frame(json!({"type":"ready","plugin_version":env!("CARGO_PKG_VERSION")}))?;}else{out.frame(json!({"type":"error","code":"INVALID_CONFIG","message":"unsupported protocol or maxInputBytes","recoverable":false}))?;}},
         Inbound::Command(Command::Input{input_id,staged_path,object_id,companions,metadata})=>{
             let Some(limit)=active else{out.frame(json!({"type":"error","code":"PROTOCOL_ERROR","message":"start required","recoverable":false}))?;continue;};
             if input_id.len()>256||input_id.chars().any(char::is_control){return Err(io::Error::other("invalid input ID"));}

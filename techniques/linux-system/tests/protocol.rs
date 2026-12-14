@@ -12,7 +12,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
 }
 
 fn run(messages: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-linux-system"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-linux-system"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -41,7 +41,7 @@ fn run(messages: &[Value]) -> Vec<Value> {
 #[test]
 fn protocol_emits_artifacts_progress_and_complete() {
     let frames = run(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"linux-1","config":{"progressInterval":1}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"linux-1","config":{"progressInterval":1}}),
         json!({"type":"input","input_id":"service","object_id":"object-1","staged_path":fixture("fixture.service"),"metadata":{"basename":"fixture.service","source_path":"/etc/systemd/system/fixture.service"}}),
         json!({"type":"finish"}),
     ]);
@@ -61,13 +61,13 @@ fn protocol_emits_artifacts_progress_and_complete() {
 #[test]
 fn protocol_rejects_invalid_config_and_honors_cancel() {
     let invalid = run(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"bad","config":{"maxArtifacts":0}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"bad","config":{"maxArtifacts":0}}),
         json!({"type":"finish"}),
     ]);
     assert_eq!(invalid[0]["code"], "INVALID_CONFIG");
 
     let cancelled = run(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"cancel","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"cancel","config":{}}),
         json!({"type":"input","input_id":"os","staged_path":fixture("os-release"),"metadata":{"basename":"os-release","source_path":"/etc/os-release"}}),
         json!({"type":"cancel"}),
         json!({"type":"finish"}),

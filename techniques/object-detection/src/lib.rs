@@ -1,4 +1,4 @@
-//! Provider-neutral, bounded object detection for Postmortem.
+//! Provider-neutral, bounded object detection for Martyrdom.
 //!
 //! The crate decodes supported image formats locally, applies a bounded
 //! aspect-preserving resize, and passes RGB batches to an explicitly selected

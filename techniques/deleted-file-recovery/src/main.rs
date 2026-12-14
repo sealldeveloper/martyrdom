@@ -1,10 +1,10 @@
 use std::io::{self, BufRead, Write};
 
-use postmortem_deleted_file_recovery::TECHNIQUE_VERSION;
+use martyrdom_deleted_file_recovery::TECHNIQUE_VERSION;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const PROTOCOL: &str = "postmortem.plugin/v1";
+const PROTOCOL: &str = "martyrdom.plugin/v1";
 const OUTPUT_LIMIT: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
@@ -28,7 +28,7 @@ enum Command {
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("postmortem-deleted-file-recovery: {error}");
+        eprintln!("martyrdom-deleted-file-recovery: {error}");
         std::process::exit(1);
     }
 }
@@ -75,7 +75,7 @@ fn run() -> io::Result<()> {
                         "direct_evidence_access":false,
                         "writes_evidence":false,
                         "relationship":"recovered_deleted_file",
-                        "contract":"postmortem.deleted-file-recovery-plan/v1",
+                        "contract":"martyrdom.deleted-file-recovery-plan/v1",
                         "requested_config_present":!config.is_null()
                     }
                 }))?;

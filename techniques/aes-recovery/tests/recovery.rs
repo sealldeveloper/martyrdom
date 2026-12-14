@@ -4,7 +4,7 @@ use std::{
 };
 
 use aes::{Aes128, cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray}};
-use postmortem_aes_recovery::{
+use martyrdom_aes_recovery::{
     CollectingSink, InputMessage, PluginError, RecoveryConfig, recover_input,
 };
 use serde_json::{Map, json};

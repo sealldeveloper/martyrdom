@@ -478,9 +478,9 @@ def main():
             "XDG_CONFIG_HOME": str(home / "config"),
             "XDG_CACHE_HOME": str(home / "cache"),
             "XDG_DATA_HOME": str(home / "data"),
-            "POSTMORTEM_DATA_DIR": str(workspace),
-            "POSTMORTEM_TECHNIQUE_ROOT": str(catalog),
-            "POSTMORTEM_TECHNIQUE_DEV_ROOT": "",
+            "MARTYRDOM_DATA_DIR": str(workspace),
+            "MARTYRDOM_TECHNIQUE_ROOT": str(catalog),
+            "MARTYRDOM_TECHNIQUE_DEV_ROOT": "",
             "LIBGL_ALWAYS_SOFTWARE": "1",
         })
         app = launch(args.binary, working, env)

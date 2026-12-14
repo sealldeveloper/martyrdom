@@ -11,7 +11,7 @@
 use std::collections::{HashSet, VecDeque};
 
 use eframe::egui::{self, RichText};
-use postmortem_api::strings::{StringEncoding, StringsPage, StringsQuery};
+use martyrdom_api::strings::{StringEncoding, StringsPage, StringsQuery};
 
 const MAX_HISTORY: usize = 64;
 const MAX_PAGE_ROWS: usize = 500;
@@ -587,7 +587,7 @@ fn csv_field(value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use postmortem_api::strings::ExtractedString;
+    use martyrdom_api::strings::ExtractedString;
 
     fn page(next: Option<&str>) -> StringsPage {
         StringsPage {

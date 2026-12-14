@@ -9,14 +9,14 @@ use std::{
     thread,
 };
 
-use postmortem_linux_system::{
+use martyrdom_linux_system::{
     Artifact, ArtifactSink, InputMessage, LinuxRun, PLUGIN_VERSION, ParseConfig, ParseStats,
     PluginError, Warning,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const PROTOCOL: &str = "postmortem.plugin/v1";
+const PROTOCOL: &str = "martyrdom.plugin/v1";
 const MAX_OUTPUT_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
@@ -51,7 +51,7 @@ enum Inbound {
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("postmortem-linux-system: {error}");
+        eprintln!("martyrdom-linux-system: {error}");
         std::process::exit(1);
     }
 }

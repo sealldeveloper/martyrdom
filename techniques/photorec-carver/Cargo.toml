@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-photorec-carver"
+name = "martyrdom-photorec-carver"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded PhotoRec executable adapter for unallocated-space carving in Postmortem"
+description = "Bounded PhotoRec executable adapter for unallocated-space carving in Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_photorec_carver"
+name = "martyrdom_photorec_carver"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-photorec-carver"
+name = "martyrdom-photorec-carver"
 path = "src/main.rs"
 
 [dependencies]

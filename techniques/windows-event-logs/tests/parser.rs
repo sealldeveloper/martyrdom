@@ -3,7 +3,7 @@ use std::sync::{
     atomic::AtomicBool,
 };
 
-use postmortem_windows_event_logs::{
+use martyrdom_windows_event_logs::{
     Artifact, ArtifactSink, InputMessage, ParseConfig, PluginError, Warning, parse_input,
 };
 use serde_json::{Map, Value, json};

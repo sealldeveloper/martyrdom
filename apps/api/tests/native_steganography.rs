@@ -1,4 +1,4 @@
-use postmortem_api::{
+use martyrdom_api::{
     Config, NativeCore,
     models::{ArtifactQuery, CreateCase, CreateDataSource},
 };
@@ -39,7 +39,7 @@ fn stego_findings_link_back_to_carrier() {
                 name: None,
                 path: input.display().to_string(),
                 kind: "directory".into(),
-                technique_ids: Some(vec!["org.postmortem.steganography".into()]),
+                technique_ids: Some(vec!["org.martyrdom.steganography".into()]),
             },
         )
         .unwrap();

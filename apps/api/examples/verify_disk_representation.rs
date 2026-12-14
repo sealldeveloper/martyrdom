@@ -1,5 +1,5 @@
 //! Read-only check of the same disk resolution path used by analysis.
-use postmortem_api::{image_representation, models::DataSourceRecord};
+use martyrdom_api::{image_representation, models::DataSourceRecord};
 use rusqlite::{Connection, OpenFlags};
 use std::path::Path;
 

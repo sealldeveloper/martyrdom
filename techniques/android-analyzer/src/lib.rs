@@ -2,7 +2,7 @@
 //!
 //! The crate parses only coordinator-staged files or directories. It does not
 //! acquire devices, decrypt credentials, follow symlinks, execute applications,
-//! or access the network. The binary speaks `postmortem.plugin/v1` JSONL.
+//! or access the network. The binary speaks `martyrdom.plugin/v1` JSONL.
 
 mod abx;
 mod accounts;

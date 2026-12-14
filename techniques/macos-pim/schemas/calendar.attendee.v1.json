@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/calendar.attendee/v1.json",
-  "title": "Postmortem macOS calendar.attendee artifact v1",
+  "$id": "https://martyrdom.local/schemas/calendar.attendee/v1.json",
+  "title": "Martyrdom macOS calendar.attendee artifact v1",
   "type": "object",
   "additionalProperties": false,
   "required": ["type", "category", "attributes", "provenance", "sensitivity"],
@@ -10,7 +10,7 @@
     "category": {"const": "calendar"},
     "timestamp": {"type": "string", "format": "date-time"},
     "attributes": {"type": "object", "required": ["platform", "evidence_kind", "event_record_id"], "properties": {"platform": {"const": "macos"}, "evidence_kind": {"const": "calendar_attendee"}, "event_record_id": {"type": "integer"}}, "additionalProperties": true},
-    "provenance": {"type": "object", "additionalProperties": false, "required": ["source", "parser", "parserVersion", "format", "locator", "schemaVersion"], "properties": {"source": {"type": "string", "minLength": 1}, "sourceObjectId": {}, "parser": {"const": "org.postmortem.macos.pim"}, "parserVersion": {"type": "string", "minLength": 1}, "format": {"const": "sqlite/apple-calendar-coredata"}, "locator": {"type": "string", "minLength": 1}, "schemaVersion": {"const": "1"}}},
+    "provenance": {"type": "object", "additionalProperties": false, "required": ["source", "parser", "parserVersion", "format", "locator", "schemaVersion"], "properties": {"source": {"type": "string", "minLength": 1}, "sourceObjectId": {}, "parser": {"const": "org.martyrdom.macos.pim"}, "parserVersion": {"type": "string", "minLength": 1}, "format": {"const": "sqlite/apple-calendar-coredata"}, "locator": {"type": "string", "minLength": 1}, "schemaVersion": {"const": "1"}}},
     "sensitivity": {"const": "private"}
   }
 }

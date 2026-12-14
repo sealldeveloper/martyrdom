@@ -56,7 +56,7 @@ pub fn parse(
     check_cancelled(&cancelled)?;
     validate_header(&input.staged_path)?;
     let temporary = tempfile::Builder::new()
-        .prefix("postmortem-activities-")
+        .prefix("martyrdom-activities-")
         .tempdir()?;
     let copied_path = prepare_read_only_copy(
         input,

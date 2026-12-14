@@ -27,7 +27,7 @@ pub struct EventBus {
     // Keep broadcast order consistent with committed journal sequence across
     // concurrent publishers, including the two-event technique transaction.
     publish_lock: Arc<Mutex<()>>,
-    outbox: postmortem_outbox::ControlStore,
+    outbox: martyrdom_outbox::ControlStore,
     dispatch_lock: Arc<Mutex<()>>,
 }
 
@@ -38,7 +38,7 @@ impl EventBus {
         capacity: usize,
     ) -> AppResult<Self> {
         let (sender, _) = broadcast::channel(capacity);
-        let outbox = postmortem_outbox::ControlStore::new(control_path.as_ref());
+        let outbox = martyrdom_outbox::ControlStore::new(control_path.as_ref());
         outbox
             .initialize()
             .map_err(|error| AppError::Internal(format!("transactional outbox: {error}")))?;

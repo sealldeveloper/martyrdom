@@ -1,6 +1,6 @@
 # Plaso timeline adapter
 
-`org.postmortem.plaso` is a read-only `postmortem.plugin/v1` adapter for an
+`org.martyrdom.plaso` is a read-only `martyrdom.plugin/v1` adapter for an
 **external** Plaso installation. It runs `log2timeline` against one staged disk
 image, exports the resulting storage file with `psort -o json_line`, and streams
 normalized `timeline.event` records to the coordinator. Neither Plaso nor its

@@ -1,6 +1,6 @@
 # Windows Event Logs technique
 
-`org.postmortem.windows.event-logs` is a read-only, bounded EVTX parser for the `postmortem.plugin/v1` worker protocol. It uses the maintained safe Rust [`evtx`](https://crates.io/crates/evtx) parser (MIT OR Apache-2.0) and does not load provider message DLLs, execute evidence, contact the network, or write to the case database.
+`org.martyrdom.windows.event-logs` is a read-only, bounded EVTX parser for the `martyrdom.plugin/v1` worker protocol. It uses the maintained safe Rust [`evtx`](https://crates.io/crates/evtx) parser (MIT OR Apache-2.0) and does not load provider message DLLs, execute evidence, contact the network, or write to the case database.
 
 ## Selection and staging
 
@@ -88,6 +88,6 @@ techniques/windows-event-logs/release-validate.sh
 For read-only live corpus validation, point `EVTX_CORPUS` at the prepared corpus. The validator checks 11,932 expected allocated records across Application, Security, System, Program Inventory, BITS, and an empty firewall log; it also checks representative Security event counts and 27 System 7045 service installs.
 
 ```bash
-EVTX_CORPUS=/tmp/postmortem-windows-corpus \
+EVTX_CORPUS=/tmp/martyrdom-windows-corpus \
   techniques/windows-event-logs/release-validate.sh
 ```

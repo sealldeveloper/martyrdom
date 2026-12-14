@@ -1,6 +1,6 @@
 # Windows Shell Evidence technique
 
-`org.postmortem.windows.shell` is a read-only, bounded `postmortem.plugin/v1`
+`org.martyrdom.windows.shell` is a read-only, bounded `martyrdom.plugin/v1`
 parser for Windows Shell evidence covered by Autopsy Recent Activity: Shell Link
 (`.lnk`) shortcuts and Recent documents, automatic/custom Jump Lists, and
 ShellBags from `NTUSER.DAT` and `UsrClass.dat`. It never executes a shortcut,

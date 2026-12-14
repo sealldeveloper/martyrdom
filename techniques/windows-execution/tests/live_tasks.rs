@@ -6,13 +6,13 @@ use std::{
     },
 };
 
-use postmortem_windows_execution::{CollectingSink, InputMessage, ParseConfig, parse_input};
+use martyrdom_windows_execution::{CollectingSink, InputMessage, ParseConfig, parse_input};
 use serde_json::{Map, Value, json};
 
 fn corpus_root() -> PathBuf {
-    std::env::var_os("POSTMORTEM_WINDOWS_TASK_CORPUS")
+    std::env::var_os("MARTYRDOM_WINDOWS_TASK_CORPUS")
         .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from("/tmp/postmortem-windows-corpus"))
+        .unwrap_or_else(|| PathBuf::from("/tmp/martyrdom-windows-corpus"))
 }
 
 fn files_under(root: &Path, output: &mut Vec<PathBuf>) {
@@ -134,7 +134,7 @@ fn optional_live_task_corpus_has_commands_and_schedules() {
         parsed += 1;
     }
     assert!(parsed > 0);
-    if root == Path::new("/tmp/postmortem-windows-corpus") {
+    if root == Path::new("/tmp/martyrdom-windows-corpus") {
         assert_eq!(parsed, 3);
         assert!(saw_weekly_antimalware);
     }

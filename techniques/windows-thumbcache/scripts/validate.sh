@@ -18,16 +18,16 @@ else
     RUSTFLAGS="-D warnings" cargo check --all-targets
 fi
 cargo build --release --all-targets
-python3 "$repo/scripts/techniques.py" validate org.postmortem.windows.thumbcache
+python3 "$repo/scripts/techniques.py" validate org.martyrdom.windows.thumbcache
 
 python3 - <<'PY'
 import json
 from pathlib import Path
 root = Path.cwd()
 manifest = json.loads((root / "technique.json").read_text())
-assert manifest["protocol"] == "postmortem.plugin/v1"
-assert manifest["id"] == "org.postmortem.windows.thumbcache"
-assert manifest["executable"] == ["postmortem-windows-thumbcache"]
+assert manifest["protocol"] == "martyrdom.plugin/v1"
+assert manifest["id"] == "org.martyrdom.windows.thumbcache"
+assert manifest["executable"] == ["martyrdom-windows-thumbcache"]
 assert "media.thumbnail_cache_entry" in manifest["outputs"]
 assert "os.thumbnail_cache" in manifest["outputs"]
 assert any(
@@ -39,7 +39,7 @@ assert any(
 json.loads((root / "schemas/media.thumbnail_cache_entry.v1.json").read_text())
 PY
 
-corpus="${POSTMORTEM_WINDOWS_CORPUS:-/tmp/postmortem-windows-corpus}"
+corpus="${MARTYRDOM_WINDOWS_CORPUS:-/tmp/martyrdom-windows-corpus}"
 if [[ -d "$corpus" ]]; then
     tmp_in="$(mktemp)"
     tmp_out="$(mktemp)"
@@ -47,7 +47,7 @@ if [[ -d "$corpus" ]]; then
     python3 - "$corpus" >"$tmp_in" <<'PY'
 import glob, json, os, sys
 corpus = sys.argv[1]
-print(json.dumps({"type":"start","protocol":"postmortem.plugin/v1","run_id":"release-validation","config":{}}))
+print(json.dumps({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"release-validation","config":{}}))
 files = sorted(glob.glob(os.path.join(corpus, "*thumbcache_*.db")))
 for index, path in enumerate(files):
     basename = os.path.basename(path).rsplit("__", 1)[-1]
@@ -55,7 +55,7 @@ for index, path in enumerate(files):
     print(json.dumps({"type":"input","input_id":f"cache-{index}","object_id":f"corpus:{index}","staged_path":path,"metadata":{"source_path":source}}))
 print(json.dumps({"type":"finish"}))
 PY
-    target/release/postmortem-windows-thumbcache <"$tmp_in" >"$tmp_out"
+    target/release/martyrdom-windows-thumbcache <"$tmp_in" >"$tmp_out"
     python3 - "$tmp_out" "$root/expected/e01-release-validation.json" <<'PY'
 import collections, json, sys
 frames = [json.loads(line) for line in open(sys.argv[1])]

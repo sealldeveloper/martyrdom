@@ -45,7 +45,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "postmortem-windows-iis"
+name = "martyrdom-windows-iis"
 version = "0.1.0"
 dependencies = [
  "chrono",

@@ -5,7 +5,7 @@
 //! validate a content reader, acquisition, or real browser parser.
 use std::{env, error::Error, io, path::PathBuf};
 
-use postmortem_api::{
+use martyrdom_api::{
     AppState, Config,
     models::{
         ArtifactBatch, ArtifactQuery, ArtifactRecord, CaseRecord, DataSourceRecord, FileBatch,

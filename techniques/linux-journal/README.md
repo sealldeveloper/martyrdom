@@ -1,6 +1,6 @@
 # Linux systemd Journal Analysis
 
-`org.postmortem.linux.journal` streams bounded records from native systemd journal files into normalized Postmortem artifacts.
+`org.martyrdom.linux.journal` streams bounded records from native systemd journal files into normalized Martyrdom artifacts.
 
 ## Parsing boundary
 
@@ -41,7 +41,7 @@ python3 scripts/techniques.py validate techniques/linux-journal
 
 sample=/path/to/system.journal
 printf '%s\n' \
-  '{"type":"start","protocol":"postmortem.plugin/v1","run_id":"live","config":{"maxRecords":100}}' \
+  '{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"live","config":{"maxRecords":100}}' \
   "{\"type\":\"input\",\"input_id\":\"journal\",\"staged_path\":\"$sample\",\"metadata\":{\"source_path\":\"/var/log/journal/.../system.journal\"}}" \
-  '{"type":"finish"}' | target/debug/postmortem-linux-journal
+  '{"type":"finish"}' | target/debug/martyrdom-linux-journal
 ```

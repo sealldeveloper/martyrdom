@@ -1,6 +1,6 @@
 {
   "$schema":"https://json-schema.org/draft/2020-12/schema",
-  "$id":"https://postmortem.local/schemas/os.registry_hive_backup.v1.json",
+  "$id":"https://martyrdom.local/schemas/os.registry_hive_backup.v1.json",
   "type":"object","additionalProperties":false,
   "required":["type","category","attributes","provenance","sensitivity"],
   "properties":{
@@ -12,5 +12,5 @@
     }},
     "provenance":{"$ref":"#/$defs/provenance"}
   },
-  "$defs":{"u64":{"type":"string","pattern":"^(0|[1-9][0-9]*)$"},"provenance":{"type":"object","required":["source","parser","parserVersion","format","locator","schemaVersion","byteOffset","byteLength"],"properties":{"source":{"type":"string"},"sourceObjectId":{},"parser":{"const":"org.postmortem.windows.registry-backups"},"parserVersion":{"type":"string"},"format":{"const":"windows-registry-hive"},"locator":{"type":"string"},"schemaVersion":{"const":"os.registry_hive_backup/v1"},"byteOffset":{"const":0},"byteLength":{"type":"integer","minimum":4096,"maximum":4096}}}}
+  "$defs":{"u64":{"type":"string","pattern":"^(0|[1-9][0-9]*)$"},"provenance":{"type":"object","required":["source","parser","parserVersion","format","locator","schemaVersion","byteOffset","byteLength"],"properties":{"source":{"type":"string"},"sourceObjectId":{},"parser":{"const":"org.martyrdom.windows.registry-backups"},"parserVersion":{"type":"string"},"format":{"const":"windows-registry-hive"},"locator":{"type":"string"},"schemaVersion":{"const":"os.registry_hive_backup/v1"},"byteOffset":{"const":0},"byteLength":{"type":"integer","minimum":4096,"maximum":4096}}}}
 }

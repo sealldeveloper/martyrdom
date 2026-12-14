@@ -12,16 +12,16 @@ use std::{
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use duckdb::{Connection, OptionalExt, params, params_from_iter, types::Value as DuckValue};
-use postmortem_accounts::{
+use martyrdom_accounts::{
     AccountAttribute, AccountCredential, AccountCredentialSummary, AccountDetails,
     AccountSummary as AccountRecordSummary, AssociatedObject, CursorPage,
 };
-use postmortem_outbox::{
+use martyrdom_outbox::{
     AnalyticsBatch as OutboxAnalyticsBatch, AnalyticsCommit as OutboxAnalyticsCommit,
     AnalyticsEngine, AnalyticsReceipt, AnalyticsStore as OutboxAnalyticsStore, BatchId,
     OutboxError, RECEIPT_SCHEMA_VERSION,
 };
-use postmortem_source_summary::DataSourceSummarySnapshot;
+use martyrdom_source_summary::DataSourceSummarySnapshot;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -430,7 +430,7 @@ const REGISTRY_CANDIDATE_SQL: &str = "kind='file' AND allocation IN ('allocated'
     OR lower(name) LIKE '%.hiv' OR lower(name) LIKE '%.hive' OR lower(name) LIKE '%.regf' OR lower(name) LIKE '%.hve' \
     OR (lower(detected_mime_type) IN ('application/x-windows-registry-hive','application/vnd.microsoft.registry') \
         AND detected_mime_confidence BETWEEN 80 AND 100 \
-        AND detected_mime_parser IN ('org.postmortem.file.type','org.postmortem.file-type')))";
+        AND detected_mime_parser IN ('org.martyrdom.file.type','org.martyrdom.file-type')))";
 
 fn registry_candidate_file(row: &FileRecord) -> bool {
     if row.kind != "file" || !matches!(row.allocation.as_str(), "allocated" | "derived") {
@@ -460,7 +460,7 @@ fn registry_candidate_file(row: &FileRecord) -> bool {
             })
             && row.detected_mime_confidence.is_some_and(|confidence| (80..=100).contains(&confidence))
             && matches!(row.detected_mime_parser.as_deref(),
-                Some("org.postmortem.file.type" | "org.postmortem.file-type")))
+                Some("org.martyrdom.file.type" | "org.martyrdom.file-type")))
 }
 
 fn bump_registry_scope_revision(connection: &Connection, case_id: &str, source_id: &str) -> AppResult<()> {
@@ -2875,7 +2875,7 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
         sequence: u64,
         limit: usize,
     ) -> AppResult<Vec<AnalyticsReceipt>> {
-        if limit > postmortem_outbox::MAX_QUERY_LIMIT {
+        if limit > martyrdom_outbox::MAX_QUERY_LIMIT {
             return Err(AppError::BadRequest(
                 "receipt query limit is too large".into(),
             ));
@@ -4902,7 +4902,7 @@ fn collect_attribute_paths(
 }
 
 fn trusted_file_type_projection(row: &ArtifactRecord) -> Option<(&str, i64)> {
-    if row.artifact_type != "file.type" || row.parser_id != "org.postmortem.file.type" {
+    if row.artifact_type != "file.type" || row.parser_id != "org.martyrdom.file.type" {
         return None;
     }
     let attributes = row.details.get("attributes")?.as_object()?;
@@ -5122,7 +5122,7 @@ impl OutboxAnalyticsStore for OutboxAnalyticsAdapter {
         AnalyticsEngine::DuckDb
     }
 
-    fn generation(&self) -> postmortem_outbox::Result<String> {
+    fn generation(&self) -> martyrdom_outbox::Result<String> {
         self.inner
             .outbox_generation()
             .map_err(|error| OutboxError::Invalid(error.to_string()))
@@ -5131,7 +5131,7 @@ impl OutboxAnalyticsStore for OutboxAnalyticsAdapter {
     fn commit_batch(
         &self,
         batch: &OutboxAnalyticsBatch,
-    ) -> postmortem_outbox::Result<OutboxAnalyticsCommit> {
+    ) -> martyrdom_outbox::Result<OutboxAnalyticsCommit> {
         let receipt = self
             .inner
             .outbox_receipt(&batch.id.run_id, batch.id.sequence)
@@ -5153,7 +5153,7 @@ impl OutboxAnalyticsStore for OutboxAnalyticsAdapter {
         &self,
         run_id: &str,
         sequence: u64,
-    ) -> postmortem_outbox::Result<Option<AnalyticsReceipt>> {
+    ) -> martyrdom_outbox::Result<Option<AnalyticsReceipt>> {
         self.inner
             .outbox_receipt(run_id, sequence)
             .map_err(|error| OutboxError::Invalid(error.to_string()))
@@ -5164,19 +5164,19 @@ impl OutboxAnalyticsStore for OutboxAnalyticsAdapter {
         run_id: &str,
         sequence: u64,
         limit: usize,
-    ) -> postmortem_outbox::Result<Vec<AnalyticsReceipt>> {
+    ) -> martyrdom_outbox::Result<Vec<AnalyticsReceipt>> {
         self.inner
             .outbox_receipts_after(run_id, sequence, limit)
             .map_err(|error| OutboxError::Invalid(error.to_string()))
     }
 
-    fn latest_receipt(&self, run_id: &str) -> postmortem_outbox::Result<Option<AnalyticsReceipt>> {
+    fn latest_receipt(&self, run_id: &str) -> martyrdom_outbox::Result<Option<AnalyticsReceipt>> {
         self.inner
             .outbox_latest_receipt(run_id)
             .map_err(|error| OutboxError::Invalid(error.to_string()))
     }
 
-    fn current_watermark(&self) -> postmortem_outbox::Result<u64> {
+    fn current_watermark(&self) -> martyrdom_outbox::Result<u64> {
         Ok(self.inner.watermark())
     }
 }
@@ -5372,7 +5372,7 @@ mod tests {
             if detected {
                 row.detected_mime_type = Some("application/x-windows-registry-hive".into());
                 row.detected_mime_confidence = Some(95);
-                row.detected_mime_parser = Some("org.postmortem.file.type".into());
+                row.detected_mime_parser = Some("org.martyrdom.file.type".into());
             }
             store.append_file_batch(&FileBatch {
                 case_id: "case".into(), source_id: source.into(), batch_sequence: 1,
@@ -5481,7 +5481,7 @@ mod tests {
         connection.execute("INSERT INTO files(id,case_id,data_source_id,name,relative_path,extension,mime_type,kind,allocation,artifact_count,tags_json) \
             VALUES ('legacy','case','source','unknown.dat','Windows/unknown.dat','dat','application/octet-stream','file','allocated',0,'[]')", []).unwrap();
         connection.execute("UPDATE files SET detected_mime_type='application/x-windows-registry-hive', \
-            detected_mime_confidence=100, detected_mime_parser='org.postmortem.file.type' WHERE id='legacy'", []).unwrap();
+            detected_mime_confidence=100, detected_mime_parser='org.martyrdom.file.type' WHERE id='legacy'", []).unwrap();
         assert!(store.registry_hive_candidate_page("case", Some("source"), None, 10).is_err());
         store.initialize().unwrap();
         let (rows, _) = store.registry_hive_candidate_page("case", Some("source"), None, 10).unwrap();
@@ -5501,7 +5501,7 @@ mod tests {
         let mut low = file("low", "unusual.dat");
         low.detected_mime_type = Some("application/x-windows-registry-hive".into());
         low.detected_mime_confidence = Some(30);
-        low.detected_mime_parser = Some("org.postmortem.file.type".into());
+        low.detected_mime_parser = Some("org.martyrdom.file.type".into());
         let mut wrong = file("wrong", "another.dat");
         wrong.detected_mime_type = low.detected_mime_type.clone();
         wrong.detected_mime_confidence = Some(100);
@@ -5511,7 +5511,7 @@ mod tests {
         assert!(store.registry_hive_candidate_page("case", Some("source"), None, 10).unwrap().0.is_empty());
         let mut detection = artifact("detection", "file.type", "registry signature");
         detection.file_id = Some("unknown".into());
-        detection.parser_id = "org.postmortem.file.type".into();
+        detection.parser_id = "org.martyrdom.file.type".into();
         detection.details = serde_json::json!({"attributes": {"mime_type": "application/x-windows-registry-hive", "confidence_score": 100}});
         store.append_artifact_batch(&ArtifactBatch { case_id: "case".into(), source_id: "source".into(),
             rows: vec![detection], batch_sequence: 2, module_run_id: None, technique_id: None }).unwrap();
@@ -5713,7 +5713,7 @@ mod tests {
             relationship: "archive_member".into(),
             original_name: "child.txt".into(),
             relative_path: "child.txt".into(),
-            parser_id: "org.postmortem.embedded.extraction".into(),
+            parser_id: "org.martyrdom.embedded.extraction".into(),
             parser_version: "0.1.0".into(),
             module_run_id: "run".into(),
             worker_run_id: "worker".into(),
@@ -5817,7 +5817,7 @@ mod tests {
             .unwrap();
         let mut detection = artifact("artifact-1", "file.type", "PDF document");
         detection.file_id = Some("file-1".into());
-        detection.parser_id = "org.postmortem.file.type".into();
+        detection.parser_id = "org.martyrdom.file.type".into();
         detection.parser_version = "0.1.0".into();
         detection.details = serde_json::json!({
             "attributes": {
@@ -5860,7 +5860,7 @@ mod tests {
         store.initialize().unwrap();
         let mut record = artifact("legacy-artifact", "web.history", "Legacy");
         record.provenance = serde_json::json!({
-            "moduleRunId": "old-run", "techniqueId": "org.postmortem.browser.firefox"
+            "moduleRunId": "old-run", "techniqueId": "org.martyrdom.browser.firefox"
         });
         store
             .append_artifact_batch(&ArtifactBatch {
@@ -5895,7 +5895,7 @@ mod tests {
             )
             .unwrap();
         assert_eq!(module.as_deref(), Some("old-run"));
-        assert_eq!(technique, "org.postmortem.browser.firefox");
+        assert_eq!(technique, "org.martyrdom.browser.firefox");
         assert_eq!(markers, 1);
     }
 
@@ -5922,7 +5922,7 @@ mod tests {
         .map(|(id, file_id, mime, confidence)| {
             let mut row = artifact(id, "file.type", mime);
             row.file_id = Some(file_id.into());
-            row.parser_id = "org.postmortem.file.type".into();
+            row.parser_id = "org.martyrdom.file.type".into();
             row.parser_version = "0.1.0".into();
             row.details = serde_json::json!({
                 "attributes": { "mime_type": mime, "confidence_score": confidence }
@@ -5976,7 +5976,7 @@ mod tests {
         let detection = |id: &str, file_id: &str, mime: &str, confidence| {
             let mut row = artifact(id, "file.type", mime);
             row.file_id = Some(file_id.into());
-            row.parser_id = "org.postmortem.file.type".into();
+            row.parser_id = "org.martyrdom.file.type".into();
             row.parser_version = id.into();
             row.details = serde_json::json!({
                 "attributes": { "mime_type": mime, "confidence_score": confidence }
@@ -6895,7 +6895,7 @@ mod tests {
                 "rid": "1001"
             }
         });
-        account.parser_id = "org.postmortem.windows.accounts".into();
+        account.parser_id = "org.martyrdom.windows.accounts".into();
         account.provenance = serde_json::json!({
             "source": "SAM",
             "sourcePath": "Windows/System32/config/SAM",
@@ -6952,7 +6952,7 @@ mod tests {
         assert_eq!(details.identifiers[0].value, "S-1-5-21-1-1001");
         assert!(matches!(
             details.provenance[0].locator,
-            postmortem_accounts::SourceLocator::Registry { .. }
+            martyrdom_accounts::SourceLocator::Registry { .. }
         ));
         let summary = store.source_summary("case", &source, &[], 12).unwrap();
         assert_eq!(summary.accounts.total.0, 1);
@@ -6970,8 +6970,8 @@ mod tests {
         let temp = tempdir().unwrap();
         let store = DuckDbAnalyticsStore::new(temp.path().join("analytics.duckdb"));
         store.initialize().unwrap();
-        let technique = "org.postmortem.browser.firefox";
-        let other_technique = "org.postmortem.browser.cache";
+        let technique = "org.martyrdom.browser.firefox";
+        let other_technique = "org.martyrdom.browser.cache";
 
         store
             .append_artifact_batch(&ArtifactBatch {
@@ -7272,12 +7272,12 @@ mod tests {
         let db = Connection::open_in_memory().unwrap();
         db.execute_batch("CREATE TABLE artifacts AS SELECT *, 'os.installed_application' AS artifact_type,
             '{}' AS details_json, NULL::VARCHAR AS parser_id FROM (VALUES
-            ('recent','a','s','file','org.postmortem.recent-activity',true),
-            ('mac','a','s','file','org.postmortem.macos.system',true),
-            ('other','a','s','other','org.postmortem.recent-activity',true),
-            ('old','a','s','other','org.postmortem.macos.system',false),
-            ('source','a','t','file','org.postmortem.recent-activity',true),
-            ('case','b','s','file','org.postmortem.recent-activity',true)
+            ('recent','a','s','file','org.martyrdom.recent-activity',true),
+            ('mac','a','s','file','org.martyrdom.macos.system',true),
+            ('other','a','s','other','org.martyrdom.recent-activity',true),
+            ('old','a','s','other','org.martyrdom.macos.system',false),
+            ('source','a','t','file','org.martyrdom.recent-activity',true),
+            ('case','b','s','file','org.martyrdom.recent-activity',true)
         ) t(id,case_id,data_source_id,file_id,technique_id,is_current)").unwrap();
         let sql = format!("SELECT string_agg(id, ',' ORDER BY id) FROM artifacts WHERE {}", windows::CURRENT_VISIBLE_ARTIFACT_PREDICATE);
         let visible = || db.query_row(&sql, [], |row| row.get::<_, String>(0)).unwrap();
@@ -7313,27 +7313,27 @@ mod tests {
                 rows: vec![
                     usb(
                         "legacy-duplicate",
-                        "org.postmortem.recent-activity",
+                        "org.martyrdom.recent-activity",
                         "Disk&Ven_Fixture&Prod_Disk",
                         "SERIAL&0",
                     ),
                     usb(
                         "legacy-distinct",
-                        "org.postmortem.recent-activity",
+                        "org.martyrdom.recent-activity",
                         "Disk&Ven_Fixture&Prod_Disk",
                         "OTHER&0",
                     ),
                 ],
                 batch_sequence: 1,
                 module_run_id: Some("recent-run".into()),
-                technique_id: Some("org.postmortem.recent-activity".into()),
+                technique_id: Some("org.martyrdom.recent-activity".into()),
             })
             .unwrap();
         store
             .promote_artifact_run(
                 "case",
                 "source",
-                "org.postmortem.recent-activity",
+                "org.martyrdom.recent-activity",
                 "0.1.0",
                 "recent-run",
             )
@@ -7344,20 +7344,20 @@ mod tests {
                 source_id: "source".into(),
                 rows: vec![usb(
                     "dedicated",
-                    "org.postmortem.windows.devices",
+                    "org.martyrdom.windows.devices",
                     "disk&ven_fixture&prod_disk",
                     " serial&0 ",
                 )],
                 batch_sequence: 2,
                 module_run_id: Some("devices-run".into()),
-                technique_id: Some("org.postmortem.windows.devices".into()),
+                technique_id: Some("org.martyrdom.windows.devices".into()),
             })
             .unwrap();
         store
             .promote_artifact_run(
                 "case",
                 "source",
-                "org.postmortem.windows.devices",
+                "org.martyrdom.windows.devices",
                 "0.1.0",
                 "devices-run",
             )
@@ -7384,7 +7384,7 @@ mod tests {
             .expect("collapsed legacy row remains available by exact ID for provenance audit");
         assert_eq!(
             retained.provenance["techniqueId"],
-            "org.postmortem.recent-activity"
+            "org.martyrdom.recent-activity"
         );
     }
 
@@ -8958,12 +8958,12 @@ mod tests {
     }
 
     #[test]
-    #[ignore = "requires POSTMORTEM_BENCHMARK_ANALYTICS_BACKUP from a consistent, immutable backup"]
+    #[ignore = "requires MARTYRDOM_BENCHMARK_ANALYTICS_BACKUP from a consistent, immutable backup"]
     fn benchmark_duckdb_connection_open_on_isolated_backup() {
         use std::time::Instant;
 
-        let backup = std::env::var_os("POSTMORTEM_BENCHMARK_ANALYTICS_BACKUP")
-            .expect("set POSTMORTEM_BENCHMARK_ANALYTICS_BACKUP to an immutable backup");
+        let backup = std::env::var_os("MARTYRDOM_BENCHMARK_ANALYTICS_BACKUP")
+            .expect("set MARTYRDOM_BENCHMARK_ANALYTICS_BACKUP to an immutable backup");
         let workspace = tempdir().unwrap();
         let snapshot = workspace.path().join("snapshot.duckdb");
         std::fs::copy(backup, &snapshot).unwrap();

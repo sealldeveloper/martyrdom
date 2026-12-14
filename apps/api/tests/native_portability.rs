@@ -3,7 +3,7 @@ use axum::{
     http::{Method, Request, StatusCode, header},
 };
 use http_body_util::BodyExt;
-use postmortem_api::{
+use martyrdom_api::{
     AppState, Config, NativeCore,
     models::CreateCase,
     portability::{PACKAGE_MEDIA_TYPE, PortableCasePackage},

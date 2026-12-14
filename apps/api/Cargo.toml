@@ -1,16 +1,16 @@
 [package]
-name = "postmortem-api"
+name = "martyrdom-api"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 description = "High-performance local forensic indexing API for Martyrdom"
 
 [lib]
-name = "postmortem_api"
+name = "martyrdom_api"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-api"
+name = "martyrdom-api"
 path = "src/main.rs"
 required-features = ["http"]
 
@@ -99,13 +99,13 @@ mime_guess = "2"
 # notatin 1.0.1 permits nom >=6 but uses nom 7's callable-parser API.
 # Keep the API dependency graph from resolving its transitive parser to nom 8.
 nom = "=7.1.3"
-postmortem-accounts = { path = "../../crates/postmortem-accounts" }
-postmortem-core = { path = "../../crates/postmortem-core" }
-postmortem-deleted-file-recovery = { path = "../../techniques/deleted-file-recovery" }
-postmortem-evidence = { path = "../../crates/postmortem-evidence" }
-postmortem-outbox = { path = "../../crates/postmortem-outbox" }
-postmortem-registry-view = { path = "../../crates/postmortem-registry-view" }
-postmortem-source-summary = { path = "../../crates/postmortem-source-summary" }
+martyrdom-accounts = { path = "../../crates/martyrdom-accounts" }
+martyrdom-core = { path = "../../crates/martyrdom-core" }
+martyrdom-deleted-file-recovery = { path = "../../techniques/deleted-file-recovery" }
+martyrdom-evidence = { path = "../../crates/martyrdom-evidence" }
+martyrdom-outbox = { path = "../../crates/martyrdom-outbox" }
+martyrdom-registry-view = { path = "../../crates/martyrdom-registry-view" }
+martyrdom-source-summary = { path = "../../crates/martyrdom-source-summary" }
 rusqlite = { version = "0.43", features = ["bundled", "chrono"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"

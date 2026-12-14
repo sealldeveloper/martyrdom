@@ -192,8 +192,8 @@ impl DetectionProvider for CommandProvider {
         command
             .args(&self.args)
             .env_clear()
-            .env("POSTMORTEM_PROVIDER_PROTOCOL", PROVIDER_PROTOCOL)
-            .env("POSTMORTEM_NETWORK_POLICY", "deny")
+            .env("MARTYRDOM_PROVIDER_PROTOCOL", PROVIDER_PROTOCOL)
+            .env("MARTYRDOM_NETWORK_POLICY", "deny")
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
@@ -355,7 +355,7 @@ impl DeterministicTestProvider {
         Self {
             metadata: ProviderMetadata {
                 kind: "deterministic-test".into(),
-                name: "postmortem-deterministic-test-provider".into(),
+                name: "martyrdom-deterministic-test-provider".into(),
                 version: "1".into(),
                 executable_sha256: None,
             },

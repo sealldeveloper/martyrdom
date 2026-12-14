@@ -88,5 +88,5 @@ impl PluginError {
 }
 
 pub fn source_name(input:&InputMessage)->String { input.metadata.get("source_path").or_else(||input.metadata.get("sourcePath")).and_then(Value::as_str).map(str::to_owned).unwrap_or_else(||input.staged_path.display().to_string()) }
-pub fn provenance(input:&InputMessage,byte_offset:Option<u64>,xml_path:Option<String>)->Provenance { Provenance{source:source_name(input),byte_offset,xml_path,parser:"org.postmortem.android.appops".into(),parser_version:PLUGIN_VERSION.into()} }
+pub fn provenance(input:&InputMessage,byte_offset:Option<u64>,xml_path:Option<String>)->Provenance { Provenance{source:source_name(input),byte_offset,xml_path,parser:"org.martyrdom.android.appops".into(),parser_version:PLUGIN_VERSION.into()} }
 pub fn extend_context(a:&mut Map<String,Value>,input:&InputMessage){a.insert("platform".into(),Value::String("android".into()));a.insert("source_path".into(),Value::String(source_name(input)));if let Some(v)=&input.object_id{a.insert("source_object_id".into(),v.clone());}for k in ["android_user_id","androidUserId","device_id","deviceId"]{if let Some(v)=input.metadata.get(k){a.insert(k.into(),v.clone());}}}

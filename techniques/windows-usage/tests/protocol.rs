@@ -14,7 +14,7 @@ fn create_fixture(path: &std::path::Path) {
 }
 
 fn run(messages: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-windows-usage"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-windows-usage"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -46,7 +46,7 @@ fn protocol_emits_declared_timeline_type() {
     let path = directory.path().join("ActivitiesCache.db");
     create_fixture(&path);
     let frames = run(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"usage-1","config":{"progressInterval":1}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"usage-1","config":{"progressInterval":1}}),
         json!({"type":"input","input_id":"activity-1","object_id":"object-7","staged_path":path,"metadata":{"basename":"ActivitiesCache.db","source_path":"C:/Users/alice/AppData/Local/ConnectedDevicesPlatform/S-1-5-21-1/ActivitiesCache.db"}}),
         json!({"type":"finish"}),
     ]);
@@ -66,7 +66,7 @@ fn protocol_emits_declared_timeline_type() {
 #[test]
 fn invalid_config_and_pre_cancel_are_structured() {
     let invalid = run(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"bad","config":{"maxRecords":0}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"bad","config":{"maxRecords":0}}),
         json!({"type":"finish"}),
     ]);
     assert_eq!(invalid[0]["code"], "INVALID_CONFIG");
@@ -75,7 +75,7 @@ fn invalid_config_and_pre_cancel_are_structured() {
     let path = directory.path().join("ActivitiesCache.db");
     create_fixture(&path);
     let cancelled = run(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"cancel","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"cancel","config":{}}),
         json!({"type":"cancel"}),
         json!({"type":"input","input_id":"activity","staged_path":path,"metadata":{"basename":"ActivitiesCache.db"}}),
         json!({"type":"finish"}),

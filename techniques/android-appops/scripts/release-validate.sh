@@ -22,9 +22,9 @@ for path in [root/'technique.json',root/'expected/artifact-contract.json',*sorte
 PY
 OUT="$(mktemp)"; trap 'rm -f "$OUT"' EXIT
 printf '%s\n' \
- '{"type":"start","protocol":"postmortem.plugin/v1","run_id":"smoke","config":{"maxArtifacts":100}}' \
+ '{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"smoke","config":{"maxArtifacts":100}}' \
  "{\"type\":\"input\",\"input_id\":\"ops\",\"staged_path\":\"$TECHNIQUE/tests/fixtures/appops_accesses.xml\",\"metadata\":{\"source_path\":\"/data/system/appops_accesses.xml\"}}" \
- '{"type":"finish"}' | target/release/postmortem-android-appops > "$OUT"
+ '{"type":"finish"}' | target/release/martyrdom-android-appops > "$OUT"
 python3 - "$OUT" <<'PY'
 import json,sys
 from pathlib import Path

@@ -3,9 +3,9 @@ use serde_json::{Value, json};
 #[test]
 fn manifest_has_exact_identity_outputs_and_path_aware_selectors() {
     let manifest: Value = serde_json::from_str(include_str!("../technique.json")).unwrap();
-    assert_eq!(manifest["protocol"], "postmortem.plugin/v1");
-    assert_eq!(manifest["id"], "org.postmortem.windows.defender");
-    assert_eq!(manifest["executable"], json!(["postmortem-windows-defender"]));
+    assert_eq!(manifest["protocol"], "martyrdom.plugin/v1");
+    assert_eq!(manifest["id"], "org.martyrdom.windows.defender");
+    assert_eq!(manifest["executable"], json!(["martyrdom-windows-defender"]));
     assert_eq!(manifest["mode"], "file");
     assert_eq!(manifest["network"], false);
     assert_eq!(
@@ -45,6 +45,6 @@ fn schemas_bind_each_output_to_the_exact_parser() {
         let parser = schema["properties"]["provenance"]["properties"]["parser"]["const"]
             .as_str()
             .or_else(|| schema["$defs"]["provenance"]["properties"]["parser"]["const"].as_str());
-        assert_eq!(parser, Some("org.postmortem.windows.defender"));
+        assert_eq!(parser, Some("org.martyrdom.windows.defender"));
     }
 }

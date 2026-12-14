@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-windows-registry-backups"
+name = "martyrdom-windows-registry-backups"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded Windows offline registry-backup inventory for Postmortem"
+description = "Bounded Windows offline registry-backup inventory for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_windows_registry_backups"
+name = "martyrdom_windows_registry_backups"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-windows-registry-backups"
+name = "martyrdom-windows-registry-backups"
 path = "src/main.rs"
 
 [dependencies]

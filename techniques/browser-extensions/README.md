@@ -1,6 +1,6 @@
 # Browser extension metadata technique
 
-`postmortem-browser-extensions` is a read-only `postmortem.plugin/v1` JSONL worker that emits normalized `web.extension` artifacts from coordinator-staged browser extension metadata.
+`martyrdom-browser-extensions` is a read-only `martyrdom.plugin/v1` JSONL worker that emits normalized `web.extension` artifacts from coordinator-staged browser extension metadata.
 
 ## Supported evidence
 
@@ -57,7 +57,7 @@ It extracts bundle identity/version metadata, the Safari extension point, safe w
 ## Protocol example
 
 ```jsonl
-{"type":"start","protocol":"postmortem.plugin/v1","run_id":"run-1","config":{}}
+{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"run-1","config":{}}
 {"type":"input","input_id":"input-1","staged_path":"/controlled/staging/input","metadata":{"source_path":"Users/alice/AppData/Local/Google/Chrome/User Data/Default/Extensions/abcdefghijklmnopabcdefghijklmnop/1.2.3_0/manifest.json"}}
 {"type":"finish"}
 ```

@@ -1,6 +1,6 @@
 # Browser Web Storage technique
 
-`postmortem-browser-storage` is a standalone, read-only `postmortem.plugin/v1` worker for browser Local Storage and Session Storage. It emits normalized `web.storage` artifacts and does not modify evidence, use the network, decrypt protected data, or emit opaque blob bodies.
+`martyrdom-browser-storage` is a standalone, read-only `martyrdom.plugin/v1` worker for browser Local Storage and Session Storage. It emits normalized `web.storage` artifacts and does not modify evidence, use the network, decrypt protected data, or emit opaque blob bodies.
 
 ## Supported inputs
 

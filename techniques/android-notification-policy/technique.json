@@ -1,10 +1,10 @@
 {
-  "protocol":"postmortem.plugin/v1",
-  "id":"org.postmortem.android.notification-policy",
+  "protocol":"martyrdom.plugin/v1",
+  "id":"org.martyrdom.android.notification-policy",
   "name":"Android stored notification policy",
   "version":"0.1.0",
   "license":"Apache-2.0",
-  "executable":["postmortem-android-notification-policy"],
+  "executable":["martyrdom-android-notification-policy"],
   "mode":"file",
   "selectors":[
     {"basename":"notification_policy.xml","pathContains":"/data/system/","caseSensitive":false,"maximumBytes":8388608},

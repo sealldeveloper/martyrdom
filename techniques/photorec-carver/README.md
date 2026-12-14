@@ -1,6 +1,6 @@
 # PhotoRec unallocated-space carver
 
-`postmortem-photorec-carver` is an isolated `postmortem.plugin/v1` adapter around the documented, non-interactive PhotoRec executable. It accepts only coordinator-staged **contiguous unallocated-space ranges**, runs PhotoRec without a shell, and emits secret-safe `file.carved` artifacts plus controlled `derived_file` frames. When PhotoRec provides DFXML, every carved file carries byte-run provenance mapped back from the staged range to the original evidence offset.
+`martyrdom-photorec-carver` is an isolated `martyrdom.plugin/v1` adapter around the documented, non-interactive PhotoRec executable. It accepts only coordinator-staged **contiguous unallocated-space ranges**, runs PhotoRec without a shell, and emits secret-safe `file.carved` artifacts plus controlled `derived_file` frames. When PhotoRec provides DFXML, every carved file carries byte-run provenance mapped back from the staged range to the original evidence offset.
 
 The adapter is Apache-2.0. PhotoRec is **not copied, linked, or bundled** by this crate and remains GPL-2.0-or-later software supplied separately.
 
@@ -48,7 +48,7 @@ If no native executable is present, `start` still returns `ready` with `native_a
 ## Protocol
 
 ```jsonl
-{"type":"start","protocol":"postmortem.plugin/v1","run_id":"carve-2026-01","config":{"outputDirectory":"/case/controlled/photorec","fileTypeFilter":{"mode":"include","types":["jpg","png","pdf"]}}}
+{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"carve-2026-01","config":{"outputDirectory":"/case/controlled/photorec","fileTypeFilter":{"mode":"include","types":["jpg","png","pdf"]}}}
 {"type":"input","input_id":"unalloc-1","object_id":812,"staged_path":"/case/staging/unalloc-1","companions":[],"metadata":{"source_path":"disk0/$Unalloc/Unalloc_1_0_1048576","allocation_status":"unallocated","source_offset":7340032,"source_length":1048576}}
 {"type":"finish"}
 ```
@@ -118,7 +118,7 @@ Because an external process can write between monitoring intervals, the controll
 This package provides the production worker boundary but is intentionally not wired into `apps/api`:
 
 1. PhotoRec is not distributed by the crate. Deployments must package a reviewed GPL-2.0-or-later PhotoRec executable or configure an absolute executable path.
-2. The current Postmortem API coordinator rejects `derived_file` frames. It must first validate that each path stays under the assigned output root, import the file read-only into case storage, preserve its parent/source-byte relationship, and schedule downstream analysis. Until that exists, adding this manifest to the bundled catalog would make successful carving fail during frame ingestion.
+2. The current Martyrdom API coordinator rejects `derived_file` frames. It must first validate that each path stays under the assigned output root, import the file read-only into case storage, preserve its parent/source-byte relationship, and schedule downstream analysis. Until that exists, adding this manifest to the bundled catalog would make successful carving fail during frame ingestion.
 3. The existing scheduler has no first-class allocation-status selector. The manifest conservatively targets `$Unalloc`/`Unalloc` names and `.unalloc`, but integration must additionally select only TSK objects classified as unallocated.
 4. Custom `photorec.sig` is not enabled. The isolated `HOME` intentionally prevents implicit use of a researcher's home signature file. A future coordinator may stage a validated signature file into the isolated home, but must keep the Autopsy restriction that custom signatures cannot be combined with include-only filtering.
 5. This boundary does not interpret whole disk images, choose partitions, discover file-system free space, or carve allocated files. That work belongs to the evidence/TSK layer, which must provide explicit contiguous unallocated ranges.
@@ -128,7 +128,7 @@ The fixture `fixtures/fake_photorec.py` implements the documented command-line s
 ## Verification
 
 ```bash
-/tmp/postmortem-rustfmt/root/usr/bin/rustfmt --check --edition 2024 src/*.rs tests/*.rs
+/tmp/martyrdom-rustfmt/root/usr/bin/rustfmt --check --edition 2024 src/*.rs tests/*.rs
 cargo check --all-targets
 cargo test --all-targets
 cargo test --doc

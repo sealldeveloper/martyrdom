@@ -8,7 +8,7 @@ import unittest
 
 import validate
 
-BINARY = Path(os.environ.get('IIS_VALIDATION_BINARY', str(validate.ROOT / 'target/debug/postmortem-windows-iis')))
+BINARY = Path(os.environ.get('IIS_VALIDATION_BINARY', str(validate.ROOT / 'target/debug/martyrdom-windows-iis')))
 
 
 class ValidatorTests(unittest.TestCase):

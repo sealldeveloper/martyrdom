@@ -6,7 +6,7 @@ use std::{
     },
 };
 
-use postmortem_file_type::{
+use martyrdom_file_type::{
     Artifact, ArtifactSink, BUILTIN_DATABASE_NAME, BUILTIN_DATABASE_VERSION, CollectingSink,
     DEFAULT_MAX_READ_BYTES, HARD_MAX_READ_BYTES, InputMessage, PLUGIN_ID, PLUGIN_VERSION,
     ParseConfig, ParseStats, PluginError, Warning, parse_input,

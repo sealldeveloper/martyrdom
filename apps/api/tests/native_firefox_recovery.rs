@@ -1,5 +1,5 @@
 //! Run with --no-default-features after building techniques/browser-firefox.
-use postmortem_api::{Config, NativeCore, models::{CreateAnalysisRun, CreateCase, CreateDataSource}};
+use martyrdom_api::{Config, NativeCore, models::{CreateAnalysisRun, CreateCase, CreateDataSource}};
 use std::{fs, time::{Duration, Instant}};
 
 #[test]
@@ -48,7 +48,7 @@ fn check_recovery(kind: &str) {
         let failed_bin = temp.path().join("failed-bin");
         fs::create_dir(&failed_bin).unwrap();
         // A missing executable is skipped. Use a real nonzero exit instead.
-        fs::copy("/bin/false", failed_bin.join("postmortem-browser-firefox")).unwrap();
+        fs::copy("/bin/false", failed_bin.join("martyrdom-browser-firefox")).unwrap();
         initial.technique_bin_dir = Some(failed_bin);
     }
     let core = NativeCore::bootstrap(initial).unwrap();
@@ -69,7 +69,7 @@ fn check_recovery(kind: &str) {
         std::thread::sleep(Duration::from_millis(50));
     }
     let request: CreateAnalysisRun = serde_json::from_value(serde_json::json!({
-        "techniqueIds": ["org.postmortem.browser.firefox"]
+        "techniqueIds": ["org.martyrdom.browser.firefox"]
     })).unwrap();
     let first = core.start_analysis(&case.id, &source.id, request).unwrap();
     let (core, plan) = if kind == "disk-image" {

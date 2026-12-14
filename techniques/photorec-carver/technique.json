@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.photorec.carver",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.photorec.carver",
   "name": "PhotoRec unallocated-space carver",
   "version": "0.1.0",
   "license": "Apache-2.0 (adapter); GPL-2.0-or-later PhotoRec executable required separately",
-  "executable": ["postmortem-photorec-carver"],
+  "executable": ["martyrdom-photorec-carver"],
   "mode": "file",
   "selectors": [
     {

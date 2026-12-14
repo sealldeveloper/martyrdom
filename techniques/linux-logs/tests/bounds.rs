@@ -1,7 +1,7 @@
 use std::{io::Write, sync::{Arc, atomic::AtomicBool}};
 
 use flate2::{Compression, write::GzEncoder};
-use postmortem_linux_logs::{CollectingSink, InputMessage, LinuxLogsRun, ParseConfig, PluginError};
+use martyrdom_linux_logs::{CollectingSink, InputMessage, LinuxLogsRun, ParseConfig, PluginError};
 use serde_json::{Map, json};
 
 #[test]

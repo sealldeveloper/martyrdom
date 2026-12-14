@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-data-source-integrity"
+name = "martyrdom-data-source-integrity"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Streaming data-source hash calculation and integrity verification for Postmortem"
+description = "Streaming data-source hash calculation and integrity verification for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_data_source_integrity"
+name = "martyrdom_data_source_integrity"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-data-source-integrity"
+name = "martyrdom-data-source-integrity"
 path = "src/main.rs"
 
 [dependencies]

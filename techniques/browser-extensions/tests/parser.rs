@@ -1,7 +1,7 @@
 use std::sync::{Arc, atomic::AtomicBool};
 
 use plist::{Dictionary, Value as PlistValue};
-use postmortem_browser_extensions::{
+use martyrdom_browser_extensions::{
     CollectingSink, InputMessage, ParseConfig, PluginError, parse_input,
 };
 use serde_json::{Map, Value};
@@ -108,7 +108,7 @@ fn parses_legacy_safari_extension_permissions() {
     let artifact = &sink.artifacts[0];
     assert_eq!(
         artifact.attributes["extension_id"],
-        "com.example.postmortem.legacy-extension"
+        "com.example.martyrdom.legacy-extension"
     );
     assert_eq!(artifact.attributes["browser"], "Safari");
     assert_eq!(artifact.attributes["include_secure_pages"], true);

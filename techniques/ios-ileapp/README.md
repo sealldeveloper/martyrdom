@@ -1,6 +1,6 @@
 # iOS Analyzer (iLEAPP adapter)
 
-`postmortem-ios-ileapp` is an isolated `postmortem.plugin/v1` worker that runs a separately packaged [iLEAPP](https://github.com/abrignoni/iLEAPP) executable against a coordinator-staged iOS acquisition. It preserves iLEAPP's HTML report, normalizes bounded TSV exports into typed mobile artifacts, and normalizes iLEAPP's `_Timeline/tl.db` rows into `timeline.event` records.
+`martyrdom-ios-ileapp` is an isolated `martyrdom.plugin/v1` worker that runs a separately packaged [iLEAPP](https://github.com/abrignoni/iLEAPP) executable against a coordinator-staged iOS acquisition. It preserves iLEAPP's HTML report, normalizes bounded TSV exports into typed mobile artifacts, and normalizes iLEAPP's `_Timeline/tl.db` rows into `timeline.event` records.
 
 The adapter is Apache-2.0. iLEAPP is an independent MIT-licensed project and is **not vendored by this crate**.
 
@@ -21,7 +21,7 @@ Primary references:
 The worker searches only controlled locations, in order:
 
 1. absolute `config.backendExecutable`;
-2. absolute `POSTMORTEM_ILEAPP`;
+2. absolute `MARTYRDOM_ILEAPP`;
 3. `ileapp`, `ileapp.exe`, `iLEAPP/ileapp`, or `iLEAPP/ileapp.exe` beside the worker.
 
 It does not search `PATH`. Before accepting a backend it:
@@ -51,7 +51,7 @@ All keys are optional. Unknown keys fail closed.
 
 ```json
 {
-  "backendExecutable": "/opt/postmortem/ileapp",
+  "backendExecutable": "/opt/martyrdom/ileapp",
   "outputDirectory": "/case/tmp/ileapp",
   "inputType": "auto",
   "maxInputBytes": 549755813888,
@@ -124,7 +124,7 @@ Columns whose names indicate passwords, passcodes, credentials, access/refresh/s
 
 This package deliberately does not edit `apps/api` or `apps/web`. A coordinator integration should:
 
-1. register `org.postmortem.ios.ileapp` as an **opt-in** external-backend technique;
+1. register `org.martyrdom.ios.ileapp` as an **opt-in** external-backend technique;
 2. package a compatible iLEAPP executable beside the worker, or expose an administrator-controlled absolute path;
 3. stage archive inputs read-only, or construct a bounded symlink-free filesystem directory for image inputs;
 4. preserve the entire report directory when consuming the `ileapp_html_report` entry point (the HTML references sibling assets and `_TSV Exports`);

@@ -12,7 +12,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
 }
 
 fn run_protocol(messages: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-data-source-integrity"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-data-source-integrity"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -43,7 +43,7 @@ fn verifies_supplied_hashes_and_reports_missing_algorithms() {
     let frames = run_protocol(&[
         json!({
             "type":"start",
-            "protocol":"postmortem.plugin/v1",
+            "protocol":"martyrdom.plugin/v1",
             "run_id":"integrity-1",
             "config":{
                 "expectedHashes":{
@@ -112,7 +112,7 @@ fn verifies_supplied_hashes_and_reports_missing_algorithms() {
 #[test]
 fn orders_split_images_independently_of_companion_order() {
     let frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"split","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"split","config":{}}),
         json!({
             "type":"input",
             "input_id":"split",
@@ -145,7 +145,7 @@ fn orders_split_images_independently_of_companion_order() {
 #[test]
 fn cancellation_is_typed_and_completes_cleanly() {
     let frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"cancel","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"cancel","config":{}}),
         json!({"type":"cancel"}),
         json!({"type":"input","input_id":"cancelled","staged_path":fixture("single.raw"),"metadata":{}}),
         json!({"type":"finish"}),
@@ -165,7 +165,7 @@ fn rejects_conflicting_expected_hash_sources() {
     let frames = run_protocol(&[
         json!({
             "type":"start",
-            "protocol":"postmortem.plugin/v1",
+            "protocol":"martyrdom.plugin/v1",
             "run_id":"conflict",
             "config":{"expectedHashes":{"md5":"41cbb8d07cf20159a6a4b29849c91f8e"}}
         }),

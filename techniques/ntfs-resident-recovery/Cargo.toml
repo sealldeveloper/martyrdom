@@ -1,5 +1,5 @@
 [package]
-name = "postmortem-ntfs-resident-recovery"
+name = "martyrdom-ntfs-resident-recovery"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"

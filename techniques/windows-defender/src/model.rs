@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-pub const PLUGIN_ID: &str = "org.postmortem.windows.defender";
+pub const PLUGIN_ID: &str = "org.martyrdom.windows.defender";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const HARD_MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 pub const HARD_MAX_LINES: usize = 1_000_000;

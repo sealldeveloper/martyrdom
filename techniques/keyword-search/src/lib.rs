@@ -1,4 +1,4 @@
-//! Bounded, read-only in-line keyword-search ingest for Postmortem.
+//! Bounded, read-only in-line keyword-search ingest for Martyrdom.
 //!
 //! The worker mirrors the defensible core of Autopsy Keyword Search: named
 //! lists containing exact, substring, and safe regular-expression entries;

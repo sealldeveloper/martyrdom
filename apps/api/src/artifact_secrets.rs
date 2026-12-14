@@ -1,4 +1,4 @@
-use postmortem_core::models::{
+use martyrdom_core::models::{
     ArtifactRecord, ArtifactSecretReveal, ArtifactSecretValue,
 };
 use serde_json::Value;

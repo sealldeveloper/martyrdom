@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-email-parser"
+name = "martyrdom-email-parser"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded EML and MBOX forensic email parser for Postmortem"
+description = "Bounded EML and MBOX forensic email parser for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_email_parser"
+name = "martyrdom_email_parser"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-email-parser"
+name = "martyrdom-email-parser"
 path = "src/main.rs"
 
 [dependencies]

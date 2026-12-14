@@ -5,7 +5,7 @@ use std::{
 };
 #[test]
 fn protocol_emits_saved_state() {
-    let binary = env!("CARGO_BIN_EXE_postmortem-macos-activity");
+    let binary = env!("CARGO_BIN_EXE_martyrdom-macos-activity");
     let fixture = format!("{}/fixtures/saved-state.plist", env!("CARGO_MANIFEST_DIR"));
     let mut child = Command::new(binary)
         .stdin(Stdio::piped())
@@ -16,7 +16,7 @@ fn protocol_emits_saved_state() {
     writeln!(
         stdin,
         "{}",
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"test","config":{}})
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"test","config":{}})
     )
     .unwrap();
     writeln!(stdin,"{}",json!({"type":"input","input_id":"state","staged_path":fixture,"metadata":{"source_path":"/Users/a/Library/Saved Application State/com.apple.finder.savedState/windows.plist"}})).unwrap();
@@ -46,14 +46,14 @@ fn protocol_emits_saved_state() {
 }
 #[test]
 fn invalid_config_fails_closed() {
-    let binary = env!("CARGO_BIN_EXE_postmortem-macos-activity");
+    let binary = env!("CARGO_BIN_EXE_martyrdom-macos-activity");
     let mut child = Command::new(binary)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
     let stdin = child.stdin.as_mut().unwrap();
-    writeln!(stdin,"{}",json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"test","config":{"maxRecords":0}})).unwrap();
+    writeln!(stdin,"{}",json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"test","config":{"maxRecords":0}})).unwrap();
     writeln!(stdin, "{}", json!({"type":"finish"})).unwrap();
     let out = child.wait_with_output().unwrap();
     assert!(

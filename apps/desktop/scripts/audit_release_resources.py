@@ -8,8 +8,8 @@ Use --install-root for nonstandard layouts. By default a binary in ``bin/``
 selects its parent directory, a macOS ``*.app/Contents/MacOS/`` binary selects
 its .app directory, and other binaries select their containing directory.
 All inspected paths must be inside that selected root and must not be symlinks.
-The caller must separately configure runtime POSTMORTEM_TECHNIQUE_ROOT and
-POSTMORTEM_TECHNIQUE_BIN_DIR to match the audited paths where necessary.
+The caller must separately configure runtime MARTYRDOM_TECHNIQUE_ROOT and
+MARTYRDOM_TECHNIQUE_BIN_DIR to match the audited paths where necessary.
 """
 
 from __future__ import annotations
@@ -26,7 +26,7 @@ import sys
 from typing import Any
 from xml.parsers.expat import ExpatError
 
-EXAMPLE_ID = "org.postmortem.example.metadata"
+EXAMPLE_ID = "org.martyrdom.example.metadata"
 MAX_MANIFEST_BYTES = 1024 * 1024
 CHUNK_BYTES = 1024 * 1024
 IDENTIFIER = re.compile(r"^[a-z0-9]+(?:[._-][a-z0-9]+)+$")
@@ -34,13 +34,13 @@ PROGRAM = re.compile(r"^[a-zA-Z0-9._-]+$")
 WINDOWS_DEVICE_NAMES = {"con", "prn", "aux", "nul", "conin$", "conout$",
                         *(prefix + digit for prefix in ("com", "lpt") for digit in "123456789¹²³")}
 OPTIONAL_BACKENDS = {
-    "org.postmortem.plaso": "external Plaso CLI, not bundled by the adapter",
-    "org.postmortem.volatility": "external Volatility 3 and symbols, not bundled by the adapter",
-    "org.postmortem.android.aleapp": "separately installed ALEAPP backend",
-    "org.postmortem.ios.ileapp": "separately installed iLEAPP backend",
-    "org.postmortem.photorec.carver": "separately available PhotoRec backend",
-    "org.postmortem.object.detection": "analyst-configured local inference provider and verified model",
-    "org.postmortem.malware.scanner": "optional offline external malware-analysis provider",
+    "org.martyrdom.plaso": "external Plaso CLI, not bundled by the adapter",
+    "org.martyrdom.volatility": "external Volatility 3 and symbols, not bundled by the adapter",
+    "org.martyrdom.android.aleapp": "separately installed ALEAPP backend",
+    "org.martyrdom.ios.ileapp": "separately installed iLEAPP backend",
+    "org.martyrdom.photorec.carver": "separately available PhotoRec backend",
+    "org.martyrdom.object.detection": "analyst-configured local inference provider and verified model",
+    "org.martyrdom.malware.scanner": "optional offline external malware-analysis provider",
 }
 
 
@@ -139,7 +139,7 @@ def _manifest(path: Path) -> tuple[dict[str, Any], str]:
     allowed = {"protocol", "id", "name", "version", "license", "executable", "mode", "selectors", "outputs", "network", "limits"}
     if set(data) != allowed:
         raise UnsafeResource(f"manifest has missing or unknown fields: {path}")
-    if data.get("protocol") != "postmortem.plugin/v1":
+    if data.get("protocol") != "martyrdom.plugin/v1":
         raise UnsafeResource(f"unsupported manifest protocol: {path}")
     if not isinstance(data.get("id"), str) or len(data["id"]) > 255 or not IDENTIFIER.fullmatch(data["id"]):
         raise UnsafeResource(f"invalid manifest ID: {path}")
@@ -251,7 +251,7 @@ def audit(
         "technique_root": str(catalog),
         "bin_dir": str(workers),
         "runtime_catalog_discovery": {"status": "not_verified", "selected": None, "candidates": []},
-        "runtime_worker_lookup": "default_binary_directory" if workers == app.parent else "requires_explicit_POSTMORTEM_TECHNIQUE_BIN_DIR",
+        "runtime_worker_lookup": "default_binary_directory" if workers == app.parent else "requires_explicit_MARTYRDOM_TECHNIQUE_BIN_DIR",
         "packages": [],
         "excluded_example_packages": [],
         "blockers": [],
@@ -314,11 +314,11 @@ def audit(
     result["runtime_catalog_discovery"]["selected"] = str(selected) if selected is not None else None
     if selected != catalog:
         result["runtime_catalog_discovery"]["status"] = "explicit_configuration_required_or_shadowed"
-        blocker("audited technique root is not the desktop's first packaged auto-discovery root; set and verify POSTMORTEM_TECHNIQUE_ROOT or correct the installed layout")
+        blocker("audited technique root is not the desktop's first packaged auto-discovery root; set and verify MARTYRDOM_TECHNIQUE_ROOT or correct the installed layout")
     else:
         result["runtime_catalog_discovery"]["status"] = "first_packaged_root"
     if workers != app.parent:
-        blocker("workers are not in the app binary directory; set and verify POSTMORTEM_TECHNIQUE_BIN_DIR for this installed layout")
+        blocker("workers are not in the app binary directory; set and verify MARTYRDOM_TECHNIQUE_BIN_DIR for this installed layout")
 
     seen: dict[str, str] = {}
     try:

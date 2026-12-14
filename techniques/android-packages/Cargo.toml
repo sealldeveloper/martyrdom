@@ -1,12 +1,12 @@
 [package]
-name = "postmortem-android-packages"
+name = "martyrdom-android-packages"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
 
 [dependencies]
-postmortem-android-analyzer = { path = "../android-analyzer" }
+martyrdom-android-analyzer = { path = "../android-analyzer" }
 
 [dev-dependencies]
 libc = "0.2"

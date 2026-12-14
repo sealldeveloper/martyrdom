@@ -3,7 +3,7 @@ use axum::{
     http::{Request, StatusCode, header},
 };
 use http_body_util::BodyExt;
-use postmortem_api::{
+use martyrdom_api::{
     AppState, Config,
     analytics::AnalyticsStore,
     control::now,

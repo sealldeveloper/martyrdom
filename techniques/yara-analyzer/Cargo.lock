@@ -1350,7 +1350,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "postmortem-yara-analyzer"
+name = "martyrdom-yara-analyzer"
 version = "0.1.0"
 dependencies = [
  "serde",

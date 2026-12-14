@@ -5,13 +5,13 @@ use std::{
     sync::Arc,
 };
 
-use postmortem_evidence::{
+use martyrdom_evidence::{
     DirectoryEnumerationOptions, EvidenceDirectory, EvidenceError, EvidenceRoot, MAX_READ_LENGTH,
     NoAtimePolicy, RootOptions,
 };
 use sha2::{Digest, Sha256};
 
-use postmortem_registry_view::{
+use martyrdom_registry_view::{
     BinaryRegistryStore, CancellationToken, DecimalU64, EvidenceAllocation, EvidenceBlob,
     EvidenceIdentity, HiveEvidence, HiveLocator, IndexedRegistryHive, ProviderError, RegistryError,
     RegistryEvidenceProvider, RegistryHiveStore, RegistryLimits, RegistryViewerService,
@@ -60,7 +60,7 @@ impl DirectoryHiveContext {
         Ok(Self { root, parent })
     }
 
-    fn open_file(&self, name: &std::ffi::OsStr) -> AppResult<postmortem_evidence::EvidenceFile> {
+    fn open_file(&self, name: &std::ffi::OsStr) -> AppResult<martyrdom_evidence::EvidenceFile> {
         match &self.parent {
             Some(parent) => parent.open_file(name),
             None => self.root.open_file(name),
@@ -68,7 +68,7 @@ impl DirectoryHiveContext {
         .map_err(map_registry_evidence_error)
     }
 
-    fn entries(&self) -> AppResult<Vec<postmortem_evidence::EvidenceDirectoryEntry>> {
+    fn entries(&self) -> AppResult<Vec<martyrdom_evidence::EvidenceDirectoryEntry>> {
         let options = DirectoryEnumerationOptions::default();
         match &self.parent {
             Some(parent) => parent.entries(options),
@@ -529,7 +529,7 @@ impl RegistryHiveStore for RegistryCacheStore {
         locator: &HiveLocator,
         limits: &RegistryLimits,
         cancellation: &CancellationToken,
-    ) -> postmortem_registry_view::Result<Option<Arc<IndexedRegistryHive>>> {
+    ) -> martyrdom_registry_view::Result<Option<Arc<IndexedRegistryHive>>> {
         self.parser.open_hive(locator, limits, cancellation)
     }
 }

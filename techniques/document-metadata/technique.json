@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.document.metadata",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.document.metadata",
   "name": "Document metadata",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-document-metadata"],
+  "executable": ["martyrdom-document-metadata"],
   "mode": "file",
   "selectors": [
     {"extension": "pdf", "caseSensitive": false, "maximumBytes": 268435456},

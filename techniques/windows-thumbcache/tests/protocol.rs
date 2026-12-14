@@ -4,7 +4,7 @@ use serde_json::{Value, json};
 
 #[test]
 fn protocol_emits_metadata_only_artifacts_without_derived_files() {
-    let binary = env!("CARGO_BIN_EXE_postmortem-windows-thumbcache");
+    let binary = env!("CARGO_BIN_EXE_martyrdom-windows-thumbcache");
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("fixtures/synthetic-v21.db");
     let mut child = Command::new(binary)
@@ -16,7 +16,7 @@ fn protocol_emits_metadata_only_artifacts_without_derived_files() {
     {
         let stdin = child.stdin.as_mut().unwrap();
         for frame in [
-            json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"test","config":{}}),
+            json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"test","config":{}}),
             json!({
                 "type":"input","input_id":"one","object_id":"object-1",
                 "staged_path":fixture,
@@ -48,7 +48,7 @@ fn protocol_emits_metadata_only_artifacts_without_derived_files() {
 
 #[test]
 fn rejects_invalid_config_and_malformed_input_without_crashing() {
-    let binary = env!("CARGO_BIN_EXE_postmortem-windows-thumbcache");
+    let binary = env!("CARGO_BIN_EXE_martyrdom-windows-thumbcache");
     let directory = tempfile::tempdir().unwrap();
     let malformed = directory.path().join("thumbcache_96.db");
     std::fs::write(&malformed, b"CMMM\x15\0\0\0").unwrap();
@@ -61,9 +61,9 @@ fn rejects_invalid_config_and_malformed_input_without_crashing() {
     {
         let stdin = child.stdin.as_mut().unwrap();
         for frame in [
-            json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"bad","config":{"maxEntries":0}}),
+            json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"bad","config":{"maxEntries":0}}),
             json!({"type":"input","input_id":"before-start","staged_path":malformed}),
-            json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"good","config":{}}),
+            json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"good","config":{}}),
             json!({"type":"input","input_id":"malformed","staged_path":malformed}),
             json!({"type":"finish"}),
         ] {
@@ -91,9 +91,9 @@ fn manifest_has_stable_taxonomy_and_path_aware_selector() {
         .unwrap(),
     )
     .unwrap();
-    assert_eq!(manifest["protocol"], "postmortem.plugin/v1");
-    assert_eq!(manifest["id"], "org.postmortem.windows.thumbcache");
-    assert_eq!(manifest["executable"], json!(["postmortem-windows-thumbcache"]));
+    assert_eq!(manifest["protocol"], "martyrdom.plugin/v1");
+    assert_eq!(manifest["id"], "org.martyrdom.windows.thumbcache");
+    assert_eq!(manifest["executable"], json!(["martyrdom-windows-thumbcache"]));
     assert!(manifest["outputs"].as_array().unwrap().contains(&json!("media.thumbnail_cache_entry")));
     assert!(manifest["outputs"].as_array().unwrap().contains(&json!("os.thumbnail_cache")));
     assert!(manifest["selectors"].as_array().unwrap().iter().any(|selector| {

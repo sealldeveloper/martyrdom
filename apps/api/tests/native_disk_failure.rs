@@ -1,4 +1,4 @@
-use postmortem_api::{
+use martyrdom_api::{
     models::{CreateCase, CreateDataSource},
     Config, NativeCore,
 };

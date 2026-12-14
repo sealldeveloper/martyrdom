@@ -153,7 +153,7 @@ impl PreparedTechniqueMatcher<'_> {
         folded: bool,
     ) -> bool {
         let basename = file.normalized_path.rsplit('/').next().unwrap_or_default();
-        if self.definition.manifest.id == "org.postmortem.browser.cache"
+        if self.definition.manifest.id == "org.martyrdom.browser.cache"
             && matches_firefox_grouped_cache_primary(
                 &file.normalized_path,
                 &file.normalized_relative_path,
@@ -617,7 +617,7 @@ impl TechniqueCatalog {
                 validate_manifest(&manifest)?;
                 // The example package is a developer template, not an examiner-facing
                 // analysis technique. It must never appear in the production catalog.
-                if manifest.id == "org.postmortem.example.metadata" {
+                if manifest.id == "org.martyrdom.example.metadata" {
                     continue;
                 }
                 let definition = discovered_definition(manifest, package_directory);
@@ -723,7 +723,11 @@ fn discovered_definition(
 ) -> TechniqueDefinition {
     let (description, category, enabled_by_default) =
         trusted_catalog_policy(&manifest, &package_directory);
+    let memory = matches!(manifest.id.as_str(), "org.martyrdom.volatility" | "org.martyrdom.memory-overview" | "org.martyrdom.memory-map");
+    let enabled_by_default = enabled_by_default && (!memory || manifest.mode == TechniqueMode::DataSource);
     let supported_source_kinds = match manifest.mode {
+        _ if memory && enabled_by_default => vec!["memory-dump".into()],
+        _ if memory => Vec::new(),
         TechniqueMode::File => vec!["directory".into(), "disk-image".into()],
         TechniqueMode::DataSource => data_source_supported_kinds(&manifest.id),
         // Artifact-mode scheduling needs an artifact query and dependency plan,
@@ -744,7 +748,7 @@ fn data_source_supported_kinds(id: &str) -> Vec<String> {
     match id {
         // These adapters require the original source container, not an indexed
         // ordinary file. Their dedicated runner is an explicit future seam.
-        "org.postmortem.plaso" | "org.postmortem.volatility" => {
+        "org.martyrdom.plaso" => {
             vec!["disk-image".into()]
         }
         _ => vec!["directory".into(), "disk-image".into()],
@@ -765,275 +769,287 @@ fn trusted_catalog_policy(
         .map(String::as_str)
         .unwrap_or_default();
     let (description, enabled, expected_package, expected_program) = match manifest.id.as_str() {
-        "org.postmortem.browser.chromium" => (
+        "org.martyrdom.volatility" => (
+            "Inventories process, module and network metadata from a memory dump.",
+            true, "volatility", "martyrdom-volatility",
+        ),
+        "org.martyrdom.memory-map" => (
+            "Samples a raw dump through the offline memflow reader.",
+            false, "memory-map", "martyrdom-memory-map",
+        ),
+        "org.martyrdom.memory-overview" => (
+            "Summarizes memory dump format, geometry and sampled page counts.",
+            true, "memory-overview", "martyrdom-memory-overview",
+        ),
+        "org.martyrdom.browser.chromium" => (
             "Extracts Chromium-family history, searches, downloads, and bookmarks from supported profile files.",
             true,
             "browser-chromium",
-            "postmortem-browser-chromium",
+            "martyrdom-browser-chromium",
         ),
-        "org.postmortem.browser.firefox" => (
+        "org.martyrdom.browser.firefox" => (
             "Extracts Firefox history, bookmarks, and download evidence from supported profile files.",
             true,
             "browser-firefox",
-            "postmortem-browser-firefox",
+            "martyrdom-browser-firefox",
         ),
-        "org.postmortem.browser.safari" => (
+        "org.martyrdom.browser.safari" => (
             "Extracts Safari history and bookmarks from supported profile files.",
             true,
             "browser-safari",
-            "postmortem-browser-safari",
+            "martyrdom-browser-safari",
         ),
-        "org.postmortem.browser.extensions" => (
+        "org.martyrdom.browser.extensions" => (
             "Extracts Chromium and Safari extension metadata; Firefox extension metadata remains handled by the Firefox technique.",
             true,
             "browser-extensions",
-            "postmortem-browser-extensions",
+            "martyrdom-browser-extensions",
         ),
-        "org.postmortem.browser.state" => (
+        "org.martyrdom.browser.state" => (
             "Extracts Chromium permissions, site settings, network state, and transport-security state.",
             true,
             "browser-state",
-            "postmortem-browser-state",
+            "martyrdom-browser-state",
         ),
-        "org.postmortem.browser.cache" => (
+        "org.martyrdom.browser.cache" => (
             "Extracts browser HTTP cache request, response, and entry metadata without cached bodies.",
             false,
             "browser-cache",
-            "postmortem-browser-cache",
+            "martyrdom-browser-cache",
         ),
-        "org.postmortem.browser.storage" => (
+        "org.martyrdom.browser.storage" => (
             "Extracts supported browser local-storage records.",
             false,
             "browser-storage",
-            "postmortem-browser-storage",
+            "martyrdom-browser-storage",
         ),
-        "org.postmortem.recent-activity" => (
+        "org.martyrdom.recent-activity" => (
             "Identifies operating systems and extracts supported recent-activity evidence from Windows, Linux, and macOS sources.",
             true,
             "recent-activity",
-            "postmortem-recent-activity",
+            "martyrdom-recent-activity",
         ),
-        "org.postmortem.windows.accounts" => (
+        "org.martyrdom.windows.accounts" => (
             "Correlates Windows SAM, SOFTWARE, and SYSTEM registry evidence into local accounts, groups, profiles, realms, and host identities.",
             true,
             "windows-accounts",
-            "postmortem-windows-accounts",
+            "martyrdom-windows-accounts",
         ),
-        "org.postmortem.windows.account-secrets" => (
+        "org.martyrdom.windows.account-secrets" => (
             "Recovers bounded offline Windows local-account credential material and system secrets from explicitly paired SAM, SYSTEM, and optional SECURITY hives without using recovered credentials.",
             false,
             "windows-account-secrets",
-            "postmortem-windows-account-secrets",
+            "martyrdom-windows-account-secrets",
         ),
-        "org.postmortem.windows.prefetch" => (
+        "org.martyrdom.windows.prefetch" => (
             "Extracts bounded Windows Prefetch program-execution evidence and exact run timestamps.",
             true,
             "windows-prefetch",
-            "postmortem-windows-prefetch",
+            "martyrdom-windows-prefetch",
         ),
-        "org.postmortem.windows.shell" => (
+        "org.martyrdom.windows.shell" => (
             "Extracts Windows shortcuts, Jump Lists, and shell-navigation evidence.",
             true,
             "windows-shell",
-            "postmortem-windows-shell",
+            "martyrdom-windows-shell",
         ),
-        "org.postmortem.windows.execution" => (
+        "org.martyrdom.windows.execution" => (
             "Parses Amcache, RecentFileCache, execution, service, task, and autorun registry evidence.",
             true,
             "windows-execution",
-            "postmortem-windows-execution",
+            "martyrdom-windows-execution",
         ),
-        "org.postmortem.windows.download-origin" => (
+        "org.martyrdom.windows.download-origin" => (
             "Extracts Windows download-origin and Zone.Identifier evidence.",
             true,
             "windows-download-origin",
-            "postmortem-windows-download-origin",
+            "martyrdom-windows-download-origin",
         ),
-        "org.postmortem.windows.event-logs" => (
+        "org.martyrdom.windows.event-logs" => (
             "Normalizes EVTX records and conservative semantic Windows logon, service, process, remote-session, device, and time-change evidence.",
             true,
             "windows-event-logs",
-            "postmortem-windows-event-logs",
+            "martyrdom-windows-event-logs",
         ),
-        "org.postmortem.windows.usage" => (
+        "org.martyrdom.windows.usage" => (
             "Parses Windows Timeline activities, SRUM resource usage and Server User Access Logging (SUM). ESE databases require libesedb.",
             true,
             "windows-usage",
-            "postmortem-windows-usage",
+            "martyrdom-windows-usage",
         ),
-        "org.postmortem.windows.thumbcache" => (
+        "org.martyrdom.windows.thumbcache" => (
             "Extracts Windows thumbnail-cache metadata and relationships without enabling high-volume media output by default.",
             false,
             "windows-thumbcache",
-            "postmortem-windows-thumbcache",
+            "martyrdom-windows-thumbcache",
         ),
-        "org.postmortem.windows.mft" => (
+        "org.martyrdom.windows.mft" => (
             "Parses NTFS Master File Table records, names, parent references, allocation and timestamps.",
             true,
             "windows-mft",
-            "postmortem-windows-mft",
+            "martyrdom-windows-mft",
         ),
-        "org.postmortem.windows.usn" => (
+        "org.martyrdom.windows.usn" => (
             "Extracts bounded Windows NTFS USN change-journal evidence.",
             true,
             "windows-usn",
-            "postmortem-windows-usn",
+            "martyrdom-windows-usn",
         ),
-        "org.postmortem.windows.devices" => (
+        "org.martyrdom.windows.devices" => (
             "Correlates bounded Windows device, USB, storage, and volume-mount evidence.",
             false,
             "windows-devices",
-            "postmortem-windows-devices",
+            "martyrdom-windows-devices",
         ),
-        "org.postmortem.windows.security" => (
+        "org.martyrdom.windows.security" => (
             "Extracts bounded Windows security-product, firewall, audit-policy, and volume-protection configuration evidence.",
             false,
             "windows-security",
-            "postmortem-windows-security",
+            "martyrdom-windows-security",
         ),
-        "org.postmortem.windows.recycle-bin" => (
+        "org.martyrdom.windows.recycle-bin" => (
             "Parses bounded Windows Recycle Bin metadata, exact deletion times and original paths, and same-input companion relationships without reading deleted payloads.",
             true,
             "windows-recycle-bin",
-            "postmortem-windows-recycle-bin",
+            "martyrdom-windows-recycle-bin",
         ),
-        "org.postmortem.windows.defender" => (
+        "org.martyrdom.windows.defender" => (
             "Normalizes bounded Microsoft Defender operational logs into security-product, scan, and malware-finding evidence without duplicating generic EVTX parsing.",
             false,
             "windows-defender",
-            "postmortem-windows-defender",
+            "martyrdom-windows-defender",
         ),
-        "org.postmortem.windows.search-index" => (
+        "org.martyrdom.windows.search-index" => (
             "Extracts bounded modern Windows Search SQLite property-store metadata with schema-driven values and exact timestamps.",
             false,
             "windows-search-index",
-            "postmortem-windows-search-index",
+            "martyrdom-windows-search-index",
         ),
-        "org.postmortem.linux.logs" => (
+        "org.martyrdom.linux.logs" => (
             "Parses Linux system, audit, authentication and login records plus package history from dpkg, APT, pacman, DNF and apk, including supported compressed rotations.",
             false,
             "linux-logs",
-            "postmortem-linux-logs",
+            "martyrdom-linux-logs",
         ),
-        "org.postmortem.linux.journal" => (
+        "org.martyrdom.linux.journal" => (
             "Parses bounded systemd journal records into system, authentication, service, and audit evidence with exact source timing and provenance.",
             false,
             "linux-journal",
-            "postmortem-linux-journal",
+            "martyrdom-linux-journal",
         ),
-        "org.postmortem.linux.system" => (
+        "org.martyrdom.linux.system" => (
             "Extracts Linux system, account, package, startup, service, task, network, mount and shell-history evidence, plus Trash, recent documents, launchers, GTK bookmarks, MIME associations and thumbnail metadata.",
             false,
             "linux-system",
-            "postmortem-linux-system",
+            "martyrdom-linux-system",
         ),
-        "org.postmortem.macos.system" => (
+        "org.martyrdom.macos.system" => (
             "Extracts macOS identity, accounts, installed applications, startup, services, tasks, networks, mounts and recent activity. Library application traces are reported separately from installations with their source paths.",
             false,
             "macos-system",
-            "postmortem-macos-system",
+            "martyrdom-macos-system",
         ),
-        "org.postmortem.macos.activity" => (
+        "org.martyrdom.macos.activity" => (
             "Extracts Finder .DS_Store and AppleDouble metadata, FSEvents, Quick Look, WebKit, HTTP storage, quarantine, privacy, application activity and diagnostic metadata.",
             false,
             "macos-activity",
-            "postmortem-macos-activity",
+            "martyrdom-macos-activity",
         ),
-        "org.postmortem.macos.pim" => (
+        "org.martyrdom.macos.pim" => (
             "Extracts contacts, calendars and metadata from supported Messages, FaceTime, Mail, Notes, Reminders, Photos, Voice Memos, Maps and AirDrop records.",
             false,
             "macos-pim",
-            "postmortem-macos-pim",
+            "martyrdom-macos-pim",
         ),
-        "org.postmortem.macos.keychain" => (
+        "org.martyrdom.macos.keychain" => (
             "Inventories bounded macOS keychain metadata without decrypting or emitting passwords, private keys, or protected item payloads.",
             false,
             "macos-keychain",
-            "postmortem-macos-keychain",
+            "martyrdom-macos-keychain",
         ),
-        "org.postmortem.android.apk" => (
+        "org.martyrdom.android.apk" => (
             "Parses bounded Android APK manifests, permissions, components, native and DEX inventories, signing metadata, and cautious application findings.",
             false,
             "android-apk",
-            "postmortem-android-apk",
+            "martyrdom-android-apk",
         ),
-        "org.postmortem.android.activity" => (
+        "org.martyrdom.android.activity" => (
             "Extracts bounded Android calendar, application-usage, media-provider, and supported health records from standard platform databases and usage files.",
             false,
             "android-activity",
-            "postmortem-android-activity",
+            "martyrdom-android-activity",
         ),
-        "org.postmortem.android.appops" => (
+        "org.martyrdom.android.appops" => (
             "Parses bounded Android AppOps access and history records into conservative permission-access and usage summaries without claiming permission grants.",
             false,
             "android-appops",
-            "postmortem-android-appops",
+            "martyrdom-android-appops",
         ),
-        "org.postmortem.steganography" => (
+        "org.martyrdom.steganography" => (
             "Flags possible hidden content in images, audio, text and containers. Includes unresolved indicators and confidence, not recovered payloads.",
             false,
             "steganography",
-            "postmortem-steganography",
+            "martyrdom-steganography",
         ),
-        "org.postmortem.archive.protection" => (
+        "org.martyrdom.archive.protection" => (
             "Classifies ZIP, RAR, and 7z archive encryption and header-protection state without extracting content or attempting password recovery.",
             false,
             "archive-protection",
-            "postmortem-archive-protection",
+            "martyrdom-archive-protection",
         ),
-        "org.postmortem.mail.clients" => (
+        "org.martyrdom.mail.clients" => (
             "Maps bounded Thunderbird, Apple Mail, and supported Outlook evidence into client, profile, account, identity, folder, message, and attachment relationships; message bodies remain disabled by default.",
             false,
             "mail-clients",
-            "postmortem-mail-clients",
+            "martyrdom-mail-clients",
         ),
-        "org.postmortem.windows.licensing" => (
+        "org.martyrdom.windows.licensing" => (
             "Reads offline SOFTWARE-hive product and licensing evidence, including stored backup keys and conservative pre-Windows-8 key decoding. Does not prove activation or license ownership.",
             false,
             "windows-licensing",
-            "postmortem-windows-licensing",
+            "martyrdom-windows-licensing",
         ),
-        "org.postmortem.chat.slack" => (
+        "org.martyrdom.chat.slack" => (
             "Identifies Slack installations from package and launcher metadata and parses offline Slack exports without connecting to a workspace.",
             false,
             "slack-artifacts",
-            "postmortem-slack-artifacts",
+            "martyrdom-slack-artifacts",
         ),
-        "org.postmortem.chat.signal" => (
+        "org.martyrdom.chat.signal" => (
             "Parses readable Signal databases and app activity logs and database metadata for Zoom, Messenger, Signal, Slack, Discord and Electron. Protected stores are inventoried without decryption.",
             false,
             "signal-artifacts",
-            "postmortem-signal-artifacts",
+            "martyrdom-signal-artifacts",
         ),
-        "org.postmortem.chat.telegram" => (
+        "org.martyrdom.chat.telegram" => (
             "Parses Telegram Desktop JSON exports and inventories supported local-store envelopes without recovering authentication material or decrypting tdata.",
             false,
             "telegram-artifacts",
-            "postmortem-telegram-artifacts",
+            "martyrdom-telegram-artifacts",
         ),
-        "org.postmortem.chat.discord" => (
+        "org.martyrdom.chat.discord" => (
             "Parses supported offline Discord data-package messages and channel metadata; references are not downloaded and account tokens are never extracted.",
             false,
             "discord-artifacts",
-            "postmortem-discord-artifacts",
+            "martyrdom-discord-artifacts",
         ),
-        "org.postmortem.chat.teams" => (
+        "org.martyrdom.chat.teams" => (
             "Parses supported structured Teams message exports without accessing Microsoft accounts, executing HTML, or recovering session material.",
             false,
             "teams-artifacts",
-            "postmortem-teams-artifacts",
+            "martyrdom-teams-artifacts",
         ),
-        "org.postmortem.chat.electron-secrets" => (
+        "org.martyrdom.chat.electron-secrets" => (
             "Recovers bounded offline cookies, saved logins, Discord tokens, and Signal database keys from explicitly grouped Chromium-compatible Electron chat stores. Recovery is opt-in and never contacts a live OS credential service.",
             false,
             "electron-chat-secrets",
-            "postmortem-electron-chat-secrets",
+            "martyrdom-electron-chat-secrets",
         ),
-        "org.postmortem.password.vault-inventory" => (
+        "org.martyrdom.password.vault-inventory" => (
             "Identifies supported KeePass and Password Safe headers and explicitly labeled password-store candidates without extracting credentials or attempting decryption.",
             false,
             "password-vault-inventory",
-            "postmortem-password-vault-inventory",
+            "martyrdom-password-vault-inventory",
         ),
         _ => ("", false, "", ""),
     };
@@ -1052,63 +1068,63 @@ fn trusted_catalog_policy(
 
 fn catalog_category(id: &str) -> &'static str {
     match id {
-        id if id.starts_with("org.postmortem.browser.") => "Browser",
-        id if id.starts_with("org.postmortem.windows.") => "Windows",
-        id if id.starts_with("org.postmortem.linux.") => "Linux",
-        id if id.starts_with("org.postmortem.macos.") => "macOS",
-        "org.postmortem.mail.clients" => "Email",
-        "org.postmortem.chat.slack"
-        | "org.postmortem.chat.signal"
-        | "org.postmortem.chat.telegram"
-        | "org.postmortem.chat.discord"
-        | "org.postmortem.chat.teams"
-        | "org.postmortem.chat.electron-secrets" => "Communications",
-        "org.postmortem.password.vault-inventory" => "Security",
-        id if id.starts_with("org.postmortem.android.") => "Mobile",
-        "org.postmortem.ios.ileapp" => "Mobile",
-        "org.postmortem.dji.drone" | "org.postmortem.gpx.analyzer" => "Geolocation",
-        "org.postmortem.file.type"
-        | "org.postmortem.extension.mismatch"
-        | "org.postmortem.encryption.detection"
-        | "org.postmortem.interesting.files"
-        | "org.postmortem.ntfs.resident-recovery" => "File Analysis",
-        "org.postmortem.hash.lookup" => "Hash Analysis",
-        "org.postmortem.email.parser" | "org.postmortem.email.headers" => "Email",
-        "org.postmortem.embedded.extraction" => "Embedded Files",
-        "org.postmortem.photorec.carver" => "Carving",
-        "org.postmortem.picture.analyzer" | "org.postmortem.object.detection" => "Media",
-        "org.postmortem.keyword.search" => "Search",
-        "org.postmortem.recent-activity" => "Recent Activity",
-        "org.postmortem.vm.extractor" => "Virtual Machines",
-        "org.postmortem.plaso" => "Timeline",
-        "org.postmortem.volatility" => "Memory",
-        "org.postmortem.yara.analyzer" | "org.postmortem.malware.scanner" => "Malware",
-        "org.postmortem.data-source.integrity" => "Data Integrity",
-        "org.postmortem.archive.protection" | "org.postmortem.steganography" => "File Analysis",
+        id if id.starts_with("org.martyrdom.browser.") => "Browser",
+        id if id.starts_with("org.martyrdom.windows.") => "Windows",
+        id if id.starts_with("org.martyrdom.linux.") => "Linux",
+        id if id.starts_with("org.martyrdom.macos.") => "macOS",
+        "org.martyrdom.mail.clients" => "Email",
+        "org.martyrdom.chat.slack"
+        | "org.martyrdom.chat.signal"
+        | "org.martyrdom.chat.telegram"
+        | "org.martyrdom.chat.discord"
+        | "org.martyrdom.chat.teams"
+        | "org.martyrdom.chat.electron-secrets" => "Communications",
+        "org.martyrdom.password.vault-inventory" => "Security",
+        id if id.starts_with("org.martyrdom.android.") => "Mobile",
+        "org.martyrdom.ios.ileapp" => "Mobile",
+        "org.martyrdom.dji.drone" | "org.martyrdom.gpx.analyzer" => "Geolocation",
+        "org.martyrdom.file.type"
+        | "org.martyrdom.extension.mismatch"
+        | "org.martyrdom.encryption.detection"
+        | "org.martyrdom.interesting.files"
+        | "org.martyrdom.ntfs.resident-recovery" => "File Analysis",
+        "org.martyrdom.hash.lookup" => "Hash Analysis",
+        "org.martyrdom.email.parser" | "org.martyrdom.email.headers" => "Email",
+        "org.martyrdom.embedded.extraction" => "Embedded Files",
+        "org.martyrdom.photorec.carver" => "Carving",
+        "org.martyrdom.picture.analyzer" | "org.martyrdom.object.detection" => "Media",
+        "org.martyrdom.keyword.search" => "Search",
+        "org.martyrdom.recent-activity" => "Recent Activity",
+        "org.martyrdom.vm.extractor" => "Virtual Machines",
+        "org.martyrdom.plaso" => "Timeline",
+        "org.martyrdom.volatility" | "org.martyrdom.memory-overview" | "org.martyrdom.memory-map" => "Memory",
+        "org.martyrdom.yara.analyzer" | "org.martyrdom.malware.scanner" => "Malware",
+        "org.martyrdom.data-source.integrity" => "Data Integrity",
+        "org.martyrdom.archive.protection" | "org.martyrdom.steganography" => "File Analysis",
         _ => "Other",
     }
 }
 
 fn technique_platform(id: &str) -> &'static str {
     match id {
-        id if id.starts_with("org.postmortem.windows.") => "windows",
-        "org.postmortem.ntfs.resident-recovery" => "windows",
-        id if id.starts_with("org.postmortem.linux.") => "linux",
-        id if id.starts_with("org.postmortem.macos.") => "macos",
-        id if id.starts_with("org.postmortem.android.") => "android",
-        "org.postmortem.ios.ileapp" => "ios",
-        "org.postmortem.recent-activity"
-        | "org.postmortem.chat.slack"
-        | "org.postmortem.chat.signal"
-        | "org.postmortem.chat.telegram"
-        | "org.postmortem.chat.discord"
-        | "org.postmortem.chat.teams"
-        | "org.postmortem.chat.electron-secrets"
-        | "org.postmortem.password.vault-inventory" => "cross-platform",
-        id if id.starts_with("org.postmortem.browser.")
-            || id == "org.postmortem.mail.clients"
-            || id == "org.postmortem.email.parser"
-            || id == "org.postmortem.email.headers" =>
+        id if id.starts_with("org.martyrdom.windows.") => "windows",
+        "org.martyrdom.ntfs.resident-recovery" => "windows",
+        id if id.starts_with("org.martyrdom.linux.") => "linux",
+        id if id.starts_with("org.martyrdom.macos.") => "macos",
+        id if id.starts_with("org.martyrdom.android.") => "android",
+        "org.martyrdom.ios.ileapp" => "ios",
+        "org.martyrdom.recent-activity"
+        | "org.martyrdom.chat.slack"
+        | "org.martyrdom.chat.signal"
+        | "org.martyrdom.chat.telegram"
+        | "org.martyrdom.chat.discord"
+        | "org.martyrdom.chat.teams"
+        | "org.martyrdom.chat.electron-secrets"
+        | "org.martyrdom.password.vault-inventory" => "cross-platform",
+        id if id.starts_with("org.martyrdom.browser.")
+            || id == "org.martyrdom.mail.clients"
+            || id == "org.martyrdom.email.parser"
+            || id == "org.martyrdom.email.headers" =>
         {
             "cross-platform"
         }
@@ -1118,14 +1134,14 @@ fn technique_platform(id: &str) -> &'static str {
 
 fn execution_priority(id: &str) -> u8 {
     match id {
-        "org.postmortem.file.type" => 0,
-        "org.postmortem.embedded.extraction"
-        | "org.postmortem.photorec.carver"
-        | "org.postmortem.filesystem.deleted-recovery"
-        | "org.postmortem.ntfs.resident-recovery" => 10,
-        "org.postmortem.hash.lookup" => 20,
-        "org.postmortem.extension.mismatch" => 80,
-        "org.postmortem.interesting.files" => 90,
+        "org.martyrdom.file.type" => 0,
+        "org.martyrdom.embedded.extraction"
+        | "org.martyrdom.photorec.carver"
+        | "org.martyrdom.filesystem.deleted-recovery"
+        | "org.martyrdom.ntfs.resident-recovery" => 10,
+        "org.martyrdom.hash.lookup" => 20,
+        "org.martyrdom.extension.mismatch" => 80,
+        "org.martyrdom.interesting.files" => 90,
         _ => 50,
     }
 }
@@ -1151,7 +1167,7 @@ fn valid_identifier(value: &str) -> bool {
 }
 
 fn validate_manifest(manifest: &TechniqueManifest) -> AppResult<()> {
-    if manifest.protocol != "postmortem.plugin/v1" {
+    if manifest.protocol != "martyrdom.plugin/v1" {
         return Err(AppError::Internal(format!(
             "technique '{}' has unsupported protocol '{}'",
             manifest.id, manifest.protocol
@@ -1269,7 +1285,7 @@ mod tests {
         fs::write(
             directory.join("technique.json"),
             serde_json::to_vec_pretty(&serde_json::json!({
-                "protocol":"postmortem.plugin/v1",
+                "protocol":"martyrdom.plugin/v1",
                 "id":id,
                 "name":package,
                 "version":"1.0.0",
@@ -1303,7 +1319,7 @@ mod tests {
         let extension = Path::new(basename)
             .extension()
             .map(|value| value.to_string_lossy());
-        if definition.manifest.id == "org.postmortem.browser.cache"
+        if definition.manifest.id == "org.martyrdom.browser.cache"
             && matches_firefox_grouped_cache_primary(
                 &normalized_path,
                 &normalized_relative_path,
@@ -1568,36 +1584,36 @@ mod tests {
         assert!(
             summaries
                 .iter()
-                .any(|technique| technique.id == "org.postmortem.browser.chromium")
+                .any(|technique| technique.id == "org.martyrdom.browser.chromium")
         );
         assert!(
             summaries
                 .iter()
-                .all(|technique| technique.id != "org.postmortem.example.metadata")
+                .all(|technique| technique.id != "org.martyrdom.example.metadata")
         );
         assert_eq!(
             summaries
                 .iter()
-                .find(|technique| technique.id == "org.postmortem.dji.drone")
+                .find(|technique| technique.id == "org.martyrdom.dji.drone")
                 .map(|technique| technique.category.as_str()),
             Some("Geolocation")
         );
         assert_eq!(
             summaries
                 .iter()
-                .find(|technique| technique.id == "org.postmortem.volatility")
+                .find(|technique| technique.id == "org.martyrdom.volatility")
                 .map(|technique| technique.category.as_str()),
             Some("Memory")
         );
         let defaults = catalog.resolve_selection(None, "directory").unwrap();
         assert!(defaults.len() >= 6);
         for id in [
-            "org.postmortem.browser.chromium",
-            "org.postmortem.browser.firefox",
-            "org.postmortem.browser.safari",
-            "org.postmortem.browser.extensions",
-            "org.postmortem.browser.state",
-            "org.postmortem.recent-activity",
+            "org.martyrdom.browser.chromium",
+            "org.martyrdom.browser.firefox",
+            "org.martyrdom.browser.safari",
+            "org.martyrdom.browser.extensions",
+            "org.martyrdom.browser.state",
+            "org.martyrdom.recent-activity",
         ] {
             assert!(
                 defaults
@@ -1612,8 +1628,8 @@ mod tests {
                 .is_empty()
         );
         for id in [
-            "org.postmortem.browser.cache",
-            "org.postmortem.browser.storage",
+            "org.martyrdom.browser.cache",
+            "org.martyrdom.browser.storage",
         ] {
             let summary = summaries
                 .iter()
@@ -1630,7 +1646,7 @@ mod tests {
         assert_eq!(
             catalog
                 .definitions
-                .get("org.postmortem.browser.cache")
+                .get("org.martyrdom.browser.cache")
                 .unwrap()
                 .package_directory
                 .file_name()
@@ -1640,7 +1656,7 @@ mod tests {
         assert_eq!(
             catalog
                 .definitions
-                .get("org.postmortem.browser.storage")
+                .get("org.martyrdom.browser.storage")
                 .unwrap()
                 .package_directory
                 .file_name()
@@ -1649,13 +1665,13 @@ mod tests {
         );
         let extensions = summaries
             .iter()
-            .find(|technique| technique.id == "org.postmortem.browser.extensions")
+            .find(|technique| technique.id == "org.martyrdom.browser.extensions")
             .unwrap();
         assert!(extensions.enabled_by_default);
         assert_eq!(
             catalog
                 .definitions
-                .get("org.postmortem.browser.extensions")
+                .get("org.martyrdom.browser.extensions")
                 .unwrap()
                 .package_directory
                 .file_name()
@@ -1664,13 +1680,13 @@ mod tests {
         );
         let state = summaries
             .iter()
-            .find(|technique| technique.id == "org.postmortem.browser.state")
+            .find(|technique| technique.id == "org.martyrdom.browser.state")
             .unwrap();
         assert!(state.enabled_by_default);
         assert_eq!(
             catalog
                 .definitions
-                .get("org.postmortem.browser.state")
+                .get("org.martyrdom.browser.state")
                 .unwrap()
                 .package_directory
                 .file_name()
@@ -1679,14 +1695,14 @@ mod tests {
         );
         let recent_activity = summaries
             .iter()
-            .find(|technique| technique.id == "org.postmortem.recent-activity")
+            .find(|technique| technique.id == "org.martyrdom.recent-activity")
             .unwrap();
         assert!(recent_activity.enabled_by_default);
         assert_eq!(recent_activity.category, "Recent Activity");
         assert_eq!(
             catalog
                 .definitions
-                .get("org.postmortem.recent-activity")
+                .get("org.martyrdom.recent-activity")
                 .unwrap()
                 .package_directory
                 .file_name()
@@ -1695,17 +1711,17 @@ mod tests {
         );
         let account_secrets = summaries
             .iter()
-            .find(|technique| technique.id == "org.postmortem.windows.account-secrets")
+            .find(|technique| technique.id == "org.martyrdom.windows.account-secrets")
             .unwrap();
         assert!(!account_secrets.enabled_by_default);
         assert_eq!(account_secrets.category, "Windows");
         assert!(!defaults.iter().any(|definition| {
-            definition.manifest.id == "org.postmortem.windows.account-secrets"
+            definition.manifest.id == "org.martyrdom.windows.account-secrets"
         }));
         assert_eq!(
             catalog
                 .definitions
-                .get("org.postmortem.windows.account-secrets")
+                .get("org.martyrdom.windows.account-secrets")
                 .unwrap()
                 .package_directory
                 .file_name()
@@ -1714,17 +1730,17 @@ mod tests {
         );
         let electron_secrets = summaries
             .iter()
-            .find(|technique| technique.id == "org.postmortem.chat.electron-secrets")
+            .find(|technique| technique.id == "org.martyrdom.chat.electron-secrets")
             .unwrap();
         assert!(!electron_secrets.enabled_by_default);
         assert_eq!(electron_secrets.category, "Communications");
         assert!(!defaults.iter().any(|definition| {
-            definition.manifest.id == "org.postmortem.chat.electron-secrets"
+            definition.manifest.id == "org.martyrdom.chat.electron-secrets"
         }));
         assert_eq!(
             catalog
                 .definitions
-                .get("org.postmortem.chat.electron-secrets")
+                .get("org.martyrdom.chat.electron-secrets")
                 .unwrap()
                 .package_directory
                 .file_name()
@@ -1739,42 +1755,42 @@ mod tests {
         write_manifest(
             root.path(),
             "windows-accounts",
-            "org.postmortem.windows.accounts",
-            "postmortem-windows-accounts",
+            "org.martyrdom.windows.accounts",
+            "martyrdom-windows-accounts",
         );
         write_manifest(
             root.path(),
             "windows-account-secrets",
-            "org.postmortem.windows.account-secrets",
-            "postmortem-windows-account-secrets",
+            "org.martyrdom.windows.account-secrets",
+            "martyrdom-windows-account-secrets",
         );
         write_manifest(
             root.path(),
             "windows-event-logs",
-            "org.postmortem.windows.event-logs",
-            "postmortem-windows-event-logs",
+            "org.martyrdom.windows.event-logs",
+            "martyrdom-windows-event-logs",
         );
         write_manifest(
             root.path(),
             "windows-execution",
-            "org.postmortem.windows.execution",
-            "postmortem-windows-execution",
+            "org.martyrdom.windows.execution",
+            "martyrdom-windows-execution",
         );
         for (package, id, executable) in [
             (
                 "windows-usn",
-                "org.postmortem.windows.usn",
-                "postmortem-windows-usn",
+                "org.martyrdom.windows.usn",
+                "martyrdom-windows-usn",
             ),
             (
                 "windows-devices",
-                "org.postmortem.windows.devices",
-                "postmortem-windows-devices",
+                "org.martyrdom.windows.devices",
+                "martyrdom-windows-devices",
             ),
             (
                 "windows-security",
-                "org.postmortem.windows.security",
-                "postmortem-windows-security",
+                "org.martyrdom.windows.security",
+                "martyrdom-windows-security",
             ),
         ] {
             write_manifest(root.path(), package, id, executable);
@@ -1782,50 +1798,50 @@ mod tests {
         write_manifest(
             root.path(),
             "lookalike-prefetch",
-            "org.postmortem.windows.prefetch",
-            "postmortem-windows-prefetch",
+            "org.martyrdom.windows.prefetch",
+            "martyrdom-windows-prefetch",
         );
         write_manifest(
             root.path(),
             "lookalike-account-secrets",
-            "org.postmortem.windows.account-secrets.lookalike",
-            "postmortem-windows-account-secrets",
+            "org.martyrdom.windows.account-secrets.lookalike",
+            "martyrdom-windows-account-secrets",
         );
         let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
         let summaries = catalog.summaries();
         let accounts = summaries
             .iter()
-            .find(|summary| summary.id == "org.postmortem.windows.accounts")
+            .find(|summary| summary.id == "org.martyrdom.windows.accounts")
             .unwrap();
         assert!(accounts.enabled_by_default);
         assert_eq!(accounts.category, "Windows");
         let account_secrets = summaries
             .iter()
-            .find(|summary| summary.id == "org.postmortem.windows.account-secrets")
+            .find(|summary| summary.id == "org.martyrdom.windows.account-secrets")
             .unwrap();
         assert!(!account_secrets.enabled_by_default);
         assert_eq!(account_secrets.category, "Windows");
         assert!(account_secrets.description.contains("credential material"));
         assert!(catalog
             .resolve_selection(
-                Some(&["org.postmortem.windows.account-secrets".into()]),
+                Some(&["org.martyrdom.windows.account-secrets".into()]),
                 "directory",
             )
             .is_ok());
         let event_logs = summaries
             .iter()
-            .find(|summary| summary.id == "org.postmortem.windows.event-logs")
+            .find(|summary| summary.id == "org.martyrdom.windows.event-logs")
             .unwrap();
         assert!(event_logs.enabled_by_default);
         let execution = summaries
             .iter()
-            .find(|summary| summary.id == "org.postmortem.windows.execution")
+            .find(|summary| summary.id == "org.martyrdom.windows.execution")
             .unwrap();
         assert!(execution.enabled_by_default);
-        assert!(summaries.iter().any(|s| s.id == "org.postmortem.windows.usn" && s.enabled_by_default));
+        assert!(summaries.iter().any(|s| s.id == "org.martyrdom.windows.usn" && s.enabled_by_default));
         for id in [
-            "org.postmortem.windows.devices",
-            "org.postmortem.windows.security",
+            "org.martyrdom.windows.devices",
+            "org.martyrdom.windows.security",
         ] {
             let summary = summaries.iter().find(|summary| summary.id == id).unwrap();
             assert!(!summary.enabled_by_default);
@@ -1833,12 +1849,12 @@ mod tests {
         }
         let lookalike = summaries
             .iter()
-            .find(|summary| summary.id == "org.postmortem.windows.prefetch")
+            .find(|summary| summary.id == "org.martyrdom.windows.prefetch")
             .unwrap();
         assert!(!lookalike.enabled_by_default);
         let account_secret_lookalike = summaries
             .iter()
-            .find(|summary| summary.id == "org.postmortem.windows.account-secrets.lookalike")
+            .find(|summary| summary.id == "org.martyrdom.windows.account-secrets.lookalike")
             .unwrap();
         assert!(!account_secret_lookalike.enabled_by_default);
         assert!(!account_secret_lookalike.description.contains("credential material"));
@@ -1847,14 +1863,14 @@ mod tests {
         write_manifest(
             spoofed_root.path(),
             "lookalike-windows-account-secrets",
-            "org.postmortem.windows.account-secrets",
-            "postmortem-windows-account-secrets",
+            "org.martyrdom.windows.account-secrets",
+            "martyrdom-windows-account-secrets",
         );
         let spoofed = TechniqueCatalog::discover(&[spoofed_root.path().to_path_buf()]).unwrap();
         let spoofed_summary = spoofed
             .summaries()
             .into_iter()
-            .find(|summary| summary.id == "org.postmortem.windows.account-secrets")
+            .find(|summary| summary.id == "org.martyrdom.windows.account-secrets")
             .unwrap();
         assert!(!spoofed_summary.enabled_by_default);
         assert!(
@@ -1867,34 +1883,34 @@ mod tests {
     #[test]
     fn platform_families_classify_new_operating_system_techniques() {
         assert_eq!(
-            catalog_category("org.postmortem.android.activity"),
+            catalog_category("org.martyrdom.android.activity"),
             "Mobile"
         );
-        assert_eq!(catalog_category("org.postmortem.linux.logs"), "Linux");
-        assert_eq!(catalog_category("org.postmortem.macos.activity"), "macOS");
+        assert_eq!(catalog_category("org.martyrdom.linux.logs"), "Linux");
+        assert_eq!(catalog_category("org.martyrdom.macos.activity"), "macOS");
         assert_eq!(
-            catalog_category("org.postmortem.windows.recycle-bin"),
+            catalog_category("org.martyrdom.windows.recycle-bin"),
             "Windows"
         );
-        assert_eq!(technique_platform("org.postmortem.android.apk"), "android");
-        assert_eq!(technique_platform("org.postmortem.linux.journal"), "linux");
-        assert_eq!(technique_platform("org.postmortem.macos.pim"), "macos");
+        assert_eq!(technique_platform("org.martyrdom.android.apk"), "android");
+        assert_eq!(technique_platform("org.martyrdom.linux.journal"), "linux");
+        assert_eq!(technique_platform("org.martyrdom.macos.pim"), "macos");
         assert_eq!(
-            technique_platform("org.postmortem.windows.defender"),
+            technique_platform("org.martyrdom.windows.defender"),
             "windows"
         );
     }
 
     #[test]
     fn email_headers_metadata_classification_is_exact() {
-        assert_eq!(catalog_category("org.postmortem.email.headers"), "Email");
+        assert_eq!(catalog_category("org.martyrdom.email.headers"), "Email");
         assert_eq!(
-            technique_platform("org.postmortem.email.headers"),
+            technique_platform("org.martyrdom.email.headers"),
             "cross-platform"
         );
         for lookalike in [
-            "org.postmortem.email.headers.extra",
-            "org.postmortem.email.headers2",
+            "org.martyrdom.email.headers.extra",
+            "org.martyrdom.email.headers2",
         ] {
             assert_eq!(catalog_category(lookalike), "Other");
             assert_eq!(technique_platform(lookalike), "unknown");
@@ -1914,7 +1930,7 @@ mod tests {
         let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
         let summaries = catalog.summaries();
         assert_eq!(summaries.len(), 1);
-        assert_eq!(summaries[0].id, "org.postmortem.email.headers");
+        assert_eq!(summaries[0].id, "org.martyrdom.email.headers");
         assert_eq!(summaries[0].category, "Email");
         assert!(!summaries[0].enabled_by_default);
         assert!(
@@ -1923,7 +1939,7 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
-        let selection = ["org.postmortem.email.headers".to_owned()];
+        let selection = ["org.martyrdom.email.headers".to_owned()];
         assert_eq!(
             catalog
                 .resolve_selection(Some(&selection), "directory")
@@ -1934,7 +1950,7 @@ mod tests {
         let declarations = catalog.artifact_output_declarations();
         assert_eq!(declarations.len(), 1);
         assert_eq!(declarations[0].artifact_type, "email.message_headers");
-        assert_eq!(declarations[0].technique_id, "org.postmortem.email.headers");
+        assert_eq!(declarations[0].technique_id, "org.martyrdom.email.headers");
         assert_eq!(declarations[0].platform, "cross-platform");
         assert!(!declarations.iter().any(|row| matches!(
             row.artifact_type.as_str(),
@@ -1946,8 +1962,8 @@ mod tests {
         write_manifest(
             root.path(),
             "email-headers",
-            "org.postmortem.email.headers.extra",
-            "postmortem-email-headers",
+            "org.martyrdom.email.headers.extra",
+            "martyrdom-email-headers",
         );
         let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
         assert_eq!(lookalike.summaries()[0].category, "Other");
@@ -1964,72 +1980,72 @@ mod tests {
         for (package, id, executable, category) in [
             (
                 "android-apk",
-                "org.postmortem.android.apk",
-                "postmortem-android-apk",
+                "org.martyrdom.android.apk",
+                "martyrdom-android-apk",
                 "Mobile",
             ),
             (
                 "android-activity",
-                "org.postmortem.android.activity",
-                "postmortem-android-activity",
+                "org.martyrdom.android.activity",
+                "martyrdom-android-activity",
                 "Mobile",
             ),
 
             (
                 "windows-defender",
-                "org.postmortem.windows.defender",
-                "postmortem-windows-defender",
+                "org.martyrdom.windows.defender",
+                "martyrdom-windows-defender",
                 "Windows",
             ),
             (
                 "windows-search-index",
-                "org.postmortem.windows.search-index",
-                "postmortem-windows-search-index",
+                "org.martyrdom.windows.search-index",
+                "martyrdom-windows-search-index",
                 "Windows",
             ),
             (
                 "linux-logs",
-                "org.postmortem.linux.logs",
-                "postmortem-linux-logs",
+                "org.martyrdom.linux.logs",
+                "martyrdom-linux-logs",
                 "Linux",
             ),
             (
                 "linux-journal",
-                "org.postmortem.linux.journal",
-                "postmortem-linux-journal",
+                "org.martyrdom.linux.journal",
+                "martyrdom-linux-journal",
                 "Linux",
             ),
             (
                 "macos-activity",
-                "org.postmortem.macos.activity",
-                "postmortem-macos-activity",
+                "org.martyrdom.macos.activity",
+                "martyrdom-macos-activity",
                 "macOS",
             ),
             (
                 "macos-pim",
-                "org.postmortem.macos.pim",
-                "postmortem-macos-pim",
+                "org.martyrdom.macos.pim",
+                "martyrdom-macos-pim",
                 "macOS",
             ),
             (
                 "macos-keychain",
-                "org.postmortem.macos.keychain",
-                "postmortem-macos-keychain",
+                "org.martyrdom.macos.keychain",
+                "martyrdom-macos-keychain",
                 "macOS",
             ),
             (
                 "android-appops",
-                "org.postmortem.android.appops",
-                "postmortem-android-appops",
+                "org.martyrdom.android.appops",
+                "martyrdom-android-appops",
                 "Mobile",
             ),
             (
-                "steganography", "org.postmortem.steganography", "postmortem-steganography", "File Analysis",
+                "steganography", "org.martyrdom.steganography", "martyrdom-steganography", "File Analysis",
             ),
             (
                 "archive-protection",
-                "org.postmortem.archive.protection",
-                "postmortem-archive-protection",
+                "org.martyrdom.archive.protection",
+                "martyrdom-archive-protection",
                 "File Analysis",
             ),
         ] {
@@ -2055,13 +2071,13 @@ mod tests {
     fn chat_and_password_store_modules_are_explicit_cross_platform_choices() {
         let root = tempdir().unwrap();
         for (package, id, executable, category) in [
-            ("slack-artifacts", "org.postmortem.chat.slack", "postmortem-slack-artifacts", "Communications"),
-            ("signal-artifacts", "org.postmortem.chat.signal", "postmortem-signal-artifacts", "Communications"),
-            ("telegram-artifacts", "org.postmortem.chat.telegram", "postmortem-telegram-artifacts", "Communications"),
-            ("discord-artifacts", "org.postmortem.chat.discord", "postmortem-discord-artifacts", "Communications"),
-            ("teams-artifacts", "org.postmortem.chat.teams", "postmortem-teams-artifacts", "Communications"),
-            ("electron-chat-secrets", "org.postmortem.chat.electron-secrets", "postmortem-electron-chat-secrets", "Communications"),
-            ("password-vault-inventory", "org.postmortem.password.vault-inventory", "postmortem-password-vault-inventory", "Security"),
+            ("slack-artifacts", "org.martyrdom.chat.slack", "martyrdom-slack-artifacts", "Communications"),
+            ("signal-artifacts", "org.martyrdom.chat.signal", "martyrdom-signal-artifacts", "Communications"),
+            ("telegram-artifacts", "org.martyrdom.chat.telegram", "martyrdom-telegram-artifacts", "Communications"),
+            ("discord-artifacts", "org.martyrdom.chat.discord", "martyrdom-discord-artifacts", "Communications"),
+            ("teams-artifacts", "org.martyrdom.chat.teams", "martyrdom-teams-artifacts", "Communications"),
+            ("electron-chat-secrets", "org.martyrdom.chat.electron-secrets", "martyrdom-electron-chat-secrets", "Communications"),
+            ("password-vault-inventory", "org.martyrdom.password.vault-inventory", "martyrdom-password-vault-inventory", "Security"),
         ] {
             write_manifest(root.path(), package, id, executable);
             let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
@@ -2080,9 +2096,9 @@ mod tests {
 
     #[test]
     fn chat_and_vault_lookalikes_do_not_inherit_identity_policy() {
-        assert_eq!(catalog_category("org.postmortem.chat.unreviewed"), "Other");
-        assert_eq!(catalog_category("org.postmortem.password.vault-inventory-lookalike"), "Other");
-        assert_eq!(technique_platform("org.postmortem.chat.unreviewed"), "unknown");
+        assert_eq!(catalog_category("org.martyrdom.chat.unreviewed"), "Other");
+        assert_eq!(catalog_category("org.martyrdom.password.vault-inventory-lookalike"), "Other");
+        assert_eq!(technique_platform("org.martyrdom.chat.unreviewed"), "unknown");
     }
 
     #[test]
@@ -2091,22 +2107,22 @@ mod tests {
         write_manifest(
             root.path(),
             "example",
-            "org.postmortem.example.metadata",
-            "postmortem-example-technique",
+            "org.martyrdom.example.metadata",
+            "martyrdom-example-technique",
         );
         write_manifest(
             root.path(),
             "real",
-            "org.postmortem.file.type",
-            "postmortem-file-type",
+            "org.martyrdom.file.type",
+            "martyrdom-file-type",
         );
         let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
         assert!(
             !catalog
                 .definitions
-                .contains_key("org.postmortem.example.metadata")
+                .contains_key("org.martyrdom.example.metadata")
         );
-        assert!(catalog.definitions.contains_key("org.postmortem.file.type"));
+        assert!(catalog.definitions.contains_key("org.martyrdom.file.type"));
     }
 
     #[test]
@@ -2136,13 +2152,13 @@ mod tests {
         write_manifest(
             root.path(),
             "extension",
-            "org.postmortem.extension.mismatch",
+            "org.martyrdom.extension.mismatch",
             "extension-worker",
         );
         write_manifest(
             root.path(),
             "typing",
-            "org.postmortem.file.type",
+            "org.martyrdom.file.type",
             "typing-worker",
         );
         let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
@@ -2155,13 +2171,13 @@ mod tests {
         let selected = catalog
             .resolve_selection(
                 Some(&[
-                    "org.postmortem.extension.mismatch".into(),
-                    "org.postmortem.file.type".into(),
+                    "org.martyrdom.extension.mismatch".into(),
+                    "org.martyrdom.file.type".into(),
                 ]),
                 "directory",
             )
             .unwrap();
-        assert_eq!(selected[0].manifest.id, "org.postmortem.file.type");
+        assert_eq!(selected[0].manifest.id, "org.martyrdom.file.type");
     }
 
     #[test]
@@ -2170,12 +2186,12 @@ mod tests {
         let selected = catalog
             .resolve_selection(
                 Some(&[
-                    "org.postmortem.extension.mismatch".into(),
-                    "org.postmortem.hash.lookup".into(),
-                    "org.postmortem.embedded.extraction".into(),
-                    "org.postmortem.filesystem.deleted-recovery".into(),
-                    "org.postmortem.chat.slack".into(),
-                    "org.postmortem.file.type".into(),
+                    "org.martyrdom.extension.mismatch".into(),
+                    "org.martyrdom.hash.lookup".into(),
+                    "org.martyrdom.embedded.extraction".into(),
+                    "org.martyrdom.filesystem.deleted-recovery".into(),
+                    "org.martyrdom.chat.slack".into(),
+                    "org.martyrdom.file.type".into(),
                 ]),
                 "disk-image",
             )
@@ -2186,12 +2202,12 @@ mod tests {
                 .map(|definition| definition.manifest.id.as_str())
                 .collect::<Vec<_>>(),
             [
-                "org.postmortem.file.type",
-                "org.postmortem.embedded.extraction",
-                "org.postmortem.filesystem.deleted-recovery",
-                "org.postmortem.hash.lookup",
-                "org.postmortem.chat.slack",
-                "org.postmortem.extension.mismatch",
+                "org.martyrdom.file.type",
+                "org.martyrdom.embedded.extraction",
+                "org.martyrdom.filesystem.deleted-recovery",
+                "org.martyrdom.hash.lookup",
+                "org.martyrdom.chat.slack",
+                "org.martyrdom.extension.mismatch",
             ]
         );
     }
@@ -2201,7 +2217,7 @@ mod tests {
         let catalog = TechniqueCatalog::bundled().unwrap();
         let integrity = catalog
             .resolve_selection(
-                Some(&["org.postmortem.data-source.integrity".into()]),
+                Some(&["org.martyrdom.data-source.integrity".into()]),
                 "directory",
             )
             .unwrap()
@@ -2210,14 +2226,14 @@ mod tests {
         assert!(!integrity.uses_file_runner());
 
         let plaso = catalog
-            .resolve_selection(Some(&["org.postmortem.plaso".into()]), "disk-image")
+            .resolve_selection(Some(&["org.martyrdom.plaso".into()]), "disk-image")
             .unwrap()
             .remove(0);
         assert_eq!(plaso.manifest.mode, TechniqueMode::DataSource);
         assert!(!plaso.uses_file_runner());
         assert!(
             catalog
-                .resolve_selection(Some(&["org.postmortem.plaso".into()]), "directory")
+                .resolve_selection(Some(&["org.martyrdom.plaso".into()]), "directory")
                 .is_err()
         );
     }
@@ -2307,8 +2323,8 @@ mod tests {
             Err(AppError::BadRequest(_))
         ));
         let duplicate = vec![
-            "org.postmortem.browser.firefox".into(),
-            "org.postmortem.browser.firefox".into(),
+            "org.martyrdom.browser.firefox".into(),
+            "org.martyrdom.browser.firefox".into(),
         ];
         assert!(matches!(
             catalog.resolve_selection(Some(&duplicate), "directory"),
@@ -2321,7 +2337,7 @@ mod tests {
         let catalog = TechniqueCatalog::bundled().unwrap();
         let definition = catalog
             .resolve_selection(
-                Some(&["org.postmortem.browser.chromium".into()]),
+                Some(&["org.martyrdom.browser.chromium".into()]),
                 "directory",
             )
             .unwrap()
@@ -2372,7 +2388,7 @@ mod tests {
     fn cache_and_storage_selectors_match_only_supported_inputs() {
         let catalog = TechniqueCatalog::bundled().unwrap();
         let cache = catalog
-            .resolve_selection(Some(&["org.postmortem.browser.cache".into()]), "directory")
+            .resolve_selection(Some(&["org.martyrdom.browser.cache".into()]), "directory")
             .unwrap()
             .remove(0);
         assert!(cache.matches_file(
@@ -2453,7 +2469,7 @@ mod tests {
 
         let storage = catalog
             .resolve_selection(
-                Some(&["org.postmortem.browser.storage".into()]),
+                Some(&["org.martyrdom.browser.storage".into()]),
                 "directory",
             )
             .unwrap()
@@ -2483,7 +2499,7 @@ mod tests {
 
         let extensions = catalog
             .resolve_selection(
-                Some(&["org.postmortem.browser.extensions".into()]),
+                Some(&["org.martyrdom.browser.extensions".into()]),
                 "directory",
             )
             .unwrap()
@@ -2505,7 +2521,7 @@ mod tests {
         ));
 
         let state = catalog
-            .resolve_selection(Some(&["org.postmortem.browser.state".into()]), "directory")
+            .resolve_selection(Some(&["org.martyrdom.browser.state".into()]), "directory")
             .unwrap()
             .remove(0);
         assert!(state.matches_file(
@@ -2530,7 +2546,7 @@ mod tests {
         let catalog = TechniqueCatalog::bundled().unwrap();
         let definition = catalog
             .resolve_selection(
-                Some(&["org.postmortem.browser.chromium".into()]),
+                Some(&["org.martyrdom.browser.chromium".into()]),
                 "directory",
             )
             .unwrap()
@@ -2580,7 +2596,7 @@ mod tests {
         let catalog = TechniqueCatalog::bundled().unwrap();
         let definition = catalog
             .resolve_selection(
-                Some(&["org.postmortem.browser.firefox".into()]),
+                Some(&["org.martyrdom.browser.firefox".into()]),
                 "directory",
             )
             .unwrap()
@@ -2639,7 +2655,7 @@ mod tests {
     fn safari_selectors_require_known_locations_or_a_direct_source_root() {
         let catalog = TechniqueCatalog::bundled().unwrap();
         let definition = catalog
-            .resolve_selection(Some(&["org.postmortem.browser.safari".into()]), "directory")
+            .resolve_selection(Some(&["org.martyrdom.browser.safari".into()]), "directory")
             .unwrap()
             .remove(0);
 
@@ -2680,7 +2696,7 @@ mod tests {
         let catalog = TechniqueCatalog::bundled().unwrap();
         let mut definition = catalog
             .resolve_selection(
-                Some(&["org.postmortem.browser.chromium".into()]),
+                Some(&["org.martyrdom.browser.chromium".into()]),
                 "directory",
             )
             .unwrap()

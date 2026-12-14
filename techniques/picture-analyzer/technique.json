@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.picture.analyzer",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.picture.analyzer",
   "name": "Picture Analyzer",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-picture-analyzer"],
+  "executable": ["martyrdom-picture-analyzer"],
   "mode": "file",
   "selectors": [
     {"mimeType": "image/jpeg", "caseSensitive": false, "maximumBytes": 536870912},

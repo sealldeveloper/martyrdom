@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-volatility"
+name = "martyrdom-volatility"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded offline Volatility 3 memory-analysis adapter for Postmortem"
+description = "Bounded offline Volatility 2 and 3 memory-analysis adapter for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_volatility"
+name = "martyrdom_volatility"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-volatility"
+name = "martyrdom-volatility"
 path = "src/main.rs"
 
 [dependencies]

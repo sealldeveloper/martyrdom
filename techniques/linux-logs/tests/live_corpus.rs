@@ -1,12 +1,12 @@
 use std::{collections::BTreeSet, path::Path, sync::{Arc, atomic::AtomicBool}};
 
-use postmortem_linux_logs::{CollectingSink, InputMessage, LinuxLogsRun, ParseConfig};
+use martyrdom_linux_logs::{CollectingSink, InputMessage, LinuxLogsRun, ParseConfig};
 use serde_json::{Map, json};
 
 #[test]
 fn optional_live_corpus_is_read_only_and_bounded() {
-    let Some(root) = std::env::var_os("POSTMORTEM_LINUX_LOGS_CORPUS") else {
-        eprintln!("POSTMORTEM_LINUX_LOGS_CORPUS unset; live-corpus test skipped");
+    let Some(root) = std::env::var_os("MARTYRDOM_LINUX_LOGS_CORPUS") else {
+        eprintln!("MARTYRDOM_LINUX_LOGS_CORPUS unset; live-corpus test skipped");
         return;
     };
     let root = Path::new(&root);

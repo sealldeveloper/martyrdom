@@ -1,6 +1,6 @@
 use std::sync::atomic::AtomicBool;
 
-use postmortem_firmware_layout::{CollectingSink, InputMessage, ParseConfig, PluginError, parse_input};
+use martyrdom_firmware_layout::{CollectingSink, InputMessage, ParseConfig, PluginError, parse_input};
 use serde_json::{Map, Value};
 use tempfile::tempdir;
 

@@ -1,4 +1,4 @@
-//! Production, read-only Windows Prefetch extraction for Postmortem.
+//! Production, read-only Windows Prefetch extraction for Martyrdom.
 //!
 //! The parser supports SCCA format versions 17, 23, 26, 30, and 31 and
 //! cross-platform MAM/Xpress-Huffman decompression. All offsets, counts, sizes,

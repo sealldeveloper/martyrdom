@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/os.application_trace/v1.json",
+  "$id": "https://martyrdom.local/schemas/os.application_trace/v1.json",
   "type": "object", "additionalProperties": false,
   "required": ["type", "category", "attributes", "provenance", "sensitivity"],
   "properties": {
@@ -25,7 +25,7 @@
       "required": ["source", "parser", "parserVersion", "format", "locator", "schemaVersion"],
       "properties": {
         "source": {"type": "string", "minLength": 1},
-        "parser": {"const": "org.postmortem.macos.system"},
+        "parser": {"const": "org.martyrdom.macos.system"},
         "format": {"enum": ["apple-property-list", "source-path"]},
         "locator": {"type": "string", "minLength": 1},
         "schemaVersion": {"const": "1"}

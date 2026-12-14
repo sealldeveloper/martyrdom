@@ -7,7 +7,7 @@ use serde_json::{Value, json};
 
 #[test]
 fn jsonl_protocol_emits_ready_artifact_progress_and_complete() {
-    let binary = env!("CARGO_BIN_EXE_postmortem-macos-system");
+    let binary = env!("CARGO_BIN_EXE_martyrdom-macos-system");
     let fixture = format!(
         "{}/fixtures/SystemVersion.plist",
         env!("CARGO_MANIFEST_DIR")
@@ -21,7 +21,7 @@ fn jsonl_protocol_emits_ready_artifact_progress_and_complete() {
     writeln!(
         stdin,
         "{}",
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"test","config":{}})
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"test","config":{}})
     )
     .unwrap();
     writeln!(stdin, "{}", json!({"type":"input","input_id":"system","object_id":"7","staged_path":fixture,"metadata":{"source_path":"/System/Library/CoreServices/SystemVersion.plist"}})).unwrap();
@@ -53,10 +53,10 @@ fn jsonl_protocol_emits_ready_artifact_progress_and_complete() {
 
 #[test]
 fn invalid_config_fails_closed() {
-    let binary = env!("CARGO_BIN_EXE_postmortem-macos-system");
+    let binary = env!("CARGO_BIN_EXE_martyrdom-macos-system");
     let output = Command::new(binary).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().and_then(|mut child| {
         let stdin = child.stdin.as_mut().unwrap();
-        writeln!(stdin, "{}", json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"test","config":{"maxArtifacts":0}})).unwrap();
+        writeln!(stdin, "{}", json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"test","config":{"maxArtifacts":0}})).unwrap();
         writeln!(stdin, "{}", json!({"type":"finish"})).unwrap();
         child.wait_with_output()
     }).unwrap();

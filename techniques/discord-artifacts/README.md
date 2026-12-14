@@ -1,6 +1,6 @@
 # Discord offline data-package chat artifacts (opt-in)
 
-ID `org.postmortem.chat.discord`; package/executable `postmortem-discord-artifacts`.
+ID `org.martyrdom.chat.discord`; package/executable `martyrdom-discord-artifacts`.
 Linux/macOS/Windows staged directory and disk-image files. Network disabled;
 keep default-off. Thin identity wrapper around the shared offline parser.
 
@@ -13,6 +13,6 @@ an ID. Nothing derives identity from staged temporary directories.
 Attachment links are sanitized references, never recovered local binaries. No
 LevelDB/cache/token-store parsing, session/account access, secrets or network.
 
-See [support, exact schema, limits, safety, references and synthetic acceptance](../../crates/postmortem-chat-forensics/README.md).
-Schema: [chat-artifact.v1.json](../../crates/postmortem-chat-forensics/schemas/chat-artifact.v1.json).
+See [support, exact schema, limits, safety, references and synthetic acceptance](../../crates/martyrdom-chat-forensics/README.md).
+Schema: [chat-artifact.v1.json](../../crates/martyrdom-chat-forensics/schemas/chat-artifact.v1.json).
 No builds/tests or evidence operations were run by the authoring worker.

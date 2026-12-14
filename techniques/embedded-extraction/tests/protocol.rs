@@ -18,7 +18,7 @@ fn zip_bytes() -> Vec<u8> {
 }
 
 fn run_protocol(messages: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-embedded-extraction"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-embedded-extraction"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -53,7 +53,7 @@ fn emits_artifact_and_controlled_derived_file_frames() {
     fs::create_dir(&output).unwrap();
     let frames = run_protocol(&[
         json!({
-            "type":"start","protocol":"postmortem.plugin/v1","run_id":"extract-run",
+            "type":"start","protocol":"martyrdom.plugin/v1","run_id":"extract-run",
             "config":{"outputDirectory":output,"maxMemberBytes":1048576}
         }),
         json!({
@@ -98,7 +98,7 @@ fn metadata_only_mode_does_not_write_or_emit_derived_file() {
     let archive = temp.path().join("archive.zip");
     fs::write(&archive, zip_bytes()).unwrap();
     let frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"enumerate","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"enumerate","config":{}}),
         json!({
             "type":"input","input_id":"archive-2","staged_path":archive,
             "metadata":{"source_path":"/evidence/archive.zip"}
@@ -125,7 +125,7 @@ fn cancellation_is_cooperative() {
     let archive = temp.path().join("archive.zip");
     fs::write(&archive, zip_bytes()).unwrap();
     let frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"cancel","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"cancel","config":{}}),
         json!({"type":"cancel"}),
         json!({
             "type":"input","input_id":"cancelled","staged_path":archive,
@@ -145,7 +145,7 @@ fn manifest_is_bounded_and_declares_only_implemented_output() {
         &fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("technique.json")).unwrap(),
     )
     .unwrap();
-    assert_eq!(manifest["protocol"], "postmortem.plugin/v1");
+    assert_eq!(manifest["protocol"], "martyrdom.plugin/v1");
     assert_eq!(manifest["mode"], "file");
     assert_eq!(manifest["outputs"], json!(["file.embedded"]));
     assert_eq!(manifest["network"], false);

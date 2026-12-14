@@ -1,5 +1,5 @@
 {
-  "schema": "postmortem.interesting-files/v1",
+  "schema": "martyrdom.interesting-files/v1",
   "id": "org.example.downloaded-archives",
   "name": "Downloaded archives",
   "version": "1.0.0",

@@ -38,7 +38,7 @@ TASKS_MAX = 32
 RUNTIME = 120
 CPU_SECONDS = 60
 TOOLS = {"qemu": "/usr/bin/qemu-img", "bwrap": "/usr/bin/bwrap", "python": "/usr/bin/python3", "run": "/usr/bin/systemd-run", "ctl": "/usr/bin/systemctl"}
-UNIT_RE = re.compile(r"postmortem-qcow2-[0-9a-f]{32}\.service\Z")
+UNIT_RE = re.compile(r"martyrdom-qcow2-[0-9a-f]{32}\.service\Z")
 
 
 class BridgeError(ValueError):
@@ -352,7 +352,7 @@ def _service(mode, unit, source, output, virtual):
 
 def _run_unit(mode, source, output, virtual):
     _require(mode in ("probe", "convert"), "invalid workflow mode")
-    unit = "postmortem-qcow2-" + uuid.uuid4().hex + ".service"
+    unit = "martyrdom-qcow2-" + uuid.uuid4().hex + ".service"
     argv = [TOOLS["run"], "--user", "--quiet", "--wait", "--pipe", "--collect", "--unit=" + unit,
             f"--property=MemoryMax={MEMORY_MAX}", "--property=MemorySwapMax=0", f"--property=TasksMax={TASKS_MAX}",
             "--property=CPUQuota=100%", f"--property=RuntimeMaxSec={RUNTIME}s", "--property=TimeoutStopSec=1s", "--property=KillMode=control-group",

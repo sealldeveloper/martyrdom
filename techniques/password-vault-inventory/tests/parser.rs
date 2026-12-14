@@ -2,13 +2,13 @@
 mod support;
 
 use std::{fs::File, io::Write, sync::{Arc, atomic::AtomicBool}};
-use postmortem_password_vault_inventory::{
+use martyrdom_password_vault_inventory::{
     CollectingSink, DetectionState, MAX_PHYSICAL_BYTES, MAX_PREFIX_BYTES, ParseConfig, PluginError, parse_input,
 };
 use serde_json::{Value, json};
 use support::{SENTINEL, input, kdbx};
 
-fn parse(path: &std::path::Path, source: &str) -> (postmortem_password_vault_inventory::ParseStats, CollectingSink) {
+fn parse(path: &std::path::Path, source: &str) -> (martyrdom_password_vault_inventory::ParseStats, CollectingSink) {
     let mut sink = CollectingSink::default();
     let stats = parse_input(&input(path, source), &ParseConfig::default(), Arc::new(AtomicBool::new(false)), &mut sink).unwrap();
     (stats, sink)
@@ -58,7 +58,7 @@ fn actual_file_parser_handles_each_implemented_positive_boundary() {
     let cases = [
         (kdbx(0x0003_0001), "FRAMING_VALID"),
         (kdbx(0x0004_0001), "FRAMING_VALID"),
-        (postmortem_password_vault_inventory::KDB_MAGIC.to_vec(), "SIGNATURE_ONLY"),
+        (martyrdom_password_vault_inventory::KDB_MAGIC.to_vec(), "SIGNATURE_ONLY"),
         (pws3, "FIXED_HEADER_PLAUSIBLE"),
     ];
     for (index, (bytes, expected)) in cases.into_iter().enumerate() {
@@ -119,7 +119,7 @@ fn intentional_prefix_marker_preserves_original_size_and_bounded_header_state() 
     // the parser to inspect less. Incomplete framing is bounded, not corrupt.
     let mut sink = CollectingSink::default();
     parse_input(&message, &ParseConfig { max_read_bytes:152, ..ParseConfig::default() }, Arc::new(AtomicBool::new(false)), &mut sink).unwrap();
-    assert_eq!(sink.artifacts[0].attributes.header_state, postmortem_password_vault_inventory::HeaderState::PrefixLimitReached);
+    assert_eq!(sink.artifacts[0].attributes.header_state, martyrdom_password_vault_inventory::HeaderState::PrefixLimitReached);
 
     let mut long_header = support::start(0x0004_0001);
     long_header.push(1);
@@ -128,8 +128,8 @@ fn intentional_prefix_marker_preserves_original_size_and_bounded_header_state() 
     std::fs::write(&path, long_header).unwrap();
     let mut sink = CollectingSink::default();
     parse_input(&message, &ParseConfig::default(), Arc::new(AtomicBool::new(false)), &mut sink).unwrap();
-    assert_eq!(sink.artifacts[0].attributes.header_state, postmortem_password_vault_inventory::HeaderState::PrefixLimitReached);
-    assert_eq!(sink.artifacts[0].attributes.encryption_assessed, postmortem_password_vault_inventory::EncryptionAssessment::Unknown);
+    assert_eq!(sink.artifacts[0].attributes.header_state, martyrdom_password_vault_inventory::HeaderState::PrefixLimitReached);
+    assert_eq!(sink.artifacts[0].attributes.encryption_assessed, martyrdom_password_vault_inventory::EncryptionAssessment::Unknown);
 }
 
 #[test]

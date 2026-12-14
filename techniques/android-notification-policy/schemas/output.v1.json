@@ -1,6 +1,6 @@
 {
   "$schema":"https://json-schema.org/draft/2020-12/schema",
   "title":"Delegated stored Android notification-policy observations",
-  "description":"Canonical shared-backend schema, not a copied parser/schema. Payload provenance.parser truthfully remains org.postmortem.android.core; transport plugin_id is org.postmortem.android.notification-policy.",
+  "description":"Canonical shared-backend schema, not a copied parser/schema. Payload provenance.parser truthfully remains org.martyrdom.android.core; transport plugin_id is org.martyrdom.android.notification-policy.",
   "$ref":"../../android-analyzer/schemas/mobile.notification_policy.v1.json"
 }

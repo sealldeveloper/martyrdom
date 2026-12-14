@@ -63,7 +63,7 @@ pub(super) fn cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
     let account = || field(&["target_user_name", "subject_user_name", "target_user_sid", "subject_user_sid"]);
     let action = || evidence(field(&["action", "event_id"]));
     let evtx = || a.get("event_record_id").is_some() || a.get("event_id").is_some()
-        || row.parser_id == "org.postmortem.windows.event-logs";
+        || row.parser_id == "org.martyrdom.windows.event-logs";
     let time = row.timestamp.as_deref().unwrap_or("");
     let (item, context, origin) = match row.artifact_type.as_str() {
         "os.event_log_record" => (field(&["event_id"]), field(&["provider", "channel"]), field(&["computer"])),
@@ -72,7 +72,7 @@ pub(super) fn cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
         "os.system_time_change" => (field(&["computer"]), account(), field(&["provider"])),
         // Account and service are also emitted by other OS techniques.
         "os.account" if evtx() => (account(), action(), row.source.as_str()),
-        "os.service" if evtx() || a.get("service_name").is_some() || row.parser_id == "org.postmortem.windows.execution" => {
+        "os.service" if evtx() || a.get("service_name").is_some() || row.parser_id == "org.martyrdom.windows.execution" => {
             let manager = if evtx() { "Event log" } else { "Windows registry" };
             return Some([field(&["service_name"]), field(&["display_name", "action", "start_type"]), manager, &row.source]);
         }

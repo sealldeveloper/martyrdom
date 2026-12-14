@@ -8,14 +8,14 @@ use std::{
     thread,
 };
 
-use postmortem_aes_recovery::{
+use martyrdom_aes_recovery::{
     Artifact, ArtifactSink, DerivedFile, InputMessage, PluginError, RecoveryConfig, Warning,
     recover_input,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const PROTOCOL: &str = "postmortem.plugin/v1";
+const PROTOCOL: &str = "martyrdom.plugin/v1";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_PROTOCOL_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -51,7 +51,7 @@ enum Inbound {
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("postmortem-aes-recovery: {error}");
+        eprintln!("martyrdom-aes-recovery: {error}");
         std::process::exit(1);
     }
 }

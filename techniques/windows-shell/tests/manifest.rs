@@ -4,9 +4,9 @@ use serde_json::{Value, json};
 fn manifest_is_path_aware_offline_and_bounded() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("technique.json");
     let manifest: Value = serde_json::from_slice(&std::fs::read(path).unwrap()).unwrap();
-    assert_eq!(manifest["protocol"], "postmortem.plugin/v1");
-    assert_eq!(manifest["id"], "org.postmortem.windows.shell");
-    assert_eq!(manifest["executable"], json!(["postmortem-windows-shell"]));
+    assert_eq!(manifest["protocol"], "martyrdom.plugin/v1");
+    assert_eq!(manifest["id"], "org.martyrdom.windows.shell");
+    assert_eq!(manifest["executable"], json!(["martyrdom-windows-shell"]));
     assert_eq!(manifest["network"], false);
     assert_eq!(
         manifest["outputs"],

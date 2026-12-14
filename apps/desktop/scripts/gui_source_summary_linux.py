@@ -417,9 +417,9 @@ def main():
         env = os.environ.copy()
         env.pop("WAYLAND_DISPLAY", None)
         env.pop("WAYLAND_SOCKET", None)
-        env["POSTMORTEM_DATA_DIR"] = str(workspace)
-        env["POSTMORTEM_TECHNIQUE_ROOT"] = str(technique_root)
-        env["POSTMORTEM_TECHNIQUE_DEV_ROOT"] = ""
+        env["MARTYRDOM_DATA_DIR"] = str(workspace)
+        env["MARTYRDOM_TECHNIQUE_ROOT"] = str(technique_root)
+        env["MARTYRDOM_TECHNIQUE_DEV_ROOT"] = ""
         env["LIBGL_ALWAYS_SOFTWARE"] = "1"
         app = launch(working, env, "initial")
         try:

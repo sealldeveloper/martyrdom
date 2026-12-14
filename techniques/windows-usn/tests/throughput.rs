@@ -8,7 +8,7 @@ use std::{
     time::Instant,
 };
 
-use postmortem_windows_usn::{
+use martyrdom_windows_usn::{
     Artifact, ArtifactSink, InputMessage, ParseConfig, PluginError, Warning, parse_input,
 };
 use serde_json::Map;

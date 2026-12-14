@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-vm-extractor"
+name = "martyrdom-vm-extractor"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Read-only virtual-machine configuration and disk relationship analyzer for Postmortem"
+description = "Read-only virtual-machine configuration and disk relationship analyzer for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_vm_extractor"
+name = "martyrdom_vm_extractor"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-vm-extractor"
+name = "martyrdom-vm-extractor"
 path = "src/main.rs"
 
 [dependencies]

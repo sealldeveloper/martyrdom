@@ -1,9 +1,9 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.chat.slack",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.chat.slack",
   "name": "Slack offline installation metadata and exported chat artifacts",
   "version": "0.1.0", "license": "Apache-2.0",
-  "executable": ["postmortem-slack-artifacts"], "mode": "file",
+  "executable": ["martyrdom-slack-artifacts"], "mode": "file",
   "selectors": [
     {"basename":"com.slack.Slack.metainfo.xml","caseSensitive":true,"maximumBytes":524288},
     {"basename":"com.slack.Slack.desktop","caseSensitive":true,"maximumBytes":524288},

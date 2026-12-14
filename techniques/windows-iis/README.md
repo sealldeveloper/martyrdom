@@ -1,6 +1,6 @@
 # Windows IIS W3C request metadata
 
-`org.postmortem.windows.iis` · package/binary `postmortem-windows-iis` 0.1.0 · Apache-2.0 · protocol `postmortem.plugin/v1`.
+`org.martyrdom.windows.iis` · package/binary `martyrdom-windows-iis` 0.1.0 · Apache-2.0 · protocol `martyrdom.plugin/v1`.
 
 Independent Rust executable. Build/test with `cargo build --offline --locked` and `cargo test --offline --locked` in this directory. No API changes, ingestion, networking, config execution or authentication. No external parser executable. Cargo.lock pins dependencies.
 
@@ -63,7 +63,7 @@ python3 scripts/validate.py --corpus /path/to/supplied/LogFiles
 The default corpus mode uses a separate child per file; its successful counts do **not** establish cumulative single-process budget compatibility. To model a coordinator's entire eager batch with source-relative provenance and synthetic **API-shaped ULID-length module/input/file IDs**, explicitly supply the source root and use one child:
 
 ```sh
-python3 scripts/validate.py --binary target/release/postmortem-windows-iis \
+python3 scripts/validate.py --binary target/release/martyrdom-windows-iis \
   --corpus /path/to/source/inetpub/logs/LogFiles \
   --source-root /path/to/source --single-process --timeout-seconds 120
 ```

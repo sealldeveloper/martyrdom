@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-android-apk"
+name = "martyrdom-android-apk"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded Android APK manifest and package parser for Postmortem"
+description = "Bounded Android APK manifest and package parser for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_android_apk"
+name = "martyrdom_android_apk"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-android-apk"
+name = "martyrdom-android-apk"
 path = "src/main.rs"
 
 [dependencies]

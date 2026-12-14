@@ -1,6 +1,6 @@
 # Object Detection technique
 
-`postmortem-object-detection` is an isolated `postmortem.plugin/v1` image-object detection worker. It is provider-neutral, local-only, and **disabled unless an analyst explicitly supplies `enabled: true`, a local provider, and exact model metadata**. It never downloads a model, opens a network connection, executes evidence, or writes into evidence.
+`martyrdom-object-detection` is an isolated `martyrdom.plugin/v1` image-object detection worker. It is provider-neutral, local-only, and **disabled unless an analyst explicitly supplies `enabled: true`, a local provider, and exact model metadata**. It never downloads a model, opens a network connection, executes evidence, or writes into evidence.
 
 ## Autopsy behavior reproduced
 
@@ -12,7 +12,7 @@ Autopsy 4.23 documents Object Detection as an experimental ingest module that:
 - examines images during ingest; and
 - places matching files under **Objects Detected**, grouped by the classifier that matched.
 
-Postmortem preserves that forensic workflow without coupling the result schema to OpenCV cascade XML. Each accepted detection is a `media.object.detection` artifact whose `label`/`classifier_id` fields can drive the equivalent grouped result tree.
+Martyrdom preserves that forensic workflow without coupling the result schema to OpenCV cascade XML. Each accepted detection is a `media.object.detection` artifact whose `label`/`classifier_id` fields can drive the equivalent grouped result tree.
 
 Official baseline: <https://sleuthkit.org/autopsy/docs/user-docs/4.23.0/object_detection_page.html>
 
@@ -22,7 +22,7 @@ Official baseline: <https://sleuthkit.org/autopsy/docs/user-docs/4.23.0/object_d
 - The manifest declares `network: false`; this crate has no HTTP/network dependency or model-download path.
 - Production inference requires an explicitly configured **absolute local executable**, an explicitly configured **absolute local model path**, and expected SHA-256 values for both.
 - Both files are hashed before the worker becomes ready. A mismatch fails closed.
-- The provider is launched directly, never through a shell. Its environment is cleared and receives `POSTMORTEM_NETWORK_POLICY=deny` as a contract marker.
+- The provider is launched directly, never through a shell. Its environment is cleared and receives `MARTYRDOM_NETWORK_POLICY=deny` as a contract marker.
 - The coordinator/packager must additionally deny network access at the OS sandbox boundary. A child process cannot prove its own network isolation.
 - The deterministic provider exists only for repeatable tests and requires the conspicuous `allowTestProvider: true` setting. Its artifacts record `modelHashVerified: false` and must not be treated as analytical evidence.
 
@@ -82,12 +82,12 @@ The worker sends one bounded JSON document on stdin, then closes stdin:
 
 ```json
 {
-  "protocol": "postmortem.object-detection-provider/v1",
+  "protocol": "martyrdom.object-detection-provider/v1",
   "model": {
     "id": "org.example.detector",
     "version": "2026.04",
     "sha256": "<64 hex characters>",
-    "path": "/opt/postmortem/models/detector.onnx",
+    "path": "/opt/martyrdom/models/detector.onnx",
     "capabilities": ["object-detection", "normalized-bounding-boxes"],
     "labels": ["vehicle", "person"]
   },
@@ -105,7 +105,7 @@ The executable must return one bounded JSON document on stdout:
 
 ```json
 {
-  "protocol": "postmortem.object-detection-provider/v1",
+  "protocol": "martyrdom.object-detection-provider/v1",
   "provider": {"name": "onnx-local", "version": "1.2.0"},
   "results": [{
     "inputId": "file-42",
@@ -126,7 +126,7 @@ Exactly one result is required for every input, including images with no detecti
 ```json
 {
   "type": "start",
-  "protocol": "postmortem.plugin/v1",
+  "protocol": "martyrdom.plugin/v1",
   "run_id": "objects-2026-04-01",
   "config": {
     "enabled": true,
@@ -134,7 +134,7 @@ Exactly one result is required for every input, including images with no detecti
       "kind": "command",
       "name": "onnx-local",
       "version": "1.2.0",
-      "executable": "/opt/postmortem/providers/onnx-local",
+      "executable": "/opt/martyrdom/providers/onnx-local",
       "executableSha256": "<provider executable SHA-256>",
       "args": []
     },
@@ -142,7 +142,7 @@ Exactly one result is required for every input, including images with no detecti
       "id": "org.example.detector",
       "version": "2026.04",
       "sha256": "<model SHA-256>",
-      "path": "/opt/postmortem/models/detector.onnx",
+      "path": "/opt/martyrdom/models/detector.onnx",
       "capabilities": ["object-detection", "normalized-bounding-boxes"],
       "labels": ["vehicle", "person"]
     },

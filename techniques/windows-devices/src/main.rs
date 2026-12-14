@@ -5,14 +5,14 @@ use std::{
     thread,
 };
 
-use postmortem_windows_devices::{
+use martyrdom_windows_devices::{
     Artifact, ArtifactSink, DeviceRun, InputMessage, PLUGIN_VERSION, ParseConfig, ParseStats,
     PluginError, Warning,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const PROTOCOL: &str = "postmortem.plugin/v1";
+const PROTOCOL: &str = "martyrdom.plugin/v1";
 const MAX_OUTPUT_BYTES: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
@@ -47,7 +47,7 @@ enum Inbound {
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("postmortem-windows-devices: {error}");
+        eprintln!("martyrdom-windows-devices: {error}");
         std::process::exit(1);
     }
 }

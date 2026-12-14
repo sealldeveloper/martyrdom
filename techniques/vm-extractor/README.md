@@ -1,6 +1,6 @@
 # Virtual machine extractor
 
-`org.postmortem.vm.extractor` is a read-only Postmortem analyzer for virtual-machine configurations, disk images, snapshot relationships, and coordinator-controlled derived-data-source candidates.
+`org.martyrdom.vm.extractor` is a read-only Martyrdom analyzer for virtual-machine configurations, disk images, snapshot relationships, and coordinator-controlled derived-data-source candidates.
 
 Autopsy 4.23's Virtual Machine Extractor searches a data source for virtual disks, exports related files into the case, adds each recognized disk as a new data source, and starts the original ingest profile on it. Its documented formats are VMware VMDK and Microsoft VHD; the 4.23 implementation also searches VHDX and groups files from the same evidence directory. This technique preserves that workflow boundary without silently copying, mounting, or executing guest content: it emits `vm.data_source_candidate` records and leaves copy/add/ingest decisions to the coordinator.
 
@@ -42,7 +42,7 @@ Every artifact is category `analysis`, sensitivity `metadata`, includes source/f
 
 ## Protocol
 
-The executable speaks newline-delimited `postmortem.plugin/v1` on standard I/O. Stdout contains protocol frames only. Configuration keys are:
+The executable speaks newline-delimited `martyrdom.plugin/v1` on standard I/O. Stdout contains protocol frames only. Configuration keys are:
 
 ```json
 {

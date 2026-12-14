@@ -5,7 +5,7 @@ use serde_json::Value;
 
 use crate::model::PluginError;
 
-pub const MAPPING_DATABASE_NAME: &str = "postmortem-extension-map";
+pub const MAPPING_DATABASE_NAME: &str = "martyrdom-extension-map";
 pub const MAPPING_DATABASE_VERSION: &str = "2026.12.1";
 const MAX_CUSTOM_MAPPINGS: usize = 256;
 const MAX_EXTENSIONS_PER_MAPPING: usize = 256;

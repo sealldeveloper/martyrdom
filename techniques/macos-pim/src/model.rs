@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-pub const PLUGIN_ID: &str = "org.postmortem.macos.pim";
+pub const PLUGIN_ID: &str = "org.martyrdom.macos.pim";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const SCHEMA_VERSION: &str = "1";
 pub const HARD_MAX_INPUT_BYTES: u64 = 1024 * 1024 * 1024;

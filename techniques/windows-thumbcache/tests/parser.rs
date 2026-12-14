@@ -1,6 +1,6 @@
 use std::sync::{Arc, atomic::AtomicBool};
 
-use postmortem_windows_thumbcache::{
+use martyrdom_windows_thumbcache::{
     CollectingSink, InputMessage, ParseConfig, PluginError, parse_input,
 };
 use serde_json::{Map, Value};
@@ -11,7 +11,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
         .join(name)
 }
 
-fn parse(name: &str) -> Result<(postmortem_windows_thumbcache::ParseStats, CollectingSink), PluginError> {
+fn parse(name: &str) -> Result<(martyrdom_windows_thumbcache::ParseStats, CollectingSink), PluginError> {
     let input = InputMessage {
         input_id: name.into(),
         object_id: Some(Value::String(format!("fixture:{name}"))),

@@ -1,0 +1,17 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.memory-map",
+  "name": "Memflow sampled file map",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-memory-map"],
+  "mode": "data-source",
+  "selectors": [
+    {"extension": "raw", "caseSensitive": false},
+    {"extension": "mem", "caseSensitive": false},
+    {"extension": "bin", "caseSensitive": false}
+  ],
+  "outputs": ["memory.map"],
+  "network": false,
+  "limits": {"memoryMb": 128, "timeoutSeconds": 60, "maxOutputMb": 1}
+}

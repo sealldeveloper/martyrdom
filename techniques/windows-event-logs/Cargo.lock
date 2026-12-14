@@ -354,7 +354,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "postmortem-windows-event-logs"
+name = "martyrdom-windows-event-logs"
 version = "0.1.0"
 dependencies = [
  "chrono",

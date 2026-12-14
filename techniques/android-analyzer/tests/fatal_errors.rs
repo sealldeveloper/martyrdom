@@ -1,5 +1,5 @@
 use std::{io,path::Path,sync::{Arc,atomic::AtomicBool}};
-use postmortem_android_analyzer::{Artifact,ArtifactSink,InputMessage,ParseConfig,PluginError,Warning,parse_input};
+use martyrdom_android_analyzer::{Artifact,ArtifactSink,InputMessage,ParseConfig,PluginError,Warning,parse_input};
 use serde_json::{Map,Value};
 
 #[test]fn every_plugin_error_is_nonrecoverable_including_abx_bounds_io_and_json(){

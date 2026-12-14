@@ -1,5 +1,5 @@
 use std::{path::PathBuf,sync::atomic::AtomicBool};
-use postmortem_windows_search_index::{CollectingSink,InputMessage,ParseConfig,PluginError,parse_input};
+use martyrdom_windows_search_index::{CollectingSink,InputMessage,ParseConfig,PluginError,parse_input};
 use serde_json::{Map,json};
 
 fn input(path:&str)->InputMessage{InputMessage{input_id:"search".into(),object_id:Some(json!(7)),staged_path:PathBuf::from(path),companions:vec![],metadata:Map::from_iter([("source_path".into(),json!("/ProgramData/Microsoft/Search/Data/Applications/Windows/Windows.db"))])}}

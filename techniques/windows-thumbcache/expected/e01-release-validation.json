@@ -3,7 +3,7 @@
     "media.thumbnail_cache_entry": 201
   },
   "artifacts": 201,
-  "binary": "target/release/postmortem-windows-thumbcache",
+  "binary": "target/release/martyrdom-windows-thumbcache",
   "corpus": "prepared Windows E01 extraction (raw files excluded)",
   "derivedFileFrames": 0,
   "errors": 0,
@@ -36,7 +36,7 @@
     "USERS__Jimmy_Wilson__AppData__Local__Microsoft__Windows__Explorer__thumbcache_sr.db": 0
   },
   "stdoutSha256": "80d7ba989563437f32980a52f677f7f82323aeef84a8067035b42457d3579ebe",
-  "technique": "org.postmortem.windows.thumbcache",
+  "technique": "org.martyrdom.windows.thumbcache",
   "validRasters": 62,
   "warningCodes": {
     "INDEX_DATABASE_SKIPPED": 1

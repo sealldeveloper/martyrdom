@@ -20,7 +20,7 @@
       }
     },
     "provenance":{"type":"object","required":["source","parser","parserVersion","registryPath","registryLastWrittenFiletime","format","schemaVersion"],
-      "properties":{"source":{"type":"string","maxLength":4096},"parser":{"const":"org.postmortem.windows.licensing"},"registryLastWrittenFiletime":{"type":"string","pattern":"^[0-9]+$"},"originalHiveDirty":{"type":"boolean"},"transactionLogNames":{"type":"array","maxItems":2}}
+      "properties":{"source":{"type":"string","maxLength":4096},"parser":{"const":"org.martyrdom.windows.licensing"},"registryLastWrittenFiletime":{"type":"string","pattern":"^[0-9]+$"},"originalHiveDirty":{"type":"boolean"},"transactionLogNames":{"type":"array","maxItems":2}}
     }
   }
 }

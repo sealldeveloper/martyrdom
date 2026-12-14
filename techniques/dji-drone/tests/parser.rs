@@ -1,6 +1,6 @@
 use std::sync::{Arc, atomic::AtomicBool};
 
-use postmortem_dji_drone::{CollectingSink, InputMessage, ParseConfig, PluginError, parse_input};
+use martyrdom_dji_drone::{CollectingSink, InputMessage, ParseConfig, PluginError, parse_input};
 use serde_json::{Map, Value, json};
 
 fn input(name: &str) -> InputMessage {

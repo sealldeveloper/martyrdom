@@ -12,7 +12,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
 }
 
 fn run_protocol(messages: &[Value]) -> (Vec<Value>, String) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-browser-cache"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-browser-cache"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -42,7 +42,7 @@ fn run_protocol(messages: &[Value]) -> (Vec<Value>, String) {
 #[test]
 fn speaks_protocol_and_never_emits_cache_payload_or_secret_headers() {
     let (frames, stderr) = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"cache-run","config":{"progressInterval":1}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"cache-run","config":{"progressInterval":1}}),
         json!({
             "type":"input",
             "input_id":"simple-1",
@@ -79,7 +79,7 @@ fn speaks_protocol_and_never_emits_cache_payload_or_secret_headers() {
 #[test]
 fn cancel_before_input_produces_recoverable_error_and_completion() {
     let (frames, _) = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"cancel-run","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"cancel-run","config":{}}),
         json!({"type":"cancel"}),
         json!({
             "type":"input",
@@ -112,8 +112,8 @@ fn manifest_declares_only_web_cache_and_no_network() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(manifest["protocol"], "postmortem.plugin/v1");
-    assert_eq!(manifest["id"], "org.postmortem.browser.cache");
+    assert_eq!(manifest["protocol"], "martyrdom.plugin/v1");
+    assert_eq!(manifest["id"], "org.martyrdom.browser.cache");
     assert_eq!(manifest["network"], false);
     assert_eq!(manifest["outputs"], json!(["web.cache"]));
     let selectors = manifest["selectors"].as_array().unwrap();

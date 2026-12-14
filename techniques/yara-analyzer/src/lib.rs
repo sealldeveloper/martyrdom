@@ -475,7 +475,7 @@ impl Analyzer {
                 provenance: Provenance {
                     source: source_name(input),
                     source_object_id: input.object_id.clone(),
-                    parser: "org.postmortem.yara.analyzer".into(),
+                    parser: "org.martyrdom.yara.analyzer".into(),
                     parser_version: PLUGIN_VERSION.into(),
                 },
                 sensitivity: "internal".into(),
@@ -498,7 +498,7 @@ fn safe_compiler() -> Compiler<'static> {
         .ban_module(
             "console",
             "console module disabled",
-            "Postmortem disables the console module to keep plugin output deterministic",
+            "Martyrdom disables the console module to keep plugin output deterministic",
         );
     compiler
 }

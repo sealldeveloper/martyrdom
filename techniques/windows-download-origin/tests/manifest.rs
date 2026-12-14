@@ -3,11 +3,11 @@ use serde_json::{Value, json};
 #[test]
 fn manifest_has_exact_identity_and_path_aware_zone_identifier_selectors() {
     let manifest: Value = serde_json::from_str(include_str!("../technique.json")).unwrap();
-    assert_eq!(manifest["protocol"], "postmortem.plugin/v1");
-    assert_eq!(manifest["id"], "org.postmortem.windows.download-origin");
+    assert_eq!(manifest["protocol"], "martyrdom.plugin/v1");
+    assert_eq!(manifest["id"], "org.martyrdom.windows.download-origin");
     assert_eq!(
         manifest["executable"],
-        json!(["postmortem-windows-download-origin"])
+        json!(["martyrdom-windows-download-origin"])
     );
     assert_eq!(manifest["mode"], "file");
     assert_eq!(manifest["network"], false);
@@ -36,6 +36,6 @@ fn local_schema_is_bound_to_download_origin_and_exact_parser_id() {
     assert_eq!(schema["properties"]["type"]["const"], "os.download_origin");
     assert_eq!(
         schema["properties"]["provenance"]["properties"]["parser"]["const"],
-        "org.postmortem.windows.download-origin"
+        "org.martyrdom.windows.download-origin"
     );
 }

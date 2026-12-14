@@ -35,7 +35,7 @@ TASKS_MAX = 32
 RUNTIME = 1800
 CPU_SECONDS = 900
 WORKFLOW_SECONDS = 3600
-UNIT_RE = re.compile(r"postmortem-vmdk-([0-9a-f]{32})\.service\Z")
+UNIT_RE = re.compile(r"martyrdom-vmdk-([0-9a-f]{32})\.service\Z")
 NAME_RE = re.compile(r"[A-Za-z0-9_.-]{1,255}\Z")
 ID_RE = re.compile(r"[A-Za-z0-9_-]{1,128}\Z")
 TOOLS = q.TOOLS
@@ -220,7 +220,7 @@ def recover_units(root, case, source_id):
     for path in entries:
         require(re.fullmatch(r"[0-9a-f]{32}\.json", path.name), "unknown unit journal entry")
         value = private_json(path)
-        expected = "postmortem-vmdk-" + path.stem + ".service"
+        expected = "martyrdom-vmdk-" + path.stem + ".service"
         require(set(value) == {"unit", "caseId", "sourceId", "controlGroup"} and value["unit"] == expected and value["caseId"] == case and value["sourceId"] == source_id, "unit journal scope mismatch")
         stop_unit(expected, value["controlGroup"])
         path.unlink()
@@ -383,7 +383,7 @@ def run_unit(root, case, source_id, mode, source, output, virtual, original_name
     require(mode in ("probe", "convert"), "unknown unit mode")
     generation = active_generation(root, case, source_id)
     token = uuid.uuid4().hex
-    unit = "postmortem-vmdk-" + token + ".service"
+    unit = "martyrdom-vmdk-" + token + ".service"
     journal = root / "units" / (token + ".json")
     group = app_slice() + "/" + unit
     group_path(group, unit)

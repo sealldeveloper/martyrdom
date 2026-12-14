@@ -1,8 +1,8 @@
 # Windows Devices and Networks
 
-`org.postmortem.windows.devices` is a read-only, bounded
-`postmortem.plugin/v1` worker for Windows device, volume, interface, Wi-Fi, and
-network-share evidence. The executable is `postmortem-windows-devices`.
+`org.martyrdom.windows.devices` is a read-only, bounded
+`martyrdom.plugin/v1` worker for Windows device, volume, interface, Wi-Fi, and
+network-share evidence. The executable is `martyrdom-windows-devices`.
 
 ## Evidence and output contract
 
@@ -45,7 +45,7 @@ friendly name. Network adapters with the same stable GUID are emitted once,
 with unique fields and field provenance merged and secondary artifact
 provenance retained.
 
-The older `org.postmortem.recent-activity` technique also emits a basic
+The older `org.martyrdom.recent-activity` technique also emits a basic
 `os.usb_device` from the same USBSTOR key and an `os.network_profile` from
 NetworkList. This worker intentionally preserves the legacy USB field names,
 then enriches that fact with stable identity and corroboration. A coordinator
@@ -160,7 +160,7 @@ Synthetic fixtures cover a WLAN profile containing a sentinel secret and a
 bounded SetupAPI section. Unit/protocol tests cover path classification,
 canonical timestamps, separator-insensitive USB correlation, secret-name
 blocking, malformed/non-WLAN XML rejection, and local-time handling. The
-optional live-corpus test reads (never writes) `POSTMORTEM_WINDOWS_REGISTRY_CORPUS`
+optional live-corpus test reads (never writes) `MARTYRDOM_WINDOWS_REGISTRY_CORPUS`
 or `/tmp/jimmy-registry-readonly` when present.
 
 ```bash

@@ -1,6 +1,6 @@
 # Android stored notification policy (ABX v0)
 
-This extends the existing `org.postmortem.android.core` / `postmortem-android-analyzer` **0.1.0** technique. No new technique identity, API/UI edit or default-selection policy is introduced, and no restart or ingestion is performed here. The live API caches manifests/selectors/declared outputs at startup: a **parent-managed idle lifecycle reload is required after package acceptance** before using the new selector/output against the app; no API binary edit is implied by generic discovery. Two exact basename selectors cover `notification_policy.xml` under `/data/system/`, or an explicitly bounded source root, with maximum **8 MiB**. The new output is **`mobile.notification_policy`**. Existing packages XML/ABX/list and all other source selectors/output mappings remain separate.
+This extends the existing `org.martyrdom.android.core` / `martyrdom-android-analyzer` **0.1.0** technique. No new technique identity, API/UI edit or default-selection policy is introduced, and no restart or ingestion is performed here. The live API caches manifests/selectors/declared outputs at startup: a **parent-managed idle lifecycle reload is required after package acceptance** before using the new selector/output against the app; no API binary edit is implied by generic discovery. Two exact basename selectors cover `notification_policy.xml` under `/data/system/`, or an explicitly bounded source root, with maximum **8 MiB**. The new output is **`mobile.notification_policy`**. Existing packages XML/ABX/list and all other source selectors/output mappings remain separate.
 
 Only **ABX version 0** `notification-policy` documents are supported for this source. Despite the `.xml` filename, text XML policy is explicitly rejected with `UNSUPPORTED_INPUT`; no text-policy parity or universal Android/OEM schema claim is made. APK binary resource XML (AXML) is a different format.
 
@@ -66,15 +66,15 @@ From this package directory:
 ```sh
 cargo test --offline --locked
 cargo build --release --offline --locked
-python3 scripts/validate_packages.py --binary target/release/postmortem-android-analyzer
-python3 scripts/validate_notification_policy.py --binary target/release/postmortem-android-analyzer
+python3 scripts/validate_packages.py --binary target/release/martyrdom-android-analyzer
+python3 scripts/validate_notification_policy.py --binary target/release/martyrdom-android-analyzer
 ```
 
 Optional original validation is explicit, no-atime, counts-only and does not stage/copy evidence or invoke API ingestion:
 
 ```sh
-python3 scripts/validate_packages.py --binary target/release/postmortem-android-analyzer --corpus /original/data/system/packages.xml
-python3 scripts/validate_notification_policy.py --binary target/release/postmortem-android-analyzer --corpus /original/data/system/notification_policy.xml
+python3 scripts/validate_packages.py --binary target/release/martyrdom-android-analyzer --corpus /original/data/system/packages.xml
+python3 scripts/validate_notification_policy.py --binary target/release/martyrdom-android-analyzer --corpus /original/data/system/notification_policy.xml
 ```
 
 Local debug acceptance after the fatality/structural review fixes: **45 Rust tests passed, one corpus test ignored by default**. Synthetic manifest/schema/negative checks and exact pre-refactor package golden passed. The supplied **393,790-byte packages.xml** still yielded **247** schema-valid package observations with unchanged atime.

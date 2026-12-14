@@ -1,8 +1,8 @@
 # Explicit RFC 5322 header-only analysis
 
-This is a **separate, opt-in technique**, `org.postmortem.email.headers`, implemented by shared library modules `src/headers.rs` and `src/headers_protocol.rs`. The tiny `../email-headers` Cargo package supplies only a dispatch executable/manifest. It is not a second MIME parser.
+This is a **separate, opt-in technique**, `org.martyrdom.email.headers`, implemented by shared library modules `src/headers.rs` and `src/headers_protocol.rs`. The tiny `../email-headers` Cargo package supplies only a dispatch executable/manifest. It is not a second MIME parser.
 
-The existing `org.postmortem.email.parser` keeps its original manifest selectors, 128-MiB input ceiling, MIME/message limits, `ParseConfig`, parsing entry points and full-message/attachment output contracts. Oversized full-mode inputs still fail rather than silently becoming metadata-only. Existing normal-mode tests remain enabled. The new mode is not an undocumented `headerOnly` option: the new executable can emit **only `email.message_headers`**, and rejects unknown options such as `headerOnly:false` or `includeBodies:true`.
+The existing `org.martyrdom.email.parser` keeps its original manifest selectors, 128-MiB input ceiling, MIME/message limits, `ParseConfig`, parsing entry points and full-message/attachment output contracts. Oversized full-mode inputs still fail rather than silently becoming metadata-only. Existing normal-mode tests remain enabled. The new mode is not an undocumented `headerOnly` option: the new executable can emit **only `email.message_headers`**, and rejects unknown options such as `headerOnly:false` or `includeBodies:true`.
 
 ## App selection
 
@@ -12,7 +12,7 @@ Once the parent-managed application lifecycle has discovered the new package and
 POST /cases/{case_id}/data-sources/{source_id}/analysis-runs
 Content-Type: application/json
 
-{"techniqueIds":["org.postmortem.email.headers"]}
+{"techniqueIds":["org.martyrdom.email.headers"]}
 ```
 
 **Parser versus coordinator:** the byte-prefix guarantee below belongs to this header parser and the standalone prefix validator. The existing application's coordinator may copy the **entire original EML, including body bytes, into controlled staging** before invoking the worker. That upstream copy can read the whole source and has its own timestamp/I/O behavior; this package does not change or attest staging. No end-to-end claim that app analysis never reads body bytes or preserves original atime is made. The worker itself neither parses nor hashes body bytes.
@@ -66,7 +66,7 @@ cd ../email-headers
 cargo test --offline --locked
 cargo build --release --offline --locked
 cd ../email-parser
-python3 scripts/validate_headers.py --binary ../email-headers/target/release/postmortem-email-headers
+python3 scripts/validate_headers.py --binary ../email-headers/target/release/martyrdom-email-headers
 ```
 
 Local debug acceptance passed **23 shared-library/full-parser tests** (including all original full-parser tests) and **4 thin-dispatch tests**. The shared tests cover typed metadata and raw auth/token/boundary/body exclusion; sparse **150,364,310-byte** synthetic EML; source/header/read-prefix boundaries ±1 and exact 64-KiB header bounds; missing/empty/malformed/truncated/folded/duplicate headers; field/output limits; pre/mid-read cancellation; parent/leaf symlinks, FIFO and no-atime checks; and unchanged normal-mode output/selector limits. Dispatch tests cover app-shaped maxInputBytes, 96 eager inputs with concurrent stdout, explicit config/cancel/output failures and the separate manifest. Child tests use a 15-second failure deadline and 2-MiB capture cap.
@@ -74,7 +74,7 @@ Local debug acceptance passed **23 shared-library/full-parser tests** (including
 The Python validator checks both manifest/config contracts, strict output schema (including negative checks), exact header span/line count/hash/source identity, separate zero full-message/attachment counts and pre/post source atime/metadata. It streams capped output with a 20-second child deadline and bounded cleanup. Optional original evidence verification is explicitly supplied and reports **counts only**:
 
 ```sh
-python3 scripts/validate_headers.py --binary ../email-headers/target/release/postmortem-email-headers \
+python3 scripts/validate_headers.py --binary ../email-headers/target/release/martyrdom-email-headers \
   --original /explicit/path/to/original.eml
 ```
 

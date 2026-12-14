@@ -56,7 +56,7 @@ def synthetic_abx():
 def run(binary, path, validator):
     source = 'data/system/packages.xml'
     messages = [
-        {'type':'start','protocol':'postmortem.plugin/v1','run_id':'packages-validation','config':{}},
+        {'type':'start','protocol':'martyrdom.plugin/v1','run_id':'packages-validation','config':{}},
         {'type':'input','input_id':'packages','staged_path':str(path),'metadata':{'basename':'packages.xml','source_path':source}},
         {'type':'finish'},
     ]
@@ -75,7 +75,7 @@ def run(binary, path, validator):
 
 def main():
     parser=argparse.ArgumentParser()
-    parser.add_argument('--binary',type=Path,default=ROOT/'target/debug/postmortem-android-analyzer')
+    parser.add_argument('--binary',type=Path,default=ROOT/'target/debug/martyrdom-android-analyzer')
     parser.add_argument('--corpus',type=Path)
     args=parser.parse_args()
     manifest=json.loads((ROOT/'technique.json').read_text())
@@ -84,7 +84,7 @@ def main():
     jsonschema.Draft202012Validator.check_schema(schema)
     validator=jsonschema.Draft202012Validator(schema,format_checker=jsonschema.FormatChecker())
     xml=run(args.binary,ROOT/'tests/fixtures/packages.xml',validator)
-    with tempfile.TemporaryDirectory(prefix='postmortem-synthetic-abx-') as folder:
+    with tempfile.TemporaryDirectory(prefix='martyrdom-synthetic-abx-') as folder:
         path=Path(folder)/'packages.xml'
         path.write_bytes(synthetic_abx())
         abx=run(args.binary,path,validator)

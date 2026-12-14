@@ -3,9 +3,9 @@ use serde_json::{Value, json};
 #[test]
 fn manifest_is_exact_and_does_not_select_max_or_generic_j_streams() {
     let manifest: Value = serde_json::from_str(include_str!("../technique.json")).unwrap();
-    assert_eq!(manifest["protocol"], "postmortem.plugin/v1");
-    assert_eq!(manifest["id"], "org.postmortem.windows.usn");
-    assert_eq!(manifest["executable"], json!(["postmortem-windows-usn"]));
+    assert_eq!(manifest["protocol"], "martyrdom.plugin/v1");
+    assert_eq!(manifest["id"], "org.martyrdom.windows.usn");
+    assert_eq!(manifest["executable"], json!(["martyrdom-windows-usn"]));
     assert_eq!(manifest["mode"], "file");
     assert_eq!(manifest["network"], false);
     assert_eq!(manifest["outputs"], json!(["fs.usn_record"]));
@@ -34,7 +34,7 @@ fn local_artifact_schema_is_parseable_and_bound_to_the_output_type() {
     assert_eq!(schema["properties"]["type"]["const"], "fs.usn_record");
     assert_eq!(
         schema["properties"]["provenance"]["properties"]["parser"]["const"],
-        "org.postmortem.windows.usn"
+        "org.martyrdom.windows.usn"
     );
     assert_eq!(
         schema["properties"]["attributes"]["properties"]["pathResolved"]["const"],

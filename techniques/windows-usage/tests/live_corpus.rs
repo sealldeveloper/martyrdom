@@ -1,12 +1,12 @@
 use std::{path::{Path, PathBuf}, sync::{Arc, atomic::AtomicBool}};
 
-use postmortem_windows_usage::{CollectingSink, InputMessage, ParseConfig, parse_input};
+use martyrdom_windows_usage::{CollectingSink, InputMessage, ParseConfig, parse_input};
 use serde_json::{Map, json};
 
 #[test]
 fn optional_live_corpus_reports_match_count_honestly() {
-    let Some(root) = std::env::var_os("POSTMORTEM_WINDOWS_USAGE_CORPUS").map(PathBuf::from) else {
-        eprintln!("POSTMORTEM_WINDOWS_USAGE_CORPUS not set; live matches=0 parsed=0");
+    let Some(root) = std::env::var_os("MARTYRDOM_WINDOWS_USAGE_CORPUS").map(PathBuf::from) else {
+        eprintln!("MARTYRDOM_WINDOWS_USAGE_CORPUS not set; live matches=0 parsed=0");
         return;
     };
     let mut matches = Vec::new();
@@ -16,7 +16,7 @@ fn optional_live_corpus_reports_match_count_honestly() {
     for path in matches {
         let basename = path.file_name().and_then(|value| value.to_str()).unwrap_or_default();
         if !basename.eq_ignore_ascii_case("ActivitiesCache.db")
-            && std::env::var_os("POSTMORTEM_LIBESEDB_ADAPTER").is_none()
+            && std::env::var_os("MARTYRDOM_LIBESEDB_ADAPTER").is_none()
         {
             eprintln!("skipping {}: no libesedb adapter configured", path.display());
             continue;

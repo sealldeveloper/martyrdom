@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::ops::Range;
 
 use super::ObservedType;
-use postmortem_api::models::ArtifactDeclarationFacet;
+use martyrdom_api::models::ArtifactDeclarationFacet;
 
 const OS: &str = "Operating systems";
 const APPLICATIONS: &str = "Applications";

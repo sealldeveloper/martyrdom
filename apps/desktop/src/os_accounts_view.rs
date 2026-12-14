@@ -7,7 +7,7 @@
 //! There is no HTTP client, cached fixture, or synchronous database access here.
 
 use eframe::egui::{self, Color32};
-use postmortem_accounts::{
+use martyrdom_accounts::{
     AccountAttribute, AccountCredential, AccountCredentialSummary, AccountDetails, AccountQuery,
     AccountSummary, AssociatedObject, AssociationKind, AssociationQuery, AttributeQuery,
     AttributeValue, CredentialQuery, CredentialSecretDescriptor, CredentialSecretField, CursorPage,
@@ -1955,7 +1955,7 @@ fn provenance_fields(ui: &mut egui::Ui, source: &ExactProvenance) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use postmortem_accounts::{
+    use martyrdom_accounts::{
         AccountStatus, AccountType, CredentialSecretKind, CredentialSecretValue, DataSourceRef,
         ProvenanceSourceKind, Realm, RealmScope, ScopeConfidence,
     };
@@ -2032,7 +2032,7 @@ mod tests {
                 source_kind: ProvenanceSourceKind::Registry,
                 source_name: "SAM".into(),
                 source_path: Some("Windows/System32/config/SAM".into()),
-                module_id: "org.postmortem.windows.account-secrets".into(),
+                module_id: "org.martyrdom.windows.account-secrets".into(),
                 module_version: Some("1.0.0".into()),
                 locator: SourceLocator::Artifact {
                     artifact_id: id.into(),

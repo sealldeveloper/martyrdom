@@ -1,6 +1,6 @@
 use std::{sync::{Arc, atomic::AtomicBool}, time::Instant};
 
-use postmortem_windows_thumbcache::{Artifact, ArtifactSink, InputMessage, ParseConfig, PluginError, Warning, parse_input};
+use martyrdom_windows_thumbcache::{Artifact, ArtifactSink, InputMessage, ParseConfig, PluginError, Warning, parse_input};
 use serde_json::Map;
 use sha2::{Digest, Sha256};
 

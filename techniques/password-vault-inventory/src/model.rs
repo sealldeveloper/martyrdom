@@ -4,9 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-pub const PLUGIN_ID: &str = "org.postmortem.password.vault-inventory";
+pub const PLUGIN_ID: &str = "org.martyrdom.password.vault-inventory";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const PROTOCOL: &str = "postmortem.plugin/v1";
+pub const PROTOCOL: &str = "martyrdom.plugin/v1";
 pub const MAX_PREFIX_BYTES: usize = 64 * 1024;
 pub const MAX_PHYSICAL_BYTES: u64 = 16 * 1024 * 1024 * 1024;
 pub const MAX_LOCATOR_BYTES: usize = 4096;

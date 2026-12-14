@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/os.search_index_item.v1.json",
+  "$id": "https://martyrdom.local/schemas/os.search_index_item.v1.json",
   "title": "Windows Search indexed item",
   "type": "object",
   "required": ["type", "category", "attributes", "provenance", "sensitivity"],
@@ -33,7 +33,7 @@
       },
       "additionalProperties": true
     },
-    "provenance": {"type":"object","required":["source","parser","parserVersion","format","locator","schemaVersion"],"properties":{"parser":{"const":"org.postmortem.windows.search-index"}}},
+    "provenance": {"type":"object","required":["source","parser","parserVersion","format","locator","schemaVersion"],"properties":{"parser":{"const":"org.martyrdom.windows.search-index"}}},
     "sensitivity": {"const":"private"}
   },
   "$defs": {"filetime":{"type":"object","required":["raw_filetime","utc"],"properties":{"raw_filetime":{"type":"string","pattern":"^[0-9]+$"},"utc":{"type":"string","format":"date-time"}},"additionalProperties":false}},

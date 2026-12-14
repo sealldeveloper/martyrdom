@@ -1,7 +1,7 @@
 //! Transport-neutral, read-only source explorer projections. Run these blocking
 //! store calls on a worker thread, not the desktop render or Tokio executor thread.
 
-use postmortem_source_summary::{DEFAULT_FACET_LIMIT, DataSourceSummarySnapshot};
+use martyrdom_source_summary::{DEFAULT_FACET_LIMIT, DataSourceSummarySnapshot};
 
 use crate::{
     AppState,

@@ -1,8 +1,8 @@
 use std::{path::PathBuf,sync::atomic::AtomicBool};
-use postmortem_ntfs_resident_recovery::{recover_path,MAX_INPUT};
+use martyrdom_ntfs_resident_recovery::{recover_path,MAX_INPUT};
 #[test]
 fn validates_explicit_wifight_mft_against_independent_recovery_hash() {
-    let Some(path)=std::env::var_os("POSTMORTEM_NTFS_RESIDENT_MFT") else {eprintln!("not run: set POSTMORTEM_NTFS_RESIDENT_MFT");return;};
+    let Some(path)=std::env::var_os("MARTYRDOM_NTFS_RESIDENT_MFT") else {eprintln!("not run: set MARTYRDOM_NTFS_RESIDENT_MFT");return;};
     let result=recover_path(&PathBuf::from(path),MAX_INPUT,&AtomicBool::new(false)).unwrap();
     let expected="Windows/System32/Microsoft/Protect/S-1-5-18/User/be46ba27-1660-485f-9902-447daddd3764";
     let file=result.files.iter().find(|file|file.original_path==expected).expect("matching resident file");

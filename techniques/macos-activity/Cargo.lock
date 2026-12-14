@@ -248,7 +248,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "postmortem-macos-activity"
+name = "martyrdom-macos-activity"
 version = "0.1.0"
 dependencies = [
  "chrono",

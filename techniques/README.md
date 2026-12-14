@@ -1,6 +1,6 @@
-# Postmortem techniques
+# Martyrdom techniques
 
-A technique is an independently versioned forensic parser or analyzer. Techniques never open Postmortem databases directly; they receive staged read-only inputs and emit normalized records through the protocol in [`docs/PLUGIN_PROTOCOL.md`](../docs/PLUGIN_PROTOCOL.md).
+A technique is an independently versioned forensic parser or analyzer. Techniques never open Martyrdom databases directly; they receive staged read-only inputs and emit normalized records through the protocol in [`docs/PLUGIN_PROTOCOL.md`](../docs/PLUGIN_PROTOCOL.md).
 
 ## Layout
 

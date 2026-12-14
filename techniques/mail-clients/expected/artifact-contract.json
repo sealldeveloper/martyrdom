@@ -1,5 +1,5 @@
 {
-  "plugin": "org.postmortem.mail.clients",
+  "plugin": "org.martyrdom.mail.clients",
   "version": "0.1.0",
   "outputs": [
     "email.client",

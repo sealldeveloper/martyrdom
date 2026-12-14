@@ -1,5 +1,5 @@
 {
-  "technique": "org.postmortem.linux.system",
+  "technique": "org.martyrdom.linux.system",
   "version": "0.1.0",
   "artifactTypes": [
     "analysis.unusual_startup_location",

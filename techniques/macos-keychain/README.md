@@ -1,6 +1,6 @@
 # macOS Keychain Inventory
 
-`org.postmortem.macos.keychain` inventories modern macOS `Library/Keychains/*/keychain-2.db` databases without attempting keychain decryption.
+`org.martyrdom.macos.keychain` inventories modern macOS `Library/Keychains/*/keychain-2.db` databases without attempting keychain decryption.
 
 ## Evidence and output
 
@@ -26,7 +26,7 @@ Artifacts are marked `restricted`. A payload hash does not establish plaintext e
 
 ```bash
 ./release-validate.sh
-POSTMORTEM_MACOS_KEYCHAIN_CORPUS="$HOME/Documents/CTFs/26-icc/an-apple-adventure" \
+MARTYRDOM_MACOS_KEYCHAIN_CORPUS="$HOME/Documents/CTFs/26-icc/an-apple-adventure" \
   cargo test --locked --test live_corpus -- --nocapture
 ```
 

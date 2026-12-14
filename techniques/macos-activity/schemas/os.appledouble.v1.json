@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/os.appledouble.v1.json",
+  "$id": "https://martyrdom.local/schemas/os.appledouble.v1.json",
   "title": "os.appledouble",
   "description": "AppleDouble sidecar directory and optional Finder and resource fork metadata.",
   "type": "object",

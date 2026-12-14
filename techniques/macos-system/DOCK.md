@@ -18,7 +18,7 @@ Parent acceptance (run from this package):
 
 ```sh
 ./release-validate.sh
-POSTMORTEM_DOCK_CORPUS="$HOME/Documents/CTFs/26-icc/an-apple-adventure/tmp/student/Library/Preferences/com.apple.dock.plist" cargo test --test dock optional_original_corpus_preserves_atime_and_reports_counts_only -- --nocapture
+MARTYRDOM_DOCK_CORPUS="$HOME/Documents/CTFs/26-icc/an-apple-adventure/tmp/student/Library/Preferences/com.apple.dock.plist" cargo test --test dock optional_original_corpus_preserves_atime_and_reports_counts_only -- --nocapture
 ```
 
 The release script additionally validates three synthetic XML fixture protocol artifacts against the strict new schema. Rust tests cover binary plist input, all three collections, provenance/lossless GUIDs, bounds, path qualification, malformed structures, omitted sensitive strings and unresolved bookmark-only tiles.

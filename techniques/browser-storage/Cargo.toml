@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-browser-storage"
+name = "martyrdom-browser-storage"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Read-only browser Web Storage parser for Postmortem"
+description = "Read-only browser Web Storage parser for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_browser_storage"
+name = "martyrdom_browser_storage"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-browser-storage"
+name = "martyrdom-browser-storage"
 path = "src/main.rs"
 
 [dependencies]

@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-browser-state"
+name = "martyrdom-browser-state"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Read-only Chromium browser state parser for Postmortem"
+description = "Read-only Chromium browser state parser for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_browser_state"
+name = "martyrdom_browser_state"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-browser-state"
+name = "martyrdom-browser-state"
 path = "src/main.rs"
 
 [dependencies]

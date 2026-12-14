@@ -1,6 +1,6 @@
 # Document metadata
 
-`org.postmortem.document.metadata` is a bounded, offline `postmortem.plugin/v1`
+`org.martyrdom.document.metadata` is a bounded, offline `martyrdom.plugin/v1`
 file worker. It characterizes document metadata without returning document body,
 macro, attachment, embedded-object, or other payload bytes.
 

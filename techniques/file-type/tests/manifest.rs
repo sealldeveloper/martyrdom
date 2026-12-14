@@ -4,14 +4,14 @@ use serde_json::Value;
 fn manifest_declares_universal_bounded_file_identification() {
     let manifest_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("technique.json");
     let manifest: Value = serde_json::from_slice(&std::fs::read(manifest_path).unwrap()).unwrap();
-    assert_eq!(manifest["protocol"], "postmortem.plugin/v1");
-    assert_eq!(manifest["id"], "org.postmortem.file.type");
+    assert_eq!(manifest["protocol"], "martyrdom.plugin/v1");
+    assert_eq!(manifest["id"], "org.martyrdom.file.type");
     assert_eq!(manifest["mode"], "file");
     assert_eq!(manifest["network"], false);
     assert_eq!(manifest["outputs"], serde_json::json!(["file.type"]));
     assert_eq!(
         manifest["executable"],
-        serde_json::json!(["postmortem-file-type"])
+        serde_json::json!(["martyrdom-file-type"])
     );
     let selectors = manifest["selectors"].as_array().unwrap();
     assert_eq!(selectors.len(), 1);

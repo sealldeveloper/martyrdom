@@ -26,8 +26,8 @@ fn fake_backend(directory: &Path) -> PathBuf {
 }
 
 fn run_protocol(messages: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-android-aleapp"))
-        .env_remove("POSTMORTEM_ALEAPP")
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-android-aleapp"))
+        .env_remove("MARTYRDOM_ALEAPP")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -65,7 +65,7 @@ fn fake_backend_emits_report_selected_artifacts_timeline_and_secret_safe_provena
 
     let frames = run_protocol(&[
         json!({
-            "type":"start","protocol":"postmortem.plugin/v1","run_id":"android-fixture",
+            "type":"start","protocol":"martyrdom.plugin/v1","run_id":"android-fixture",
             "config":{
                 "backendExecutable":backend,
                 "outputDirectory":output_root,
@@ -90,7 +90,7 @@ fn fake_backend_emits_report_selected_artifacts_timeline_and_secret_safe_provena
     assert_eq!(frames[0]["capabilities"]["accepts_passwords"], false);
     assert_eq!(
         frames[0]["capabilities"]["backend_version"],
-        "ALEAPP 9.9.9-postmortem-fixture"
+        "ALEAPP 9.9.9-martyrdom-fixture"
     );
 
     let types = frames
@@ -208,7 +208,7 @@ fn unavailable_backend_is_capability_reported_without_network_or_fallback_execut
     let input = temp.path().join("android.zip");
     fs::write(&input, b"PKfixture").unwrap();
     let frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"missing","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"missing","config":{}}),
         json!({"type":"input","input_id":"missing","staged_path":input}),
         json!({"type":"finish"}),
     ]);
@@ -238,7 +238,7 @@ fn backend_probe_rejects_names_that_only_contain_aleapp_as_a_substring() {
     }
     let frames = run_protocol(&[
         json!({
-            "type":"start","protocol":"postmortem.plugin/v1","run_id":"bad-version",
+            "type":"start","protocol":"martyrdom.plugin/v1","run_id":"bad-version",
             "config":{"backendExecutable":backend}
         }),
         json!({"type":"finish"}),
@@ -266,7 +266,7 @@ fn filesystem_inputs_with_symlinks_are_rejected_before_backend_execution() {
 
     let frames = run_protocol(&[
         json!({
-            "type":"start","protocol":"postmortem.plugin/v1","run_id":"symlink",
+            "type":"start","protocol":"martyrdom.plugin/v1","run_id":"symlink",
             "config":{"backendExecutable":backend,"outputDirectory":output_root}
         }),
         json!({"type":"input","input_id":"fs","staged_path":input}),
@@ -286,8 +286,8 @@ fn in_flight_cancellation_kills_backend_and_removes_partial_report() {
     let output_root = temp.path().join("output");
     fs::create_dir(&output_root).unwrap();
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-android-aleapp"))
-        .env_remove("POSTMORTEM_ALEAPP")
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-android-aleapp"))
+        .env_remove("MARTYRDOM_ALEAPP")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -296,7 +296,7 @@ fn in_flight_cancellation_kills_backend_and_removes_partial_report() {
     let stdin = child.stdin.as_mut().unwrap();
     for message in [
         json!({
-            "type":"start","protocol":"postmortem.plugin/v1","run_id":"cancel",
+            "type":"start","protocol":"martyrdom.plugin/v1","run_id":"cancel",
             "config":{"backendExecutable":backend,"outputDirectory":output_root,"timeoutSeconds":20,"pollMillis":10}
         }),
         json!({"type":"input","input_id":"slow","staged_path":input}),
@@ -345,7 +345,7 @@ fn oversized_timeline_rows_are_skipped_before_json_allocation() {
     fs::create_dir(&output_root).unwrap();
     let frames = run_protocol(&[
         json!({
-            "type":"start","protocol":"postmortem.plugin/v1","run_id":"timeline-limit",
+            "type":"start","protocol":"martyrdom.plugin/v1","run_id":"timeline-limit",
             "config":{
                 "backendExecutable":backend,"outputDirectory":output_root,
                 "maxTimelineRowBytes":1024,"timeoutSeconds":20,"pollMillis":10
@@ -375,7 +375,7 @@ fn output_limit_kills_backend_and_removes_report() {
     fs::create_dir(&output_root).unwrap();
     let frames = run_protocol(&[
         json!({
-            "type":"start","protocol":"postmortem.plugin/v1","run_id":"limit",
+            "type":"start","protocol":"martyrdom.plugin/v1","run_id":"limit",
             "config":{
                 "backendExecutable":backend,"outputDirectory":output_root,
                 "maxOutputBytes":1024,"timeoutSeconds":20,"pollMillis":10
@@ -402,7 +402,7 @@ fn manifest_is_valid_secret_free_and_declares_the_external_boundary() {
         .collect::<Vec<_>>();
     assert!(errors.is_empty(), "manifest errors: {errors:?}");
     assert_eq!(manifest["network"], false);
-    assert_eq!(manifest["protocol"], "postmortem.plugin/v1");
+    assert_eq!(manifest["protocol"], "martyrdom.plugin/v1");
     assert!(manifest["license"].as_str().unwrap().contains("MIT"));
     let outputs = manifest["outputs"].as_array().unwrap();
     for expected in ["mobile.message", "timeline.event", "report.aleapp"] {

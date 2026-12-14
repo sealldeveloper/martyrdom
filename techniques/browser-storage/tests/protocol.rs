@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use tempfile::tempdir;
 
 fn run_protocol(messages: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-browser-storage"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-browser-storage"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -35,7 +35,7 @@ fn run_protocol(messages: &[Value]) -> Vec<Value> {
 }
 
 #[test]
-fn speaks_postmortem_protocol_and_preserves_storage_provenance() {
+fn speaks_martyrdom_protocol_and_preserves_storage_provenance() {
     let temp = tempdir().unwrap();
     let path = temp.path().join("webappsstore.sqlite");
     let connection = Connection::open(&path).unwrap();
@@ -48,7 +48,7 @@ fn speaks_postmortem_protocol_and_preserves_storage_provenance() {
     drop(connection);
 
     let frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"storage-run","config":{"maxValueBytes":1024}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"storage-run","config":{"maxValueBytes":1024}}),
         json!({
             "type":"input",
             "input_id":"storage-1",
@@ -91,7 +91,7 @@ fn cancel_before_input_is_reported_without_artifacts() {
     drop(connection);
 
     let frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"storage-cancel","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"storage-cancel","config":{}}),
         json!({"type":"cancel"}),
         json!({
             "type":"input","input_id":"cancelled","staged_path":path,

@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-windows-prefetch"
+name = "martyrdom-windows-prefetch"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded Windows Prefetch parser for Postmortem"
+description = "Bounded Windows Prefetch parser for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_windows_prefetch"
+name = "martyrdom_windows_prefetch"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-windows-prefetch"
+name = "martyrdom-windows-prefetch"
 path = "src/main.rs"
 
 [dependencies]

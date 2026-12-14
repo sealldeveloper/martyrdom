@@ -31,7 +31,7 @@ class AuditReleaseResourcesTests(unittest.TestCase):
         package = self.catalog / directory
         package.mkdir()
         data: dict[str, object] = {
-            "protocol": "postmortem.plugin/v1",
+            "protocol": "martyrdom.plugin/v1",
             "id": identifier,
             "name": "Disposable technique",
             "version": "0.1.0",
@@ -211,7 +211,7 @@ class AuditReleaseResourcesTests(unittest.TestCase):
         self.assertTrue(any("outside selected install root" in b for b in result["blockers"]))
 
     def test_windows_set_extension_and_optional_backend_are_not_capability_proof(self) -> None:
-        self.manifest("one", "org.postmortem.plaso", "worker.bin", mode="data-source")
+        self.manifest("one", "org.martyrdom.plaso", "worker.bin", mode="data-source")
         self.app.rename(self.bin / "martyrdom-desktop.exe")
         self.app = self.bin / "martyrdom-desktop.exe"
         worker = self.worker("worker.exe")

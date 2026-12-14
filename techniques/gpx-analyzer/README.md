@@ -1,6 +1,6 @@
 # GPX Analyzer
 
-Read-only, streaming GPX 1.0/1.1 analysis for Postmortem. This technique follows the documented behavior of Autopsy 4.23's GPX Analyzer: GPX `wpt`, `rte`, and `trk` records become GPS Bookmark, GPS Route, and GPS Track results. Postmortem additionally emits each valid coordinate as a `geo.location` record so the same evidence can feed map and timeline views without reparsing XML.
+Read-only, streaming GPX 1.0/1.1 analysis for Martyrdom. This technique follows the documented behavior of Autopsy 4.23's GPX Analyzer: GPX `wpt`, `rte`, and `trk` records become GPS Bookmark, GPS Route, and GPS Track results. Martyrdom additionally emits each valid coordinate as a `geo.location` record so the same evidence can feed map and timeline views without reparsing XML.
 
 Official behavior reference: [Autopsy 4.23 GPX Analyzer](https://sleuthkit.org/autopsy/docs/user-docs/4.23.0/gpx_page.html).
 

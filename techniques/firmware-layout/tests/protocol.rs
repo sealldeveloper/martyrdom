@@ -6,7 +6,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
 }
 
 fn run_protocol(messages: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-firmware-layout"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-firmware-layout"))
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     {
         let stdin = child.stdin.as_mut().unwrap();
@@ -20,7 +20,7 @@ fn run_protocol(messages: &[Value]) -> Vec<Value> {
 #[test]
 fn emits_layout_artifacts_and_bounded_completion() {
     let frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"firmware-run","config":{"maxScanBytes":1048576}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"firmware-run","config":{"maxScanBytes":1048576}}),
         json!({"type":"input","input_id":"flash-1","object_id":"file-9","staged_path":fixture("synthetic-firmware.bin"),"metadata":{"source_path":"/evidence/flash.bin"}}),
         json!({"type":"finish"}),
     ]);
@@ -41,7 +41,7 @@ fn emits_layout_artifacts_and_bounded_completion() {
 #[test]
 fn invalid_bounds_fail_before_ready() {
     let frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"bad","config":{"maxScanBytes":3}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"bad","config":{"maxScanBytes":3}}),
         json!({"type":"finish"}),
     ]);
     assert_eq!(frames.len(), 1);
@@ -53,7 +53,7 @@ fn invalid_bounds_fail_before_ready() {
 #[test]
 fn cancel_before_input_returns_cancelled_completion() {
     let frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"cancel","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"cancel","config":{}}),
         json!({"type":"cancel"}),
         json!({"type":"input","input_id":"cancelled","staged_path":fixture("synthetic-firmware.bin"),"metadata":{}}),
         json!({"type":"finish"}),

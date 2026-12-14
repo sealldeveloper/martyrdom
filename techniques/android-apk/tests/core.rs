@@ -1,6 +1,6 @@
 use std::{collections::BTreeMap, fs::File, io::Write, sync::{Arc, atomic::AtomicBool}};
 
-use postmortem_android_apk::{CollectingSink, InputMessage, ParseConfig, parse_input};
+use martyrdom_android_apk::{CollectingSink, InputMessage, ParseConfig, parse_input};
 use serde_json::{Map, Value};
 use tempfile::TempDir;
 use zip::{ZipWriter, write::SimpleFileOptions};
@@ -22,4 +22,4 @@ fn make_apk(path:&std::path::Path){let f=File::create(path).unwrap();let mut z=Z
 #[test]
 fn parses_binary_manifest_and_inventory(){let t=TempDir::new().unwrap();let p=t.path().join("sample.apk");make_apk(&p);let input=InputMessage{input_id:"x".into(),object_id:None,staged_path:p,companions:vec![],metadata:Map::from_iter([("source_path".into(),Value::String("data/app/sample/base.apk".into()))])};let mut sink=CollectingSink::default();let stats=parse_input(&input,ParseConfig::default(),Arc::new(AtomicBool::new(false)),&mut sink).unwrap();assert!(stats.artifacts>=7);let manifest=sink.artifacts.iter().find(|a|a.artifact_type=="mobile.application_manifest").unwrap();assert_eq!(manifest.attributes["package_name"],"com.example.test");assert_eq!(manifest.attributes["debuggable"],true);assert_eq!(manifest.attributes["dex_files"].as_array().unwrap().len(),1);let component=sink.artifacts.iter().find(|a|a.artifact_type=="mobile.application_component").unwrap();assert_eq!(component.attributes["component_name"],"com.example.test.MainActivity");assert!(sink.artifacts.iter().any(|a|a.artifact_type=="analysis.mobile_finding"&&a.attributes["finding_code"]=="ANDROID_UNUSUAL_ARCHIVE_CONTENT"));}
 #[test]
-fn rejects_non_apk(){let t=TempDir::new().unwrap();let p=t.path().join("bad.apk");std::fs::write(&p,b"not zip").unwrap();let input=InputMessage{input_id:"x".into(),object_id:None,staged_path:p,companions:vec![],metadata:Map::new()};let error=parse_input(&input,ParseConfig::default(),Arc::new(AtomicBool::new(false)),&mut CollectingSink::default()).unwrap_err();assert!(matches!(error,postmortem_android_apk::PluginError::Zip(_)));}
+fn rejects_non_apk(){let t=TempDir::new().unwrap();let p=t.path().join("bad.apk");std::fs::write(&p,b"not zip").unwrap();let input=InputMessage{input_id:"x".into(),object_id:None,staged_path:p,companions:vec![],metadata:Map::new()};let error=parse_input(&input,ParseConfig::default(),Arc::new(AtomicBool::new(false)),&mut CollectingSink::default()).unwrap_err();assert!(matches!(error,martyrdom_android_apk::PluginError::Zip(_)));}

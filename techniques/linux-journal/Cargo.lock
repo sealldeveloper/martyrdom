@@ -39,7 +39,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "postmortem-linux-journal"
+name = "martyrdom-linux-journal"
 version = "0.1.0"
 dependencies = [
  "chrono",

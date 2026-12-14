@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/os.quicklook.v1.json",
+  "$id": "https://martyrdom.local/schemas/os.quicklook.v1.json",
   "title": "os.quicklook",
   "description": "Quick Look file row with optional thumbnail metadata.",
   "type": "object",

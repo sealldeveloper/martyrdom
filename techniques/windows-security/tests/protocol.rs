@@ -6,7 +6,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
 }
 
 fn run(messages: &[Value]) -> (Vec<Value>, String) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-windows-security"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-windows-security"))
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     {
         let stdin = child.stdin.as_mut().unwrap();
@@ -25,7 +25,7 @@ fn run(messages: &[Value]) -> (Vec<Value>, String) {
 #[test]
 fn parses_audit_policy_csv_with_neutral_data_artifacts() {
     let (frames, _) = run(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"audit","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"audit","config":{}}),
         json!({"type":"input","input_id":"audit","object_id":"fixture-audit","staged_path":fixture("Audit.csv"),"metadata":{"basename":"Audit.csv","source_path":"/Windows/System32/GroupPolicy/Machine/Microsoft/Windows NT/Audit/Audit.csv"}}),
         json!({"type":"finish"}),
     ]);
@@ -40,7 +40,7 @@ fn parses_audit_policy_csv_with_neutral_data_artifacts() {
 #[test]
 fn credential_metadata_never_reads_or_emits_file_content() {
     let (frames, raw) = run(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"credential","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"credential","config":{}}),
         json!({"type":"input","input_id":"credential","object_id":"fixture-credential","staged_path":fixture("01234567-89ab-cdef-0123-456789abcdef"),"metadata":{"basename":"01234567-89ab-cdef-0123-456789abcdef","source_path":"/Users/Fixture/AppData/Roaming/Microsoft/Protect/S-1-5-21-1/01234567-89ab-cdef-0123-456789abcdef"}}),
         json!({"type":"finish"}),
     ]);
@@ -55,13 +55,13 @@ fn credential_metadata_never_reads_or_emits_file_content() {
 #[test]
 fn invalid_config_and_malformed_hive_are_recoverable_protocol_errors() {
     let (invalid, _) = run(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"bad","config":{"maxRecords":0}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"bad","config":{"maxRecords":0}}),
         json!({"type":"finish"}),
     ]);
     assert_eq!(invalid[0]["code"], "INVALID_CONFIG");
 
     let (malformed, _) = run(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"bad-hive","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"bad-hive","config":{}}),
         json!({"type":"input","input_id":"software-bad","staged_path":fixture("not-a-hive.bin"),"metadata":{"basename":"SOFTWARE","source_path":"/Windows/System32/config/SOFTWARE"}}),
         json!({"type":"finish"}),
     ]);
@@ -71,6 +71,6 @@ fn invalid_config_and_malformed_hive_are_recoverable_protocol_errors() {
 
 #[test]
 fn findings_are_disabled_by_default() {
-    let config = postmortem_windows_security::ParseConfig::default();
+    let config = martyrdom_windows_security::ParseConfig::default();
     assert!(!config.emit_security_findings);
 }

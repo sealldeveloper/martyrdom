@@ -8,7 +8,7 @@ use std::{
 #[test]
 fn jsonl_protocol_emits_client_mapped_messages_without_secrets() {
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/inbox.mbox");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-mail-clients"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-mail-clients"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -16,7 +16,7 @@ fn jsonl_protocol_emits_client_mapped_messages_without_secrets() {
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     for frame in [
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"protocol-test","config":{"includeBodies":false,"maxArtifacts":1000}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"protocol-test","config":{"includeBodies":false,"maxArtifacts":1000}}),
         json!({"type":"input","input_id":"mail-1","object_id":"file-1","staged_path":fixture,"companions":[],"metadata":{"source_path":"/home/alice/.thunderbird/demo.default/ImapMail/imap.example.test/Inbox.mbox","allocated":true,"is_regular_file":true}}),
         json!({"type":"finish"}),
     ] {

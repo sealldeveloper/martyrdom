@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.extension.mismatch",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.extension.mismatch",
   "name": "Extension mismatch detector",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-extension-mismatch"],
+  "executable": ["martyrdom-extension-mismatch"],
   "mode": "file",
   "selectors": [
     {

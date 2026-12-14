@@ -1,6 +1,6 @@
 {
   "description": "Read-only release-binary validation against five allocated Prefetch files extracted from the coordinated E01 corpus; *-slack entries were excluded.",
-  "validatedWith": "postmortem-windows-prefetch 0.1.0 --release",
+  "validatedWith": "martyrdom-windows-prefetch 0.1.0 --release",
   "results": [
     {
       "source": "Windows/Prefetch/DLLHOST.EXE-766398D2.pf",

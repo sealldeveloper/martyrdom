@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-linux-system"
+name = "martyrdom-linux-system"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded Linux system, account, package, startup, network, and activity parser for Postmortem"
+description = "Bounded Linux system, account, package, startup, network, and activity parser for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_linux_system"
+name = "martyrdom_linux_system"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-linux-system"
+name = "martyrdom-linux-system"
 path = "src/main.rs"
 
 [dependencies]

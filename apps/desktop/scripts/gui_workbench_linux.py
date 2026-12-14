@@ -19,9 +19,9 @@ def main():
     args.output.mkdir(exist_ok=False, parents=True)
     with tempfile.TemporaryDirectory(prefix='martyrdom-visual-') as temp:
         root = Path(temp)
-        env = {k: v for k, v in os.environ.items() if not k.startswith(('POSTMORTEM_', 'WAYLAND_'))}
-        env.update(POSTMORTEM_DATA_DIR=str(root / 'workspace'), LIBGL_ALWAYS_SOFTWARE='1',
-                   POSTMORTEM_TECHNIQUE_ROOT=str(ROOT / 'techniques'))
+        env = {k: v for k, v in os.environ.items() if not k.startswith(('MARTYRDOM_', 'WAYLAND_'))}
+        env.update(MARTYRDOM_DATA_DIR=str(root / 'workspace'), LIBGL_ALWAYS_SOFTWARE='1',
+                   MARTYRDOM_TECHNIQUE_ROOT=str(ROOT / 'techniques'))
         app = subprocess.Popen([BINARY], cwd=root, env=env)
         try:
             def window():

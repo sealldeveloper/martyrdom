@@ -4,7 +4,7 @@
 //!
 //! The worker must implement case/source-scoped hive discovery, hold a scoped
 //! deletion activity lease through each evidence operation, and use the existing
-//! `postmortem_registry_view::RegistryViewerService` for open/keys/values/search.
+//! `martyrdom_registry_view::RegistryViewerService` for open/keys/values/search.
 //! A file name or MIME hint is not proof of a valid hive: opening verifies bytes.
 //! Allocated directory hives and LOG companions use pinned, bounded reads in
 //! `apps/api/src/registry.rs`; the locator-only parsed cache was removed. For
@@ -18,8 +18,8 @@ mod registry_grid;
 use std::collections::{HashMap, HashSet};
 
 use eframe::egui::{self, Color32};
-use postmortem_api::{NativeCore, models::FileRecord};
-use postmortem_registry_view::{
+use martyrdom_api::{NativeCore, models::FileRecord};
+use martyrdom_registry_view::{
     CancellationToken, CursorPage, DefaultExposurePolicy, EvidenceAllocation, ExposureDecision,
     HiveKind, HiveLocator, HiveOpenResponse, KeyPageRequest, MAX_CURSOR_BYTES, MAX_PAGE_LIMIT,
     MAX_SEARCH_BYTES, OpaqueCursor, PageQuery, RegistryExposurePolicy, RegistryKeySummary,
@@ -1093,7 +1093,7 @@ impl RegistryView {
                 .collect::<String>()
         );
         let contents = serde_json::to_string_pretty(&serde_json::json!({
-            "schemaVersion": "postmortem.registry-key-export/v1",
+            "schemaVersion": "martyrdom.registry-key-export/v1",
             "hive": {
                 "identity": &opened.metadata.identity,
                 "hiveKind": opened.metadata.hive_kind,
@@ -1782,7 +1782,7 @@ fn hive_row(ui: &mut egui::Ui, hive: &RegistryHiveReference, selected: bool) -> 
     ))
 }
 
-fn last_written(ui: &mut egui::Ui, timestamp: &postmortem_registry_view::RegistryTimestamp) {
+fn last_written(ui: &mut egui::Ui, timestamp: &martyrdom_registry_view::RegistryTimestamp) {
     let utc = timestamp.utc.as_deref().unwrap_or("outside UTC range");
     ui.label(format!("Last written (UTC): {utc}"));
     ui.label(format!("Raw FILETIME: {}", timestamp.raw_filetime));
@@ -1811,8 +1811,8 @@ fn scope_label(scope: SearchScope) -> &'static str {
     }
 }
 
-fn value_byte_length(data: &RegistryValueData) -> postmortem_registry_view::DecimalU64 {
-    use postmortem_registry_view::DecimalU64;
+fn value_byte_length(data: &RegistryValueData) -> martyrdom_registry_view::DecimalU64 {
+    use martyrdom_registry_view::DecimalU64;
     match data {
         RegistryValueData::Unset => DecimalU64(0),
         RegistryValueData::String { value } | RegistryValueData::ExpandString { value, .. } => {
@@ -1950,7 +1950,7 @@ fn provenance(ui: &mut egui::Ui, provenance: &RegistryProvenance) {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use postmortem_registry_view::{
+    use martyrdom_registry_view::{
         BoundedText, ByteRange, DecimalU64, EvidenceIdentity, HiveMetadata, RecoveryState,
         RegistryTimestamp, RegistryValueKind,
     };

@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.windows.search-index",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.search-index",
   "name": "Windows Search Index",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-windows-search-index"],
+  "executable": ["martyrdom-windows-search-index"],
   "mode": "file",
   "selectors": [
     {"basename":"Windows.db","pathContains":"/ProgramData/Microsoft/Search/Data/Applications/Windows/","caseSensitive":false,"maximumBytes":2147483648},

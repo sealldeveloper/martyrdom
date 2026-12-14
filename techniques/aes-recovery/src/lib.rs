@@ -1,4 +1,4 @@
-//! Analyst-configured, bounded AES-CBC file recovery for Postmortem.
+//! Analyst-configured, bounded AES-CBC file recovery for Martyrdom.
 //!
 //! Key and IV material is accepted only in the worker start configuration and
 //! is never copied into artifacts, warnings, progress, or error frames.

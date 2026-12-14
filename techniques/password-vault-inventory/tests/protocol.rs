@@ -2,7 +2,7 @@
 mod support;
 
 use std::io::Cursor;
-use postmortem_password_vault_inventory::{MAX_FRAME_BYTES, PluginError, protocol::{run_protocol, run_protocol_with_limit}};
+use martyrdom_password_vault_inventory::{MAX_FRAME_BYTES, PluginError, protocol::{run_protocol, run_protocol_with_limit}};
 use serde_json::{Value, json};
 use support::{SENTINEL, kdbx};
 
@@ -21,7 +21,7 @@ fn run(frames: Vec<Value>) -> Vec<Value> {
 }
 
 fn start() -> Value {
-    json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"synthetic","config":{"maxInputBytes":17179869184_u64}})
+    json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"synthetic","config":{"maxInputBytes":17179869184_u64}})
 }
 
 fn assert_fatal_without_complete(frames: &[Value], code: &str) {
@@ -128,7 +128,7 @@ fn command_ordering_unknown_config_and_duplicate_start_fail_closed() {
     let cases = [
         vec![json!({"type":"input","input_id":"early","staged_path":"unused"}), start()],
         vec![start(), start()],
-        vec![json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"r","config":{"extractPasswords":true}})],
+        vec![json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"r","config":{"extractPasswords":true}})],
     ];
     for frames in cases {
         let (result, frames) = attempt(frames);

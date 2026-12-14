@@ -628,7 +628,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "postmortem-recent-activity"
+name = "martyrdom-recent-activity"
 version = "0.1.0"
 dependencies = [
  "chrono",

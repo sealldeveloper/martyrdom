@@ -1,5 +1,5 @@
 {
-  "techniqueId": "org.postmortem.android.activity",
+  "techniqueId": "org.martyrdom.android.activity",
   "version": "0.1.0",
   "outputs": {
     "mobile.calendar_event": ["record_kind", "platform", "source_path"],

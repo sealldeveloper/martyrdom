@@ -3,7 +3,7 @@
 
 use std::path::PathBuf;
 
-use postmortem_api::{
+use martyrdom_api::{
     AppError, Config,
     control::{ControlStore, SqliteControlStore, now},
     models::{CreateCase, DataSourceRecord, JobRecord},

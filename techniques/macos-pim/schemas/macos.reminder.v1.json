@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/macos.reminder/v1.json",
-  "title": "Postmortem macOS macos.reminder artifact v1",
+  "$id": "https://martyrdom.local/schemas/macos.reminder/v1.json",
+  "title": "Martyrdom macOS macos.reminder artifact v1",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -134,7 +134,7 @@
         },
         "sourceObjectId": {},
         "parser": {
-          "const": "org.postmortem.macos.pim"
+          "const": "org.martyrdom.macos.pim"
         },
         "parserVersion": {
           "type": "string",

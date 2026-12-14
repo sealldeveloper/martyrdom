@@ -1,4 +1,4 @@
-//! Read-only DJI drone forensic analyzer for Postmortem.
+//! Read-only DJI drone forensic analyzer for Martyrdom.
 //!
 //! The worker supports CRC-validated DJI DAT V1/V3 `0x0830` GPS records and
 //! curated DJI XMP/EXIF metadata in JPEG, TIFF, and DNG media. Unknown or

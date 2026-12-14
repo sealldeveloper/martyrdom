@@ -1,5 +1,5 @@
 use std::{collections::BTreeSet,sync::{Arc,atomic::AtomicBool}};
-use postmortem_linux_logs::{CollectingSink,InputMessage,LinuxLogsRun,ParseConfig};
+use martyrdom_linux_logs::{CollectingSink,InputMessage,LinuxLogsRun,ParseConfig};
 use serde_json::{Map,json};
 fn fixture(name:&str,source:&str)->InputMessage{InputMessage{input_id:name.into(),object_id:Some(json!(format!("obj-{name}"))),staged_path:std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name),companions:vec![],metadata:Map::from_iter([("basename".into(),json!(name)),("source_path".into(),json!(source))])}}
 #[test]

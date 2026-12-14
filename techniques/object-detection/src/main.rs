@@ -8,13 +8,13 @@ use std::{
     thread,
 };
 
-use postmortem_object_detection::{
+use martyrdom_object_detection::{
     DetectionEngine, InputMessage, PLUGIN_VERSION, ParseConfig, PluginError,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const PROTOCOL: &str = "postmortem.plugin/v1";
+const PROTOCOL: &str = "martyrdom.plugin/v1";
 const MAX_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
@@ -49,7 +49,7 @@ enum Inbound {
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("postmortem-object-detection: {error}");
+        eprintln!("martyrdom-object-detection: {error}");
         std::process::exit(1);
     }
 }

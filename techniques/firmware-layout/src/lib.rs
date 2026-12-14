@@ -1,4 +1,4 @@
-//! Bounded, metadata-only firmware layout characterization for Postmortem.
+//! Bounded, metadata-only firmware layout characterization for Martyrdom.
 //!
 //! This technique scans a coordinator-staged regular file within explicit byte,
 //! match, artifact, and output limits. It reports validated firmware/container

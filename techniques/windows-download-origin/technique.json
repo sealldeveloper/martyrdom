@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.windows.download-origin",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.download-origin",
   "name": "Windows Download Origin",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-windows-download-origin"],
+  "executable": ["martyrdom-windows-download-origin"],
   "mode": "file",
   "selectors": [
     {

@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.embedded.extraction",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.embedded.extraction",
   "name": "Embedded file extraction",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-embedded-extraction"],
+  "executable": ["martyrdom-embedded-extraction"],
   "mode": "file",
   "selectors": [
     {"extension": "zip", "caseSensitive": false, "maximumBytes": 536870912},

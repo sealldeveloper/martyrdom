@@ -9,7 +9,7 @@ use std::{
     thread,
 };
 
-use postmortem_browser_safari::{Artifact, PLUGIN_VERSION, ParseLimits, parse_input};
+use martyrdom_browser_safari::{Artifact, PLUGIN_VERSION, ParseLimits, parse_input};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 
@@ -83,7 +83,7 @@ fn main() {
             Message::Start {
                 protocol, config, ..
             } => {
-                if protocol != "postmortem.plugin/v1" {
+                if protocol != "martyrdom.plugin/v1" {
                     emit(
                         &mut output,
                         json!({"type":"error","code":"UNSUPPORTED_PROTOCOL","message":format!("unsupported protocol {protocol}"),"recoverable":false}),
@@ -261,7 +261,7 @@ fn infer_safari_profile_path(source_path: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use postmortem_browser_safari::{Artifact, Provenance};
+    use martyrdom_browser_safari::{Artifact, Provenance};
 
     fn artifact() -> Artifact {
         Artifact {

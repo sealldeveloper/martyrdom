@@ -12,7 +12,7 @@ mod tree;
 use std::collections::HashSet;
 
 use eframe::egui::{self, Color32, RichText};
-use postmortem_api::models::{ArtifactFacetsResponse, ArtifactQuery};
+use martyrdom_api::models::{ArtifactFacetsResponse, ArtifactQuery};
 
 /// Refuse unexpectedly huge replies before retaining them in the UI state.
 const MAX_FACET_ROWS: usize = 10_000;
@@ -527,7 +527,7 @@ fn short(text: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use postmortem_api::models::{ArtifactDeclarationFacet, ArtifactObservedFacet};
+    use martyrdom_api::models::{ArtifactDeclarationFacet, ArtifactObservedFacet};
 
     fn facets(declared: &[&str], observed: &[(&str, &str)], total: &str) -> ArtifactFacetsResponse {
         ArtifactFacetsResponse {

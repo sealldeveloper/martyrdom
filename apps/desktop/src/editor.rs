@@ -67,7 +67,7 @@ fn copy_ranges(
         return Err("Editor requires enabled content reads and a file up to 128 MiB".into());
     }
     let mut builder = tempfile::Builder::new();
-    builder.prefix("postmortem-editor-");
+    builder.prefix("martyrdom-editor-");
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;

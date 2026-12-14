@@ -1,7 +1,7 @@
 # AES file recovery
 
-`org.postmortem.crypto.aes-recovery` is an explicitly selected, file-mode
-`postmortem.plugin/v1` worker for recovering files when an investigator already
+`org.martyrdom.crypto.aes-recovery` is an explicitly selected, file-mode
+`martyrdom.plugin/v1` worker for recovering files when an investigator already
 has authorized AES key and IV material. It does not discover, guess, derive, or
 persist keys.
 

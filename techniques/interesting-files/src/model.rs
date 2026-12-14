@@ -5,9 +5,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-pub const PLUGIN_ID: &str = "org.postmortem.interesting.files";
+pub const PLUGIN_ID: &str = "org.martyrdom.interesting.files";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const RULE_SCHEMA: &str = "postmortem.interesting-files/v1";
+pub const RULE_SCHEMA: &str = "martyrdom.interesting-files/v1";
 pub const HARD_MAX_RULE_FILE_BYTES: u64 = 4 * 1024 * 1024;
 pub const HARD_MAX_TOTAL_RULE_FILE_BYTES: u64 = 16 * 1024 * 1024;
 pub const HARD_MAX_RULE_SETS: usize = 256;

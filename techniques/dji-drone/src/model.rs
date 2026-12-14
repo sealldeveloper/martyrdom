@@ -4,7 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-pub const PLUGIN_ID: &str = "org.postmortem.dji.drone";
+pub const PLUGIN_ID: &str = "org.martyrdom.dji.drone";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const DEFAULT_MAX_DAT_BYTES: u64 = 128 * 1024 * 1024;
 pub const HARD_MAX_DAT_BYTES: u64 = 256 * 1024 * 1024;

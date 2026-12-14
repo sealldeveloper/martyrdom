@@ -306,9 +306,9 @@ def measure(binary: Path, seeder: Path, working: Path, fixture="accounts"):
     env.pop("WAYLAND_SOCKET", None)
     env.update({"HOME": str(home), "XDG_CONFIG_HOME": str(home / "config"),
                 "XDG_DATA_HOME": str(home / "data"), "XDG_CACHE_HOME": str(home / "cache"),
-                "POSTMORTEM_DATA_DIR": str(workspace),
-                "POSTMORTEM_TECHNIQUE_ROOT": str(catalog),
-                "POSTMORTEM_TECHNIQUE_DEV_ROOT": "", "LIBGL_ALWAYS_SOFTWARE": "1"})
+                "MARTYRDOM_DATA_DIR": str(workspace),
+                "MARTYRDOM_TECHNIQUE_ROOT": str(catalog),
+                "MARTYRDOM_TECHNIQUE_DEV_ROOT": "", "LIBGL_ALWAYS_SOFTWARE": "1"})
     started = time.monotonic()  # new process, new workspace; excludes fixture setup
     with (working / "gui.stdout").open("wb") as stdout, (working / "gui.stderr").open("wb") as stderr:
         app = subprocess.Popen((str(binary),), env=env, stdout=stdout, stderr=stderr)

@@ -28,7 +28,7 @@
         "source": {"type": "string"},
         "sourceObjectId": {"type": ["integer", "string", "null"]},
         "fileSize": {"type": "integer", "minimum": 0, "maximum": 67108864},
-        "parser": {"const": "org.postmortem.steganography"},
+        "parser": {"const": "org.martyrdom.steganography"},
         "parserVersion": {"type": "string"}
       }
     }

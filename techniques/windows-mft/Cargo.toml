@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-windows-mft"
+name = "martyrdom-windows-mft"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded NTFS MFT metadata parser for Postmortem"
+description = "Bounded NTFS MFT metadata parser for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_windows_mft"
+name = "martyrdom_windows_mft"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-windows-mft"
+name = "martyrdom-windows-mft"
 path = "src/main.rs"
 
 [dependencies]

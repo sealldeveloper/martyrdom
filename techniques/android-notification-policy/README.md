@@ -1,7 +1,7 @@
 # Stored Android notification-policy dispatch (opt-in)
 
-`org.postmortem.android.notification-policy` version **0.1.0**, executable
-`postmortem-android-notification-policy`, delegates to the existing strict
+`org.martyrdom.android.notification-policy` version **0.1.0**, executable
+`martyrdom-android-notification-policy`, delegates to the existing strict
 `android-analyzer` ABX visitor and shared bounded protocol engine. It selects only
 `notification_policy.xml` and emits only `mobile.notification_policy`. It never
 selects SQLite, package files or arbitrary XML. **Supported policy format is
@@ -30,7 +30,7 @@ is no cross-technique deduplication promise.
 
 ## Identity, meaning and privacy
 
-Ready frames identify **`plugin_id: org.postmortem.android.notification-policy`**
+Ready frames identify **`plugin_id: org.martyrdom.android.notification-policy`**
 and `plugin_version: 0.1.0`. App-shaped staging inputs carry an object/input ID,
 UUID path, `metadata.basename: notification_policy.xml`, source path and
 `config.maxInputBytes: 8388608`. Tests model host promotion checks (ready version,
@@ -38,7 +38,7 @@ declared types, fatality and completion) and additionally exact wrapper identity
 this is not evidence of a real API ingestion.
 
 Artifacts remain byte-for-byte backend observations: **payload
-`provenance.parser: org.postmortem.android.core`** truthfully names the shared
+`provenance.parser: org.martyrdom.android.core`** truthfully names the shared
 implementation, not this scheduling identity. The wrapper schema is a local
 reference to the unchanged strict canonical schema. Exact source spans/hash and
 source-scoped joins remain intact. Stored DND/channel/group raw numeric/boolean
@@ -77,7 +77,7 @@ From repository root:
 cargo test --locked --offline --manifest-path techniques/android-analyzer/Cargo.toml
 cargo test --locked --offline --manifest-path techniques/android-notification-policy/Cargo.toml
 cargo build --release --locked --offline --manifest-path techniques/android-notification-policy/Cargo.toml
-python3 techniques/android-analyzer/scripts/validate_notification_policy.py --binary techniques/android-notification-policy/target/release/postmortem-android-notification-policy
+python3 techniques/android-analyzer/scripts/validate_notification_policy.py --binary techniques/android-notification-policy/target/release/martyrdom-android-notification-policy
 ```
 
 Synthetic tests exercise identical delegated artifacts/provenance, exact ready

@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.android.aleapp",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.android.aleapp",
   "name": "Android Analyzer (aLEAPP adapter)",
   "version": "0.1.0",
   "license": "Apache-2.0 (adapter); MIT ALEAPP executable required separately",
-  "executable": ["postmortem-android-aleapp"],
+  "executable": ["martyrdom-android-aleapp"],
   "mode": "file",
   "selectors": [
     {

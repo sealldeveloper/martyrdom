@@ -50,7 +50,7 @@ fn protocol_accepts_mixed_case_manifest_basenames() {
     .to_file_binary(&preferences_path)
     .unwrap();
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-browser-safari"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-browser-safari"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -60,7 +60,7 @@ fn protocol_accepts_mixed_case_manifest_basenames() {
     for message in [
         json!({
             "type": "start",
-            "protocol": "postmortem.plugin/v1",
+            "protocol": "martyrdom.plugin/v1",
             "run_id": "mixed-case-smoke",
             "config": {"maxArtifacts": 100}
         }),
@@ -136,14 +136,14 @@ fn protocol_preserves_timestamp_and_profile_contract() {
         .unwrap();
     drop(database);
 
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-browser-safari"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-browser-safari"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .spawn()
         .unwrap();
     let mut stdin = child.stdin.take().unwrap();
     for message in [
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"timestamp","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"timestamp","config":{}}),
         json!({
             "type":"input",
             "input_id":"history",

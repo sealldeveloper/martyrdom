@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-embedded-extraction"
+name = "martyrdom-embedded-extraction"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded embedded archive and OOXML extraction worker for Postmortem"
+description = "Bounded embedded archive and OOXML extraction worker for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_embedded_extraction"
+name = "martyrdom_embedded_extraction"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-embedded-extraction"
+name = "martyrdom-embedded-extraction"
 path = "src/main.rs"
 
 [dependencies]

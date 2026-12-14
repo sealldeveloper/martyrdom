@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.linux.system",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.linux.system",
   "name": "Linux System Analysis",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-linux-system"],
+  "executable": ["martyrdom-linux-system"],
   "mode": "file",
   "selectors": [
     {"extension":"trashinfo","pathContainsAny":["/Trash/info/","/.Trash/","/.Trash-"],"caseSensitive":true,"maximumBytes":262144},

@@ -88,7 +88,7 @@ pub fn parse(
 ) -> Result<ParseStats, PluginError> {
     validate_header(&input.staged_path)?;
     let dir = tempfile::Builder::new()
-        .prefix("postmortem-macos-activity-")
+        .prefix("martyrdom-macos-activity-")
         .tempdir()?;
     let (db, total) = copy_database(input, dir.path(), config, &cancelled)?;
     let mut conn = Connection::open_with_flags(

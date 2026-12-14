@@ -38,12 +38,12 @@ PY
 SMOKE_OUTPUT="$(mktemp)"
 trap 'rm -f "$SMOKE_OUTPUT"' EXIT
 printf '%s\n' \
-  '{"type":"start","protocol":"postmortem.plugin/v1","run_id":"release-smoke","config":{}}' \
+  '{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"release-smoke","config":{}}' \
   "{\"type\":\"input\",\"input_id\":\"service\",\"staged_path\":\"$TECHNIQUE/tests/fixtures/fixture.service\",\"metadata\":{\"basename\":\"fixture.service\",\"source_path\":\"/etc/systemd/system/fixture.service\"}}" \
   "{\"type\":\"input\",\"input_id\":\"dpkg-list\",\"staged_path\":\"$TECHNIQUE/tests/fixtures/fixture-app.list\",\"metadata\":{\"basename\":\"fixture-app:amd64.list\",\"source_path\":\"/var/lib/dpkg/info/fixture-app:amd64.list\"}}" \
   "{\"type\":\"input\",\"input_id\":\"dpkg\",\"staged_path\":\"$TECHNIQUE/tests/fixtures/dpkg-status\",\"metadata\":{\"basename\":\"status\",\"source_path\":\"/var/lib/dpkg/status\"}}" \
   '{"type":"finish"}' \
-  | "$TECHNIQUE/target/release/postmortem-linux-system" > "$SMOKE_OUTPUT"
+  | "$TECHNIQUE/target/release/martyrdom-linux-system" > "$SMOKE_OUTPUT"
 python3 - "$SMOKE_OUTPUT" <<'PY'
 import json
 import sys

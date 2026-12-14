@@ -4,11 +4,11 @@ use serde_json::{Value, json};
 #[test]
 fn jsonl_protocol_emits_bounded_metadata_and_no_document_payload() {
     let fixture = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/sample.docm");
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-document-metadata"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-document-metadata"))
         .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     for frame in [
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"document-test","config":{"maxArtifacts":20}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"document-test","config":{"maxArtifacts":20}}),
         json!({"type":"input","input_id":"document-1","object_id":"file-1","staged_path":fixture,"companions":[],"metadata":{"source_path":"Evidence/Documents/Sample.docm"}}),
         json!({"type":"finish"}),
     ] {

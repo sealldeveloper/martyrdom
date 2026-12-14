@@ -694,7 +694,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "postmortem-mail-clients"
+name = "martyrdom-mail-clients"
 version = "0.1.0"
 dependencies = [
  "chrono",

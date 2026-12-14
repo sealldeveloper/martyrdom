@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-dji-drone"
+name = "martyrdom-dji-drone"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded DJI DAT flight-track and DJI image metadata analyzer for Postmortem"
+description = "Bounded DJI DAT flight-track and DJI image metadata analyzer for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_dji_drone"
+name = "martyrdom_dji_drone"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-dji-drone"
+name = "martyrdom-dji-drone"
 path = "src/main.rs"
 
 [dependencies]

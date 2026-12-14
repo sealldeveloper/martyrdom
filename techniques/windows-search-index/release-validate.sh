@@ -23,8 +23,8 @@ import json,pathlib,subprocess,os
 root=pathlib.Path.cwd(); db=root/'fixtures/Windows.db'
 def run(path):
  companions=[str(pathlib.Path(str(path)+s)) for s in ('-wal','-shm') if pathlib.Path(str(path)+s).is_file()]
- frames=[{"type":"start","protocol":"postmortem.plugin/v1","run_id":"smoke","config":{}},{"type":"input","input_id":"search","staged_path":str(path),"companions":companions,"metadata":{"source_path":"/ProgramData/Microsoft/Search/Data/Applications/Windows/Windows.db"}},{"type":"finish"}]
- out=subprocess.check_output([str(root/'target/release/postmortem-windows-search-index')],input=('\n'.join(map(json.dumps,frames))+'\n').encode())
+ frames=[{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"smoke","config":{}},{"type":"input","input_id":"search","staged_path":str(path),"companions":companions,"metadata":{"source_path":"/ProgramData/Microsoft/Search/Data/Applications/Windows/Windows.db"}},{"type":"finish"}]
+ out=subprocess.check_output([str(root/'target/release/martyrdom-windows-search-index')],input=('\n'.join(map(json.dumps,frames))+'\n').encode())
  parsed=[json.loads(x) for x in out.splitlines()]
  assert any(x.get('type')=='artifact' and x['artifact']['type']=='os.search_index_item' for x in parsed)
  assert any(x.get('type')=='complete' for x in parsed)

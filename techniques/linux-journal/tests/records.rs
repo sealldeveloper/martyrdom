@@ -1,5 +1,5 @@
 use std::path::PathBuf;
-use postmortem_linux_journal::{InputMessage, parse_record};
+use martyrdom_linux_journal::{InputMessage, parse_record};
 use serde_json::{Map, Value};
 
 #[test]

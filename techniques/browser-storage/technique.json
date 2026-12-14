@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.browser.storage",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.browser.storage",
   "name": "Browser Web Storage artifacts",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-browser-storage"],
+  "executable": ["martyrdom-browser-storage"],
   "mode": "file",
   "selectors": [
     {

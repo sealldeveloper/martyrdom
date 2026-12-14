@@ -1,6 +1,6 @@
 # Embedded file extraction technique
 
-`postmortem-embedded-extraction` is an isolated Rust `postmortem.plugin/v1` worker for bounded archive enumeration and controlled derived-file extraction.
+`martyrdom-embedded-extraction` is an isolated Rust `martyrdom.plugin/v1` worker for bounded archive enumeration and controlled derived-file extraction.
 
 ## Autopsy parity researched
 
@@ -36,7 +36,7 @@ The worker always emits one secret-safe `file.embedded` metadata artifact per ac
 Actual file creation is opt-in. The coordinator must create a fresh, trusted directory and pass it in the start config:
 
 ```jsonl
-{"type":"start","protocol":"postmortem.plugin/v1","run_id":"run-1","config":{"outputDirectory":"/case/controlled/module-output/run-1"}}
+{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"run-1","config":{"outputDirectory":"/case/controlled/module-output/run-1"}}
 {"type":"input","input_id":"archive-1","object_id":42,"staged_path":"/case/staging/input","metadata":{"source_path":"Users/alice/Downloads/evidence.zip"}}
 {"type":"finish"}
 ```

@@ -1,5 +1,5 @@
 {
-  "technique": "org.postmortem.linux.journal",
+  "technique": "org.martyrdom.linux.journal",
   "version": "0.1.0",
   "artifactTypes": ["os.audit_event", "os.authentication_event", "os.service_event", "os.system_log_event"],
   "adapterContract": {

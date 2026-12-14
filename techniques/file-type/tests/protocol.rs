@@ -12,7 +12,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
 }
 
 fn run_protocol(messages: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-file-type"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-file-type"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -41,7 +41,7 @@ fn run_protocol(messages: &[Value]) -> Vec<Value> {
 #[test]
 fn emits_typed_result_and_completion_over_protocol() {
     let frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"type-1","config":{"maxReadBytes":65536}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"type-1","config":{"maxReadBytes":65536}}),
         json!({
             "type":"input",
             "input_id":"pdf-1",
@@ -80,7 +80,7 @@ fn malformed_custom_rules_fail_before_ready() {
     let frames = run_protocol(&[
         json!({
             "type":"start",
-            "protocol":"postmortem.plugin/v1",
+            "protocol":"martyrdom.plugin/v1",
             "run_id":"bad-config",
             "config":{"customSignatures":[{
                 "id":"bad rule",
@@ -100,7 +100,7 @@ fn malformed_custom_rules_fail_before_ready() {
 #[test]
 fn cancel_before_input_returns_cancelled_completion() {
     let frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"cancel","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"cancel","config":{}}),
         json!({"type":"cancel"}),
         json!({
             "type":"input",

@@ -1,4 +1,4 @@
-//! Declarative, versioned interesting-file rule evaluation for Postmortem.
+//! Declarative, versioned interesting-file rule evaluation for Martyrdom.
 //!
 //! Rule conditions within a rule are combined with AND. Inclusive rules within
 //! a set are combined with OR, then any matching exclusion suppresses the set.

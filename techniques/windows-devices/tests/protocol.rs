@@ -3,7 +3,7 @@ use std::{io::Write, process::{Command, Stdio}};
 use serde_json::{Value, json};
 
 fn run_protocol(frames: &[Value]) -> (std::process::ExitStatus, Vec<Value>, String) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-windows-devices"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-windows-devices"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -29,7 +29,7 @@ fn run_protocol(frames: &[Value]) -> (std::process::ExitStatus, Vec<Value>, Stri
 fn protocol_emits_safe_wlan_profile() {
     let path = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/wlan-profile.xml");
     let (status, frames, stderr) = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"fixture","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"fixture","config":{}}),
         json!({"type":"input","input_id":"wlan","staged_path":path,"metadata":{"basename":"fixture.xml","source_path":"/ProgramData/Microsoft/Wlansvc/Profiles/Interfaces/{fixture}/fixture.xml"}}),
         json!({"type":"finish"}),
     ]);
@@ -49,7 +49,7 @@ fn protocol_rejects_non_wlan_xml_without_guessing() {
     let path = directory.path().join("not-wlan.xml");
     std::fs::write(&path, b"<configuration><password>NEVER-READ</password></configuration>").unwrap();
     let (status, frames, stderr) = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"fixture","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"fixture","config":{}}),
         json!({"type":"input","input_id":"xml","staged_path":path,"metadata":{"basename":"not-wlan.xml","source_path":"/ProgramData/Microsoft/Wlansvc/Profiles/Interfaces/{fixture}/not-wlan.xml"}}),
         json!({"type":"finish"}),
     ]);

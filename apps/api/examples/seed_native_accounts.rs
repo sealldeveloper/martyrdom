@@ -5,7 +5,7 @@
 //! with an acquisition or with evidence that can be re-read from original bytes.
 use std::{env, error::Error, io, path::PathBuf};
 
-use postmortem_api::{
+use martyrdom_api::{
     AppState, Config,
     models::{
         ArtifactBatch, ArtifactQuery, ArtifactRecord, CaseRecord, DataSourceRecord, FileBatch,
@@ -34,7 +34,7 @@ fn source(id: &str, name: &str, include_secret_uat: bool) -> DataSourceRecord {
         } else {
             1
         },
-        technique_ids: vec!["org.postmortem.windows.accounts".into()],
+        technique_ids: vec!["org.martyrdom.windows.accounts".into()],
         error: None,
         created_at: DATE.into(),
         updated_at: DATE.into(),
@@ -65,7 +65,7 @@ fn account(source: &str, name: &str, id: &str) -> ArtifactRecord {
             "rid": 9_007_199_254_740_993_u64,
             "status": "active", "enabled": true
         }}),
-        parser_id: "org.postmortem.windows.accounts".into(),
+        parser_id: "org.martyrdom.windows.accounts".into(),
         parser_version: "0.1.0".into(),
         provenance: json!({
             "source": "SAM", "sourcePath": "Windows/System32/config/SAM",
@@ -102,7 +102,7 @@ fn credential(source: &str, account_id: &str, sid: &str) -> ArtifactRecord {
                 "secret_fields":["nt_hash", "lm_hash"]
             }
         }),
-        parser_id: "org.postmortem.windows.account-secrets".into(),
+        parser_id: "org.martyrdom.windows.account-secrets".into(),
         parser_version: "0.1.0".into(),
         provenance: json!({
             "source":"SAM", "sourcePath":"Windows/System32/config/SAM",
@@ -137,7 +137,7 @@ fn missing_credential() -> ArtifactRecord {
                 "secret_fields":[]
             }
         }),
-        parser_id: "org.postmortem.windows.account-secrets".into(),
+        parser_id: "org.martyrdom.windows.account-secrets".into(),
         parser_version: "0.1.0".into(),
         provenance: json!({
             "source":"SAM", "sourcePath":"Windows/System32/config/SAM",
@@ -169,7 +169,7 @@ fn system_secret() -> ArtifactRecord {
                 "secret_fields": ["value"]
             }
         }),
-        parser_id: "org.postmortem.windows.account-secrets".into(),
+        parser_id: "org.martyrdom.windows.account-secrets".into(),
         parser_version: "0.1.0".into(),
         provenance: json!({
             "source": "SECURITY",
@@ -205,7 +205,7 @@ fn app_credential() -> ArtifactRecord {
                 "secret_fields": ["value", "oversized_value"]
             }
         }),
-        parser_id: "org.postmortem.chat.electron-secrets".into(),
+        parser_id: "org.martyrdom.chat.electron-secrets".into(),
         parser_version: "0.1.0".into(),
         provenance: json!({
             "source": "LevelDB",

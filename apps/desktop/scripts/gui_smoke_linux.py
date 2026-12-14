@@ -151,12 +151,12 @@ def main():
     with tempfile.TemporaryDirectory(prefix="martyrdom-native-gui-") as temp:
         working = pathlib.Path(temp)
         # Inherited launcher overrides can point outside the disposable workspace,
-        # even if POSTMORTEM_DATA_DIR is changed below.
-        env = {k: v for k, v in os.environ.items() if not k.startswith('POSTMORTEM_')}
+        # even if MARTYRDOM_DATA_DIR is changed below.
+        env = {k: v for k, v in os.environ.items() if not k.startswith('MARTYRDOM_')}
         env.pop("WAYLAND_DISPLAY", None)
         env.pop("WAYLAND_SOCKET", None)
-        env["POSTMORTEM_DATA_DIR"] = str(working / "workspace")
-        env["POSTMORTEM_TECHNIQUE_DEV_ROOT"] = str(ROOT / "techniques")
+        env["MARTYRDOM_DATA_DIR"] = str(working / "workspace")
+        env["MARTYRDOM_TECHNIQUE_DEV_ROOT"] = str(ROOT / "techniques")
         env["LIBGL_ALWAYS_SOFTWARE"] = "1"
         app = subprocess.Popen([str(BINARY)], env=env, stdout=(working / "stdout").open("wb"),
                                stderr=(working / "stderr").open("wb"))

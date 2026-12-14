@@ -5,18 +5,18 @@
 //! a socket. Call synchronous queries on a GUI-owned background thread rather
 //! than blocking the native event/render thread.
 
-use postmortem_accounts::{
+use martyrdom_accounts::{
     AccountAttribute, AccountCredential, AccountCredentialSummary, AccountDetails, AccountQuery,
     AccountSummary, AssociatedObject, AssociationQuery, AttributeQuery, CredentialQuery,
     CursorPage, MAX_PAGE_LIMIT,
     MAX_SEARCH_BYTES, OpaqueCursor,
 };
-use postmortem_registry_view::{
+use martyrdom_registry_view::{
     CancellationToken as RegistryCancellationToken, CursorPage as RegistryCursorPage, HiveLocator,
     HiveOpenResponse, KeyPageRequest, MAX_IDENTIFIER_BYTES, RegistryError, RegistryKeySummary,
     RegistrySearchHit, RegistryValue, SearchRequest, ValuePageRequest,
 };
-use postmortem_source_summary::DataSourceSummarySnapshot;
+use martyrdom_source_summary::DataSourceSummarySnapshot;
 use serde_json::json;
 use std::sync::Arc;
 use ulid::Ulid;
@@ -211,6 +211,41 @@ impl NativeCore {
             .block_on(self.state.deletion.admission.clone().lock_owned());
         let _runtime = self.runtime.enter();
         create_source_command(&self.state, case_id, input)
+    }
+
+    pub fn create_memory_source(
+        &self,
+        case_id: &str,
+        input: CreateDataSource,
+        config: serde_json::Value,
+    ) -> AppResult<DataSourceRecord> {
+        let _admission = self.runtime.block_on(self.state.deletion.admission.clone().lock_owned());
+        let _runtime = self.runtime.enter();
+        crate::commands::create_configured_source(&self.state, case_id, input, Some(config))
+    }
+
+    /// Point-in-time verification only. Recheck after any external snapshot operation.
+    pub fn verified_memory_path(
+        &self,
+        case_id: &str,
+        source_id: &str,
+    ) -> AppResult<std::path::PathBuf> {
+        let _lease = self.index_read_lease(case_id, Some(source_id))?;
+        let source = self.state.control.get_source(case_id, source_id)?
+            .ok_or_else(|| AppError::NotFound("data source".into()))?;
+        self.state.ingest.verified_memory_path(&source)
+    }
+
+    pub fn start_memory_analysis(
+        &self,
+        case_id: &str,
+        source_id: &str,
+        input: CreateAnalysisRun,
+        config: serde_json::Value,
+    ) -> AppResult<AnalysisRunResponse> {
+        let _admission = self.runtime.block_on(self.state.deletion.admission.clone().lock_owned());
+        let _runtime = self.runtime.enter();
+        crate::commands::start_configured_analysis(&self.state, case_id, source_id, input, Some(config))
     }
 
     /// Schedule a new analysis run through the HTTP-shared plan command. Call
@@ -988,10 +1023,10 @@ mod tests {
 
     #[test]
     fn native_registry_browses_only_case_owned_indexed_hives_with_deletion_fences() {
-        use postmortem_registry_view::{DecimalU64, PageQuery as RegistryPageQuery, SearchScope};
+        use martyrdom_registry_view::{DecimalU64, PageQuery as RegistryPageQuery, SearchScope};
 
         const HIVE: &[u8] = include_bytes!(
-            "../../../crates/postmortem-registry-view/tests/fixtures/sanitized.regf"
+            "../../../crates/martyrdom-registry-view/tests/fixtures/sanitized.regf"
         );
         let temp = tempdir().unwrap();
         let evidence = temp.path().join("evidence");
@@ -1251,6 +1286,60 @@ mod tests {
         )
         .unwrap();
         assert_eq!(std::fs::read(evidence.join("FIXTURE")).unwrap(), HIVE);
+    }
+
+    #[test]
+    fn native_memory_dump_indexes_one_file_without_disk_parsing() {
+        let temp = tempdir().unwrap();
+        let dump = temp.path().join("fixture.E01");
+        let bytes = b"synthetic non-disk fixture";
+        std::fs::write(&dump, bytes).unwrap();
+        std::fs::write(temp.path().join("fixture.E02"), b"not a companion").unwrap();
+        let mut config = Config::for_data_dir(temp.path().join("state"));
+        config.technique_bin_dir = Some(temp.path().join("no-workers"));
+        let core = NativeCore::bootstrap(config).unwrap();
+        let case = core.create_case(CreateCase {
+            name: "Memory admission".into(), number: String::new(),
+            examiner: String::new(), description: String::new(),
+        }).unwrap();
+        let input = || CreateDataSource {
+            name: None, path: dump.display().to_string(),
+            kind: "memory-dump".into(), technique_ids: None,
+        };
+        let mut invalid = input();
+        invalid.technique_ids = Some(vec!["org.martyrdom.plaso".into()]);
+        assert!(core.create_source(&case.id, invalid).is_err());
+        assert!(core.create_memory_source(&case.id, input(), serde_json::json!({"volatilityPath":"/tmp/untrusted"})).is_err());
+        assert!(core.list_sources(&case.id).unwrap().is_empty());
+        let source = core.create_memory_source(&case.id, input(), serde_json::json!({"volatilityVersion":3})).unwrap();
+        let mut ids = source.technique_ids;
+        ids.sort();
+        assert_eq!(ids, ["org.martyrdom.memory-overview", "org.martyrdom.volatility"]);
+        let deadline = Instant::now() + Duration::from_secs(15);
+        loop {
+            let current = core.list_sources(&case.id).unwrap().pop().unwrap();
+            if current.status == "ready" {
+                assert_eq!(current.file_count, 1);
+                break;
+            }
+            assert!(current.status != "failed" && Instant::now() < deadline, "{:?}", current.error);
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let files = core.list_files(&case.id, FileQuery::default()).unwrap();
+        assert_eq!(files.total, 1);
+        assert_eq!(files.items[0].path, "fixture.E01");
+        assert_eq!(files.items[0].size, Some(bytes.len() as u64));
+        assert_eq!(std::fs::read(&dump).unwrap(), bytes);
+        let verify = || core.verified_memory_path(&case.id, &source.id);
+        assert_eq!(verify().unwrap(), dump.canonicalize().unwrap());
+        let original = temp.path().join("original");
+        std::fs::rename(&dump, &original).unwrap();
+        std::fs::write(&dump, bytes).unwrap();
+        assert!(verify().is_err(), "an equal-size replacement is not the original");
+        std::fs::remove_file(&dump).unwrap();
+        std::fs::rename(&original, &dump).unwrap();
+        std::fs::write(&dump, b"short").unwrap();
+        assert!(verify().is_err(), "changed geometry must fail verification");
     }
 
     #[test]

@@ -23,7 +23,7 @@
     "provenance":{"type":"object","additionalProperties":false,"required":["source","table","rowid","json_pointer","parser","parser_version"],
       "properties":{
         "source":{"type":"string"},"table":{"const":"packages"},"rowid":{"type":"integer","minimum":1},"json_pointer":{"type":"string"},
-        "parser":{"const":"org.postmortem.android.core"},"parser_version":{"type":"string"},"schema_version":{"type":"integer"},
+        "parser":{"const":"org.martyrdom.android.core"},"parser_version":{"type":"string"},"schema_version":{"type":"integer"},
         "format":{"const":"android_abx_v0"},"byte_offset":{"type":"integer","minimum":4},"byte_length":{"type":"integer","minimum":1},"source_sha256":{"type":"string","pattern":"^[a-f0-9]{64}$"}
       },
       "dependentRequired":{"format":["byte_offset","byte_length","source_sha256"],"byte_offset":["format"],"byte_length":["format"],"source_sha256":["format"]}

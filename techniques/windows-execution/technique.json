@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.windows.execution",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.execution",
   "name": "Windows Execution and Persistence",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-windows-execution"],
+  "executable": ["martyrdom-windows-execution"],
   "mode": "file",
   "selectors": [
     {"basename":"RecentFileCache.bcf","pathContains":"Windows/AppCompat/Programs/","caseSensitive":false,"maximumBytes":1073741824},

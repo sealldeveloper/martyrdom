@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[1]
 PACKAGES = ('network', 'wireless', 'firewall', 'dhcp', 'dropbear', 'system', 'uhttpd', 'rpcd', 'fstab')
 
 def validate_run(binary, inputs, schemas):
-    messages = [{'type': 'start', 'protocol': 'postmortem.plugin/v1', 'run_id': 'read-only-validation', 'config': {}}]
+    messages = [{'type': 'start', 'protocol': 'martyrdom.plugin/v1', 'run_id': 'read-only-validation', 'config': {}}]
     for index, (path, source) in enumerate(inputs):
         messages.append({'type': 'input', 'input_id': str(index), 'staged_path': str(path), 'metadata': {'source_path': source}})
     messages.append({'type': 'finish'})
@@ -42,7 +42,7 @@ def validate_run(binary, inputs, schemas):
 
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument('--binary', type=Path, default=ROOT/'target/debug/postmortem-openwrt-config')
+    parser.add_argument('--binary', type=Path, default=ROOT/'target/debug/martyrdom-openwrt-config')
     parser.add_argument('--corpus-root', type=Path)
     args = parser.parse_args()
     manifest = json.loads((ROOT/'technique.json').read_text())

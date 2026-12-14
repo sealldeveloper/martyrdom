@@ -1,5 +1,5 @@
 [package]
-name = "postmortem-password-vault-inventory"
+name = "martyrdom-password-vault-inventory"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
@@ -7,11 +7,11 @@ description = "Bounded password-store format inventory, without credential extra
 publish = false
 
 [lib]
-name = "postmortem_password_vault_inventory"
+name = "martyrdom_password_vault_inventory"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-password-vault-inventory"
+name = "martyrdom-password-vault-inventory"
 path = "src/main.rs"
 
 [dependencies]

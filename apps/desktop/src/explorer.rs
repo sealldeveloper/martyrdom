@@ -9,7 +9,7 @@
 
 use std::collections::VecDeque;
 
-use postmortem_api::models::{FileHierarchyQuery, FileRecord, Page};
+use martyrdom_api::models::{FileHierarchyQuery, FileRecord, Page};
 
 pub const EXPLORER_PAGE_SIZE: u64 = 50;
 pub const MAX_CURSOR_HISTORY: usize = 64;

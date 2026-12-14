@@ -1,9 +1,9 @@
 [package]
-name = "postmortem-telegram-artifacts"
+name = "martyrdom-telegram-artifacts"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 publish = false
 
 [dependencies]
-postmortem-chat-forensics = { path = "../../crates/postmortem-chat-forensics" }
+martyrdom-chat-forensics = { path = "../../crates/martyrdom-chat-forensics" }

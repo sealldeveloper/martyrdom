@@ -38,7 +38,7 @@ pub fn plan_recovery(
     let digest = digest_request(request)?;
     let output_relative_path = output_name(&digest, &request.record.name);
     Ok(RecoveryPlan {
-        contract: "postmortem.deleted-file-recovery-plan/v1".into(),
+        contract: "martyrdom.deleted-file-recovery-plan/v1".into(),
         candidate_digest: digest,
         source_object_id: request.record.source_object_id.clone(),
         filesystem_id: request.record.filesystem_id.clone(),

@@ -1,6 +1,6 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/document.metadata.schema.json",
+  "$id": "https://martyrdom.local/schemas/document.metadata.schema.json",
   "title": "Document metadata artifact attributes",
   "type": "object",
   "required": ["format", "metadata", "raw_timestamps", "has_macros_or_active_content", "has_embedded_objects"],

@@ -1,5 +1,5 @@
 use std::{path::PathBuf,sync::{Arc,atomic::AtomicBool}};
-use postmortem_android_activity::{CollectingSink,InputMessage,ParseConfig,parse_input};
+use martyrdom_android_activity::{CollectingSink,InputMessage,ParseConfig,parse_input};
 use serde_json::{Map,Value};
 
 fn parse(name:&str,source:&str)->CollectingSink{let mut metadata=Map::new();metadata.insert("source_path".into(),Value::String(source.into()));let input=InputMessage{input_id:name.into(),object_id:None,staged_path:PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures").join(name),companions:vec![],metadata};let mut sink=CollectingSink::default();parse_input(&input,ParseConfig::default(),Arc::new(AtomicBool::new(false)),&mut sink).unwrap();sink}

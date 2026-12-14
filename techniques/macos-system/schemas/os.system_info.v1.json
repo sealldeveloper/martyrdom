@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/os.system_info/v1.json",
-  "title": "Postmortem macOS os.system_info artifact v1",
+  "$id": "https://martyrdom.local/schemas/os.system_info/v1.json",
+  "title": "Martyrdom macOS os.system_info artifact v1",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -57,7 +57,7 @@
         },
         "sourceObjectId": {},
         "parser": {
-          "const": "org.postmortem.macos.system"
+          "const": "org.martyrdom.macos.system"
         },
         "parserVersion": {
           "type": "string",

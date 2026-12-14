@@ -5,7 +5,7 @@ use std::{
     sync::Arc,
 };
 
-use postmortem_outbox::{CommitCoordinator, RunConsistency};
+use martyrdom_outbox::{CommitCoordinator, RunConsistency};
 
 use crate::{
     analytics::{DuckDbAnalyticsStore, DynAnalyticsStore, OutboxAnalyticsAdapter},
@@ -94,7 +94,7 @@ impl AppState {
         let technique_roots = config.technique_roots();
         if technique_roots.is_empty() {
             return Err(AppError::Internal(
-                "no technique root is configured; set POSTMORTEM_TECHNIQUE_ROOT or POSTMORTEM_TECHNIQUE_DEV_ROOT".into(),
+                "no technique root is configured; set MARTYRDOM_TECHNIQUE_ROOT or MARTYRDOM_TECHNIQUE_DEV_ROOT".into(),
             ));
         }
         let techniques = Arc::new(TechniqueCatalog::discover(&technique_roots)?);
@@ -148,7 +148,7 @@ fn acquire_instance_locks(config: &Config) -> AppResult<Vec<File>> {
     let control_db = normalize_storage_path(&config.control_db)?;
     let analytics_db = normalize_storage_path(&config.analytics_db)?;
     let candidates = [
-        data_dir.join(".postmortem.lock"),
+        data_dir.join(".martyrdom.lock"),
         database_lock_path(&control_db),
         database_lock_path(&analytics_db),
     ];
@@ -182,7 +182,7 @@ fn reconcile_file_batch_outbox(
     analytics: &DynAnalyticsStore,
     control_path: &Path,
 ) -> AppResult<()> {
-    let outbox_control = postmortem_outbox::ControlStore::new(control_path);
+    let outbox_control = martyrdom_outbox::ControlStore::new(control_path);
     outbox_control
         .initialize()
         .map_err(|error| AppError::Internal(format!("transactional outbox: {error}")))?;

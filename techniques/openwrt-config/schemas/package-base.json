@@ -15,7 +15,7 @@
       }
     },
     "provenance":{"type":"object","additionalProperties":false,"required":["source","parser","parserVersion","byteOffset","byteLength","startLine","endLine","sourceSha256","format","schemaVersion"],
-      "properties":{"parserVersion":{"const":"postmortem-openwrt-config/1"},"schemaVersion":{"const":"1"},"source":{"type":"string","maxLength":4096},"parser":{"const":"org.postmortem.linux.openwrt"},"format":{"const":"openwrt_opkg_status"},"sourceSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"byteOffset":{"type":"integer","minimum":0},"byteLength":{"type":"integer","minimum":1},"startLine":{"type":"integer","minimum":1},"endLine":{"type":"integer","minimum":1}}
+      "properties":{"parserVersion":{"const":"martyrdom-openwrt-config/1"},"schemaVersion":{"const":"1"},"source":{"type":"string","maxLength":4096},"parser":{"const":"org.martyrdom.linux.openwrt"},"format":{"const":"openwrt_opkg_status"},"sourceSha256":{"type":"string","pattern":"^[a-f0-9]{64}$"},"byteOffset":{"type":"integer","minimum":0},"byteLength":{"type":"integer","minimum":1},"startLine":{"type":"integer","minimum":1},"endLine":{"type":"integer","minimum":1}}
     }
   }
 }

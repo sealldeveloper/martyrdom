@@ -5,7 +5,7 @@
 //! is the only validation boundary. In particular, a detached source may have
 //! indexed original-file hints without any original evidence bytes.
 
-use postmortem_registry_view::{DecimalU64, EvidenceAllocation, HiveKind, HiveLocator};
+use martyrdom_registry_view::{DecimalU64, EvidenceAllocation, HiveKind, HiveLocator};
 use serde::Serialize;
 
 use crate::{

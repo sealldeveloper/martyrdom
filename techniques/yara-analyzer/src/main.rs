@@ -8,13 +8,13 @@ use std::{
     thread,
 };
 
-use postmortem_yara_analyzer::{
+use martyrdom_yara_analyzer::{
     Analyzer, Artifact, ArtifactSink, InputMessage, PLUGIN_VERSION, PluginError, Warning,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const PROTOCOL: &str = "postmortem.plugin/v1";
+const PROTOCOL: &str = "martyrdom.plugin/v1";
 const MAX_OUTPUT_BYTES: u64 = 128 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
@@ -49,7 +49,7 @@ enum Inbound {
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("postmortem-yara-analyzer: {error}");
+        eprintln!("martyrdom-yara-analyzer: {error}");
         std::process::exit(1);
     }
 }
@@ -91,7 +91,7 @@ fn run() -> Result<(), PluginError> {
                             "type":"ready",
                             "plugin_version":PLUGIN_VERSION,
                             "engine":"YARA-X",
-                            "engine_version":postmortem_yara_analyzer::ENGINE_VERSION,
+                            "engine_version":martyrdom_yara_analyzer::ENGINE_VERSION,
                             "network":false,
                             "rule_summary":compiled.summary()
                         }))?;

@@ -8,14 +8,14 @@ use std::{
     thread,
 };
 
-use postmortem_extension_mismatch::{
+use martyrdom_extension_mismatch::{
     Artifact, ArtifactSink, InputMessage, PLUGIN_VERSION, ParseConfig, PluginError, Warning,
     analyze_input,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-const PROTOCOL: &str = "postmortem.plugin/v1";
+const PROTOCOL: &str = "martyrdom.plugin/v1";
 const MAX_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
 
 #[derive(Debug, Deserialize)]
@@ -50,7 +50,7 @@ enum Inbound {
 
 fn main() {
     if let Err(error) = run() {
-        eprintln!("postmortem-extension-mismatch: {error}");
+        eprintln!("martyrdom-extension-mismatch: {error}");
         std::process::exit(1);
     }
 }

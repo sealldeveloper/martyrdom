@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, HashSet};
 
 use eframe::egui::{self, Color32, RichText};
-use postmortem_api::models::{ArtifactQuery, FileQuery, WebArtifactProfile, WebArtifactTree};
+use martyrdom_api::models::{ArtifactQuery, FileQuery, WebArtifactProfile, WebArtifactTree};
 
 const MAX_SOURCES: usize = 1_024;
 const MAX_PROFILES: usize = 1_024;
@@ -787,7 +787,7 @@ fn tree_header(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use postmortem_api::models::WebArtifactCategory;
+    use martyrdom_api::models::WebArtifactCategory;
 
     fn profile(source: &str, id: &str, path: &str) -> WebArtifactProfile {
         WebArtifactProfile {

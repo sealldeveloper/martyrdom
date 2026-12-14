@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-hash-lookup"
+name = "martyrdom-hash-lookup"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Streaming file hashing and hash-set lookup technique for Postmortem"
+description = "Streaming file hashing and hash-set lookup technique for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_hash_lookup"
+name = "martyrdom_hash_lookup"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-hash-lookup"
+name = "martyrdom-hash-lookup"
 path = "src/main.rs"
 
 [dependencies]

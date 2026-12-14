@@ -3,8 +3,8 @@ use serde_json::Value;
 #[test]
 fn manifest_is_path_aware_and_contract_matches() {
     let manifest: Value = serde_json::from_str(include_str!("../technique.json")).unwrap();
-    assert_eq!(manifest["protocol"], "postmortem.plugin/v1");
-    assert_eq!(manifest["id"], "org.postmortem.mail.clients");
+    assert_eq!(manifest["protocol"], "martyrdom.plugin/v1");
+    assert_eq!(manifest["id"], "org.martyrdom.mail.clients");
     assert_eq!(manifest["network"], false);
     let outputs = manifest["outputs"].as_array().unwrap();
     let contract: Value =

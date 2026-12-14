@@ -11,7 +11,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use chrono::{DateTime, SecondsFormat, Utc};
 use duckdb::{Connection, params, params_from_iter, types::Value as DuckValue};
-use postmortem_accounts::{
+use martyrdom_accounts::{
     AccountAttribute, AccountCredential, AccountCredentialSummary, AccountDetails,
     AccountIdentifier, AccountInstance, AccountStatus, AccountSummary as AccountRecordSummary,
     AccountType, AssociatedObject, AssociationKind, AttributeValue, CredentialSecretDescriptor,
@@ -20,7 +20,7 @@ use postmortem_accounts::{
     InstanceType, OpaqueCursor, ProvenanceSourceKind, Realm, RealmScope, ScopeConfidence,
     SourceLocator,
 };
-use postmortem_source_summary::{
+use martyrdom_source_summary::{
     AccountBucket, AccountSummary, BoundedFacet, BrowserCategoryBucket, BrowserFamilySummary,
     Confidence, DataSourceSummarySnapshot, DecimalCount, FileCounts, FileSystemSummary,
     FileTypeBucket, IngestModuleSummary, ModuleState, NavigationTarget, NotableResultSummary,
@@ -66,17 +66,17 @@ const CURSOR_VERSION: u8 = 1;
 pub(crate) const CURRENT_VISIBLE_ARTIFACT_PREDICATE: &str = r#"
 COALESCE(artifacts.is_current,TRUE)=TRUE AND NOT (
     artifacts.artifact_type='os.installed_application'
-    AND COALESCE(artifacts.technique_id,artifacts.parser_id,'')='org.postmortem.recent-activity'
+    AND COALESCE(artifacts.technique_id,artifacts.parser_id,'')='org.martyrdom.recent-activity'
     AND COALESCE(artifacts.file_id,'')<>''
     AND (artifacts.case_id, artifacts.data_source_id, artifacts.file_id) IN (
         SELECT (dedicated.case_id, dedicated.data_source_id, dedicated.file_id) FROM artifacts dedicated
         WHERE COALESCE(dedicated.is_current,TRUE)=TRUE
           AND dedicated.artifact_type='os.installed_application'
-          AND COALESCE(dedicated.technique_id,dedicated.parser_id)='org.postmortem.macos.system'
+          AND COALESCE(dedicated.technique_id,dedicated.parser_id)='org.martyrdom.macos.system'
     )
 ) AND NOT (
     artifacts.artifact_type='os.usb_device'
-    AND COALESCE(artifacts.technique_id,artifacts.parser_id)='org.postmortem.recent-activity'
+    AND COALESCE(artifacts.technique_id,artifacts.parser_id)='org.martyrdom.recent-activity'
     AND COALESCE(json_extract_string(artifacts.details_json,'$.attributes.device_class'),'')<>''
     AND COALESCE(json_extract_string(artifacts.details_json,'$.attributes.device_instance_id'),'')<>''
     AND EXISTS (
@@ -85,7 +85,7 @@ COALESCE(artifacts.is_current,TRUE)=TRUE AND NOT (
           AND dedicated.data_source_id=artifacts.data_source_id
           AND COALESCE(dedicated.is_current,TRUE)=TRUE
           AND dedicated.artifact_type='os.usb_device'
-          AND COALESCE(dedicated.technique_id,dedicated.parser_id)='org.postmortem.windows.devices'
+          AND COALESCE(dedicated.technique_id,dedicated.parser_id)='org.martyrdom.windows.devices'
           AND upper(trim(COALESCE(json_extract_string(dedicated.details_json,'$.attributes.device_class'),'')))=
               upper(trim(COALESCE(json_extract_string(artifacts.details_json,'$.attributes.device_class'),'')))
           AND upper(trim(COALESCE(json_extract_string(dedicated.details_json,'$.attributes.device_instance_id'),'')))=
@@ -238,7 +238,7 @@ pub fn search_accounts(
         let after = (cursor.after_key, cursor.after_id);
         accounts.retain(|account| account_sort_key(account) > after.clone());
     }
-    let limit = query.limit.clamp(1, postmortem_accounts::MAX_PAGE_LIMIT) as usize;
+    let limit = query.limit.clamp(1, martyrdom_accounts::MAX_PAGE_LIMIT) as usize;
     let has_more = accounts.len() > limit;
     accounts.truncate(limit);
     let next_cursor = if has_more {
@@ -388,7 +388,7 @@ pub fn list_account_attributes(
                 > (cursor.after_key.clone(), cursor.after_id.clone())
         });
     }
-    let limit = query.limit.clamp(1, postmortem_accounts::MAX_PAGE_LIMIT) as usize;
+    let limit = query.limit.clamp(1, martyrdom_accounts::MAX_PAGE_LIMIT) as usize;
     let has_more = attributes.len() > limit;
     attributes.truncate(limit);
     let next_cursor = if has_more {
@@ -532,7 +532,7 @@ pub fn list_account_associations(
         let after_id = cursor.after_id;
         associations.retain(|association| association.id > after_id);
     }
-    let limit = query.limit.clamp(1, postmortem_accounts::MAX_PAGE_LIMIT) as usize;
+    let limit = query.limit.clamp(1, martyrdom_accounts::MAX_PAGE_LIMIT) as usize;
     let has_more = associations.len() > limit;
     associations.truncate(limit);
     let next_cursor = if has_more {
@@ -698,7 +698,7 @@ pub fn list_account_credentials(
         let cursor = decode_cursor(encoded, &scope)?;
         credentials.retain(|credential| credential.id > cursor.after_id);
     }
-    let limit = query.limit.clamp(1, postmortem_accounts::MAX_PAGE_LIMIT) as usize;
+    let limit = query.limit.clamp(1, martyrdom_accounts::MAX_PAGE_LIMIT) as usize;
     let has_more = credentials.len() > limit;
     credentials.truncate(limit);
     let next_cursor = if has_more {
@@ -851,8 +851,8 @@ pub fn build_source_summary(
     facet_limit: u16,
 ) -> AppResult<DataSourceSummarySnapshot> {
     let limit = facet_limit.clamp(
-        postmortem_source_summary::MIN_FACET_LIMIT,
-        postmortem_source_summary::MAX_FACET_LIMIT,
+        martyrdom_source_summary::MIN_FACET_LIMIT,
+        martyrdom_source_summary::MAX_FACET_LIMIT,
     );
     connection.execute_batch("BEGIN TRANSACTION")?;
     let result = build_source_summary_inner(connection, case_id, source, runs, limit);
@@ -2943,7 +2943,7 @@ mod tests {
                         artifact_type,
                         format!("/{source_id}/SAM"),
                         details.to_string(),
-                        "org.postmortem.windows.account-secrets",
+                        "org.martyrdom.windows.account-secrets",
                         "0.1.0",
                         current
                     ],

@@ -21,7 +21,7 @@ coverage/
 target/
 
 # Runtime case data
-.postmortem/
+.martyrdom/
 cases/
 workspaces/
 *.sqlite

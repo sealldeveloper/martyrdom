@@ -2,7 +2,7 @@ use std::{io::{self, BufRead, BufReader, BufWriter, Read, Write}, path::PathBuf,
     sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc}, thread};
 use serde::Deserialize;
 use serde_json::{Value, json};
-use postmortem_windows_wifi::{audit_file_limited, MAX_BYTES};
+use martyrdom_windows_wifi::{audit_file_limited, MAX_BYTES};
 
 const OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 const FRAME_LIMIT: u64 = 64 * 1024;
@@ -42,7 +42,7 @@ fn config_limit(config: &Value) -> Option<usize> {
 }
 
 fn main() {
-    if run().is_err() { eprintln!("postmortem-windows-wifi: bounded worker failed"); std::process::exit(1); }
+    if run().is_err() { eprintln!("martyrdom-windows-wifi: bounded worker failed"); std::process::exit(1); }
 }
 fn run() -> io::Result<()> {
     let cancelled = Arc::new(AtomicBool::new(false));
@@ -78,7 +78,7 @@ fn run() -> io::Result<()> {
         match inbound {
             Inbound::Command(Command::Start { protocol, run_id: _, config }) => {
                 let limit = config_limit(&config);
-                started = protocol == "postmortem.plugin/v1" && limit.is_some();
+                started = protocol == "martyrdom.plugin/v1" && limit.is_some();
                 if started {
                     input_limit = limit.expect("validated input limit");
                     // Cancellation can arrive on the reader thread before start

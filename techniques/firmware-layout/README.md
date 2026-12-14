@@ -1,6 +1,6 @@
 # Firmware layout characterization
 
-`org.postmortem.firmware.layout` is a bounded, file-mode Postmortem worker that characterizes firmware images and embedded storage signatures without extracting or executing content.
+`org.martyrdom.firmware.layout` is a bounded, file-mode Martyrdom worker that characterizes firmware images and embedded storage signatures without extracting or executing content.
 
 ## Evidence emitted
 

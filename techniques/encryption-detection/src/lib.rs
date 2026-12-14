@@ -1,4 +1,4 @@
-//! Read-only, bounded encryption detection for Postmortem.
+//! Read-only, bounded encryption detection for Martyrdom.
 //!
 //! Structural signatures and format markers produce `detected` results. Shannon
 //! entropy produces only `suspected` results because compression, packing,

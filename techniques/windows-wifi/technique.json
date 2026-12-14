@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.windows.wifi",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.wifi",
   "name": "Windows Wi-Fi profile metadata",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-windows-wifi"],
+  "executable": ["martyrdom-windows-wifi"],
   "mode": "file",
   "selectors": [
     {"extension":"xml", "pathContains":"/Microsoft/Wlansvc/Profiles/Interfaces/", "caseSensitive":false, "maximumBytes":1048576}

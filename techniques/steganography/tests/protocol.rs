@@ -2,7 +2,7 @@ use serde_json::{Value, json};
 use std::{fs, io::Write, process::{Command, Stdio}};
 
 fn run(commands: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-steganography"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-steganography"))
         .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     for command in commands { writeln!(stdin, "{command}").unwrap(); }
@@ -27,7 +27,7 @@ fn oversized_file_is_skipped_then_indicators_retain_source_not_payload() {
     file.write_all(&[42;1024]).unwrap();
     drop(file);
     let frames = run(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"test"}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"test"}),
         json!({"type":"input","input_id":"large","staged_path":big}),
         json!({"type":"input","input_id":"small","object_id":23,"staged_path":path,"metadata":{"source_path":"original.png"}}),
         json!({"type":"finish"}),

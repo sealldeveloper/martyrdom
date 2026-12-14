@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.plaso",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.plaso",
   "name": "Plaso timeline adapter",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-plaso"],
+  "executable": ["martyrdom-plaso"],
   "mode": "data-source",
   "selectors": [
     { "extension": "E01", "caseSensitive": false, "maximumBytes": 17592186044416 },

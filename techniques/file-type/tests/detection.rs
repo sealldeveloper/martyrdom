@@ -1,6 +1,6 @@
 use std::sync::{Arc, atomic::AtomicBool};
 
-use postmortem_file_type::{
+use martyrdom_file_type::{
     CollectingSink, InputMessage, ParseConfig, PluginError, detect_type, parse_input,
 };
 use serde_json::{Map, Value, json};

@@ -5,7 +5,7 @@ use axum::{
     http::{Request, StatusCode},
 };
 use http_body_util::BodyExt;
-use postmortem_api::{
+use martyrdom_api::{
     AppState, Config,
     control::now,
     models::{ArtifactBatch, ArtifactRecord, CaseRecord, DataSourceRecord, FileBatch, FileRecord},
@@ -82,7 +82,7 @@ async fn case_and_directory_ingest_round_trip() {
             .unwrap()
             .iter()
             .any(|technique| {
-                technique["id"] == "org.postmortem.browser.chromium"
+                technique["id"] == "org.martyrdom.browser.chromium"
                     && technique["enabledByDefault"] == true
                     && technique["supportedSourceKinds"]
                         .as_array()
@@ -92,18 +92,18 @@ async fn case_and_directory_ingest_round_trip() {
             })
     );
     for id in [
-        "org.postmortem.browser.extensions",
-        "org.postmortem.browser.state",
-        "org.postmortem.recent-activity",
-        "org.postmortem.windows.accounts",
-        "org.postmortem.windows.prefetch",
-        "org.postmortem.windows.shell",
-        "org.postmortem.windows.event-logs",
-        "org.postmortem.windows.execution",
-        "org.postmortem.windows.usage",
-        "org.postmortem.windows.mft",
-        "org.postmortem.windows.usn",
-        "org.postmortem.windows.recycle-bin",
+        "org.martyrdom.browser.extensions",
+        "org.martyrdom.browser.state",
+        "org.martyrdom.recent-activity",
+        "org.martyrdom.windows.accounts",
+        "org.martyrdom.windows.prefetch",
+        "org.martyrdom.windows.shell",
+        "org.martyrdom.windows.event-logs",
+        "org.martyrdom.windows.execution",
+        "org.martyrdom.windows.usage",
+        "org.martyrdom.windows.mft",
+        "org.martyrdom.windows.usn",
+        "org.martyrdom.windows.recycle-bin",
     ] {
         assert!(
             techniques["techniques"]
@@ -114,10 +114,10 @@ async fn case_and_directory_ingest_round_trip() {
         );
     }
     for id in [
-        "org.postmortem.browser.cache",
-        "org.postmortem.browser.storage",
-        "org.postmortem.file.type",
-        "org.postmortem.hash.lookup",
+        "org.martyrdom.browser.cache",
+        "org.martyrdom.browser.storage",
+        "org.martyrdom.file.type",
+        "org.martyrdom.hash.lookup",
     ] {
         assert!(
             techniques["techniques"]
@@ -133,7 +133,7 @@ async fn case_and_directory_ingest_round_trip() {
             .unwrap()
             .iter()
             .any(|technique| {
-                technique["id"] == "org.postmortem.plaso"
+                technique["id"] == "org.martyrdom.plaso"
                     && technique["enabledByDefault"] == false
                     && technique["supportedSourceKinds"] == json!(["disk-image"])
             })
@@ -273,13 +273,13 @@ async fn case_and_directory_ingest_round_trip() {
     let selected = source["techniqueIds"].as_array().unwrap();
     assert!(selected.len() >= 9);
     for id in [
-        "org.postmortem.browser.chromium",
-        "org.postmortem.browser.firefox",
-        "org.postmortem.browser.safari",
-        "org.postmortem.recent-activity",
-        "org.postmortem.windows.accounts",
-        "org.postmortem.windows.prefetch",
-        "org.postmortem.windows.shell",
+        "org.martyrdom.browser.chromium",
+        "org.martyrdom.browser.firefox",
+        "org.martyrdom.browser.safari",
+        "org.martyrdom.recent-activity",
+        "org.martyrdom.windows.accounts",
+        "org.martyrdom.windows.prefetch",
+        "org.martyrdom.windows.shell",
     ] {
         assert!(selected.iter().any(|value| value == id), "missing {id}");
     }
@@ -473,7 +473,7 @@ async fn data_source_mode_is_terminally_skipped_without_file_scheduling() {
                 json!({
                     "path":evidence,
                     "kind":"directory",
-                    "techniqueIds":["org.postmortem.data-source.integrity"]
+                    "techniqueIds":["org.martyrdom.data-source.integrity"]
                 })
                 .to_string(),
             ))
@@ -756,7 +756,7 @@ async fn selected_directory_technique_runs_and_commits_normalized_artifacts() {
     }
     let technique_bin = temp.path().join("technique-bin");
     std::fs::create_dir(&technique_bin).unwrap();
-    let worker = technique_bin.join("postmortem-browser-chromium");
+    let worker = technique_bin.join("martyrdom-browser-chromium");
     std::fs::write(
         &worker,
         r##"#!/bin/sh
@@ -767,7 +767,7 @@ while IFS= read -r line; do
       ;;
     *'"type":"input"'*)
       input_id=$(printf '%s' "$line" | sed -n 's/.*"input_id":"\([^"]*\)".*/\1/p')
-      printf '{"type":"artifact","input_id":"%s","artifact":{"type":"web.history","category":"data","timestamp":"2026-01-01T00:00:00Z","attributes":{"url":"https://example.test/path","title":"Fixture visit"},"provenance":{"source":"plugin-divergent","table":"visits","rowid":1,"parser":"org.postmortem.browser.chromium","parser_version":"0.1.0"},"sensitivity":"normal"}}\n' "$input_id"
+      printf '{"type":"artifact","input_id":"%s","artifact":{"type":"web.history","category":"data","timestamp":"2026-01-01T00:00:00Z","attributes":{"url":"https://example.test/path","title":"Fixture visit"},"provenance":{"source":"plugin-divergent","table":"visits","rowid":1,"parser":"org.martyrdom.browser.chromium","parser_version":"0.1.0"},"sensitivity":"normal"}}\n' "$input_id"
       printf '{"type":"complete","input_id":"%s","stats":{"artifacts":1,"warnings":0}}\n' "$input_id"
       ;;
     *'"type":"finish"'*) exit 0 ;;
@@ -866,7 +866,7 @@ done
             ))
             .header("content-type", "application/json")
             .body(Body::from(
-                json!({"techniqueIds":["org.postmortem.browser.chromium"]}).to_string(),
+                json!({"techniqueIds":["org.martyrdom.browser.chromium"]}).to_string(),
             ))
             .unwrap(),
     )
@@ -876,7 +876,7 @@ done
     assert_eq!(analysis["techniqueRuns"].as_array().unwrap().len(), 1);
     assert_eq!(
         analysis["techniqueRuns"][0]["techniqueId"],
-        "org.postmortem.browser.chromium"
+        "org.martyrdom.browser.chromium"
     );
 
     let analysis_job_id = analysis["job"]["id"].as_str().unwrap();
@@ -942,7 +942,7 @@ done
     assert_eq!(artifacts["items"][0]["provenance"]["sourcePath"], "History");
     assert_eq!(
         artifacts["items"][0]["parserId"],
-        "org.postmortem.browser.chromium"
+        "org.martyrdom.browser.chromium"
     );
 }
 
@@ -975,7 +975,7 @@ async fn existing_disk_image_analysis_extracts_inputs_and_sqlite_companions() {
 
     let technique_bin = temp.path().join("technique-bin");
     std::fs::create_dir(&technique_bin).unwrap();
-    let worker = technique_bin.join("postmortem-browser-chromium");
+    let worker = technique_bin.join("martyrdom-browser-chromium");
     std::fs::write(
         &worker,
         format!(
@@ -990,7 +990,7 @@ while IFS= read -r line; do
       cmp -- "$staged_path" "{}" || exit 7
       case "$line" in *History-wal*) ;; *) exit 8 ;; esac
       input_id=$(printf '%s' "$line" | sed -n 's/.*"input_id":"\([^"]*\)".*/\1/p')
-      printf '{{"type":"artifact","input_id":"%s","artifact":{{"type":"web.history","category":"data","timestamp":"2026-01-01T00:00:00Z","attributes":{{"url":"https://image.example.test/","title":"Image fixture visit"}},"provenance":{{"source":"History","table":"visits","rowid":1,"parser":"org.postmortem.browser.chromium","parser_version":"0.1.0"}},"sensitivity":"normal"}}}}\n' "$input_id"
+      printf '{{"type":"artifact","input_id":"%s","artifact":{{"type":"web.history","category":"data","timestamp":"2026-01-01T00:00:00Z","attributes":{{"url":"https://image.example.test/","title":"Image fixture visit"}},"provenance":{{"source":"History","table":"visits","rowid":1,"parser":"org.martyrdom.browser.chromium","parser_version":"0.1.0"}},"sensitivity":"normal"}}}}\n' "$input_id"
       printf '{{"type":"complete","input_id":"%s","stats":{{"artifacts":1,"warnings":0}}}}\n' "$input_id"
       ;;
     *'"type":"finish"'*) exit 0 ;;
@@ -1164,7 +1164,7 @@ done
             ))
             .header("content-type", "application/json")
             .body(Body::from(
-                json!({"techniqueIds":["org.postmortem.browser.chromium"]}).to_string(),
+                json!({"techniqueIds":["org.martyrdom.browser.chromium"]}).to_string(),
             ))
             .unwrap(),
     )
@@ -1272,7 +1272,7 @@ async fn image_analysis_discovers_and_stages_exact_ntfs_usn_named_stream() {
 
     let technique_bin = temp.path().join("technique-bin");
     std::fs::create_dir(&technique_bin).unwrap();
-    let worker = technique_bin.join("postmortem-windows-usn");
+    let worker = technique_bin.join("martyrdom-windows-usn");
     std::fs::write(
         &worker,
         format!(
@@ -1287,7 +1287,7 @@ while IFS= read -r line; do
       cmp -- "$staged_path" "{}" || exit 7
       case "$staged_path" in */UsnJrnl-J.bin) ;; *) exit 8 ;; esac
       input_id=$(printf '%s' "$line" | sed -n 's/.*"input_id":"\([^"]*\)".*/\1/p')
-      printf '{{"type":"artifact","input_id":"%s","artifact":{{"type":"fs.usn_record","category":"data","attributes":{{"name":"fixture.txt","sourcePath":"$Extend/$UsnJrnl:$J"}},"provenance":{{"source":"$UsnJrnl:$J","parser":"org.postmortem.windows.usn","parser_version":"0.1.0"}},"sensitivity":"normal"}}}}\n' "$input_id"
+      printf '{{"type":"artifact","input_id":"%s","artifact":{{"type":"fs.usn_record","category":"data","attributes":{{"name":"fixture.txt","sourcePath":"$Extend/$UsnJrnl:$J"}},"provenance":{{"source":"$UsnJrnl:$J","parser":"org.martyrdom.windows.usn","parser_version":"0.1.0"}},"sensitivity":"normal"}}}}\n' "$input_id"
       printf '{{"type":"complete","input_id":"%s","stats":{{"artifacts":1,"warnings":0}}}}\n' "$input_id"
       ;;
     *'"type":"finish"'*) exit 0 ;;
@@ -1377,7 +1377,7 @@ done
             ))
             .header("content-type", "application/json")
             .body(Body::from(
-                json!({"techniqueIds":["org.postmortem.windows.usn"]}).to_string(),
+                json!({"techniqueIds":["org.martyrdom.windows.usn"]}).to_string(),
             ))
             .unwrap(),
     )
@@ -1432,7 +1432,7 @@ done
     let catalog = rusqlite::Connection::open(workspace.join("tsk.sqlite")).unwrap();
     let cataloged: (i64, i64, i64, i64) = catalog
         .query_row(
-            "SELECT meta_addr,attr_type,attr_id,size FROM postmortem_ntfs_usn_streams",
+            "SELECT meta_addr,attr_type,attr_id,size FROM martyrdom_ntfs_usn_streams",
             [],
             |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
         )
@@ -1464,8 +1464,8 @@ async fn derived_files_are_imported_visible_and_reingested_downstream() {
     std::fs::write(
         embedded.join("technique.json"),
         serde_json::to_vec(&json!({
-            "protocol":"postmortem.plugin/v1",
-            "id":"org.postmortem.embedded.extraction",
+            "protocol":"martyrdom.plugin/v1",
+            "id":"org.martyrdom.embedded.extraction",
             "name":"Fake embedded",
             "version":"0.1.0",
             "license":"Apache-2.0",
@@ -1482,7 +1482,7 @@ async fn derived_files_are_imported_visible_and_reingested_downstream() {
     std::fs::write(
         downstream.join("technique.json"),
         serde_json::to_vec(&json!({
-            "protocol":"postmortem.plugin/v1",
+            "protocol":"martyrdom.plugin/v1",
             "id":"org.zzz.downstream",
             "name":"Fake downstream",
             "version":"1.0.0",
@@ -1572,7 +1572,7 @@ for line in sys.stdin:
                     "name":"Evidence",
                     "path":evidence,
                     "kind":"directory",
-                    "techniqueIds":["org.postmortem.embedded.extraction","org.zzz.downstream"]
+                    "techniqueIds":["org.martyrdom.embedded.extraction","org.zzz.downstream"]
                 })
                 .to_string(),
             ))
@@ -1601,7 +1601,7 @@ for line in sys.stdin:
         .analytics
         .list_files(
             &case_id,
-            &postmortem_api::models::FileQuery {
+            &martyrdom_api::models::FileQuery {
                 data_source_id: Some(source_id.clone()),
                 allocation: Some("derived".into()),
                 ..Default::default()
@@ -1626,7 +1626,7 @@ for line in sys.stdin:
         .analytics
         .list_artifacts(
             &case_id,
-            &postmortem_api::models::ArtifactQuery {
+            &martyrdom_api::models::ArtifactQuery {
                 artifact_type: Some("analysis.downstream".into()),
                 ..Default::default()
             },
@@ -1680,8 +1680,8 @@ async fn timed_out_derived_worker_is_cancelled_and_partial_output_is_removed() {
     std::fs::write(
         package.join("technique.json"),
         serde_json::to_vec(&json!({
-            "protocol":"postmortem.plugin/v1",
-            "id":"org.postmortem.embedded.extraction",
+            "protocol":"martyrdom.plugin/v1",
+            "id":"org.martyrdom.embedded.extraction",
             "name":"Timeout embedded",
             "version":"0.1.0",
             "license":"Apache-2.0",
@@ -1736,7 +1736,7 @@ for line in sys.stdin:
             .uri(format!("/cases/{case_id}/data-sources"))
             .header("content-type", "application/json")
             .body(Body::from(
-                json!({"path":evidence,"kind":"directory","techniqueIds":["org.postmortem.embedded.extraction"]}).to_string(),
+                json!({"path":evidence,"kind":"directory","techniqueIds":["org.martyrdom.embedded.extraction"]}).to_string(),
             ))
             .unwrap(),
     )
@@ -1747,7 +1747,7 @@ for line in sys.stdin:
     for _ in 0..150 {
         let jobs = inspect.control.list_jobs(&case_id).unwrap();
         if jobs.iter().any(|job| {
-            job.technique_id.as_deref() == Some("org.postmortem.embedded.extraction")
+            job.technique_id.as_deref() == Some("org.martyrdom.embedded.extraction")
                 && job.status == "failed"
         }) {
             failed = true;
@@ -1798,7 +1798,7 @@ async fn windows_account_and_summary_routes_are_source_scoped_and_etagged() {
         status: "ready".into(),
         file_count: 1,
         artifact_count: 2,
-        technique_ids: vec!["org.postmortem.windows.accounts".into()],
+        technique_ids: vec!["org.martyrdom.windows.accounts".into()],
         error: None,
         created_at: timestamp.clone(),
         updated_at: timestamp,
@@ -1862,7 +1862,7 @@ async fn windows_account_and_summary_routes_are_source_scoped_and_etagged() {
                     timestamp: Some("2026-01-01T00:00:00Z".into()),
                     domain: None,
                     details: json!({"attributes":{"id":account_id,"account_type":"user","username":"alice","sid":"S-1-5-21-1-1001","rid":"1001"}}),
-                    parser_id: "org.postmortem.windows.accounts".into(),
+                    parser_id: "org.martyrdom.windows.accounts".into(),
                     parser_version: "0.1.0".into(),
                     provenance: json!({"source":"SAM","sourcePath":"Windows/System32/config/SAM","format":"windows-registry-hive","locator":"registry:SAM\\Domains\\Account\\Users\\000003E9 value Some(\"V\")","sourceObjectId":"9007199254740993"}),
                 },
@@ -1878,7 +1878,7 @@ async fn windows_account_and_summary_routes_are_source_scoped_and_etagged() {
                     timestamp: None,
                     domain: None,
                     details: json!({"attributes":{"platform":"windows","product_name":"Windows 11 Pro","display_version":"24H2","hostname":"WORKSTATION"}}),
-                    parser_id: "org.postmortem.recent-activity".into(),
+                    parser_id: "org.martyrdom.recent-activity".into(),
                     parser_version: "0.1.0".into(),
                     provenance: json!({}),
                 },
@@ -1946,7 +1946,7 @@ async fn windows_account_and_summary_routes_are_source_scoped_and_etagged() {
 
 #[tokio::test]
 async fn analysis_job_actions_are_scoped_idempotent_and_replay_only_safe_plans() {
-    use postmortem_api::models::{AnalysisPlanRecord, JobRecord, ModuleRunRecord};
+    use martyrdom_api::models::{AnalysisPlanRecord, JobRecord, ModuleRunRecord};
 
     let temp = tempdir().unwrap();
     let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
@@ -1988,7 +1988,7 @@ async fn analysis_job_actions_are_scoped_idempotent_and_replay_only_safe_plans()
         .techniques
         .summaries()
         .into_iter()
-        .find(|technique| technique.id == "org.postmortem.file.type")
+        .find(|technique| technique.id == "org.martyrdom.file.type")
         .unwrap();
     let parent = JobRecord {
         id: "analysis-parent".into(),
@@ -2206,7 +2206,7 @@ async fn active_analysis_cancellation_kills_worker_and_cleans_staging() {
     std::fs::write(
         package.join("technique.json"),
         serde_json::to_vec(&json!({
-            "protocol":"postmortem.plugin/v1",
+            "protocol":"martyrdom.plugin/v1",
             "id":"org.zzz.cancel-slow",
             "name":"Slow cancellation fixture",
             "version":"1.0.0",

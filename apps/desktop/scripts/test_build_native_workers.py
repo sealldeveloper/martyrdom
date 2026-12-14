@@ -16,9 +16,9 @@ import build_native_workers as builder
 
 
 TARGETS = {
-    "linux": ("x86_64-unknown-linux-gnu", "postmortem-alpha"),
-    "windows": ("x86_64-pc-windows-msvc", "postmortem-alpha.exe"),
-    "macos": ("aarch64-apple-darwin", "postmortem-alpha"),
+    "linux": ("x86_64-unknown-linux-gnu", "martyrdom-alpha"),
+    "windows": ("x86_64-pc-windows-msvc", "martyrdom-alpha.exe"),
+    "macos": ("aarch64-apple-darwin", "martyrdom-alpha"),
 }
 
 
@@ -60,12 +60,12 @@ class WorkerBuildTests(unittest.TestCase):
     def add(self, name: str, *, explicit=False, identifier=None, program=None):
         package = self.catalog / name
         package.mkdir()
-        program = program or "postmortem-" + name
+        program = program or "martyrdom-" + name
         data = {
-            "protocol": "postmortem.plugin/v1", "id": identifier or "org.postmortem." + name,
+            "protocol": "martyrdom.plugin/v1", "id": identifier or "org.martyrdom." + name,
             "name": name, "version": "0.1.0", "license": "Apache-2.0",
             "executable": [program], "mode": "file", "selectors": [{"extension": "txt"}],
-            "outputs": ["org.postmortem.test.result"], "network": False,
+            "outputs": ["org.martyrdom.test.result"], "network": False,
             "limits": {"memoryMb": 64, "timeoutSeconds": 30, "maxOutputMb": 1},
         }
         (package / "technique.json").write_text(json.dumps(data))
@@ -101,9 +101,9 @@ class WorkerBuildTests(unittest.TestCase):
             worker = output / filename
             worker.write_bytes(fake_platform or native)
             worker.chmod(0o755)
-            if change_source and program == "postmortem-beta":
+            if change_source and program == "martyrdom-beta":
                 (self.catalog / "alpha/Cargo.lock").write_text("changed during build\n")
-            if change_rust_source and program == "postmortem-beta":
+            if change_rust_source and program == "martyrdom-beta":
                 (self.catalog / "alpha/src/main.rs").write_text("fn main() { panic!(\"changed\") }\n")
             return SimpleNamespace(returncode=0)
 
@@ -122,28 +122,31 @@ class WorkerBuildTests(unittest.TestCase):
     def test_release_catalog_maps_unique_programs(self):
         checkout = Path(__file__).resolve(strict=True).parents[3] / "techniques"
         items = builder.inventory(checkout)
-        self.assertEqual(len(items), 75)
+        self.assertEqual(len(items), 77)
         self.assertEqual(len({item["program"] for item in items}), len(items))
         identifiers = {item["id"] for item in items}
         self.assertEqual(len(identifiers), len(items))
-        self.assertIn("org.postmortem.windows.mft", identifiers)
-        self.assertNotIn("org.postmortem.example.metadata", identifiers)
+        self.assertIn("org.martyrdom.windows.mft", identifiers)
+        programs = {item["id"]: item["program"] for item in items}
+        self.assertEqual(programs["org.martyrdom.memory-overview"], "martyrdom-memory-overview")
+        self.assertEqual(programs["org.martyrdom.memory-map"], "martyrdom-memory-map")
+        self.assertNotIn("org.martyrdom.example.metadata", identifiers)
 
     def test_builds_locked_offline_explicit_native_target_and_hashed_output(self):
         report = self.runner()
         self.assertEqual(report["worker_count"], 2)
         self.assertFalse(report["runnable_verified"])
         self.assertFalse(report["releasable"])
-        self.assertIn("POSTMORTEM_TECHNIQUE_BIN_DIR", " ".join(report["runtime_configuration_required"]))
+        self.assertIn("MARTYRDOM_TECHNIQUE_BIN_DIR", " ".join(report["runtime_configuration_required"]))
         self.assertEqual(len(self.commands), 3)
         self.assertTrue(all("--bin" in cmd for cmd, _ in self.commands[1:]))
         self.assertEqual(sorted(item.name for item in self.dest.iterdir()),
-                         ["build-manifest.json", "postmortem-alpha", "postmortem-beta"])
+                         ["build-manifest.json", "martyrdom-alpha", "martyrdom-beta"])
         self.assertEqual(json.loads((self.dest / "build-manifest.json").read_text()), report)
         for worker in report["workers"]:
             self.assertEqual(hashlib.sha256((self.dest / worker["filename"]).read_bytes()).hexdigest(),
                              worker["worker_sha256"])
-            self.assertEqual(hashlib.sha256((self.catalog / worker["program"].removeprefix("postmortem-") /
+            self.assertEqual(hashlib.sha256((self.catalog / worker["program"].removeprefix("martyrdom-") /
                                              "technique.json").read_bytes()).hexdigest(),
                              worker["manifest_sha256"])
 
@@ -153,7 +156,7 @@ class WorkerBuildTests(unittest.TestCase):
                 report = self.runner(platform)
                 suffix = ".exe" if platform == "windows" else ""
                 self.assertEqual(report["platform"], platform)
-                self.assertTrue((self.dest / ("postmortem-alpha" + suffix)).is_file())
+                self.assertTrue((self.dest / ("martyrdom-alpha" + suffix)).is_file())
                 for item in self.dest.iterdir():
                     item.unlink()
                 self.dest.rmdir()
@@ -181,7 +184,7 @@ class WorkerBuildTests(unittest.TestCase):
 
     def test_cargo_failure_or_changed_input_never_publishes(self):
         with self.assertRaisesRegex(builder.BuildError, "exit 42"):
-            self.runner(fail="postmortem-beta")
+            self.runner(fail="martyrdom-beta")
         self.assertFalse(self.dest.exists())
         self.assertEqual(list(self.dest.parent.glob(".workers.build-*")), [])
         with self.assertRaisesRegex(builder.BuildError, "source changed"):
@@ -233,18 +236,18 @@ class WorkerBuildTests(unittest.TestCase):
     def test_duplicate_mapping_and_mismatched_cargo_are_refused(self):
         beta = self.catalog / "beta/technique.json"
         data = json.loads(beta.read_text())
-        data["id"] = "org.postmortem.alpha"
+        data["id"] = "org.martyrdom.alpha"
         beta.write_text(json.dumps(data))
         with self.assertRaisesRegex(builder.BuildError, "duplicate technique"):
             builder.inventory(self.catalog, 2, True)
-        data["id"] = "org.postmortem.beta"
-        data["executable"] = ["postmortem-alpha"]
+        data["id"] = "org.martyrdom.beta"
+        data["executable"] = ["martyrdom-alpha"]
         beta.write_text(json.dumps(data))
         with self.assertRaisesRegex(builder.BuildError, "duplicate/colliding"):
             builder.inventory(self.catalog, 2, True)
-        data["executable"] = ["postmortem-beta"]
+        data["executable"] = ["martyrdom-beta"]
         beta.write_text(json.dumps(data))
-        (self.catalog / "beta/Cargo.toml").write_text('[package]\nname = "postmortem-incorrect"\n')
+        (self.catalog / "beta/Cargo.toml").write_text('[package]\nname = "martyrdom-incorrect"\n')
         with self.assertRaisesRegex(builder.BuildError, "does not match executable"):
             builder.inventory(self.catalog, 2, True)
 

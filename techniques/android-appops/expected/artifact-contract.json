@@ -1,5 +1,5 @@
 {
-  "techniqueId": "org.postmortem.android.appops",
+  "techniqueId": "org.martyrdom.android.appops",
   "version": "0.1.0",
   "outputs": {
     "mobile.permission_access": ["package_name", "op_code", "outcome", "raw_state_attributes", "platform", "source_path"],

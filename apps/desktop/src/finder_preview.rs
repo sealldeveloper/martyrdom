@@ -1,5 +1,5 @@
 //! Finder tree preview. Never forward whole artifacts, decoded free text, or fork data.
-use postmortem_macos_activity::{
+use martyrdom_macos_activity::{
     Artifact, ArtifactSink, ParseConfig, PluginError, Warning, parse_finder_bytes,
 };
 use serde_json::{Value, json};

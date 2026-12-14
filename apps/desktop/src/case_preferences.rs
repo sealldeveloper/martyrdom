@@ -162,7 +162,7 @@ impl Preferences {
                 matches!(
                     filter,
                     "application" | "image" | "audio" | "video" | "text" | "font" | "model"
-                ) || postmortem_api::native::FileTypeGroup::valid_filter(filter)
+                ) || martyrdom_api::native::FileTypeGroup::valid_filter(filter)
             })
             && matches!(
                 self.file_sort_by.as_str(),

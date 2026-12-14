@@ -36,8 +36,8 @@
       "properties":{
         "source":{"type":"string","maxLength":4096},
         "sourceObjectId":{},
-        "parser":{"const":"org.postmortem.windows.wifi"},
-        "parserVersion":{"const":"postmortem-windows-wifi/1"},
+        "parser":{"const":"org.martyrdom.windows.wifi"},
+        "parserVersion":{"const":"martyrdom-windows-wifi/1"},
         "format":{"const":"windows_wlan_profile_xml"},
         "schemaVersion":{"const":"1"},
         "locator":{"const":"WLANProfile"},

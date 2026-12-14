@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.vm.extractor",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.vm.extractor",
   "name": "Virtual machine extractor",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-vm-extractor"],
+  "executable": ["martyrdom-vm-extractor"],
   "mode": "file",
   "selectors": [
     { "extension": "vmx", "caseSensitive": false, "maximumBytes": 8388608 },

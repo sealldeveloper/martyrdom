@@ -12,7 +12,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
 }
 
 fn run_protocol(messages: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-browser-state"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-browser-state"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -41,7 +41,7 @@ fn run_protocol(messages: &[Value]) -> Vec<Value> {
 #[test]
 fn speaks_protocol_and_emits_only_manifested_types() {
     let frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"state-1","config":{"progressInterval":1}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"state-1","config":{"progressInterval":1}}),
         json!({
             "type":"input",
             "input_id":"preferences-1",
@@ -77,7 +77,7 @@ fn speaks_protocol_and_emits_only_manifested_types() {
 #[test]
 fn cancel_before_input_returns_cancelled_completion() {
     let frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"state-cancel","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"state-cancel","config":{}}),
         json!({"type":"cancel"}),
         json!({
             "type":"input",

@@ -1,4 +1,4 @@
-//! Read-only virtual-machine discovery and relationship analysis for Postmortem.
+//! Read-only virtual-machine discovery and relationship analysis for Martyrdom.
 //!
 //! The technique recognizes VMware, VirtualBox, Hyper-V, and QEMU/libvirt
 //! configuration and disk formats. It never mounts or executes a guest. It

@@ -12,7 +12,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
 }
 
 fn run_protocol(messages: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-picture-analyzer"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-picture-analyzer"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -41,7 +41,7 @@ fn run_protocol(messages: &[Value]) -> Vec<Value> {
 #[test]
 fn speaks_jsonl_and_emits_typed_media_and_location_artifacts() {
     let frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"run-1","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"run-1","config":{}}),
         json!({
             "type":"input",
             "input_id":"picture-1",
@@ -66,7 +66,7 @@ fn speaks_jsonl_and_emits_typed_media_and_location_artifacts() {
 #[test]
 fn cancel_before_input_is_recoverable_and_completes_input() {
     let frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"run-cancel","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"run-cancel","config":{}}),
         json!({"type":"cancel"}),
         json!({
             "type":"input",
@@ -90,7 +90,7 @@ fn invalid_start_configuration_is_rejected() {
     let frames = run_protocol(&[
         json!({
             "type":"start",
-            "protocol":"postmortem.plugin/v1",
+            "protocol":"martyrdom.plugin/v1",
             "run_id":"bad-config",
             "config":{"maxInputBytes":0}
         }),

@@ -1,6 +1,6 @@
 # Deleted file recovery
 
-`org.postmortem.filesystem.deleted-recovery` defines the fail-closed core contract for recovering named deleted filesystem records. It does **not** scan raw bytes, carve unallocated space, or open disk images itself.
+`org.martyrdom.filesystem.deleted-recovery` defines the fail-closed core contract for recovering named deleted filesystem records. It does **not** scan raw bytes, carve unallocated space, or open disk images itself.
 
 ## Current integration status
 

@@ -1,4 +1,4 @@
-use postmortem_windows_execution::{CollectingSink, InputMessage, ParseConfig, PluginError, parse_input};
+use martyrdom_windows_execution::{CollectingSink, InputMessage, ParseConfig, PluginError, parse_input};
 use serde_json::json;
 
 fn cache(paths: &[&str]) -> Vec<u8> {

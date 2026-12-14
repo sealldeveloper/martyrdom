@@ -1,7 +1,7 @@
 # Windows Prefetch technique
 
-`org.postmortem.windows.prefetch` is a read-only
-`postmortem.plugin/v1` file technique for Windows Prefetch execution evidence.
+`org.martyrdom.windows.prefetch` is a read-only
+`martyrdom.plugin/v1` file technique for Windows Prefetch execution evidence.
 It emits one `os.prefetch_execution` artifact per valid `.pf` input and marks
 that artifact with `semantic_type: os.program_execution` and
 `evidence_kind: prefetch`, plus common `program`, `platform`, and `run_count`
@@ -66,7 +66,7 @@ and required to match exactly.
 ## Protocol
 
 ```json
-{"type":"start","protocol":"postmortem.plugin/v1","run_id":"run-1","config":{}}
+{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"run-1","config":{}}
 {"type":"input","input_id":"pf-1","staged_path":"/staging/APP.EXE-12345678.pf","metadata":{"source_path":"/Windows/Prefetch/APP.EXE-12345678.pf"}}
 {"type":"finish"}
 ```

@@ -1,6 +1,6 @@
 use std::{path::PathBuf, sync::Arc};
 
-use postmortem_windows_event_logs::{InputMessage, ParseConfig, normalize_record};
+use martyrdom_windows_event_logs::{InputMessage, ParseConfig, normalize_record};
 use serde_json::{Map, Value, json};
 
 fn input() -> InputMessage {

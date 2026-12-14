@@ -343,7 +343,7 @@ pub(crate) fn database_lock_path(database: &Path) -> PathBuf {
         .file_name()
         .map(|value| value.to_string_lossy().into_owned())
         .unwrap_or_else(|| "database".into());
-    database.with_file_name(format!(".{name}.postmortem.lock"))
+    database.with_file_name(format!(".{name}.martyrdom.lock"))
 }
 
 fn validate_source_workspace_separation(config: &Config, source: &Path) -> AppResult<()> {
@@ -379,6 +379,15 @@ pub(crate) fn create_source_command(
     case_id: &str,
     input: CreateDataSource,
 ) -> AppResult<DataSourceRecord> {
+    create_configured_source(state, case_id, input, None)
+}
+
+pub(crate) fn create_configured_source(
+    state: &AppState,
+    case_id: &str,
+    input: CreateDataSource,
+    config: Option<serde_json::Value>,
+) -> AppResult<DataSourceRecord> {
     let case = state
         .control
         .get_case(case_id)?
@@ -398,7 +407,9 @@ pub(crate) fn create_source_command(
     let selected_techniques = state
         .techniques
         .resolve_selection(input.technique_ids.as_deref(), &kind)?;
+    let volatility = crate::ingest::memory::validated_config(&kind, config)?;
     let canonical = match kind.as_str() {
+        "memory-dump" => crate::ingest::memory::validate_path(Path::new(&input.path)),
         "directory" => validate_directory_root(Path::new(&input.path)),
         "disk-image" => validate_disk_image(Path::new(&input.path)).map(|spec| spec.primary),
         _ => Err(AppError::BadRequest(format!(
@@ -491,7 +502,7 @@ pub(crate) fn create_source_command(
         };
         // Source admission is metadata-first. Credential recovery requires a
         // later explicit analysis run and is never enabled implicitly here.
-        let run_config = TechniqueRunConfig::default();
+        let run_config = TechniqueRunConfig::for_source(&definition.manifest.id, &volatility);
         scheduled.push(ScheduledTechnique {
             definition,
             job: technique_job,
@@ -528,9 +539,9 @@ pub(crate) fn create_source_command(
         }
     }
     match source.kind.as_str() {
-        "directory" => state
+        "directory" | "memory-dump" => state
             .ingest
-            .start_directory(source.clone(), job, scheduled)?,
+            .start_logical_source(source.clone(), job, scheduled)?,
         "disk-image" => state
             .ingest
             .start_disk_image(source.clone(), job, scheduled)?,
@@ -547,6 +558,16 @@ pub(crate) fn start_analysis_command(
     case_id: &str,
     source_id: &str,
     input: CreateAnalysisRun,
+) -> AppResult<AnalysisRunResponse> {
+    start_configured_analysis(state, case_id, source_id, input, None)
+}
+
+pub(crate) fn start_configured_analysis(
+    state: &AppState,
+    case_id: &str,
+    source_id: &str,
+    input: CreateAnalysisRun,
+    config: Option<serde_json::Value>,
 ) -> AppResult<AnalysisRunResponse> {
     ensure_analysis_scope(state, case_id, source_id, true)?;
     let source = state
@@ -567,15 +588,16 @@ pub(crate) fn start_analysis_command(
             "analysis run must select at least one compatible technique".into(),
         ));
     }
+    let volatility = crate::ingest::memory::validated_config(&source.kind, config)?;
     let firefox_selected = selected_techniques
         .iter()
-        .any(|definition| definition.manifest.id == "org.postmortem.browser.firefox");
+        .any(|definition| definition.manifest.id == "org.martyrdom.browser.firefox");
     let chromium_selected = selected_techniques
         .iter()
-        .any(|definition| definition.manifest.id == "org.postmortem.browser.chromium");
+        .any(|definition| definition.manifest.id == "org.martyrdom.browser.chromium");
     let electron_selected = selected_techniques
         .iter()
-        .any(|definition| definition.manifest.id == "org.postmortem.chat.electron-secrets");
+        .any(|definition| definition.manifest.id == "org.martyrdom.chat.electron-secrets");
     // Recovered plaintext is persisted as secret case evidence. Keep recovery
     // explicitly opt-in for API clients that omit both the flag and a secret;
     // supplying a decryption secret is itself an explicit recovery request.
@@ -781,12 +803,16 @@ pub(crate) fn start_analysis_command(
                 .into(),
         ));
     }
-    let replayable = firefox_primary_password.is_none()
+    let custom_memory = volatility.contains_key("plugins") || volatility.contains_key("profile");
+    let replayable = !custom_memory && firefox_primary_password.is_none()
         && chromium_safe_storage_password.is_none()
         && chromium_master_key_hex.is_none()
         && electron_safe_storage_password.is_none()
         && electron_master_key_hex.is_none();
     let replay_block_reason = (!replayable).then(|| {
+        if custom_memory {
+            return "Memory inventory settings were not persisted; start a new analysis with the original settings".into();
+        }
         "The original run used ephemeral decryption secrets that were intentionally not persisted"
             .into()
     });
@@ -859,16 +885,16 @@ pub(crate) fn start_analysis_command(
             started_at: None,
             completed_at: None,
         };
-        let run_config = if definition.manifest.id == "org.postmortem.browser.firefox" {
+        let run_config = if definition.manifest.id == "org.martyrdom.browser.firefox" {
             TechniqueRunConfig::firefox(firefox_primary_password.take(), firefox_decrypt_logins)
-        } else if definition.manifest.id == "org.postmortem.browser.chromium" {
+        } else if definition.manifest.id == "org.martyrdom.browser.chromium" {
             TechniqueRunConfig::chromium(
                 chromium_safe_storage_password.take(),
                 chromium_master_key_hex.take(),
                 chromium_decrypt_secrets,
                 chromium_platform.clone(),
             )
-        } else if definition.manifest.id == "org.postmortem.chat.electron-secrets" {
+        } else if definition.manifest.id == "org.martyrdom.chat.electron-secrets" {
             TechniqueRunConfig::electron(
                 electron_safe_storage_password.take(),
                 electron_master_key_hex.take(),
@@ -876,7 +902,7 @@ pub(crate) fn start_analysis_command(
                 electron_platform.clone(),
             )
         } else {
-            TechniqueRunConfig::default()
+            TechniqueRunConfig::for_source(&definition.manifest.id, &volatility)
         };
         scheduled.push(ScheduledTechnique {
             definition,
@@ -1056,13 +1082,13 @@ pub(crate) fn retry_analysis_job_command(
     }
     let firefox_selected = technique_ids
         .iter()
-        .any(|id| id == "org.postmortem.browser.firefox");
+        .any(|id| id == "org.martyrdom.browser.firefox");
     let chromium_selected = technique_ids
         .iter()
-        .any(|id| id == "org.postmortem.browser.chromium");
+        .any(|id| id == "org.martyrdom.browser.chromium");
     let electron_selected = technique_ids
         .iter()
-        .any(|id| id == "org.postmortem.chat.electron-secrets");
+        .any(|id| id == "org.martyrdom.chat.electron-secrets");
     start_analysis_command(
         state,
         case_id,

@@ -1,5 +1,5 @@
 [package]
-name = "postmortem-archive-protection"
+name = "martyrdom-archive-protection"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
@@ -7,11 +7,11 @@ description = "Bounded password-protection detector for ZIP, RAR, and 7-Zip arch
 publish = false
 
 [lib]
-name = "postmortem_archive_protection"
+name = "martyrdom_archive_protection"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-archive-protection"
+name = "martyrdom-archive-protection"
 path = "src/main.rs"
 
 [dependencies]

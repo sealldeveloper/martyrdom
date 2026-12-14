@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
-  "$id": "https://postmortem.local/schemas/analysis.data_source_integrity/v1.json",
-  "title": "Postmortem data source integrity analysis result",
+  "$id": "https://martyrdom.local/schemas/analysis.data_source_integrity/v1.json",
+  "title": "Martyrdom data source integrity analysis result",
   "type": "object",
   "required": ["type", "category", "attributes", "provenance", "sensitivity"],
   "properties": {

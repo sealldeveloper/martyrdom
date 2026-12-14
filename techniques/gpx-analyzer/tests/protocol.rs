@@ -12,7 +12,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
 }
 
 fn run_protocol(messages: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-gpx-analyzer"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-gpx-analyzer"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -41,7 +41,7 @@ fn run_protocol(messages: &[Value]) -> Vec<Value> {
 #[test]
 fn speaks_jsonl_and_emits_autopsy_equivalent_gpx_result_groups() {
     let frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"run-1","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"run-1","config":{}}),
         json!({
             "type":"input",
             "input_id":"gpx-1",
@@ -70,7 +70,7 @@ fn speaks_jsonl_and_emits_autopsy_equivalent_gpx_result_groups() {
 #[test]
 fn cancellation_and_unsafe_xml_are_recoverable_input_errors() {
     let cancelled = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"cancel","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"cancel","config":{}}),
         json!({"type":"cancel"}),
         json!({"type":"input","input_id":"cancelled","staged_path":fixture("sample-1.0.gpx")}),
         json!({"type":"finish"}),
@@ -81,7 +81,7 @@ fn cancellation_and_unsafe_xml_are_recoverable_input_errors() {
     assert_eq!(cancelled.last().unwrap()["type"], "complete");
 
     let unsafe_frames = run_protocol(&[
-        json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"unsafe","config":{}}),
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"unsafe","config":{}}),
         json!({"type":"input","input_id":"unsafe","staged_path":fixture("malicious-doctype.gpx")}),
         json!({"type":"finish"}),
     ]);
@@ -95,7 +95,7 @@ fn invalid_start_configuration_is_rejected() {
     let frames = run_protocol(&[
         json!({
             "type":"start",
-            "protocol":"postmortem.plugin/v1",
+            "protocol":"martyrdom.plugin/v1",
             "run_id":"bad-config",
             "config":{"maxXmlDepth":1}
         }),

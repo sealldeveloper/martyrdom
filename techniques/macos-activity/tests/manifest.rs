@@ -2,8 +2,8 @@ use serde_json::Value;
 #[test]
 fn manifest_is_path_aware_and_exact() {
     let m: Value = serde_json::from_str(include_str!("../technique.json")).unwrap();
-    assert_eq!(m["id"], "org.postmortem.macos.activity");
-    assert_eq!(m["executable"][0], "postmortem-macos-activity");
+    assert_eq!(m["id"], "org.martyrdom.macos.activity");
+    assert_eq!(m["executable"][0], "martyrdom-macos-activity");
     assert_eq!(m["network"], false);
     let selectors = m["selectors"].as_array().unwrap();
     for (key, value) in [
@@ -54,7 +54,7 @@ fn outputs_match_contract_and_versioned_schemas() {
         let schema: Value =
             serde_json::from_slice(&bytes).unwrap_or_else(|e| panic!("{file}: {e}"));
         assert_eq!(schema["title"], t);
-        assert_eq!(schema["$id"], format!("https://postmortem.local/{file}"));
+        assert_eq!(schema["$id"], format!("https://martyrdom.local/{file}"));
         assert_eq!(
             schema["$schema"],
             "https://json-schema.org/draft/2020-12/schema"

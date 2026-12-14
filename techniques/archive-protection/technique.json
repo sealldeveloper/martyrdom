@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.archive.protection",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.archive.protection",
   "name": "Archive password protection",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-archive-protection"],
+  "executable": ["martyrdom-archive-protection"],
   "mode": "file",
   "selectors": [
     {"extension": "zip", "caseSensitive": false, "maximumBytes": 8589934592},

@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.windows.security",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.security",
   "name": "Windows Security Configuration",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-windows-security"],
+  "executable": ["martyrdom-windows-security"],
   "mode": "file",
   "selectors": [
     {"basename":"SYSTEM","pathSuffix":"/Windows/System32/config/SYSTEM","caseSensitive":false,"maximumBytes":1073741824},

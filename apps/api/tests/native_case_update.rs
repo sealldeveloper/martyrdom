@@ -6,7 +6,7 @@ use axum::{
     http::{Method, Request, StatusCode},
 };
 use http_body_util::BodyExt;
-use postmortem_api::{
+use martyrdom_api::{
     AppError, AppState, Config,
     models::{CreateCase, UpdateCase},
     native::NativeCore,

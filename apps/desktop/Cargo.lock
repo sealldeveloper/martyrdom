@@ -2496,11 +2496,11 @@ dependencies = [
  "mail-parser",
  "nom 7.1.3",
  "plist",
- "postmortem-accounts",
- "postmortem-api",
- "postmortem-macos-activity",
- "postmortem-registry-view",
- "postmortem-source-summary",
+ "martyrdom-accounts",
+ "martyrdom-api",
+ "martyrdom-macos-activity",
+ "martyrdom-registry-view",
+ "martyrdom-source-summary",
  "quick-xml 0.41.0",
  "rfd",
  "roxmltree",
@@ -3477,7 +3477,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "postmortem-accounts"
+name = "martyrdom-accounts"
 version = "0.1.0"
 dependencies = [
  "serde",
@@ -3486,7 +3486,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "postmortem-api"
+name = "martyrdom-api"
 version = "0.1.0"
 dependencies = [
  "async-trait",
@@ -3499,13 +3499,13 @@ dependencies = [
  "libc",
  "mime_guess",
  "nom 7.1.3",
- "postmortem-accounts",
- "postmortem-core",
- "postmortem-deleted-file-recovery",
- "postmortem-evidence",
- "postmortem-outbox",
- "postmortem-registry-view",
- "postmortem-source-summary",
+ "martyrdom-accounts",
+ "martyrdom-core",
+ "martyrdom-deleted-file-recovery",
+ "martyrdom-evidence",
+ "martyrdom-outbox",
+ "martyrdom-registry-view",
+ "martyrdom-source-summary",
  "rusqlite",
  "serde",
  "serde_json",
@@ -3519,7 +3519,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "postmortem-core"
+name = "martyrdom-core"
 version = "0.1.0"
 dependencies = [
  "serde",
@@ -3528,7 +3528,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "postmortem-deleted-file-recovery"
+name = "martyrdom-deleted-file-recovery"
 version = "0.1.0"
 dependencies = [
  "hex",
@@ -3539,7 +3539,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "postmortem-evidence"
+name = "martyrdom-evidence"
 version = "0.1.0"
 dependencies = [
  "rustix 1.1.6",
@@ -3549,7 +3549,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "postmortem-macos-activity"
+name = "martyrdom-macos-activity"
 version = "0.1.0"
 dependencies = [
  "chrono",
@@ -3563,7 +3563,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "postmortem-outbox"
+name = "martyrdom-outbox"
 version = "0.1.0"
 dependencies = [
  "blake3",
@@ -3574,7 +3574,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "postmortem-registry-view"
+name = "martyrdom-registry-view"
 version = "0.1.0"
 dependencies = [
  "base64 0.22.1",
@@ -3588,7 +3588,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "postmortem-source-summary"
+name = "martyrdom-source-summary"
 version = "0.1.0"
 dependencies = [
  "serde",

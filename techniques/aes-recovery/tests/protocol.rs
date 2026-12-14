@@ -26,7 +26,7 @@ fn encrypt(plaintext: &[u8]) -> Vec<u8> {
 }
 
 fn run_protocol(messages: &[Value]) -> (Vec<Value>, String) {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-aes-recovery"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-aes-recovery"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -64,7 +64,7 @@ fn protocol_emits_restricted_artifact_and_decrypted_copy_claim_without_secrets()
     let expected = hex::encode(Sha256::digest(plaintext));
     let (frames, stdout) = run_protocol(&[
         json!({
-            "type":"start","protocol":"postmortem.plugin/v1","run_id":"recover-run",
+            "type":"start","protocol":"martyrdom.plugin/v1","run_id":"recover-run",
             "config":{
                 "key":{"encoding":"utf8","value":"0123456789abcdef"},
                 "iv":{"encoding":"utf8","value":"fedcba9876543210"},
@@ -104,7 +104,7 @@ fn invalid_start_config_fails_without_echoing_secret_material() {
     let secret = "this-must-not-be-reflected";
     let (frames, stdout) = run_protocol(&[
         json!({
-            "type":"start","protocol":"postmortem.plugin/v1","run_id":"bad-config",
+            "type":"start","protocol":"martyrdom.plugin/v1","run_id":"bad-config",
             "config":{
                 "key":{"encoding":"hex","value":secret},
                 "iv":{"encoding":"utf8","value":"short"},
@@ -127,7 +127,7 @@ fn cancellation_before_input_emits_no_plaintext_or_claim() {
     fs::create_dir(&output).unwrap();
     let (frames, _) = run_protocol(&[
         json!({
-            "type":"start","protocol":"postmortem.plugin/v1","run_id":"cancel",
+            "type":"start","protocol":"martyrdom.plugin/v1","run_id":"cancel",
             "config":{
                 "key":{"encoding":"utf8","value":"0123456789abcdef"},
                 "iv":{"encoding":"utf8","value":"fedcba9876543210"},
@@ -151,7 +151,7 @@ fn manifest_is_bounded_file_mode_and_explicitly_selected() {
         &fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("technique.json")).unwrap(),
     )
     .unwrap();
-    assert_eq!(manifest["protocol"], "postmortem.plugin/v1");
+    assert_eq!(manifest["protocol"], "martyrdom.plugin/v1");
     assert_eq!(manifest["mode"], "file");
     assert_eq!(manifest["outputs"], json!(["file.decrypted"]));
     assert_eq!(manifest["network"], false);

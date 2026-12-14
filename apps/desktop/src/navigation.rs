@@ -1,6 +1,6 @@
 //! Navigation is based on indexed evidence, never on a filtered results page.
 use super::{Desktop, ResultsTab};
-use postmortem_api::native::NavigationPresence;
+use martyrdom_api::native::NavigationPresence;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Scope {
@@ -65,7 +65,7 @@ impl Navigation {
         }
     }
 
-    pub fn file_types(&self) -> &[postmortem_api::native::FileTypeGroup] {
+    pub fn file_types(&self) -> &[martyrdom_api::native::FileTypeGroup] {
         self.presence
             .as_ref()
             .map_or(&[], |p| p.file_types.as_slice())
@@ -213,7 +213,7 @@ impl Desktop {
             }
         };
         #[cfg(debug_assertions)]
-        if std::env::var_os("POSTMORTEM_NAV_DIAGNOSTICS").is_some() {
+        if std::env::var_os("MARTYRDOM_NAV_DIAGNOSTICS").is_some() {
             eprintln!("Navigation index ready: {presence:?}");
         }
         self.navigation.presence = Some(presence);
@@ -259,7 +259,7 @@ mod tests {
         let mut nav = Navigation {
             presence: Some(NavigationPresence {
                 files: true,
-                file_types: vec![postmortem_api::native::FileTypeGroup {
+                file_types: vec![martyrdom_api::native::FileTypeGroup {
                     label: "Documents",
                     filter: "type:Documents".into(),
                     count: 2,

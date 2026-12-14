@@ -1,6 +1,6 @@
 # Chromium browser profile state technique
 
-`postmortem-browser-state` is a read-only `postmortem.plugin/v1` worker for a deliberately narrow set of high-confidence Chromium-family profile-state records. It does not open evidence paths directly: the Postmortem coordinator stages selected files and supplies their original path as metadata.
+`martyrdom-browser-state` is a read-only `martyrdom.plugin/v1` worker for a deliberately narrow set of high-confidence Chromium-family profile-state records. It does not open evidence paths directly: the Martyrdom coordinator stages selected files and supplies their original path as metadata.
 
 ## Parsed coverage
 
@@ -68,7 +68,7 @@ The manifest always combines an exact basename with a Chromium-family profile-pa
 Input and output are newline-delimited JSON. A minimal run is:
 
 ```json
-{"type":"start","protocol":"postmortem.plugin/v1","run_id":"run-1","config":{}}
+{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"run-1","config":{}}
 {"type":"input","input_id":"preferences-1","staged_path":"/controlled/stage/Preferences","metadata":{"basename":"Preferences","source_path":"Users/alice/AppData/Local/Google/Chrome/User Data/Default/Preferences"}}
 {"type":"finish"}
 ```

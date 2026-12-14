@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-windows-usage"
+name = "martyrdom-windows-usage"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded Windows SRUM and ActivitiesCache parser for Postmortem"
+description = "Bounded Windows SRUM and ActivitiesCache parser for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_windows_usage"
+name = "martyrdom_windows_usage"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-windows-usage"
+name = "martyrdom-windows-usage"
 path = "src/main.rs"
 
 [dependencies]

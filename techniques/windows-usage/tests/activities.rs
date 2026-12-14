@@ -1,6 +1,6 @@
 use std::sync::{Arc, atomic::AtomicBool};
 
-use postmortem_windows_usage::{CollectingSink, InputMessage, ParseConfig, parse_input};
+use martyrdom_windows_usage::{CollectingSink, InputMessage, ParseConfig, parse_input};
 use rusqlite::Connection;
 use serde_json::{Map, json};
 

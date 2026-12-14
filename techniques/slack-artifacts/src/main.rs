@@ -1,4 +1,4 @@
-use postmortem_chat_forensics::{Artifact, Config, Error, Guard, Input, Service, Sink, Stats, VERSION};
+use martyrdom_chat_forensics::{Artifact, Config, Error, Guard, Input, Service, Sink, Stats, VERSION};
 use serde_json::json;
 use std::{fs, io::Read};
 
@@ -6,10 +6,10 @@ use std::{fs, io::Read};
 // our dispatcher so mixed batches retain its cancellation and run budgets.
 mod model {
     pub const MAX_OUTPUT: u64 = 128 * 1024 * 1024;
-    pub const PROTOCOL: &str = "postmortem.plugin/v1";
+    pub const PROTOCOL: &str = "martyrdom.plugin/v1";
 }
 mod protocol {
-    include!("../../../crates/postmortem-chat-forensics/src/protocol.rs");
+    include!("../../../crates/martyrdom-chat-forensics/src/protocol.rs");
 }
 mod installation;
 
@@ -22,7 +22,7 @@ fn main() {
 
 fn parse_input(service: Service, input: &Input, config: Config, guard: Guard, sink: &mut dyn Sink) -> Result<Stats, Error> {
     let Some(kind) = installation::Kind::select(&input.source()) else {
-        return postmortem_chat_forensics::parse_input(service, input, config, guard, sink);
+        return martyrdom_chat_forensics::parse_input(service, input, config, guard, sink);
     };
     guard.check()?;
     let limit = config.max_input_bytes.min(524288);

@@ -1,6 +1,6 @@
 # Windows Security Configuration
 
-`org.postmortem.windows.security` is a read-only, bounded Postmortem technique for Windows security configuration. The release executable is `postmortem-windows-security` and speaks `postmortem.plugin/v1` JSONL.
+`org.martyrdom.windows.security` is a read-only, bounded Martyrdom technique for Windows security configuration. The release executable is `martyrdom-windows-security` and speaks `martyrdom.plugin/v1` JSONL.
 
 ## Evidence and outputs
 

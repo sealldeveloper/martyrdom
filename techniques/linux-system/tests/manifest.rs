@@ -9,8 +9,8 @@ fn manifest_declares_exact_contract_and_guarded_selectors() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(manifest["protocol"], "postmortem.plugin/v1");
-    assert_eq!(manifest["id"], "org.postmortem.linux.system");
+    assert_eq!(manifest["protocol"], "martyrdom.plugin/v1");
+    assert_eq!(manifest["id"], "org.martyrdom.linux.system");
     assert_eq!(manifest["mode"], "file");
     assert_eq!(manifest["network"], false);
     let outputs = manifest["outputs"]

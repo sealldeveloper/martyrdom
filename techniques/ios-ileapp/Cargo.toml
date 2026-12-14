@@ -1,17 +1,17 @@
 [package]
-name = "postmortem-ios-ileapp"
+name = "martyrdom-ios-ileapp"
 version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
-description = "Bounded external iLEAPP iOS forensic adapter for Postmortem"
+description = "Bounded external iLEAPP iOS forensic adapter for Martyrdom"
 publish = false
 
 [lib]
-name = "postmortem_ios_ileapp"
+name = "martyrdom_ios_ileapp"
 path = "src/lib.rs"
 
 [[bin]]
-name = "postmortem-ios-ileapp"
+name = "martyrdom-ios-ileapp"
 path = "src/main.rs"
 
 [dependencies]

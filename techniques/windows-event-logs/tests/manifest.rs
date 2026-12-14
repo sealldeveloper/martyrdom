@@ -3,8 +3,8 @@ use serde_json::{Value, json};
 #[test]
 fn manifest_has_stable_protocol_identity_selectors_and_outputs() {
     let manifest: Value = serde_json::from_str(include_str!("../technique.json")).unwrap();
-    assert_eq!(manifest["protocol"], "postmortem.plugin/v1");
-    assert_eq!(manifest["id"], "org.postmortem.windows.event-logs");
+    assert_eq!(manifest["protocol"], "martyrdom.plugin/v1");
+    assert_eq!(manifest["id"], "org.martyrdom.windows.event-logs");
     assert_eq!(manifest["network"], false);
     assert_eq!(manifest["mode"], "file");
 

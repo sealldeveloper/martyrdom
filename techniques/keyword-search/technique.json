@@ -1,10 +1,10 @@
 {
-  "protocol": "postmortem.plugin/v1",
-  "id": "org.postmortem.keyword.search",
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.keyword.search",
   "name": "Keyword search",
   "version": "0.1.0",
   "license": "Apache-2.0",
-  "executable": ["postmortem-keyword-search"],
+  "executable": ["martyrdom-keyword-search"],
   "mode": "file",
   "selectors": [
     {

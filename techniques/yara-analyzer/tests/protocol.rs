@@ -12,7 +12,7 @@ fn fixture(path: &str) -> std::path::PathBuf {
 }
 
 fn run_protocol(messages: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-yara-analyzer"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-yara-analyzer"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -43,7 +43,7 @@ fn compiles_once_isolates_bad_rules_and_emits_offsets() {
     let frames = run_protocol(&[
         json!({
             "type":"start",
-            "protocol":"postmortem.plugin/v1",
+            "protocol":"martyrdom.plugin/v1",
             "run_id":"yara-1",
             "config":{
                 "ruleSets":[{
@@ -93,7 +93,7 @@ fn compiles_once_isolates_bad_rules_and_emits_offsets() {
     assert_eq!(artifact["artifact"]["type"], "analysis.yara_match");
     assert_eq!(
         artifact["artifact"]["attributes"]["rule"],
-        "Postmortem_Demo"
+        "Martyrdom_Demo"
     );
     assert_eq!(artifact["artifact"]["attributes"]["disposition"], "notable");
     assert_eq!(
@@ -123,7 +123,7 @@ fn compiles_once_isolates_bad_rules_and_emits_offsets() {
     assert!(frames.iter().any(|frame| frame["type"] == "progress"));
     assert_eq!(frames.last().unwrap()["type"], "complete");
     let encoded = serde_json::to_string(&frames).unwrap();
-    assert!(!encoded.contains("POSTMORTEM_YARA_FIXTURE"));
+    assert!(!encoded.contains("MARTYRDOM_YARA_FIXTURE"));
     assert!(!encoded.contains("this fixture proves syntax-error isolation"));
 }
 
@@ -132,7 +132,7 @@ fn cancellation_prevents_artifact_emission() {
     let frames = run_protocol(&[
         json!({
             "type":"start",
-            "protocol":"postmortem.plugin/v1",
+            "protocol":"martyrdom.plugin/v1",
             "run_id":"yara-cancel",
             "config":{"ruleFiles":[fixture("rules/detection.yar")]}
         }),
@@ -156,7 +156,7 @@ fn refuses_to_scan_without_configured_rules() {
     let frames = run_protocol(&[
         json!({
             "type":"start",
-            "protocol":"postmortem.plugin/v1",
+            "protocol":"martyrdom.plugin/v1",
             "run_id":"yara-empty",
             "config":{}
         }),

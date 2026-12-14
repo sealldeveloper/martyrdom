@@ -1,9 +1,9 @@
-use postmortem_windows_iis::*;
+use martyrdom_windows_iis::*;
 use serde_json::{Value,json};
 use std::{path::PathBuf,sync::atomic::{AtomicBool,AtomicU64,Ordering},io::Write};
 static SERIAL:AtomicU64=AtomicU64::new(0);
 struct Temp(PathBuf);
-impl Temp {fn new(data:&[u8])->Self {let p=std::env::temp_dir().join(format!("postmortem-iis-{}-{}",std::process::id(),SERIAL.fetch_add(1,Ordering::Relaxed)));std::fs::write(&p,data).unwrap();Self(p)}}
+impl Temp {fn new(data:&[u8])->Self {let p=std::env::temp_dir().join(format!("martyrdom-iis-{}-{}",std::process::id(),SERIAL.fetch_add(1,Ordering::Relaxed)));std::fs::write(&p,data).unwrap();Self(p)}}
 impl Drop for Temp {fn drop(&mut self){let _=std::fs::remove_file(&self.0);}}
 fn input(p:PathBuf)->Input {Input{input_id:"test".into(),staged_path:p,object_id:Some(json!(42)),metadata:Default::default(),companions:vec![]}}
 fn collect(p:PathBuf,c:Config)->(Result<Stats>,Vec<Value>) {let mut out=vec![];let s=parse(&input(p),c,&AtomicBool::new(false),|v|{out.push(v);Ok(())});(s,out)}
@@ -58,12 +58,12 @@ fn fixture(s:&str)->PathBuf {PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("fix
  let f=std::fs::OpenOptions::new().write(true).open(&t.0).unwrap();f.set_times(std::fs::FileTimes::new().set_accessed(std::time::UNIX_EPOCH+std::time::Duration::from_secs(12345))).unwrap();let before=f.metadata().unwrap().accessed().unwrap();collect(t.0.clone(),Config::default()).0.unwrap();assert_eq!(f.metadata().unwrap().accessed().unwrap(),before);
 }
 fn protocol(commands:Value)->Vec<Value> {
- use std::process::{Command,Stdio};let mut child=Command::new(env!("CARGO_BIN_EXE_postmortem-windows-iis")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+ use std::process::{Command,Stdio};let mut child=Command::new(env!("CARGO_BIN_EXE_martyrdom-windows-iis")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
  {let mut w=child.stdin.take().unwrap();for c in commands.as_array().unwrap(){writeln!(w,"{}",c).unwrap();}}
  let o=child.wait_with_output().unwrap();assert!(o.status.success());String::from_utf8(o.stdout).unwrap().lines().map(|s|serde_json::from_str(s).unwrap()).collect()
 }
 #[test] fn protocol_positive_and_negative() {
- let out=protocol(json!([{"type":"start","protocol":"postmortem.plugin/v1","run_id":"test"},{"type":"input","input_id":"i","staged_path":fixture("changing.log")},{"type":"finish"}]));
+ let out=protocol(json!([{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"test"},{"type":"input","input_id":"i","staged_path":fixture("changing.log")},{"type":"finish"}]));
  assert_eq!(out[0]["type"],"ready");assert_eq!(out.iter().filter(|v|v["type"]=="artifact").count(),4);assert_eq!(out.last().unwrap()["stats"]["artifacts"],4);
  let out=protocol(json!([{"type":"start","protocol":"wrong","run_id":"test"},{"type":"input","input_id":"i","staged_path":fixture("changing.log")} ]));assert_eq!(out[0]["code"],"PROTOCOL_ERROR");assert!(!out.iter().any(|v|v["type"]=="artifact"));
 }
@@ -73,7 +73,7 @@ fn protocol(commands:Value)->Vec<Value> {
 #[cfg(target_os="linux")]
 fn eager_protocol(commands: Vec<Value>) -> Vec<Value> {
     use std::{io::Read, process::{Command, Stdio}, sync::mpsc, thread, time::Duration};
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-windows-iis"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-windows-iis"))
         .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let pid = child.id();
     let mut stdin = child.stdin.take().unwrap();
@@ -108,7 +108,7 @@ fn eager_protocol(commands: Vec<Value>) -> Vec<Value> {
 }
 #[cfg(target_os="linux")]
 fn eager_inputs(path: &std::path::Path, count: usize) -> Vec<Value> {
-    let mut commands = vec![json!({"type":"start","protocol":"postmortem.plugin/v1","run_id":"eager-test"})];
+    let mut commands = vec![json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"eager-test"})];
     for n in 0..count {
         commands.push(json!({"type":"input","input_id":format!("input-{n}"),"staged_path":path}));
     }
@@ -153,7 +153,7 @@ fn eager_inputs(path: &std::path::Path, count: usize) -> Vec<Value> {
     assert!(!serde_json::to_string(&frames).unwrap().contains("SYNTHETIC_SECRET"));
 }
 #[test] fn protocol_safe_display_summaries_preserve_context_not_raw_auth() {
- let frames=protocol(json!([{"type":"start","protocol":"postmortem.plugin/v1","run_id":"display"},{"type":"input","input_id":"display","staged_path":fixture("display.log")},{"type":"finish"}]));
+ let frames=protocol(json!([{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"display"},{"type":"input","input_id":"display","staged_path":fixture("display.log")},{"type":"finish"}]));
  assert!(!frames.iter().any(|v|v["type"]=="error"));
  let artifacts:Vec<_>=frames.iter().filter(|v|v["type"]=="artifact").map(|v|&v["artifact"]).collect();assert_eq!(artifacts.len(),4);
  let expected=["GET 200 /admin/login.aspx","[method unavailable] [status unavailable] /[REDACTED]/[REDACTED]","GET 404 [path omitted]","[method unavailable] [status unavailable] [path omitted]"];
@@ -178,15 +178,15 @@ fn eager_inputs(path: &std::path::Path, count: usize) -> Vec<Value> {
  assert!(Config::from_json(&json!({"maxOutputBytes":MAX_OUTPUT-65536+1})).is_err());assert_eq!(Config::from_json(&json!({"maxOutputBytes":1})).unwrap().output,1);
 }
 #[test] fn reduced_output_budget_fails_every_pipelined_input_explicitly() {
- let frames=protocol(json!([{"type":"start","protocol":"postmortem.plugin/v1","run_id":"low-output","config":{"maxOutputBytes":1}},{"type":"input","input_id":"low-1","staged_path":fixture("display.log")},{"type":"input","input_id":"low-2","staged_path":fixture("display.log")},{"type":"finish"}]));
+ let frames=protocol(json!([{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"low-output","config":{"maxOutputBytes":1}},{"type":"input","input_id":"low-1","staged_path":fixture("display.log")},{"type":"input","input_id":"low-2","staged_path":fixture("display.log")},{"type":"finish"}]));
  assert!(!frames.iter().any(|v|v["type"]=="artifact"));assert_eq!(frames.iter().filter(|v|v["code"]=="OUTPUT_LIMIT").count(),2);
  let completed:Vec<_>=frames.iter().filter(|v|v["type"]=="complete").collect();assert_eq!(completed.len(),2);for frame in completed {assert_eq!(frame["stats"]["partial"],true);assert_eq!(frame["stats"]["partialReason"],"OUTPUT_LIMIT");assert_eq!(frame["stats"]["artifacts"],0);}
 }
 #[test] fn protocol_output_limit_reports_partial() {
- let out=protocol(json!([{"type":"start","protocol":"postmortem.plugin/v1","run_id":"test","config":{"maxOutputBytes":1}},{"type":"input","input_id":"i","staged_path":fixture("changing.log")} ]));assert!(out.iter().any(|v|v["code"]=="OUTPUT_LIMIT"));assert_eq!(out.last().unwrap()["stats"]["partial"],true);assert_eq!(out.last().unwrap()["stats"]["artifacts"],0);
+ let out=protocol(json!([{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"test","config":{"maxOutputBytes":1}},{"type":"input","input_id":"i","staged_path":fixture("changing.log")} ]));assert!(out.iter().any(|v|v["code"]=="OUTPUT_LIMIT"));assert_eq!(out.last().unwrap()["stats"]["partial"],true);assert_eq!(out.last().unwrap()["stats"]["artifacts"],0);
 }
 #[test] fn protocol_cancel_and_oversized_frame() {
- let out=protocol(json!([{"type":"start","protocol":"postmortem.plugin/v1","run_id":"test"},{"type":"cancel"},{"type":"input","input_id":"i","staged_path":fixture("changing.log")} ]));assert!(out.iter().any(|v|v["code"]=="CANCELLED"));
- use std::process::{Command,Stdio};let mut child=Command::new(env!("CARGO_BIN_EXE_postmortem-windows-iis")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+ let out=protocol(json!([{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"test"},{"type":"cancel"},{"type":"input","input_id":"i","staged_path":fixture("changing.log")} ]));assert!(out.iter().any(|v|v["code"]=="CANCELLED"));
+ use std::process::{Command,Stdio};let mut child=Command::new(env!("CARGO_BIN_EXE_martyrdom-windows-iis")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
  let _=child.stdin.take().unwrap().write_all(&vec![b' ';70000]);let o=child.wait_with_output().unwrap();assert!(o.status.success());assert!(String::from_utf8(o.stdout).unwrap().contains("RECORD_LIMIT"));
 }

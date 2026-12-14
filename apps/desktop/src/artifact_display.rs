@@ -1,7 +1,8 @@
 use super::{ArtifactRecord, egui};
-use postmortem_api::models::ArtifactSecretReveal;
+use martyrdom_api::models::ArtifactSecretReveal;
 use serde_json::Value;
 
+mod memory;
 mod windows;
 
 const MASKED_VALUE: &str = "••••••••";
@@ -658,8 +659,12 @@ fn sensitive_artifact(row: &ArtifactRecord) -> bool {
             && sensitive_record_kind(SensitiveContext::new(row).record_kind)
 }
 
+fn projected_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    memory::cells(row).or_else(|| windows::cells(row))
+}
+
 pub fn table_title(row: &ArtifactRecord) -> &str {
-    if let Some(values) = windows::cells(row) {
+    if let Some(values) = projected_cells(row) {
         return values[0];
     }
     if candidate_is_sensitive(row, &row.title) {
@@ -670,7 +675,7 @@ pub fn table_title(row: &ArtifactRecord) -> &str {
 }
 
 pub fn table_value(row: &ArtifactRecord) -> &str {
-    if let Some(values) = windows::cells(row) {
+    if let Some(values) = projected_cells(row) {
         return values[1];
     }
     if sensitive_artifact(row) || candidate_is_sensitive(row, &row.value) {
@@ -693,7 +698,7 @@ pub fn human(key: &str) -> String {
 }
 
 pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
-    if let Some(columns) = windows::columns(kind) {
+    if let Some(columns) = memory::columns(kind).or_else(|| windows::columns(kind)) {
         return columns;
     }
     match kind {
@@ -980,7 +985,7 @@ fn macos_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
 }
 
 pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
-    if let Some(values) = windows::cells(row).or_else(|| macos_cells(row)) {
+    if let Some(values) = projected_cells(row).or_else(|| macos_cells(row)) {
         return if mixed {
             [
                 &row.artifact_type,
@@ -1884,8 +1889,12 @@ fn redacted_json(value: &Value, context: SensitiveContext<'_>, path: &mut Vec<St
     }
 }
 
+fn projected_summary(row: &ArtifactRecord) -> Option<Vec<String>> {
+    memory::summary(row).or_else(|| windows::summary(row))
+}
+
 fn raw_record(row: &ArtifactRecord) -> String {
-    if let Some(lines) = windows::summary(row) {
+    if let Some(lines) = projected_summary(row) {
         return format!("{}\n{}", row.artifact_type, lines.join("\n"));
     }
     let context = SensitiveContext::new(row);
@@ -1972,7 +1981,7 @@ pub fn details(
     reveal_state: &mut RevealState,
 ) -> Option<RevealRequest> {
     reveal_state.ensure_row(row);
-    if let Some(lines) = windows::summary(row) {
+    if let Some(lines) = projected_summary(row) {
         for line in lines {
             ui.label(line);
         }
@@ -2273,7 +2282,7 @@ mod secret_tests {
             artifact_id: request.artifact_id.clone(),
             data_source_id: request.data_source_id.clone(),
             field_path: request.field_path.clone(),
-            value: postmortem_api::models::ArtifactSecretValue::new(value),
+            value: martyrdom_api::models::ArtifactSecretValue::new(value),
         })
     }
 

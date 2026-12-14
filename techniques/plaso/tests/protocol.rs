@@ -12,7 +12,7 @@ fn fixture(name: &str) -> std::path::PathBuf {
 }
 
 fn run_protocol(messages: &[Value]) -> Vec<Value> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-plaso"))
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-plaso"))
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
@@ -43,7 +43,7 @@ fn deterministic_backend_normalizes_and_filters_events() {
     let frames = run_protocol(&[
         json!({
             "type":"start",
-            "protocol":"postmortem.plugin/v1",
+            "protocol":"martyrdom.plugin/v1",
             "run_id":"plaso-test",
             "config":{
                 "backend":"fake",
@@ -153,7 +153,7 @@ printf '%s\n' '{"timestamp":1700000000123456,"source_short":"EVT","data_type":"w
     let frames = run_protocol(&[
         json!({
             "type":"start",
-            "protocol":"postmortem.plugin/v1",
+            "protocol":"martyrdom.plugin/v1",
             "run_id":"plaso-external-test",
             "config":{
                 "backend":"external",
@@ -193,11 +193,11 @@ printf '%s\n' '{"timestamp":1700000000123456,"source_short":"EVT","data_type":"w
 
 #[test]
 fn absent_explicit_dependency_fails_closed() {
-    let missing = std::env::temp_dir().join("postmortem-definitely-missing-log2timeline");
+    let missing = std::env::temp_dir().join("martyrdom-definitely-missing-log2timeline");
     let frames = run_protocol(&[
         json!({
             "type":"start",
-            "protocol":"postmortem.plugin/v1",
+            "protocol":"martyrdom.plugin/v1",
             "run_id":"plaso-missing",
             "config":{
                 "backend":"external",
@@ -218,7 +218,7 @@ fn cancellation_is_observed_before_test_collection() {
     let frames = run_protocol(&[
         json!({
             "type":"start",
-            "protocol":"postmortem.plugin/v1",
+            "protocol":"martyrdom.plugin/v1",
             "run_id":"plaso-cancel",
             "config":{
                 "backend":"fake",
@@ -247,11 +247,11 @@ fn manifest_is_disk_image_only_and_does_not_claim_bundled_plaso() {
             .unwrap(),
     )
     .unwrap();
-    assert_eq!(manifest["protocol"], "postmortem.plugin/v1");
+    assert_eq!(manifest["protocol"], "martyrdom.plugin/v1");
     assert_eq!(manifest["mode"], "data-source");
     assert_eq!(manifest["network"], false);
     assert_eq!(manifest["outputs"], json!(["timeline.event"]));
-    assert_eq!(manifest["executable"], json!(["postmortem-plaso"]));
+    assert_eq!(manifest["executable"], json!(["martyrdom-plaso"]));
     assert!(
         manifest["selectors"]
             .as_array()

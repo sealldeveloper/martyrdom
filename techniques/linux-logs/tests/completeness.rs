@@ -1,5 +1,5 @@
 use std::{io::Write, process::{Command, Stdio}, sync::{Arc, atomic::AtomicBool}};
-use postmortem_linux_logs::{CollectingSink, InputMessage, LinuxLogsRun, ParseConfig, PluginError};
+use martyrdom_linux_logs::{CollectingSink, InputMessage, LinuxLogsRun, ParseConfig, PluginError};
 use serde_json::{Map, Value, json};
 
 #[test]
@@ -33,11 +33,11 @@ fn protocol_resource_failure_does_not_emit_a_successful_complete_frame() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("syslog");
     std::fs::write(&path, "Jan 20 00:00:00 host app: first\nJan 20 00:00:01 host app: final\n").unwrap();
-    let mut child = Command::new(env!("CARGO_BIN_EXE_postmortem-linux-logs")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-linux-logs")).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
     {
         let mut stdin = child.stdin.take().unwrap();
         for frame in [
-            json!({"type":"start", "protocol":"postmortem.plugin/v1", "run_id":"bounded", "config":{"maxRecords":1}}),
+            json!({"type":"start", "protocol":"martyrdom.plugin/v1", "run_id":"bounded", "config":{"maxRecords":1}}),
             json!({"type":"input", "input_id":"log", "staged_path":path, "metadata":{"source_path":"/var/log/syslog"}}),
             json!({"type":"finish"}),
         ] {

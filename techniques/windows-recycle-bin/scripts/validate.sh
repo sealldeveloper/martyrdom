@@ -2,11 +2,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-if [[ -z "${POSTMORTEM_WINDOWS_RECYCLE_VHD:-}" ]]; then
+if [[ -z "${MARTYRDOM_WINDOWS_RECYCLE_VHD:-}" ]]; then
   candidate="${HOME}/Documents/CTFs/24-ISITDTUQuals/CorruptedHardDrive/Deleted.vhd"
   if [[ -r "$candidate" ]]; then
-    export POSTMORTEM_WINDOWS_RECYCLE_VHD="$candidate"
-    export POSTMORTEM_WINDOWS_RECYCLE_OFFSET="${POSTMORTEM_WINDOWS_RECYCLE_OFFSET:-128}"
+    export MARTYRDOM_WINDOWS_RECYCLE_VHD="$candidate"
+    export MARTYRDOM_WINDOWS_RECYCLE_OFFSET="${MARTYRDOM_WINDOWS_RECYCLE_OFFSET:-128}"
   fi
 fi
 

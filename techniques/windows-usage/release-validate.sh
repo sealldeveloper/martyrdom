@@ -6,8 +6,8 @@ python3 - <<'PY'
 import json
 from pathlib import Path
 manifest = json.loads(Path("technique.json").read_text())
-assert manifest["id"] == "org.postmortem.windows.usage"
-assert manifest["executable"] == ["postmortem-windows-usage"]
+assert manifest["id"] == "org.martyrdom.windows.usage"
+assert manifest["executable"] == ["martyrdom-windows-usage"]
 assert manifest["network"] is False
 assert set(manifest["outputs"]) == {
     "os.resource_usage",

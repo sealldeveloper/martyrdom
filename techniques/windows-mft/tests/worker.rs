@@ -40,10 +40,10 @@ fn run(data: &[u8], config: Value) -> Vec<Value> {
     let mut f = tempfile::NamedTempFile::new().unwrap();
     f.write_all(data).unwrap();
     let mut child =
-        Command::new(env!("CARGO_BIN_EXE_postmortem-windows-mft")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+        Command::new(env!("CARGO_BIN_EXE_martyrdom-windows-mft")).stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
     let mut stdin = child.stdin.take().unwrap();
     for msg in
-        [json!({"type":"start","run_id":"test","protocol":"postmortem.plugin/v1","config":config}),
+        [json!({"type":"start","run_id":"test","protocol":"martyrdom.plugin/v1","config":config}),
                 json!({"type":"input","input_id":"i","object_id":17,"staged_path":f.path(),"metadata":{"sourcePath":"/$MFT"}}),
                 json!({"type":"finish"})] {
         writeln!(stdin,"{msg}").unwrap();

@@ -1,4 +1,4 @@
-//! Bounded, secret-safe macOS system forensic parsing for Postmortem.
+//! Bounded, secret-safe macOS system forensic parsing for Martyrdom.
 //!
 //! The crate parses selected macOS system identity, account, application,
 //! launch/startup, network, mount, shell-history, and recent-item evidence. It

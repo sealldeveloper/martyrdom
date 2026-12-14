@@ -5,7 +5,7 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
-use postmortem_browser_storage::{
+use martyrdom_browser_storage::{
     CollectingSink, InputMessage, ParseConfig, PluginError, parse_input,
 };
 use rusqlite::{Connection, params};
