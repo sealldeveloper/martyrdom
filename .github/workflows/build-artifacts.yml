@@ -60,8 +60,13 @@ jobs:
           $linker = (Get-Command link.exe -ErrorAction Stop).Source
           Write-Host "Selected linker: $linker"
           if ($linker -notmatch 'Microsoft Visual Studio') { throw 'MSVC linker is not first on PATH' }
-      - name: Native package build
-        shell: ${{ matrix.platform == 'windows' && 'pwsh' || 'bash' }}
+      - name: Windows native package build
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: python apps/desktop/scripts/ci_package.py '${{ matrix.platform }}' '${{ matrix.arch }}'
+      - name: Unix native package build
+        if: matrix.platform != 'windows'
+        shell: bash
         run: python apps/desktop/scripts/ci_package.py '${{ matrix.platform }}' '${{ matrix.arch }}'
       - name: Linux AppImage
         if: matrix.platform == 'linux'
