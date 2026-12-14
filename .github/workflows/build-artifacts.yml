@@ -53,7 +53,15 @@ jobs:
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: ${{ matrix.arch == 'aarch64' && 'arm64' || 'x64' }}
+      - name: Verify Windows linker
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: |
+          $linker = (Get-Command link.exe -ErrorAction Stop).Source
+          Write-Host "Selected linker: $linker"
+          if ($linker -notmatch 'Microsoft Visual Studio') { throw 'MSVC linker is not first on PATH' }
       - name: Native package build
+        shell: ${{ matrix.platform == 'windows' && 'pwsh' || 'bash' }}
         run: python apps/desktop/scripts/ci_package.py '${{ matrix.platform }}' '${{ matrix.arch }}'
       - name: Linux AppImage
         if: matrix.platform == 'linux'
