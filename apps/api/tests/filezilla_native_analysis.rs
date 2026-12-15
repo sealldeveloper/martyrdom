@@ -1,6 +1,7 @@
 //! Optional real FileZilla worker test across directory indexing, primary-only
 //! staging, native protocol, and persisted sensitive settings. Set
-//! MARTYRDOM_FILEZILLA_CLIENT_WORKER to an already-built local binary.
+//! MARTYRDOM_FILEZILLA_CLIENT_WORKER to an already-built local binary and
+//! run `cargo test --test filezilla_native_analysis -- --ignored`.
 #![cfg(unix)]
 
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, time::{Duration, Instant}};
@@ -10,11 +11,10 @@ use serde_json::json;
 use tempfile::tempdir;
 
 #[test]
+#[ignore = "requires MARTYRDOM_FILEZILLA_CLIENT_WORKER pointing to a built native worker"]
 fn filezilla_directory_analysis_commits_only_noncredential_settings() {
-    let Some(worker) = std::env::var_os("MARTYRDOM_FILEZILLA_CLIENT_WORKER") else {
-        // Without the real worker this test makes no parser-to-API claim.
-        return;
-    };
+    let worker = std::env::var_os("MARTYRDOM_FILEZILLA_CLIENT_WORKER")
+        .expect("set MARTYRDOM_FILEZILLA_CLIENT_WORKER before running this ignored integration test");
     assert!(Path::new(&worker).is_file(), "requested FileZilla worker does not exist");
     let temp = tempdir().unwrap();
     let root = temp.path().join("evidence");

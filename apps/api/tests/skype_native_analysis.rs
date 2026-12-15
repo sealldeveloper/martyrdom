@@ -1,6 +1,8 @@
 //! Optional real-worker test: directory indexing -> primary-only staging ->
 //! legacy Skype parser -> committed private message artifacts. This is not a
 //! Windows runtime test and does not establish WAL or deleted-row completeness.
+//! Set MARTYRDOM_SKYPE_CLASSIC_WORKER to the built binary and run
+//! `cargo test --test skype_native_analysis -- --ignored`.
 #![cfg(unix)]
 
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, time::{Duration, Instant}};
@@ -11,12 +13,10 @@ use serde_json::json;
 use tempfile::tempdir;
 
 #[test]
+#[ignore = "requires MARTYRDOM_SKYPE_CLASSIC_WORKER pointing to a built native worker"]
 fn skype_directory_analysis_uses_real_worker_and_excludes_sidecar() {
-    let Some(worker) = std::env::var_os("MARTYRDOM_SKYPE_CLASSIC_WORKER") else {
-        // Set this to a locally built worker to exercise the full parser path.
-        // A passing run without it is not evidence of parser-to-API integration.
-        return;
-    };
+    let worker = std::env::var_os("MARTYRDOM_SKYPE_CLASSIC_WORKER")
+        .expect("set MARTYRDOM_SKYPE_CLASSIC_WORKER before running this ignored integration test");
     assert!(Path::new(&worker).is_file(), "requested Skype worker does not exist");
     let temp = tempdir().unwrap();
     let root = temp.path().join("evidence");

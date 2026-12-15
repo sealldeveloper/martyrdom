@@ -1,6 +1,7 @@
 //! Optional real legacy Google Drive worker path: directory indexing, primary-
 //! only staging, structural log parsing and committed events. Set
-//! MARTYRDOM_GOOGLE_DRIVE_SYNC_LOG_WORKER to an already-built local binary.
+//! MARTYRDOM_GOOGLE_DRIVE_SYNC_LOG_WORKER to an already-built local binary and
+//! run `cargo test --test google_drive_sync_log_native_analysis -- --ignored`.
 #![cfg(unix)]
 
 use std::{fs, os::unix::fs::PermissionsExt, path::Path, time::{Duration, Instant}};
@@ -10,11 +11,10 @@ use serde_json::json;
 use tempfile::tempdir;
 
 #[test]
+#[ignore = "requires MARTYRDOM_GOOGLE_DRIVE_SYNC_LOG_WORKER pointing to a built native worker"]
 fn legacy_drive_log_directory_analysis_omits_messages_and_sidecar() {
-    let Some(worker) = std::env::var_os("MARTYRDOM_GOOGLE_DRIVE_SYNC_LOG_WORKER") else {
-        // Without the real worker a passing test does not establish integration.
-        return;
-    };
+    let worker = std::env::var_os("MARTYRDOM_GOOGLE_DRIVE_SYNC_LOG_WORKER")
+        .expect("set MARTYRDOM_GOOGLE_DRIVE_SYNC_LOG_WORKER before running this ignored integration test");
     assert!(Path::new(&worker).is_file(), "requested legacy Drive worker does not exist");
     let temp = tempdir().unwrap();
     let root = temp.path().join("evidence");
