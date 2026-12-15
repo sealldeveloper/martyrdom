@@ -49,6 +49,13 @@ endif()
 enable_testing()
 add_executable(martyrdom_tsk_bridge_test tests/bridge_test.cpp)
 target_compile_features(martyrdom_tsk_bridge_test PRIVATE cxx_std_17)
+# This executable uses assert for both checks and test API calls. Preserve them
+# in Release builds so NDEBUG cannot skip setup and silently disable validation.
+if(MSVC)
+  target_compile_options(martyrdom_tsk_bridge_test PRIVATE /UNDEBUG)
+else()
+  target_compile_options(martyrdom_tsk_bridge_test PRIVATE -UNDEBUG)
+endif()
 target_include_directories(martyrdom_tsk_bridge_test PRIVATE
   "${CMAKE_CURRENT_SOURCE_DIR}/../../crates/martyrdom-tsk-worker/include")
 target_link_libraries(martyrdom_tsk_bridge_test PRIVATE martyrdom_tsk_bridge)
