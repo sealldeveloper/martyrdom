@@ -1,0 +1,15 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.cloud.syncthing-config",
+  "name": "Syncthing folder configuration (offline)",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-syncthing-config"],
+  "mode": "file",
+  "selectors": [
+    {"basename":"config.xml","pathContainsAny":["/AppData/Local/Syncthing/"],"caseSensitive":false,"maximumBytes":1048576}
+  ],
+  "outputs": ["cloud.syncthing_configured_folder"],
+  "network": false,
+  "limits": {"memoryMb":128,"timeoutSeconds":120,"maxOutputMb":1}
+}
