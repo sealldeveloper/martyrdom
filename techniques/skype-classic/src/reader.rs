@@ -57,13 +57,65 @@ fn open_regular_nofollow(path: &Path) -> Result<File, Error> {
     Err(Error::Unsafe)
 }
 
+// Reject network/device/alias paths before touching filesystem metadata. The
+// pinned ancestor handles below narrow races, but cannot replace coordinator-
+// owned staging or guarantee atomic path containment on Windows.
+#[cfg(any(windows, test))]
+fn windows_local_drive_root(text: &str) -> Option<[u16; 4]> {
+    let b = text.as_bytes();
+    if b.len() < 5 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' { return None; }
+    let parts: Vec<_> = text[3..].split('\\').collect();
+    if parts.iter().any(|p| p.is_empty() || *p == "." || *p == ".." || p.contains(['/', ':'])
+        || p.ends_with([' ', '.']) || p.chars().any(char::is_control) || windows_device_name(p)) { return None; }
+    Some([b[0].to_ascii_uppercase() as u16, b':' as u16, b'\\' as u16, 0])
+}
+#[cfg(any(windows, test))]
+fn windows_device_name(part: &str) -> bool {
+    let stem = part.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") { return true; }
+    stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|s| matches!(s, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
+}
+#[cfg(any(windows, test))]
+fn local_volume_device(target: &str) -> bool {
+    let target = target.to_ascii_uppercase();
+    target.strip_prefix("\\DEVICE\\HARDDISKVOLUME")
+        .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        || target.strip_prefix("\\DEVICE\\VOLUME{")
+            .is_some_and(|s| s.ends_with('}') && s.len() > 2
+                && s[..s.len()-1].bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+}
+#[cfg(any(windows, test))]
+fn local_drive_type(kind: u32) -> bool { matches!(kind, 2 | 3) }
 #[cfg(windows)]
-fn open_regular_nofollow(path: &Path) -> Result<File, Error> {
-    use std::{fs::OpenOptions, os::windows::fs::{MetadataExt, OpenOptionsExt}, path::Prefix};
-    if path.components().any(|c| matches!(c, Component::Prefix(p) if !matches!(p.kind(), Prefix::Disk(_)|Prefix::VerbatimDisk(_)))) {
+fn require_local_windows_stage(path: &Path) -> Result<(), Error> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, QueryDosDeviceW, FILE_ATTRIBUTE_REPARSE_POINT};
+    let text = path.to_str().ok_or(Error::Unsafe)?;
+    let root = windows_local_drive_root(text).ok_or(Error::Unsafe)?;
+    let drive = [root[0], root[1], 0];
+    let mut resolved = [0_u16; 1024];
+    let count = unsafe { QueryDosDeviceW(drive.as_ptr(), resolved.as_mut_ptr(), resolved.len() as u32) };
+    if count == 0 { return Err(Error::Unsafe); }
+    let end = resolved.iter().position(|unit| *unit == 0).ok_or(Error::Unsafe)?;
+    let device = String::from_utf16(&resolved[..end]).map_err(|_| Error::Unsafe)?;
+    if !local_volume_device(&device) || !local_drive_type(unsafe { GetDriveTypeW(root.as_ptr()) }) {
         return Err(Error::Unsafe);
     }
-    let absolute = std::path::absolute(path)?;
+    let mut ancestor = std::path::PathBuf::from(&text[..3]);
+    let parts: Vec<_> = text[3..].split('\\').collect();
+    for part in &parts[..parts.len()-1] {
+        ancestor.push(part);
+        let meta = std::fs::symlink_metadata(&ancestor).map_err(|_| Error::Unsafe)?;
+        if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 { return Err(Error::Unsafe); }
+    }
+    Ok(())
+}
+#[cfg(windows)]
+fn open_regular_nofollow(path: &Path) -> Result<File, Error> {
+    use std::{fs::OpenOptions, os::windows::fs::{MetadataExt, OpenOptionsExt}};
+    require_local_windows_stage(path)?;
+    let absolute = path;
     let mut pinned = Vec::new();
     for ancestor in absolute.ancestors().skip(1).collect::<Vec<_>>().into_iter().rev() {
         let handle = OpenOptions::new().access_mode(0x80).share_mode(1).custom_flags(0x0220_0000).open(ancestor)?;
@@ -79,3 +131,34 @@ fn open_regular_nofollow(path: &Path) -> Result<File, Error> {
 
 #[cfg(not(any(unix,windows)))]
 fn open_regular_nofollow(_: &Path) -> Result<File, Error> { Err(Error::Unsafe) }
+
+#[cfg(test)]
+mod windows_stage_tests {
+    use super::*;
+    #[test]
+    fn lexical_and_volume_gates_reject_network_paths_and_aliases() {
+        assert_eq!(windows_local_drive_root(r"C:\stage\main.db"), Some([67, 58, 92, 0]));
+        for path in [r"\\server\share\main.db", r"\\?\C:\stage\main.db",
+            r"\\.\C:\stage\main.db", r"C:stage\main.db", r"C:/stage/main.db",
+            r"C:\stage/child\main.db", r"C:\stage\..\main.db", r"C:\stage\\main.db",
+            r"C:\stage\NUL.txt", r"C:\stage\COM1", r"C:\stage\main.db:ads"] {
+            assert!(windows_local_drive_root(path).is_none(), "{path}");
+        }
+        for device in [r"\Device\Mup", r"\Device\LanmanRedirector\host",
+            r"\??\UNC\host\share", r"\??\C:\mapped", r"\Device\HarddiskVolume2\alias"] {
+            assert!(!local_volume_device(device), "{device}");
+        }
+        assert!(local_volume_device(r"\Device\HarddiskVolume2"));
+        assert!(local_volume_device(r"\Device\Volume{A1-2B}"));
+        assert!(local_drive_type(2) && local_drive_type(3));
+        assert!(!local_drive_type(4));
+    }
+    #[cfg(windows)]
+    #[test]
+    fn reject_remote_and_device_paths_before_opening() {
+        for path in [r"\\host\share\main.db", r"\\?\C:\stage\main.db",
+            r"\\.\C:\stage\main.db", r"C:\stage\..\main.db"] {
+            assert!(require_local_windows_stage(Path::new(path)).is_err(), "{path}");
+        }
+    }
+}

@@ -3,7 +3,7 @@ use crate::Error;
 #[cfg(windows)]
 use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
 #[cfg(windows)]
-use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, GetDriveTypeW, GetFileInformationByHandle};
+use windows_sys::Win32::Storage::FileSystem::{BY_HANDLE_FILE_INFORMATION, FILE_ATTRIBUTE_REPARSE_POINT, FILE_FLAG_OPEN_REPARSE_POINT, GetDriveTypeW, GetFileInformationByHandle, QueryDosDeviceW};
 
 pub(crate) fn read_bounded(path: &Path, expected_size: Option<u64>, max: u64, cancelled: &AtomicBool) -> Result<Vec<u8>, Error> {
     if !path.is_absolute() || path.as_os_str().len() > 16 * 1024 || path.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir)) { return Err(Error::Unsupported); }
@@ -72,19 +72,62 @@ fn file_identity(file: &File) -> Result<FileIdentity, Error> {
         write_hi: info.ftLastWriteTime.dwHighDateTime, write_lo: info.ftLastWriteTime.dwLowDateTime,
     })
 }
+// Deny network, device and SUBST/redirector aliases *before* any file access.
+// Ancestor reparse checks below rely on coordinator-owned staging under races.
+#[cfg(any(windows, test))]
+fn windows_local_drive_root(text: &str) -> Option<[u16; 4]> {
+    let b = text.as_bytes();
+    if b.len() < 5 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' { return None; }
+    let parts: Vec<_> = text[3..].split('\\').collect();
+    if parts.iter().any(|p| p.is_empty() || *p == "." || *p == ".." || p.contains(['/', ':'])
+        || p.ends_with([' ', '.']) || p.chars().any(char::is_control) || windows_device_name(p)) { return None; }
+    Some([b[0].to_ascii_uppercase() as u16, b':' as u16, b'\\' as u16, 0])
+}
+#[cfg(any(windows, test))]
+fn windows_device_name(part: &str) -> bool {
+    let stem = part.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") { return true; }
+    stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|s| matches!(s, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
+}
+#[cfg(any(windows, test))]
+fn local_volume_device(target: &str) -> bool {
+    let target = target.to_ascii_uppercase();
+    target.strip_prefix("\\DEVICE\\HARDDISKVOLUME")
+        .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        || target.strip_prefix("\\DEVICE\\VOLUME{")
+            .is_some_and(|s| s.ends_with('}') && s.len() > 2
+                && s[..s.len()-1].bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+}
+#[cfg(any(windows, test))]
+fn local_drive_type(kind: u32) -> bool { matches!(kind, 2 | 3) }
+#[cfg(windows)]
+fn require_local_windows_stage(path: &Path) -> Result<(), Error> {
+    use std::os::windows::fs::MetadataExt;
+    let text = path.to_str().ok_or(Error::Unsupported)?;
+    let root = windows_local_drive_root(text).ok_or(Error::Unsupported)?;
+    let drive = [root[0], root[1], 0];
+    let mut resolved = [0_u16; 1024];
+    let count = unsafe { QueryDosDeviceW(drive.as_ptr(), resolved.as_mut_ptr(), resolved.len() as u32) };
+    if count == 0 { return Err(Error::Unsupported); }
+    let end = resolved.iter().position(|unit| *unit == 0).ok_or(Error::Unsupported)?;
+    let device = String::from_utf16(&resolved[..end]).map_err(|_| Error::Unsupported)?;
+    if !local_volume_device(&device) || !local_drive_type(unsafe { GetDriveTypeW(root.as_ptr()) }) {
+        return Err(Error::Unsupported);
+    }
+    let mut ancestor = std::path::PathBuf::from(&text[..3]);
+    let parts: Vec<_> = text[3..].split('\\').collect();
+    for part in &parts[..parts.len()-1] {
+        ancestor.push(part);
+        let meta = fs::symlink_metadata(&ancestor).map_err(|_| Error::Unsupported)?;
+        if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 { return Err(Error::Unsupported); }
+    }
+    Ok(())
+}
 #[cfg(windows)]
 fn read_platform(path: &Path, expected_size: Option<u64>, max: u64, cancelled: &AtomicBool) -> Result<Vec<u8>, Error> {
-    use std::path::Prefix;
     if cancelled.load(Ordering::Relaxed) { return Err(Error::Cancelled); }
-    // Never contact a UNC or mapped network path in a network:false worker.
-    let letter = match path.components().next() {
-        Some(Component::Prefix(prefix)) if path.is_absolute() => match prefix.kind() {
-            Prefix::Disk(letter) => letter, _ => return Err(Error::Unsupported),
-        },
-        _ => return Err(Error::Unsupported),
-    };
-    let root = [letter as u16, b':' as u16, b'\\' as u16, 0];
-    if !matches!(unsafe { GetDriveTypeW(root.as_ptr()) }, 2 | 3) { return Err(Error::Unsupported); }
+    require_local_windows_stage(path)?;
     let mut file = open_no_follow(path)?;
     let metadata = file.metadata()?;
     if !metadata.file_type().is_file() { return Err(Error::Unsupported); }
@@ -103,9 +146,41 @@ fn read_platform(path: &Path, expected_size: Option<u64>, max: u64, cancelled: &
     }
     if cancelled.load(Ordering::Relaxed) { return Err(Error::Cancelled); }
     if file_identity(&file)? != before { return Err(Error::Changed); }
+    require_local_windows_stage(path)?;
     let reopened = open_no_follow(path)?;
     if !reopened.metadata()?.file_type().is_file() || file_identity(&reopened)? != before { return Err(Error::Changed); }
     Ok(data)
 }
 #[cfg(not(any(unix, windows)))]
 fn read_platform(_: &Path, _: Option<u64>, _: u64, _: &AtomicBool) -> Result<Vec<u8>, Error> { Err(Error::Unsupported) }
+
+#[cfg(test)]
+mod windows_stage_tests {
+    use super::*;
+    #[test]
+    fn lexical_and_volume_gates_reject_network_paths_and_aliases() {
+        assert_eq!(windows_local_drive_root(r"C:\stage\sites.xml"), Some([67, 58, 92, 0]));
+        for path in [r"\\server\share\sites.xml", r"\\?\C:\stage\sites.xml",
+            r"\\.\C:\stage\sites.xml", r"C:stage\sites.xml", r"C:/stage/sites.xml",
+            r"C:\stage/child\sites.xml", r"C:\stage\..\sites.xml", r"C:\stage\\sites.xml",
+            r"C:\stage\NUL.txt", r"C:\stage\COM1", r"C:\stage\sites.xml:ads"] {
+            assert!(windows_local_drive_root(path).is_none(), "{path}");
+        }
+        for device in [r"\Device\Mup", r"\Device\LanmanRedirector\host",
+            r"\??\UNC\host\share", r"\??\C:\mapped", r"\Device\HarddiskVolume2\alias"] {
+            assert!(!local_volume_device(device), "{device}");
+        }
+        assert!(local_volume_device(r"\Device\HarddiskVolume2"));
+        assert!(local_volume_device(r"\Device\Volume{A1-2B}"));
+        assert!(local_drive_type(2) && local_drive_type(3));
+        assert!(!local_drive_type(4));
+    }
+    #[cfg(windows)]
+    #[test]
+    fn reject_remote_and_device_paths_before_opening() {
+        for path in [r"\\host\share\sites.xml", r"\\?\C:\stage\sites.xml",
+            r"\\.\C:\stage\sites.xml", r"C:\stage\..\sites.xml"] {
+            assert!(require_local_windows_stage(Path::new(path)).is_err(), "{path}");
+        }
+    }
+}

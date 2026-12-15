@@ -68,8 +68,10 @@ pub(crate) fn read_staged(
     {
         return Err(PluginError::InputChanged);
     }
-    #[cfg(windows)]
-    verify_windows_path_handle(path, &file)?;
+    #[cfg(windows)] {
+        super::require_local_windows_stage(path)?;
+        verify_windows_path_handle(path, &file)?;
+    }
     Ok(StagedFile { bytes, staged_size: opened.len() })
 }
 

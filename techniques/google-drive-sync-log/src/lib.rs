@@ -76,18 +76,58 @@ fn valid_source(source: &str) -> bool {
 }
 
 // A network:false worker must not resolve staged UNC/device/mapped-network paths.
-// Staging ancestors are coordinator-controlled (not an openat2 ancestor guarantee).
+// The lexical gate precedes all filesystem access. SUBST/redirector aliases and
+// reparse ancestors are denied, but ancestry checks are not atomic under races.
+#[cfg(any(windows, test))]
+fn windows_local_drive_root(text: &str) -> Option<[u16; 4]> {
+    let b = text.as_bytes();
+    if b.len() < 5 || !b[0].is_ascii_alphabetic() || b[1] != b':' || b[2] != b'\\' { return None; }
+    let parts: Vec<_> = text[3..].split('\\').collect();
+    if parts.iter().any(|p| p.is_empty() || *p == "." || *p == ".." || p.contains(['/', ':'])
+        || p.ends_with([' ', '.']) || p.chars().any(char::is_control) || windows_device_name(p)) { return None; }
+    Some([b[0].to_ascii_uppercase() as u16, b':' as u16, b'\\' as u16, 0])
+}
+#[cfg(any(windows, test))]
+fn windows_device_name(part: &str) -> bool {
+    let stem = part.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") { return true; }
+    stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT"))
+        .is_some_and(|s| matches!(s, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9" | "¹" | "²" | "³"))
+}
+#[cfg(any(windows, test))]
+fn local_volume_device(target: &str) -> bool {
+    let target = target.to_ascii_uppercase();
+    target.strip_prefix("\\DEVICE\\HARDDISKVOLUME")
+        .is_some_and(|s| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()))
+        || target.strip_prefix("\\DEVICE\\VOLUME{")
+            .is_some_and(|s| s.ends_with('}') && s.len() > 2
+                && s[..s.len()-1].bytes().all(|b| b.is_ascii_hexdigit() || b == b'-'))
+}
+#[cfg(any(windows, test))]
+fn local_drive_type(kind: u32) -> bool { matches!(kind, 2 | 3) }
 #[cfg(windows)]
 fn require_local_windows_stage(path: &std::path::Path) -> Result<(), PluginError> {
-    use std::path::{Component, Prefix};
-    let drive = match path.components().next() {
-        Some(Component::Prefix(prefix)) if path.is_absolute() => match prefix.kind() {
-            Prefix::Disk(letter) => letter, _ => return Err(PluginError::UnsupportedInput),
-        }, _ => return Err(PluginError::UnsupportedInput),
-    };
-    let root = [drive as u16, b':' as u16, b'\\' as u16, 0];
-    let kind = unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) };
-    if !matches!(kind, 2 | 3) { return Err(PluginError::UnsupportedInput); }
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, QueryDosDeviceW, FILE_ATTRIBUTE_REPARSE_POINT};
+    let text = path.to_str().ok_or(PluginError::UnsupportedInput)?;
+    let root = windows_local_drive_root(text).ok_or(PluginError::UnsupportedInput)?;
+    let drive = [root[0], root[1], 0];
+    let mut resolved = [0_u16; 1024];
+    let count = unsafe { QueryDosDeviceW(drive.as_ptr(), resolved.as_mut_ptr(), resolved.len() as u32) };
+    if count == 0 { return Err(PluginError::UnsupportedInput); }
+    let end = resolved.iter().position(|unit| *unit == 0).ok_or(PluginError::UnsupportedInput)?;
+    let device = String::from_utf16(&resolved[..end]).map_err(|_| PluginError::UnsupportedInput)?;
+    if !local_volume_device(&device) { return Err(PluginError::UnsupportedInput); }
+    if !local_drive_type(unsafe { GetDriveTypeW(root.as_ptr()) }) { return Err(PluginError::UnsupportedInput); }
+    let mut ancestor = std::path::PathBuf::from(&text[..3]);
+    let parts: Vec<_> = text[3..].split('\\').collect();
+    for part in &parts[..parts.len()-1] {
+        ancestor.push(part);
+        let meta = std::fs::symlink_metadata(&ancestor).map_err(|_| PluginError::UnsupportedInput)?;
+        if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(PluginError::UnsupportedInput);
+        }
+    }
     Ok(())
 }
 
@@ -189,10 +229,27 @@ mod unit {
             assert!(!valid_source(s), "{s}");
         }
     }
+    #[test]
+    fn windows_staging_lexical_and_volume_rules_fail_closed() {
+        assert_eq!(windows_local_drive_root(r"C:\stage\log.txt"), Some([67, 58, 92, 0]));
+        for path in [r"\\server\share\log", r"\\?\C:\stage\log", r"\\.\C:\stage\log",
+            r"C:stage\log", r"C:/stage/log", r"C:\stage/child\log", r"C:\stage\..\log",
+            r"C:\stage\log:ads", r"C:\stage\\log", r"C:\stage\NUL.txt", r"C:\stage\COM1"] {
+            assert!(windows_local_drive_root(path).is_none(), "{path}");
+        }
+        for target in [r"\Device\Mup", r"\Device\LanmanRedirector\server", r"\??\C:\remote",
+            r"\Device\HarddiskVolume4\path", r"\Device\HarddiskVolumeFake"] {
+            assert!(!local_volume_device(target), "{target}");
+        }
+        assert!(local_volume_device(r"\Device\HarddiskVolume4"));
+        assert!(local_volume_device(r"\Device\Volume{A1-2B}"));
+        assert!(!local_drive_type(4));
+        assert!(local_drive_type(2) && local_drive_type(3));
+    }
     #[cfg(windows)]
     #[test]
     fn reject_unc_device_and_relative_staging() {
-        for path in [r"\\server\share\stage", r"\\?\C:\stage", "stage"] {
+        for path in [r"\\server\share\stage", r"\\?\C:\stage", r"\\.\C:\stage", "stage"] {
             assert!(require_local_windows_stage(std::path::Path::new(path)).is_err());
         }
     }
