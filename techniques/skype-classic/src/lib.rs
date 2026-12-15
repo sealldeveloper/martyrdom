@@ -76,11 +76,14 @@ pub fn admissible_source(source: &str) -> bool {
     if drive && (!source.as_bytes()[0].is_ascii_alphabetic() || !matches!(source.as_bytes().get(2), Some(b'/' | b'\\'))) {
         return false;
     }
-    if !drive && !source.starts_with('/') { return false; }
+    // The coordinator supplies image-relative `Users/...` for directory evidence;
+    // an image-root `/Users/...` or drive-root path is also admissible.
+    // Never infer origin from a staged filename or an arbitrary suffix path.
+    if !drive && source.starts_with('\\') { return false; }
     // No mixed separators, alternate streams, encoded or dot segments.
     if drive && source.contains('/') && source.contains('\\') { return false; }
     if !drive && source.contains('\\') { return false; }
-    let path = if drive { &source[3..] } else { &source[1..] };
+    let path = if drive { &source[3..] } else { source.strip_prefix('/').unwrap_or(source) };
     if path.contains(':') || path.contains('%') { return false; }
     let separator = if drive && source.as_bytes()[2] == b'\\' { '\\' } else { '/' };
     let p: Vec<_> = path.split(separator).collect();

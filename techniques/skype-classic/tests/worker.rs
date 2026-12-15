@@ -28,7 +28,8 @@ fn artifacts(observations:&[Observation])->Vec<Value> {
 fn strict_original_paths() {
     assert!(admissible_source(SOURCE));
     assert!(admissible_source("/Users/R/AppData/Roaming/Skype/profile/main.db"));
-    for bad in ["Users/R/AppData/Roaming/Skype/p/main.db", "//server/Users/R/AppData/Roaming/Skype/p/main.db",
+    assert!(admissible_source("Users/R/AppData/Roaming/Skype/profile/main.db"));
+    for bad in ["relative/Users/R/AppData/Roaming/Skype/p/main.db", "//server/Users/R/AppData/Roaming/Skype/p/main.db",
         "C:/Users/R/AppData/Local/Skype/p/main.db", "C:/Users/R/AppData/Roaming/Skype/p/main.db-wal",
         "C:/Users/R/AppData/Roaming/Skype/p/other/main.db", "C:/Users/R/AppData/Roaming/Skype/../main.db",
         "C:/Users/R/AppData/Roaming/Skype/p%2Fother/main.db", "C:/Users/R/AppData/Roaming/Skype/p/main.db:evil",
@@ -43,6 +44,12 @@ fn schema_metadata_and_no_secret_leakage() {
     assert_eq!(stats.messages,3);
     let records=artifacts(&observations);
     assert_eq!(records.len(),3);
+    let mut image_relative = input(&path);
+    image_relative.metadata.insert("source_path".into(), json!("Users/Researcher/AppData/Roaming/Skype/legacy-profile/main.db"));
+    let (relative_stats, relative_observations) = run(&image_relative).unwrap();
+    assert_eq!(relative_stats.messages, 3, "directory indexing must admit image-relative sources");
+    assert_eq!(artifacts(&relative_observations)[0]["attributes"]["source_file"],
+        "Users/Researcher/AppData/Roaming/Skype/legacy-profile/main.db");
     assert_eq!(records[0]["type"],"chat.message");
     assert_eq!(records[0]["attributes"]["body"],"plain hello");
     assert_eq!(records[0]["attributes"]["content_format"],"plain_text");
