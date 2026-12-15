@@ -13,6 +13,9 @@ use serde_json::{Map, Value, json};
 mod asn1;
 mod nss;
 mod profile;
+mod xpi;
+
+pub use xpi::{installed_xpi_path, parse_xpi};
 
 pub use profile::{
     LoginDecryptConfig, parse_content_preferences, parse_cookies, parse_extensions,

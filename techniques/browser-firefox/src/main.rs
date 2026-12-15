@@ -13,7 +13,7 @@ use martyrdom_browser_firefox::{
     Artifact, LoginDecryptConfig, PLUGIN_VERSION, ParseLimits, parse_content_preferences,
     parse_cookies, parse_extensions, parse_favicons, parse_formhistory, parse_legacy_downloads,
     parse_logins_json, parse_permissions, parse_places, parse_preferences, parse_session,
-    parse_signons, parse_web_storage,
+    parse_signons, parse_web_storage, parse_xpi, installed_xpi_path,
 };
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
@@ -332,6 +332,21 @@ fn main() {
                             );
                         },
                     )
+                } else if basename.to_ascii_lowercase().ends_with(".xpi")
+                    && metadata.get("source_path").and_then(Value::as_str)
+                        .is_some_and(installed_xpi_path)
+                {
+                    parse_xpi(
+                        &staged_path,
+                        &limits,
+                        &cancelled,
+                        |completed, total, message| {
+                            emit(
+                                &mut output,
+                                json!({"type":"progress","input_id":input_id,"completed":completed,"total":total,"message":message}),
+                            );
+                        },
+                    )
                 } else if basename.eq_ignore_ascii_case("permissions.sqlite") {
                     parse_permissions(
                         &staged_path,
@@ -481,7 +496,9 @@ fn infer_profile(source_path: &str) -> Option<(String, String)> {
     let normalized = source_path.replace('\\', "/");
     let mut segments = normalized.split('/').collect::<Vec<_>>();
     let basename = segments.pop()?;
-    if ![
+    if basename.to_ascii_lowercase().ends_with(".xpi") && installed_xpi_path(source_path) {
+        segments.pop(); // the package lives directly inside the profile's extensions directory
+    } else if ![
         "places.sqlite",
         "downloads.sqlite",
         "favicons.sqlite",
@@ -522,6 +539,20 @@ fn infer_profile(source_path: &str) -> Option<(String, String)> {
     let profile_name = segments.get(profile_index)?.to_string();
     let profile_path = segments[..=profile_index].join("/");
     (!profile_name.is_empty()).then_some((profile_name, profile_path))
+}
+
+#[cfg(test)]
+mod xpi_profile_tests {
+    use super::infer_profile;
+
+    #[test]
+    fn xpi_profile_attribution_uses_parent_of_extensions_directory() {
+        assert_eq!(
+            infer_profile("Users/alice/.mozilla/firefox/abc.default/extensions/addon@example.xpi"),
+            Some(("abc.default".into(), "Users/alice/.mozilla/firefox/abc.default".into()))
+        );
+        assert!(infer_profile("Users/alice/Downloads/addon@example.xpi").is_none());
+    }
 }
 
 fn emit(output: &mut impl Write, value: Value) {

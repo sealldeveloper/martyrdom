@@ -14,6 +14,18 @@
       "maximumBytes": 8388608
     },
     {
+      "basename": "Preferences",
+      "pathContainsAny": ["/User Data/", "/Google/Chrome/", "/google-chrome/", "/chromium/", "/Microsoft Edge/", "/microsoft-edge/", "/BraveSoftware/Brave-Browser/", "/brave-browser/", "/Vivaldi/", "/Opera Software/", "/Opera Stable/"],
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContainsAny": ["/User Data/", "/Google/Chrome/", "/google-chrome/", "/chromium/", "/Microsoft Edge/", "/microsoft-edge/", "/BraveSoftware/Brave-Browser/", "/brave-browser/", "/Vivaldi/", "/Opera Software/", "/Opera Stable/"],
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
       "basename": "Info.plist",
       "pathContains": ".safariextension/Info.plist",
       "caseSensitive": false,

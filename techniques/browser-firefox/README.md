@@ -16,11 +16,13 @@ Isolated, read-only parser for Firefox profile artifacts. It implements `martyrd
 - `web.preference`: bounded `prefs.js` and profile-root `user.js` `user_pref` records. Secret-looking keys are redacted.
 - `web.site_setting`: per-site `content-prefs.sqlite` group/setting/value rows, distinct from permission decisions.
 - `web.storage`: legacy `webappsstore.sqlite` and explicitly staged modern per-origin local-storage SQLite metadata/values. Secret-looking keys are redacted; compressed/opaque values remain metadata-only.
-- `web.extension`: installed-extension metadata from `extensions.json`.
+- `web.extension`: installed-extension metadata from `extensions.json` and separately attributed, metadata-only WebExtension `manifest.json` records from installed profile `extensions/*.xpi` packages. XPI parsing extracts bounded name/version, declared Gecko ID, compatibility bounds and declared permission/match scopes. Package presence or declared permissions do **not** prove installation is active, the extension ran, or a permission was exercised. `extensions.json` remains authoritative for profile enablement and install/update times. XPI package code and signatures are not inspected.
 - `web.addon`: Add-on Repository/cache metadata from `addons.json`, distinct from installed extension state.
 - `web.permission`: modern `moz_perms` and legacy `moz_hosts` decisions from `permissions.sqlite`.
 
 All worker-emitted artifacts are enriched with `browser_family`, `browser`, exact profile name, `profile_name`, normalized `profile_path`, and original `source_path` when inferable from input metadata.
+
+Installed XPI auto-selection requires a recognized Firefox profile path with `/extensions/` and an `.xpi` suffix. Worker dispatch additionally requires `source_path` to identify a package directly inside that profile's `extensions` directory; a downloaded XPI or nested archive is not attributed as an installed profile extension. ZIP members are capped at 4,096, package bytes at 64 MiB, and the decompressed root `manifest.json` at 1 MiB. Unknown manifest fields, script contents, embedded secrets and locale catalogs are never copied. An XPI artifact has no event timestamp and is distinct from `extensions.json` status; the profile is inferred from its parent extensions directory.
 
 ## Timestamp fidelity
 
@@ -65,7 +67,7 @@ The case-insensitive selectors in `technique.json` cover standard Windows, Linux
 
 ## Deliberate gaps
 
-- Firefox cache2/network cache bodies, thumbnails, XPI contents, synced tabs, deleted-row/freelist/WAL carving, and IndexedDB structured-clone values remain evidence-only.
+- Firefox cache2/network cache bodies, thumbnails, XPI code/signatures/locale resources (apart from a bounded root manifest), synced tabs, deleted-row/freelist/WAL carving, and IndexedDB structured-clone values remain evidence-only.
 - Modern local storage `data.sqlite` remains explicit-stage only because the basename is too generic for safe global selection. Snappy-compressed values remain opaque metadata.
 - Session parsing emits the selected current entry for open tabs and a recovery summary; back/forward entries, closed tab bodies, form data, cookies, and POST bodies remain unparsed.
 - Favicon expiry is cache lifecycle metadata, not page-visit evidence.

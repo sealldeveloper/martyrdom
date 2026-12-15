@@ -140,6 +140,54 @@ fn parses_chromium_local_storage_log_and_redacts_sensitive_values() {
 }
 
 #[test]
+fn parses_explicitly_staged_extension_local_storage_without_exposing_nested_secrets() {
+    let temp = tempdir().unwrap();
+    let dir = temp.path().join("extension-db");
+    std::fs::create_dir(&dir).unwrap();
+    write_leveldb_log(
+        &dir.join("000003.log"),
+        &[
+            (10, b"settings".to_vec(), Some(br#"{"password":"SYNTHETIC_SECRET_MUST_NOT_LEAK","theme":"dark"}"#.to_vec())),
+            (11, b"auth_token".to_vec(), Some(br#""SYNTHETIC_SECRET_MUST_NOT_LEAK""#.to_vec())),
+            (12, b"obsolete".to_vec(), None),
+        ],
+    );
+    let extension_id = "abcdefghijklmnopabcdefghijklmnop";
+    let source = format!("/evidence/Chrome/User Data/Default/Local Extension Settings/{extension_id}");
+    let sink = parse(&input(dir, &source), ParseConfig::default()).unwrap();
+    assert_eq!(sink.artifacts.len(), 3);
+    let settings = sink.artifacts.iter().find(|artifact| artifact.attributes["key"] == "settings").unwrap();
+    assert_eq!(settings.attributes["extension_id"], extension_id);
+    assert_eq!(settings.attributes["storage_type"], "extension_local_storage");
+    assert_eq!(settings.attributes["value_json_type"], "object");
+    assert_eq!(settings.attributes["value_redacted"], true);
+    assert_eq!(settings.attributes["profile"], "Default");
+    assert!(settings.provenance.source.ends_with("/000003.log"));
+    let deleted = sink.artifacts.iter().find(|artifact| artifact.attributes["key"] == "obsolete").unwrap();
+    assert_eq!(deleted.attributes["deleted"], true);
+    assert!(deleted.attributes.get("value").is_none());
+    let serialized = serde_json::to_string(&sink.artifacts).unwrap();
+    assert!(!serialized.contains("SYNTHETIC_SECRET_MUST_NOT_LEAK"));
+    assert!(!serialized.contains("\"password\""));
+}
+
+#[test]
+fn extension_storage_requires_canonical_path_even_with_storage_type_hint() {
+    let temp = tempdir().unwrap();
+    let path = temp.path().join("000004.log");
+    write_leveldb_log(&path, &[(1, b"settings".to_vec(), Some(b"{}".to_vec()))]);
+    for source in [
+        "/evidence/Default/Local Extension Settings/not-an-id/000004.log",
+        "/evidence/Default/Local Extension Settings/abcdefghijklmnopabcdefghijklmnop/other/000004.log",
+        "/evidence/Default/IndexedDB/chrome-extension_abcdefghijklmnopabcdefghijklmnop.indexeddb.leveldb/000004.log",
+    ] {
+        let mut data = input(path.clone(), source);
+        data.metadata.insert("storage_type".into(), Value::String("local_storage".into()));
+        assert!(matches!(parse(&data, ParseConfig::default()), Err(PluginError::UnsupportedInput(_))), "{source}");
+    }
+}
+
+#[test]
 fn parses_chromium_session_storage_namespace_and_map_records() {
     let case = cases().chromium_session;
     let temp = tempdir().unwrap();
