@@ -79,6 +79,12 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         run: python apps/desktop/scripts/ci_package.py '${{ matrix.platform }}' '${{ matrix.arch }}'
+      - name: macOS worker portability regressions
+        if: matrix.platform == 'macos'
+        run: |
+          for package in ntfs-resident-recovery openwrt-config windows-licensing; do
+            cargo check --locked --manifest-path "techniques/$package/Cargo.toml" --target-dir "$RUNNER_TEMP/macos-portability-check"
+          done
       - name: Unix native package build
         if: matrix.platform != 'windows' && (matrix.platform != 'linux' || inputs.linux_bundle_run == '')
         shell: bash
