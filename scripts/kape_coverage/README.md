@@ -34,7 +34,7 @@ sorted definition paths and their byte-level SHA-256 values. Git HEAD is
 recorded independently and does **not** establish that a checkout is clean;
 the content digest pins the actual bytes inventoried. No parser mappings are included in this snapshot. The separate
 `reviewed-mappings.json` contains narrowly scoped overlaps for Signal, Slack,
-Dropbox, OneDrive, Syncthing, KeePass 2, KeePassXC, classic Teams and Telegram Desktop main-log lifecycle markers; no mapping claims full target coverage.
+Dropbox, OneDrive, Syncthing, KeePass 2, KeePassXC, classic Teams, Telegram Desktop lifecycle logs, historic Skype, FileZilla Client settings, legacy Google Drive logs, MEGAsync logs and mIRC session headers; no mapping claims full target coverage.
 Signal configuration inventory reports presence of selected fields, not their
 values or decryption of stock encrypted databases.
 
@@ -79,7 +79,7 @@ scope, reviewer and evidence; stale hashes, absent manifests, module mappings
 and `full` coverage claims are refused. Reviewer and evidence strings are
 never copied into the report. `reviewed-mappings.json` contains explicitly partial, source-reviewed
 Signal profile/log, Slack workspace/log, Dropbox-profile/history, OneDrive ODL
-structural logs, Syncthing folder declarations, KeePass 2 and KeePassXC recent-vault state, classic Teams settings and Telegram Desktop main-log lifecycle markers overlaps;
+structural logs, Syncthing folder declarations, KeePass 2 and KeePassXC recent-vault state, classic Teams settings, Telegram Desktop lifecycle markers, historic Skype messages, FileZilla Client saved-server settings, legacy Google Drive logs, MEGAsync log structure and mIRC session-start markers;
 it does not change the
 pinned unreviewed snapshot or claim Signal decryption, Slack or Teams chat-store
 extraction, KeePassXC vault recovery, complete Dropbox history, or Windows

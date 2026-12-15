@@ -103,6 +103,22 @@
       "scope": "partial",
       "reviewed_by": "Martyrdom Plaso legacy sync-log fixture and bounded parser audit",
       "evidence": "google-drive-sync-log selects only bounded complete legacy Windows Google/Drive/user_default/sync_log.log files, emitting offset-aware timestamps, allowlisted level and logging source-code basename/line. A hash-pinned 520262-byte Plaso fixture yielded 2190 structural events from 3452 lines; raw messages, continuations, PID, thread and source user path are excluded. It does not parse Google Drive snapshot.db, modern DriveFS, credentials, synced files or complete sync history and does not prove successful sync. Native Windows runtime remains unverified."
+    },
+    {
+      "definition": "Targets/Apps/Megasync.tkape",
+      "definition_sha256": "26d1102266e06b12ec339938188666da939349d5a04a54cd4ac2205f8be0e2d5",
+      "technique_id": "org.martyrdom.cloud.megasync-logs",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom first-party MEGAsync logger and pinned real-format fixture audit",
+      "evidence": "megasync-logs reads only the bounded Windows user Local/Mega Limited/MEGAsync/logs/MEGAsync.log primary file and emits allowlisted severity and yearless UTC month/day clock with static line provenance, not message text, thread, timestamp instant or sync outcome. A hash-pinned 22534-byte public Windows 5.7.1 log yielded 148 structural headers; Linux NativeCore ingestion with a compiled worker passed primary-only staging and artifact commit. Databases, rotated compressed logs, complete sync history and native Windows execution are not validated."
+    },
+    {
+      "definition": "Targets/Apps/mIRC.tkape",
+      "definition_sha256": "7888665f1c0b63f043339dd46d2785a724d0bceb6dd73ab0a3e524940d5cf8e4",
+      "technique_id": "org.martyrdom.chat.mirc-logs",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom mIRC logger source and historical real-format fixture audit",
+      "evidence": "mirc-logs accepts only a bounded direct-child Windows user Roaming/mIRC/logs/*.log or legacy XP equivalent with validated historical session grammar and emits one static session-start marker with an unzoned local clock, never chat bodies, identities or a UTC instant. A hash-pinned 8152-byte W3C author-attributed historical mIRC log yielded one event; Linux NativeCore real-worker ingestion passed primary-only staging and artifact commit. Configurable log paths and formats, full chats, client version and native Windows execution remain unverified."
     }
   ]
 }
