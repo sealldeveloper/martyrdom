@@ -705,7 +705,73 @@ fn teams_setting_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
     Some(["Classic Teams", "Settings on disk only", language, electron])
 }
 
+// ODL is sensitive: only structural code-location evidence may be shown. Validate
+// again here because imported/forged records need not have passed the worker.
+// In particular, do not render function signatures with parameter text.
+fn onedrive_code_filename(value: &str) -> Option<&str> {
+    let code_extension = value.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.is_empty() && matches!(ext, "c" | "cc" | "cpp" | "cxx" | "h" | "hh" | "hpp" | "hxx" | "m" | "mm")
+    });
+    (code_extension && value.len() <= 256
+        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte)))
+    .then_some(value)
+}
+
+fn onedrive_code_function(value: &str) -> Option<&str> {
+    let valid_segment = |part: &str| {
+        let name = part.strip_prefix('~').unwrap_or(part);
+        !name.is_empty() && name.len() <= 256
+            && (name.as_bytes()[0].is_ascii_alphabetic() || name.as_bytes()[0] == b'_')
+    };
+    // Restrict to identifier components, not C++ argument lists. Reject any
+    // unsupported symbol entirely rather than displaying a partial signature.
+    (value.len() <= 256 && value.split("::").all(|part| {
+        valid_segment(part) && part.strip_prefix('~').unwrap_or(part).bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || byte == b'_'
+        })
+    }))
+    .then_some(value)
+}
+
+fn onedrive_timestamp(value: &str) -> Option<&str> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 24
+        || !bytes.iter().enumerate().all(|(index, byte)| match index {
+            4 | 7 => *byte == b'-',
+            10 => *byte == b'T',
+            13 | 16 => *byte == b':',
+            19 => *byte == b'.',
+            23 => *byte == b'Z',
+            _ => byte.is_ascii_digit(),
+        }) {
+        return None;
+    }
+    let part = |start, end| value[start..end].parse::<u32>().ok();
+    (part(0, 4).is_some_and(|year| (2000..=2100).contains(&year))
+        && part(5, 7).is_some_and(|month| (1..=12).contains(&month))
+        && part(8, 10).is_some_and(|day| (1..=31).contains(&day))
+        && part(11, 13).is_some_and(|hour| hour <= 23)
+        && part(14, 16).is_some_and(|minute| minute <= 59)
+        && part(17, 19).is_some_and(|second| second <= 59))
+    .then_some(value)
+}
+
+fn onedrive_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    (row.artifact_type == "cloud.onedrive_odl_record").then(|| {
+        let attrs = &row.details["attributes"];
+        [
+            "OneDrive log code event",
+            attrs["code_filename"].as_str().and_then(onedrive_code_filename).unwrap_or(""),
+            attrs["code_function_name"].as_str().and_then(onedrive_code_function).unwrap_or(""),
+            row.timestamp.as_deref().and_then(onedrive_timestamp).unwrap_or(""),
+        ]
+    })
+}
+
 fn projected_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    if let Some(cells) = onedrive_cells(row) {
+        return Some(cells);
+    }
     let source = row.source.as_str();
     match row.artifact_type.as_str() {
         "security.keepassxc_recent_vault" => Some([
@@ -811,6 +877,7 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
             ("Language", ""),
             ("Electron runtime", ""),
         ],
+        "cloud.onedrive_odl_record" => schema("Evidence", "Code file", "Code function", "Timestamp"),
         "cloud.dropbox_sync_root" => schema("Local sync folder", "Account type", "Assessment", "Source"),
         "cloud.dropbox_sync_event" => schema("Local path", "Event", "Direction", "Time"),
         "app.log_event" => schema("Application", "Event", "Level", "Time"),
@@ -1055,6 +1122,13 @@ fn macos_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
 }
 
 pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
+    if let Some(values) = onedrive_cells(row) {
+        return if mixed {
+            [&row.artifact_type, values[0], "", values[3]]
+        } else {
+            values
+        };
+    }
     if let Some(values) = projected_cells(row).or_else(|| macos_cells(row)) {
         return if mixed {
             [
@@ -1506,6 +1580,58 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
     } else {
         [item, second, third, last]
     }
+}
+
+#[test]
+fn onedrive_odl_projection_is_code_location_and_timestamp_only() {
+    use serde_json::json;
+    assert_eq!(columns("cloud.onedrive_odl_record"),
+        schema("Evidence", "Code file", "Code function", "Timestamp"));
+    let mut row = ArtifactRecord {
+        id: "PRIVATE-ARTIFACT-ID".into(), case_id: "PRIVATE-CASE-ID".into(),
+        data_source_id: "PRIVATE-DATA-SOURCE-ID".into(), file_id: Some("PRIVATE-FILE-ID".into()),
+        artifact_type: "cloud.onedrive_odl_record".into(),
+        title: "PRIVATE-TITLE".into(), value: "PRIVATE-RAW-PARAMETERS".into(),
+        source: "Users/PRIVATE-USERNAME/AppData/Local/Microsoft/OneDrive/logs/Personal/a.odl".into(),
+        timestamp: Some("2022-11-24T23:41:31.913Z".into()),
+        domain: Some("PRIVATE-DOMAIN".into()), parser_id: "PRIVATE-PARSER-ID".into(),
+        parser_version: "PRIVATE-VERSION".into(),
+        provenance: json!({"source":"PRIVATE-PROVENANCE", "record_path":"PRIVATE-RECORD-PATH",
+            "unexpected":"PRIVATE-PROVENANCE-PARAMS"}),
+        details: json!({"attributes": {
+            "code_filename":"Code.cpp", "code_function_name":"Code::Dispatch",
+            "parameters":"PRIVATE-PARAMS", "raw_id":"PRIVATE-RAW-ID",
+            "forged_field":"PRIVATE-FORGED-STRING"
+        }, "unexpected":"PRIVATE-DETAILS"}),
+    };
+    assert_eq!(cells(&row, false), ["OneDrive log code event", "Code.cpp",
+        "Code::Dispatch", "2022-11-24T23:41:31.913Z"]);
+    assert_eq!(cells(&row, true), ["cloud.onedrive_odl_record", "OneDrive log code event",
+        "", "2022-11-24T23:41:31.913Z"]);
+    assert_eq!(table_title(&row), "OneDrive log code event");
+    assert_eq!(table_value(&row), "Code.cpp");
+    let summary = projected_summary(&row).unwrap().join("\n");
+    assert!(summary.contains("does not prove a completed sync"));
+    assert!(summary.contains("Code function: Code::Dispatch"));
+    let raw = redacted_record(&row);
+    for value in ["PRIVATE", "raw_id", "parameters", "forged_field", "unexpected"] {
+        assert!(!raw.contains(value), "raw record included {value}");
+        assert!(!summary.contains(value), "summary included {value}");
+    }
+
+    // A forged record must not turn a value, title, filename, signature or
+    // provenance into a fallback display when structural metadata is invalid.
+    row.details["attributes"]["code_filename"] = json!("PRIVATE-RAW-PARAMS.txt;token=1");
+    row.details["attributes"]["code_function_name"] = json!("Code::Dispatch(PRIVATE-ID)");
+    row.timestamp = Some("PRIVATE-TIMESTAMP".into());
+    assert_eq!(cells(&row, false), ["OneDrive log code event", "", "", ""]);
+    assert_eq!(cells(&row, true), ["cloud.onedrive_odl_record", "OneDrive log code event", "", ""]);
+    assert_eq!(table_value(&row), "");
+    assert!(!redacted_record(&row).contains("PRIVATE"));
+    row.details = json!({"attributes": {"code_filename": ["PRIVATE-ARRAY"],
+        "code_function_name": {"raw":"PRIVATE-OBJECT"}}});
+    assert_eq!(cells(&row, false), ["OneDrive log code event", "", "", ""]);
+    assert!(!redacted_record(&row).contains("PRIVATE"));
 }
 
 #[test]
@@ -2097,6 +2223,15 @@ fn redacted_json(value: &Value, context: SensitiveContext<'_>, path: &mut Vec<St
 }
 
 fn projected_summary(row: &ArtifactRecord) -> Option<Vec<String>> {
+    if let Some([_, filename, function, time]) = onedrive_cells(row) {
+        let mut lines = vec![
+            "OneDrive ODL code event; this log record does not prove a completed sync.".to_owned(),
+        ];
+        if !time.is_empty() { lines.push(format!("Timestamp: {time}")); }
+        if !filename.is_empty() { lines.push(format!("Code file: {filename}")); }
+        if !function.is_empty() { lines.push(format!("Code function: {function}")); }
+        return Some(lines);
+    }
     if let Some([_, _, language, electron]) = teams_setting_cells(row) {
         let mut lines = vec![
             "Classic Teams desktop settings found on disk; this does not prove execution, sign-in, meetings, or chat activity.".to_owned(),
@@ -2183,6 +2318,12 @@ fn inspector_preserves_real_paths_and_removes_only_virtual_root() {
 
 /// Keep navigation next to the exact source, independent of the record renderer.
 pub fn source_line(ui: &mut egui::Ui, row: &ArtifactRecord, can_open: bool) -> bool {
+    // The sensitive ODL projection exposes only timestamp and code location;
+    // the containing path may identify the Windows user. Do not render it or
+    // place it in hover text, even when a file link exists.
+    if row.artifact_type == "cloud.onedrive_odl_record" {
+        return false;
+    }
     let source = inspector_path(&row.source);
     let linked = row.file_id.as_deref().is_some_and(|id| !id.is_empty());
     if source.is_empty() && !linked { return false; }

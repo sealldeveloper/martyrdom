@@ -279,6 +279,8 @@ pub(super) fn classify(kind: &str, platforms: &[String]) -> (&'static str, &'sta
             (MAIL, "Clients & identities")
         }
         "email.message_headers" => (MAIL, "Headers-only metadata"),
+        // ODL code events are log observations, not confirmed sync operations.
+        "cloud.onedrive_odl_record" => (FILES, "Cloud storage log events"),
         "cloud.dropbox_sync_root" => (FILES, "Cloud sync folders"),
         "cloud.dropbox_sync_event" => (FILES, "Cloud sync events"),
         "chat.message" | "chat.conversation" | "chat.contact" | "chat.attachment"
@@ -438,6 +440,15 @@ impl Groups {
                 .map_or(&[], |group| &self.rows[group.rows.clone()]),
         }
     }
+}
+
+#[test]
+fn onedrive_code_events_are_cloud_storage_logs_not_completed_sync() {
+    assert_eq!(classify("cloud.onedrive_odl_record", &["windows".into()]),
+        (FILES, "Cloud storage log events"));
+    assert_eq!(classify("cloud.dropbox_sync_event", &[]), (FILES, "Cloud sync events"));
+    assert_ne!(classify("cloud.onedrive_odl_record", &[]), classify("cloud.dropbox_sync_event", &[]));
+    assert_ne!(classify("cloud.onedrive_odl_record", &[]), classify("chat.message", &[]));
 }
 
 #[test]

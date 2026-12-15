@@ -51,6 +51,16 @@ impl Field {
     }
 
     pub(super) fn value<'a>(self, row: &'a ArtifactRecord, cells: &[&'a str; 4]) -> &'a str {
+        // Sensitive ODL records only project code location and a checked time.
+        // Custom/saved column layouts must not bypass that projection using
+        // raw source, IDs, parser metadata, domain or unvalidated timestamp.
+        if row.artifact_type == "cloud.onedrive_odl_record" {
+            match self {
+                Source | Domain | Parser | Version | DataSource | File | Id => return "",
+                Timestamp => return cells[3],
+                _ => {}
+            }
+        }
         match self {
             Display(i) => cells[i],
             Type => &row.artifact_type,
@@ -107,9 +117,14 @@ impl Layout {
         }
     }
 
-    fn menu(&mut self, ui: &mut egui::Ui, schema: &Schema, defaults: &[Field]) {
+    fn menu(&mut self, ui: &mut egui::Ui, kind: &str, schema: &Schema, defaults: &[Field]) {
         ui.strong("Columns");
         for field in DEFAULTS.into_iter().chain(METADATA) {
+            if kind == "cloud.onedrive_odl_record"
+                && matches!(field, Source | Domain | Parser | Version | DataSource | File | Id)
+            {
+                continue;
+            }
             if field == Type {
                 ui.separator();
                 ui.strong("Add metadata");
@@ -292,7 +307,7 @@ pub(super) fn table(
                             if !key.is_empty() && response.clicked() {
                                 requested = Some(key);
                             }
-                            response.context_menu(|ui| layout.menu(ui, &schema, &defaults));
+                            response.context_menu(|ui| layout.menu(ui, kind, &schema, &defaults));
                             response.dnd_set_drag_payload(Drag(id, field));
                             if let Some(drag) = response.dnd_hover_payload::<Drag>()
                                 && drag.0 == id
@@ -373,6 +388,33 @@ mod tests {
         let cells = artifact_display::cells(&row, false);
         assert_ne!(Title.value(&row, &cells), "cookie-secret");
         assert_ne!(Value.value(&row, &cells), "cookie-secret");
+    }
+
+    #[test]
+    fn onedrive_saved_metadata_columns_cannot_bypass_allowlist() {
+        let row = ArtifactRecord {
+            id: "PRIVATE-ID".into(), case_id: "PRIVATE-CASE".into(),
+            data_source_id: "PRIVATE-DATA-SOURCE".into(), file_id: Some("PRIVATE-FILE".into()),
+            artifact_type: "cloud.onedrive_odl_record".into(), title: "PRIVATE-TITLE".into(),
+            value: "PRIVATE-PARAMS".into(), source: "PRIVATE-SOURCE".into(),
+            timestamp: Some("PRIVATE-TIME".into()), domain: Some("PRIVATE-DOMAIN".into()),
+            parser_id: "PRIVATE-PARSER".into(), parser_version: "PRIVATE-VERSION".into(),
+            provenance: serde_json::json!({"record_path":"PRIVATE-RECORD-PATH"}),
+            details: serde_json::json!({"attributes":{"code_filename":"File.cpp",
+                "code_function_name":"Worker::Event", "parameters":"PRIVATE-PARAMS"}}),
+        };
+        let cells = artifact_display::cells(&row, false);
+        assert_eq!(Title.value(&row, &cells), "OneDrive log code event");
+        assert_eq!(Value.value(&row, &cells), "File.cpp");
+        assert_eq!(Type.value(&row, &cells), "cloud.onedrive_odl_record");
+        for field in [Source, Domain, Parser, Version, DataSource, File, Id, Timestamp] {
+            assert_eq!(field.value(&row, &cells), "", "{field:?}");
+        }
+        let mut valid = row;
+        valid.timestamp = Some("2022-11-24T23:41:31.913Z".into());
+        let cells = artifact_display::cells(&valid, true);
+        assert_eq!(Timestamp.value(&valid, &cells), "2022-11-24T23:41:31.913Z");
+        assert_eq!(Source.value(&valid, &cells), "");
     }
 
     #[test]
