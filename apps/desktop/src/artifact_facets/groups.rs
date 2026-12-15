@@ -293,6 +293,7 @@ pub(super) fn classify(kind: &str, platforms: &[String]) -> (&'static str, &'sta
         | "firmware.partition"
         | "storage.filesystem_signature" => (FILES, "Files & hashes"),
         "security.password_store"
+        | "security.keepass2_recent_vault"
         | "security.keepassxc_recent_vault"
         | "security.keepassxc_settings"
         | "analysis.security_finding"
@@ -475,7 +476,7 @@ mod keepassxc_tests {
 
     #[test]
     fn recent_vault_and_settings_are_security_posture_not_recovered_credentials() {
-        for kind in ["security.keepassxc_recent_vault", "security.keepassxc_settings"] {
+        for kind in ["security.keepass2_recent_vault", "security.keepassxc_recent_vault", "security.keepassxc_settings"] {
             assert_eq!(classify(kind, &[]), (ANALYSIS, "Security posture"));
         }
     }

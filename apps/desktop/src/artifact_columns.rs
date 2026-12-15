@@ -51,11 +51,12 @@ impl Field {
     }
 
     pub(super) fn value<'a>(self, row: &'a ArtifactRecord, cells: &[&'a str; 4]) -> &'a str {
-        // Sensitive cloud artifacts use allowlisted projections. Custom/saved
-        // layouts must not bypass them via source, IDs, parser metadata, domain
-        // or a timestamp forged on a configuration-only Syncthing record.
+        // Sensitive records use allowlisted projections. Custom/saved layouts
+        // must not bypass them via source, IDs, parser metadata, domain or a
+        // timestamp forged onto a configuration-only or KeePass MRU record.
         if matches!(row.artifact_type.as_str(),
-            "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder") {
+            "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder"
+                | "security.keepass2_recent_vault") {
             match self {
                 Source | Domain | Parser | Version | DataSource | File | Id => return "",
                 Timestamp => return if row.artifact_type == "cloud.onedrive_odl_record" {
@@ -125,7 +126,8 @@ impl Layout {
     fn menu(&mut self, ui: &mut egui::Ui, kind: &str, schema: &Schema, defaults: &[Field]) {
         ui.strong("Columns");
         for field in DEFAULTS.into_iter().chain(METADATA) {
-            if matches!(kind, "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder")
+            if matches!(kind, "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder"
+                | "security.keepass2_recent_vault")
                 && matches!(field, Source | Domain | Parser | Version | DataSource | File | Id | Timestamp)
             {
                 continue;
@@ -393,6 +395,35 @@ mod tests {
         let cells = artifact_display::cells(&row, false);
         assert_ne!(Title.value(&row, &cells), "cookie-secret");
         assert_ne!(Value.value(&row, &cells), "cookie-secret");
+    }
+
+    #[test]
+    fn keepass2_saved_raw_columns_cannot_bypass_vault_projection() {
+        let row = ArtifactRecord {
+            id: "PRIVATE-ID".into(), case_id: "PRIVATE-CASE".into(),
+            data_source_id: "PRIVATE-DATA-SOURCE".into(), file_id: Some("PRIVATE-FILE".into()),
+            artifact_type: "security.keepass2_recent_vault".into(),
+            title: "PRIVATE-USERNAME".into(), value: "PRIVATE-PASSWORD".into(),
+            source: "C:/Users/PRIVATE-USERNAME/AppData/Roaming/KeePass/KeePass.config.xml".into(),
+            timestamp: Some("PRIVATE-TIME".into()), domain: Some("PRIVATE-DOMAIN".into()),
+            parser_id: "PRIVATE-PARSER".into(), parser_version: "PRIVATE-VERSION".into(),
+            provenance: serde_json::json!({"source":"PRIVATE-PROVENANCE"}),
+            details: serde_json::json!({"attributes":{"vault_path":"PRIVATE-VAULT.kdbx",
+                "username":"PRIVATE-USERNAME", "password":"PRIVATE-PASSWORD"}}),
+        };
+        let cells = artifact_display::cells(&row, false);
+        assert_eq!(Title.value(&row, &cells), "KeePass 2 recent vault reference");
+        assert_eq!(Value.value(&row, &cells), "Path hidden");
+        assert_eq!(Type.value(&row, &cells), "security.keepass2_recent_vault");
+        for field in [Source, Domain, Parser, Version, DataSource, File, Id, Timestamp] {
+            assert_eq!(field.value(&row, &cells), "", "{field:?}");
+        }
+        let mixed = artifact_display::cells(&row, true);
+        assert_eq!(mixed, ["security.keepass2_recent_vault",
+            "KeePass 2 recent vault reference", "", ""]);
+        for field in [Source, Domain, Parser, Version, DataSource, File, Id, Timestamp] {
+            assert_eq!(field.value(&row, &mixed), "", "mixed {field:?}");
+        }
     }
 
     #[test]

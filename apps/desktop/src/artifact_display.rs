@@ -784,7 +784,20 @@ fn syncthing_cells(row: &ArtifactRecord) -> Option<[&'static str; 4]> {
     })
 }
 
+// A KeePass 2 MRU entry is a historical path reference, not a database read.
+// Never display even a purportedly benign field from imported/forged JSON:
+// vault paths and unexpected attributes can carry passwords or usernames.
+fn keepass2_cells(row: &ArtifactRecord) -> Option<[&'static str; 4]> {
+    (row.artifact_type == "security.keepass2_recent_vault").then_some([
+        "KeePass 2 recent vault reference", "Path hidden", "Historical reference only",
+        "Not opened or checked",
+    ])
+}
+
 fn projected_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    if let Some(cells) = keepass2_cells(row) {
+        return Some(cells);
+    }
     if let Some(cells) = onedrive_cells(row) {
         return Some(cells);
     }
@@ -902,6 +915,7 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
         "cloud.dropbox_sync_event" => schema("Local path", "Event", "Direction", "Time"),
         "app.log_event" => schema("Application", "Event", "Level", "Time"),
         "app.sqlite_store" => schema("Database", "Application", "State", "Source"),
+        "security.keepass2_recent_vault" => schema("Reference", "Path", "Assessment", "Vault"),
         "security.keepassxc_recent_vault" => schema("Recent vault", "Path", "Assessment", "Source"),
         "security.keepassxc_settings" => schema("Settings", "Evidence", "Assessment", "Source"),
         "os.application_state" => schema("Saved window", "Application ID", "Version", "Source"),
@@ -1142,6 +1156,13 @@ fn macos_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
 }
 
 pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
+    if let Some(values) = keepass2_cells(row) {
+        return if mixed {
+            [&row.artifact_type, values[0], "", ""]
+        } else {
+            values
+        };
+    }
     if let Some(values) = syncthing_cells(row) {
         return if mixed {
             [&row.artifact_type, values[0], "", ""]
@@ -1607,6 +1628,56 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
     } else {
         [item, second, third, last]
     }
+}
+
+#[test]
+fn keepass2_recent_vault_projection_hides_forged_paths_and_credentials() {
+    use serde_json::json;
+    assert_eq!(columns("security.keepass2_recent_vault"),
+        schema("Reference", "Path", "Assessment", "Vault"));
+    let mut row = ArtifactRecord {
+        id: "PRIVATE-ARTIFACT-ID".into(), case_id: "PRIVATE-CASE-ID".into(),
+        data_source_id: "PRIVATE-DATA-SOURCE".into(), file_id: Some("PRIVATE-FILE".into()),
+        artifact_type: "security.keepass2_recent_vault".into(),
+        title: "PRIVATE-USERNAME".into(), value: "PRIVATE-PASSWORD".into(),
+        source: "C:/Users/PRIVATE-USERNAME/AppData/Roaming/KeePass/KeePass.config.xml".into(),
+        timestamp: Some("PRIVATE-TIMESTAMP".into()), domain: Some("PRIVATE-DOMAIN".into()),
+        parser_id: "PRIVATE-PARSER".into(), parser_version: "PRIVATE-VERSION".into(),
+        provenance: json!({"source":"PRIVATE-PROVENANCE", "username":"PRIVATE-USERNAME"}),
+        details: json!({"attributes": {
+            "slot":"most_recently_used", "mru_index":1,
+            "vault_path":"C:/Users/PRIVATE-USERNAME/Documents/PRIVATE-VAULT.kdbx",
+            "vault_opened":true, "vault_existence_assessed":true,
+            "username":"PRIVATE-USERNAME", "password":"PRIVATE-PASSWORD",
+            "api_key":"PRIVATE-API-KEY", "unknown_fields":{"raw":"PRIVATE-TOKEN"}
+        }, "unexpected":"PRIVATE-DETAILS"}),
+    };
+    assert_eq!(cells(&row, false), ["KeePass 2 recent vault reference", "Path hidden",
+        "Historical reference only", "Not opened or checked"]);
+    assert_eq!(cells(&row, true), ["security.keepass2_recent_vault",
+        "KeePass 2 recent vault reference", "", ""]);
+    assert_eq!(table_title(&row), "KeePass 2 recent vault reference");
+    assert_eq!(table_value(&row), "Path hidden");
+    let summary = projected_summary(&row).unwrap().join("\n");
+    assert!(summary.contains("historical reference only"));
+    assert!(summary.contains("not opened and its existence was not checked"));
+    for forbidden in ["PRIVATE", "vault_path", "username", "password", "api_key",
+        "unknown_fields", "unexpected", "true"] {
+        assert!(!summary.contains(forbidden), "summary included {forbidden}");
+        assert!(!redacted_record(&row).contains(forbidden), "raw record included {forbidden}");
+    }
+    row.details = json!({"attributes": {"vault_path":["PRIVATE-VAULT"],
+        "unrecognized":"PRIVATE-CREDENTIAL", "mru_index":"PRIVATE-MRU"}});
+    assert_eq!(cells(&row, false)[0], "KeePass 2 recent vault reference");
+    assert!(!redacted_record(&row).contains("PRIVATE"));
+    // The inspector's early projection and source-line suppression also apply
+    // when a file link exists; no evidence path is placed in a hover label.
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        assert!(details(ui, &row, &mut RevealState::default()).is_none());
+        assert!(!source_line(ui, &row, true));
+    });
+    output.textures_delta.clear();
 }
 
 #[test]
@@ -2305,6 +2376,13 @@ fn redacted_json(value: &Value, context: SensitiveContext<'_>, path: &mut Vec<St
 }
 
 fn projected_summary(row: &ArtifactRecord) -> Option<Vec<String>> {
+    if keepass2_cells(row).is_some() {
+        return Some(vec![
+            "KeePass 2 recent vault reference in user-local configuration; historical reference only.".to_owned(),
+            "The referenced vault was not opened and its existence was not checked. No credentials were read.".to_owned(),
+            "Vault path hidden by default.".to_owned(),
+        ]);
+    }
     if let Some([_, mode, _, _]) = syncthing_cells(row) {
         return Some(vec![
             "Syncthing folder declared in config.xml. Configuration only; not proof of completed sync, sharing, transfer or exfiltration.".to_owned(),
@@ -2407,10 +2485,11 @@ fn inspector_preserves_real_paths_and_removes_only_virtual_root() {
 
 /// Keep navigation next to the exact source, independent of the record renderer.
 pub fn source_line(ui: &mut egui::Ui, row: &ArtifactRecord, can_open: bool) -> bool {
-    // These sensitive cloud records omit Windows user paths and folder paths;
-    // do not put either in hover text even when a file link exists.
+    // These sensitive records omit Windows user paths, vault paths and folder
+    // paths; do not put them in hover text even when a file link exists.
     if matches!(row.artifact_type.as_str(),
-        "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder") {
+        "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder"
+            | "security.keepass2_recent_vault") {
         return false;
     }
     let source = inspector_path(&row.source);
