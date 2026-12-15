@@ -171,8 +171,8 @@ class InventoryTests(unittest.TestCase):
             self.assertIn(mapping["technique_id"], workers)
             self.assertTrue(mapping["reviewed_by"].strip())
             self.assertTrue(mapping["evidence"].strip())
-        self.assertEqual(len(mappings), 11)
-        self.assertEqual(len({definition for definition, _ in seen}), 10)
+        self.assertEqual(len(mappings), 12)
+        self.assertEqual(len({definition for definition, _ in seen}), 11)
 
     def test_pinned_snapshot_is_deterministic_and_sanitized(self) -> None:
         snapshot = Path(__file__).parent / "snapshot-454c95aa.json"

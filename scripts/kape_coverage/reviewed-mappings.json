@@ -87,6 +87,14 @@
       "scope": "partial",
       "reviewed_by": "Martyrdom legacy Skype schema and pinned fixture audit",
       "evidence": "skype-classic parses only a bounded, offline, standalone rollback-mode user Roaming Skype profile main.db with legacy Messages schema, emitting at most 1000 private chat.message records with validated POSIX-seconds timestamps and conservative optional body. A hash-pinned historical Plaso fixture yielded 15 rows. It rejects declared sidecars and does not reconstruct WAL, deleted rows, attachments, modern Skype or complete conversation history. Body secret filtering is heuristic and native Windows runtime remains unverified."
+    },
+    {
+      "definition": "Targets/Apps/FileZillaClient.tkape",
+      "definition_sha256": "964138d93d9dd1facd7995878826e25193fb72a75d4a19100d6266acf487a428",
+      "technique_id": "org.martyrdom.transfer.filezilla-client",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom FileZilla source and XML worker audit",
+      "evidence": "filezilla-client parses only bounded complete user Roaming FileZilla sitemanager.xml or recentservers.xml stored server settings: conservative host, port, protocol and source kind. No connection or transfer is inferred. Whole-document strict XML validation rejects entities, unsafe host forms and malformed nodes; credential, keyfile, account, bookmark, folder and site-name fields are not emitted. Synthetic tests pass; first-party SVN trunk is live rather than version-pinned, no app-authored fixture or native Windows runtime is verified. The target's other XML, SQLite and backups remain unparsed."
     }
   ]
 }
