@@ -6,7 +6,7 @@
       "technique_id": "org.martyrdom.chat.signal",
       "scope": "partial",
       "reviewed_by": "Martyrdom source audit",
-      "evidence": "At baseline c0739b2, signal-artifacts parses only selected lifecycle logs and readable db.sqlite into app.log_event/chat.*; it does not collect attachments, read config.json, decrypt stock Signal SQLCipher or include undeclared WAL rows."
+      "evidence": "signal-artifacts now inventories bounded default-profile config.json key-field presence, selected lifecycle logs and already-readable db.sqlite. It does not read key values, collect attachments, decrypt stock Signal SQLCipher or include unassessed WAL rows; source paths and client-version support remain constrained."
     },
     {
       "definition": "Targets/Apps/Slack.tkape",
@@ -14,7 +14,15 @@
       "technique_id": "org.martyrdom.chat.signal",
       "scope": "partial",
       "reviewed_by": "Martyrdom source audit",
-      "evidence": "At baseline c0739b2, signal-artifacts selects Slack logs/main.log, browser.log and renderer.log for bounded application lifecycle events. The target also collects IndexedDB, Local Storage LevelDB, Cache and storage data, none of which this worker interprets as chat history. Slack export and installation workers do not parse these KAPE-collected stores."
+      "evidence": "signal-artifacts selects Slack logs/main.log, browser.log and renderer.log for bounded application lifecycle events. It does not parse IndexedDB, Local Storage LevelDB, Cache or storage as chat history."
+    },
+    {
+      "definition": "Targets/Apps/Slack.tkape",
+      "definition_sha256": "ab7bb4eb1e4df37ba5a8165f0b8a6d1df220ae31d39aecc0635802a8bf041156",
+      "technique_id": "org.martyrdom.chat.slack",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom native profile audit",
+      "evidence": "slack-artifacts now parses bounded storage/root-state.json from exact Slack profile paths into validated workspace identity metadata. It does not parse the target's other storage files, IndexedDB, Local Storage LevelDB or Cache into chats, sessions or credentials; synthetic and a public CTF fixture cover only observed workspace shape."
     },
     {
       "definition": "Targets/Apps/Dropbox_Metadata.tkape",
