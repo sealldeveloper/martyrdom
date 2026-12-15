@@ -1034,7 +1034,7 @@ fn trusted_catalog_policy(
             "martyrdom-telegram-logs",
         ),
         "org.martyrdom.chat.skype-classic" => (
-            "Extracts bounded legacy Skype main.db message records from an offline Windows profile. Main-database snapshot only: no WAL completeness, modern Skype support, credentials or network access. Native Windows build/runtime validation is pending.",
+            "Extracts bounded private legacy Skype main.db message records from an offline Windows profile. Main-database snapshot only: no WAL completeness or modern Skype support. Optional message text may contain sensitive data despite heuristic filtering; no account credential columns or network access. Native Windows build/runtime validation is pending.",
             false,
             "skype-classic",
             "martyrdom-skype-classic",

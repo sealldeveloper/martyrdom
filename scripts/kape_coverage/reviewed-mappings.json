@@ -79,6 +79,14 @@
       "scope": "partial",
       "reviewed_by": "Martyrdom first-party logger and pinned real-format fixture audit",
       "evidence": "telegram-logs selects only the exact Windows user Roaming Telegram Desktop/log.txt main log, validates its local-clock grammar and launch/log-start markers, and emits only three static lifecycle event kinds with unzoned local time and line provenance. A hash-pinned public first-party issue log yielded three events from thirty lines without emitting log bodies. It does not parse tdata, chat messages, authentication, other log paths or UTC instants; native Windows reader execution is unverified."
+    },
+    {
+      "definition": "Targets/Apps/Skype.tkape",
+      "definition_sha256": "aaf36fb9d50e910a3a648d52487546971f9a1ba17fc5cac33ccc695df8423e00",
+      "technique_id": "org.martyrdom.chat.skype-classic",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom legacy Skype schema and pinned fixture audit",
+      "evidence": "skype-classic parses only a bounded, offline, standalone rollback-mode user Roaming Skype profile main.db with legacy Messages schema, emitting at most 1000 private chat.message records with validated POSIX-seconds timestamps and conservative optional body. A hash-pinned historical Plaso fixture yielded 15 rows. It rejects declared sidecars and does not reconstruct WAL, deleted rows, attachments, modern Skype or complete conversation history. Body secret filtering is heuristic and native Windows runtime remains unverified."
     }
   ]
 }

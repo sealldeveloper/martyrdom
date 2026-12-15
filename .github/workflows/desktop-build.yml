@@ -62,6 +62,7 @@ jobs:
           cargo test --locked --manifest-path techniques/syncthing-config/Cargo.toml
           cargo test --locked --manifest-path techniques/keepass2-config/Cargo.toml
           cargo test --locked --manifest-path techniques/telegram-logs/Cargo.toml
+          cargo test --locked --manifest-path techniques/skype-classic/Cargo.toml
       - name: Create Linux AppImage
         if: runner.os == 'Linux'
         env:
