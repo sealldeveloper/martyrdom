@@ -282,6 +282,7 @@ pub(super) fn classify(kind: &str, platforms: &[String]) -> (&'static str, &'sta
         // ODL code events are log observations, not confirmed sync operations.
         "cloud.onedrive_odl_record" => (FILES, "Cloud storage log events"),
         "cloud.syncthing_configured_folder" => (FILES, "Cloud storage configuration"),
+        "chat.telegram_log_lifecycle" => (MAIL, "Application lifecycle logs"),
         "cloud.dropbox_sync_root" => (FILES, "Cloud sync folders"),
         "cloud.dropbox_sync_event" => (FILES, "Cloud sync events"),
         "chat.message" | "chat.conversation" | "chat.contact" | "chat.attachment"
@@ -442,6 +443,14 @@ impl Groups {
                 .map_or(&[], |group| &self.rows[group.rows.clone()]),
         }
     }
+}
+
+#[test]
+fn telegram_lifecycle_logs_are_communications_not_messages() {
+    assert_eq!(classify("chat.telegram_log_lifecycle", &["windows".into()]),
+        (MAIL, "Application lifecycle logs"));
+    assert_ne!(classify("chat.telegram_log_lifecycle", &[]), classify("chat.message", &[]));
+    assert_ne!(classify("chat.telegram_log_lifecycle", &[]), classify("cloud.onedrive_odl_record", &[]));
 }
 
 #[test]

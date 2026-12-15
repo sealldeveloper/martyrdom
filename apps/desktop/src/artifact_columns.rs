@@ -53,10 +53,10 @@ impl Field {
     pub(super) fn value<'a>(self, row: &'a ArtifactRecord, cells: &[&'a str; 4]) -> &'a str {
         // Sensitive records use allowlisted projections. Custom/saved layouts
         // must not bypass them via source, IDs, parser metadata, domain or a
-        // timestamp forged onto a configuration-only or KeePass MRU record.
+        // timestamp forged onto an un-zoned log or configuration-only record.
         if matches!(row.artifact_type.as_str(),
             "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder"
-                | "security.keepass2_recent_vault") {
+                | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle") {
             match self {
                 Source | Domain | Parser | Version | DataSource | File | Id => return "",
                 Timestamp => return if row.artifact_type == "cloud.onedrive_odl_record" {
@@ -127,7 +127,7 @@ impl Layout {
         ui.strong("Columns");
         for field in DEFAULTS.into_iter().chain(METADATA) {
             if matches!(kind, "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder"
-                | "security.keepass2_recent_vault")
+                | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle")
                 && matches!(field, Source | Domain | Parser | Version | DataSource | File | Id | Timestamp)
             {
                 continue;
@@ -395,6 +395,38 @@ mod tests {
         let cells = artifact_display::cells(&row, false);
         assert_ne!(Title.value(&row, &cells), "cookie-secret");
         assert_ne!(Value.value(&row, &cells), "cookie-secret");
+    }
+
+    #[test]
+    fn telegram_saved_raw_columns_cannot_leak_private_log_or_invent_utc() {
+        let row = ArtifactRecord {
+            id: "PRIVATE-ID".into(), case_id: "PRIVATE-CASE".into(),
+            data_source_id: "PRIVATE-DATA-SOURCE".into(), file_id: Some("PRIVATE-FILE".into()),
+            artifact_type: "chat.telegram_log_lifecycle".into(),
+            title: "PRIVATE-TITLE".into(), value: "PRIVATE-CHAT-BODY".into(),
+            source: "C:/Users/PRIVATE-USERNAME/AppData/Roaming/Telegram Desktop/log.txt".into(),
+            timestamp: Some("2024-02-29T01:02:03Z".into()),
+            domain: Some("PRIVATE-DOMAIN".into()), parser_id: "PRIVATE-PARSER".into(),
+            parser_version: "PRIVATE-VERSION".into(),
+            provenance: serde_json::json!({"source":"PRIVATE-PROVENANCE",
+                "record_path":"/line/PRIVATE-ID", "timezone":"PRIVATE-TIMEZONE"}),
+            details: serde_json::json!({"attributes":{"event_kind":"logging_moved",
+                "local_clock":"2024.02.29 01:02:03",
+                "clock_basis":"device_local_without_timezone",
+                "raw_body":"PRIVATE-PASSWORD", "peer_id":"PRIVATE-PEER-ID"}}),
+        };
+        let cells = artifact_display::cells(&row, false);
+        assert_eq!(Title.value(&row, &cells), "Telegram logging moved");
+        assert_eq!(Value.value(&row, &cells), "2024.02.29 01:02:03");
+        assert_eq!(Type.value(&row, &cells), "chat.telegram_log_lifecycle");
+        for field in [Source, Domain, Parser, Version, DataSource, File, Id, Timestamp] {
+            assert_eq!(field.value(&row, &cells), "", "{field:?}");
+        }
+        let mixed = artifact_display::cells(&row, true);
+        assert_eq!(mixed, ["chat.telegram_log_lifecycle", "Telegram logging moved", "", ""]);
+        for field in [Source, Domain, Parser, Version, DataSource, File, Id, Timestamp] {
+            assert_eq!(field.value(&row, &mixed), "", "mixed {field:?}");
+        }
     }
 
     #[test]

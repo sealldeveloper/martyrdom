@@ -794,7 +794,57 @@ fn keepass2_cells(row: &ArtifactRecord) -> Option<[&'static str; 4]> {
     ])
 }
 
+// Telegram's local log clock is not a UTC instant. Imported records can
+// forge extra log text, paths or timezone claims; display only known lifecycle
+// kinds and a calendar-valid local clock with the worker's exact clock basis.
+fn telegram_event_label(kind: &str) -> Option<&'static str> {
+    match kind {
+        "launch" => Some("Telegram Desktop launch marker"),
+        "logs_started" => Some("Telegram logging started"),
+        "logging_moved" => Some("Telegram logging moved"),
+        _ => None,
+    }
+}
+
+fn telegram_local_clock(raw: &str) -> Option<&str> {
+    let bytes = raw.as_bytes();
+    if bytes.len() != 19 || !bytes.iter().enumerate().all(|(index, byte)| match index {
+        4 | 7 => *byte == b'.',
+        10 => *byte == b' ',
+        13 | 16 => *byte == b':',
+        _ => byte.is_ascii_digit(),
+    }) {
+        return None;
+    }
+    let part = |start, end| raw[start..end].parse::<u32>().ok();
+    let year = raw[..4].parse::<i32>().ok()?;
+    if !(2000..=2100).contains(&year) {
+        return None;
+    }
+    chrono::NaiveDate::from_ymd_opt(year, part(5, 7)?, part(8, 10)?)?
+        .and_hms_opt(part(11, 13)?, part(14, 16)?, part(17, 19)?)?;
+    Some(raw)
+}
+
+fn telegram_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    (row.artifact_type == "chat.telegram_log_lifecycle").then(|| {
+        let attrs = &row.details["attributes"];
+        let known = attrs["event_kind"].as_str().and_then(telegram_event_label);
+        let local_clock = if known.is_some()
+            && attrs["clock_basis"].as_str() == Some("device_local_without_timezone") {
+            attrs["local_clock"].as_str().and_then(telegram_local_clock).unwrap_or("")
+        } else {
+            ""
+        };
+        [known.unwrap_or("Telegram lifecycle log (unclassified)"), local_clock,
+            "Un-zoned device local", "Log marker only"]
+    })
+}
+
 fn projected_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    if let Some(cells) = telegram_cells(row) {
+        return Some(cells);
+    }
     if let Some(cells) = keepass2_cells(row) {
         return Some(cells);
     }
@@ -911,6 +961,7 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
         ],
         "cloud.onedrive_odl_record" => schema("Evidence", "Code file", "Code function", "Timestamp"),
         "cloud.syncthing_configured_folder" => schema("Evidence", "Folder mode", "Assessment", "Private fields"),
+        "chat.telegram_log_lifecycle" => schema("Event", "Device local clock (un-zoned)", "Clock basis", "Assessment"),
         "cloud.dropbox_sync_root" => schema("Local sync folder", "Account type", "Assessment", "Source"),
         "cloud.dropbox_sync_event" => schema("Local path", "Event", "Direction", "Time"),
         "app.log_event" => schema("Application", "Event", "Level", "Time"),
@@ -1156,6 +1207,13 @@ fn macos_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
 }
 
 pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
+    if let Some(values) = telegram_cells(row) {
+        return if mixed {
+            [&row.artifact_type, values[0], "", ""]
+        } else {
+            values
+        };
+    }
     if let Some(values) = keepass2_cells(row) {
         return if mixed {
             [&row.artifact_type, values[0], "", ""]
@@ -1628,6 +1686,72 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
     } else {
         [item, second, third, last]
     }
+}
+
+#[test]
+fn telegram_lifecycle_projection_is_unzoned_and_never_falls_back_to_private_log_data() {
+    use serde_json::json;
+    assert_eq!(columns("chat.telegram_log_lifecycle"),
+        schema("Event", "Device local clock (un-zoned)", "Clock basis", "Assessment"));
+    let mut row = ArtifactRecord {
+        id: "PRIVATE-ID".into(), case_id: "PRIVATE-CASE".into(),
+        data_source_id: "PRIVATE-DATA-SOURCE".into(), file_id: Some("PRIVATE-FILE".into()),
+        artifact_type: "chat.telegram_log_lifecycle".into(),
+        title: "PRIVATE-USERNAME".into(), value: "PRIVATE-CHAT-BODY".into(),
+        source: "C:/Users/PRIVATE-USERNAME/AppData/Roaming/Telegram Desktop/log.txt".into(),
+        timestamp: Some("2024-02-29T01:02:03Z".into()),
+        domain: Some("PRIVATE-DOMAIN".into()), parser_id: "PRIVATE-PARSER".into(),
+        parser_version: "PRIVATE-VERSION".into(),
+        provenance: json!({"source":"PRIVATE-SOURCE", "record_path":"/line/PRIVATE-ID",
+            "timezone":"PRIVATE-TIMEZONE"}),
+        details: json!({"attributes": {
+            "event_kind":"launch", "local_clock":"2024.02.29 01:02:03",
+            "clock_basis":"device_local_without_timezone",
+            "log_body":"PRIVATE-CHAT-BODY", "api_key":"PRIVATE-API-KEY",
+            "peer_id":"PRIVATE-PEER-ID", "timezone":"PRIVATE-TIMEZONE"
+        }, "unexpected":"PRIVATE-DETAILS"}),
+    };
+    assert_eq!(cells(&row, false), ["Telegram Desktop launch marker", "2024.02.29 01:02:03",
+        "Un-zoned device local", "Log marker only"]);
+    assert_eq!(cells(&row, true), ["chat.telegram_log_lifecycle",
+        "Telegram Desktop launch marker", "", ""]);
+    assert_eq!(table_title(&row), "Telegram Desktop launch marker");
+    assert_eq!(table_value(&row), "2024.02.29 01:02:03");
+    let summary = projected_summary(&row).unwrap().join("\n");
+    assert!(summary.contains("Un-zoned device local clock: 2024.02.29 01:02:03"));
+    assert!(summary.contains("not proof of a complete chat, login or session"));
+    for forbidden in ["PRIVATE", "log_body", "peer_id", "record_path", "/line/",
+        "2024-02-29T01:02:03Z"] {
+        assert!(!summary.contains(forbidden), "summary included {forbidden}");
+        assert!(!redacted_record(&row).contains(forbidden), "raw record included {forbidden}");
+    }
+    for (event, expected) in [("logs_started", "Telegram logging started"),
+        ("logging_moved", "Telegram logging moved")] {
+        row.details["attributes"]["event_kind"] = json!(event);
+        assert_eq!(cells(&row, false)[0], expected);
+    }
+    for (event, clock, basis) in [
+        ("PRIVATE-ID", "2024.02.29 01:02:03", "device_local_without_timezone"),
+        ("launch", "2024.02.30 01:02:03", "device_local_without_timezone"),
+        ("launch", "2024.02.29 01:02:03 PRIVATE-TIMEZONE", "device_local_without_timezone"),
+        ("launch", "2024.02.29 01:02:03", "PRIVATE-TIMEZONE"),
+    ] {
+        row.details["attributes"]["event_kind"] = json!(event);
+        row.details["attributes"]["local_clock"] = json!(clock);
+        row.details["attributes"]["clock_basis"] = json!(basis);
+        assert_eq!(cells(&row, false)[1], "");
+        assert_eq!(table_value(&row), "");
+        let raw = redacted_record(&row);
+        assert!(!raw.contains("PRIVATE"));
+        assert!(!raw.contains(clock));
+        assert!(!projected_summary(&row).unwrap().join("\n").contains("PRIVATE"));
+    }
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        assert!(details(ui, &row, &mut RevealState::default()).is_none());
+        assert!(!source_line(ui, &row, true));
+    });
+    output.textures_delta.clear();
 }
 
 #[test]
@@ -2376,6 +2500,16 @@ fn redacted_json(value: &Value, context: SensitiveContext<'_>, path: &mut Vec<St
 }
 
 fn projected_summary(row: &ArtifactRecord) -> Option<Vec<String>> {
+    if let Some([event, clock, _, _]) = telegram_cells(row) {
+        let mut lines = vec![
+            format!("{event}; lifecycle log marker only, not proof of a complete chat, login or session."),
+            "Device-local clock has no known timezone; no UTC instant is inferred.".to_owned(),
+        ];
+        if !clock.is_empty() {
+            lines.push(format!("Un-zoned device local clock: {clock}"));
+        }
+        return Some(lines);
+    }
     if keepass2_cells(row).is_some() {
         return Some(vec![
             "KeePass 2 recent vault reference in user-local configuration; historical reference only.".to_owned(),
@@ -2489,7 +2623,7 @@ pub fn source_line(ui: &mut egui::Ui, row: &ArtifactRecord, can_open: bool) -> b
     // paths; do not put them in hover text even when a file link exists.
     if matches!(row.artifact_type.as_str(),
         "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder"
-            | "security.keepass2_recent_vault") {
+            | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle") {
         return false;
     }
     let source = inspector_path(&row.source);
