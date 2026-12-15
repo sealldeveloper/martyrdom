@@ -278,7 +278,7 @@ mod tests {
             "cloud.dropbox_sync_root", "cloud.dropbox_sync_event",
             "app.teams_desktop_config", "chat.telegram_log_lifecycle",
             "app.filezilla_server_config", "cloud.google_drive_sync_log_event",
-            "cloud.megasync_log_level",
+            "cloud.megasync_log_level", "chat.mirc_log_session",
         ] {
             let artifact = forged_restricted_artifact(kind);
             for direct in [true, false] {
@@ -302,6 +302,27 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn mirc_biography_link_never_shows_private_channel_or_forces_utc_time() {
+        let mut row = forged_restricted_artifact("chat.mirc_log_session");
+        row.parser_id = "org.martyrdom.chat.mirc-logs".into();
+        row.details["attributes"]["local_clock"] = json!("Thu Feb 29 01:02:03 2024");
+        row.details["attributes"]["event_kind"] = json!("session_start");
+        row.details["attributes"]["message"] = json!("PRIVATE-CHAT-BODY");
+        row.details["attributes"]["identity"] = json!("PRIVATE-NICKNAME");
+        for direct in [true, false] {
+            let reason = if direct { "Indexed file reference" } else { "Path match only" };
+            let link = artifact_link(&row, reason, direct);
+            assert_eq!(link.time, None);
+            assert_eq!(link.record.as_deref(), Some(RESTRICTED_ARTIFACT_RECORD));
+            assert_eq!(link.label, "chat.mirc_log_session · mIRC historical session header");
+            let shown = format!("{}\n{}\n{}", link.label, link.reference, link.record.unwrap());
+            for private in ["PRIVATE", "/Users/person/", "+09:30", "2026-04-03", "Feb 29"] {
+                assert!(!shown.contains(private), "mIRC link exposed {private}");
+            }
+        }
+    }
+
     #[test]
     fn megasync_biography_link_does_not_infer_log_year_or_show_source() {
         let mut row = forged_restricted_artifact("cloud.megasync_log_level");
@@ -453,6 +474,7 @@ fn restricted_artifact_title(kind: &str) -> Option<&'static str> {
         "cloud.onedrive_odl_record" => Some("OneDrive log code event"),
         "cloud.google_drive_sync_log_event" => Some("Legacy Google Drive log event"),
         "cloud.megasync_log_level" => Some("MEGAsync log level marker"),
+        "chat.mirc_log_session" => Some("mIRC historical session header"),
         "cloud.syncthing_configured_folder" => Some("Syncthing folder declaration"),
         "security.keepass2_recent_vault" => Some("KeePass 2 recent vault reference"),
         "security.keepassxc_recent_vault" => Some("Last-active KeePassXC vault"),
@@ -561,12 +583,13 @@ pub fn run(core: &NativeCore, req: &Request) -> Result<History> {
             let direct =
                 a.file_id.as_ref() == Some(&file.id) && a.data_source_id == file.data_source_id;
             // Private Skype messages, FileZilla settings, Drive and MEGAsync
-            // logs carry arbitrary paths/imported fields, not correlation
-            // claims. Only the coordinator's direct file ID is trusted.
+            // logs, and mIRC session headers carry arbitrary paths/imported
+            // fields, not correlation claims. Trust only direct file IDs.
             if !direct && (super::artifact_display::skype_classic_row(&a)
                 || super::artifact_display::filezilla_client_row(&a)
                 || super::artifact_display::google_drive_sync_log_row(&a)
-                || super::artifact_display::megasync_log_row(&a)) {
+                || super::artifact_display::megasync_log_row(&a)
+                || super::artifact_display::mirc_log_row(&a)) {
                 continue;
             }
             let reason = if direct {

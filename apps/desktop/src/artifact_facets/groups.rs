@@ -286,6 +286,7 @@ pub(super) fn classify(kind: &str, platforms: &[String]) -> (&'static str, &'sta
         "cloud.syncthing_configured_folder" => (FILES, "Cloud storage configuration"),
         "app.filezilla_server_config" => (APPLICATIONS, "Stored transfer settings"),
         "chat.telegram_log_lifecycle" => (MAIL, "Application lifecycle logs"),
+        "chat.mirc_log_session" => (MAIL, "Historical session headers"),
         "cloud.dropbox_sync_root" => (FILES, "Cloud sync folders"),
         "cloud.dropbox_sync_event" => (FILES, "Cloud sync events"),
         "chat.message" | "chat.conversation" | "chat.contact" | "chat.attachment"
@@ -472,6 +473,15 @@ fn onedrive_code_events_are_cloud_storage_logs_not_completed_sync() {
     assert_eq!(classify("cloud.dropbox_sync_event", &[]), (FILES, "Cloud sync events"));
     assert_ne!(classify("cloud.onedrive_odl_record", &[]), classify("cloud.dropbox_sync_event", &[]));
     assert_ne!(classify("cloud.onedrive_odl_record", &[]), classify("chat.message", &[]));
+}
+
+#[test]
+fn mirc_log_is_a_historical_session_marker_not_chat_messages() {
+    assert_eq!(classify("chat.mirc_log_session", &["windows".into()]),
+        (MAIL, "Historical session headers"));
+    assert_ne!(classify("chat.mirc_log_session", &[]), classify("chat.message", &[]));
+    assert_ne!(classify("chat.mirc_log_session", &[]),
+        classify("chat.telegram_log_lifecycle", &[]));
 }
 
 #[test]

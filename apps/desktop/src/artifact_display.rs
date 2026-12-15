@@ -768,6 +768,38 @@ fn onedrive_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
     })
 }
 
+// A historical mIRC user-log header is an un-zoned wall-clock observation,
+// not a chat transcript or UTC instant. Imported rows can forge message text,
+// identities, source paths and timestamps: project only verified worker shape.
+pub(crate) fn mirc_log_row(row: &ArtifactRecord) -> bool {
+    row.artifact_type == "chat.mirc_log_session"
+}
+
+fn mirc_local_clock(raw: &str) -> Option<&str> {
+    use chrono::Datelike;
+    let date = chrono::NaiveDateTime::parse_from_str(raw, "%a %b %e %H:%M:%S %Y").ok()?;
+    ((1970..=2100).contains(&date.year())
+        && date.format("%a %b %e %H:%M:%S %Y").to_string() == raw).then_some(raw)
+}
+
+fn mirc_log_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    mirc_log_row(row).then(|| {
+        const ID: &str = "org.martyrdom.chat.mirc-logs";
+        if row.parser_id == ID && row.provenance["parser"] == ID
+            && row.provenance["techniqueId"] == ID
+            && row.details["category"] == "communications"
+            && row.details["sensitivity"] == "private" && row.timestamp.is_none()
+            && let Some(attrs) = row.details["attributes"].as_object()
+            && attrs.len() == 3 && attrs["event_kind"] == "session_start"
+            && attrs["clock_basis"] == "source_wall_clock_without_timezone"
+            && let Some(clock) = attrs["local_clock"].as_str().and_then(mirc_local_clock) {
+            ["mIRC historical session header", "Session start marker", clock, "Un-zoned device local"]
+        } else {
+            ["mIRC historical session header", "Unverified marker", "", "No UTC instant inferred"]
+        }
+    })
+}
+
 // The MEGAsync logger's UTC clock has no year or timezone instant. Validate
 // the partial clock independently of imported fields: do not synthesize a
 // timestamp, infer sync success, or copy a log message/source into any view.
@@ -1063,6 +1095,9 @@ fn skype_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
 }
 
 fn projected_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    if let Some(cells) = mirc_log_cells(row) {
+        return Some(cells);
+    }
     if let Some(cells) = megasync_log_cells(row) {
         return Some(cells);
     }
@@ -1196,6 +1231,7 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
         "cloud.onedrive_odl_record" => schema("Evidence", "Code file", "Code function", "Timestamp"),
         "cloud.google_drive_sync_log_event" => schema("Evidence", "Level", "Code file", "Timestamp"),
         "cloud.megasync_log_level" => schema("Evidence", "Level", "UTC clock (no year)", "Assessment"),
+        "chat.mirc_log_session" => schema("Evidence", "Event", "Device local clock (un-zoned)", "Clock basis"),
         "cloud.syncthing_configured_folder" => schema("Evidence", "Folder mode", "Assessment", "Private fields"),
         "chat.telegram_log_lifecycle" => schema("Event", "Device local clock (un-zoned)", "Clock basis", "Assessment"),
         "cloud.dropbox_sync_root" => schema("Local sync folder", "Account type", "Assessment", "Source"),
@@ -1443,6 +1479,13 @@ fn macos_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
 }
 
 pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
+    if let Some(values) = mirc_log_cells(row) {
+        return if mixed {
+            [&row.artifact_type, values[0], "", ""]
+        } else {
+            values
+        };
+    }
     if let Some(values) = megasync_log_cells(row) {
         return if mixed {
             [&row.artifact_type, values[0], "", ""]
@@ -2075,6 +2118,63 @@ fn telegram_lifecycle_projection_is_unzoned_and_never_falls_back_to_private_log_
         assert!(!source_line(ui, &row, true));
     });
     output.textures_delta.clear();
+}
+
+#[test]
+fn mirc_historical_session_marker_suppresses_private_chat_and_forged_utc() {
+    use serde_json::json;
+    const ID: &str = "org.martyrdom.chat.mirc-logs";
+    assert_eq!(columns("chat.mirc_log_session"),
+        schema("Evidence", "Event", "Device local clock (un-zoned)", "Clock basis"));
+    let mut row = ArtifactRecord {
+        id: "PRIVATE-ID".into(), case_id: "PRIVATE-CASE".into(),
+        data_source_id: "PRIVATE-SOURCE-ID".into(), file_id: Some("PRIVATE-FILE-ID".into()),
+        artifact_type: "chat.mirc_log_session".into(), title: "PRIVATE-CHAT".into(),
+        value: "PRIVATE-PASSWORD".into(),
+        source: "Users/PRIVATE-USER/AppData/Roaming/mIRC/logs/#PRIVATE-CHANNEL.log".into(),
+        timestamp: None, domain: Some("PRIVATE-DOMAIN".into()),
+        parser_id: ID.into(), parser_version: "PRIVATE-VERSION".into(),
+        provenance: json!({"parser":ID, "techniqueId":ID, "source":"PRIVATE-LOG",
+            "recordPath":"/line/1", "inputSourcePath":"PRIVATE-USER", "secret":"PRIVATE-TOKEN"}),
+        details: json!({"category":"communications", "sensitivity":"private", "attributes": {
+            "event_kind":"session_start", "local_clock":"Thu Feb 29 01:02:03 2024",
+            "clock_basis":"source_wall_clock_without_timezone"
+        }, "unknown":"PRIVATE-RAW"}),
+    };
+    assert!(mirc_log_row(&row));
+    assert_eq!(cells(&row, false), ["mIRC historical session header", "Session start marker",
+        "Thu Feb 29 01:02:03 2024", "Un-zoned device local"]);
+    assert_eq!(cells(&row, true), ["chat.mirc_log_session", "mIRC historical session header", "", ""]);
+    assert_eq!(table_title(&row), "mIRC historical session header");
+    assert_eq!(table_value(&row), "Session start marker");
+    for shown in [projected_summary(&row).unwrap().join("\n"), redacted_record(&row)] {
+        assert!(shown.contains("no UTC instant is inferred"));
+        for forbidden in ["PRIVATE", "#PRIVATE", "recordPath", "2024-02-29T", "UTC+",
+            "password", "username"] {
+            assert!(!shown.contains(forbidden), "mIRC projection leaked {forbidden}: {shown}");
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        assert!(details(ui, &row, &mut RevealState::default()).is_none());
+        assert!(!source_line(ui, &row, true));
+    });
+    output.textures_delta.clear();
+    for bad in ["Tue Feb 29 01:02:03 2024", "Thu Feb 30 01:02:03 2024",
+        "Thu Feb 29 24:02:03 2024", "Thu Feb 29 01:02:03 2024Z",
+        "Thu Feb 29 01:02:03 2024 PRIVATE"] {
+        row.details["attributes"]["local_clock"] = json!(bad);
+        assert_eq!(cells(&row, false), ["mIRC historical session header", "Unverified marker",
+            "", "No UTC instant inferred"]);
+        assert!(!redacted_record(&row).contains(bad));
+    }
+    row.details["attributes"]["local_clock"] = json!("Thu Feb 29 01:02:03 2024");
+    row.details["attributes"]["message"] = json!("PRIVATE-TRANSCRIPT");
+    assert_eq!(cells(&row, false)[2], "");
+    row.details["attributes"].as_object_mut().unwrap().remove("message");
+    row.timestamp = Some("2024-02-29T01:02:03Z".into());
+    assert_eq!(cells(&row, false)[2], "");
+    assert!(!redacted_record(&row).contains("2024-02-29T"));
 }
 
 #[test]
@@ -2994,6 +3094,15 @@ fn redacted_json(value: &Value, context: SensitiveContext<'_>, path: &mut Vec<St
 }
 
 fn projected_summary(row: &ArtifactRecord) -> Option<Vec<String>> {
+    if let Some([_, event, clock, _]) = mirc_log_cells(row) {
+        let mut lines = vec![
+            "Historical mIRC session-header marker from an offline user log; this is not a complete chat transcript or proof of a live connection.".to_owned(),
+            "Device-local wall clock has no known timezone; no UTC instant is inferred. Identity, messages and profile path hidden.".to_owned(),
+            format!("Event: {event}"),
+        ];
+        if !clock.is_empty() { lines.push(format!("Un-zoned local clock: {clock}")); }
+        return Some(lines);
+    }
     if megasync_log_row(row) {
         let mut lines = vec![
             "MEGAsync structural log-level marker only; not proof of completed sync, transfer, sign-in or file activity.".to_owned(),
@@ -3173,7 +3282,7 @@ pub fn source_line(ui: &mut egui::Ui, row: &ArtifactRecord, can_open: bool) -> b
         "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder"
             | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle"
             | "app.filezilla_server_config" | "cloud.google_drive_sync_log_event"
-            | "cloud.megasync_log_level")
+            | "cloud.megasync_log_level" | "chat.mirc_log_session")
         || skype_classic_row(row) {
         return false;
     }

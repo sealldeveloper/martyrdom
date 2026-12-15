@@ -58,7 +58,7 @@ impl Field {
             "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder"
                 | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle"
                 | "app.filezilla_server_config" | "cloud.google_drive_sync_log_event"
-                | "cloud.megasync_log_level")
+                | "cloud.megasync_log_level" | "chat.mirc_log_session")
             || artifact_display::skype_classic_row(row) {
             match self {
                 Source | Domain | Parser | Version | DataSource | File | Id => return "",
@@ -134,7 +134,7 @@ impl Layout {
             if matches!(kind, "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder"
                 | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle"
                 | "app.filezilla_server_config" | "cloud.google_drive_sync_log_event"
-                | "cloud.megasync_log_level")
+                | "cloud.megasync_log_level" | "chat.mirc_log_session")
                 && matches!(field, Source | Domain | Parser | Version | DataSource | File | Id | Timestamp)
             {
                 continue;
@@ -470,6 +470,46 @@ mod tests {
                 assert!(!field.value(&row, &cells).contains("PRIVATE"));
             }
         }
+    }
+
+    #[test]
+    fn mirc_saved_columns_cannot_convert_local_marker_into_utc_or_chat_body() {
+        const ID: &str = "org.martyrdom.chat.mirc-logs";
+        let row = ArtifactRecord {
+            id: "PRIVATE-ID".into(), case_id: "PRIVATE-CASE".into(),
+            data_source_id: "PRIVATE-SOURCE".into(), file_id: Some("PRIVATE-FILE".into()),
+            artifact_type: "chat.mirc_log_session".into(),
+            title: "PRIVATE-CHAT".into(), value: "PRIVATE-BODY".into(),
+            source: "Users/PRIVATE-USER/AppData/Roaming/mIRC/logs/#PRIVATE-CHANNEL.log".into(),
+            timestamp: Some("2024-02-29T01:02:03Z".into()),
+            domain: Some("PRIVATE-DOMAIN".into()), parser_id: ID.into(),
+            parser_version: "PRIVATE-VERSION".into(),
+            provenance: serde_json::json!({"parser":ID, "techniqueId":ID,
+                "source":"PRIVATE-PROVENANCE"}),
+            details: serde_json::json!({"category":"communications", "sensitivity":"private",
+                "attributes":{"event_kind":"session_start",
+                    "local_clock":"Thu Feb 29 01:02:03 2024",
+                    "clock_basis":"source_wall_clock_without_timezone"}}),
+        };
+        for mixed in [false, true] {
+            let cells = artifact_display::cells(&row, mixed);
+            assert_eq!(Title.value(&row, &cells), "mIRC historical session header");
+            assert_eq!(Value.value(&row, &cells), "Unverified marker");
+            assert_eq!(Type.value(&row, &cells), "chat.mirc_log_session");
+            for field in [Source, Timestamp, Domain, Parser, Version, DataSource, File, Id] {
+                assert_eq!(field.value(&row, &cells), "", "{field:?} mixed={mixed}");
+            }
+            for field in [Display(0), Display(1), Display(2), Display(3)] {
+                assert!(!field.value(&row, &cells).contains("PRIVATE"));
+                assert!(!field.value(&row, &cells).contains("2024-02-29T"));
+            }
+        }
+        let mut valid = row;
+        valid.timestamp = None;
+        let cells = artifact_display::cells(&valid, false);
+        assert_eq!(Value.value(&valid, &cells), "Session start marker");
+        assert_eq!(cells[2], "Thu Feb 29 01:02:03 2024");
+        assert_eq!(Timestamp.value(&valid, &cells), "");
     }
 
     #[test]
