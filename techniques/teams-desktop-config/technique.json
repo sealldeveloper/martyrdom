@@ -1,0 +1,15 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.chat.teams-desktop-config",
+  "name": "Classic Teams desktop settings inventory",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-teams-desktop-config"],
+  "mode": "file",
+  "selectors": [
+    {"basename":"desktop-config.json","pathContains":"/AppData/Roaming/Microsoft/Teams/","caseSensitive":false,"maximumBytes":65536}
+  ],
+  "outputs": ["app.teams_desktop_config"],
+  "network": false,
+  "limits": {"memoryMb":128,"timeoutSeconds":60,"maxOutputMb":1}
+}
