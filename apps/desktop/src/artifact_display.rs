@@ -745,6 +745,8 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
         "communications.contact" => schema("Contact", "Organization", "Record ID", "Modified"),
         "stego.indicator" => schema("File", "Indicator", "Confidence", "Source"),
         "app.slack_installation" => schema("Application", "Version", "Platform", "Source"),
+        "cloud.dropbox_sync_root" => schema("Local sync folder", "Account type", "Assessment", "Source"),
+        "cloud.dropbox_sync_event" => schema("Local path", "Event", "Direction", "Time"),
         "app.log_event" => schema("Application", "Event", "Level", "Time"),
         "app.sqlite_store" => schema("Database", "Application", "State", "Source"),
         "os.application_state" => schema("Saved window", "Application ID", "Version", "Source"),
@@ -1061,6 +1063,19 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
                 field("platform").unwrap_or(""),
             )
         }
+        "cloud.dropbox_sync_root" => {
+            last = &row.source;
+            (
+                field("local_sync_path").unwrap_or("Reported folder"),
+                field("account_type").unwrap_or(""),
+                "Reported path only",
+            )
+        }
+        "cloud.dropbox_sync_event" => (
+            field("local_path").unwrap_or("Unspecified path"),
+            field("event_type").unwrap_or("Unclassified event"),
+            field("direction").unwrap_or(""),
+        ),
         "app.log_event" => (
             field("app").unwrap_or(file),
             field("event").unwrap_or(""),
@@ -1407,6 +1422,45 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
     } else {
         [item, second, third, last]
     }
+}
+
+#[test]
+fn dropbox_sync_row_uses_only_allowlisted_metadata() {
+    assert_eq!(columns("cloud.dropbox_sync_root"), schema("Local sync folder", "Account type", "Assessment", "Source"));
+    let row = ArtifactRecord {
+        id: "id".into(), case_id: "case".into(), data_source_id: "source".into(),
+        file_id: None, artifact_type: "cloud.dropbox_sync_root".into(),
+        title: "Dropbox folder".into(), value: String::new(),
+        source: "Dropbox/info.json".into(), timestamp: None, domain: None,
+        parser_id: "test".into(), parser_version: "1".into(),
+        provenance: Value::Null,
+        details: serde_json::json!({"attributes": {
+            "local_sync_path": "C:\\Users\\Examiner\\Dropbox",
+            "account_type": "personal", "host_id": "12345",
+            "token": "TEST_TOKEN_MUST_NOT_APPEAR"
+        }}),
+    };
+    assert_eq!(cells(&row, false), ["C:\\Users\\Examiner\\Dropbox", "personal", "Reported path only", "Dropbox/info.json"]);
+}
+
+#[test]
+fn dropbox_sync_event_displays_bounded_event_fields_and_time() {
+    assert_eq!(columns("cloud.dropbox_sync_event"), schema("Local path", "Event", "Direction", "Time"));
+    let row = ArtifactRecord {
+        id: "id".into(), case_id: "case".into(), data_source_id: "source".into(),
+        file_id: None, artifact_type: "cloud.dropbox_sync_event".into(),
+        title: "Dropbox event".into(), value: String::new(),
+        source: "Dropbox/instance1/sync_history.db".into(),
+        timestamp: Some("2020-01-01T00:00:00Z".into()), domain: None,
+        parser_id: "test".into(), parser_version: "1".into(),
+        provenance: Value::Null,
+        details: serde_json::json!({"attributes": {
+            "local_path": "C:\\Users\\Example\\Dropbox\\file.txt",
+            "event_type": "edit", "direction": "upload",
+            "other_user": "TEST_SECRET_MUST_NOT_APPEAR"
+        }}),
+    };
+    assert_eq!(cells(&row, false), ["C:\\Users\\Example\\Dropbox\\file.txt", "edit", "upload", "2020-01-01T00:00:00Z"]);
 }
 
 #[test]

@@ -1045,6 +1045,12 @@ fn trusted_catalog_policy(
             "electron-chat-secrets",
             "martyrdom-electron-chat-secrets",
         ),
+        "org.martyrdom.cloud.dropbox-profile" => (
+            "Reads bounded Dropbox profile sync-root references and historical main-database sync events; does not follow paths, assess WAL completeness, decrypt databases, recover credentials or contact Dropbox.",
+            false,
+            "dropbox-profile",
+            "martyrdom-dropbox-profile",
+        ),
         "org.martyrdom.password.vault-inventory" => (
             "Identifies supported KeePass and Password Safe headers and explicitly labeled password-store candidates without extracting credentials or attempting decryption.",
             false,
@@ -1080,6 +1086,7 @@ fn catalog_category(id: &str) -> &'static str {
         | "org.martyrdom.chat.teams"
         | "org.martyrdom.chat.electron-secrets" => "Communications",
         "org.martyrdom.password.vault-inventory" => "Security",
+        "org.martyrdom.cloud.dropbox-profile" => "Cloud Storage",
         id if id.starts_with("org.martyrdom.android.") => "Mobile",
         "org.martyrdom.ios.ileapp" => "Mobile",
         "org.martyrdom.dji.drone" | "org.martyrdom.gpx.analyzer" => "Geolocation",
@@ -1120,7 +1127,8 @@ fn technique_platform(id: &str) -> &'static str {
         | "org.martyrdom.chat.discord"
         | "org.martyrdom.chat.teams"
         | "org.martyrdom.chat.electron-secrets"
-        | "org.martyrdom.password.vault-inventory" => "cross-platform",
+        | "org.martyrdom.password.vault-inventory"
+        | "org.martyrdom.cloud.dropbox-profile" => "cross-platform",
         id if id.starts_with("org.martyrdom.browser.")
             || id == "org.martyrdom.mail.clients"
             || id == "org.martyrdom.email.parser"
@@ -2068,7 +2076,7 @@ mod tests {
     }
 
     #[test]
-    fn chat_and_password_store_modules_are_explicit_cross_platform_choices() {
+    fn chat_password_and_cloud_modules_are_explicit_cross_platform_choices() {
         let root = tempdir().unwrap();
         for (package, id, executable, category) in [
             ("slack-artifacts", "org.martyrdom.chat.slack", "martyrdom-slack-artifacts", "Communications"),
@@ -2078,6 +2086,7 @@ mod tests {
             ("teams-artifacts", "org.martyrdom.chat.teams", "martyrdom-teams-artifacts", "Communications"),
             ("electron-chat-secrets", "org.martyrdom.chat.electron-secrets", "martyrdom-electron-chat-secrets", "Communications"),
             ("password-vault-inventory", "org.martyrdom.password.vault-inventory", "martyrdom-password-vault-inventory", "Security"),
+            ("dropbox-profile", "org.martyrdom.cloud.dropbox-profile", "martyrdom-dropbox-profile", "Cloud Storage"),
         ] {
             write_manifest(root.path(), package, id, executable);
             let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();

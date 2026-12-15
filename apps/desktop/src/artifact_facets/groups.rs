@@ -279,6 +279,8 @@ pub(super) fn classify(kind: &str, platforms: &[String]) -> (&'static str, &'sta
             (MAIL, "Clients & identities")
         }
         "email.message_headers" => (MAIL, "Headers-only metadata"),
+        "cloud.dropbox_sync_root" => (FILES, "Cloud sync folders"),
+        "cloud.dropbox_sync_event" => (FILES, "Cloud sync events"),
         "chat.message" | "chat.conversation" | "chat.contact" | "chat.attachment"
         | "chat.store" => (MAIL, "Calls, messages & contacts"),
         "file.type" => (FILES, "File types"),
