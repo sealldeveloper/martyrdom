@@ -76,10 +76,12 @@ mapping JSON plus a local Martyrdom checkout root. For each target the JSON
 requires its byte-level hash, an existing technique ID, explicit `partial`
 scope, reviewer and evidence; stale hashes, absent manifests, module mappings
 and `full` coverage claims are refused. Reviewer and evidence strings are
-never copied into the report. `reviewed-mappings.json` contains one explicitly
-partial baseline Signal overlap; it does not change the pinned unreviewed
-snapshot or claim implementation of Signal decryption. The CLI checks explicit declarations and
-checksums but **cannot establish forensic coverage by itself**: manually
+never copied into the report. `reviewed-mappings.json` contains explicitly partial, source-reviewed
+Signal, Slack-log, and Dropbox-profile/history overlaps; it does not change
+the pinned unreviewed snapshot or claim Signal decryption, Slack chat-store
+extraction, complete Dropbox history, or Windows runtime verification. The CLI
+checks explicit declarations and checksums but **cannot establish forensic
+coverage by itself**: manually
 inspect selectors, actual parser behavior and sample artifacts before writing
 such a mapping. A mapping is evidence of a reviewed partial overlap, not
 implementation of the complete KAPE target. No mappings are bundled.
