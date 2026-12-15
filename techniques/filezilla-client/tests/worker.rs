@@ -62,6 +62,23 @@ fn site_manager_nested_folders_only_and_empty_recent() {
     assert!(ok && empty.contains("NO_SUPPORTED_SERVERS") && !empty.contains("\"type\":\"artifact\""));
 }
 #[test]
+fn nativecore_image_relative_source_paths_are_accepted_exactly() {
+    let sites = b"<FileZilla3><Servers><Server><Host>site.example.test</Host><Port>22</Port><Protocol>1</Protocol></Server></Servers></FileZilla3>";
+    let recent = b"<FileZilla3><RecentServers><Server><Host>recent.example.test</Host><Port>21</Port><Protocol>0</Protocol></Server></RecentServers></FileZilla3>";
+    for (xml, source, host, kind) in [
+        (sites.as_slice(), "Users/Alice/AppData/Roaming/FileZilla/sitemanager.xml", "site.example.test", "site_manager"),
+        (recent.as_slice(), r"Users\Alice\AppData\Roaming\FileZilla\recentservers.xml", "recent.example.test", "recent_servers"),
+        (sites.as_slice(), "/Users/Alice/AppData/Roaming/FileZilla/sitemanager.xml", "site.example.test", "site_manager"),
+    ] {
+        let (out, ok) = run(xml, source);
+        assert!(ok, "image-relative path must parse: {source}: {out}");
+        let artifact = &frames(&out)[1]["artifact"];
+        assert_eq!(artifact["attributes"]["host"], host);
+        assert_eq!(artifact["attributes"]["source_kind"], kind);
+        assert_eq!(artifact["provenance"]["source"], source.replace('\\', "/"));
+    }
+}
+#[test]
 fn all_unsupported_paths_fail_before_opening_staged_file() {
     let xml = b"<FileZilla3><Servers/></FileZilla3>";
     for source in [
@@ -70,7 +87,11 @@ fn all_unsupported_paths_fail_before_opening_staged_file() {
         "C:/Users/Alice/AppData/Roaming/FileZilla/other/sitemanager.xml",
         "C:/Users/Alice/AppData/Local/FileZilla/sitemanager.xml", "C:/Users/Alice/../Bob/AppData/Roaming/FileZilla/sitemanager.xml",
         "//server/Users/Alice/AppData/Roaming/FileZilla/sitemanager.xml", "D:/Users/Alice/AppData/Roaming/FileZilla/sitemanager.xml",
-        "Users/Alice/AppData/Roaming/FileZilla/sitemanager.xml", "C:/Users//AppData/Roaming/FileZilla/sitemanager.xml",
+        "Users/Alice/AppData/Roaming/FileZilla/sitemanager.xml/extra", "other/Users/Alice/AppData/Roaming/FileZilla/sitemanager.xml",
+        "./Users/Alice/AppData/Roaming/FileZilla/sitemanager.xml", "Users/../Alice/AppData/Roaming/FileZilla/sitemanager.xml",
+        "Users/Alice/../AppData/Roaming/FileZilla/sitemanager.xml", "Users/Alice/AppData/Roaming/FileZilla/other/sitemanager.xml",
+        "Users/Alice/AppData/Roaming/FileZilla/sitemanager.xml~", "Users/Alice/AppData/Roaming/FileZilla/logs.sqlite3",
+        "Users/Alice/AppData/Roaming/Else/sitemanager.xml", "C:/Users//AppData/Roaming/FileZilla/sitemanager.xml",
         "C:/Users/Alice/AppData/Roaming/FileZilla/sitemanager.xml/extra", r"\\?\C:\Users\Alice\AppData\Roaming\FileZilla\sitemanager.xml",
     ] {
         let (out, ok) = run(xml, source);
