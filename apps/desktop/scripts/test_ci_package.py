@@ -58,6 +58,40 @@ class DesktopBuildTests(unittest.TestCase):
                 ci_package.build_gui('cargo', root, build, 'linux', 'x86_64')
 
 
+class MacSigningTests(unittest.TestCase):
+    def test_nested_code_is_signed_before_bundle_with_strict_verification(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'Martyrdom.app'
+            code = root / 'Contents/MacOS'
+            (code / 'volatility').mkdir(parents=True)
+            binaries = [code / 'martyrdom-desktop', code / 'martyrdom-worker', code / 'volatility/vol']
+            for binary in binaries:
+                binary.write_bytes(b'\xcf\xfa\xed\xfe' + bytes(64))
+            resources = root / 'Contents/Resources/volatility'
+            resources.mkdir(parents=True)
+            (resources / 'LICENSE.txt').write_text('fixture notice')
+            with patch.object(ci_package.subprocess, 'run') as run:
+                ci_package.sign_macos_bundle(root)
+            commands = [call.args[0] for call in run.call_args_list]
+            signs = [command[-1] for command in commands if '--sign' in command]
+            self.assertEqual(signs[0], code / 'volatility/vol')
+            self.assertEqual(set(signs[:-1]), set(binaries))
+            self.assertEqual(signs[-1], root)
+            self.assertEqual(commands[-1], ['codesign', '--verify', '--deep', '--strict', root])
+            self.assertEqual(len(commands), 8)
+
+    def test_markdown_in_code_directory_fails_before_signing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'Martyrdom.app'
+            code = root / 'Contents/MacOS'
+            code.mkdir(parents=True)
+            (code / 'VOLATILITY.md').write_text('fixture notice')
+            with patch.object(ci_package.subprocess, 'run') as run:
+                with self.assertRaisesRegex(RuntimeError, 'move it to Resources'):
+                    ci_package.sign_macos_bundle(root)
+            run.assert_not_called()
+
+
 class BitLockerPackagingTests(unittest.TestCase):
     def test_native_bridge_packaging_is_explicitly_linux_only(self):
         self.assertEqual(ci_package.BITLOCKER_PACKAGE_PLATFORMS, {"linux"})

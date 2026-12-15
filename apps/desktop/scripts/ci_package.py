@@ -168,6 +168,33 @@ def build_gui(cargo, desktop, build, platform, arch):
     return binary
 
 
+def sign_macos_bundle(bundle):
+    """Sign nested code first; text notices belong in Contents/Resources."""
+    code_root = bundle / 'Contents/MacOS'
+    macho_magic = {
+        b'\xcf\xfa\xed\xfe', b'\xfe\xed\xfa\xcf',
+        b'\xce\xfa\xed\xfe', b'\xfe\xed\xfa\xce',
+        b'\xca\xfe\xba\xbe', b'\xbe\xba\xfe\xca',
+        b'\xca\xfe\xba\xbf', b'\xbf\xba\xfe\xca',
+    }
+    code = []
+    for path in code_root.rglob('*'):
+        if path.is_symlink():
+            raise RuntimeError(f'Unexpected code symlink in native bundle: {path}')
+        if not path.is_file():
+            continue
+        with path.open('rb') as stream:
+            magic = stream.read(4)
+        if magic not in macho_magic:
+            raise RuntimeError(f'Non-Mach-O resource in Contents/MacOS; move it to Resources: {path}')
+        code.append(path)
+    for path in sorted(code, key=lambda value: (-len(value.parts), str(value))):
+        subprocess.run(['codesign', '--force', '--sign', '-', path], check=True)
+        subprocess.run(['codesign', '--verify', '--strict', path], check=True)
+    subprocess.run(['codesign', '--force', '--sign', '-', bundle], check=True)
+    subprocess.run(['codesign', '--verify', '--deep', '--strict', bundle], check=True)
+
+
 def main(platform, arch):
     root = Path(__file__).resolve().parents[3]
     desktop = root / 'apps/desktop'
@@ -222,7 +249,9 @@ def main(platform, arch):
         properties = plistlib.loads(info.read_bytes())
         properties.update(CFBundleShortVersionString=version, CFBundleVersion=os.environ['GITHUB_RUN_NUMBER'])
         info.write_bytes(plistlib.dumps(properties))
-        subprocess.run(['codesign', '--force', '--sign', '-', bundle], check=True)
+        sign_macos_bundle(bundle)
+        # Re-signing a frozen helper must not break its embedded Python archive.
+        verify_volatility(binary_dir, platform)
         subprocess.run(['codesign', '--verify', '--deep', '--strict', bundle], check=True)
         subprocess.run(['ditto', '-c', '-k', '--keepParent', bundle, dist / f'{name}.zip'], check=True)
         subprocess.run(['hdiutil', 'create', '-volname', 'Martyrdom', '-srcfolder', bundle,

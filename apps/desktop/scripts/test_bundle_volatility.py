@@ -31,6 +31,15 @@ class InventoryArguments(unittest.TestCase):
                 args[index] = value
                 self.assertFalse(bundle.allowed(args))
 
+    def test_macos_notices_are_resources_not_nested_code(self):
+        binary_dir = Path('Martyrdom.app/Contents/MacOS')
+        self.assertEqual(bundle.documentation_directory('macos', binary_dir),
+                         Path('Martyrdom.app/Contents/Resources/volatility'))
+        self.assertEqual(bundle.documentation_directory('linux', Path('Martyrdom/bin')),
+                         Path('Martyrdom/bin/volatility'))
+        self.assertEqual(bundle.documentation_directory('windows', Path('Martyrdom')),
+                         Path('Martyrdom/volatility'))
+
     def test_cross_compilation_rejected(self):
         with self.assertRaises(ValueError):
             bundle.stage('other', 'other', '.')
