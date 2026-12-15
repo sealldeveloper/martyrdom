@@ -1,0 +1,26 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.chat.zoom-native-db",
+  "name": "Zoom Native Encrypted Database (Windows, Opt-in)",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-zoom-native-db"],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "zoomus.enc.db",
+      "pathContains": "/AppData/Roaming/Zoom/data/",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "zoommeeting.enc.db",
+      "pathContains": "/AppData/Roaming/Zoom/data/",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    }
+  ],
+  "outputs": ["file.decrypted"],
+  "network": false,
+  "limits": { "memoryMb": 768, "timeoutSeconds": 900, "maxOutputMb": 32 }
+}
