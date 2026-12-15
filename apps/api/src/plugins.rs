@@ -1027,6 +1027,12 @@ fn trusted_catalog_policy(
             "telegram-artifacts",
             "martyrdom-telegram-artifacts",
         ),
+        "org.martyrdom.chat.telegram-logs" => (
+            "Extracts limited Telegram Desktop main-log lifecycle metadata with local-time timestamps only; logs do not establish messages, successful login, or UTC time. Native Windows build/runtime validation is pending.",
+            false,
+            "telegram-logs",
+            "martyrdom-telegram-logs",
+        ),
         "org.martyrdom.chat.discord" => (
             "Parses supported offline Discord data-package messages and channel metadata; references are not downloaded and account tokens are never extracted.",
             false,
@@ -1112,6 +1118,7 @@ fn catalog_category(id: &str) -> &'static str {
         "org.martyrdom.chat.slack"
         | "org.martyrdom.chat.signal"
         | "org.martyrdom.chat.telegram"
+        | "org.martyrdom.chat.telegram-logs"
         | "org.martyrdom.chat.discord"
         | "org.martyrdom.chat.teams"
         | "org.martyrdom.chat.teams-desktop-config"
@@ -1154,7 +1161,8 @@ fn technique_platform(id: &str) -> &'static str {
         | "org.martyrdom.chat.teams-desktop-config"
         | "org.martyrdom.cloud.onedrive-odl"
         | "org.martyrdom.cloud.syncthing-config"
-        | "org.martyrdom.password.keepass2-config" => "windows",
+        | "org.martyrdom.password.keepass2-config"
+        | "org.martyrdom.chat.telegram-logs" => "windows",
         id if id.starts_with("org.martyrdom.linux.") => "linux",
         id if id.starts_with("org.martyrdom.macos.") => "macos",
         id if id.starts_with("org.martyrdom.android.") => "android",
@@ -2276,6 +2284,46 @@ mod tests {
         }
         let lookalike_id = "org.martyrdom.password.keepass2-config-lookalike";
         write_manifest(root.path(), "keepass2-config", lookalike_id, "martyrdom-keepass2-config");
+        let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = lookalike.definitions.get(lookalike_id).unwrap();
+        assert_eq!(definition.category, "Other");
+        assert_eq!(technique_platform(lookalike_id), "unknown");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("Explicit selection is required"));
+    }
+
+    #[test]
+    fn telegram_logs_catalog_requires_exact_identity_and_explicit_windows_selection() {
+        let root = tempdir().unwrap();
+        let id = "org.martyrdom.chat.telegram-logs";
+        write_manifest(root.path(), "telegram-logs", id, "martyrdom-telegram-logs");
+        let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = catalog.definitions.get(id).unwrap();
+        assert_eq!(definition.category, "Communications");
+        assert_eq!(technique_platform(id), "windows");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("limited Telegram Desktop main-log lifecycle metadata"));
+        assert!(definition.description.contains("local-time timestamps only"));
+        assert!(definition.description.contains("do not establish messages, successful login, or UTC time"));
+        assert!(definition.description.contains("Native Windows build/runtime validation is pending"));
+        assert!(!definition.description.contains("Explicit selection is required"));
+        assert!(catalog.resolve_selection(None, "disk-image").unwrap().is_empty());
+        assert_eq!(catalog.resolve_selection(Some(&[id.to_owned()]), "disk-image").unwrap().len(), 1);
+        fs::remove_dir_all(root.path().join("telegram-logs")).unwrap();
+
+        for (package, executable) in [
+            ("telegram-logs-lookalike", "martyrdom-telegram-logs"),
+            ("telegram-logs", "martyrdom-telegram-logs-lookalike"),
+        ] {
+            write_manifest(root.path(), package, id, executable);
+            let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            let definition = lookalike.definitions.get(id).unwrap();
+            assert!(!definition.enabled_by_default);
+            assert!(definition.description.contains("Explicit selection is required"));
+            fs::remove_dir_all(root.path().join(package)).unwrap();
+        }
+        let lookalike_id = "org.martyrdom.chat.telegram-logs-lookalike";
+        write_manifest(root.path(), "telegram-logs", lookalike_id, "martyrdom-telegram-logs");
         let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
         let definition = lookalike.definitions.get(lookalike_id).unwrap();
         assert_eq!(definition.category, "Other");
