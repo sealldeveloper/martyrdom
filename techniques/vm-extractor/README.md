@@ -13,7 +13,7 @@ References:
 
 | Family | Inputs | Analysis |
 |---|---|---|
-| VMware | `.vmx`, `.vmsd`, descriptor/sparse `.vmdk` | VM identity, guest/firmware, configured disks, descriptor extents, snapshot parent hints, sparse capacity |
+| VMware | `.vmx`, `.vmsd`, descriptor/sparse `.vmdk` | VM identity, guest/firmware, configured disks, descriptor extents, snapshot parent hints, sparse capacity; bounded `.vmsd` snapshot index/name/parent/state filename inventory |
 | VirtualBox | `.vbox`, `.vdi` | Machine identity, nested differencing-disk relationships, VDI signature/version/capacity |
 | Microsoft Hyper-V | `.vmcx`, `.vhd`, `.vhdx`, `.avhd`, `.avhdx` | VMCX identification; VHD/VHDX signatures and VHD capacity; AVHD(X) snapshot role |
 | QEMU/libvirt | libvirt domain XML, `.qcow`, `.qcow2` | Domain identity, disk/backing-store relationships, QCOW version/capacity/backing filename |
@@ -23,6 +23,7 @@ Hyper-V VMCX is a proprietary binary relationship store. This release identifies
 ## Output types
 
 - `vm.configuration` — normalized platform/config identity and reference counts.
+- `vm.snapshot_metadata` — one `.vmsd` snapshot index with optional display name, raw parent index and snapshot state filename; the source locator identifies the first recognized snapshot field. Neither snapshot existence nor a state filename proves that a guest ran, that a snapshot remains intact, or that its disk content is available.
 - `vm.disk` — bounded header/footer probe, format, role, version, source and virtual sizes.
 - `vm.disk_reference` — raw and normalized relationship with an exact line/key, XML element, or header offset locator.
 - `vm.data_source_candidate` — a verified direct disk or uniquely resolved staged reference which the coordinator **may** copy and add as a new data source.
@@ -62,7 +63,7 @@ Values are clamped to built-in hard limits.
 - VHDX virtual capacity and parent locators are not decoded yet.
 - VMware stream-optimized compressed grain data is not decompressed.
 - Absolute paths in libvirt/VirtualBox configs are deliberately not resolved, even if a same-named staged file exists.
-- Raw images, ISO media, memory/saved-state files, and generic XML are excluded to avoid broad false-positive scheduling.
+- Raw images, ISO media, memory/saved-state files, and generic XML are excluded to avoid broad false-positive scheduling. Snapshot state filenames in `.vmsd` are inventory-only: no state file is opened or offered as a disk candidate. VMware split `createTimeHigh`/`createTimeLow` is not converted into an event time. VirtualBox nested disk relationships are parsed, but VirtualBox snapshot name/time metadata is not yet inventoried.
 
 ## Development
 

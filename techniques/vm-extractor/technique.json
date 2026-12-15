@@ -35,6 +35,7 @@
   ],
   "outputs": [
     "vm.configuration",
+    "vm.snapshot_metadata",
     "vm.disk",
     "vm.disk_reference",
     "vm.data_source_candidate"

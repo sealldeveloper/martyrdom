@@ -159,7 +159,17 @@ pub(crate) struct ConfigDetails {
     pub guest_os: Option<String>,
     pub firmware: Option<String>,
     pub references: Vec<DiskReference>,
+    pub snapshots: Vec<SnapshotDetails>,
     pub warnings: Vec<Warning>,
+}
+
+#[derive(Debug, Clone, Default)]
+pub(crate) struct SnapshotDetails {
+    pub snapshot_id: String,
+    pub name: Option<String>,
+    pub parent_id: Option<String>,
+    pub state_file: Option<String>,
+    pub locator: Value,
 }
 
 #[derive(Debug, Clone, Default)]

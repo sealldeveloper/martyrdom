@@ -168,6 +168,7 @@ impl<'a> Emitter<'a> {
             guest_os,
             firmware,
             references,
+            snapshots,
             warnings,
         } = details;
         let safe_count = references
@@ -183,6 +184,7 @@ impl<'a> Emitter<'a> {
                 "guest_os": guest_os,
                 "firmware": firmware,
                 "reference_count": references.len(),
+                "snapshot_record_count": snapshots.len(),
                 "safe_relative_reference_count": safe_count,
                 "read_only": true
             }),
@@ -190,6 +192,23 @@ impl<'a> Emitter<'a> {
         )?;
         for warning in warnings {
             self.warn(warning)?;
+        }
+        for snapshot in snapshots {
+            self.emit(
+                "vm.snapshot_metadata",
+                format,
+                json!({
+                    "platform": platform,
+                    "snapshot_index": snapshot.snapshot_id,
+                    "display_name": snapshot.name,
+                    "parent_index_raw": snapshot.parent_id,
+                    "state_filename_raw": snapshot.state_file,
+                    "creation_time": null,
+                    "snapshot_execution_claim": false,
+                    "read_only": true
+                }),
+                snapshot.locator,
+            )?;
         }
         self.emit_references(format, references)?;
         Ok(())
