@@ -14336,6 +14336,10 @@ fn main() -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
+            .with_icon(
+                eframe::icon_data::from_png_bytes(include_bytes!("../assets/martyrdom-icon.png"))
+                    .expect("embedded Martyrdom icon must be a valid PNG"),
+            )
             .with_title("Martyrdom")
             .with_inner_size([1350.0, 850.0])
             .with_min_inner_size([800.0, 520.0]),

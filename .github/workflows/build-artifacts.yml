@@ -95,6 +95,7 @@ jobs:
           $linker = (Get-Command link.exe -ErrorAction Stop).Source
           Write-Host "Selected linker: $linker"
           if ($linker -notmatch 'Microsoft Visual Studio') { throw 'MSVC linker is not first on PATH' }
+          Get-Command rc.exe -ErrorAction Stop
       - name: Windows file identity regression
         if: matrix.platform == 'windows'
         shell: pwsh
@@ -128,6 +129,18 @@ jobs:
         with:
           path: ${{ env.MARTYRDOM_GUI_CARGO_CACHE }}/${{ matrix.platform }}/${{ matrix.arch }}/gui
           key: ${{ steps.desktop-cache.outputs.cache-primary-key }}
+      - name: Verify Windows executable icon
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: python apps/desktop/packaging/verify_windows_icon.py build/Martyrdom/martyrdom-desktop.exe apps/desktop/assets/martyrdom-icon.ico
+      - name: Windows installer compiler
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: choco install innosetup --yes --no-progress
+      - name: Build and smoke-test Windows installer
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: python apps/desktop/packaging/package_windows.py --bundle build/Martyrdom --dist dist --version 1.0.0 --arch '${{ matrix.arch }}' --smoke-test
       - name: Download prebuilt Linux bundle
         if: matrix.platform == 'linux' && inputs.linux_bundle_run != ''
         uses: actions/download-artifact@v4
