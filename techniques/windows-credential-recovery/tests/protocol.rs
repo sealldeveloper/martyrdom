@@ -32,10 +32,9 @@ fn derive(prekey: &[u8], salt: &[u8], rounds: u32, n: usize) -> Vec<u8> {
         let mut first = salt.to_vec();
         first.extend(counter.to_be_bytes());
         counter += 1;
-        let mut actual = hmac(prekey, &first);
-        let mut block = actual.clone();
+        let mut block = hmac(prekey, &first);
         for _ in 1..rounds {
-            actual = hmac(prekey, &actual);
+            let actual = hmac(prekey, &block);
             for (a, b) in block.iter_mut().zip(&actual) {
                 *a ^= *b
             }

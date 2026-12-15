@@ -462,6 +462,54 @@ struct SecurityData {
     records_seen: u64,
 }
 
+/// Recover only the two LocalSystem DPAPI prekeys from a verified, staged
+/// SYSTEM/SECURITY pair. The caller must establish same-installation provenance;
+/// no secret is serialized or emitted as an artifact by this API.
+pub fn recover_dpapi_system_keys(
+    system: &Path,
+    security: &Path,
+    system_logs: &[PathBuf],
+    security_logs: &[PathBuf],
+    cancelled: &AtomicBool,
+) -> Result<(Zeroizing<[u8; 20]>, Zeroizing<[u8; 20]>), PluginError> {
+    let config = ParseConfig::default();
+    let mut total = regular_file_size(system)?
+        .checked_add(regular_file_size(security)?)
+        .ok_or(PluginError::InputTooLarge { actual: u64::MAX, limit: config.max_input_bytes })?;
+    for log in system_logs.iter().chain(security_logs) {
+        total = total.checked_add(regular_file_size(log)?)
+            .ok_or(PluginError::InputTooLarge { actual: u64::MAX, limit: config.max_input_bytes })?;
+    }
+    if total > config.max_input_bytes {
+        return Err(PluginError::InputTooLarge { actual: total, limit: config.max_input_bytes });
+    }
+    let input = InputMessage {
+        input_id: "transient-dpapi-system".into(), object_id: None,
+        staged_path: system.to_owned(), companions: vec![security.to_owned()],
+        metadata: Map::new(),
+    };
+    let system_hive = HiveFile { path: system.to_owned(), logs: system_logs.to_vec(), role: HiveRole::System };
+    let security_hive = HiveFile { path: security.to_owned(), logs: security_logs.to_vec(), role: HiveRole::Security };
+    let system_data = parse_system(&system_hive, &input, config, cancelled)?;
+    let boot_key = derive_boot_key(&system_data)?;
+    let security_data = parse_security(&security_hive, &input, config, cancelled)?;
+    let (lsa_key, style) = derive_lsa_key(&security_data, &boot_key)?;
+    let mut matches = security_data.secrets.iter().filter(|(name, _)| name.eq_ignore_ascii_case("DPAPI_SYSTEM"));
+    let (_, encrypted) = matches.next().ok_or_else(|| PluginError::Malformed("DPAPI_SYSTEM is absent".into()))?;
+    if matches.next().is_some() {
+        return Err(PluginError::Malformed("DPAPI_SYSTEM is ambiguous".into()));
+    }
+    let decrypted = decrypt_lsa_secret(&lsa_key, style, &encrypted.bytes, config.max_secret_bytes)?;
+    if decrypted.len() < 44 {
+        return Err(PluginError::Malformed("DPAPI_SYSTEM is truncated".into()));
+    }
+    let mut machine = Zeroizing::new([0u8; 20]);
+    let mut user = Zeroizing::new([0u8; 20]);
+    machine.copy_from_slice(&decrypted[4..24]);
+    user.copy_from_slice(&decrypted[24..44]);
+    Ok((machine, user))
+}
+
 fn process_input(
     input: &InputMessage,
     config: ParseConfig,

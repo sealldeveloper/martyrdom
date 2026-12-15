@@ -298,25 +298,22 @@ fn password_and_master_key_recover_bounded_records() {
     }
 }
 #[test]
-fn no_secret_inventories_and_wrong_secret_fails_closed() {
+fn no_secret_and_wrong_secret_fail_closed() {
     let d = tempfile::tempdir().unwrap();
     let p = d.path().join("login.keychain");
     let (bytes, _) = fixture(b"secret");
     std::fs::write(&p, bytes).unwrap();
     let mut sink = CollectingSink::default();
-    parse_input(
-        &input(&p),
-        ParseConfig::default(),
-        Arc::new(AtomicBool::new(false)),
-        &mut sink,
-    )
-    .unwrap();
-    assert_eq!(
-        sink.artifacts[0].attributes["decryption_state"],
-        "requires_secret"
-    );
-    assert!(!sink.artifacts[0].attributes.contains_key("secret"));
-    assert!(!sink.artifacts[0].attributes.contains_key("secretBase64"));
+    assert!(matches!(
+        parse_input(
+            &input(&p),
+            ParseConfig::default(),
+            Arc::new(AtomicBool::new(false)),
+            &mut sink,
+        ),
+        Err(PluginError::KeychainLocked)
+    ));
+    assert!(sink.artifacts.is_empty());
     let mut sink = CollectingSink::default();
     assert!(matches!(
         parse_input_with_recovery(

@@ -2,7 +2,7 @@
 
 Shared, bounded offline Windows DPAPI parsing and cryptographic primitives.
 
-The crate derives user prekey candidates from a password or NT hash and SID, parses DPAPI master-key files, and decrypts supported AES-256/SHA-512 and legacy 3DES/SHA-1 master keys with embedded-HMAC verification.
+The crate derives user prekey candidates from a password or NT hash and SID, parses DPAPI master-key files, and decrypts supported AES-256/SHA-512 and legacy 3DES/SHA-1 master keys with embedded-HMAC verification. Master-key derivation uses DPAPI's cumulative-XOR PRF variant, not standard PBKDF2; an independent Impacket oracle vector and the public L3akCTF AiR corpus exercise this distinction.
 
 It also provides bounded classic `DPAPI_BLOB` primitives backed by the audited, byte-oriented `dpapi-core` 0.2.1 implementation:
 

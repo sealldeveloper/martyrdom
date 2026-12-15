@@ -28,10 +28,9 @@ fn derive(prekey: &[u8], salt: &[u8], rounds: u32, n: usize) -> Vec<u8> {
         let mut first = salt.to_vec();
         first.extend(counter.to_be_bytes());
         counter += 1;
-        let mut actual = hmac(prekey, &first);
-        let mut block = actual.clone();
+        let mut block = hmac(prekey, &first);
         for _ in 1..rounds {
-            actual = hmac(prekey, &actual);
+            let actual = hmac(prekey, &block);
             for (a, b) in block.iter_mut().zip(&actual) {
                 *a ^= *b
             }
@@ -180,6 +179,86 @@ fn wrong_or_missing_masterkey_fails_without_secret() {
     assert!(frames.iter().any(|f| f["code"] == "MASTERKEY_MISSING"));
     assert!(!stdout.contains("CorrectHorseBatteryStaple"));
 }
+/// Opt-in full offline hive-to-WLAN regression for an authorized disposable
+/// corpus. No hive, derived key, or recovered password is checked into git.
+/// Set MARTYRDOM_WIFI_HIVE_CORPUS to an extracted installation root,
+/// MARTYRDOM_WIFI_PROFILE_REL to its WLAN XML path, and
+/// MARTYRDOM_WIFI_EXPECTED_SHA256 to the SHA-256 of the expected PSK.
+#[test]
+#[ignore = "requires an authorized matched SYSTEM/SECURITY/masterkey/WLAN corpus"]
+fn authorized_hive_to_wifi_end_to_end() {
+    use sha2::{Digest, Sha256};
+    let root = PathBuf::from(std::env::var_os("MARTYRDOM_WIFI_HIVE_CORPUS").expect("set corpus root"));
+    let profile_rel = PathBuf::from(std::env::var("MARTYRDOM_WIFI_PROFILE_REL").expect("set profile relative path"));
+    assert!(!profile_rel.is_absolute() && profile_rel.components().all(|part| matches!(part, std::path::Component::Normal(_))), "profile must be relative");
+    let profile = root.join(&profile_rel);
+    let system_rel = "Windows/System32/config/SYSTEM";
+    let security_rel = "Windows/System32/config/SECURITY";
+    let system = root.join(system_rel);
+    let security = root.join(security_rel);
+    let xml = fs::read(&profile).expect("read corpus WLAN profile");
+    let key_material = martyrdom_windows_dpapi::extract_wlan_key_material(
+        std::str::from_utf8(&xml).expect("UTF-8 corpus WLAN profile"),
+    ).expect("parse protected corpus profile");
+    let guid = martyrdom_windows_dpapi::parse_classic_dpapi_blob_metadata(
+        &hex::decode(key_material).expect("decode WLAN blob"),
+    ).expect("read referenced masterkey GUID").masterkey_guid;
+    let master_dir = root.join("Windows/System32/Microsoft/Protect/S-1-5-18/User");
+    let masters = fs::read_dir(&master_dir).expect("read LocalSystem masterkeys")
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_name().to_string_lossy().eq_ignore_ascii_case(&guid))
+        .collect::<Vec<_>>();
+    assert_eq!(masters.len(), 1, "corpus needs exactly one matching masterkey");
+    let master_name = masters[0].file_name().to_string_lossy().into_owned();
+    let master_rel = format!("Windows/System32/Microsoft/Protect/S-1-5-18/User/{master_name}");
+    let master = root.join(&master_rel);
+    assert!(master.is_file() && system.is_file() && security.is_file(), "incomplete matched corpus");
+    let mut system_logs = Vec::new();
+    let mut security_logs = Vec::new();
+    for name in ["SYSTEM.LOG1", "SYSTEM.LOG2", "SECURITY.LOG1", "SECURITY.LOG2"] {
+        let file = root.join("Windows/System32/config").join(name);
+        if file.is_file() {
+            if name.starts_with("SYSTEM") { system_logs.push(file); }
+            else { security_logs.push(file); }
+        }
+    }
+    let (machine_key, user_key) = martyrdom_windows_account_secrets::recover_dpapi_system_keys(
+        &system, &security, &system_logs, &security_logs, &std::sync::atomic::AtomicBool::new(false),
+    ).unwrap_or_else(|error| panic!("hive DPAPI_SYSTEM extraction failed: {}", error.code()));
+    if let Ok(expected) = std::env::var("MARTYRDOM_WIFI_EXPECTED_USER_KEY_SHA256") {
+        assert!(hex::encode(Sha256::digest(&*user_key)).eq_ignore_ascii_case(&expected),
+            "hive-derived DPAPI_SYSTEM user key digest mismatch");
+    }
+    drop((machine_key, user_key));
+    let mut companions = vec![master, system, security];
+    let mut paths = serde_json::Map::new();
+    paths.insert(master_name, json!(master_rel));
+    paths.insert("SYSTEM".into(), json!(system_rel));
+    paths.insert("SECURITY".into(), json!(security_rel));
+    for name in ["SYSTEM.LOG1", "SYSTEM.LOG2", "SECURITY.LOG1", "SECURITY.LOG2"] {
+        let relative = format!("Windows/System32/config/{name}");
+        let file = root.join(&relative);
+        if file.is_file() {
+            companions.push(file);
+            paths.insert(name.into(), json!(relative));
+        }
+    }
+    let (frames, _) = run(&[
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"corpus","config":{}}),
+        json!({"type":"input","input_id":"corpus","staged_path":profile,"companions":companions,"metadata":{"source_path":profile_rel.to_string_lossy(),"companion_source_paths":paths}}),
+        json!({"type":"finish"}),
+    ]);
+    let password = frames.iter().find(|frame| frame["type"] == "artifact")
+        .and_then(|frame| frame["artifact"]["attributes"]["password"].as_str())
+        .unwrap_or_else(|| panic!("hive-derived WLAN password was not recovered; error codes: {:?}",
+            frames.iter().filter(|frame| frame["type"] == "error")
+                .filter_map(|frame| frame["code"].as_str()).collect::<Vec<_>>()));
+    let expected = std::env::var("MARTYRDOM_WIFI_EXPECTED_SHA256").expect("set expected PSK digest");
+    assert!(expected.len() == 64 && expected.bytes().all(|b| b.is_ascii_hexdigit()), "invalid expected digest");
+    assert!(hex::encode(Sha256::digest(password.as_bytes())).eq_ignore_ascii_case(&expected),
+        "hive-derived WLAN password digest mismatch");
+}
+
 #[test]
 fn invalid_config_is_not_reflected_and_manifest_is_bounded() {
     let sentinel = "do-not-reflect";

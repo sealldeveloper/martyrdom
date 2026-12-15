@@ -1,5 +1,6 @@
 //! Opt-in, bounded and authenticated offline Windows WLAN secret recovery.
 
+use martyrdom_windows_account_secrets::recover_dpapi_system_keys;
 use martyrdom_windows_dpapi::{
     DpapiCryptoError, decrypt_dpapi_masterkey_file, decrypt_wlan_key_material,
     derive_dpapi_prekeys_from_nt_hash, derive_dpapi_prekeys_from_password,
@@ -120,14 +121,6 @@ impl RecoveryConfig {
         let system_machine =
             decode_fixed::<20>(o.get("dpapiSystemMachineKeyHex"))?.map(Zeroizing::new);
         let system_user = decode_fixed::<20>(o.get("dpapiSystemUserKeyHex"))?.map(Zeroizing::new);
-        if password.is_none()
-            && nt_hash.is_none()
-            && prekey.is_none()
-            && system_machine.is_none()
-            && system_user.is_none()
-        {
-            return Err(PluginError::InvalidConfig);
-        }
         let max_input_bytes = o.get("maxInputBytes").map_or(Ok(MAX_PROFILE_BYTES), |v| {
             v.as_u64()
                 .filter(|n| *n > 0 && *n <= MAX_PROFILE_BYTES)
@@ -254,7 +247,7 @@ pub fn recover_input(
         if normalize_guid(&parsed.guid).as_deref() != Some(guid.as_str()) {
             return Err(PluginError::InvalidContext);
         };
-        matching.push((sid, master_bytes));
+        matching.push((sid, master_bytes, companion_source.to_owned()));
     }
     if matching.is_empty() {
         return Err(PluginError::MissingMasterkey);
@@ -262,8 +255,26 @@ pub fn recover_input(
     if matching.len() != 1 {
         return Err(PluginError::InvalidContext);
     }
-    let (sid, master_bytes) = matching.pop().unwrap();
+    let (sid, master_bytes, master_source) = matching.pop().unwrap();
+    let auto_system_keys = if sid.eq_ignore_ascii_case("S-1-5-18")
+        && config.password.is_none() && config.nt_hash.is_none()
+        && config.prekey.is_none() && config.system_machine.is_none()
+        && config.system_user.is_none()
+    {
+        staged_system_keys(input, &source, &master_source, companion_sources, &cancelled,
+            &|system, security, system_logs, security_logs, cancelled| {
+                recover_dpapi_system_keys(system, security, system_logs, security_logs, cancelled)
+                    .map_err(|_| PluginError::Locked)
+            })?
+    } else {
+        None
+    };
     let mut candidates: Vec<(&'static str, Zeroizing<[u8; 20]>)> = Vec::new();
+    if let Some((machine, user)) = auto_system_keys {
+        let derived = dpapi_system_prekey_candidates(&machine, &user);
+        candidates.push(("same_image_dpapi_system_machine", derived.machine));
+        candidates.push(("same_image_dpapi_system_user", derived.user));
+    }
     if let Some(v) = &config.prekey {
         candidates.push(("supplied_prekey", Zeroizing::new(**v)))
     }
@@ -378,6 +389,69 @@ fn read_bounded(path: &Path, limit: u64) -> Result<Vec<u8>, PluginError> {
     }
     Ok(b)
 }
+/// Hives are only accepted from the same installation root as the WLAN profile.
+/// The coordinator must additionally confine disk-image members to the same
+/// filesystem object and reject ambiguous active hive matches.
+fn staged_system_keys(
+    input: &InputMessage,
+    source: &str,
+    master_source: &str,
+    companion_sources: &Value,
+    cancelled: &AtomicBool,
+    extract: &impl Fn(&Path, &Path, &[PathBuf], &[PathBuf], &AtomicBool)
+        -> Result<(Zeroizing<[u8; 20]>, Zeroizing<[u8; 20]>), PluginError>,
+) -> Result<Option<(Zeroizing<[u8; 20]>, Zeroizing<[u8; 20]>)>, PluginError> {
+    let lower = source.replace('\\', "/").to_ascii_lowercase();
+    let lower = lower.trim_start_matches('/');
+    let marker = "/programdata/microsoft/wlansvc/profiles/interfaces/";
+    let root = if let Some(index) = lower.find(marker) {
+        &lower[..index + 1]
+    } else if lower.starts_with("programdata/microsoft/wlansvc/profiles/interfaces/") {
+        ""
+    } else {
+        return Err(PluginError::InvalidContext);
+    };
+    if root.split('/').any(|part| part == "." || part == "..") {
+        return Err(PluginError::InvalidContext);
+    }
+    let expected_master = format!("{root}windows/system32/microsoft/protect/s-1-5-18/user/");
+    if !master_source.replace('\\', "/").to_ascii_lowercase().trim_start_matches('/').starts_with(&expected_master) {
+        return Err(PluginError::InvalidContext);
+    }
+    let expected = format!("{root}windows/system32/config/");
+    let mut system = None;
+    let mut security = None;
+    let mut system_logs = Vec::new();
+    let mut security_logs = Vec::new();
+    let mut seen_logs = Vec::new();
+    for (index, staged) in input.companions.iter().enumerate() {
+        let source_path = companion_source_path(companion_sources, staged, index)
+            .ok_or(PluginError::InvalidContext)?
+            .replace('\\', "/")
+            .to_ascii_lowercase();
+        let Some(basename) = source_path.trim_start_matches('/').strip_prefix(&expected) else { continue };
+        match basename {
+            "system" if system.replace(staged).is_none() => {},
+            "security" if security.replace(staged).is_none() => {},
+            "system.log1" | "system.log2" | "security.log1" | "security.log2" => {
+                if seen_logs.iter().any(|name| name == basename) { return Err(PluginError::InvalidContext); }
+                seen_logs.push(basename.to_owned());
+                if basename.starts_with("system.") { system_logs.push(staged.clone()); }
+                else { security_logs.push(staged.clone()); }
+            },
+            "system" | "security" => return Err(PluginError::InvalidContext),
+            _ => {},
+        }
+    }
+    match (system, security) {
+        (None, None) if system_logs.is_empty() && security_logs.is_empty() => Ok(None),
+        (Some(system), Some(security)) => extract(
+            system, security, &system_logs, &security_logs, cancelled,
+        ).map(Some),
+        _ => Err(PluginError::InvalidContext),
+    }
+}
+
 fn source_path(i: &InputMessage) -> Result<String, PluginError> {
     i.metadata
         .get("source_path")
@@ -556,7 +630,7 @@ mod tests {
     use super::*;
     #[test]
     fn config_is_strict_and_redacted() {
-        assert!(RecoveryConfig::from_json(&json!({})).is_err());
+        assert!(RecoveryConfig::from_json(&json!({})).is_ok());
         let e = RecoveryConfig::from_json(&json!({"dpapiPrekeyHex":"sentinel"}))
             .err()
             .unwrap();
@@ -578,6 +652,69 @@ mod tests {
             companion_source_path(&json!(["future"]), p, 0),
             Some("future")
         );
+    }
+    #[test]
+    fn auto_hives_require_the_exact_profile_installation() {
+        let input = InputMessage {
+            input_id: "test".into(), object_id: None,
+            staged_path: PathBuf::from("profile.xml"),
+            companions: vec![PathBuf::from("/staging/SYSTEM")],
+            metadata: Map::new(),
+        };
+        let paths = json!({"SYSTEM": "Windows/System32/config/SYSTEM"});
+        assert!(matches!(
+            staged_system_keys(&input, "ProgramData/Microsoft/Wlansvc/Profiles/Interfaces/id/p.xml", "Windows/System32/Microsoft/Protect/S-1-5-18/User/master", &paths, &AtomicBool::new(false), &|_, _, _, _, _| unreachable!()),
+            Err(PluginError::InvalidContext)
+        ));
+        let unrelated = json!({"SYSTEM": "Other/Windows/System32/config/SYSTEM"});
+        assert!(staged_system_keys(&input, "ProgramData/Microsoft/Wlansvc/Profiles/Interfaces/id/p.xml", "Windows/System32/Microsoft/Protect/S-1-5-18/User/master", &unrelated, &AtomicBool::new(false), &|_, _, _, _, _| unreachable!()).unwrap().is_none());
+    }
+    #[test]
+    fn synthetic_hive_handoff_selects_same_installation_keys_without_serializing_them() {
+        // Synthetic, deliberately non-hive files: the extractor seam models a
+        // verified SYSTEM/SECURITY pair. The separate account-secrets library
+        // tests validate actual registry decoding; this tests path selection
+        // and the transient prekey handoff, not a real hive parser fixture.
+        let input = InputMessage {
+            input_id: "test".into(), object_id: None,
+            staged_path: PathBuf::from("profile.xml"),
+            companions: vec![PathBuf::from("/staging/master"),
+                PathBuf::from("/staging/SYSTEM"), PathBuf::from("/staging/SECURITY")],
+            metadata: Map::new(),
+        };
+        let paths = json!({
+            "master": "Windows/System32/Microsoft/Protect/S-1-5-18/User/master",
+            "SYSTEM": "Windows/System32/config/SYSTEM",
+            "SECURITY": "Windows/System32/config/SECURITY",
+        });
+        let prekey: [u8; 20] = hex::decode("e71d3b00909db78ad315f60171cf4f0873ecb9fe")
+            .unwrap().try_into().unwrap();
+        let mut calls = 0;
+        let (machine, user) = staged_system_keys(
+            &input, "ProgramData/Microsoft/Wlansvc/Profiles/Interfaces/i/p.xml",
+            "Windows/System32/Microsoft/Protect/S-1-5-18/User/master",
+            &paths, &AtomicBool::new(false),
+            &|system, security, system_logs, security_logs, _| {
+                assert_eq!(system, Path::new("/staging/SYSTEM"));
+                assert_eq!(security, Path::new("/staging/SECURITY"));
+                assert!(system_logs.is_empty() && security_logs.is_empty());
+                Ok((Zeroizing::new([0x42; 20]), Zeroizing::new(prekey)))
+            },
+        ).unwrap().unwrap();
+        calls += 1;
+        let candidates = dpapi_system_prekey_candidates(&machine, &user);
+        assert_eq!(*candidates.user, prekey);
+        assert_eq!(calls, 1);
+        let foreign = json!({
+            "master": "Windows/System32/Microsoft/Protect/S-1-5-18/User/master",
+            "SYSTEM": "Other/Windows/System32/config/SYSTEM",
+            "SECURITY": "Other/Windows/System32/config/SECURITY",
+        });
+        assert!(staged_system_keys(
+            &input, "ProgramData/Microsoft/Wlansvc/Profiles/Interfaces/i/p.xml",
+            "Windows/System32/Microsoft/Protect/S-1-5-18/User/master",
+            &foreign, &AtomicBool::new(false), &|_, _, _, _, _| unreachable!(),
+        ).unwrap().is_none());
     }
     #[test]
     fn rejects_plaintext_profile() {

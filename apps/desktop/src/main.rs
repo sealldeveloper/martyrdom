@@ -10563,7 +10563,7 @@ impl Desktop {
                 if aes_selected {
                     ui.separator();
                     ui.colored_label(Color32::LIGHT_RED, "AES recovery publishes decrypted plaintext as restricted derived case content.");
-                    ui.small("Supply an authorized AES-CBC key and IV as hexadecimal bytes. The values exist only for this run, are never saved in the plan, and make the run non-retryable.");
+                    ui.small("Optionally supply an authorized AES-CBC key and IV as hexadecimal bytes. With both blank, this technique runs but cannot decrypt and reports an input/configuration failure.");
                     ui.label("AES key (32, 48, or 64 hexadecimal characters)");
                     let key_id = ui.make_persistent_id("aes-analysis-key");
                     ui.add(egui::TextEdit::singleline(&mut self.analysis_aes_key)
@@ -10597,17 +10597,7 @@ impl Desktop {
                 {
                     ui.separator();
                     ui.colored_label(Color32::LIGHT_RED, "DPAPI-backed recovery is an explicit offline credential-recovery action.");
-                    ui.small(if wifi_recovery_selected && credential_recovery_selected {
-                        "Supply one or more authorized recovery values. Recovered Wi-Fi passwords and Credential Manager/Vault values become restricted case evidence; raw recovered master keys are never persisted or displayed."
-                    } else if wifi_recovery_selected {
-                        "Supply one or more authorized recovery values. Recovered Wi-Fi passwords become restricted case evidence; raw recovered master keys are never persisted or displayed."
-                    } else if credential_recovery_selected {
-                        "Supply one or more authorized recovery values. Recovered Credential Manager/Vault values become restricted case evidence; raw recovered master keys are never persisted."
-                    } else if chromium_dpapi_target || electron_dpapi_target {
-                        "Optionally supply authorized Windows DPAPI recovery values for the selected Chromium/Electron profiles. Values are delivered only to this run and are never persisted."
-                    } else {
-                        "Supply one or more authorized recovery values. Authenticated master-key recovery metadata is persisted; raw recovered master keys are not persisted or displayed."
-                    });
+                    ui.small("Recovery values are optional for starting analysis. Wi-Fi recovery can derive LocalSystem keys from a uniquely matched SYSTEM/SECURITY hive pair in the same image; otherwise a missing unlock value cannot decrypt. Successful recovery persists restricted evidence; raw master keys are never persisted or displayed.");
                     for (label, id, value, hint) in [
                         ("Windows login password", "dpapi-analysis-password", &mut self.analysis_dpapi_password, "Current profile password"),
                         ("NT hash (32 hexadecimal characters)", "dpapi-analysis-nt-hash", &mut self.analysis_dpapi_nt_hash, "16-byte NT hash"),
@@ -10634,8 +10624,8 @@ impl Desktop {
                 if keepass_selected {
                     ui.separator();
                     ui.colored_label(Color32::LIGHT_RED, "KeePass recovery persists recovered entry secrets as restricted case evidence.");
-                    ui.small("The database password is ephemeral, is never saved in the plan, and makes the run non-retryable.");
-                    ui.label("KeePass database password (optional when one keyfile companion is staged)");
+                    ui.small("Runs only on eligible KeePass files in the selected source. No password is required to start; encrypted files without a password or matching keyfile report MISSING_CREDENTIAL. An optional password is ephemeral and never saved.");
+                    ui.label("Optional KeePass database password (or use a staged keyfile)");
                     let password_id = ui.make_persistent_id("keepass-analysis-password");
                     ui.add(egui::TextEdit::singleline(&mut self.analysis_keepass_password)
                         .id(password_id).password(true).desired_width(420.0));
@@ -10649,7 +10639,7 @@ impl Desktop {
                 if keychain_selected {
                     ui.separator();
                     ui.colored_label(Color32::LIGHT_RED, "macOS Keychain recovery persists recovered passwords as highly sensitive case evidence.");
-                    ui.small("Supply at most one ephemeral legacy-keychain unlock value. Leave both empty for metadata-only inventory; modern Data Protection keychain databases remain inventory-only.");
+                    ui.small("Supply at most one ephemeral legacy-keychain unlock value. If both are blank, a legacy keychain reports KEYCHAIN_LOCKED; modern Data Protection keychains remain metadata-only.");
                     ui.label("Legacy keychain password (use this or the master key)");
                     let password_id = ui.make_persistent_id("keychain-analysis-password");
                     ui.add(egui::TextEdit::singleline(&mut self.analysis_keychain_password)
@@ -10688,7 +10678,7 @@ impl Desktop {
                 if ios_backup_selected {
                     ui.separator();
                     ui.colored_label(Color32::LIGHT_RED, "Encrypted iTunes/Finder backup recovery publishes a restricted logical TAR for downstream iLEAPP analysis.");
-                    ui.small("The backup password is ephemeral and never stored in the case. The input must be a deliberate backup-directory ZIP with a dedicated .iosbackup.zip or .itunes-backup.zip suffix.");
+                    ui.small("The backup password is optional for starting the run, ephemeral, and never stored in the case. An encrypted backup cannot decrypt without it. The input must be a backup-directory ZIP with a .iosbackup.zip or .itunes-backup.zip suffix.");
                     ui.label("iTunes/Finder backup password");
                     let password_id = ui.make_persistent_id("ios-backup-analysis-password");
                     ui.add(egui::TextEdit::singleline(&mut self.analysis_ios_backup_password)
@@ -10703,7 +10693,7 @@ impl Desktop {
                 if efs_selected {
                     ui.separator();
                     ui.colored_label(Color32::LIGHT_RED, "Windows EFS recovery publishes decrypted plaintext as restricted derived case content.");
-                    ui.small("Supply an authorized unencrypted PKCS#8 PEM private key. It exists only for this run, is never saved in the plan, and makes the run non-retryable.");
+                    ui.small("Optionally supply an authorized unencrypted PKCS#8 PEM private key. Without it, this recovery technique cannot decrypt. A supplied key exists only for this run and is never saved in the plan.");
                     ui.label("EFS PKCS#8 private key (PEM; maximum 64 KiB)");
                     let key_id = ui.make_persistent_id("efs-analysis-private-key-pem");
                     ui.add(egui::TextEdit::multiline(&mut self.analysis_efs_private_key_pem)
@@ -11083,10 +11073,11 @@ impl Desktop {
                         && self.analysis_electron_keyring_password.is_empty()
                         && self.analysis_electron_key.is_empty()
                         && !dpapi_values_present;
-                let aes_key_ok = !aes_selected || matches!(self.analysis_aes_key.len(), 32 | 48 | 64)
+                let aes_key_ok = self.analysis_aes_key.is_empty() || matches!(self.analysis_aes_key.len(), 32 | 48 | 64)
                     && self.analysis_aes_key.bytes().all(|byte| byte.is_ascii_hexdigit());
-                let aes_iv_ok = !aes_selected || self.analysis_aes_iv.len() == 32
+                let aes_iv_ok = self.analysis_aes_iv.is_empty() || self.analysis_aes_iv.len() == 32
                     && self.analysis_aes_iv.bytes().all(|byte| byte.is_ascii_hexdigit());
+                let aes_pair_ok = !aes_selected || self.analysis_aes_key.is_empty() == self.analysis_aes_iv.is_empty();
                 let dpapi_password_ok = self.analysis_dpapi_password.len() <= 1_024
                     && !self.analysis_dpapi_password.contains('\0');
                 let dpapi_nt_hash_ok = self.analysis_dpapi_nt_hash.is_empty()
@@ -11101,8 +11092,6 @@ impl Desktop {
                 let dpapi_user_ok = self.analysis_dpapi_system_user_key.is_empty()
                     || self.analysis_dpapi_system_user_key.len() == 40
                         && self.analysis_dpapi_system_user_key.bytes().all(|byte| byte.is_ascii_hexdigit());
-                let dpapi_has_secret = !(dpapi_selected || wifi_recovery_selected || credential_recovery_selected)
-                    || dpapi_values_present;
                 let chromium_dpapi_exclusive = !dpapi_values_present
                     || !chromium_selected
                     || !self.analysis_decrypt_chromium
@@ -11129,14 +11118,9 @@ impl Desktop {
                 let keychain_at_most_one = self.analysis_keychain_password.is_empty()
                     || self.analysis_keychain_master_key.is_empty();
                 let android_password_ok = analysis_secret_text_valid(&self.analysis_android_backup_password);
-                let ios_password_ok = required_analysis_secret_text_valid(
-                    ios_backup_selected,
-                    &self.analysis_ios_backup_password,
-                );
-                let efs_private_key_ok = !efs_selected
-                    || !self.analysis_efs_private_key_pem.is_empty()
-                        && self.analysis_efs_private_key_pem.len() <= 65_536
-                        && !self.analysis_efs_private_key_pem.contains('\0');
+                let ios_password_ok = analysis_secret_text_valid(&self.analysis_ios_backup_password);
+                let efs_private_key_ok = self.analysis_efs_private_key_pem.len() <= 65_536
+                    && !self.analysis_efs_private_key_pem.contains('\0');
                 if !firefox_ok { ui.colored_label(Color32::LIGHT_RED, "Firefox password must be at most 1024 bytes with no NUL characters."); }
                 if !chromium_password_ok { ui.colored_label(Color32::LIGHT_RED, "Chromium Safe Storage secret must be at most 1024 bytes with no NUL characters."); }
                 if !chromium_keyring_password_ok { ui.colored_label(Color32::LIGHT_RED, "Chromium GNOME keyring password must be at most 1024 bytes with no NUL characters."); }
@@ -11150,21 +11134,21 @@ impl Desktop {
                 if !electron_key_ok { ui.colored_label(Color32::LIGHT_RED, "Electron profile key must be exactly 64 hexadecimal characters."); }
                 if !electron_reference_ok { ui.colored_label(Color32::LIGHT_RED, "The selected Electron Keychain reference is stale or conflicts with manual secret input; refresh and select it again."); }
                 if !electron_same_run_ok { ui.colored_label(Color32::LIGHT_RED, "Electron same-run Keychain handoff requires exactly one Keychain password or master key, macOS platform, protected-value recovery, and no other Electron secret source."); }
-                if !aes_key_ok { ui.colored_label(Color32::LIGHT_RED, "AES key must be exactly 32, 48, or 64 hexadecimal characters."); }
-                if !aes_iv_ok { ui.colored_label(Color32::LIGHT_RED, "AES-CBC IV must be exactly 32 hexadecimal characters."); }
+                if !aes_key_ok { ui.colored_label(Color32::LIGHT_RED, "AES key must be exactly 32, 48, or 64 hexadecimal characters when supplied."); }
+                if !aes_iv_ok { ui.colored_label(Color32::LIGHT_RED, "AES-CBC IV must be exactly 32 hexadecimal characters when supplied."); }
+                if !aes_pair_ok { ui.colored_label(Color32::LIGHT_RED, "Supply both AES key and IV, or leave both blank."); }
                 if !dpapi_password_ok { ui.colored_label(Color32::LIGHT_RED, "DPAPI password must be at most 1024 bytes with no NUL characters."); }
                 if !dpapi_nt_hash_ok { ui.colored_label(Color32::LIGHT_RED, "DPAPI NT hash must be exactly 32 hexadecimal characters."); }
                 if !dpapi_prekey_ok || !dpapi_machine_ok || !dpapi_user_ok { ui.colored_label(Color32::LIGHT_RED, "DPAPI prekeys and DPAPI_SYSTEM keys must be exactly 40 hexadecimal characters."); }
-                if !dpapi_has_secret { ui.colored_label(Color32::LIGHT_RED, "Supply at least one DPAPI recovery value."); }
                 if !chromium_dpapi_exclusive { ui.colored_label(Color32::LIGHT_RED, "Chromium DPAPI values require platform Auto or Windows and cannot be combined with profile-key, Safe Storage, keyring, or Keychain handoff material."); }
                 if !electron_dpapi_exclusive { ui.colored_label(Color32::LIGHT_RED, "Electron DPAPI values require platform Auto or Windows and cannot be combined with profile-key, Safe Storage, keyring, or Keychain handoff material."); }
                 if !keepass_password_ok { ui.colored_label(Color32::LIGHT_RED, "KeePass password must be at most 1024 bytes with no NUL characters."); }
                 if !keychain_password_ok { ui.colored_label(Color32::LIGHT_RED, "Keychain password must be at most 1024 bytes with no NUL characters."); }
                 if !keychain_key_ok { ui.colored_label(Color32::LIGHT_RED, "Keychain master key must be exactly 48 hexadecimal characters."); }
-                if !keychain_at_most_one { ui.colored_label(Color32::LIGHT_RED, "Supply either a Keychain password or master key, not both. Leave both empty for metadata-only inventory."); }
+                if !keychain_at_most_one { ui.colored_label(Color32::LIGHT_RED, "Supply either a Keychain password or master key, not both."); }
                 if !android_password_ok { ui.colored_label(Color32::LIGHT_RED, "Android backup password must be at most 1024 bytes with no NUL characters."); }
-                if !ios_password_ok { ui.colored_label(Color32::LIGHT_RED, "iTunes/Finder backup recovery requires a password of at most 1024 bytes with no NUL characters."); }
-                if !efs_private_key_ok { ui.colored_label(Color32::LIGHT_RED, "EFS recovery requires an unencrypted PKCS#8 PEM private key no larger than 64 KiB and containing no NUL characters."); }
+                if !ios_password_ok { ui.colored_label(Color32::LIGHT_RED, "iTunes/Finder backup password must be at most 1024 bytes with no NUL characters when supplied."); }
+                if !efs_private_key_ok { ui.colored_label(Color32::LIGHT_RED, "EFS private key must be no larger than 64 KiB and contain no NUL characters."); }
                 (
                     technique_ids,
                     selected_count,
@@ -11174,9 +11158,9 @@ impl Desktop {
                         && electron_password_ok && electron_keyring_password_ok
                         && electron_linux_secrets_exclusive && electron_key_ok
                         && electron_reference_ok && electron_same_run_ok
-                        && aes_key_ok && aes_iv_ok
+                        && aes_key_ok && aes_iv_ok && aes_pair_ok
                         && dpapi_password_ok && dpapi_nt_hash_ok && dpapi_prekey_ok
-                        && dpapi_machine_ok && dpapi_user_ok && dpapi_has_secret
+                        && dpapi_machine_ok && dpapi_user_ok
                         && chromium_dpapi_exclusive && electron_dpapi_exclusive
                         && keepass_password_ok && keychain_password_ok && keychain_key_ok
                         && keychain_at_most_one && android_password_ok && ios_password_ok
@@ -11278,7 +11262,7 @@ impl Desktop {
                                     )),
                                 });
                             }
-                            if aes_selected {
+                            if aes_selected && !self.analysis_aes_key.is_empty() {
                                 analysis_secrets.push(AnalysisSecretInput {
                                     technique_id: "org.martyrdom.crypto.aes-recovery".into(),
                                     slot: "keyHex".into(),
@@ -11395,7 +11379,7 @@ impl Desktop {
                                     value: EphemeralSecret::new(std::mem::take(&mut self.analysis_ios_backup_password)),
                                 });
                             }
-                            if efs_selected {
+                            if efs_selected && !self.analysis_efs_private_key_pem.is_empty() {
                                 analysis_secrets.push(AnalysisSecretInput {
                                     technique_id: "org.martyrdom.windows.efs-recovery".into(),
                                     slot: "privateKeyPkcs8Pem".into(),

@@ -449,10 +449,11 @@ fn ms_derive_key(
         initial.extend_from_slice(salt);
         initial.extend_from_slice(&counter.to_be_bytes());
         counter += 1;
-        let mut actual = hash.hmac(passphrase, &initial);
-        let mut derived = Zeroizing::new(actual.to_vec());
+        // DPAPI master keys use Microsoft's cumulative-XOR derivation, not
+        // standard PBKDF2's U-chain: each next PRF consumes the running XOR.
+        let mut derived = hash.hmac(passphrase, &initial);
         for _ in 1..rounds {
-            actual = hash.hmac(passphrase, &actual);
+            let actual = hash.hmac(passphrase, &derived);
             for (left, right) in derived.iter_mut().zip(actual.iter()) {
                 *left ^= *right;
             }
@@ -516,11 +517,11 @@ mod tests {
     const SYNTHETIC_SID: &str = "S-1-5-21-1111111111-2222222222-3333333333-1000";
     const SYNTHETIC_MASTERKEY_SUBFIELD_HEX: &str = concat!(
         "02000000101112131415161718191a1b1c1d1e1f401f00000e80000010660000",
-        "d2e2547f774b64a2a2d12de8cef119aebe013516261f9c4c3f05c88d56e7aaa7",
-        "5d5661722da4d42e569148acbf4d39b88e65fc9400549eeec744159a3b1e1398",
-        "7a2c2db6d902a8f0dd6508dc584c2dd831926dfe76972396e3749ca6565fade4",
-        "f0568a64e21270f71bc83db93a0e8bbf7ac01bbf1e34299e6debb738d6ba3da",
-        "aed9dd7f63100c5c5fa400d612cf25e47"
+        "e535f5d67c74acd0e01dce54953eecdc108b273d9d954384b12f43db6881bb2c8b",
+        "f30daad5918a1ec2500b3a0da318a1588a142bb519b0da192dd36d157051956c2d",
+        "b69686050882d6726bd28bcde9c28636d911daea6149fd0a43d9d5adc196c2e5de",
+        "8ef2650334560606f17fbaf058534b4a47121a0b0c72ee438bdeef9d0850fe9c24",
+        "cf51074aba83cc114a669635"
     );
 
     #[test]
@@ -562,6 +563,18 @@ mod tests {
     }
 
     #[test]
+    fn masterkey_derivation_matches_independent_dpapi_oracle() {
+        // Impacket 0.13 MasterKey.deriveKey with SHA-512, an incremental
+        // 20-byte test prekey, 0x31 salt, five rounds, and 48 output bytes.
+        // Standard PBKDF2's U-chain does not produce this result.
+        let prekey: [u8; 20] = core::array::from_fn(|index| index as u8);
+        assert_eq!(
+            hex::encode(&*ms_derive_key(DpapiHash::Sha512, &prekey, &[0x31; 16], 5, 48)),
+            "6a377467799b682c440e58cb288f5beebc08283860dbb3026a41a5396281cecfbe57881cb809a9e82f3e872c4e54e854",
+        );
+    }
+
+    #[test]
     fn parses_and_decrypts_synthetic_masterkey_vector() {
         let subfield = hex::decode(SYNTHETIC_MASTERKEY_SUBFIELD_HEX).unwrap();
         let mut file = vec![0_u8; 128];
@@ -592,10 +605,10 @@ mod tests {
     fn parses_and_decrypts_legacy_3des_sha1_vector() {
         const SUBFIELD_HEX: &str = concat!(
             "02000000202122232425262728292a2b2c2d2e2fa00f00000480000003660000",
-            "013b3a94e8d1c4ba60fa9a72e0f1b8368b555f1ea115d25b4963fb87211504f9",
-            "1b0582e7848007cfd42c674280627529f825042da63dae165c601a7f92c641e64",
-            "e332812b1adbfeecb452b7834c4bdcc03fe446a126692afa8e21fa8d87304c6e",
-            "839f469ce93face"
+            "42ed2fb6a3e1583d0ccda1627ea491efca8341bc02f007fa5347d5b3b62ab00c75",
+            "d4797cea08755a3985309259e5534aaf14ae53fda6af87018b9328bcf0be301001",
+            "78f0ae96e03be621fd71ea5c0b51602f0ffc6dde160fb1641e76ba89b0c29a16ea",
+            "64507a60f6"
         );
         let subfield = hex::decode(SUBFIELD_HEX).unwrap();
         let mut file = vec![0_u8; 128];

@@ -841,27 +841,12 @@ fn validate_analysis_secrets(
 
     if selected_ids.contains("org.martyrdom.crypto.aes-recovery") {
         let aes = grouped.get("org.martyrdom.crypto.aes-recovery");
-        if !aes.is_some_and(|slots| {
-            slots.len() == 2 && slots.contains_key("keyHex") && slots.contains_key("ivHex")
+        if aes.is_some_and(|slots| {
+            slots.len() != 2 || !slots.contains_key("keyHex") || !slots.contains_key("ivHex")
         }) {
             return Err(AppError::BadRequest(
                 "AES recovery requires exactly keyHex and ivHex analysis secrets".into(),
             ));
-        }
-    }
-    for technique_id in [
-        "org.martyrdom.windows.dpapi-masterkeys",
-        "org.martyrdom.windows.wifi-recovery",
-        "org.martyrdom.windows.credential-recovery",
-        "org.martyrdom.ios.backup-recovery",
-        "org.martyrdom.windows.efs-recovery",
-    ] {
-        if selected_ids.contains(technique_id)
-            && grouped.get(technique_id).is_none_or(BTreeMap::is_empty)
-        {
-            return Err(AppError::BadRequest(format!(
-                "technique '{technique_id}' requires at least one analysis secret"
-            )));
         }
     }
     if grouped

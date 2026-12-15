@@ -4907,6 +4907,21 @@ impl IngestService {
                         companions.push(masterkey);
                         let mut source_paths = serde_json::Map::new();
                         source_paths.insert(name, json!(source_path));
+                        match self.stage_directory_windows_wifi_hives(
+                            &evidence_root, &input_directory, &mut staged_bytes, byte_limit,
+                        ) {
+                            Ok((hives, paths)) => {
+                                companions.extend(hives);
+                                source_paths.extend(paths);
+                            }
+                            Err(error) => {
+                                warnings += 1;
+                                skipped_reasons.push(format!("Windows Wi-Fi SYSTEM/SECURITY hives could not be staged: {}", truncate(&error.to_string(), 240)));
+                                staged_bytes = candidate_start_bytes;
+                                let _ = fs::remove_dir_all(&input_directory);
+                                continue;
+                            }
+                        }
                         input_metadata.insert(
                             "companion_source_paths".into(),
                             serde_json::Value::Object(source_paths),
@@ -5627,6 +5642,61 @@ impl IngestService {
             master_name.to_string_lossy().into_owned(),
             source_path,
         ))
+    }
+
+    fn stage_directory_windows_wifi_hives(
+        &self,
+        root: &EvidenceRoot,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        let mut current = None;
+        let mut actual = PathBuf::new();
+        for component in ["Windows", "System32", "config"] {
+            let Some((name, directory)) = unique_evidence_dir(root, current.as_ref(), component, false)? else {
+                return Ok((Vec::new(), serde_json::Map::new()));
+            };
+            actual.push(name);
+            current = Some(directory);
+        }
+        let parent = current.as_ref().expect("nonempty path");
+        let system = unique_evidence_file(root, Some(parent), "SYSTEM", false)?;
+        let security = unique_evidence_file(root, Some(parent), "SECURITY", false)?;
+        if system.is_none() && security.is_none() {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        }
+        if system.is_none() || security.is_none() {
+            return Err(AppError::Conflict("Wi-Fi recovery requires the matching SYSTEM and SECURITY hives together".into()));
+        }
+        let mut result = Vec::new();
+        let mut paths = serde_json::Map::new();
+        for wanted in ["SYSTEM", "SECURITY", "SYSTEM.LOG1", "SYSTEM.LOG2", "SECURITY.LOG1", "SECURITY.LOG2"] {
+            let member = if wanted == "SYSTEM" { system.as_ref() }
+                else if wanted == "SECURITY" { security.as_ref() }
+                else { None };
+            let owned;
+            let (name, file) = if let Some(member) = member { member }
+                else if let Some(found) = unique_evidence_file(root, Some(parent), wanted, false)? {
+                    owned = found;
+                    &owned
+                } else { continue };
+            if file.len() > 128 * 1024 * 1024 {
+                return Err(AppError::PayloadTooLarge("Wi-Fi hive exceeds 128 MiB".into()));
+            }
+            let total = staged_bytes.checked_add(file.len()).ok_or_else(|| AppError::BadRequest("Wi-Fi hive staging bytes overflowed".into()))?;
+            if total > byte_limit { return Err(AppError::Unavailable("Wi-Fi hive staging exceeds its byte limit".into())); }
+            self.check_execution_bytes(total)?;
+            let target = input_directory.join(name);
+            self.verify_execution_file_geometry(file)?;
+            copy_staging_evidence(root, file, &target)?;
+            self.verify_execution_file_geometry(file)?;
+            set_read_only(&target)?;
+            paths.insert(name.to_string_lossy().into_owned(), json!(actual.join(name).to_string_lossy().replace('\\', "/")));
+            result.push(target);
+            *staged_bytes = total;
+        }
+        Ok((result, paths))
     }
 
     fn stage_directory_windows_credential_companion(
@@ -15762,6 +15832,44 @@ mod tests {
                 "Windows/System32/Microsoft/Protect/S-1-5-18/User/{WINDOWS_WIFI_TEST_GUID}"
             ))
         );
+        fs::remove_dir_all(stage).unwrap();
+    }
+
+    #[test]
+    fn directory_windows_wifi_stages_same_installation_hives() {
+        let temp = tempdir().unwrap();
+        let evidence = temp.path().join("evidence");
+        let profiles = evidence.join("ProgramData/Microsoft/Wlansvc/Profiles/Interfaces/i");
+        let protect = evidence.join("Windows/System32/Microsoft/Protect/S-1-5-18/User");
+        let config = evidence.join("Windows/System32/config");
+        fs::create_dir_all(&profiles).unwrap();
+        fs::create_dir_all(&protect).unwrap();
+        fs::create_dir_all(&config).unwrap();
+        let profile = windows_wifi_test_profile();
+        fs::write(profiles.join("p.xml"), &profile).unwrap();
+        fs::write(protect.join(WINDOWS_WIFI_TEST_GUID), b"masterkey").unwrap();
+        fs::write(config.join("SYSTEM"), b"system hive").unwrap();
+        fs::write(config.join("SECURITY"), b"security hive").unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let mut source = source_for_test();
+        source.kind = "directory".into();
+        source.path = evidence.to_string_lossy().into_owned();
+        source.canonical_path = evidence.canonicalize().unwrap().to_string_lossy().into_owned();
+        let candidate = TechniqueCandidate {
+            relative_path: "ProgramData/Microsoft/Wlansvc/Profiles/Interfaces/i/p.xml".into(),
+            size: profile.len() as u64,
+            ..candidate(0, profile.len() as u64)
+        };
+        let (stage, inputs, warnings) = state.ingest.stage_technique_inputs(
+            Path::new(&source.canonical_path), &source,
+            &scheduled_windows_wifi_recovery(), &[candidate], 0,
+        ).unwrap();
+        assert_eq!(warnings, 0);
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(inputs[0].companions.len(), 3);
+        assert_eq!(inputs[0].metadata["companion_source_paths"]["SYSTEM"],
+            "Windows/System32/config/SYSTEM");
+        assert_eq!(fs::read(&inputs[0].companions[2]).unwrap(), b"security hive");
         fs::remove_dir_all(stage).unwrap();
     }
 

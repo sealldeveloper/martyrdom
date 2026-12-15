@@ -101,7 +101,7 @@ pub fn parse(
             }
             Some(unlock_with_master(&bytes, &tables, master, cancelled)?)
         }
-        (None, None) => None,
+        (None, None) => return Err(PluginError::KeychainLocked),
     };
     let key_map = if let Some(db_key) = key.as_deref() {
         let keys = unwrap_symmetric_keys(&bytes, &tables, db_key, config, cancelled)?;
