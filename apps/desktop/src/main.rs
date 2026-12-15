@@ -10563,25 +10563,30 @@ impl Desktop {
                 if aes_selected {
                     ui.separator();
                     ui.colored_label(Color32::LIGHT_RED, "AES recovery publishes decrypted plaintext as restricted derived case content.");
-                    ui.small("Optionally supply an authorized AES-CBC key and IV as hexadecimal bytes. With both blank, this technique runs but cannot decrypt and reports an input/configuration failure.");
-                    ui.label("AES key (32, 48, or 64 hexadecimal characters)");
-                    let key_id = ui.make_persistent_id("aes-analysis-key");
-                    ui.add(egui::TextEdit::singleline(&mut self.analysis_aes_key)
-                        .id(key_id).password(true).desired_width(420.0)
-                        .hint_text("AES-128, AES-192, or AES-256 key"));
-                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), key_id) {
-                        state.clear_undoer();
-                        egui::TextEdit::store_state(ui.ctx(), key_id, state);
+                    ui.small("AES key and IV are not required to start analysis. Leave both blank to let this technique report a configuration failure for encrypted inputs.");
+                    if !self.analysis_aes_key.is_empty() || !self.analysis_aes_iv.is_empty() {
+                        ui.weak("AES unlock values supplied for this run");
                     }
-                    ui.label("AES-CBC IV (32 hexadecimal characters)");
-                    let iv_id = ui.make_persistent_id("aes-analysis-iv");
-                    ui.add(egui::TextEdit::singleline(&mut self.analysis_aes_iv)
-                        .id(iv_id).password(true).desired_width(420.0)
-                        .hint_text("16-byte initialization vector"));
-                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), iv_id) {
-                        state.clear_undoer();
-                        egui::TextEdit::store_state(ui.ctx(), iv_id, state);
-                    }
+                    ui.collapsing("Optional AES key and IV", |ui| {
+                        ui.label("Optional AES key (32, 48, or 64 hexadecimal characters)");
+                        let key_id = ui.make_persistent_id("aes-analysis-key");
+                        ui.add(egui::TextEdit::singleline(&mut self.analysis_aes_key)
+                            .id(key_id).password(true).desired_width(420.0)
+                            .hint_text("AES-128, AES-192, or AES-256 key"));
+                        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), key_id) {
+                            state.clear_undoer();
+                            egui::TextEdit::store_state(ui.ctx(), key_id, state);
+                        }
+                        ui.label("Optional AES-CBC IV (32 hexadecimal characters)");
+                        let iv_id = ui.make_persistent_id("aes-analysis-iv");
+                        ui.add(egui::TextEdit::singleline(&mut self.analysis_aes_iv)
+                            .id(iv_id).password(true).desired_width(420.0)
+                            .hint_text("16-byte initialization vector"));
+                        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), iv_id) {
+                            state.clear_undoer();
+                            egui::TextEdit::store_state(ui.ctx(), iv_id, state);
+                        }
+                    });
                 } else {
                     self.analysis_aes_key.zeroize();
                     self.analysis_aes_iv.zeroize();
