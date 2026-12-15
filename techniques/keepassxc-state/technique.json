@@ -1,0 +1,16 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.password.keepassxc-state",
+  "name": "KeePassXC Recent Vault State",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-keepassxc-state"],
+  "mode": "file",
+  "selectors": [
+    {"basename":"keepassxc.ini","pathContains":"/KeePassXC/","caseSensitive":false,"maximumBytes":65536},
+    {"basename":"keepassxc.ini","pathContains":"/keepassxc/","caseSensitive":true,"maximumBytes":65536}
+  ],
+  "outputs": ["security.keepassxc_recent_vault", "security.keepassxc_settings"],
+  "network": false,
+  "limits": {"memoryMb":64,"timeoutSeconds":120,"maxOutputMb":16}
+}
