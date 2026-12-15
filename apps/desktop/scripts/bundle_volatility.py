@@ -104,6 +104,13 @@ def verify(executable, work):
         raise RuntimeError(f'Unexpected synthetic inventory result: {result!r}')
 
 
+def documentation_directory(platform, binary_dir):
+    binary_dir = Path(binary_dir)
+    if platform == 'macos':
+        return binary_dir.parent / 'Resources/volatility'
+    return binary_dir / 'volatility'
+
+
 def stage(platform, arch, binary_dir):
     system = {'linux': 'linux', 'darwin': 'macos', 'win32': 'windows'}[sys.platform]
     cpu = host.machine().lower()
@@ -127,13 +134,15 @@ def stage(platform, arch, binary_dir):
         verify(exe, work)
         destination = Path(binary_dir) / 'volatility'
         destination.mkdir(parents=True, exist_ok=True)
+        notices = documentation_directory(platform, binary_dir)
+        notices.mkdir(parents=True, exist_ok=True)
         for name in ('volatility3', 'pefile', 'pyinstaller'):
             pattern = 'COPYING.txt' if name == 'pyinstaller' else 'LICENSE*'
             license_path = next(p for p in site.glob(f'{name}-*.dist-info/**/{pattern}') if p.is_file())
-            shutil.copyfile(license_path, destination / f'LICENSE-{name}.txt')
+            shutil.copyfile(license_path, notices / f'LICENSE-{name}.txt')
         python_license = Path(sys.base_prefix if windows else sysconfig.get_path('stdlib')) / 'LICENSE.txt'
-        shutil.copyfile(python_license, destination / 'LICENSE-python.txt')
-        shutil.copyfile(Path(__file__).with_name('VOLATILITY.md'), destination / 'VOLATILITY.md')
+        shutil.copyfile(python_license, notices / 'LICENSE-python.txt')
+        shutil.copyfile(Path(__file__).with_name('VOLATILITY.md'), notices / 'VOLATILITY.md')
         shutil.copy2(exe, destination / exe.name)
 
 

@@ -317,6 +317,8 @@ def build(catalog_root: Path | str, output: Path | str, platform: str, target: s
         return report
     finally:
         if not published:
+            if (scratch / ".logs").is_dir():
+                shutil.copytree(scratch / ".logs", dest.parent / "failure-logs", dirs_exist_ok=True)
             shutil.rmtree(scratch)
 
 

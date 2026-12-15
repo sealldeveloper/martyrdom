@@ -7,6 +7,7 @@ import argparse
 import datetime as dt
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tarfile
@@ -35,7 +36,7 @@ def copy_payload(bundle: Path, root: Path, packaging: Path, version: str) -> Non
     metadata = metadata.replace('version="1.0.0"', f'version="{version}"', 1)
     metadata = metadata.replace('date="2026-12-15"', f'date="{dt.date.today().isoformat()}"', 1)
     (metainfo / f"{APP_ID}.metainfo.xml").write_text(metadata, encoding="utf-8")
-    icons = root / "usr/share/icons/hicolor/512x512/apps"
+    icons = root / "usr/share/icons/hicolor/256x256/apps"
     icons.mkdir(parents=True)
     shutil.copy2(packaging.parent / "assets/martyrdom-icon.png", icons / f"{APP_ID}.png")
 
@@ -61,6 +62,28 @@ def make_deb(bundle: Path, output: Path, version: str, arch: str, packaging: Pat
         run("dpkg-deb", "--info", output)
 
 
+def bundled_sonames(bundle: Path) -> set[str]:
+    """Identify only private ELF libraries; retain system ABI requirements."""
+    sonames = set()
+    for path in sorted(bundle.rglob("*")):
+        if path.is_symlink() or not path.is_file() or not re.search(r"\.so(?:\.[0-9]+)*$", path.name):
+            continue
+        with path.open("rb") as stream:
+            if stream.read(4) != b"\x7fELF":
+                continue
+        # Some wheel libraries omit DT_SONAME but sibling extensions still
+        # reference their filename through DT_NEEDED (vmm.so/leechcore.so).
+        if not re.fullmatch(r"[A-Za-z0-9_.+-]+", path.name):
+            raise ValueError(f"Unsupported bundled library filename: {path.name!r}")
+        sonames.add(path.name)
+        dynamic = subprocess.check_output(["readelf", "--dynamic", "--wide", str(path)], text=True)
+        for name in re.findall(r"\(SONAME\)[^\n]*\[([^\]\n]+)\]", dynamic):
+            if not re.fullmatch(r"[A-Za-z0-9_.+-]+", name):
+                raise ValueError(f"Unsupported bundled library SONAME: {name!r}")
+            sonames.add(name)
+    return sonames
+
+
 def make_rpm(bundle: Path, output: Path, version: str, arch: str, packaging: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="martyrdom-rpm-") as temporary:
         top = Path(temporary)
@@ -72,14 +95,33 @@ def make_rpm(bundle: Path, output: Path, version: str, arch: str, packaging: Pat
         with tarfile.open(source, "w:gz") as archive:
             for child in sorted(payload.iterdir()):
                 archive.add(child, arcname=child.name, recursive=True)
+        private_libraries = bundled_sonames(bundle)
+        preamble = "%global debug_package %{nil}\n"
+        if private_libraries:
+            # RPM expands backslash escapes in %global values. POSIX character
+            # classes survive macro expansion without corrupting the regex.
+            escaped = [name.replace(".", "[.]").replace("+", "[+]") for name in sorted(private_libraries)]
+            expression = "^(" + "|".join(escaped) + ")([(].*)?$"
+            preamble += f"%global __requires_exclude {expression}\n"
+        # These windowing/audio libraries can be loaded dynamically rather than
+        # appearing in DT_NEEDED. Automatic ELF dependency generation below
+        # additionally captures exact glibc/libstdc++/OpenSSL symbol versions.
+        runtime_requires = [
+            "/bin/sh", "libasound.so.2()(64bit)", "libdbus-1.so.3()(64bit)",
+            "libEGL.so.1()(64bit)", "libGL.so.1()(64bit)", "libgtk-3.so.0()(64bit)",
+            "libwayland-client.so.0()(64bit)", "libwayland-cursor.so.0()(64bit)",
+            "libwayland-egl.so.1()(64bit)", "libX11.so.6()(64bit)", "libxkbcommon.so.0()(64bit)",
+        ]
+        if (bundle / "bin/memory/snapshot.py").is_file():
+            runtime_requires.append("python3")
         spec = top / "SPECS/martyrdom.spec"
         spec.write_text(
-            "%global debug_package %{nil}\n"
-            "Name: martyrdom\n"
+            preamble + "Name: martyrdom\n"
             f"Version: {version}\nRelease: 1%{{?dist}}\n"
             "Summary: Native forensic analysis workbench\nLicense: Apache-2.0\n"
             "Source0: martyrdom-payload.tar.gz\n"
-            "AutoReqProv: no\n"
+            "AutoProv: no\n"
+            f"Requires: {', '.join(runtime_requires)}\n"
             "%description\nMartyrdom indexes and analyses forensic evidence using isolated workers.\n"
             "%prep\n%setup -q -c -T\ntar -xzf %{SOURCE0}\n"
             "%build\n"
@@ -87,7 +129,7 @@ def make_rpm(bundle: Path, output: Path, version: str, arch: str, packaging: Pat
             "%files\n/opt/martyrdom\n/usr/bin/martyrdom\n"
             f"/usr/share/applications/{APP_ID}.desktop\n"
             f"/usr/share/metainfo/{APP_ID}.metainfo.xml\n"
-            f"/usr/share/icons/hicolor/512x512/apps/{APP_ID}.png\n",
+            f"/usr/share/icons/hicolor/256x256/apps/{APP_ID}.png\n",
             encoding="utf-8",
         )
         run("rpmbuild", "--define", f"_topdir {top}", "--target", arch, "-bb", spec)
@@ -96,6 +138,14 @@ def make_rpm(bundle: Path, output: Path, version: str, arch: str, packaging: Pat
             raise RuntimeError(f"expected one RPM, found {len(built)}")
         shutil.copy2(built[0], output)
         run("rpm", "-qip", output)
+        requirements = subprocess.check_output(["rpm", "-qp", "--requires", str(output)], text=True).splitlines()
+        if not any(requirement.startswith("libc.so.6(") for requirement in requirements):
+            raise RuntimeError("RPM ELF runtime dependency generation did not produce glibc ABI requirements")
+        provides = subprocess.check_output(["rpm", "-qp", "--provides", str(output)], text=True).splitlines()
+        for name in private_libraries:
+            if any(value == name or value.startswith(name + "(") for value in requirements + provides):
+                raise RuntimeError(f"Private library leaked into global RPM dependencies/provides: {name}")
+        print("RPM runtime dependencies:\n" + "\n".join(requirements))
 
 
 def make_flatpak(bundle: Path, output: Path, version: str, arch: str, packaging: Path) -> None:
@@ -108,8 +158,9 @@ def make_flatpak(bundle: Path, output: Path, version: str, arch: str, packaging:
         metadata.write_text(text, encoding="utf-8")
         manifest = {
             "app-id": APP_ID,
+            "branch": "stable",
             "runtime": "org.freedesktop.Platform",
-            "runtime-version": "24.08",
+            "runtime-version": "25.08",
             "sdk": "org.freedesktop.Sdk",
             "command": "martyrdom",
             "finish-args": [
@@ -120,12 +171,12 @@ def make_flatpak(bundle: Path, output: Path, version: str, arch: str, packaging:
                 "name": "martyrdom",
                 "buildsystem": "simple",
                 "build-commands": [
-                    "install -d /app/lib/martyrdom /app/bin /app/share/applications /app/share/metainfo /app/share/icons/hicolor/512x512/apps",
+                    "install -d /app/lib/martyrdom /app/bin /app/share/applications /app/share/metainfo /app/share/icons/hicolor/256x256/apps",
                     "cp -a Martyrdom/. /app/lib/martyrdom/",
                     "install -Dm755 martyrdom /app/bin/martyrdom",
                     f"install -Dm644 {APP_ID}.desktop /app/share/applications/{APP_ID}.desktop",
                     f"install -Dm644 {APP_ID}.metainfo.xml /app/share/metainfo/{APP_ID}.metainfo.xml",
-                    f"install -Dm644 {APP_ID}.png /app/share/icons/hicolor/512x512/apps/{APP_ID}.png",
+                    f"install -Dm644 {APP_ID}.png /app/share/icons/hicolor/256x256/apps/{APP_ID}.png",
                 ],
                 "sources": [
                     {"type": "dir", "path": str(bundle), "dest": "Martyrdom"},
@@ -139,9 +190,13 @@ def make_flatpak(bundle: Path, output: Path, version: str, arch: str, packaging:
         manifest_path = work / "manifest.json"
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         repository = work / "repo"
-        run("flatpak-builder", "--force-clean", f"--arch={arch}", f"--repo={repository}", work / "build", manifest_path)
+        run("flatpak-builder", "--user", "--force-clean", f"--state-dir={work / 'state'}",
+            f"--arch={arch}", f"--repo={repository}", work / "build", manifest_path, cwd=work)
         run("flatpak", "build-bundle", f"--arch={arch}", repository, output, APP_ID, "stable")
-        run("flatpak", "build-import-bundle", work / "verify-repo", output)
+        verify_repository = work / "verify-repo"
+        run("ostree", f"--repo={verify_repository}", "init", "--mode=archive-z2")
+        run("flatpak", "build-import-bundle", verify_repository, output)
+        run("ostree", f"--repo={verify_repository}", "rev-parse", f"app/{APP_ID}/{arch}/stable")
 
 
 def main() -> None:

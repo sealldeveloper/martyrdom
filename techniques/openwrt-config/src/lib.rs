@@ -342,7 +342,12 @@ pub fn audit_file_limited(
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOATIME);
+        let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+        // Per-open access-time suppression is Linux-specific. Other Unix hosts
+        // require a read-only or no-atime evidence mount to preserve timestamps.
+        #[cfg(target_os = "linux")]
+        let flags = flags | libc::O_NOATIME;
+        options.custom_flags(flags);
     }
     let file = options
         .open(path)

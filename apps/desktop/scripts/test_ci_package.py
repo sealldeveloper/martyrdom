@@ -15,6 +15,85 @@ sys.path.insert(0, str(Path(__file__).parent))
 import ci_package
 
 
+class DesktopBuildTests(unittest.TestCase):
+    def test_default_build_and_platform_scoped_fast_cache(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True), \
+                patch.object(ci_package.subprocess, 'run') as run, \
+                patch.object(ci_package.subprocess, 'check_output') as probe, \
+                patch.object(ci_package.packaging, 'safe_existing'):
+            root = Path(tmp).resolve()
+            build = root / 'build'
+            exe = ci_package.build_gui('cargo', root, build, 'linux', 'x86_64')
+            self.assertEqual(exe, build / 'gui/release/martyrdom-desktop')
+            run.assert_called_once_with([
+                'cargo', 'build', '--locked', '--release', '--bin', 'martyrdom-desktop',
+                '--manifest-path', root / 'Cargo.toml', '--target-dir', build / 'gui',
+            ], check=True)
+            probe.assert_not_called()
+            (root / 'Cargo.toml').write_text('[package]\nversion = "1.2.3"\n')
+            probe.return_value = json.dumps({'result': {'serverInfo': {'version': '1.2.3'}}})
+            os.environ.update(MARTYRDOM_GUI_FAST='1', MARTYRDOM_GUI_CARGO_CACHE=str(root / 'cache'))
+            exe = ci_package.build_gui('cargo', root, build, 'linux', 'x86_64')
+            self.assertEqual(exe, root / 'cache/linux/x86_64/gui/release/martyrdom-desktop')
+            handshake = json.loads(probe.call_args.kwargs['input'])
+            self.assertEqual(handshake['method'], 'initialize')
+            self.assertEqual(handshake['params']['protocolVersion'], '2025-03-26')
+            self.assertIn('clientInfo', handshake['params'])
+            self.assertEqual(handshake['params']['capabilities'], {})
+            self.assertEqual(run.call_args.args[0][1:4], ['rustc', '--locked', '--release'])
+            self.assertEqual(run.call_args.args[0][-5:], [
+                '--', '-C', 'link-arg=-fuse-ld=lld', '-C', 'codegen-units=8',
+            ])
+            for platform, suffix in [('windows', '.exe'), ('macos', '')]:
+                exe = ci_package.build_gui('cargo', root, build, platform, 'aarch64')
+                self.assertEqual(exe, root / f'cache/{platform}/aarch64/gui/release/martyrdom-desktop{suffix}')
+                self.assertNotIn('--', run.call_args.args[0])
+            os.environ['MARTYRDOM_GUI_CARGO_CACHE'] = 'relative'
+            with self.assertRaises(ValueError):
+                ci_package.build_gui('cargo', root, build, 'linux', 'x86_64')
+            self.assertEqual(run.call_count, 4)
+            os.environ['MARTYRDOM_GUI_CARGO_CACHE'] = str(root / 'cache')
+            probe.return_value = json.dumps({'result': {'serverInfo': {'version': '1.2.2'}}})
+            with self.assertRaisesRegex(RuntimeError, 'version'):
+                ci_package.build_gui('cargo', root, build, 'linux', 'x86_64')
+
+
+class MacSigningTests(unittest.TestCase):
+    def test_nested_code_is_signed_before_bundle_with_strict_verification(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'Martyrdom.app'
+            code = root / 'Contents/MacOS'
+            (code / 'volatility').mkdir(parents=True)
+            binaries = [code / 'martyrdom-desktop', code / 'martyrdom-worker', code / 'volatility/vol']
+            for binary in binaries:
+                binary.write_bytes(b'\xcf\xfa\xed\xfe' + bytes(64))
+            resources = root / 'Contents/Resources/volatility'
+            resources.mkdir(parents=True)
+            (resources / 'LICENSE.txt').write_text('fixture notice')
+            with patch.object(ci_package.subprocess, 'run') as run:
+                ci_package.sign_macos_bundle(root)
+            commands = [call.args[0] for call in run.call_args_list]
+            signs = [command[-1] for command in commands if '--sign' in command]
+            self.assertEqual(signs[0], code / 'volatility/vol')
+            self.assertEqual(set(signs[:-1]), set(binaries))
+            self.assertEqual(signs[-2], code / 'martyrdom-desktop')
+            self.assertEqual(signs.index(code / 'martyrdom-worker'), 1)
+            self.assertEqual(signs[-1], root)
+            self.assertEqual(commands[-1], ['codesign', '--verify', '--deep', '--strict', root])
+            self.assertEqual(len(commands), 8)
+
+    def test_markdown_in_code_directory_fails_before_signing(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory) / 'Martyrdom.app'
+            code = root / 'Contents/MacOS'
+            code.mkdir(parents=True)
+            (code / 'VOLATILITY.md').write_text('fixture notice')
+            with patch.object(ci_package.subprocess, 'run') as run:
+                with self.assertRaisesRegex(RuntimeError, 'move it to Resources'):
+                    ci_package.sign_macos_bundle(root)
+            run.assert_not_called()
+
+
 class BitLockerPackagingTests(unittest.TestCase):
     def test_native_bridge_packaging_is_explicitly_linux_only(self):
         self.assertEqual(ci_package.BITLOCKER_PACKAGE_PLATFORMS, {"linux"})
@@ -90,6 +169,11 @@ class BitLockerPackagingTests(unittest.TestCase):
         flattened = [[str(value) for value in command] for command, _ in self.commands]
         self.assertTrue(any("-DMARTYRDOM_REQUIRE_NATIVE_BACKEND=ON" in command for command in flattened))
         self.assertTrue(any("-DCMAKE_SKIP_RPATH=ON" in command for command in flattened))
+        ctest = next(kwargs for command, kwargs in self.commands if str(command[0]) == "ctest")
+        self.assertEqual(
+            ctest["env"]["LD_LIBRARY_PATH"].split(os.pathsep)[:2],
+            [str(self.build / "tsk-bridge"), str(self.build / "tsk-vendor/lib")],
+        )
         cargo_build = next(command for command in flattened
                            if command[:2] == ["cargo", "build"])
         self.assertIn("native-tsk", cargo_build)
