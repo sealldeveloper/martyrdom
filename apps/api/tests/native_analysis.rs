@@ -300,6 +300,72 @@ async fn http_json(app: axum::Router, uri: String, body: Value) -> (StatusCode, 
 }
 
 #[tokio::test]
+async fn zoom_native_analysis_is_explicit_and_secret_free_in_persisted_plan() {
+    use martyrdom_api::{control::now, models::{CaseRecord, DataSourceRecord}};
+    let temp = tempdir().unwrap();
+    let evidence = temp.path().join("evidence");
+    std::fs::create_dir(&evidence).unwrap();
+    std::fs::write(evidence.join("fixture.txt"), b"unrelated fixture").unwrap();
+    let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+    let timestamp = now();
+    state.control.create_case(&CaseRecord {
+        id: "zoom-case".into(), name: "Zoom analysis fixture".into(),
+        number: String::new(), examiner: String::new(), description: String::new(),
+        created_at: timestamp.clone(), updated_at: timestamp.clone(), status: "open".into(),
+        data_source_count: 0,
+    }).unwrap();
+    state.control.create_source(&DataSourceRecord {
+        id: "zoom-source".into(), case_id: "zoom-case".into(), name: "Evidence".into(),
+        path: evidence.display().to_string(), canonical_path: evidence.display().to_string(),
+        kind: "directory".into(), status: "ready".into(), file_count: 1, artifact_count: 0,
+        technique_ids: vec![], error: None, created_at: timestamp.clone(), updated_at: timestamp,
+    }).unwrap();
+    let url = "/cases/zoom-case/data-sources/zoom-source/analysis-runs".to_string();
+    let id = "org.martyrdom.chat.zoom-native-db";
+    let app = router(state.clone());
+    for rejected in [
+        json!({"techniqueIds":[id], "zoomDecrypt":true}),
+        json!({"techniqueIds":[id], "analysisSecrets":[{"techniqueId":id,"slot":"password","kind":"password","value":"unused"}]}),
+        json!({"techniqueIds":[id], "zoomDecrypt":true,"analysisSecrets":[{"techniqueId":id,"slot":"passphrase","kind":"password","value":"wrong"}]}),
+        json!({"techniqueIds":[id], "zoomDecrypt":true,"analysisSecrets":[{"techniqueId":id,"slot":"prekeyHex","kind":"rawKeyHex","value":"ABCD"}]}),
+        json!({"techniqueIds":["org.martyrdom.file.type"], "zoomDecrypt":true}),
+    ] {
+        let (status, invalid) = http_json(app.clone(), url.clone(), rejected).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{invalid}");
+    }
+    let (status, inventory) = http_json(app.clone(), url.clone(), json!({"techniqueIds":[id]})).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{inventory}");
+    let inventory_job = inventory["job"]["id"].as_str().unwrap();
+    let inventory_plan = state.control.get_analysis_plan("zoom-case", "zoom-source", inventory_job).unwrap().unwrap();
+    assert!(!inventory_plan.zoom_decrypt);
+    assert!(inventory_plan.replayable);
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let job = state.control.get_job("zoom-case", "zoom-source", inventory_job).unwrap().unwrap();
+        if matches!(job.status.as_str(), "complete" | "failed" | "skipped" | "cancelled") { break; }
+        assert!(tokio::time::Instant::now() < deadline, "Zoom inventory did not terminate");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let (status, direct) = http_json(app, url,
+        json!({"techniqueIds":[id], "zoomDecrypt":true,
+            "analysisSecrets":[{"techniqueId":id,"slot":"passphrase","kind":"password","value":"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="}]}),
+    ).await;
+    assert_eq!(status, StatusCode::ACCEPTED, "{direct}");
+    let direct_job = direct["job"]["id"].as_str().unwrap();
+    let direct_plan = state.control.get_analysis_plan("zoom-case", "zoom-source", direct_job).unwrap().unwrap();
+    assert!(direct_plan.zoom_decrypt);
+    assert!(!direct_plan.replayable);
+    assert!(!serde_json::to_string(&direct_plan).unwrap().contains("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="));
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(30);
+    loop {
+        let job = state.control.get_job("zoom-case", "zoom-source", direct_job).unwrap().unwrap();
+        if matches!(job.status.as_str(), "complete" | "failed" | "skipped" | "cancelled") { break; }
+        assert!(tokio::time::Instant::now() < deadline, "Zoom direct-key run did not terminate");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+}
+
+#[tokio::test]
 async fn http_analysis_uses_same_validation_and_plan_shape() {
     async fn wait_for_terminal(state: &AppState, job_id: &str) {
         let deadline = tokio::time::Instant::now() + Duration::from_secs(30);

@@ -1045,6 +1045,12 @@ fn trusted_catalog_policy(
             "electron-chat-secrets",
             "martyrdom-electron-chat-secrets",
         ),
+        "org.martyrdom.chat.zoom-native-db" => (
+            "Inventories Windows Zoom native encrypted databases; explicit opt-in recovers verified SQLCipher plaintext using a supplied passphrase or same-user offline DPAPI evidence.",
+            false,
+            "zoom-native-db",
+            "martyrdom-zoom-native-db",
+        ),
         "org.martyrdom.password.vault-inventory" => (
             "Identifies supported KeePass and Password Safe headers and explicitly labeled password-store candidates without extracting credentials or attempting decryption.",
             false,
@@ -1078,7 +1084,8 @@ fn catalog_category(id: &str) -> &'static str {
         | "org.martyrdom.chat.telegram"
         | "org.martyrdom.chat.discord"
         | "org.martyrdom.chat.teams"
-        | "org.martyrdom.chat.electron-secrets" => "Communications",
+        | "org.martyrdom.chat.electron-secrets"
+        | "org.martyrdom.chat.zoom-native-db" => "Communications",
         "org.martyrdom.password.vault-inventory" => "Security",
         id if id.starts_with("org.martyrdom.android.") => "Mobile",
         "org.martyrdom.ios.ileapp" => "Mobile",
@@ -1121,6 +1128,7 @@ fn technique_platform(id: &str) -> &'static str {
         | "org.martyrdom.chat.teams"
         | "org.martyrdom.chat.electron-secrets"
         | "org.martyrdom.password.vault-inventory" => "cross-platform",
+        "org.martyrdom.chat.zoom-native-db" => "windows",
         id if id.starts_with("org.martyrdom.browser.")
             || id == "org.martyrdom.mail.clients"
             || id == "org.martyrdom.email.parser"

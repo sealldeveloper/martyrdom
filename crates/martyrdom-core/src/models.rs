@@ -119,6 +119,34 @@ impl fmt::Debug for EphemeralSecret {
     }
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AnalysisSecretKind {
+    Password,
+    RawKeyHex,
+}
+
+/// Transient, technique-scoped worker secret; never serialized to persistent plans.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalysisSecretInput {
+    pub technique_id: String,
+    pub slot: String,
+    pub kind: AnalysisSecretKind,
+    pub value: EphemeralSecret,
+}
+
+impl fmt::Debug for AnalysisSecretInput {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("AnalysisSecretInput")
+            .field("technique_id", &self.technique_id)
+            .field("slot", &self.slot)
+            .field("kind", &self.kind)
+            .field("value", &"[REDACTED]")
+            .finish()
+    }
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateAnalysisRun {
@@ -126,6 +154,8 @@ pub struct CreateAnalysisRun {
     /// empty array is rejected because an analysis run must schedule work.
     #[serde(default)]
     pub technique_ids: Option<Vec<String>>,
+    #[serde(default)]
+    pub analysis_secrets: Vec<AnalysisSecretInput>,
     /// Optional Firefox primary password. This value exists only in request/run
     /// memory and is never persisted, logged, placed in URLs, or passed in argv.
     #[serde(default)]
@@ -168,6 +198,9 @@ pub struct CreateAnalysisRun {
     /// requests use `auto`, which requires trusted path/config evidence.
     #[serde(default)]
     pub electron_platform: Option<String>,
+    /// Explicit opt-in to persist restricted Zoom SQLCipher plaintext.
+    #[serde(default)]
+    pub zoom_decrypt: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -196,6 +229,8 @@ pub struct AnalysisPlanRecord {
     pub electron_decrypt_secrets: bool,
     #[serde(default = "default_secret_platform")]
     pub electron_platform: String,
+    #[serde(default)]
+    pub zoom_decrypt: bool,
     pub replayable: bool,
     pub replay_block_reason: Option<String>,
     pub created_at: String,
@@ -864,6 +899,15 @@ mod tests {
         .unwrap();
         assert_eq!(analysis.chromium_platform.as_deref(), Some("linux"));
         assert_eq!(analysis.electron_platform.as_deref(), Some("macos"));
+        assert_eq!(analysis.zoom_decrypt, None);
+        let zoom: CreateAnalysisRun = serde_json::from_value(json!({
+            "techniqueIds": ["org.martyrdom.chat.zoom-native-db"],
+            "zoomDecrypt": true,
+            "analysisSecrets": [{"techniqueId": "org.martyrdom.chat.zoom-native-db", "slot": "passphrase", "kind": "password", "value": "SECRET-TEST-VALUE"}]
+        })).unwrap();
+        assert_eq!(zoom.zoom_decrypt, Some(true));
+        assert_eq!(zoom.analysis_secrets.len(), 1);
+        assert!(!format!("{zoom:?}").contains("SECRET-TEST-VALUE"));
         let secret = ArtifactSecretValue::new(json!("DEBUG-MUST-NOT-CONTAIN-SECRET"));
         assert!(!format!("{secret:?}").contains("DEBUG-MUST-NOT-CONTAIN-SECRET"));
         let reveal = ArtifactSecretReveal {

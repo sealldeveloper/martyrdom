@@ -20,7 +20,7 @@ use crate::{
     image::validate_disk_image,
     ingest::{ScheduledTechnique, TechniqueRunConfig, validate_directory_root},
     models::{
-        AnalysisJobActionResponse, AnalysisPlanRecord, AnalysisRunResponse,
+        AnalysisJobActionResponse, AnalysisPlanRecord, AnalysisRunResponse, AnalysisSecretKind,
         ArtifactDeclarationFacet, ArtifactFacetsResponse, ArtifactObservedFacet, CaseRecord,
         CreateAnalysisRun, CreateDataSource, DataSourceRecord, JobRecord, ModuleRunRecord,
         UpdateCase,
@@ -566,7 +566,7 @@ pub(crate) fn start_configured_analysis(
     state: &AppState,
     case_id: &str,
     source_id: &str,
-    input: CreateAnalysisRun,
+    mut input: CreateAnalysisRun,
     config: Option<serde_json::Value>,
 ) -> AppResult<AnalysisRunResponse> {
     ensure_analysis_scope(state, case_id, source_id, true)?;
@@ -598,6 +598,38 @@ pub(crate) fn start_configured_analysis(
     let electron_selected = selected_techniques
         .iter()
         .any(|definition| definition.manifest.id == "org.martyrdom.chat.electron-secrets");
+    let zoom_selected = selected_techniques.iter().any(|definition| definition.manifest.id == "org.martyrdom.chat.zoom-native-db");
+    let zoom_decrypt = input.zoom_decrypt.unwrap_or(false);
+    if input.zoom_decrypt.is_some() && !zoom_selected {
+        return Err(AppError::BadRequest("zoomDecrypt requires the Zoom native database technique to be selected".into()));
+    }
+    if input.analysis_secrets.len() > 1 {
+        return Err(AppError::BadRequest("Zoom accepts exactly one recovery secret".into()));
+    }
+    let mut zoom_secrets = BTreeMap::new();
+    for secret in std::mem::take(&mut input.analysis_secrets) {
+        if !zoom_selected || secret.technique_id != "org.martyrdom.chat.zoom-native-db" {
+            return Err(AppError::BadRequest("analysisSecrets must target a selected Zoom native database technique".into()));
+        }
+        if !zoom_decrypt {
+            return Err(AppError::BadRequest("Zoom analysis secrets require zoomDecrypt to be explicitly enabled".into()));
+        }
+        let value = secret.value.expose();
+        let worker_key = match (secret.slot.as_str(), secret.kind) {
+            ("passphrase", AnalysisSecretKind::Password) if value.len() == 44
+                && value.is_ascii()
+                && value.as_bytes()[..43].iter().all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'))
+                && value.as_bytes()[43] == b'='
+                && b"AEIMQUYcgkosw048".contains(&value.as_bytes()[42]) => "zoomPassphrase",
+            ("password", AnalysisSecretKind::Password) if !value.is_empty() && value.len() <= 1024 && !value.contains('\0') => "dpapiPassword",
+            ("prekeyHex", AnalysisSecretKind::RawKeyHex) if value.len() == 40 && value.bytes().all(|byte| byte.is_ascii_hexdigit()) => "dpapiPrekeyHex",
+            _ => return Err(AppError::BadRequest("Zoom recovery secret has an unsupported slot, kind, or value format".into())),
+        };
+        zoom_secrets.insert(worker_key.to_owned(), secret.value);
+    }
+    if zoom_decrypt && zoom_secrets.is_empty() {
+        return Err(AppError::BadRequest("zoomDecrypt requires exactly one Zoom passphrase, password, or prekeyHex analysis secret".into()));
+    }
     // Recovered plaintext is persisted as secret case evidence. Keep recovery
     // explicitly opt-in for API clients that omit both the flag and a secret;
     // supplying a decryption secret is itself an explicit recovery request.
@@ -808,7 +840,8 @@ pub(crate) fn start_configured_analysis(
         && chromium_safe_storage_password.is_none()
         && chromium_master_key_hex.is_none()
         && electron_safe_storage_password.is_none()
-        && electron_master_key_hex.is_none();
+        && electron_master_key_hex.is_none()
+        && zoom_secrets.is_empty();
     let replay_block_reason = (!replayable).then(|| {
         if custom_memory {
             return "Memory inventory settings were not persisted; start a new analysis with the original settings".into();
@@ -901,6 +934,8 @@ pub(crate) fn start_configured_analysis(
                 electron_decrypt_secrets,
                 electron_platform.clone(),
             )
+        } else if definition.manifest.id == "org.martyrdom.chat.zoom-native-db" {
+            TechniqueRunConfig::zoom(zoom_decrypt, std::mem::take(&mut zoom_secrets))
         } else {
             TechniqueRunConfig::for_source(&definition.manifest.id, &volatility)
         };
@@ -930,6 +965,7 @@ pub(crate) fn start_configured_analysis(
         chromium_platform,
         electron_decrypt_secrets,
         electron_platform,
+        zoom_decrypt,
         replayable,
         replay_block_reason,
         created_at: timestamp,
@@ -1094,7 +1130,8 @@ pub(crate) fn retry_analysis_job_command(
         case_id,
         source_id,
         CreateAnalysisRun {
-            technique_ids: Some(technique_ids),
+            technique_ids: Some(technique_ids.clone()),
+            analysis_secrets: Vec::new(),
             firefox_primary_password: None,
             firefox_decrypt_logins: firefox_selected.then_some(plan.firefox_decrypt_logins),
             chromium_safe_storage_password: None,
@@ -1107,6 +1144,8 @@ pub(crate) fn retry_analysis_job_command(
             electron_decrypt_secrets: electron_selected.then_some(plan.electron_decrypt_secrets),
             electron_platform: (electron_selected && plan.electron_decrypt_secrets)
                 .then(|| plan.electron_platform.clone()),
+            zoom_decrypt: technique_ids.iter().any(|id| id == "org.martyrdom.chat.zoom-native-db")
+                .then_some(plan.zoom_decrypt),
         },
     )
 }

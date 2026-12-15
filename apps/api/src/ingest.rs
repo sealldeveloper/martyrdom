@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fs::{self, OpenOptions},
     io::{BufRead, BufReader, BufWriter, Read, Write},
     path::{Component, Path, PathBuf},
@@ -37,7 +37,7 @@ use crate::{
     events::DynEventBus,
     image::{TskCatalogTextKind, decode_tsk_catalog_text, inspect_tsk_catalog},
     image_content::{
-        DeletedFileCandidate, ImageNamedStream, TskImageContentReader, UnallocatedRange,
+        DeletedFileCandidate, ImageCompanion, ImageNamedStream, TskImageContentReader, UnallocatedRange,
     },
     models::{
         ArtifactBatch, ArtifactRecord, DataSourceRecord, DerivedFileBatch, DerivedImportRecord,
@@ -99,6 +99,8 @@ pub struct TechniqueRunConfig {
     electron_master_key_hex: Option<EphemeralSecret>,
     electron_decrypt_secrets: bool,
     electron_platform: String,
+    zoom_decrypt: bool,
+    zoom_secrets: BTreeMap<String, EphemeralSecret>,
 }
 
 impl Default for TechniqueRunConfig {
@@ -115,6 +117,8 @@ impl Default for TechniqueRunConfig {
             electron_master_key_hex: None,
             electron_decrypt_secrets: false,
             electron_platform: "auto".into(),
+            zoom_decrypt: false,
+            zoom_secrets: BTreeMap::new(),
         }
     }
 }
@@ -135,11 +139,17 @@ impl Clone for TechniqueRunConfig {
             electron_master_key_hex: None,
             electron_decrypt_secrets: self.electron_decrypt_secrets,
             electron_platform: self.electron_platform.clone(),
+            zoom_decrypt: self.zoom_decrypt,
+            zoom_secrets: BTreeMap::new(),
         }
     }
 }
 
 impl TechniqueRunConfig {
+    pub fn zoom(decrypt: bool, secrets: BTreeMap<String, EphemeralSecret>) -> Self {
+        Self { zoom_decrypt: decrypt, zoom_secrets: secrets, ..Self::default() }
+    }
+
     pub fn firefox(primary_password: Option<EphemeralSecret>, decrypt_logins: bool) -> Self {
         Self {
             firefox_primary_password: primary_password,
@@ -3710,6 +3720,33 @@ impl IngestService {
                     "logical_size": candidate.size,
                 }));
             }
+            if zoom_native_db_technique(&technique.definition.manifest.id) {
+                if candidate.content_path.is_some() {
+                    warnings += 1;
+                    skipped_reasons.push("Zoom native recovery requires original Windows profile evidence".into());
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                match self.stage_directory_zoom_native_companions(
+                    &evidence_root, &candidate.relative_path, &input_directory,
+                    &mut staged_bytes, byte_limit,
+                    technique.run_config.zoom_secrets.keys().any(|key| key.starts_with("dpapi")),
+                    technique.run_config.zoom_decrypt && technique.run_config.zoom_secrets.contains_key("zoomPassphrase"),
+                ) {
+                    Ok((zoom_companions, paths)) => {
+                        companions.extend(zoom_companions);
+                        input_metadata.insert("companion_source_paths".into(), serde_json::Value::Object(paths));
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!("Zoom native group for {} could not be staged: {}", candidate.relative_path.display(), truncate(&error.to_string(), 240)));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
             if electron_secret_technique(&technique.definition.manifest.id) {
                 if candidate.content_path.is_some() {
                     warnings += 1;
@@ -3918,6 +3955,92 @@ impl IngestService {
             .verify_root()
             .map_err(map_staging_evidence_error)?;
         Ok(ImageStageOutcome { stage_root, staged, warnings, skipped_reasons, deferred_inputs })
+    }
+
+    fn stage_directory_zoom_native_companions(
+        &self,
+        root: &EvidenceRoot,
+        primary: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+        include_masterkey: bool,
+        allow_missing_ini: bool,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        let (user, data_dir) = zoom_native_source_context(primary)?;
+        let parent = open_evidence_relative_dir(root, &data_dir)?;
+        let ini = unique_evidence_file(root, parent.as_ref(), "Zoom.us.ini", !allow_missing_ini)?;
+        let mut selected = Vec::new();
+        let guid = if let Some((ini_name, ini)) = ini {
+            if ini.len() > 1024 * 1024 {
+                return Err(AppError::PayloadTooLarge("Zoom.us.ini exceeds the 1 MiB staging limit".into()));
+            }
+            let ini_bytes = ini.read_at(0, ini.len() as usize).map_err(map_staging_evidence_error)?;
+            let guid = zoom_native_envelope_guid(&ini_bytes)?;
+            selected.push(("Zoom.us.ini".to_owned(), data_dir.join(ini_name), ini));
+            Some(guid)
+        } else { None };
+        if include_masterkey {
+            let guid = guid.as_ref().ok_or_else(|| AppError::Conflict("Zoom DPAPI recovery requires its same-user INI".into()))?;
+            let protect = PathBuf::from(format!("Users/{user}/AppData/Roaming/Microsoft/Protect"));
+            let protect_dir = open_evidence_relative_dir(root, &protect)?.ok_or_else(|| {
+                AppError::Conflict("Zoom same-user Protect directory is unavailable".into())
+            })?;
+            let mut matches = Vec::new();
+            for sid_entry in staging_entries(root, Some(&protect_dir))? {
+                let sid = sid_entry.name().to_string_lossy().into_owned();
+                if !zoom_native_sid(&sid) { continue; }
+                let sid_dir = protect_dir.open_dir(sid_entry.name()).map_err(map_staging_evidence_error)?;
+                if let Some((name, key)) = unique_evidence_file(root, Some(&sid_dir), guid, false)? {
+                    matches.push((name.to_string_lossy().into_owned(), protect.join(sid).join(name), key));
+                }
+            }
+            if matches.len() != 1 {
+                return Err(AppError::Conflict("Zoom requires exactly one same-user referenced DPAPI master key".into()));
+            }
+            let (name, path, key) = matches.pop().expect("unique Zoom masterkey");
+            if key.len() > 1024 * 1024 {
+                return Err(AppError::PayloadTooLarge("Zoom DPAPI master key exceeds the 1 MiB limit".into()));
+            }
+            selected.push((name, path, key));
+        }
+        let primary_parent = open_staging_parent(root, primary)?;
+        let basename = primary.file_name().and_then(|name| name.to_str())
+            .ok_or_else(|| AppError::Conflict("Zoom database name is unavailable".into()))?;
+        let wal = unique_evidence_file(root, primary_parent.as_ref(), &format!("{basename}-wal"), false)?;
+        let shm = unique_evidence_file(root, primary_parent.as_ref(), &format!("{basename}-shm"), false)?;
+        if shm.is_some() && wal.is_none() {
+            return Err(AppError::Conflict("Zoom database SHM without its matching WAL".into()));
+        }
+        if unique_evidence_file(root, primary_parent.as_ref(), &format!("{basename}-journal"), false)?.is_some() {
+            return Err(AppError::Conflict("Zoom rollback-journal database cannot be staged as a consistent snapshot".into()));
+        }
+        for (name, file) in [wal, shm].into_iter().flatten() {
+            selected.push((name.to_string_lossy().into_owned(), data_dir.join(&name), file));
+        }
+        let total = selected.iter().try_fold(*staged_bytes, |sum, (_, _, file)| sum.checked_add(file.len()))
+            .ok_or_else(|| AppError::BadRequest("Zoom staging byte total overflowed".into()))?;
+        if total > byte_limit {
+            return Err(AppError::Unavailable("Zoom database group exceeds the staging byte limit".into()));
+        }
+        self.check_execution_bytes(total)?;
+        let mut companions = Vec::new();
+        let mut paths = serde_json::Map::new();
+        let mut names = HashSet::new();
+        for (name, source_path, file) in selected {
+            if !names.insert(name.to_ascii_lowercase()) {
+                return Err(AppError::Conflict("Zoom companion basenames are ambiguous".into()));
+            }
+            let target = input_directory.join(&name);
+            self.verify_execution_file_geometry(&file)?;
+            copy_staging_evidence(root, &file, &target)?;
+            self.verify_execution_file_geometry(&file)?;
+            set_read_only(&target)?;
+            paths.insert(name, json!(evidence_path(&source_path)));
+            companions.push(target);
+        }
+        *staged_bytes = total;
+        Ok((companions, paths))
     }
 
     fn stage_directory_electron_profile_companions(
@@ -4728,6 +4851,118 @@ impl IngestService {
         ))
     }
 
+    fn stage_image_zoom_native_companions(
+        &self,
+        source: &DataSourceRecord,
+        candidate: &TechniqueCandidate,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+        include_masterkey: bool,
+        allow_missing_ini: bool,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        let (user, data_dir) = zoom_native_source_context(&candidate.relative_path)?;
+        let catalog_path = zoom_image_catalog_path(&self.config.data_dir, source)?;
+        let connection = rusqlite::Connection::open_with_flags(
+            &catalog_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let prefix = format!("{}:tsk:", source.id);
+        let id: i64 = candidate.file_id.strip_prefix(&prefix)
+            .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
+            .ok_or_else(|| AppError::Conflict("Zoom image source is not an ordinary catalog file".into()))?
+            .parse().map_err(|_| AppError::Conflict("Zoom image catalog object ID is invalid".into()))?;
+        let (fs_id, parent, name, size, file_type, meta_type, dir_type, dir_flags, meta_flags): (Option<i64>, String, String, i64, i64, i64, i64, i64, i64) =
+            connection.query_row(
+                "SELECT fs_obj_id,COALESCE(parent_path,''),name,COALESCE(size,0),type,COALESCE(meta_type,0),COALESCE(dir_type,0),COALESCE(dir_flags,0),COALESCE(meta_flags,0) FROM tsk_files WHERE obj_id=?1",
+                [id],
+                |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?,row.get(6)?,row.get(7)?,row.get(8)?)),
+            )?;
+        let fs_id = fs_id.ok_or_else(|| AppError::Conflict("Zoom image source is outside a filesystem".into()))?;
+        if file_type != 0 || meta_type != 1 || dir_type == 3 || dir_flags & 2 != 0 || meta_flags & 2 != 0
+            || u64::try_from(size).ok() != Some(candidate.size)
+            || !format!("{}/{}", parent.replace('\\', "/").trim_end_matches('/'), name).trim_start_matches('/')
+                .eq_ignore_ascii_case(&candidate.relative_path.to_string_lossy().replace('\\', "/"))
+            || !parent.trim_start_matches('/').trim_end_matches('/').replace('\\', "/")
+                .eq_ignore_ascii_case(&data_dir.to_string_lossy().replace('\\', "/"))
+        {
+            return Err(AppError::Conflict("Zoom image catalog context changed or is not allocated".into()));
+        }
+        let mut members = Vec::new();
+        let ini = zoom_image_unique_member(&connection, &source.id, fs_id, &parent, "Zoom.us.ini", !allow_missing_ini)?;
+        let guid = if let Some(ini) = ini {
+            if ini.size > 1024 * 1024 {
+                return Err(AppError::PayloadTooLarge("Zoom.us.ini exceeds the 1 MiB staging limit".into()));
+            }
+            let ini_bytes = self.image_content.read_range(&source.case_id, source, &ini.file_id, ini.size, 0, ini.size as usize)?;
+            let guid = zoom_native_envelope_guid(&ini_bytes)?;
+            members.push(ini);
+            Some(guid)
+        } else { None };
+        if include_masterkey {
+            let guid = guid.as_ref().ok_or_else(|| AppError::Conflict("Zoom DPAPI recovery requires its same-user INI".into()))?;
+            let mut statement = connection.prepare(
+                "SELECT obj_id,name,COALESCE(parent_path,''),COALESCE(size,0) FROM tsk_files WHERE fs_obj_id=?1 AND lower(name)=lower(?2) AND type=0 AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 AND (COALESCE(dir_flags,0)&2)=0 AND (COALESCE(meta_flags,0)&2)=0 LIMIT 1025",
+            )?;
+            let mut matches = Vec::new();
+            let rows = statement.query_map(rusqlite::params![fs_id, guid], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, i64>(3)?))
+            })?;
+            for row in rows {
+                let (object_id, name, path, size) = row?;
+                let path = path.trim_matches('/').replace('\\', "/");
+                let required = format!("Users/{user}/AppData/Roaming/Microsoft/Protect/");
+                if !path.to_ascii_lowercase().starts_with(&required.to_ascii_lowercase()) { continue; }
+                let sid = &path[required.len()..];
+                if !zoom_native_sid(sid) || !name.eq_ignore_ascii_case(guid) { continue; }
+                let size = u64::try_from(size).map_err(|_| AppError::Conflict("Zoom image master key has negative size".into()))?;
+                if size > 1024 * 1024 {
+                    return Err(AppError::PayloadTooLarge("Zoom image master key exceeds the 1 MiB limit".into()));
+                }
+                matches.push(ImageCompanion {
+                    file_id: format!("{}:tsk:{object_id}", source.id),
+                    source_path: format!("{path}/{name}"), name, size,
+                });
+            }
+            if matches.len() != 1 {
+                return Err(AppError::Conflict("Zoom image requires exactly one same-user referenced DPAPI master key".into()));
+            }
+            members.push(matches.pop().expect("unique Zoom image masterkey"));
+        }
+        let wal = zoom_image_unique_member(&connection, &source.id, fs_id, &parent, &format!("{name}-wal"), false)?;
+        let shm = zoom_image_unique_member(&connection, &source.id, fs_id, &parent, &format!("{name}-shm"), false)?;
+        if shm.is_some() && wal.is_none() {
+            return Err(AppError::Conflict("Zoom image database has SHM without its matching WAL".into()));
+        }
+        if zoom_image_unique_member(&connection, &source.id, fs_id, &parent, &format!("{name}-journal"), false)?.is_some() {
+            return Err(AppError::Conflict("Zoom image rollback journal prevents a consistent snapshot".into()));
+        }
+        members.extend(wal);
+        members.extend(shm);
+        let total = members.iter().try_fold(*staged_bytes, |sum, file| sum.checked_add(file.size))
+            .ok_or_else(|| AppError::BadRequest("Zoom image staging byte total overflowed".into()))?;
+        if total > byte_limit {
+            return Err(AppError::Unavailable("Zoom image database group exceeds the staging byte limit".into()));
+        }
+        let mut paths = serde_json::Map::new();
+        let mut companions = Vec::new();
+        let mut names = HashSet::new();
+        for member in members {
+            if !names.insert(member.name.to_ascii_lowercase()) {
+                return Err(AppError::Conflict("Zoom image companion names are ambiguous".into()));
+            }
+            self.check_execution_geometry(&format!("companion:{}:{}", candidate.file_id, member.file_id), member.size)?;
+            let target = input_directory.join(&member.name);
+            self.image_content.extract_file(&source.case_id, source, &member.file_id, member.size, &target)?;
+            set_read_only(&target)?;
+            paths.insert(member.name, json!(member.source_path));
+            companions.push(target);
+        }
+        self.check_execution_bytes(total)?;
+        *staged_bytes = total;
+        Ok((companions, paths))
+    }
+
     fn stage_image_technique_inputs(
         &self,
         source: &DataSourceRecord,
@@ -4907,6 +5142,32 @@ impl IngestService {
                     "kind": "prefix", "offset": 0, "length": materialized_size,
                     "logical_size": candidate.size,
                 }));
+            }
+            if zoom_native_db_technique(&technique.definition.manifest.id) {
+                if candidate.content_path.is_some() {
+                    warnings += 1;
+                    skipped_reasons.push("Zoom image native recovery requires original Windows profile evidence".into());
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                match self.stage_image_zoom_native_companions(
+                    source, candidate, &input_directory, &mut staged_bytes, byte_limit,
+                    technique.run_config.zoom_secrets.keys().any(|key| key.starts_with("dpapi")),
+                    technique.run_config.zoom_decrypt && technique.run_config.zoom_secrets.contains_key("zoomPassphrase"),
+                ) {
+                    Ok((zoom_companions, paths)) => {
+                        companions.extend(zoom_companions);
+                        input_metadata.insert("companion_source_paths".into(), serde_json::Value::Object(paths));
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!("Zoom native image group for {} could not be staged: {}", candidate.relative_path.display(), truncate(&error.to_string(), 240)));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
             }
             if electron_secret_technique(&technique.definition.manifest.id) {
                 if candidate.content_path.is_some() {
@@ -5654,9 +5915,16 @@ impl IngestService {
                 json!(technique.run_config.electron_platform.as_str()),
             );
         }
+        if definition.manifest.id == "org.martyrdom.chat.zoom-native-db" {
+            config.insert("zoomDecrypt".into(), json!(technique.run_config.zoom_decrypt));
+            if technique.run_config.zoom_decrypt {
+                config.insert("zoomFormatProfile".into(), json!("crewcrow-legacy-4000-1024"));
+            }
+        }
         if definition.manifest.id != "org.martyrdom.hash.lookup" {
             return Ok(ProtocolStartConfig {
                 values: config,
+                zoom_secrets: technique.run_config.zoom_secrets.clone(),
                 // The run config remains the single long-lived owner. Each worker
                 // receives a short-lived zeroizing copy so sequential batches can
                 // all decrypt without persisting or logging the secret.
@@ -5705,6 +5973,7 @@ impl IngestService {
         let Some(config_path) = configured else {
             return Ok(ProtocolStartConfig {
                 values: config,
+                zoom_secrets: BTreeMap::new(),
                 firefox_primary_password: None,
                 chromium_safe_storage_password: None,
                 chromium_master_key_hex: None,
@@ -5783,6 +6052,7 @@ impl IngestService {
         }
         Ok(ProtocolStartConfig {
             values: config,
+            zoom_secrets: BTreeMap::new(),
             firefox_primary_password: None,
             chromium_safe_storage_password: None,
             chromium_master_key_hex: None,
@@ -6296,6 +6566,7 @@ impl IngestService {
                 item.size,
                 depth,
                 &item.sha256,
+                &item.relationship,
                 ancestry_hashes,
             ));
             relationships.push(DerivedRelationshipRecord {
@@ -6436,6 +6707,7 @@ impl IngestService {
                 record.size,
                 record.depth,
                 &record.sha256,
+                &record.relationship,
                 record.ancestry_hashes.clone(),
             );
             let parser_id = record
@@ -6732,8 +7004,218 @@ fn electron_secret_technique(id: &str) -> bool {
     id == "org.martyrdom.chat.electron-secrets"
 }
 
+fn zoom_native_db_technique(id: &str) -> bool {
+    id == "org.martyrdom.chat.zoom-native-db"
+}
+
+fn zoom_image_catalog_path(data_dir: &Path, source: &DataSourceRecord) -> AppResult<PathBuf> {
+    for id in [&source.case_id, &source.id] {
+        if id.is_empty() || !id.bytes().all(|value| value.is_ascii_alphanumeric() || matches!(value, b'-' | b'_')) {
+            return Err(AppError::BadRequest("Zoom image catalog identifier is unsafe".into()));
+        }
+    }
+    let path = data_dir.join("cases").join(&source.case_id).join("sources").join(&source.id).join("tsk.sqlite");
+    let metadata = fs::symlink_metadata(&path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(AppError::Conflict("Zoom image catalog is not a regular file".into()));
+    }
+    Ok(path)
+}
+
+fn zoom_image_unique_member(
+    connection: &rusqlite::Connection,
+    source_id: &str,
+    fs_id: i64,
+    parent: &str,
+    wanted: &str,
+    required: bool,
+) -> AppResult<Option<ImageCompanion>> {
+    let mut statement = connection.prepare(
+        "SELECT obj_id,name,COALESCE(size,0) FROM tsk_files WHERE fs_obj_id=?1 AND lower(replace(COALESCE(parent_path,''),char(92),'/'))=lower(?2) AND lower(name)=lower(?3) AND type=0 AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 AND (COALESCE(dir_flags,0)&2)=0 AND (COALESCE(meta_flags,0)&2)=0 LIMIT 2",
+    )?;
+    let mut rows = statement.query(rusqlite::params![fs_id, parent.replace('\\', "/"), wanted])?;
+    let first = if let Some(row) = rows.next()? {
+        let id: i64 = row.get(0)?;
+        let name: String = row.get(1)?;
+        let size: i64 = row.get(2)?;
+        Some(ImageCompanion {
+            file_id: format!("{source_id}:tsk:{id}"),
+            source_path: format!("{}/{}", parent.replace('\\', "/").trim_end_matches('/'), name).trim_start_matches('/').to_owned(),
+            name,
+            size: u64::try_from(size).map_err(|_| AppError::Conflict("Zoom image companion has negative size".into()))?,
+        })
+    } else { None };
+    if rows.next()?.is_some() {
+        return Err(AppError::Conflict("Zoom image companion has ambiguous case-colliding names".into()));
+    }
+    if first.is_none() && required {
+        return Err(AppError::Conflict("Zoom image is missing its exact key envelope".into()));
+    }
+    Ok(first)
+}
+
+// First verified legacy format only; never infer other Zoom encrypted stores.
+fn zoom_native_source_context(primary: &Path) -> AppResult<(String, PathBuf)> {
+    let components = primary.iter().map(|value| value.to_str()).collect::<Option<Vec<_>>>()
+        .ok_or_else(|| AppError::Conflict("Zoom source path is not UTF-8".into()))?;
+    if components.len() != 7
+        || primary.to_string_lossy() != components.join("/")
+        || components.iter().any(|component| component.contains('\\'))
+        || !components[0].eq_ignore_ascii_case("Users")
+        || components[1].is_empty()
+        || matches!(components[1], "." | "..")
+        || components[1].chars().any(char::is_control)
+        || !components[2].eq_ignore_ascii_case("AppData")
+        || !components[3].eq_ignore_ascii_case("Roaming")
+        || !components[4].eq_ignore_ascii_case("Zoom")
+        || !components[5].eq_ignore_ascii_case("data")
+        || !matches!(components[6].to_ascii_lowercase().as_str(), "zoomus.enc.db" | "zoommeeting.enc.db")
+    {
+        return Err(AppError::Conflict("Zoom database is outside a supported Windows Zoom data directory".into()));
+    }
+    let data_dir = primary.parent().ok_or_else(|| AppError::Conflict("Zoom data directory is unavailable".into()))?;
+    Ok((components[1].to_owned(), data_dir.to_path_buf()))
+}
+
+fn zoom_native_sid(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix("S-1-5-21-") else { return false };
+    let fields = rest.split('-').collect::<Vec<_>>();
+    fields.len() == 4 && fields.iter().all(|field| !field.is_empty() && field.len() <= 10 && field.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn zoom_native_envelope_guid(ini: &[u8]) -> AppResult<String> {
+    let text = std::str::from_utf8(ini).map_err(|_| AppError::Conflict("Zoom.us.ini is not valid UTF-8".into()))?;
+    let mut zoom_chat = false;
+    let mut envelope = None;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            zoom_chat = line.eq_ignore_ascii_case("[ZoomChat]");
+        } else if zoom_chat && !line.starts_with(';') && !line.starts_with('#') {
+            if let Some((key, value)) = line.split_once('=') {
+                if key.trim().eq_ignore_ascii_case("win_osencrypt_key") {
+                    if envelope.replace(value.trim()).is_some() {
+                        return Err(AppError::Conflict("Zoom.us.ini has duplicate key envelopes".into()));
+                    }
+                }
+            }
+        }
+    }
+    let encoded = envelope.and_then(|value| value.strip_prefix("ZWOSKEY"))
+        .filter(|value| !value.is_empty() && value.len() <= 256 * 1024)
+        .ok_or_else(|| AppError::Conflict("Zoom.us.ini has no bounded ZWOSKEY envelope".into()))?;
+    use base64::Engine as _;
+    let blob = base64::engine::general_purpose::STANDARD.decode(encoded)
+        .map_err(|_| AppError::Conflict("Zoom.us.ini has invalid key encoding".into()))?;
+    let metadata = martyrdom_windows_dpapi::parse_classic_dpapi_blob_metadata(&blob)
+        .map_err(|_| AppError::Conflict("Zoom.us.ini DPAPI envelope is invalid".into()))?;
+    let guid = &metadata.masterkey_guid;
+    if guid.len() != 36 || guid.bytes().enumerate().any(|(index, byte)| {
+        if matches!(index, 8 | 13 | 18 | 23) { byte != b'-' } else { !byte.is_ascii_hexdigit() }
+    }) {
+        return Err(AppError::Conflict("Zoom.us.ini references an invalid DPAPI masterkey".into()));
+    }
+    Ok(guid.to_owned())
+}
+
+#[cfg(test)]
+mod zoom_native_staging_tests {
+    use super::*;
+    use crate::AppState;
+    use tempfile::tempdir;
+
+    const PRIMARY: &str = "Users/alice/AppData/Roaming/Zoom/data/zoomus.enc.db";
+    const GUID: &str = "5e9ff133-40e3-4abe-8a2e-2b4e62bd0cc6";
+    const BLOB_HEX: &str = "01000000d08c9ddf0115d1118c7a00c04fc297eb0100000033f19f5ee340be4a8a2e2b4e62bd0cc6000000000200000000001066000000010000200000000d1af96e5e102266fd36d96ac7d1595552e5a4e972463f77e6e227f22d5fc8df000000000e8000000002000020000000834f3c5710c8a7474f7dbcea8ba28ab8e4d4443f50a0c63ff4eba1cce485295f20000000b61d7576c0c6caf3690edb247bde3f7edaa59580e3b4be1265ea78e8c1b8a61d400000001c03ab807147742649b6bdfd1c1344d178bb163842d70abacfd51233af909cb81a677ec05d8db996f587ef5ac410dc189beda756eb0d1b6ee376823e80968538";
+    fn ini() -> String {
+        use base64::Engine as _;
+        let blob = BLOB_HEX.as_bytes().chunks_exact(2).map(|pair| u8::from_str_radix(std::str::from_utf8(pair).unwrap(), 16).unwrap()).collect::<Vec<_>>();
+        format!("[ZoomChat]\nwin_osencrypt_key=ZWOSKEY{}\n", base64::engine::general_purpose::STANDARD.encode(blob))
+    }
+
+    #[test]
+    fn zoom_ephemeral_secret_drops_from_status_fallback_clone() {
+        let configured = TechniqueRunConfig::zoom(true, BTreeMap::from([(
+            "zoomPassphrase".into(), EphemeralSecret::new("not-a-real-key".into()),
+        )]));
+        let cloned = configured.clone();
+        assert!(cloned.zoom_decrypt);
+        assert!(cloned.zoom_secrets.is_empty());
+        assert!(!format!("{configured:?}").contains("not-a-real-key"));
+    }
+
+    #[test]
+    fn zoom_image_catalog_member_requires_exact_allocated_parent_and_unique_name() {
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        connection.execute_batch(
+            "CREATE TABLE tsk_files (obj_id INTEGER, fs_obj_id INTEGER, parent_path TEXT, name TEXT, size INTEGER, type INTEGER, meta_type INTEGER, dir_type INTEGER, dir_flags INTEGER, meta_flags INTEGER);",
+        ).unwrap();
+        let parent = "/Users/alice/AppData/Roaming/Zoom/data/";
+        let insert = |id: i64, parent: &str, name: &str, flags: i64| {
+            connection.execute(
+                "INSERT INTO tsk_files VALUES (?1,7,?2,?3,4,0,1,1,?4,0)",
+                rusqlite::params![id, parent, name, flags],
+            ).unwrap();
+        };
+        insert(1, parent, "Zoom.us.ini", 0);
+        insert(2, "/Users/bob/AppData/Roaming/Zoom/data/", "Zoom.us.ini", 0);
+        insert(3, parent, "zoomus.enc.db-wal", 2);
+        let ini = zoom_image_unique_member(&connection, "source", 7, parent, "Zoom.us.ini", true).unwrap().unwrap();
+        assert_eq!(ini.file_id, "source:tsk:1");
+        assert_eq!(ini.source_path, "Users/alice/AppData/Roaming/Zoom/data/Zoom.us.ini");
+        assert!(zoom_image_unique_member(&connection, "source", 7, parent, "zoomus.enc.db-wal", false).unwrap().is_none());
+        insert(4, parent, "ZOOM.US.INI", 0);
+        assert!(zoom_image_unique_member(&connection, "source", 7, parent, "Zoom.us.ini", true).is_err());
+    }
+
+    #[test]
+    fn zoom_directory_staging_is_same_user_bounded_and_direct_key_only_for_missing_ini() {
+        assert_eq!(zoom_native_source_context(Path::new(PRIMARY)).unwrap().0, "alice");
+        for path in ["Users/../AppData/Roaming/Zoom/data/zoomus.enc.db", "Users/bob/AppData/Roaming/Zoom/data/zoommeeting.encks.db", "Users/alice/AppData/Roaming/Zoom/zoomus.enc.db"] {
+            assert!(zoom_native_source_context(Path::new(path)).is_err(), "{path}");
+        }
+        assert_eq!(zoom_native_envelope_guid(ini().as_bytes()).unwrap(), GUID);
+        let temp = tempdir().unwrap();
+        let evidence = temp.path().join("evidence");
+        let data = evidence.join("Users/alice/AppData/Roaming/Zoom/data");
+        let protect = evidence.join("Users/alice/AppData/Roaming/Microsoft/Protect/S-1-5-21-1-2-3-1001");
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&protect).unwrap();
+        fs::write(data.join("zoomus.enc.db"), b"ciphertext").unwrap();
+        fs::write(data.join("zoomus.enc.db-wal"), b"wal").unwrap();
+        fs::write(protect.join(GUID), b"masterkey").unwrap();
+        let stage = temp.path().join("stage");
+        fs::create_dir(&stage).unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let root = EvidenceRoot::open(&evidence, RootOptions::default()).unwrap();
+        let mut bytes = 10;
+        let (files, paths) = state.ingest.stage_directory_zoom_native_companions(
+            &root, Path::new(PRIMARY), &stage, &mut bytes, 1024 * 1024, false, true,
+        ).unwrap();
+        assert_eq!(files.len(), 1);
+        assert_eq!(paths["zoomus.enc.db-wal"], json!("Users/alice/AppData/Roaming/Zoom/data/zoomus.enc.db-wal"));
+        assert!(state.ingest.stage_directory_zoom_native_companions(
+            &root, Path::new(PRIMARY), &stage, &mut bytes, 1024 * 1024, false, false,
+        ).is_err());
+        fs::write(data.join("Zoom.us.ini"), b"[ZoomChat]\nwin_osencrypt_key=broken\n").unwrap();
+        assert!(state.ingest.stage_directory_zoom_native_companions(
+            &root, Path::new(PRIMARY), &stage, &mut bytes, 1024 * 1024, false, true,
+        ).is_err());
+        fs::write(data.join("Zoom.us.ini"), ini()).unwrap();
+        let new_stage = temp.path().join("stage-dpapi");
+        fs::create_dir(&new_stage).unwrap();
+        let mut dpapi_bytes = 10;
+        let (files, paths) = state.ingest.stage_directory_zoom_native_companions(
+            &root, Path::new(PRIMARY), &new_stage, &mut dpapi_bytes, 1024 * 1024, true, false,
+        ).unwrap();
+        assert_eq!(files.len(), 3);
+        assert_eq!(paths[GUID], json!(format!("Users/alice/AppData/Roaming/Microsoft/Protect/S-1-5-21-1-2-3-1001/{GUID}")));
+    }
+}
+
 fn skip_ordinary_companions(id: &str) -> bool {
-    materialization_prefix_bytes(id).is_some()
+    id == "org.martyrdom.chat.zoom-native-db"
+        || materialization_prefix_bytes(id).is_some()
         || chat_metadata_technique(id)
         || windows_account_secret_technique(id)
         || electron_secret_technique(id)
@@ -6883,6 +7365,7 @@ fn technique_supports_derived_files(id: &str) -> bool {
     matches!(
         id,
         "org.martyrdom.embedded.extraction"
+            | "org.martyrdom.chat.zoom-native-db"
             | "org.martyrdom.photorec.carver"
             | "org.martyrdom.filesystem.deleted-recovery"
             | "org.martyrdom.ntfs.resident-recovery"
@@ -6997,7 +7480,8 @@ fn validate_derived_file_frame(
     let relationship_allowed = matches!(
         relationship.as_str(),
         "archive_member" | "carved_from_unallocated"
-    ) || (relationship == "recovered_deleted_file"
+    ) || (relationship == "decrypted_copy" && technique.definition.manifest.id == "org.martyrdom.chat.zoom-native-db")
+        || (relationship == "recovered_deleted_file"
         && technique.definition.manifest.id == "org.martyrdom.filesystem.deleted-recovery")
         || (relationship == "recovered_resident_file"
             && technique.definition.manifest.id == "org.martyrdom.ntfs.resident-recovery");
@@ -7393,6 +7877,7 @@ fn derived_file_record(
     size: u64,
     depth: u32,
     sha256: &str,
+    relationship: &str,
     ancestry_hashes: Vec<String>,
 ) -> FileRecord {
     let name = Path::new(logical_path)
@@ -7430,7 +7915,11 @@ fn derived_file_record(
         kind: "file".into(),
         allocation: "derived".into(),
         artifact_count: 0,
-        tags: vec!["Derived file".into()],
+        tags: if relationship == "decrypted_copy" {
+            vec!["Derived file".into(), "Decrypted".into(), "Restricted".into()]
+        } else {
+            vec!["Derived file".into()]
+        },
         owner: None,
         permissions: None,
         preview_text: None,
@@ -7931,6 +8420,7 @@ struct StagedInput {
 #[derive(Debug, Clone)]
 struct ProtocolStartConfig {
     values: serde_json::Map<String, serde_json::Value>,
+    zoom_secrets: BTreeMap<String, EphemeralSecret>,
     firefox_primary_password: Option<EphemeralSecret>,
     chromium_safe_storage_password: Option<EphemeralSecret>,
     chromium_master_key_hex: Option<EphemeralSecret>,
@@ -7945,6 +8435,7 @@ impl Serialize for ProtocolStartConfig {
     {
         let mut map = serializer.serialize_map(Some(
             self.values.len()
+                + self.zoom_secrets.len()
                 + usize::from(self.firefox_primary_password.is_some())
                 + usize::from(self.chromium_safe_storage_password.is_some())
                 + usize::from(self.chromium_master_key_hex.is_some())
@@ -7953,6 +8444,9 @@ impl Serialize for ProtocolStartConfig {
         ))?;
         for (key, value) in &self.values {
             map.serialize_entry(key, value)?;
+        }
+        for (key, secret) in &self.zoom_secrets {
+            map.serialize_entry(key, secret.expose())?;
         }
         if let Some(secret) = &self.firefox_primary_password {
             map.serialize_entry("firefoxPrimaryPassword", secret.expose())?;
@@ -10227,6 +10721,7 @@ mod tests {
             let check = |config: serde_json::Value| {
                 optional_technique_preflight(id, || Ok(ProtocolStartConfig {
                     values: config.as_object().unwrap().clone(),
+                    zoom_secrets: BTreeMap::new(),
                     firefox_primary_password: None,
                     chromium_safe_storage_password: None,
                     chromium_master_key_hex: None,
@@ -12741,6 +13236,7 @@ mod tests {
                 "flush-race",
                 &ProtocolStartConfig {
                     values: serde_json::Map::new(),
+                    zoom_secrets: BTreeMap::new(),
                     firefox_primary_password: None,
                     chromium_safe_storage_password: None,
                     chromium_master_key_hex: None,

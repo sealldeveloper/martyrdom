@@ -93,6 +93,7 @@ CREATE TABLE IF NOT EXISTS analysis_plans (
     chromium_platform TEXT NOT NULL DEFAULT 'auto',
     electron_decrypt_secrets INTEGER NOT NULL DEFAULT 0,
     electron_platform TEXT NOT NULL DEFAULT 'auto',
+    zoom_decrypt INTEGER NOT NULL DEFAULT 0,
     replayable INTEGER NOT NULL DEFAULT 1,
     replay_block_reason TEXT,
     created_at TEXT NOT NULL
@@ -442,6 +443,7 @@ impl SqliteControlStore {
             "electron_platform",
             "TEXT NOT NULL DEFAULT 'auto'",
         )?;
+        ensure_column(connection, "analysis_plans", "zoom_decrypt", "INTEGER NOT NULL DEFAULT 0")?;
         connection.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_jobs_source ON jobs(data_source_id,created_at,id);\
              CREATE INDEX IF NOT EXISTS idx_module_runs_source ON module_runs(case_id,data_source_id,created_at,id);\
@@ -456,6 +458,7 @@ impl SqliteControlStore {
                  chromium_platform TEXT NOT NULL DEFAULT 'auto',\
                  electron_decrypt_secrets INTEGER NOT NULL DEFAULT 0,\
                  electron_platform TEXT NOT NULL DEFAULT 'auto',\
+                 zoom_decrypt INTEGER NOT NULL DEFAULT 0,\
                  replayable INTEGER NOT NULL DEFAULT 1,\
                  replay_block_reason TEXT,\
                  created_at TEXT NOT NULL\
@@ -983,8 +986,8 @@ impl ControlStore for SqliteControlStore {
             )?;
         }
         transaction.execute(
-            "INSERT INTO analysis_plans(job_id,case_id,data_source_id,technique_ids_json,technique_versions_json,firefox_decrypt_logins,chromium_decrypt_secrets,chromium_platform,electron_decrypt_secrets,electron_platform,replayable,replay_block_reason,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            params![replay.job_id, replay.case_id, replay.data_source_id, serde_json::to_string(&replay.technique_ids)?, serde_json::to_string(&replay.technique_versions)?, i64::from(replay.firefox_decrypt_logins), i64::from(replay.chromium_decrypt_secrets), replay.chromium_platform, i64::from(replay.electron_decrypt_secrets), replay.electron_platform, i64::from(replay.replayable), replay.replay_block_reason, replay.created_at],
+            "INSERT INTO analysis_plans(job_id,case_id,data_source_id,technique_ids_json,technique_versions_json,firefox_decrypt_logins,chromium_decrypt_secrets,chromium_platform,electron_decrypt_secrets,electron_platform,zoom_decrypt,replayable,replay_block_reason,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            params![replay.job_id, replay.case_id, replay.data_source_id, serde_json::to_string(&replay.technique_ids)?, serde_json::to_string(&replay.technique_versions)?, i64::from(replay.firefox_decrypt_logins), i64::from(replay.chromium_decrypt_secrets), replay.chromium_platform, i64::from(replay.electron_decrypt_secrets), replay.electron_platform, i64::from(replay.zoom_decrypt), i64::from(replay.replayable), replay.replay_block_reason, replay.created_at],
         )?;
         transaction.commit()?;
         Ok(())
@@ -1139,7 +1142,7 @@ impl ControlStore for SqliteControlStore {
     ) -> AppResult<Option<AnalysisPlanRecord>> {
         let connection = self.connect()?;
         let row = connection.query_row(
-            "SELECT job_id,case_id,data_source_id,technique_ids_json,technique_versions_json,firefox_decrypt_logins,chromium_decrypt_secrets,chromium_platform,electron_decrypt_secrets,electron_platform,replayable,replay_block_reason,created_at FROM analysis_plans WHERE case_id=? AND data_source_id=? AND job_id=?",
+            "SELECT job_id,case_id,data_source_id,technique_ids_json,technique_versions_json,firefox_decrypt_logins,chromium_decrypt_secrets,chromium_platform,electron_decrypt_secrets,electron_platform,replayable,replay_block_reason,created_at,zoom_decrypt FROM analysis_plans WHERE case_id=? AND data_source_id=? AND job_id=?",
             params![case_id, data_source_id, job_id],
             map_analysis_plan,
         ).optional()?;
@@ -1153,9 +1156,9 @@ impl ControlStore for SqliteControlStore {
     ) -> AppResult<Vec<AnalysisPlanRecord>> {
         let connection = self.connect()?;
         let sql = if data_source_id.is_some() {
-            "SELECT job_id,case_id,data_source_id,technique_ids_json,technique_versions_json,firefox_decrypt_logins,chromium_decrypt_secrets,chromium_platform,electron_decrypt_secrets,electron_platform,replayable,replay_block_reason,created_at FROM analysis_plans WHERE case_id=? AND data_source_id=? ORDER BY created_at,job_id"
+            "SELECT job_id,case_id,data_source_id,technique_ids_json,technique_versions_json,firefox_decrypt_logins,chromium_decrypt_secrets,chromium_platform,electron_decrypt_secrets,electron_platform,replayable,replay_block_reason,created_at,zoom_decrypt FROM analysis_plans WHERE case_id=? AND data_source_id=? ORDER BY created_at,job_id"
         } else {
-            "SELECT job_id,case_id,data_source_id,technique_ids_json,technique_versions_json,firefox_decrypt_logins,chromium_decrypt_secrets,chromium_platform,electron_decrypt_secrets,electron_platform,replayable,replay_block_reason,created_at FROM analysis_plans WHERE case_id=? ORDER BY created_at,job_id"
+            "SELECT job_id,case_id,data_source_id,technique_ids_json,technique_versions_json,firefox_decrypt_logins,chromium_decrypt_secrets,chromium_platform,electron_decrypt_secrets,electron_platform,replayable,replay_block_reason,created_at,zoom_decrypt FROM analysis_plans WHERE case_id=? ORDER BY created_at,job_id"
         };
         let mut statement = connection.prepare(sql)?;
         let mapped = match data_source_id {
@@ -1553,6 +1556,7 @@ fn map_analysis_plan(
             chromium_platform: row.get(7)?,
             electron_decrypt_secrets: row.get::<_, i64>(8)? != 0,
             electron_platform: row.get(9)?,
+            zoom_decrypt: row.get::<_, i64>(13)? != 0,
             replayable: row.get::<_, i64>(10)? != 0,
             replay_block_reason: row.get(11)?,
             created_at: row.get(12)?,
@@ -2953,6 +2957,7 @@ mod duplicate_analysis_tests {
             chromium_platform: "auto".into(),
             electron_decrypt_secrets: true,
             electron_platform: "auto".into(),
+            zoom_decrypt: false,
             replayable: true,
             replay_block_reason: None,
             created_at: timestamp,

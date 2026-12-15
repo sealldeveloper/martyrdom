@@ -88,8 +88,9 @@ use egui_extras::{Column, TableBuilder};
 use martyrdom_api::{
     Config, ContentSlice, NativeCore, PortableImportResult,
     models::{
-        AnalysisJobActionResponse, AnalysisRunResponse, ArtifactFacetsResponse, ArtifactQuery,
-        ArtifactRecord, ArtifactSecretReveal, CaseRecord, CreateAnalysisRun, CreateCase, CreateDataSource,
+        AnalysisJobActionResponse, AnalysisRunResponse, AnalysisSecretInput, AnalysisSecretKind,
+        ArtifactFacetsResponse, ArtifactQuery, ArtifactRecord, ArtifactSecretReveal, CaseRecord,
+        CreateAnalysisRun, CreateCase, CreateDataSource,
         DataSourceRecord, EphemeralSecret, FileQuery, FileRecord, HealthCapabilities, JobRecord,
         Page, TechniqueSummary, UpdateCase, WebArtifactTree,
     },
@@ -2376,6 +2377,10 @@ struct Desktop {
     analysis_electron_platform: String,
     analysis_electron_password: String,
     analysis_electron_key: String,
+    analysis_decrypt_zoom: bool,
+    analysis_zoom_passphrase: String,
+    analysis_zoom_password: String,
+    analysis_zoom_prekey: String,
     analysis_busy: bool,
     export_dialog: bool,
     import_dialog: bool,
@@ -2600,6 +2605,10 @@ impl Desktop {
             analysis_electron_platform: "auto".into(),
             analysis_electron_password: String::new(),
             analysis_electron_key: String::new(),
+            analysis_decrypt_zoom: false,
+            analysis_zoom_passphrase: String::new(),
+            analysis_zoom_password: String::new(),
+            analysis_zoom_prekey: String::new(),
             analysis_busy: false,
             export_dialog: false,
             import_dialog: false,
@@ -2720,6 +2729,9 @@ impl Desktop {
         self.analysis_electron_key.zeroize();
         self.analysis_electron_platform.zeroize();
         self.analysis_electron_platform.push_str("auto");
+        self.analysis_zoom_passphrase.zeroize();
+        self.analysis_zoom_password.zeroize();
+        self.analysis_zoom_prekey.zeroize();
     }
 
     fn ask_delete(&mut self, target: DeletionTarget) {
@@ -6386,6 +6398,7 @@ impl Desktop {
                                 self.analysis_decrypt_logins = false;
                                 self.analysis_decrypt_chromium = false;
                                 self.analysis_decrypt_electron = false;
+                                self.analysis_decrypt_zoom = false;
                                 self.clear_analysis_secrets();
                                 self.analysis_open = true;
                             }
@@ -9688,7 +9701,7 @@ impl Desktop {
                 let name = if source.name.trim().is_empty() { &source.path } else { &source.name };
                 ui.add(egui::Label::new(format!("Source: {}", name.replace(['\n', '\r'], " "))).truncate()).on_hover_text(name.as_str());
                 ui.separator();
-                let (technique_ids, selected_count, secrets_ok, chromium_selected, electron_selected) = egui::ScrollArea::vertical()
+                let (technique_ids, selected_count, secrets_ok, chromium_selected, electron_selected, zoom_selected) = egui::ScrollArea::vertical()
                     .id_salt(("analysis-form", &source.id))
                     .max_height((ctx.content_rect().height() - 170.).clamp(100., 580.))
                     .auto_shrink([false, true]).show(ui, |ui| {
@@ -9734,6 +9747,8 @@ impl Desktop {
                 let chromium_selected = compatible.iter().any(|item| item.0 == "org.martyrdom.browser.chromium"
                     && if self.analysis_custom { self.analysis_selection.contains(&item.0) } else { item.4 });
                 let electron_selected = compatible.iter().any(|item| item.0 == "org.martyrdom.chat.electron-secrets"
+                    && if self.analysis_custom { self.analysis_selection.contains(&item.0) } else { item.4 });
+                let zoom_selected = compatible.iter().any(|item| item.0 == "org.martyrdom.chat.zoom-native-db"
                     && if self.analysis_custom { self.analysis_selection.contains(&item.0) } else { item.4 });
                 let windows_account_secrets_selected = compatible.iter().any(|item| item.0 == "org.martyrdom.windows.account-secrets"
                     && if self.analysis_custom { self.analysis_selection.contains(&item.0) } else { item.4 });
@@ -9922,6 +9937,45 @@ impl Desktop {
                     self.analysis_electron_platform.zeroize();
                     self.analysis_electron_platform.push_str("auto");
                 }
+                if zoom_selected {
+                    ui.separator();
+                    if ui.checkbox(&mut self.analysis_decrypt_zoom, "Recover Zoom native Windows databases (experimental)").changed()
+                        && !self.analysis_decrypt_zoom {
+                        self.analysis_zoom_passphrase.zeroize();
+                        self.analysis_zoom_password.zeroize();
+                        self.analysis_zoom_prekey.zeroize();
+                    }
+                    ui.small("Only zoomus.enc.db and zoommeeting.enc.db from the Windows Zoom/data profile are supported. Recovery uses the CrewCrow legacy SQLCipher profile; native *.encks.db and macOS remain unsupported. Verified plaintext becomes restricted case evidence.");
+                    ui.small("Inventory and offline DPAPI require a valid same-user Zoom.us.ini; an examiner-supplied database passphrase can recover a partial acquisition without the INI. A present INI is always validated. Secrets are held only for this run and make it non-retryable.");
+                    if self.analysis_decrypt_zoom {
+                        for (label, id, value, hint) in [
+                            ("Recovered database passphrase (44-character Base64 ASCII)", "zoom-analysis-passphrase", &mut self.analysis_zoom_passphrase, "Direct SQLCipher passphrase"),
+                            ("Windows login password (alternative to direct passphrase)", "zoom-analysis-password", &mut self.analysis_zoom_password, "Current examined user's password"),
+                            ("Already-derived 20-byte DPAPI prekey (40 hexadecimal characters)", "zoom-analysis-prekey", &mut self.analysis_zoom_prekey, "Prekey for examined user; not an NT hash"),
+                        ] {
+                            ui.label(label);
+                            let field = ui.make_persistent_id(id);
+                            ui.add(egui::TextEdit::singleline(value)
+                                .id(field).password(true).desired_width(420.0).hint_text(hint));
+                            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), field) {
+                                state.clear_undoer();
+                                egui::TextEdit::store_state(ui.ctx(), field, state);
+                            }
+                        }
+                        ui.small("Choose exactly one recovery value. NT hashes and DPAPI_SYSTEM values are not accepted by this technique.");
+                    }
+                } else {
+                    self.analysis_decrypt_zoom = false;
+                    self.analysis_zoom_passphrase.zeroize();
+                    self.analysis_zoom_password.zeroize();
+                    self.analysis_zoom_prekey.zeroize();
+                }
+                let zoom_ok = zoom_analysis_valid(
+                    self.analysis_decrypt_zoom,
+                    &self.analysis_zoom_passphrase,
+                    &self.analysis_zoom_password,
+                    &self.analysis_zoom_prekey,
+                );
                 let firefox_ok = self.analysis_password.len() <= 1_024 && !self.analysis_password.contains('\0');
                 let chromium_password_ok = self.analysis_chromium_password.len() <= 1_024
                     && !self.analysis_chromium_password.contains('\0');
@@ -9935,13 +9989,15 @@ impl Desktop {
                 if !chromium_key_ok { ui.colored_label(Color32::LIGHT_RED, "Chromium profile key must be exactly 64 hexadecimal characters."); }
                 if !electron_password_ok { ui.colored_label(Color32::LIGHT_RED, "Electron Safe Storage secret must be at most 1024 bytes with no NUL characters."); }
                 if !electron_key_ok { ui.colored_label(Color32::LIGHT_RED, "Electron profile key must be exactly 64 hexadecimal characters."); }
+                if !zoom_ok { ui.colored_label(Color32::LIGHT_RED, "Zoom recovery requires exactly one valid direct passphrase, Windows login password or DPAPI prekey."); }
                 (
                     technique_ids,
                     selected_count,
                     firefox_ok && chromium_password_ok && chromium_key_ok
-                        && electron_password_ok && electron_key_ok,
+                        && electron_password_ok && electron_key_ok && zoom_ok,
                     chromium_selected,
                     electron_selected,
+                    zoom_selected,
                 )
                 }).inner;
                 ui.separator();
@@ -9968,8 +10024,17 @@ impl Desktop {
                                 &mut self.analysis_electron_password,
                                 &mut self.analysis_electron_key,
                             );
+                            let (zoom_decrypt, analysis_secrets) = take_zoom_analysis_options(
+                                zoom_selected,
+                                self.analysis_decrypt_zoom,
+                                &mut self.analysis_zoom_passphrase,
+                                &mut self.analysis_zoom_password,
+                                &mut self.analysis_zoom_prekey,
+                            );
                             let input = CreateAnalysisRun {
                                 technique_ids,
+                                analysis_secrets,
+                                zoom_decrypt,
                                 firefox_primary_password,
                                 firefox_decrypt_logins: Some(self.analysis_decrypt_logins),
                                 chromium_safe_storage_password,
@@ -11106,6 +11171,61 @@ fn analysis_master_key_valid(value: &str) -> bool {
         || value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+fn zoom_analysis_valid(decrypt: bool, passphrase: &str, password: &str, prekey: &str) -> bool {
+    if !decrypt { return passphrase.is_empty() && password.is_empty() && prekey.is_empty(); }
+    let count = usize::from(!passphrase.is_empty()) + usize::from(!password.is_empty())
+        + usize::from(!prekey.is_empty());
+    count == 1
+        && (passphrase.is_empty() || passphrase.len() == 44
+            && passphrase.ends_with('=')
+            && passphrase.as_bytes()[..43].iter().all(|c|
+                c.is_ascii_alphanumeric() || *c == b'+' || *c == b'/')
+            && b"AEIMQUYcgkosw048".contains(&passphrase.as_bytes()[42]))
+        && (password.is_empty() || analysis_secret_text_valid(password))
+        && (prekey.is_empty() || prekey.len() == 40
+            && prekey.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+fn take_zoom_analysis_options(
+    selected: bool,
+    decrypt: bool,
+    passphrase: &mut String,
+    password: &mut String,
+    prekey: &mut String,
+) -> (Option<bool>, Vec<AnalysisSecretInput>) {
+    if !selected || !decrypt {
+        passphrase.zeroize();
+        password.zeroize();
+        prekey.zeroize();
+        return (selected.then_some(false), Vec::new());
+    }
+    if !zoom_analysis_valid(decrypt, passphrase, password, prekey) {
+        passphrase.zeroize();
+        password.zeroize();
+        prekey.zeroize();
+        return (Some(false), Vec::new());
+    }
+    let (slot, kind, secret) = if !passphrase.is_empty() {
+        ("passphrase", AnalysisSecretKind::Password, std::mem::take(passphrase))
+    } else if !password.is_empty() {
+        ("password", AnalysisSecretKind::Password, std::mem::take(password))
+    } else {
+        ("prekeyHex", AnalysisSecretKind::RawKeyHex, std::mem::take(prekey))
+    };
+    // The modal's validation prevents an ambiguous request. Clear other edit
+    // fields even if a future caller bypasses that validation.
+    let secret = EphemeralSecret::new(secret);
+    passphrase.zeroize();
+    password.zeroize();
+    prekey.zeroize();
+    (Some(true), vec![AnalysisSecretInput {
+        technique_id: "org.martyrdom.chat.zoom-native-db".into(),
+        slot: slot.into(),
+        kind,
+        value: secret,
+    }])
+}
+
 fn clear_inapplicable_platform_secret(platform: &str, password: &mut String, key: &mut String) {
     match platform {
         "windows" => password.zeroize(),
@@ -11154,6 +11274,57 @@ fn nonempty(text: &str) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::egui;
+
+    #[test]
+    fn zoom_analysis_requires_one_valid_ephemeral_recovery_value() {
+        let direct = format!("{}=", "A".repeat(43));
+        assert!(super::zoom_analysis_valid(false, "", "", ""));
+        assert!(!super::zoom_analysis_valid(true, "", "", ""));
+        assert!(super::zoom_analysis_valid(true, &direct, "", ""));
+        assert!(!super::zoom_analysis_valid(true, &format!("{}=", "a".repeat(43)), "", ""));
+        assert!(!super::zoom_analysis_valid(true, &direct, "password", ""));
+        assert!(!super::zoom_analysis_valid(true, "", "password\0injection", ""));
+        assert!(!super::zoom_analysis_valid(true, "", "", &"f".repeat(39)));
+        assert!(super::zoom_analysis_valid(true, "", "", &"f".repeat(40)));
+        let mut passphrase = direct.clone();
+        let mut password = String::new();
+        let mut prekey = String::new();
+        let (opt_in, secrets) = super::take_zoom_analysis_options(
+            true, true, &mut passphrase, &mut password, &mut prekey,
+        );
+        assert_eq!(opt_in, Some(true));
+        assert!(passphrase.is_empty());
+        assert_eq!(secrets.len(), 1);
+        assert_eq!(secrets[0].technique_id, "org.martyrdom.chat.zoom-native-db");
+        assert_eq!(secrets[0].slot, "passphrase");
+        assert_eq!(secrets[0].kind, super::AnalysisSecretKind::Password);
+        assert_eq!(secrets[0].value.expose(), direct);
+        assert!(!format!("{:?}", secrets).contains(&direct));
+
+        prekey.push_str(&"a5".repeat(20));
+        let (opt_in, secrets) = super::take_zoom_analysis_options(
+            true, true, &mut passphrase, &mut password, &mut prekey,
+        );
+        assert_eq!(opt_in, Some(true));
+        assert_eq!(secrets[0].slot, "prekeyHex");
+        assert_eq!(secrets[0].kind, super::AnalysisSecretKind::RawKeyHex);
+        assert!(prekey.is_empty());
+
+        password.push_str("must-clear");
+        let (opt_in, secrets) = super::take_zoom_analysis_options(
+            true, false, &mut passphrase, &mut password, &mut prekey,
+        );
+        assert_eq!(opt_in, Some(false));
+        assert!(secrets.is_empty());
+        assert!(password.is_empty());
+
+        password.push_str("must-not-submit");
+        let (opt_in, secrets) = super::take_zoom_analysis_options(
+            false, true, &mut passphrase, &mut password, &mut prekey,
+        );
+        assert!(opt_in.is_none() && secrets.is_empty());
+        assert!(password.is_empty());
+    }
 
     #[test]
     fn electron_analysis_secrets_follow_api_bounds_and_platform_cleanup() {
