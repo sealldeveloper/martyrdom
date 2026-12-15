@@ -41,6 +41,14 @@
       "evidence": "keepassxc-state reads bounded default-profile KeePassXC INI files, emits a validated LastActiveDatabase path reference from local state and allowlisted recent-vault settings. It does not open vaults, read passwords or keyfiles, parse unverified Qt QStringList values, or prove a referenced vault exists. Windows reader compilation and runtime remain unverified on native Windows."
     },
     {
+      "definition": "Targets/Apps/Syncthing.tkape",
+      "definition_sha256": "29de87d593b97305ee6113aa389913c38ebb80f044c8cec17553f5b4ed2e8379",
+      "technique_id": "org.martyrdom.cloud.syncthing-config",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom Syncthing config source and first-party fixture audit",
+      "evidence": "syncthing-config parses only bounded default Windows Local/Syncthing/config.xml top-level folder id/label/path/mode declarations, not certificates, keys, GUI API key, peer addresses, folder contents or sync events. A hash-pinned first-party historical version-10 example yielded safe folder output with no API key leakage; no real acquired user configuration or native Windows runtime is verified."
+    },
+    {
       "definition": "Targets/Apps/OneDrive_Metadata.tkape",
       "definition_sha256": "59b7d8742235875fbbc57d633339f46c8a82447015200e43f5f17777e406bc35",
       "technique_id": "org.martyrdom.cloud.onedrive-odl",
