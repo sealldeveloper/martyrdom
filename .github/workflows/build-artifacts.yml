@@ -53,7 +53,7 @@ jobs:
         if: matrix.platform == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config cmake ninja-build autoconf automake libtool gettext autopoint bison flex libssl-dev libsqlite3-dev libasound2-dev libdbus-1-dev libx11-dev libxkbcommon-dev libwayland-dev libgtk-3-dev libgl1-mesa-dev libfuse2 rpm flatpak flatpak-builder zstd patchelf
+          sudo apt-get install -y build-essential pkg-config cmake ninja-build autoconf automake libtool gettext autopoint bison flex libssl-dev libsqlite3-dev libasound2-dev libdbus-1-dev libx11-dev libxkbcommon-dev libwayland-dev libgtk-3-dev libgl1-mesa-dev libfuse2 rpm flatpak flatpak-builder appstream appstream-compose zstd patchelf
           if [[ -z "${PREBUILT_LINUX_RUN:-}" ]]; then python native/tsk-bridge/vendor/vendor.py fetch; fi
       - name: Windows compiler environment
         if: matrix.platform == 'windows'
@@ -71,6 +71,10 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         run: cargo test --locked --manifest-path crates/martyrdom-chat-forensics/Cargo.toml --lib windows_file_identity_tracks_the_open_file --target-dir "$env:RUNNER_TEMP/chat-identity-tests"
+      - name: Windows Signal worker compile regression
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: cargo check --locked --manifest-path techniques/signal-artifacts/Cargo.toml --target-dir "$env:RUNNER_TEMP/chat-identity-tests"
       - name: Windows native package build
         if: matrix.platform == 'windows'
         shell: pwsh

@@ -78,8 +78,9 @@ def stage_linux_bitlocker_runtime(root, build, bundle, binary_dir, cargo):
                     os.environ.get('CARGO_BUILD_JOBS', '2')], check=True)
     runtime_environment = {
         **os.environ,
-        'LD_LIBRARY_PATH': _prepend_path(vendor_prefix / 'lib',
-                                         os.environ.get('LD_LIBRARY_PATH', '')),
+        'LD_LIBRARY_PATH': _prepend_path(bridge_build,
+                                         _prepend_path(vendor_prefix / 'lib',
+                                                       os.environ.get('LD_LIBRARY_PATH', ''))),
     }
     subprocess.run(['ctest', '--test-dir', bridge_build, '--output-on-failure'],
                    env=runtime_environment, check=True)

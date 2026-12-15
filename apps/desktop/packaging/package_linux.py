@@ -35,7 +35,7 @@ def copy_payload(bundle: Path, root: Path, packaging: Path, version: str) -> Non
     metadata = metadata.replace('version="1.0.0"', f'version="{version}"', 1)
     metadata = metadata.replace('date="2026-12-15"', f'date="{dt.date.today().isoformat()}"', 1)
     (metainfo / f"{APP_ID}.metainfo.xml").write_text(metadata, encoding="utf-8")
-    icons = root / "usr/share/icons/hicolor/512x512/apps"
+    icons = root / "usr/share/icons/hicolor/256x256/apps"
     icons.mkdir(parents=True)
     shutil.copy2(packaging.parent / "assets/martyrdom-icon.png", icons / f"{APP_ID}.png")
 
@@ -87,7 +87,7 @@ def make_rpm(bundle: Path, output: Path, version: str, arch: str, packaging: Pat
             "%files\n/opt/martyrdom\n/usr/bin/martyrdom\n"
             f"/usr/share/applications/{APP_ID}.desktop\n"
             f"/usr/share/metainfo/{APP_ID}.metainfo.xml\n"
-            f"/usr/share/icons/hicolor/512x512/apps/{APP_ID}.png\n",
+            f"/usr/share/icons/hicolor/256x256/apps/{APP_ID}.png\n",
             encoding="utf-8",
         )
         run("rpmbuild", "--define", f"_topdir {top}", "--target", arch, "-bb", spec)
@@ -108,6 +108,7 @@ def make_flatpak(bundle: Path, output: Path, version: str, arch: str, packaging:
         metadata.write_text(text, encoding="utf-8")
         manifest = {
             "app-id": APP_ID,
+            "branch": "stable",
             "runtime": "org.freedesktop.Platform",
             "runtime-version": "25.08",
             "sdk": "org.freedesktop.Sdk",
@@ -120,12 +121,12 @@ def make_flatpak(bundle: Path, output: Path, version: str, arch: str, packaging:
                 "name": "martyrdom",
                 "buildsystem": "simple",
                 "build-commands": [
-                    "install -d /app/lib/martyrdom /app/bin /app/share/applications /app/share/metainfo /app/share/icons/hicolor/512x512/apps",
+                    "install -d /app/lib/martyrdom /app/bin /app/share/applications /app/share/metainfo /app/share/icons/hicolor/256x256/apps",
                     "cp -a Martyrdom/. /app/lib/martyrdom/",
                     "install -Dm755 martyrdom /app/bin/martyrdom",
                     f"install -Dm644 {APP_ID}.desktop /app/share/applications/{APP_ID}.desktop",
                     f"install -Dm644 {APP_ID}.metainfo.xml /app/share/metainfo/{APP_ID}.metainfo.xml",
-                    f"install -Dm644 {APP_ID}.png /app/share/icons/hicolor/512x512/apps/{APP_ID}.png",
+                    f"install -Dm644 {APP_ID}.png /app/share/icons/hicolor/256x256/apps/{APP_ID}.png",
                 ],
                 "sources": [
                     {"type": "dir", "path": str(bundle), "dest": "Martyrdom"},
@@ -139,7 +140,8 @@ def make_flatpak(bundle: Path, output: Path, version: str, arch: str, packaging:
         manifest_path = work / "manifest.json"
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         repository = work / "repo"
-        run("flatpak-builder", "--user", "--force-clean", f"--arch={arch}", f"--repo={repository}", work / "build", manifest_path)
+        run("flatpak-builder", "--user", "--force-clean", f"--state-dir={work / 'state'}",
+            f"--arch={arch}", f"--repo={repository}", work / "build", manifest_path, cwd=work)
         run("flatpak", "build-bundle", f"--arch={arch}", repository, output, APP_ID, "stable")
         run("flatpak", "build-import-bundle", work / "verify-repo", output)
 

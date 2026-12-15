@@ -90,6 +90,11 @@ class BitLockerPackagingTests(unittest.TestCase):
         flattened = [[str(value) for value in command] for command, _ in self.commands]
         self.assertTrue(any("-DMARTYRDOM_REQUIRE_NATIVE_BACKEND=ON" in command for command in flattened))
         self.assertTrue(any("-DCMAKE_SKIP_RPATH=ON" in command for command in flattened))
+        ctest = next(kwargs for command, kwargs in self.commands if str(command[0]) == "ctest")
+        self.assertEqual(
+            ctest["env"]["LD_LIBRARY_PATH"].split(os.pathsep)[:2],
+            [str(self.build / "tsk-bridge"), str(self.build / "tsk-vendor/lib")],
+        )
         cargo_build = next(command for command in flattened
                            if command[:2] == ["cargo", "build"])
         self.assertIn("native-tsk", cargo_build)
