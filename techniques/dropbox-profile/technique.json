@@ -1,0 +1,16 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.cloud.dropbox-profile",
+  "name": "Dropbox desktop sync folder profile",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-dropbox-profile"],
+  "mode": "file",
+  "selectors": [
+    {"basename":"info.json","pathContainsAny":["/AppData/Local/Dropbox/","/AppData/Roaming/Dropbox/","/.dropbox/"],"caseSensitive":false,"maximumBytes":65536},
+    {"basename":"sync_history.db","pathContainsAny":["/AppData/Local/Dropbox/instance","/.dropbox/instance"],"caseSensitive":false,"maximumBytes":8388608}
+  ],
+  "outputs": ["cloud.dropbox_sync_root","cloud.dropbox_sync_event"],
+  "network": false,
+  "limits": {"memoryMb":256,"timeoutSeconds":120,"maxOutputMb":8}
+}
