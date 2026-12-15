@@ -8,7 +8,7 @@ from pathlib import Path
 import sys
 import tempfile
 
-from ci_cache_layout import report_gui_layout
+from ci_cache_layout import metadata_directories, report_gui_layout
 
 
 def compact(deps):
@@ -41,25 +41,40 @@ def compact(deps):
     return len(records)
 
 
-def restore(deps, *, output=None):
+def _restore_index(deps):
     index = deps / 'metadata-v1.json'
-    if not index.exists() or index.is_symlink():
-        return 0
+    if index.is_symlink():
+        return 0, False
+    if not index.exists():
+        return 0, True
+    valid = True
     try:
         records = json.loads(index.read_text(encoding='ascii'))
     except ValueError:
         records = {}
+        valid = False
     if not isinstance(records, dict):
         records = {}
+        valid = False
     # A single private directory keeps every rename atomic on the same filesystem.
     with tempfile.TemporaryDirectory(dir=deps) as tmp:
         count = _restore_records(deps, records, Path(tmp))
     index.unlink()
-    # A matching key alone doesn't establish that all indexed files restored.
-    if output and count and count == len(records):
+    return count, valid and count == len(records)
+
+
+def restore_many(dirs, *, output=None):
+    # Readiness is all-or-nothing across every package, not just the last index.
+    results = [_restore_index(path) for path in dirs]
+    count = sum(item[0] for item in results)
+    if output and count and all(item[1] for item in results):
         with open(output, 'a', encoding='utf-8') as out:
             print(f'restored={count}', file=out)
     return count
+
+
+def restore(deps, *, output=None):
+    return restore_many([deps], output=output)
 
 
 def _restore_records(deps, records, staging):
@@ -102,10 +117,9 @@ def worker_metadata(root, operation):
     # Explicit --target splits native libraries and host build dependencies.
     if root.resolve() != root or not root.is_dir():
         raise ValueError('Expected disposable worker target')
-    dirs = [root / 'release/deps', *root.glob('*/release/deps')]
-    if any(path.resolve() != path for path in dirs):
-        raise ValueError('Unexpected link in worker dependencies')
-    return sum(operation(path) for path in dirs if path.is_dir())
+    releases = [root / 'release', *root.glob('*/release')]
+    dirs = [path for release in releases for path in metadata_directories(release)]
+    return sum(operation(path) for path in dirs)
 
 
 if __name__ == '__main__':
@@ -119,13 +133,18 @@ if __name__ == '__main__':
         count = worker_metadata(root / 'workers', action)
     elif options in ([], ['linux'], ['macos']):
         platform = options[0] if options else 'linux'
-        deps = Path(os.environ['MARTYRDOM_GUI_CARGO_CACHE']).resolve() / platform / arch / 'gui/release/deps'
-        if deps.resolve() != deps or not deps.is_dir():
+        release = Path(os.environ['MARTYRDOM_GUI_CARGO_CACHE']).resolve() / platform / arch / 'gui/release'
+        try:
+            dirs = metadata_directories(release)
+        except ValueError:
+            dirs = []
+        if not dirs:
             print('GUI metadata arguments:', repr(sys.argv[1:]), flush=True)
             report_gui_layout(Path(os.environ['MARTYRDOM_GUI_CARGO_CACHE']), platform, arch,
                               'metadata ' + operation + ' precondition failed')
             raise ValueError('Expected disposable Cargo dependencies')
-        count = restore(deps, output=os.environ.get('GITHUB_OUTPUT')) if operation == 'restore' else compact(deps)
+        count = (restore_many(dirs, output=os.environ.get('GITHUB_OUTPUT')) if operation == 'restore'
+                 else sum(compact(path) for path in dirs))
     else:
         raise ValueError('Unexpected metadata options')
     print(operation, count, 'metadata files')

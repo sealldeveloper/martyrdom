@@ -57,7 +57,8 @@ class TrimTests(unittest.TestCase):
         self.assertTrue(self.release.exists())
 
     def test_local_outputs_removed_without_touching_dependencies(self):
-        local = ['martyrdom-desktop.exe', 'martyrdom_desktop.pdb', 'deps/libmartyrdom_api-abc.rlib',
+        local = ['martyrdom-desktop.exe', 'martyrdom_desktop.pdb', 'libmartyrdom_tsk_worker.rlib',
+                 'libmartyrdom_tsk_worker.d', 'deps/libmartyrdom_api-abc.rlib',
                  'deps/martyrdom_desktop-abc.d', '.fingerprint/martyrdom-api-abc/file',
                  'build/martyrdom-abc/file']
         keep = ['deps/libother.rlib', '.fingerprint/other-abc/file', 'build/other/out/file']
@@ -79,6 +80,19 @@ class TrimTests(unittest.TestCase):
         self.assertTrue((self.folder / 'other.o').exists())
         self.assertTrue((self.folder / 'fixture.a').exists())
 
+    @unittest.skipUnless(shutil.which('ar'), 'requires archiver')
+    def test_modern_duckdb_objects_are_trimmed_without_changing_archive(self):
+        folder = self.release / 'build/libduckdb-sys/0123456789abcdef/out'
+        folder.mkdir(parents=True)
+        (folder / 'used.o').write_bytes(b'object')
+        (folder / 'keep.o').write_bytes(b'other object')
+        subprocess.run(['ar', 'rc', 'fixture.a', 'used.o'], cwd=folder, check=True)
+        archive = (folder / 'fixture.a').read_bytes()
+        ci_trim.trim(self.root, 'linux', 'x86_64')
+        self.assertFalse((folder / 'used.o').exists())
+        self.assertTrue((folder / 'keep.o').exists())
+        self.assertEqual((folder / 'fixture.a').read_bytes(), archive)
+
     def test_linked_dependencies_are_not_traversed_for_removal(self):
         outside = self.root / 'libmartyrdom_api-abc.rlib'
         outside.touch()
@@ -86,6 +100,19 @@ class TrimTests(unittest.TestCase):
         with self.assertRaisesRegex(RuntimeError, 'Unexpected link'):
             ci_trim.trim(self.root, 'linux', 'x86_64')
         self.assertTrue(outside.exists())
+
+    def test_local_removal_rejects_linked_parents_even_without_matches(self):
+        for name in ('deps', '.fingerprint', 'build'):
+            with self.subTest(parent=name):
+                release = self.root / ('test-' + name) / 'release'
+                release.mkdir(parents=True)
+                outside = self.root / ('outside-' + name)
+                outside.mkdir()
+                (outside / 'keep').write_bytes(b'not a first-party match')
+                (release / name).symlink_to(outside, target_is_directory=True)
+                with self.assertRaisesRegex(RuntimeError, 'Unexpected link'):
+                    ci_trim.remove_local(release)
+                self.assertEqual((outside / 'keep').read_bytes(), b'not a first-party match')
 
     def test_windows_keeps_native_objects_and_removes_local_symbols(self):
         release = self.root / 'windows/aarch64/gui/release'

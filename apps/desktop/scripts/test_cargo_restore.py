@@ -14,6 +14,7 @@ import unittest
 
 import ci_metadata
 import ci_trim
+from ci_cache_layout import metadata_directories
 from ci_package import report_gui_timings, set_version
 from gui_cache_key import dependency_key
 
@@ -75,7 +76,8 @@ class CargoRestoreTests(unittest.TestCase):
             binary = release / (name + '.exe' if platform == 'windows' else name)
 
             def metadata(action):
-                return action(release / 'deps') if gui else ci_metadata.worker_metadata(target, action)
+                return (sum(action(path) for path in metadata_directories(release)) if gui
+                        else ci_metadata.worker_metadata(target, action))
             (root / 'Cargo.toml').write_text(f'[package]\nname = "{name}"\nversion = "1.0.0"\n'
                                               f'edition="2021"\n[dependencies]\nitoa="={version}"\n')
             if release_profile:
@@ -138,8 +140,8 @@ class CargoRestoreTests(unittest.TestCase):
                     ci_trim.trim_workers(root, 'linux', arch)
                 self.assertFalse(binary.exists())
                 def snapshot():
-                    return {p.name: (p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).digest())
-                            for p in (release / 'deps').glob('*.rmeta')}
+                    return {str(p.relative_to(release)): (p.stat().st_mtime_ns, hashlib.sha256(p.read_bytes()).digest())
+                            for folder in metadata_directories(release) for p in folder.glob('*.rmeta')}
 
                 before = snapshot()
                 # Windows Actions transfers the original metadata, not an index.
@@ -187,7 +189,8 @@ class CargoRestoreTests(unittest.TestCase):
                 # even though the archive also restored its original fingerprint.
                 ci_trim.trim(root, platform, arch)
                 self.assertEqual(metadata(ci_metadata.compact), 1)
-                index_path = release / 'deps/metadata-v1.json'
+                index_path = next(path / 'metadata-v1.json' for path in metadata_directories(release)
+                                  if json.loads((path / 'metadata-v1.json').read_text()))
                 records = json.loads(index_path.read_text())
                 next(iter(records.values()))[2] = '0' * 64
                 index_path.write_text(json.dumps(records))

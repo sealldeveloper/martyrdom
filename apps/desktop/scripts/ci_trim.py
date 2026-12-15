@@ -5,7 +5,7 @@ from pathlib import Path
 import shutil
 import subprocess
 
-from ci_cache_layout import report_gui_layout
+from ci_cache_layout import metadata_directories, report_gui_layout
 
 
 def trim_objects(folder):
@@ -60,8 +60,16 @@ def trim(root, platform, arch, *, local_only=False):
     if not local_only and timings.is_dir() and timings.resolve() == timings:
         shutil.rmtree(timings)
     if not local_only and platform in ('linux', 'macos'):
+        # Validate modern build parents before globbing legacy build-script out.
+        try:
+            modern = metadata_directories(release)
+        except ValueError as error:
+            raise RuntimeError('Unexpected link in Cargo target') from error
         for folder in release.glob('build/libduckdb-sys-*/out'):
             trim_objects(folder)
+        for folder in modern:
+            if folder.parent.parent.name == 'libduckdb-sys':
+                trim_objects(folder)
     # The checkout, not an earlier cache, must supply local crate outputs.
     remove_local(release)
     if os.environ.get('GITHUB_ACTIONS') == 'true':
@@ -80,7 +88,11 @@ def trim_workers(root, platform, arch):
 
 
 def remove_local(release):
-    for pattern in ('martyrdom-*', 'martyrdom_*', 'deps/martyrdom_*', 'deps/libmartyrdom_*',
+    # Validate parents before glob can enumerate them, even with no matches.
+    for parent in (release, release / 'deps', release / '.fingerprint', release / 'build'):
+        if parent.is_symlink() or parent.resolve() != parent:
+            raise RuntimeError('Unexpected link in Cargo target')
+    for pattern in ('martyrdom-*', 'martyrdom_*', 'libmartyrdom_*', 'deps/martyrdom_*', 'deps/libmartyrdom_*',
                     '.fingerprint/martyrdom-*', 'build/martyrdom-*'):
         for path in release.glob(pattern):
             if path.resolve() != path:

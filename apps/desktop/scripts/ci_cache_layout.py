@@ -3,6 +3,36 @@ import itertools
 import json
 import os
 from pathlib import Path
+import re
+
+
+def checked_directory(path):
+    """Check each directory before traversal, including dangling links."""
+    if path.is_symlink() or path.resolve() != path:
+        raise ValueError('Expected disposable Cargo dependencies (unexpected link)')
+    return path.is_dir()
+
+
+def metadata_directories(release):
+    """Support legacy deps and Cargo 1.100's build/package/unit/out layout."""
+    if not checked_directory(release):
+        return []
+    dirs = []
+    deps = release / 'deps'
+    if checked_directory(deps):
+        dirs.append(deps)
+    build = release / 'build'
+    if checked_directory(build):
+        for package in sorted(build.iterdir()):
+            if not checked_directory(package):
+                continue
+            for unit in sorted(package.iterdir()):
+                # Legacy build/package-hash/out is not a modern build unit.
+                if not re.fullmatch(r'[0-9a-f]{8,64}', unit.name):
+                    continue
+                if checked_directory(unit) and checked_directory(unit / 'out'):
+                    dirs.append(unit / 'out')
+    return dirs
 
 
 def describe(path, *, entries=False):
