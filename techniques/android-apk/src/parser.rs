@@ -346,7 +346,7 @@ pub fn parse_input(
             return Err(PluginError::Cancelled);
         }
         let mut entry = archive.by_index(index)?;
-        let name = entry.name().to_owned();
+        let name = entry.name()?.into_owned();
         if !names.insert(name.clone()) {
             duplicate_names.push(name.clone());
         }

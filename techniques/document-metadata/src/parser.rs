@@ -224,7 +224,7 @@ fn parse_zip_document(
     for index in 0..archive.len() {
         check_cancel(&cancelled)?;
         let entry = archive.by_index(index)?;
-        let name = entry.name().to_owned();
+        let name = entry.name()?.into_owned();
         if name.chars().count() > 1024 {
             return Err(PluginError::Malformed(
                 "archive member name exceeds 1024 characters".into(),
@@ -261,7 +261,7 @@ fn parse_zip_document(
 
     for index in 0..archive.len() {
         check_cancel(&cancelled)?;
-        let entry_name = archive.by_index(index)?.name().to_owned();
+        let entry_name = archive.by_index(index)?.name()?.into_owned();
         let lower = entry_name.to_ascii_lowercase();
         let is_metadata = matches!(
             lower.as_str(),
