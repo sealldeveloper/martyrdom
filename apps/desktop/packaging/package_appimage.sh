@@ -7,8 +7,10 @@ appdir="$root/build/AppDir"
 mkdir -p "$appdir/usr/bin" "$appdir/usr/share"
 cp -a build/Martyrdom/bin/. "$appdir/usr/bin/"
 cp -a build/Martyrdom/share/. "$appdir/usr/share/"
-printf '#!/bin/sh\nexec "$(dirname "$0")/martyrdom-desktop" "$@"\n' > "$appdir/usr/bin/martyrdom"
-chmod +x "$appdir/usr/bin/martyrdom"
+# AppRun is a symlink to this desktop entry's executable. A relative symlink
+# keeps that chain rooted in usr/bin; a shell script using dirname($0) instead
+# sees AppRun at the AppDir root and tries to launch a nonexistent sibling.
+ln -sfn martyrdom-desktop "$appdir/usr/bin/martyrdom"
 packaging="$root/apps/desktop/packaging"
 curl --fail --location --retry 3 "https://github.com/linuxdeploy/linuxdeploy/releases/download/continuous/linuxdeploy-${arch}.AppImage" -o build/linuxdeploy.AppImage
 chmod +x build/linuxdeploy.AppImage
@@ -23,3 +25,9 @@ export OUTPUT="$root/dist/Martyrdom-1.0.0-linux-${arch}.AppImage"
 chmod +x "$OUTPUT"
 "$OUTPUT" --appimage-version
 file "$OUTPUT"
+# Verify the actual AppRun chain without requiring a graphical display.
+check_dir=$(mktemp -d "$root/build/appimage-check.XXXXXX")
+trap 'rm -rf -- "$check_dir"' EXIT
+(cd "$check_dir" && "$OUTPUT" --appimage-extract >/dev/null)
+test "$(readlink -f "$check_dir/squashfs-root/AppRun")" = \
+     "$check_dir/squashfs-root/usr/bin/martyrdom-desktop"
