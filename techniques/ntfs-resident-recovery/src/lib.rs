@@ -361,7 +361,12 @@ pub fn recover_path(path: &Path, limit: u64, cancelled: &AtomicBool) -> Result<S
     #[cfg(unix)]
     {
         use std::os::unix::fs::OpenOptionsExt;
-        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOATIME);
+        let flags = libc::O_NOFOLLOW | libc::O_NONBLOCK;
+        // O_NOATIME is Linux-specific; other Unix hosts must use a read-only
+        // or no-atime evidence mount when access-time preservation is required.
+        #[cfg(target_os = "linux")]
+        let flags = flags | libc::O_NOATIME;
+        options.custom_flags(flags);
     }
     let mut file = options
         .open(path)

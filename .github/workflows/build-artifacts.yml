@@ -69,9 +69,9 @@ jobs:
       - name: Windows native package build
         if: matrix.platform == 'windows'
         shell: pwsh
-        env:
-          RUSTFLAGS: '-Zcrate-attr=feature(windows_by_handle)'
-        run: python apps/desktop/scripts/ci_package.py '${{ matrix.platform }}' '${{ matrix.arch }}'
+        run: |
+          $env:RUSTC_WRAPPER = Join-Path $PWD 'apps/desktop/scripts/windows_rustc.cmd'
+          python apps/desktop/scripts/ci_package.py '${{ matrix.platform }}' '${{ matrix.arch }}'
       - name: Unix native package build
         if: matrix.platform != 'windows'
         shell: bash
