@@ -9,7 +9,7 @@ on:
       build_matrix:
         description: 'Native build matrix (JSON array)'
         required: true
-        default: '[{"platform":"linux","arch":"x86_64","runner":"ubuntu-24.04"},{"platform":"linux","arch":"aarch64","runner":"ubuntu-24.04-arm"},{"platform":"windows","arch":"x86_64","runner":"windows-2025"},{"platform":"windows","arch":"aarch64","runner":"windows-11-arm"},{"platform":"macos","arch":"x86_64","runner":"macos-15-intel"},{"platform":"macos","arch":"aarch64","runner":"macos-15"}]'
+        default: '[{"platform":"linux","arch":"x86_64","runner":"ubuntu-24.04"},{"platform":"linux","arch":"aarch64","runner":"ubuntu-24.04-arm"},{"platform":"windows","arch":"x86_64","runner":"windows-2025"},{"platform":"windows","arch":"aarch64","runner":"windows-11-arm"},{"platform":"macos","arch":"x86_64","runner":"macos-15-intel"},{"platform":"macos","arch":"aarch64","runner":"macos-26"}]'
 permissions:
   contents: read
   actions: read
