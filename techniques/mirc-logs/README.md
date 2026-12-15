@@ -8,7 +8,7 @@ read-only worker. It covers **one small fragment** of the pinned
 KAPE lists recursive Vista+ `Users/<user>/AppData/Roaming/mIRC/logs/` and XP
 `Documents and Settings/<user>/Application Data/mIRC/logs/` collection roots;
 it does not prescribe a filename, prove logs exist, or verify their authorship.
-This worker is not integrated with the native API or desktop and is default-off.
+The worker is integrated with the native API and desktop as a default-off technique. Linux NativeCore end-to-end ingestion with the compiled worker passed; native Windows execution remains unverified.
 
 The selector is a coarse `*.log` candidate filter. The worker itself demands
 an **exact per-user original source path ending in one direct-child `.log`**
@@ -39,7 +39,9 @@ bodies, credentials, formatting and chat text are not copied to artifacts,
 warnings or errors; provenance carries only a static redacted source label,
 parser identity and line number (the coordinator's input ID binds the file).
 The original source path can contain a private channel or username and is
-not copied to artifact output. A source path and plaintext header can be spoofed; neither is proof of a
+not copied to the worker's JSONL artifact; the coordinator retains it in
+authorized evidence metadata, while the desktop's mIRC projection hides it.
+A source path and plaintext header can be spoofed; neither is proof of a
 completed session, message delivery, entire conversation, or absence of
 deleted/trimmed history.
 Unsupported/custom timestamp formats, nonmatching first lines, non-ASCII
