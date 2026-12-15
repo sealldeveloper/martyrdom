@@ -57,11 +57,12 @@ impl Field {
         if matches!(row.artifact_type.as_str(),
             "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder"
                 | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle"
-                | "app.filezilla_server_config")
+                | "app.filezilla_server_config" | "cloud.google_drive_sync_log_event")
             || artifact_display::skype_classic_row(row) {
             match self {
                 Source | Domain | Parser | Version | DataSource | File | Id => return "",
-                Timestamp => return if row.artifact_type == "cloud.onedrive_odl_record"
+                Timestamp => return if matches!(row.artifact_type.as_str(),
+                    "cloud.onedrive_odl_record" | "cloud.google_drive_sync_log_event")
                     || artifact_display::skype_classic_row(row) {
                     cells[3]
                 } else {
@@ -131,7 +132,7 @@ impl Layout {
         for field in DEFAULTS.into_iter().chain(METADATA) {
             if matches!(kind, "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder"
                 | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle"
-                | "app.filezilla_server_config")
+                | "app.filezilla_server_config" | "cloud.google_drive_sync_log_event")
                 && matches!(field, Source | Domain | Parser | Version | DataSource | File | Id | Timestamp)
             {
                 continue;
@@ -466,6 +467,45 @@ mod tests {
             for field in [Display(0), Display(1), Display(2), Display(3)] {
                 assert!(!field.value(&row, &cells).contains("PRIVATE"));
             }
+        }
+    }
+
+    #[test]
+    fn legacy_drive_log_custom_columns_cannot_reveal_private_log_fields() {
+        const ID: &str = "org.martyrdom.cloud.google-drive-sync-log";
+        let row = ArtifactRecord {
+            id: "PRIVATE-ARTIFACT-ID".into(), case_id: "PRIVATE-CASE".into(),
+            data_source_id: "PRIVATE-SOURCE-ID".into(), file_id: Some("PRIVATE-FILE".into()),
+            artifact_type: "cloud.google_drive_sync_log_event".into(),
+            title: "PRIVATE-LOG-MESSAGE".into(), value: "PRIVATE-PASSWORD".into(),
+            source: "Users/PRIVATE-USER/AppData/Local/Google/Drive/user_default/sync_log.log".into(),
+            timestamp: Some("2018-03-01T12:48:14.224-08:00".into()),
+            domain: Some("PRIVATE-DOMAIN".into()),
+            parser_id: ID.into(), parser_version: "PRIVATE-VERSION".into(),
+            provenance: serde_json::json!({"parser":ID, "techniqueId":ID,
+                "source":"PRIVATE-PROVENANCE"}),
+            details: serde_json::json!({"category":"cloud", "sensitivity":"sensitive",
+                "attributes":{"level":"INFO", "code_filename":"sync_app.py",
+                    "code_line":361}}),
+        };
+        for mixed in [false, true] {
+            let cells = artifact_display::cells(&row, mixed);
+            assert_eq!(Title.value(&row, &cells), "Legacy Google Drive log event");
+            assert_eq!(Value.value(&row, &cells), "INFO");
+            assert_eq!(Type.value(&row, &cells), "cloud.google_drive_sync_log_event");
+            assert_eq!(Timestamp.value(&row, &cells), "2018-03-01T12:48:14.224-08:00");
+            for field in [Source, Domain, Parser, Version, DataSource, File, Id] {
+                assert_eq!(field.value(&row, &cells), "", "{field:?} mixed={mixed}");
+            }
+            for field in [Display(0), Display(1), Display(2), Display(3)] {
+                assert!(!field.value(&row, &cells).contains("PRIVATE"));
+            }
+        }
+        let mut forged = row;
+        forged.details["attributes"]["message"] = serde_json::json!("PRIVATE-LOG-BODY");
+        let cells = artifact_display::cells(&forged, false);
+        for field in [Value, Timestamp, Source, Domain, Parser, Version, DataSource, File, Id] {
+            assert_eq!(field.value(&forged, &cells), "", "{field:?}");
         }
     }
 

@@ -768,6 +768,68 @@ fn onedrive_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
     })
 }
 
+// The legacy Google Drive sync_log.log worker emits structural log events only.
+// An imported row can forge its parser, message and provenance: require the
+// worker's exact identity and attributes and independently validate every
+// field we choose to show. Other fields never participate in presentation.
+pub(crate) fn google_drive_sync_log_row(row: &ArtifactRecord) -> bool {
+    row.artifact_type == "cloud.google_drive_sync_log_event"
+}
+
+fn google_drive_log_filename(value: &str) -> Option<&str> {
+    (value.len() <= 80 && value.ends_with(".py") && !value.starts_with('.')
+        && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)))
+    .then_some(value)
+}
+
+fn google_drive_log_timestamp(value: &str) -> Option<&str> {
+    let parsed = chrono::DateTime::parse_from_rfc3339(value).ok()?;
+    use chrono::Datelike;
+    ((1970..=2100).contains(&parsed.year())
+        && parsed.to_rfc3339_opts(chrono::SecondsFormat::Millis, true) == value)
+    .then_some(value)
+}
+
+struct GoogleDriveLogFields<'a> {
+    level: &'static str,
+    filename: &'a str,
+    timestamp: &'a str,
+    code_line: u64,
+}
+
+fn google_drive_log_fields(row: &ArtifactRecord) -> Option<GoogleDriveLogFields<'_>> {
+    const ID: &str = "org.martyrdom.cloud.google-drive-sync-log";
+    if !google_drive_sync_log_row(row) || row.parser_id != ID
+        || row.provenance["parser"] != ID || row.provenance["techniqueId"] != ID
+        || row.details["category"] != "cloud" || row.details["sensitivity"] != "sensitive" {
+        return None;
+    }
+    let attrs = row.details["attributes"].as_object()?;
+    if attrs.len() != 3 || !attrs.contains_key("level")
+        || !attrs.contains_key("code_filename") || !attrs.contains_key("code_line") {
+        return None;
+    }
+    let level = match attrs["level"].as_str()? {
+        "DEBUG" => "DEBUG", "INFO" => "INFO", "WARNING" => "WARNING",
+        "WARN" => "WARN", "ERROR" => "ERROR", "FATAL" => "FATAL",
+        _ => return None,
+    };
+    let filename = google_drive_log_filename(attrs["code_filename"].as_str()?)?;
+    let code_line = attrs["code_line"].as_u64().filter(|n| (1..=1_000_000).contains(n))?;
+    let timestamp = row.timestamp.as_deref().and_then(google_drive_log_timestamp)?;
+    Some(GoogleDriveLogFields { level, filename, timestamp, code_line })
+}
+
+fn google_drive_log_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    google_drive_sync_log_row(row).then(|| {
+        if let Some(fields) = google_drive_log_fields(row) {
+            ["Legacy Google Drive log event", fields.level, fields.filename, fields.timestamp]
+        } else {
+            ["Legacy Google Drive log event", "", "", ""]
+        }
+    })
+}
+
 // Folder ID, label and path can identify people and locations. Never derive
 // display text from those fields, even if an imported record forges a benign
 // assessment or supplies new attributes. Only a known worker mode is shown.
@@ -948,6 +1010,9 @@ fn skype_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
 }
 
 fn projected_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    if let Some(cells) = google_drive_log_cells(row) {
+        return Some(cells);
+    }
     if let Some(cells) = filezilla_cells(row) {
         return Some(cells);
     }
@@ -1073,6 +1138,7 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
             ("Electron runtime", ""),
         ],
         "cloud.onedrive_odl_record" => schema("Evidence", "Code file", "Code function", "Timestamp"),
+        "cloud.google_drive_sync_log_event" => schema("Evidence", "Level", "Code file", "Timestamp"),
         "cloud.syncthing_configured_folder" => schema("Evidence", "Folder mode", "Assessment", "Private fields"),
         "chat.telegram_log_lifecycle" => schema("Event", "Device local clock (un-zoned)", "Clock basis", "Assessment"),
         "cloud.dropbox_sync_root" => schema("Local sync folder", "Account type", "Assessment", "Source"),
@@ -1320,6 +1386,13 @@ fn macos_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
 }
 
 pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
+    if let Some(values) = google_drive_log_cells(row) {
+        return if mixed {
+            [&row.artifact_type, values[0], "", values[3]]
+        } else {
+            values
+        };
+    }
     if let Some(values) = filezilla_cells(row) {
         return if mixed {
             [&row.artifact_type, values[0], "", ""]
@@ -1938,6 +2011,65 @@ fn telegram_lifecycle_projection_is_unzoned_and_never_falls_back_to_private_log_
         assert!(!source_line(ui, &row, true));
     });
     output.textures_delta.clear();
+}
+
+#[test]
+fn legacy_drive_sync_log_shows_only_verified_structural_fields() {
+    use serde_json::json;
+    const ID: &str = "org.martyrdom.cloud.google-drive-sync-log";
+    assert_eq!(columns("cloud.google_drive_sync_log_event"),
+        schema("Evidence", "Level", "Code file", "Timestamp"));
+    let mut row = ArtifactRecord {
+        id: "PRIVATE-ARTIFACT-ID".into(), case_id: "PRIVATE-CASE".into(),
+        data_source_id: "PRIVATE-SOURCE-ID".into(), file_id: Some("PRIVATE-FILE-ID".into()),
+        artifact_type: "cloud.google_drive_sync_log_event".into(),
+        title: "PRIVATE-LOG-MESSAGE".into(), value: "PRIVATE-PASSWORD".into(),
+        source: "Users/PRIVATE-USER/AppData/Local/Google/Drive/user_default/sync_log.log".into(),
+        timestamp: Some("2018-03-01T12:48:14.224-08:00".into()),
+        domain: Some("PRIVATE-DOMAIN".into()), parser_id: ID.into(),
+        parser_version: "PRIVATE-VERSION".into(),
+        provenance: json!({"parser":ID, "techniqueId":ID, "source":"PRIVATE-PATH",
+            "inputSourcePath":"PRIVATE-PROFILE", "lineNumber":1, "secret":"PRIVATE-TOKEN"}),
+        details: json!({"category":"cloud", "sensitivity":"sensitive", "attributes": {
+            "level":"INFO", "code_filename":"sync_app.py", "code_line":361
+        }, "unknown":"PRIVATE-RAW"}),
+    };
+    assert!(google_drive_sync_log_row(&row));
+    assert_eq!(cells(&row, false), ["Legacy Google Drive log event", "INFO",
+        "sync_app.py", "2018-03-01T12:48:14.224-08:00"]);
+    assert_eq!(cells(&row, true), ["cloud.google_drive_sync_log_event",
+        "Legacy Google Drive log event", "", "2018-03-01T12:48:14.224-08:00"]);
+    assert_eq!(table_title(&row), "Legacy Google Drive log event");
+    assert_eq!(table_value(&row), "INFO");
+    let summary = projected_summary(&row).unwrap().join("\n");
+    assert!(summary.contains("does not prove a completed sync"));
+    assert!(summary.contains("sync_app.py:361"));
+    for shown in [summary, redacted_record(&row)] {
+        for forbidden in ["PRIVATE", "pid=", "MainThread", "username",
+            "sync_log.log", "lineNumber", "secret"] {
+            assert!(!shown.contains(forbidden), "projection leaked {forbidden}: {shown}");
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        assert!(details(ui, &row, &mut RevealState::default()).is_none());
+        assert!(!source_line(ui, &row, true));
+    });
+    output.textures_delta.clear();
+    // Importing an extra private field or false worker identity suppresses
+    // *all* structural values, rather than selecting partial private text.
+    row.details["attributes"]["message"] = json!("PRIVATE-LOG-BODY");
+    assert_eq!(cells(&row, false), ["Legacy Google Drive log event", "", "", ""]);
+    assert!(!redacted_record(&row).contains("PRIVATE"));
+    row.details["attributes"].as_object_mut().unwrap().remove("message");
+    row.details["attributes"]["code_filename"] = json!("../../PRIVATE-PATH.py");
+    assert_eq!(cells(&row, false), ["Legacy Google Drive log event", "", "", ""]);
+    row.details["attributes"]["code_filename"] = json!("sync_app.py");
+    row.timestamp = Some("2018-03-01T12:48:14.224-08:00 PRIVATE-TOKEN".into());
+    assert_eq!(cells(&row, false), ["Legacy Google Drive log event", "", "", ""]);
+    row.timestamp = Some("2018-03-01T12:48:14.224-08:00".into());
+    row.parser_id = "PRIVATE-FORGED-PARSER".into();
+    assert_eq!(cells(&row, false), ["Legacy Google Drive log event", "", "", ""]);
 }
 
 #[test]
@@ -2737,6 +2869,20 @@ fn redacted_json(value: &Value, context: SensitiveContext<'_>, path: &mut Vec<St
 }
 
 fn projected_summary(row: &ArtifactRecord) -> Option<Vec<String>> {
+    if google_drive_sync_log_row(row) {
+        let mut lines = vec![
+            "Legacy Google Drive Backup and Sync structural log event; this does not prove a completed sync, transfer or sign-in.".to_owned(),
+            "Log message, continuation, PID, thread, profile and source path hidden.".to_owned(),
+        ];
+        if let Some(fields) = google_drive_log_fields(row) {
+            lines.push(format!("Offset-aware timestamp: {}", fields.timestamp));
+            lines.push(format!("Level: {}", fields.level));
+            lines.push(format!("Code location: {}:{}", fields.filename, fields.code_line));
+        } else {
+            lines.push("Unverified structural metadata; event fields hidden.".to_owned());
+        }
+        return Some(lines);
+    }
     if let Some([_, kind, protocol, _]) = filezilla_cells(row) {
         return Some(vec![
             "FileZilla saved server setting found offline; this does not prove a connection, sign-in, transfer or server availability.".to_owned(),
@@ -2888,7 +3034,7 @@ pub fn source_line(ui: &mut egui::Ui, row: &ArtifactRecord, can_open: bool) -> b
     if matches!(row.artifact_type.as_str(),
         "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder"
             | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle"
-            | "app.filezilla_server_config")
+            | "app.filezilla_server_config" | "cloud.google_drive_sync_log_event")
         || skype_classic_row(row) {
         return false;
     }

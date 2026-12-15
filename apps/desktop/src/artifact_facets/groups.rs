@@ -280,7 +280,8 @@ pub(super) fn classify(kind: &str, platforms: &[String]) -> (&'static str, &'sta
         }
         "email.message_headers" => (MAIL, "Headers-only metadata"),
         // ODL code events are log observations, not confirmed sync operations.
-        "cloud.onedrive_odl_record" => (FILES, "Cloud storage log events"),
+        "cloud.onedrive_odl_record" | "cloud.google_drive_sync_log_event" =>
+            (FILES, "Cloud storage log events"),
         "cloud.syncthing_configured_folder" => (FILES, "Cloud storage configuration"),
         "app.filezilla_server_config" => (APPLICATIONS, "Stored transfer settings"),
         "chat.telegram_log_lifecycle" => (MAIL, "Application lifecycle logs"),
@@ -470,6 +471,14 @@ fn onedrive_code_events_are_cloud_storage_logs_not_completed_sync() {
     assert_eq!(classify("cloud.dropbox_sync_event", &[]), (FILES, "Cloud sync events"));
     assert_ne!(classify("cloud.onedrive_odl_record", &[]), classify("cloud.dropbox_sync_event", &[]));
     assert_ne!(classify("cloud.onedrive_odl_record", &[]), classify("chat.message", &[]));
+}
+
+#[test]
+fn legacy_google_drive_log_is_structural_event_not_completed_sync() {
+    assert_eq!(classify("cloud.google_drive_sync_log_event", &["windows".into()]),
+        (FILES, "Cloud storage log events"));
+    assert_ne!(classify("cloud.google_drive_sync_log_event", &[]),
+        classify("cloud.dropbox_sync_event", &[]));
 }
 
 #[test]
