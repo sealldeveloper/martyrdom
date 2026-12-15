@@ -50,6 +50,14 @@ jobs:
           RUSTUP_TOOLCHAIN: stable
           BUILD_VERSION: ${{ inputs.version }}
         run: python apps/desktop/scripts/ci_package.py ${{ matrix.platform }} ${{ matrix.arch }}
+      - name: Exercise native Windows evidence readers
+        if: runner.os == 'Windows'
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          cargo test --locked --manifest-path techniques/dropbox-profile/Cargo.toml
+          cargo test --locked --manifest-path techniques/keepassxc-state/Cargo.toml
+          cargo test --locked --manifest-path techniques/teams-desktop-config/Cargo.toml
       - name: Create Linux AppImage
         if: runner.os == 'Linux'
         env:
