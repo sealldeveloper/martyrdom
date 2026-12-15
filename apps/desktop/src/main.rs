@@ -590,7 +590,8 @@ fn linked_artifact_source_label(artifact: &ArtifactRecord) -> &str {
                 | "cloud.syncthing_configured_folder"
                 | "security.keepass2_recent_vault"
                 | "chat.telegram_log_lifecycle"
-                | "cloud.google_drive_sync_log_event") {
+                | "cloud.google_drive_sync_log_event"
+                | "cloud.megasync_log_level") {
         "[source path hidden]"
     } else {
         artifact.source.as_str()
@@ -12274,7 +12275,8 @@ mod tests {
         };
         for kind in ["app.filezilla_server_config", "cloud.onedrive_odl_record",
             "cloud.syncthing_configured_folder", "security.keepass2_recent_vault",
-            "chat.telegram_log_lifecycle", "cloud.google_drive_sync_log_event"] {
+            "chat.telegram_log_lifecycle", "cloud.google_drive_sync_log_event",
+            "cloud.megasync_log_level"] {
             assert_eq!(linked_artifact_source_label(&make(kind)), "[source path hidden]", "{kind}");
         }
         let mut skype = make("chat.message");
