@@ -33,6 +33,14 @@
       "evidence": "dropbox-profile reads only bounded Local Dropbox info.json sync-root references and main-file instance*/sync_history.db events; a pinned 8192-byte historical Plaso database produced six UTC events. It never checks WAL completeness and does not parse KAPE host.db, host.dbx, tray-thumbnails.db, other instance databases or Windows Protect material. Native Windows execution still requires Windows CI validation."
     },
     {
+      "definition": "Targets/Apps/Keepass.tkape",
+      "definition_sha256": "feb782b9437a61ba561070a1b50ae98c8de854fc63aa5dea6f95ba4505df4961",
+      "technique_id": "org.martyrdom.password.keepass2-config",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom KeePass 2 configuration source and parser audit",
+      "evidence": "keepass2-config reads only complete user Roaming KeePass.config.xml and extracts bounded syntactically local MRU ConnectionInfo/Path database references, without opening them. It ignores unsupported relative, URL and network paths; does not read UserName, Password, keyfiles, vault contents, installed/global config or timestamps. Synthetic tests pass, but no real user fixture or native Windows runtime was validated."
+    },
+    {
       "definition": "Targets/Apps/KeepassXC.tkape",
       "definition_sha256": "bbe8cd2279a75833796e999cb7f51823184b7f5a7c5f01c0710c8f8643791960",
       "technique_id": "org.martyrdom.password.keepassxc-state",
