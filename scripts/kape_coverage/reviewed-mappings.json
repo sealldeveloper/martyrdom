@@ -31,6 +31,14 @@
       "scope": "partial",
       "reviewed_by": "Martyrdom source and fixture audit",
       "evidence": "dropbox-profile reads only bounded Local Dropbox info.json sync-root references and main-file instance*/sync_history.db events; a pinned 8192-byte historical Plaso database produced six UTC events. It never checks WAL completeness and does not parse KAPE host.db, host.dbx, tray-thumbnails.db, other instance databases or Windows Protect material. Native Windows execution still requires Windows CI validation."
+    },
+    {
+      "definition": "Targets/Apps/MicrosoftTeams.tkape",
+      "definition_sha256": "779d44c2e2af5a1679b31f213bd4cccef11fda3bb86087428d18296aba3aea5d",
+      "technique_id": "org.martyrdom.chat.teams-desktop-config",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom classic Teams source audit",
+      "evidence": "teams-desktop-config parses only bounded classic Windows Roaming Microsoft/Teams/desktop-config.json nonsecret preferences from the KAPE target. A published redacted shape plus synthetic tests validate supported fields; it does not infer execution or read IndexedDB, Local Storage, Chromium cache, new Teams Logs, chats or identities. Native Windows runtime needs CI validation."
     }
   ]
 }
