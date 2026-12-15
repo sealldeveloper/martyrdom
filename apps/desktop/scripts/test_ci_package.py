@@ -35,6 +35,11 @@ class DesktopBuildTests(unittest.TestCase):
             os.environ.update(MARTYRDOM_GUI_FAST='1', MARTYRDOM_GUI_CARGO_CACHE=str(root / 'cache'))
             exe = ci_package.build_gui('cargo', root, build, 'linux', 'x86_64')
             self.assertEqual(exe, root / 'cache/linux/x86_64/gui/release/martyrdom-desktop')
+            handshake = json.loads(probe.call_args.kwargs['input'])
+            self.assertEqual(handshake['method'], 'initialize')
+            self.assertEqual(handshake['params']['protocolVersion'], '2025-03-26')
+            self.assertIn('clientInfo', handshake['params'])
+            self.assertEqual(handshake['params']['capabilities'], {})
             self.assertEqual(run.call_args.args[0][1:4], ['rustc', '--locked', '--release'])
             self.assertEqual(run.call_args.args[0][-5:], [
                 '--', '-C', 'link-arg=-fuse-ld=lld', '-C', 'codegen-units=8',
