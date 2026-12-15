@@ -1063,6 +1063,18 @@ fn trusted_catalog_policy(
             "electron-chat-secrets",
             "martyrdom-electron-chat-secrets",
         ),
+        "org.martyrdom.transfer.filezilla-client" => (
+            "Inventories only allowlisted FileZilla client server configuration from exact offline Windows user XML paths. Saved settings do not prove a connection; credentials and raw XML are excluded. Native Windows build/runtime validation is pending.",
+            false,
+            "filezilla-client",
+            "martyrdom-filezilla-client",
+        ),
+        "org.martyrdom.cloud.google-drive-sync-log" => (
+            "Extracts bounded structural legacy Google Drive sync-log events from an offline Windows user profile. Does not read raw message text, prove a sync completed or support modern DriveFS. Native Windows build/runtime validation is pending.",
+            false,
+            "google-drive-sync-log",
+            "martyrdom-google-drive-sync-log",
+        ),
         "org.martyrdom.cloud.dropbox-profile" => (
             "Reads bounded Dropbox profile sync-root references and historical main-database sync events; does not follow paths, assess WAL completeness, decrypt databases, recover credentials or contact Dropbox.",
             false,
@@ -1133,7 +1145,9 @@ fn catalog_category(id: &str) -> &'static str {
         "org.martyrdom.password.vault-inventory"
         | "org.martyrdom.password.keepassxc-state"
         | "org.martyrdom.password.keepass2-config" => "Security",
-        "org.martyrdom.cloud.dropbox-profile"
+        "org.martyrdom.transfer.filezilla-client" => "File Transfer",
+        "org.martyrdom.cloud.google-drive-sync-log"
+        | "org.martyrdom.cloud.dropbox-profile"
         | "org.martyrdom.cloud.onedrive-odl"
         | "org.martyrdom.cloud.syncthing-config" => "Cloud Storage",
         id if id.starts_with("org.martyrdom.android.") => "Mobile",
@@ -1170,7 +1184,9 @@ fn technique_platform(id: &str) -> &'static str {
         | "org.martyrdom.cloud.syncthing-config"
         | "org.martyrdom.password.keepass2-config"
         | "org.martyrdom.chat.telegram-logs"
-        | "org.martyrdom.chat.skype-classic" => "windows",
+        | "org.martyrdom.chat.skype-classic"
+        | "org.martyrdom.transfer.filezilla-client"
+        | "org.martyrdom.cloud.google-drive-sync-log" => "windows",
         id if id.starts_with("org.martyrdom.linux.") => "linux",
         id if id.starts_with("org.martyrdom.macos.") => "macos",
         id if id.starts_with("org.martyrdom.android.") => "android",
@@ -2368,6 +2384,39 @@ mod tests {
         let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
         assert_eq!(lookalike.definitions.get(lookalike_id).unwrap().category, "Other");
         assert_eq!(technique_platform(lookalike_id), "unknown");
+    }
+
+    #[test]
+    fn filezilla_and_legacy_drive_catalogs_require_exact_identity() {
+        for (id, package, binary, category, qualifier) in [
+            ("org.martyrdom.transfer.filezilla-client", "filezilla-client", "martyrdom-filezilla-client", "File Transfer", "Saved settings do not prove a connection"),
+            ("org.martyrdom.cloud.google-drive-sync-log", "google-drive-sync-log", "martyrdom-google-drive-sync-log", "Cloud Storage", "modern DriveFS"),
+        ] {
+            let root = tempdir().unwrap();
+            write_manifest(root.path(), package, id, binary);
+            let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            let definition = catalog.definitions.get(id).unwrap();
+            assert_eq!(definition.category, category);
+            assert_eq!(technique_platform(id), "windows");
+            assert!(!definition.enabled_by_default);
+            assert!(definition.description.contains(qualifier));
+            assert_eq!(catalog.resolve_selection(Some(&[id.to_owned()]), "directory").unwrap().len(), 1);
+            fs::remove_dir_all(root.path().join(package)).unwrap();
+            for (subdir, program) in [
+                (format!("{package}-lookalike"), binary.to_string()),
+                (package.to_string(), format!("{binary}-lookalike")),
+            ] {
+                write_manifest(root.path(), &subdir, id, &program);
+                let fake = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+                assert!(fake.definitions.get(id).unwrap().description.contains("Explicit selection is required"));
+                fs::remove_dir_all(root.path().join(subdir)).unwrap();
+            }
+            let fake_id = format!("{id}-lookalike");
+            write_manifest(root.path(), package, &fake_id, binary);
+            let fake = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            assert_eq!(fake.definitions.get(&fake_id).unwrap().category, "Other");
+            assert_eq!(technique_platform(&fake_id), "unknown");
+        }
     }
 
     #[test]
