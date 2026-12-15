@@ -68,8 +68,12 @@ fn invalid(reason: &str) -> PluginError {
 fn disk_log_path(input: &InputMessage) -> bool {
     let path = crate::model::source_name(input);
     let mut parts = path.rsplit('/');
-    let Some(name) = parts.next() else { return false };
-    let Some(parent) = parts.next() else { return false };
+    let Some(name) = parts.next() else {
+        return false;
+    };
+    let Some(parent) = parts.next() else {
+        return false;
+    };
     parent.eq_ignore_ascii_case(".fseventsd")
         && !path.split('/').any(|part| matches!(part, "." | ".."))
         && name.len() == 16
@@ -80,19 +84,32 @@ fn disk_log_path(input: &InputMessage) -> bool {
 // API bitmask. These symbolic names come from the on-disk FSE constants;
 // unknown bits are explicitly retained in flags and unknown_flags_raw.
 const DISK_FLAGS: &[(u32, &str)] = &[
-    (0x0000_0001, "create_file"), (0x0000_0002, "delete"),
-    (0x0000_0004, "stat_changed"), (0x0000_0008, "rename"),
-    (0x0000_0010, "content_modified"), (0x0000_0020, "exchange"),
-    (0x0000_0040, "finder_info_changed"), (0x0000_0080, "create_dir"),
-    (0x0000_0100, "chown"), (0x0000_0200, "xattr_modified"),
-    (0x0000_0400, "xattr_removed"), (0x0000_0800, "docid_created"),
-    (0x0000_1000, "docid_changed"), (0x0000_2000, "unmount_pending"),
-    (0x0000_4000, "clone"), (0x0001_0000, "mode_clone"),
-    (0x0002_0000, "truncated_path"), (0x0004_0000, "remote_dir_event"),
-    (0x0008_0000, "mode_last_hlink"), (0x0010_0000, "mode_hlink"),
-    (0x0040_0000, "symbolic_link"), (0x0080_0000, "file"),
-    (0x0100_0000, "directory"), (0x0200_0000, "mount"),
-    (0x0400_0000, "unmount"), (0x2000_0000, "end_of_transaction"),
+    (0x0000_0001, "create_file"),
+    (0x0000_0002, "delete"),
+    (0x0000_0004, "stat_changed"),
+    (0x0000_0008, "rename"),
+    (0x0000_0010, "content_modified"),
+    (0x0000_0020, "exchange"),
+    (0x0000_0040, "finder_info_changed"),
+    (0x0000_0080, "create_dir"),
+    (0x0000_0100, "chown"),
+    (0x0000_0200, "xattr_modified"),
+    (0x0000_0400, "xattr_removed"),
+    (0x0000_0800, "docid_created"),
+    (0x0000_1000, "docid_changed"),
+    (0x0000_2000, "unmount_pending"),
+    (0x0000_4000, "clone"),
+    (0x0001_0000, "mode_clone"),
+    (0x0002_0000, "truncated_path"),
+    (0x0004_0000, "remote_dir_event"),
+    (0x0008_0000, "mode_last_hlink"),
+    (0x0010_0000, "mode_hlink"),
+    (0x0040_0000, "symbolic_link"),
+    (0x0080_0000, "file"),
+    (0x0100_0000, "directory"),
+    (0x0200_0000, "mount"),
+    (0x0400_0000, "unmount"),
+    (0x2000_0000, "end_of_transaction"),
 ];
 
 fn events(
@@ -200,9 +217,10 @@ fn events(
             );
             let flags = u32::from_le_bytes(fields[8..12].try_into().unwrap());
             attributes.insert("flags".into(), flags.into());
-            let names: Vec<_> = DISK_FLAGS.iter().filter_map(|&(bit, name)| {
-                (flags & bit != 0).then_some(name)
-            }).collect();
+            let names: Vec<_> = DISK_FLAGS
+                .iter()
+                .filter_map(|&(bit, name)| (flags & bit != 0).then_some(name))
+                .collect();
             attributes.insert("disk_flag_names".into(), json!(names));
             let known = DISK_FLAGS.iter().fold(0u32, |bits, (bit, _)| bits | bit);
             attributes.insert("unknown_flags_raw".into(), (flags & !known).into());

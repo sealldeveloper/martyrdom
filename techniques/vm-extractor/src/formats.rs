@@ -9,7 +9,8 @@ use quick_xml::{Reader, events::Event};
 use serde_json::json;
 
 use crate::model::{
-    ConfigDetails, DISK_PROBE_BYTES, DiskDetails, DiskReference, ParseConfig, PluginError, SnapshotDetails, Warning,
+    ConfigDetails, DISK_PROBE_BYTES, DiskDetails, DiskReference, ParseConfig, PluginError,
+    SnapshotDetails, Warning,
 };
 
 pub(crate) fn safe_relative_reference(raw: &str) -> Option<String> {
@@ -107,7 +108,10 @@ pub(crate) fn parse_vmx(
             _ => {}
         }
     }
-    details.snapshots = snapshots.into_values().filter(|item| item.name.is_some() || item.parent_id.is_some() || item.state_file.is_some()).collect();
+    details.snapshots = snapshots
+        .into_values()
+        .filter(|item| item.name.is_some() || item.parent_id.is_some() || item.state_file.is_some())
+        .collect();
     if details.references.is_empty() && details.name.is_none() && !snapshot_metadata {
         return Err(PluginError::MalformedConfig(
             "no recognized VMware VMX properties".into(),

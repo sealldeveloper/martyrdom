@@ -107,7 +107,10 @@ fn flags_preserve_unknown_bits_and_do_not_infer_a_timestamp_or_deletion() {
     let a = &sink.artifacts[0];
     assert_eq!(a.timestamp, None);
     assert_eq!(a.attributes["flags"], 0x8080_000au32);
-    assert_eq!(a.attributes["disk_flag_names"], json!(["delete", "rename", "file"]));
+    assert_eq!(
+        a.attributes["disk_flag_names"],
+        json!(["delete", "rename", "file"])
+    );
     assert_eq!(a.attributes["unknown_flags_raw"], 0x8000_0000u32);
     assert_eq!(a.attributes["page_header_unknown_raw"], 0x1234_5678u32);
     assert_eq!(a.attributes["dls3_extra_raw"], 42);
@@ -127,7 +130,11 @@ fn rejects_marker_and_nested_paths_before_parsing() {
     ] {
         let (_dir, input) = fixture(source);
         std::fs::write(&input.staged_path, page(1, &["valid"])).unwrap();
-        assert_eq!(error(&input, Default::default()), "UNSUPPORTED_INPUT", "{source}");
+        assert_eq!(
+            error(&input, Default::default()),
+            "UNSUPPORTED_INPUT",
+            "{source}"
+        );
     }
 }
 
@@ -158,8 +165,17 @@ fn rejects_damaged_pages_gzip_and_over_budget_expansion() {
     let mut sink = CollectingSink::default();
     let err = parse_input(&input, Default::default(), Default::default(), &mut sink).unwrap_err();
     assert_eq!(err.code(), "MALFORMED_EVIDENCE");
-    assert!(sink.artifacts.is_empty(), "gzip CRC must be checked before any member emits");
-    for bytes in [short, bad_crc, unterminated_path, page(4, &["test"]), b"1SLD".to_vec()] {
+    assert!(
+        sink.artifacts.is_empty(),
+        "gzip CRC must be checked before any member emits"
+    );
+    for bytes in [
+        short,
+        bad_crc,
+        unterminated_path,
+        page(4, &["test"]),
+        b"1SLD".to_vec(),
+    ] {
         std::fs::write(&input.staged_path, bytes).unwrap();
         assert_eq!(error(&input, Default::default()), "MALFORMED_EVIDENCE");
     }
