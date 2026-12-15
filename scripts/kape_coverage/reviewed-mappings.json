@@ -33,6 +33,14 @@
       "evidence": "dropbox-profile reads only bounded Local Dropbox info.json sync-root references and main-file instance*/sync_history.db events; a pinned 8192-byte historical Plaso database produced six UTC events. It never checks WAL completeness and does not parse KAPE host.db, host.dbx, tray-thumbnails.db, other instance databases or Windows Protect material. Native Windows execution still requires Windows CI validation."
     },
     {
+      "definition": "Targets/Apps/KeepassXC.tkape",
+      "definition_sha256": "bbe8cd2279a75833796e999cb7f51823184b7f5a7c5f01c0710c8f8643791960",
+      "technique_id": "org.martyrdom.password.keepassxc-state",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom KeePassXC source and parser audit",
+      "evidence": "keepassxc-state reads bounded default-profile KeePassXC INI files, emits a validated LastActiveDatabase path reference from local state and allowlisted recent-vault settings. It does not open vaults, read passwords or keyfiles, parse unverified Qt QStringList values, or prove a referenced vault exists. Windows reader compilation and runtime remain unverified on native Windows."
+    },
+    {
       "definition": "Targets/Apps/MicrosoftTeams.tkape",
       "definition_sha256": "779d44c2e2af5a1679b31f213bd4cccef11fda3bb86087428d18296aba3aea5d",
       "technique_id": "org.martyrdom.chat.teams-desktop-config",

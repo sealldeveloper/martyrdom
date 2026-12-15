@@ -32,10 +32,11 @@ lines, executable names, raw acquisition patterns, raw YAML, forensic data,
 credentials and configurations. The aggregate tree digest covers all 897
 sorted definition paths and their byte-level SHA-256 values. Git HEAD is
 recorded independently and does **not** establish that a checkout is clean;
-the content digest pins the actual bytes inventoried. No parser mappings are included in this snapshot; a separately reviewed
-**partial** Signal mapping is available in `reviewed-mappings.json`. At baseline
-`c0739b2` the existing opt-in Signal worker handles some logs and readable
-SQLite, but not stock encrypted Signal databases, `config.json` or attachments.
+the content digest pins the actual bytes inventoried. No parser mappings are included in this snapshot. The separate
+`reviewed-mappings.json` contains narrowly scoped overlaps for Signal, Slack,
+Dropbox, KeePassXC and classic Teams; no mapping claims full target coverage.
+Signal configuration inventory reports presence of selected fields, not their
+values or decryption of stock encrypted databases.
 
 ## Run
 
@@ -77,15 +78,17 @@ requires its byte-level hash, an existing technique ID, explicit `partial`
 scope, reviewer and evidence; stale hashes, absent manifests, module mappings
 and `full` coverage claims are refused. Reviewer and evidence strings are
 never copied into the report. `reviewed-mappings.json` contains explicitly partial, source-reviewed
-Signal profile/log, Slack workspace/log, Dropbox-profile/history and classic
-Teams settings overlaps; it does not change the pinned unreviewed snapshot or
-claim Signal decryption, Slack or Teams chat-store extraction, complete Dropbox
-history, or Windows runtime verification. The CLI
+Signal profile/log, Slack workspace/log, Dropbox-profile/history, KeePassXC
+recent-vault state and classic Teams settings overlaps; it does not change the
+pinned unreviewed snapshot or claim Signal decryption, Slack or Teams chat-store
+extraction, KeePassXC vault recovery, complete Dropbox history, or Windows
+runtime verification. The CLI
 checks explicit declarations and checksums but **cannot establish forensic
 coverage by itself**: manually
 inspect selectors, actual parser behavior and sample artifacts before writing
 such a mapping. A mapping is evidence of a reviewed partial overlap, not
-implementation of the complete KAPE target. No mappings are bundled.
+implementation of the complete KAPE target. The optional reviewed mapping
+file is bundled separately from the immutable upstream inventory.
 
 ```json
 {"mappings": [{
