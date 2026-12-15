@@ -746,6 +746,7 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
         "stego.indicator" => schema("File", "Indicator", "Confidence", "Source"),
         "app.slack_installation" => schema("Application", "Version", "Platform", "Source"),
         "app.slack_workspace" => schema("Workspace", "Domain", "Team ID", "Source"),
+        "app.signal_profile" => schema("Application", "Key fields", "Assessment", "Source"),
         "cloud.dropbox_sync_root" => schema("Local sync folder", "Account type", "Assessment", "Source"),
         "cloud.dropbox_sync_event" => schema("Local path", "Event", "Direction", "Time"),
         "app.log_event" => schema("Application", "Event", "Level", "Time"),
@@ -1070,6 +1071,14 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
                 field("name").unwrap_or("Slack workspace"),
                 field("domain").unwrap_or(""),
                 field("id").unwrap_or(""),
+            )
+        }
+        "app.signal_profile" => {
+            last = &row.source;
+            (
+                "Signal Desktop",
+                field("database_key_field_presence").unwrap_or("Unclassified"),
+                "Presence only",
             )
         }
         "cloud.dropbox_sync_root" => {
@@ -1470,6 +1479,24 @@ fn dropbox_sync_event_displays_bounded_event_fields_and_time() {
         }}),
     };
     assert_eq!(cells(&row, false), ["C:\\Users\\Example\\Dropbox\\file.txt", "edit", "upload", "2020-01-01T00:00:00Z"]);
+}
+
+#[test]
+fn signal_profile_row_never_displays_config_key_material() {
+    assert_eq!(columns("app.signal_profile"), schema("Application", "Key fields", "Assessment", "Source"));
+    let row = ArtifactRecord {
+        id: "id".into(), case_id: "case".into(), data_source_id: "source".into(),
+        file_id: None, artifact_type: "app.signal_profile".into(),
+        title: "Signal profile".into(), value: String::new(),
+        source: "Signal/config.json".into(), timestamp: None, domain: None,
+        parser_id: "test".into(), parser_version: "1".into(),
+        provenance: Value::Null,
+        details: serde_json::json!({"attributes": {
+            "database_key_field_presence": "encrypted_key_field_present",
+            "key": "TEST_KEY_MUST_NOT_APPEAR"
+        }}),
+    };
+    assert_eq!(cells(&row, false), ["Signal Desktop", "encrypted_key_field_present", "Presence only", "Signal/config.json"]);
 }
 
 #[test]
