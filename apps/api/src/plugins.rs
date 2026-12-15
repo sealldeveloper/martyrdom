@@ -1081,6 +1081,12 @@ fn trusted_catalog_policy(
             "keepassxc-state",
             "martyrdom-keepassxc-state",
         ),
+        "org.martyrdom.password.keepass2-config" => (
+            "Reads bounded offline Windows KeePass 2 user MRU local vault references only; a listed reference does not prove a vault was opened, and no vault contents or credentials are read. Native Windows build/runtime validation is pending.",
+            false,
+            "keepass2-config",
+            "martyrdom-keepass2-config",
+        ),
         _ => ("", false, "", ""),
     };
     let trusted_identity = package_name == expected_package && program == expected_program;
@@ -1111,7 +1117,8 @@ fn catalog_category(id: &str) -> &'static str {
         | "org.martyrdom.chat.teams-desktop-config"
         | "org.martyrdom.chat.electron-secrets" => "Communications",
         "org.martyrdom.password.vault-inventory"
-        | "org.martyrdom.password.keepassxc-state" => "Security",
+        | "org.martyrdom.password.keepassxc-state"
+        | "org.martyrdom.password.keepass2-config" => "Security",
         "org.martyrdom.cloud.dropbox-profile"
         | "org.martyrdom.cloud.onedrive-odl"
         | "org.martyrdom.cloud.syncthing-config" => "Cloud Storage",
@@ -1146,7 +1153,8 @@ fn technique_platform(id: &str) -> &'static str {
         "org.martyrdom.ntfs.resident-recovery"
         | "org.martyrdom.chat.teams-desktop-config"
         | "org.martyrdom.cloud.onedrive-odl"
-        | "org.martyrdom.cloud.syncthing-config" => "windows",
+        | "org.martyrdom.cloud.syncthing-config"
+        | "org.martyrdom.password.keepass2-config" => "windows",
         id if id.starts_with("org.martyrdom.linux.") => "linux",
         id if id.starts_with("org.martyrdom.macos.") => "macos",
         id if id.starts_with("org.martyrdom.android.") => "android",
@@ -2228,6 +2236,46 @@ mod tests {
         }
         let lookalike_id = "org.martyrdom.cloud.syncthing-config-lookalike";
         write_manifest(root.path(), "syncthing-config", lookalike_id, "martyrdom-syncthing-config");
+        let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = lookalike.definitions.get(lookalike_id).unwrap();
+        assert_eq!(definition.category, "Other");
+        assert_eq!(technique_platform(lookalike_id), "unknown");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("Explicit selection is required"));
+    }
+
+    #[test]
+    fn keepass2_config_catalog_requires_exact_identity_and_explicit_windows_selection() {
+        let root = tempdir().unwrap();
+        let id = "org.martyrdom.password.keepass2-config";
+        write_manifest(root.path(), "keepass2-config", id, "martyrdom-keepass2-config");
+        let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = catalog.definitions.get(id).unwrap();
+        assert_eq!(definition.category, "Security");
+        assert_eq!(technique_platform(id), "windows");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("MRU local vault references only"));
+        assert!(definition.description.contains("does not prove a vault was opened"));
+        assert!(definition.description.contains("no vault contents or credentials are read"));
+        assert!(definition.description.contains("Native Windows build/runtime validation is pending"));
+        assert!(!definition.description.contains("Explicit selection is required"));
+        assert!(catalog.resolve_selection(None, "disk-image").unwrap().is_empty());
+        assert_eq!(catalog.resolve_selection(Some(&[id.to_owned()]), "disk-image").unwrap().len(), 1);
+        fs::remove_dir_all(root.path().join("keepass2-config")).unwrap();
+
+        for (package, executable) in [
+            ("keepass2-config-lookalike", "martyrdom-keepass2-config"),
+            ("keepass2-config", "martyrdom-keepass2-config-lookalike"),
+        ] {
+            write_manifest(root.path(), package, id, executable);
+            let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            let definition = lookalike.definitions.get(id).unwrap();
+            assert!(!definition.enabled_by_default);
+            assert!(definition.description.contains("Explicit selection is required"));
+            fs::remove_dir_all(root.path().join(package)).unwrap();
+        }
+        let lookalike_id = "org.martyrdom.password.keepass2-config-lookalike";
+        write_manifest(root.path(), "keepass2-config", lookalike_id, "martyrdom-keepass2-config");
         let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
         let definition = lookalike.definitions.get(lookalike_id).unwrap();
         assert_eq!(definition.category, "Other");

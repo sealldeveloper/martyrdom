@@ -123,7 +123,7 @@ class WorkerBuildTests(unittest.TestCase):
         checkout = Path(__file__).resolve(strict=True).parents[3] / "techniques"
         items = builder.inventory(checkout)
         self.assertEqual(len(items), builder.EXPECTED_WORKERS)
-        self.assertEqual(builder.EXPECTED_WORKERS, 82)
+        self.assertEqual(builder.EXPECTED_WORKERS, 83)
         self.assertEqual(len({item["program"] for item in items}), len(items))
         identifiers = {item["id"] for item in items}
         self.assertEqual(len(identifiers), len(items))
@@ -136,6 +136,7 @@ class WorkerBuildTests(unittest.TestCase):
         self.assertEqual(programs["org.martyrdom.cloud.syncthing-config"], "martyrdom-syncthing-config")
         self.assertEqual(programs["org.martyrdom.chat.teams-desktop-config"], "martyrdom-teams-desktop-config")
         self.assertEqual(programs["org.martyrdom.password.keepassxc-state"], "martyrdom-keepassxc-state")
+        self.assertEqual(programs["org.martyrdom.password.keepass2-config"], "martyrdom-keepass2-config")
         self.assertNotIn("org.martyrdom.example.metadata", identifiers)
 
     def test_builds_locked_offline_explicit_native_target_and_hashed_output(self):
