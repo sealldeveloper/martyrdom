@@ -1,8 +1,20 @@
+<div align="center">
+
+<img src="apps/desktop/assets/martyrdom-icon.png" alt="Martyrdom logo" width="160">
+
 # Martyrdom
+
+A cross-platform, local-first digital-forensics workbench built in Rust.
+
+[Downloads](https://github.com/sealldeveloper/martyrdom/releases) · [Desktop guide](apps/desktop/README.md) · [License](LICENSE)
+
+</div>
 
 > note from author: this is a slop description for now. the app is entirely vibecoded but i hate autopsy, that is the purpose of this project enjoy.
 
-Martyrdom is a cross-platform, local-first digital-forensics workbench. The supported application is the native Rust desktop in [`apps/desktop`](apps/desktop); it embeds the coordinator from [`apps/api`](apps/api) and does not require a browser, WebView, Electron, or localhost service.
+## Overview
+
+The supported application is the native Rust desktop in [`apps/desktop`](apps/desktop); it embeds the coordinator from [`apps/api`](apps/api) and does not require a browser, WebView, Electron, or localhost service.
 
 > Use Martyrdom only with evidence and systems you are authorized to examine. Source evidence is treated as read-only; recovered credentials and decrypted derivatives are sensitive case material.
 
