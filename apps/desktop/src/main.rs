@@ -580,6 +580,23 @@ fn linked_artifacts_on_page<'a>(
         .filter(move |artifact| artifact.file_id.as_deref() == Some(file_id))
 }
 
+/// The linked-file button is a separate renderer from artifact tables and
+/// inspectors; never put private profile paths in its label or hover text.
+fn linked_artifact_source_label(artifact: &ArtifactRecord) -> &str {
+    if artifact_display::skype_classic_row(artifact)
+        || artifact_display::filezilla_client_row(artifact)
+        || matches!(artifact.artifact_type.as_str(),
+            "cloud.onedrive_odl_record"
+                | "cloud.syncthing_configured_folder"
+                | "security.keepass2_recent_vault"
+                | "chat.telegram_log_lifecycle"
+                | "cloud.google_drive_sync_log_event") {
+        "[source path hidden]"
+    } else {
+        artifact.source.as_str()
+    }
+}
+
 /// Reject a selection from another case/source before opening a bounded page.
 /// Catalog labels and type prefixes are never used as query filters.
 fn facet_navigation_query(
@@ -7334,11 +7351,7 @@ impl Desktop {
                                     artifact.id.clone(),
                                     artifact.artifact_type.clone(),
                                     artifact_display::table_title(artifact).to_owned(),
-                                    if artifact_display::skype_classic_row(artifact) {
-                                        "[source path hidden]".to_owned()
-                                    } else {
-                                        artifact.source.clone()
-                                    },
+                                    linked_artifact_source_label(artifact).to_owned(),
                                 )
                             })
                             .collect::<Vec<_>>();
@@ -11414,7 +11427,8 @@ mod tests {
         bounded_inspector_window, current_browser_route, current_hex_search,
         current_preferences_load, current_preview, deleted_navigation_page_matches,
         facet_navigation_query, hex_dump, hex_row, inspector_window_bytes,
-        linked_artifacts_on_page, match_page_offset, missing_release_catalog, next_content_offset,
+        linked_artifact_source_label, linked_artifacts_on_page, match_page_offset,
+        missing_release_catalog, next_content_offset,
         packaged_technique_root, preview_metadata_matches, preview_preflight,
         preview_preflight_for_file, read_bounded_package, safe_preview, same_source_catalog,
         use_packaged_catalog, write_new_package,
@@ -12246,6 +12260,28 @@ mod tests {
             0
         );
         // A page with no matching links is not evidence of an empty file-wide index.
+    }
+
+    #[test]
+    fn linked_artifact_buttons_hide_sensitive_profile_paths() {
+        let make = |kind: &str| ArtifactRecord {
+            id: "fixture".into(), case_id: "case".into(), data_source_id: "source".into(),
+            file_id: Some("file".into()), artifact_type: kind.into(), title: "title".into(),
+            value: String::new(), source: "Users/private-user/AppData/Roaming/secret".into(),
+            timestamp: None, domain: None, details: Default::default(),
+            parser_id: String::new(), parser_version: String::new(),
+            provenance: Default::default(),
+        };
+        for kind in ["app.filezilla_server_config", "cloud.onedrive_odl_record",
+            "cloud.syncthing_configured_folder", "security.keepass2_recent_vault",
+            "chat.telegram_log_lifecycle", "cloud.google_drive_sync_log_event"] {
+            assert_eq!(linked_artifact_source_label(&make(kind)), "[source path hidden]", "{kind}");
+        }
+        let mut skype = make("chat.message");
+        skype.parser_id = "org.martyrdom.chat.skype-classic".into();
+        assert_eq!(linked_artifact_source_label(&skype), "[source path hidden]");
+        assert_eq!(linked_artifact_source_label(&make("bookmark")),
+            "Users/private-user/AppData/Roaming/secret");
     }
 
     #[test]
