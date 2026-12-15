@@ -95,6 +95,14 @@
       "scope": "partial",
       "reviewed_by": "Martyrdom FileZilla source and XML worker audit",
       "evidence": "filezilla-client parses only bounded complete user Roaming FileZilla sitemanager.xml or recentservers.xml stored server settings: conservative host, port, protocol and source kind. No connection or transfer is inferred. Whole-document strict XML validation rejects entities, unsafe host forms and malformed nodes; credential, keyfile, account, bookmark, folder and site-name fields are not emitted. Synthetic tests pass; first-party SVN trunk is live rather than version-pinned, no app-authored fixture or native Windows runtime is verified. The target's other XML, SQLite and backups remain unparsed."
+    },
+    {
+      "definition": "Targets/Apps/GoogleDrive_Metadata.tkape",
+      "definition_sha256": "fe16dea88aaa3073b9347bce9c07ced50e55e67bc7779e7ab1fe3dd2728ff248",
+      "technique_id": "org.martyrdom.cloud.google-drive-sync-log",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom Plaso legacy sync-log fixture and bounded parser audit",
+      "evidence": "google-drive-sync-log selects only bounded complete legacy Windows Google/Drive/user_default/sync_log.log files, emitting offset-aware timestamps, allowlisted level and logging source-code basename/line. A hash-pinned 520262-byte Plaso fixture yielded 2190 structural events from 3452 lines; raw messages, continuations, PID, thread and source user path are excluded. It does not parse Google Drive snapshot.db, modern DriveFS, credentials, synced files or complete sync history and does not prove successful sync. Native Windows runtime remains unverified."
     }
   ]
 }

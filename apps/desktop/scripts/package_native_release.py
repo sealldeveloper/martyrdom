@@ -11,7 +11,7 @@ Contents/Resources/techniques and a minimal Contents/Info.plist.
 
 Only manifests and their named worker binaries are copied; no API/web server,
 source code, optional external backends, installer, signatures or dependencies.
-The staged resources are audited, not executed. Build all 86 worker binaries for
+The staged resources are audited, not executed. Build all 87 worker binaries for
 *the selected OS and architecture* beforehand. No cross-OS runtime claim is made.
 Source identities/content are checked across copying, but this command assumes
 trusted inputs and an output parent not concurrently writable by adversaries;
@@ -35,7 +35,7 @@ import tempfile
 
 import audit_release_resources as auditor
 
-EXPECTED_WORKERS = 86
+EXPECTED_WORKERS = 87
 GUI_NAME = "martyrdom-desktop"
 # These are never workers, even if a malformed catalog names one.
 FORBIDDEN_PROGRAMS = {"martyrdom-desktop", "martyrdom-api", "martyrdom-web"}
