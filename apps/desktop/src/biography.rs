@@ -278,6 +278,7 @@ mod tests {
             "cloud.dropbox_sync_root", "cloud.dropbox_sync_event",
             "app.teams_desktop_config", "chat.telegram_log_lifecycle",
             "app.filezilla_server_config", "cloud.google_drive_sync_log_event",
+            "cloud.megasync_log_level",
         ] {
             let artifact = forged_restricted_artifact(kind);
             for direct in [true, false] {
@@ -301,6 +302,26 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn megasync_biography_link_does_not_infer_log_year_or_show_source() {
+        let mut row = forged_restricted_artifact("cloud.megasync_log_level");
+        row.parser_id = "org.martyrdom.cloud.megasync-logs".into();
+        row.details["attributes"]["utc_clock"] = json!("02/29-23:59:59.999999");
+        row.details["attributes"]["message"] = json!("PRIVATE-SYNC-SUCCESS-LIE");
+        row.details["attributes"]["level"] = json!("WARN");
+        for direct in [true, false] {
+            let reason = if direct { "Indexed file reference" } else { "Path match only" };
+            let link = artifact_link(&row, reason, direct);
+            assert_eq!(link.time, None);
+            assert_eq!(link.record.as_deref(), Some(RESTRICTED_ARTIFACT_RECORD));
+            assert_eq!(link.label, "cloud.megasync_log_level · MEGAsync log level marker");
+            let shown = format!("{}\n{}\n{}", link.label, link.reference, link.record.unwrap());
+            for private in ["PRIVATE", "/Users/person/", "+09:30", "2026-04-03", "02/29-"] {
+                assert!(!shown.contains(private), "MEGAsync link exposed {private}");
+            }
+        }
+    }
+
     #[test]
     fn legacy_drive_log_biography_link_hides_message_and_offset_time() {
         let mut row = forged_restricted_artifact("cloud.google_drive_sync_log_event");
@@ -431,6 +452,7 @@ fn restricted_artifact_title(kind: &str) -> Option<&'static str> {
     match kind {
         "cloud.onedrive_odl_record" => Some("OneDrive log code event"),
         "cloud.google_drive_sync_log_event" => Some("Legacy Google Drive log event"),
+        "cloud.megasync_log_level" => Some("MEGAsync log level marker"),
         "cloud.syncthing_configured_folder" => Some("Syncthing folder declaration"),
         "security.keepass2_recent_vault" => Some("KeePass 2 recent vault reference"),
         "security.keepassxc_recent_vault" => Some("Last-active KeePassXC vault"),
@@ -538,12 +560,13 @@ pub fn run(core: &NativeCore, req: &Request) -> Result<History> {
             history.scanned[0] += 1;
             let direct =
                 a.file_id.as_ref() == Some(&file.id) && a.data_source_id == file.data_source_id;
-            // Private Skype messages, FileZilla settings and Drive log events
-            // carry arbitrary paths/imported fields, not correlation claims.
-            // Only the coordinator's direct file ID relationship is trusted.
+            // Private Skype messages, FileZilla settings, Drive and MEGAsync
+            // logs carry arbitrary paths/imported fields, not correlation
+            // claims. Only the coordinator's direct file ID is trusted.
             if !direct && (super::artifact_display::skype_classic_row(&a)
                 || super::artifact_display::filezilla_client_row(&a)
-                || super::artifact_display::google_drive_sync_log_row(&a)) {
+                || super::artifact_display::google_drive_sync_log_row(&a)
+                || super::artifact_display::megasync_log_row(&a)) {
                 continue;
             }
             let reason = if direct {

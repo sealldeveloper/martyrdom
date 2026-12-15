@@ -768,6 +768,59 @@ fn onedrive_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
     })
 }
 
+// The MEGAsync logger's UTC clock has no year or timezone instant. Validate
+// the partial clock independently of imported fields: do not synthesize a
+// timestamp, infer sync success, or copy a log message/source into any view.
+pub(crate) fn megasync_log_row(row: &ArtifactRecord) -> bool {
+    row.artifact_type == "cloud.megasync_log_level"
+}
+
+fn megasync_utc_clock(value: &str) -> Option<&str> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 21 || !bytes.iter().enumerate().all(|(i, b)| match i {
+        2 => *b == b'/', 5 => *b == b'-', 8 | 11 => *b == b':',
+        14 => *b == b'.', _ => b.is_ascii_digit(),
+    }) { return None; }
+    let number = |from, to| value[from..to].parse::<u8>().ok();
+    let max_day = match number(0, 2)? {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => 29, // No known year; do not invent leap-year status.
+        _ => return None,
+    };
+    ((1..=max_day).contains(&number(3, 5)?) && number(6, 8)? <= 23
+        && number(9, 11)? <= 59 && number(12, 14)? <= 59).then_some(value)
+}
+
+fn megasync_log_fields(row: &ArtifactRecord) -> Option<(&'static str, &str)> {
+    const ID: &str = "org.martyrdom.cloud.megasync-logs";
+    if !megasync_log_row(row) || row.parser_id != ID || row.provenance["parser"] != ID
+        || row.provenance["techniqueId"] != ID || row.details["category"] != "cloud"
+        || row.details["sensitivity"] != "sensitive" || row.timestamp.is_some() {
+        return None;
+    }
+    let attrs = row.details["attributes"].as_object()?;
+    if attrs.len() != 2 || !attrs.contains_key("level") || !attrs.contains_key("utc_clock") {
+        return None;
+    }
+    let level = match attrs["level"].as_str()? {
+        "CRIT" => "CRIT", "ERR" => "ERR", "WARN" => "WARN",
+        "INFO" => "INFO", "DBG" => "DBG", "DTL" => "DTL",
+        _ => return None,
+    };
+    Some((level, megasync_utc_clock(attrs["utc_clock"].as_str()?)?))
+}
+
+fn megasync_log_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    megasync_log_row(row).then(|| {
+        if let Some((level, clock)) = megasync_log_fields(row) {
+            ["MEGAsync log level marker", level, clock, "No year or sync outcome"]
+        } else {
+            ["MEGAsync log level marker", "", "", "Unverified log metadata"]
+        }
+    })
+}
+
 // The legacy Google Drive sync_log.log worker emits structural log events only.
 // An imported row can forge its parser, message and provenance: require the
 // worker's exact identity and attributes and independently validate every
@@ -1010,6 +1063,9 @@ fn skype_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
 }
 
 fn projected_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    if let Some(cells) = megasync_log_cells(row) {
+        return Some(cells);
+    }
     if let Some(cells) = google_drive_log_cells(row) {
         return Some(cells);
     }
@@ -1139,6 +1195,7 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
         ],
         "cloud.onedrive_odl_record" => schema("Evidence", "Code file", "Code function", "Timestamp"),
         "cloud.google_drive_sync_log_event" => schema("Evidence", "Level", "Code file", "Timestamp"),
+        "cloud.megasync_log_level" => schema("Evidence", "Level", "UTC clock (no year)", "Assessment"),
         "cloud.syncthing_configured_folder" => schema("Evidence", "Folder mode", "Assessment", "Private fields"),
         "chat.telegram_log_lifecycle" => schema("Event", "Device local clock (un-zoned)", "Clock basis", "Assessment"),
         "cloud.dropbox_sync_root" => schema("Local sync folder", "Account type", "Assessment", "Source"),
@@ -1386,6 +1443,13 @@ fn macos_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
 }
 
 pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
+    if let Some(values) = megasync_log_cells(row) {
+        return if mixed {
+            [&row.artifact_type, values[0], "", ""]
+        } else {
+            values
+        };
+    }
     if let Some(values) = google_drive_log_cells(row) {
         return if mixed {
             [&row.artifact_type, values[0], "", values[3]]
@@ -2011,6 +2075,67 @@ fn telegram_lifecycle_projection_is_unzoned_and_never_falls_back_to_private_log_
         assert!(!source_line(ui, &row, true));
     });
     output.textures_delta.clear();
+}
+
+#[test]
+fn megasync_log_uses_yearless_utc_clock_without_raw_or_inferred_instant() {
+    use serde_json::json;
+    const ID: &str = "org.martyrdom.cloud.megasync-logs";
+    assert_eq!(columns("cloud.megasync_log_level"),
+        schema("Evidence", "Level", "UTC clock (no year)", "Assessment"));
+    let mut row = ArtifactRecord {
+        id: "PRIVATE-ID".into(), case_id: "PRIVATE-CASE".into(),
+        data_source_id: "PRIVATE-SOURCE-ID".into(), file_id: Some("PRIVATE-FILE-ID".into()),
+        artifact_type: "cloud.megasync_log_level".into(),
+        title: "PRIVATE-LOG-BODY".into(), value: "PRIVATE-TOKEN".into(),
+        source: "Users/PRIVATE-USER/AppData/Local/Mega Limited/MEGAsync/logs/MEGAsync.log".into(),
+        timestamp: None, domain: Some("PRIVATE-DOMAIN".into()),
+        parser_id: ID.into(), parser_version: "PRIVATE-VERSION".into(),
+        provenance: json!({"parser":ID, "techniqueId":ID, "source":"PRIVATE-PATH",
+            "inputSourcePath":"PRIVATE-USER", "lineNumber":1, "byteOffset":20,
+            "thread":"PRIVATE-THREAD"}),
+        details: json!({"category":"cloud", "sensitivity":"sensitive", "attributes": {
+            "level":"WARN", "utc_clock":"02/29-23:59:59.999999"
+        }, "other":"PRIVATE-PASSWORD"}),
+    };
+    assert!(megasync_log_row(&row));
+    assert_eq!(cells(&row, false), ["MEGAsync log level marker", "WARN",
+        "02/29-23:59:59.999999", "No year or sync outcome"]);
+    assert_eq!(cells(&row, true), ["cloud.megasync_log_level",
+        "MEGAsync log level marker", "", ""]);
+    assert_eq!(table_title(&row), "MEGAsync log level marker");
+    assert_eq!(table_value(&row), "WARN");
+    for shown in [projected_summary(&row).unwrap().join("\n"), redacted_record(&row)] {
+        assert!(shown.contains("no year") || shown.contains("No year"));
+        for forbidden in ["PRIVATE", "MEGAsync.log", "lineNumber", "byteOffset",
+            "02/29/2024", "2024-02-29"] {
+            assert!(!shown.contains(forbidden), "MEGAsync projection leaked {forbidden}: {shown}");
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        assert!(details(ui, &row, &mut RevealState::default()).is_none());
+        assert!(!source_line(ui, &row, true));
+    });
+    output.textures_delta.clear();
+    for level in ["CRIT", "ERR", "WARN", "INFO", "DBG", "DTL"] {
+        row.details["attributes"]["level"] = json!(level);
+        assert_eq!(cells(&row, false)[1], level);
+    }
+    for bad in ["02/30-23:59:59.999999", "13/01-12:00:00.000000",
+        "02/29-24:00:00.000000", "02/29-12:60:00.000000",
+        "02/29-12:00:60.000000", "02/29-12:00:00.000000 PRIVATE"] {
+        row.details["attributes"]["utc_clock"] = json!(bad);
+        assert_eq!(cells(&row, false), ["MEGAsync log level marker", "", "", "Unverified log metadata"]);
+        assert!(!redacted_record(&row).contains(bad));
+    }
+    row.details["attributes"]["utc_clock"] = json!("02/29-23:59:59.999999");
+    row.details["attributes"]["message"] = json!("PRIVATE-BODY");
+    assert_eq!(cells(&row, false)[1], "");
+    row.details["attributes"].as_object_mut().unwrap().remove("message");
+    row.timestamp = Some("2024-02-29T23:59:59Z".into());
+    assert_eq!(cells(&row, false)[1], "");
+    assert!(!redacted_record(&row).contains("2024"));
 }
 
 #[test]
@@ -2869,6 +2994,19 @@ fn redacted_json(value: &Value, context: SensitiveContext<'_>, path: &mut Vec<St
 }
 
 fn projected_summary(row: &ArtifactRecord) -> Option<Vec<String>> {
+    if megasync_log_row(row) {
+        let mut lines = vec![
+            "MEGAsync structural log-level marker only; not proof of completed sync, transfer, sign-in or file activity.".to_owned(),
+            "UTC device clock has no year; no timeline instant is inferred. Log body, thread, source and private fields hidden.".to_owned(),
+        ];
+        if let Some((level, clock)) = megasync_log_fields(row) {
+            lines.push(format!("Level: {level}"));
+            lines.push(format!("Yearless UTC clock: {clock}"));
+        } else {
+            lines.push("Unverified log metadata; clock and level hidden.".to_owned());
+        }
+        return Some(lines);
+    }
     if google_drive_sync_log_row(row) {
         let mut lines = vec![
             "Legacy Google Drive Backup and Sync structural log event; this does not prove a completed sync, transfer or sign-in.".to_owned(),
@@ -3034,7 +3172,8 @@ pub fn source_line(ui: &mut egui::Ui, row: &ArtifactRecord, can_open: bool) -> b
     if matches!(row.artifact_type.as_str(),
         "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder"
             | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle"
-            | "app.filezilla_server_config" | "cloud.google_drive_sync_log_event")
+            | "app.filezilla_server_config" | "cloud.google_drive_sync_log_event"
+            | "cloud.megasync_log_level")
         || skype_classic_row(row) {
         return false;
     }

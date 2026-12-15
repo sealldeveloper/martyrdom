@@ -57,7 +57,8 @@ impl Field {
         if matches!(row.artifact_type.as_str(),
             "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder"
                 | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle"
-                | "app.filezilla_server_config" | "cloud.google_drive_sync_log_event")
+                | "app.filezilla_server_config" | "cloud.google_drive_sync_log_event"
+                | "cloud.megasync_log_level")
             || artifact_display::skype_classic_row(row) {
             match self {
                 Source | Domain | Parser | Version | DataSource | File | Id => return "",
@@ -132,7 +133,8 @@ impl Layout {
         for field in DEFAULTS.into_iter().chain(METADATA) {
             if matches!(kind, "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder"
                 | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle"
-                | "app.filezilla_server_config" | "cloud.google_drive_sync_log_event")
+                | "app.filezilla_server_config" | "cloud.google_drive_sync_log_event"
+                | "cloud.megasync_log_level")
                 && matches!(field, Source | Domain | Parser | Version | DataSource | File | Id | Timestamp)
             {
                 continue;
@@ -468,6 +470,44 @@ mod tests {
                 assert!(!field.value(&row, &cells).contains("PRIVATE"));
             }
         }
+    }
+
+    #[test]
+    fn megasync_saved_metadata_never_creates_a_forged_year_or_raw_message() {
+        const ID: &str = "org.martyrdom.cloud.megasync-logs";
+        let row = ArtifactRecord {
+            id: "PRIVATE-ID".into(), case_id: "PRIVATE-CASE".into(),
+            data_source_id: "PRIVATE-SOURCE".into(), file_id: Some("PRIVATE-FILE".into()),
+            artifact_type: "cloud.megasync_log_level".into(), title: "PRIVATE-MESSAGE".into(),
+            value: "PRIVATE-PASSWORD".into(),
+            source: "Users/PRIVATE-USER/AppData/Local/Mega Limited/MEGAsync/logs/MEGAsync.log".into(),
+            timestamp: Some("2024-03-01T12:00:00Z".into()),
+            domain: Some("PRIVATE-DOMAIN".into()), parser_id: ID.into(),
+            parser_version: "PRIVATE-VERSION".into(),
+            provenance: serde_json::json!({"parser":ID, "techniqueId":ID,
+                "source":"PRIVATE-PROVENANCE"}),
+            details: serde_json::json!({"category":"cloud", "sensitivity":"sensitive",
+                "attributes":{"level":"WARN", "utc_clock":"03/01-12:00:00.000001"}}),
+        };
+        for mixed in [false, true] {
+            let cells = artifact_display::cells(&row, mixed);
+            assert_eq!(Title.value(&row, &cells), "MEGAsync log level marker");
+            assert_eq!(Value.value(&row, &cells), "");
+            assert_eq!(Type.value(&row, &cells), "cloud.megasync_log_level");
+            for field in [Source, Timestamp, Domain, Parser, Version, DataSource, File, Id] {
+                assert_eq!(field.value(&row, &cells), "", "{field:?} mixed={mixed}");
+            }
+            for field in [Display(0), Display(1), Display(2), Display(3)] {
+                assert!(!field.value(&row, &cells).contains("PRIVATE"));
+                assert!(!field.value(&row, &cells).contains("2024"));
+            }
+        }
+        let mut valid = row;
+        valid.timestamp = None;
+        let cells = artifact_display::cells(&valid, false);
+        assert_eq!(Value.value(&valid, &cells), "WARN");
+        assert_eq!(cells[2], "03/01-12:00:00.000001");
+        assert_eq!(Timestamp.value(&valid, &cells), "");
     }
 
     #[test]
