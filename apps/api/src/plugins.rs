@@ -1057,6 +1057,12 @@ fn trusted_catalog_policy(
             "dropbox-profile",
             "martyrdom-dropbox-profile",
         ),
+        "org.martyrdom.cloud.onedrive-odl" => (
+            "Extracts only OneDrive ODL structural timestamp and code-location events from offline Windows logs; these do not establish sync completion. Native Windows build/runtime validation is pending.",
+            false,
+            "onedrive-odl",
+            "martyrdom-onedrive-odl",
+        ),
         "org.martyrdom.password.vault-inventory" => (
             "Identifies supported KeePass and Password Safe headers and explicitly labeled password-store candidates without extracting credentials or attempting decryption.",
             false,
@@ -1100,7 +1106,8 @@ fn catalog_category(id: &str) -> &'static str {
         | "org.martyrdom.chat.electron-secrets" => "Communications",
         "org.martyrdom.password.vault-inventory"
         | "org.martyrdom.password.keepassxc-state" => "Security",
-        "org.martyrdom.cloud.dropbox-profile" => "Cloud Storage",
+        "org.martyrdom.cloud.dropbox-profile"
+        | "org.martyrdom.cloud.onedrive-odl" => "Cloud Storage",
         id if id.starts_with("org.martyrdom.android.") => "Mobile",
         "org.martyrdom.ios.ileapp" => "Mobile",
         "org.martyrdom.dji.drone" | "org.martyrdom.gpx.analyzer" => "Geolocation",
@@ -1130,7 +1137,8 @@ fn technique_platform(id: &str) -> &'static str {
     match id {
         id if id.starts_with("org.martyrdom.windows.") => "windows",
         "org.martyrdom.ntfs.resident-recovery"
-        | "org.martyrdom.chat.teams-desktop-config" => "windows",
+        | "org.martyrdom.chat.teams-desktop-config"
+        | "org.martyrdom.cloud.onedrive-odl" => "windows",
         id if id.starts_with("org.martyrdom.linux.") => "linux",
         id if id.starts_with("org.martyrdom.macos.") => "macos",
         id if id.starts_with("org.martyrdom.android.") => "android",
@@ -2140,6 +2148,45 @@ mod tests {
         write_manifest(root.path(), "lookalike", id, "martyrdom-teams-desktop-config");
         let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
         assert!(lookalike.definitions.get(id).unwrap().description.contains("Explicit selection is required"));
+    }
+
+    #[test]
+    fn onedrive_odl_catalog_requires_exact_identity_and_explicit_windows_selection() {
+        let root = tempdir().unwrap();
+        let id = "org.martyrdom.cloud.onedrive-odl";
+        write_manifest(root.path(), "onedrive-odl", id, "martyrdom-onedrive-odl");
+        let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = catalog.definitions.get(id).unwrap();
+        assert_eq!(definition.category, "Cloud Storage");
+        assert_eq!(technique_platform(id), "windows");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("structural timestamp and code-location events"));
+        assert!(definition.description.contains("do not establish sync completion"));
+        assert!(definition.description.contains("Native Windows build/runtime validation is pending"));
+        assert!(!definition.description.contains("Explicit selection is required"));
+        assert!(catalog.resolve_selection(None, "disk-image").unwrap().is_empty());
+        assert_eq!(catalog.resolve_selection(Some(&[id.to_owned()]), "disk-image").unwrap().len(), 1);
+        fs::remove_dir_all(root.path().join("onedrive-odl")).unwrap();
+
+        for (package, executable) in [
+            ("onedrive-odl-lookalike", "martyrdom-onedrive-odl"),
+            ("onedrive-odl", "martyrdom-onedrive-odl-lookalike"),
+        ] {
+            write_manifest(root.path(), package, id, executable);
+            let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            let definition = lookalike.definitions.get(id).unwrap();
+            assert!(!definition.enabled_by_default);
+            assert!(definition.description.contains("Explicit selection is required"));
+            fs::remove_dir_all(root.path().join(package)).unwrap();
+        }
+        let lookalike_id = "org.martyrdom.cloud.onedrive-odl-lookalike";
+        write_manifest(root.path(), "onedrive-odl", lookalike_id, "martyrdom-onedrive-odl");
+        let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = lookalike.definitions.get(lookalike_id).unwrap();
+        assert_eq!(definition.category, "Other");
+        assert_eq!(technique_platform(lookalike_id), "unknown");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("Explicit selection is required"));
     }
 
     #[test]
