@@ -1,4 +1,5 @@
 use std::{
+    collections::BTreeMap,
     fs::File,
     io::{Read, Seek, SeekFrom},
     path::Path,
@@ -8,7 +9,7 @@ use quick_xml::{Reader, events::Event};
 use serde_json::json;
 
 use crate::model::{
-    ConfigDetails, DISK_PROBE_BYTES, DiskDetails, DiskReference, ParseConfig, PluginError, Warning,
+    ConfigDetails, DISK_PROBE_BYTES, DiskDetails, DiskReference, ParseConfig, PluginError, SnapshotDetails, Warning,
 };
 
 pub(crate) fn safe_relative_reference(raw: &str) -> Option<String> {
@@ -50,6 +51,7 @@ pub(crate) fn parse_vmx(
         },
         ..Default::default()
     };
+    let mut snapshots: BTreeMap<String, SnapshotDetails> = BTreeMap::new();
     for (index, line) in text.lines().enumerate() {
         let line = line.trim();
         if line.is_empty() || line.starts_with('#') {
@@ -60,6 +62,26 @@ pub(crate) fn parse_vmx(
         };
         let key = raw_key.trim();
         let value = unquote(raw_value.trim());
+        if snapshot_metadata {
+            if let Some((id, field)) = snapshot_field(key) {
+                if value.len() <= 2048 && !value.chars().any(char::is_control) {
+                    if !snapshots.contains_key(id) && snapshots.len() >= config.max_references {
+                        return Err(PluginError::ReferenceLimit(config.max_references));
+                    }
+                    let record = snapshots.entry(id.to_string()).or_insert_with(|| SnapshotDetails {
+                        snapshot_id: id.to_string(),
+                        locator: json!({"snapshot_index":id,"first_field_line":index + 1,"first_field_key":key}),
+                        ..Default::default()
+                    });
+                    match field {
+                        "displayname" => record.name = Some(value.into()),
+                        "parent" => record.parent_id = Some(value.into()),
+                        "filename" => record.state_file = Some(value.into()),
+                        _ => {}
+                    }
+                }
+            }
+        }
         match key.to_ascii_lowercase().as_str() {
             "displayname" => details.name = Some(value.to_string()),
             "guestos" => details.guest_os = Some(value.to_string()),
@@ -85,12 +107,28 @@ pub(crate) fn parse_vmx(
             _ => {}
         }
     }
+    details.snapshots = snapshots.into_values().filter(|item| item.name.is_some() || item.parent_id.is_some() || item.state_file.is_some()).collect();
     if details.references.is_empty() && details.name.is_none() && !snapshot_metadata {
         return Err(PluginError::MalformedConfig(
             "no recognized VMware VMX properties".into(),
         ));
     }
     Ok(details)
+}
+
+fn snapshot_field(key: &str) -> Option<(&str, &str)> {
+    let key = key.strip_prefix("snapshot")?;
+    let (index, field) = key.split_once('.')?;
+    if index.is_empty() || index.len() > 16 || !index.bytes().all(|byte| byte.is_ascii_digit()) {
+        return None;
+    }
+    let field = match field {
+        "displayName" | "displayname" => "displayname",
+        "parent" => "parent",
+        "filename" => "filename",
+        _ => return None,
+    };
+    Some((index, field))
 }
 
 fn is_vmware_disk_key(key: &str, value: &str) -> bool {
