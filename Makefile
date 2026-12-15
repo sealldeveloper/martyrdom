@@ -25,6 +25,13 @@ build-desktop-lld build-desktop-debug-lld:
 	cd apps/desktop && cargo rustc --locked $(if $(filter build-desktop-lld,$@),--release) --bin martyrdom-desktop -- -C link-arg=-fuse-ld=lld
 
 DESKTOP_PARALLEL_API ?= 0
+.PHONY: build-desktop-version test-desktop-version
+test-desktop-version:
+	cd apps/desktop/scripts && TEST_CACHED_LAUNCHER=1 CARGO_NET_OFFLINE=true python3 -B -m unittest test_build_cached_version test_benchmark_versions
+
+build-desktop-version:
+	python3 -B apps/desktop/scripts/build_cached_version.py $${BUILD_VERSION:+--version "$$BUILD_VERSION"}
+
 .PHONY: build-desktop-fast build-desktop-parallel
 build-desktop-fast build-desktop-parallel:
 	cd apps/desktop && cargo $(if $(filter 1,$(DESKTOP_PARALLEL_API)),--config profile.release.package.martyrdom-api.codegen-units=8) rustc --release --locked --bin martyrdom-desktop -- $(if $(filter build-desktop-fast,$@),-C link-arg=-fuse-ld=lld) -C codegen-units=8

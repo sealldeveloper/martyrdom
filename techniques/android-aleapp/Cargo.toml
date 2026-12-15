@@ -2,7 +2,7 @@
 name = "martyrdom-android-aleapp"
 version = "0.1.0"
 edition = "2024"
-license = "Apache-2.0"
+license = "GPL-3.0-only"
 description = "Bounded external ALEAPP Android forensic adapter for Martyrdom"
 publish = false
 

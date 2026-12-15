@@ -1,4 +1,5 @@
 """Build a versioned native distribution in a disposable Actions checkout."""
+from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
@@ -7,6 +8,8 @@ import re
 import shutil
 import subprocess
 import sys
+import tarfile
+import tempfile
 import time
 import tomllib
 
@@ -59,13 +62,15 @@ def verify_bitlocker_runtime(binary_dir):
         raise RuntimeError('Packaged TSK worker could not load the bundled read-only BitLocker bridge')
 
 
-def stage_linux_bitlocker_runtime(root, build, bundle, binary_dir, cargo):
+def stage_linux_bitlocker_runtime(root, build, bundle, binary_dir, cargo, *, cargo_target=None):
     """Build and stage the Linux-only reviewed TSK/libbde runtime and launcher."""
     bridge_source = root / 'native/tsk-bridge'
     worker_manifest = root / 'crates/martyrdom-tsk-worker/Cargo.toml'
     vendor_prefix = build / 'tsk-vendor'
     bridge_build = build / 'tsk-bridge'
-    worker_target = build / 'tsk-worker'
+    # The GUI has already finished. Cargo can reuse matching release dependencies
+    # without concurrent target writers; differing features/versions rebuild normally.
+    worker_target = cargo_target if cargo_target is not None else build / 'tsk-worker'
     build_environment = {
         **os.environ,
         'MARTYRDOM_VENDOR_PREFIX': str(vendor_prefix),
@@ -115,6 +120,23 @@ exec "$binary_dir/martyrdom-tsk-worker-real" "$@"
     verify_bitlocker_runtime(binary_dir)
 
 
+def stage_project_license(root, bundle, platform):
+    resources = bundle / {'linux': 'share/martyrdom', 'windows': '.',
+                          'macos': 'Contents/Resources'}[platform]
+    resources.mkdir(parents=True, exist_ok=True)
+    shutil.copy2(root / 'LICENSE', resources / 'LICENSE.txt')
+    commit = os.environ.get('GITHUB_SHA', '')
+    source = 'https://github.com/sealldeveloper/martyrdom'
+    if re.fullmatch(r'(?:[0-9a-f]{40}|[0-9a-f]{64})', commit):
+        source += '/tree/' + commit
+    (resources / 'SOURCE.txt').write_text(
+        'Martyrdom project source and build scripts:\n' + source + '\n\n'
+        'Copyright 2026 sealldeveloper. GPL-3.0-only; see LICENSE.txt.\n'
+        'This software is distributed without warranty.\n'
+        'Third-party components retain their own licenses; see bundled notices.\n',
+        encoding='utf-8', newline='\n')
+
+
 def verify_volatility(binary_dir, platform):
     """Exercise the packaged worker, not an engine on the build runner's PATH."""
     suffix = '.exe' if platform == 'windows' else ''
@@ -131,23 +153,78 @@ def verify_volatility(binary_dir, platform):
         raise RuntimeError('Worker could not start the bundled offline Volatility 3 engine')
 
 
+def report_gui_timings(target):
+    # Cargo's HTML data format is not stable. Diagnostics must never gate a release.
+    try:
+        html = (target / 'cargo-timings/cargo-timing.html').read_text(encoding='utf-8')
+        units, _ = json.JSONDecoder().raw_decode(html.split('const UNIT_DATA = ', 1)[1])
+        active = [unit for unit in units if unit['duration'] > 0]
+        print('GUI Cargo units with nonzero time:', len(active), '/', len(units))
+        # Overlapping dependency durations cannot be added to estimate how
+        # much wall time a warmer cache could save. Isolate the final bin.
+        # Cargo has emitted both name-first and kind-first target descriptions.
+        name = packaging.GUI_NAME
+        targets = {f'{name} "bin"', f'bin "{name}"'}
+        for binary in active:
+            if binary['name'] == name and str(binary.get('target', '')).strip() in targets:
+                start = binary.get('start')
+                if start is not None and all('start' in item for item in active):
+                    other_end = max((item['start'] + item['duration'] for item in active
+                                     if item is not binary), default=0)
+                    tail = max(0, start + binary['duration'] - max(start, other_end))
+                    print(f'GUI binary: started at {start:.2f}s; final non-overlapping time {tail:.2f}s')
+                break
+        for unit in sorted(active, key=lambda item: -item['duration'])[:8]:
+            # Cargo currently reports mode="todo" even for completed units.
+            target = str(unit.get('target', '')).strip() or 'compile'
+            print(f"GUI Cargo: {unit['name']} ({target}) {unit['duration']:.2f}s")
+    except (OSError, ValueError, TypeError, KeyError, IndexError, AttributeError, OverflowError):
+        print('GUI Cargo timing breakdown unavailable')
+
+
+def gui_job_limit(platform):
+    jobs = os.environ.get('CARGO_BUILD_JOBS', 'auto')
+    if (platform == 'linux' and jobs == '3' and os.environ.get('MARTYRDOM_GUI_FAST') == '1'
+            and os.environ.get('GITHUB_ACTIONS') == 'true' and os.environ.get('MARTYRDOM_GUI_CARGO_CACHE')
+            and os.environ.get('GUI_FOUR_JOBS') == '1' and os.environ.get('DESKTOP_CACHE_STATUS') == 'exact'):
+        return '4'
+    return jobs
+
+
+def gui_target_dir(build, platform, arch):
+    cache = os.environ.get('MARTYRDOM_GUI_CARGO_CACHE')
+    if not cache:
+        return build / 'gui'
+    if not Path(cache).is_absolute():
+        raise ValueError('MARTYRDOM_GUI_CARGO_CACHE must be an absolute path')
+    return Path(cache) / platform / arch / 'gui'
+
+
 def build_gui(cargo, desktop, build, platform, arch):
     # Reuse only Cargo intermediates, never an already-staged release bundle.
     # Cargo still checks locked dependencies and source freshness every time.
-    target_dir = build / 'gui'
+    target_dir = gui_target_dir(build, platform, arch)
     cache = os.environ.get('MARTYRDOM_GUI_CARGO_CACHE')
-    if cache:
-        if not Path(cache).is_absolute():
-            raise ValueError('MARTYRDOM_GUI_CARGO_CACHE must be an absolute path')
-        target_dir = Path(cache) / platform / arch / 'gui'
     fast = platform == 'linux' and os.environ.get('MARTYRDOM_GUI_FAST') == '1'
     command = [cargo, 'rustc' if fast else 'build', '--locked', '--release', '--bin',
                packaging.GUI_NAME, '--manifest-path', desktop / 'Cargo.toml', '--target-dir', target_dir]
+    timings = cache and os.environ.get('GITHUB_ACTIONS') == 'true'
+    if timings:
+        if fast:
+            jobs = gui_job_limit(platform)
+            if jobs != os.environ.get('CARGO_BUILD_JOBS', 'auto'):
+                command.extend(['--jobs', jobs])
+            print(f'GUI Cargo jobs: {jobs}', flush=True)
+            if os.access('/usr/bin/time', os.X_OK):
+                command[:0] = ['/usr/bin/time', '-f', 'GUI Cargo: wall=%es maxRSS=%M KiB']
+        command.append('--timings')
     if fast:
         # Apply these flags only to the desktop crate: dependency cache keys
         # remain compatible with standard builds and release thin-LTO remains.
         command.extend(['--', '-C', 'link-arg=-fuse-ld=lld', '-C', 'codegen-units=8'])
     subprocess.run(command, check=True)
+    if timings:
+        report_gui_timings(target_dir)
     exe = packaging.GUI_NAME + ('.exe' if platform == 'windows' else '')
     binary = target_dir / 'release' / exe
     if cache:
@@ -200,6 +277,49 @@ def sign_macos_bundle(bundle):
     subprocess.run(['codesign', '--verify', '--deep', '--strict', bundle], check=True)
 
 
+def macos_archives(bundle, dist, name):
+    # Both tools only read the verified bundle. The workflow uploads dist/* even
+    # on failure, so stage outside dist and publish successful outputs in order.
+    with tempfile.TemporaryDirectory(dir=dist.parent) as tmp:
+        zip_path = Path(tmp) / f'{name}.zip'
+        dmg_path = Path(tmp) / f'{name}.dmg'
+        with ThreadPoolExecutor(max_workers=2) as pool:
+            zip_job = pool.submit(subprocess.run, ['ditto', '-c', '-k', '--keepParent', bundle, zip_path], check=True)
+            dmg_job = pool.submit(subprocess.run, ['hdiutil', 'create', '-volname', 'Martyrdom',
+                                  '-srcfolder', bundle, '-format', 'UDZO', dmg_path], check=True)
+            zip_job.result()
+            zip_path.replace(dist / zip_path.name)
+            dmg_job.result()
+            dmg_path.replace(dist / dmg_path.name)
+
+
+def linux_archive(bundle, destination):
+    # Preserve Python's tar metadata and member order. Publish only after pigz succeeds.
+    with tempfile.TemporaryDirectory(dir=destination.parent) as tmp:
+        staged = Path(tmp) / destination.name
+        command = ['pigz', '-9', '-p', str(min(4, os.cpu_count() or 2)), '-c']
+        env = {k: v for k, v in os.environ.items() if k not in ('GZIP', 'PIGZ')}
+        with staged.open('wb') as out, subprocess.Popen(command, stdin=subprocess.PIPE, stdout=out, env=env) as proc:
+            # Match file reads to stream writes so tarfile doesn't repeatedly
+            # concatenate small chunks into a growing immutable bytes buffer.
+            block = 128 * 1024
+            with tarfile.open(fileobj=proc.stdin, mode='w|', bufsize=block, copybufsize=block) as archive:
+                archive.add(bundle, arcname=bundle.name)
+        if proc.returncode:
+            raise subprocess.CalledProcessError(proc.returncode, command)
+        staged.replace(destination)
+
+
+def finish_phase(label, start, summary):
+    end = time.monotonic()
+    if summary:
+        row = f'{label} | {end - start:.1f}'
+        print('Build phase: ' + row + 's', flush=True)
+        with open(summary, 'a', encoding='utf-8') as out:
+            print(row, file=out)
+    return end
+
+
 def main(platform, arch):
     root = Path(__file__).resolve().parents[3]
     desktop = root / 'apps/desktop'
@@ -228,27 +348,46 @@ def main(platform, arch):
             print(f'### {name}\n', file=out)
             cache_status = os.environ.get('DESKTOP_CACHE_STATUS', 'unknown')
             jobs = os.environ.get('CARGO_BUILD_JOBS', 'auto')
-            print(f'Cargo dependency cache: **{cache_status}** · Cargo jobs: **{jobs}**\n', file=out)
+            print(f'GUI dependency cache: **{cache_status}** · Default Cargo jobs: **{jobs}** · '
+                  f'GUI Cargo jobs: **{gui_job_limit(platform)}**\n', file=out)
+            print('Phase | Seconds\n--- | ---:', file=out)
     started = time.monotonic()
     inventory = workers.inventory(catalog)
     for item in inventory:
         subprocess.run([cargo, 'fetch', '--locked', '--target', target,
                         '--manifest-path', item['cargo_manifest']], check=True)
-    fetched = time.monotonic()
+    fetched = finish_phase('Worker dependency fetch', started, summary)
     binaries = build / 'workers'
-    workers.build(catalog, binaries, platform, target, cargo, rustc)
-    compiled = time.monotonic()
+    worker_target = None
+    if os.environ.get('MARTYRDOM_WORKER_CACHE') == '1':
+        worker_target = Path(os.environ['RUNNER_TEMP']).resolve() / 'desktop-cargo' / platform / arch / 'workers'
+        worker_target.mkdir(parents=True, exist_ok=True)
+    cargo_times = []
+    workers.build(catalog, binaries, platform, target, cargo, rustc, ci_target=worker_target,
+                  cargo_times=cargo_times)
+    compiled = finish_phase('Worker compilation', fetched, summary)
+    if summary and cargo_times:
+        status = os.environ.get('WORKER_CACHE_STATUS', 'disabled')
+        elapsed = compiled - fetched
+        cargo_total = sum(cargo_times)
+        metrics = (f'Worker dependencies: {status} · {len(cargo_times)} workers: {elapsed:.1f}s · '
+                   f'Cargo: {cargo_total:.1f}s · Longest: {max(cargo_times):.1f}s · '
+                   f'Checks and staging: {elapsed - cargo_total:.1f}s')
+        # Expose the actual boundary in downloadable logs, not just the job summary.
+        print(metrics.replace(' · ', ' | '), flush=True)
     gui = build_gui(cargo, desktop, build, platform, arch)
-    linked = time.monotonic()
+    linked = finish_phase('Desktop build and version check', compiled, summary)
     bundle = build / ('Martyrdom.app' if platform == 'macos' else 'Martyrdom')
     packaging.stage(gui, catalog, binaries, bundle, platform)
+    stage_project_license(root, bundle, platform)
     binary_dir = bundle / {'linux': 'bin', 'windows': '.', 'macos': 'Contents/MacOS'}[platform]
     if platform in BITLOCKER_PACKAGE_PLATFORMS:
-        stage_linux_bitlocker_runtime(root, build, bundle, binary_dir, cargo)
+        stage_linux_bitlocker_runtime(root, build, bundle, binary_dir, cargo,
+                                      cargo_target=gui_target_dir(build, platform, arch))
     bundle_memprocfs.stage(platform, arch, binary_dir)
     bundle_volatility.stage(platform, arch, binary_dir)
     verify_volatility(binary_dir, platform)
-    staged = time.monotonic()
+    staged = finish_phase('Staging and runtime checks', linked, summary)
     if platform == 'macos':
         info = bundle / 'Contents/Info.plist'
         properties = plistlib.loads(info.read_bytes())
@@ -258,21 +397,20 @@ def main(platform, arch):
         # Re-signing a frozen helper must not break its embedded Python archive.
         verify_volatility(binary_dir, platform)
         subprocess.run(['codesign', '--verify', '--deep', '--strict', bundle], check=True)
-        subprocess.run(['ditto', '-c', '-k', '--keepParent', bundle, dist / f'{name}.zip'], check=True)
-        subprocess.run(['hdiutil', 'create', '-volname', 'Martyrdom', '-srcfolder', bundle,
-                        '-format', 'UDZO', dist / f'{name}.dmg'], check=True)
+        signed = finish_phase('macOS signing and verification', staged, summary)
+        macos_archives(bundle, dist, name)
+        finish_phase('macOS ZIP and DMG together', signed, summary)
+    elif platform == 'linux' and os.environ.get('MARTYRDOM_PARALLEL_GZIP') == '1':
+        linux_archive(bundle, dist / f'{name}.tar.gz')
     else:
         archive = 'zip' if platform == 'windows' else 'gztar'
         shutil.make_archive(str(dist / name), archive, root_dir=build, base_dir=bundle.name)
 
-    if summary:
+    if platform != 'macos':
+        finish_phase('Archive and signing', staged, summary)
+    if summary and cargo_times:
         with open(summary, 'a', encoding='utf-8') as out:
-            print('Phase | Seconds\n--- | ---:', file=out)
-            print(f'Worker dependency fetch | {fetched - started:.1f}', file=out)
-            print(f'Worker compilation | {compiled - fetched:.1f}', file=out)
-            print(f'Desktop build and version check | {linked - compiled:.1f}', file=out)
-            print(f'Staging and runtime checks | {staged - linked:.1f}', file=out)
-            print(f'Archive and signing | {time.monotonic() - staged:.1f}', file=out)
+            print('\n' + metrics + '\n', file=out)
 
 
 if __name__ == '__main__':

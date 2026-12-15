@@ -3,7 +3,7 @@
   "id": "org.martyrdom.ios.backup-recovery",
   "name": "Encrypted iTunes/Finder backup recovery",
   "version": "0.1.0",
-  "license": "Apache-2.0",
+  "license": "GPL-3.0-only",
   "executable": ["martyrdom-ios-backup-recovery"],
   "mode": "file",
   "selectors": [

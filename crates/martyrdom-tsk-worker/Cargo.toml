@@ -2,7 +2,7 @@
 name = "martyrdom-tsk-worker"
 version = "0.1.0"
 edition = "2024"
-license = "Apache-2.0"
+license = "GPL-3.0-only"
 description = "Versioned read-only source-worker boundary for Martyrdom image and filesystem enumeration"
 
 [lib]

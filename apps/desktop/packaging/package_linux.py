@@ -4,14 +4,17 @@
 from __future__ import annotations
 
 import argparse
+from concurrent.futures import ThreadPoolExecutor
 import datetime as dt
 import json
+import os
 from pathlib import Path
 import re
 import shutil
 import subprocess
 import tarfile
 import tempfile
+import time
 
 APP_ID = "org.martyrdom.Martyrdom"
 
@@ -47,13 +50,19 @@ def make_deb(bundle: Path, output: Path, version: str, arch: str, packaging: Pat
         copy_payload(bundle, root, packaging, version)
         control = root / "DEBIAN"
         control.mkdir()
+        dependencies = [
+            "libasound2", "libdbus-1-3", "libgcc-s1", "libgl1", "libgtk-3-0",
+            "libstdc++6", "libwayland-client0", "libx11-6", "libxkbcommon0",
+        ]
+        if (bundle / "bin/memory/snapshot.py").is_file():
+            dependencies.append("python3")
         control.joinpath("control").write_text(
             "Package: martyrdom\n"
             f"Version: {version}\n"
             f"Architecture: {arch}\n"
             "Maintainer: Martyrdom contributors\n"
             "Section: utils\nPriority: optional\n"
-            "Depends: libasound2, libdbus-1-3, libgcc-s1, libgl1, libgtk-3-0, libstdc++6, libwayland-client0, libx11-6, libxkbcommon0\n"
+            f"Depends: {', '.join(dependencies)}\n"
             "Description: Native forensic analysis workbench\n"
             " Martyrdom indexes and analyses forensic evidence using isolated workers.\n",
             encoding="utf-8",
@@ -91,12 +100,23 @@ def make_rpm(bundle: Path, output: Path, version: str, arch: str, packaging: Pat
             (top / directory).mkdir()
         payload = top / "payload"
         copy_payload(bundle, payload, packaging, version)
-        source = top / "SOURCES/martyrdom-payload.tar.gz"
-        with tarfile.open(source, "w:gz") as archive:
+        # This tar is extracted immediately on the same runner. Leave compression
+        # to rpmbuild for the distributed RPM, not the temporary source archive.
+        source = top / "SOURCES/martyrdom-payload.tar"
+        with tarfile.open(source, "w", copybufsize=512 * 1024) as archive:
             for child in sorted(payload.iterdir()):
                 archive.add(child, arcname=child.name, recursive=True)
+        # Release the staging copy before rpmbuild expands the tar and builds
+        # its install tree. Neither the spec nor the checks use this copy.
+        shutil.rmtree(payload)
         private_libraries = bundled_sonames(bundle)
-        preamble = "%global debug_package %{nil}\n"
+        # Keep prebuilt ELF bytes identical to the portable bundle.
+        preamble = (
+            "%global debug_package %{nil}\n"
+            "%global __brp_strip %{nil}\n"
+            "%global __brp_strip_comment_note %{nil}\n"
+            "%global __brp_strip_lto %{nil}\n"
+        )
         if private_libraries:
             # RPM expands backslash escapes in %global values. POSIX character
             # classes survive macro expansion without corrupting the regex.
@@ -118,14 +138,16 @@ def make_rpm(bundle: Path, output: Path, version: str, arch: str, packaging: Pat
         spec.write_text(
             preamble + "Name: martyrdom\n"
             f"Version: {version}\nRelease: 1%{{?dist}}\n"
-            "Summary: Native forensic analysis workbench\nLicense: Apache-2.0\n"
-            "Source0: martyrdom-payload.tar.gz\n"
+            "Summary: Native forensic analysis workbench\nLicense: GPL-3.0-only\n"
+            "Source0: martyrdom-payload.tar\n"
             "AutoProv: no\n"
             f"Requires: {', '.join(runtime_requires)}\n"
             "%description\nMartyrdom indexes and analyses forensic evidence using isolated workers.\n"
-            "%prep\n%setup -q -c -T\ntar -xzf %{SOURCE0}\n"
+            # No compilation occurs here. Extract once, directly into the install tree.
+            "%prep\n%setup -q -c -T\n"
             "%build\n"
-            "%install\nrm -rf %{buildroot}\nmkdir -p %{buildroot}\ncp -a opt usr %{buildroot}/\n"
+            "%install\nrm -rf %{buildroot}\nmkdir -p %{buildroot}\n"
+            "tar -xf %{SOURCE0} -C %{buildroot} opt usr\n"
             "%files\n/opt/martyrdom\n/usr/bin/martyrdom\n"
             f"/usr/share/applications/{APP_ID}.desktop\n"
             f"/usr/share/metainfo/{APP_ID}.metainfo.xml\n"
@@ -190,13 +212,40 @@ def make_flatpak(bundle: Path, output: Path, version: str, arch: str, packaging:
         manifest_path = work / "manifest.json"
         manifest_path.write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
         repository = work / "repo"
+        started = time.monotonic()
         run("flatpak-builder", "--user", "--force-clean", f"--state-dir={work / 'state'}",
             f"--arch={arch}", f"--repo={repository}", work / "build", manifest_path, cwd=work)
+        exported = time.monotonic()
         run("flatpak", "build-bundle", f"--arch={arch}", repository, output, APP_ID, "stable")
+        bundled = time.monotonic()
         verify_repository = work / "verify-repo"
         run("ostree", f"--repo={verify_repository}", "init", "--mode=archive-z2")
         run("flatpak", "build-import-bundle", verify_repository, output)
         run("ostree", f"--repo={verify_repository}", "rev-parse", f"app/{APP_ID}/{arch}/stable")
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            print(f"Flatpak phases: builder {exported - started:.1f}s | bundle {bundled - exported:.1f}s | "
+                  f"verification {time.monotonic() - bundled:.1f}s", flush=True)
+
+
+def can_overlap_packages(bundle: Path, dist: Path) -> bool:
+    if os.environ.get('GITHUB_ACTIONS') != 'true' or dist == bundle or bundle in dist.parents:
+        return False
+    try:
+        if len(os.sched_getaffinity(0)) < 2 or dist.stat().st_dev != dist.parent.stat().st_dev:
+            return False
+        # Budget for both staging trees, builder state, repositories, tar and
+        # final packages. Keep the original serial path on constrained runners.
+        size = sum(path.lstat().st_size + 4096 for path in bundle.rglob('*'))
+        free = min(shutil.disk_usage(path).free for path in (tempfile.gettempdir(), dist))
+        required = 10 * size + 2 * 1024**3
+        mode = "parallel" if free >= required else "serial"
+        # Round the budget up so a shortfall is visible even below one MiB.
+        mib = 1024**2
+        print(f"RPM and Flatpak: {mode} | free {free // mib} MiB | "
+              f"parallel budget {(required + mib - 1) // mib} MiB", flush=True)
+        return free >= required
+    except (AttributeError, OSError):
+        return False
 
 
 def main() -> None:
@@ -213,9 +262,29 @@ def main() -> None:
     deb_arch = {"x86_64": "amd64", "aarch64": "arm64"}[args.arch]
     rpm_arch = {"x86_64": "x86_64", "aarch64": "aarch64"}[args.arch]
     flatpak_arch = {"x86_64": "x86_64", "aarch64": "aarch64"}[args.arch]
-    make_deb(bundle, dist / f"{args.name}.deb", args.version, deb_arch, packaging)
-    make_rpm(bundle, dist / f"{args.name}.rpm", args.version, rpm_arch, packaging)
-    make_flatpak(bundle, dist / f"{args.name}.flatpak", args.version, flatpak_arch, packaging)
+
+    def package(build, suffix, arch, directory=dist):
+        started = time.monotonic()
+        output = directory / f"{args.name}.{suffix}"
+        build(bundle, output, args.version, arch, packaging)
+        if os.environ.get("GITHUB_ACTIONS") == "true":
+            print(f"Linux package and verification: {suffix} | {time.monotonic() - started:.1f}s", flush=True)
+        return output
+
+    package(make_deb, "deb", deb_arch)
+    if Path(args.name).name != args.name or not can_overlap_packages(bundle, dist):
+        package(make_rpm, "rpm", rpm_arch)
+        package(make_flatpak, "flatpak", flatpak_arch)
+        return
+
+    # Actions uploads dist/* even on failure. Publish the Flatpak only after
+    # both independent builders and their verification commands succeed.
+    with tempfile.TemporaryDirectory(dir=dist.parent, prefix=".flatpak-") as stage:
+        with ThreadPoolExecutor(max_workers=1) as pool:
+            pending = pool.submit(package, make_flatpak, "flatpak", flatpak_arch, Path(stage))
+            package(make_rpm, "rpm", rpm_arch)
+            verified = pending.result()
+        verified.replace(dist / verified.name)
 
 
 if __name__ == "__main__":

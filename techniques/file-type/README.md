@@ -105,6 +105,10 @@ Optional bounded settings are `maxReadBytes`, `readChunkBytes`, and `progressInt
 - Encrypted or heavily damaged files may expose only their outer container signature.
 - MIME detection is not malware verdicting and does not execute or decompress input.
 
+## Comparing worker performance
+
+From the repository root, run `python3 scripts/benchmark_file_type.py /path/to/baseline /path/to/candidate` with two trusted release binaries. The benchmark alternates execution order, discards a warmup pair, validates the baseline frames, and checks each run’s entire output byte for byte on temporary synthetic files. The reported medians include process startup and protocol I/O, not fixture generation. Use `--rounds 16` for more samples. Add `--signatures` to cover all 256 initial byte values with 0, 32 and 256 custom rules, including nonzero offsets.
+
 ## Build and protocol smoke test
 
 ```bash

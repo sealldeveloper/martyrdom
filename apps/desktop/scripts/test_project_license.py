@@ -1,0 +1,51 @@
+"""Keep first-party license metadata aligned without rewriting upstream notices."""
+import json
+from pathlib import Path
+import tomllib
+import unittest
+import xml.etree.ElementTree as ET
+
+
+ROOT = Path(__file__).resolve().parents[3]
+LICENSE = 'GPL-3.0-only'
+
+
+class ProjectLicenseMetadataTests(unittest.TestCase):
+    def test_first_party_cargo_manifests(self):
+        manifests = [*ROOT.glob('apps/*/Cargo.toml'), *ROOT.glob('crates/*/Cargo.toml'),
+                     *ROOT.glob('techniques/*/Cargo.toml')]
+        self.assertGreater(len(manifests), 100)
+        for manifest in manifests:
+            with self.subTest(manifest=str(manifest.relative_to(ROOT))):
+                self.assertEqual(tomllib.loads(manifest.read_text())['package']['license'], LICENSE)
+
+    def test_technique_metadata_preserves_external_adapter_licenses(self):
+        manifests = list(ROOT.glob('techniques/*/technique.json'))
+        self.assertGreater(len(manifests), 90)
+        for manifest in manifests:
+            with self.subTest(manifest=str(manifest.relative_to(ROOT))):
+                self.assertTrue(json.loads(manifest.read_text())['license'].startswith(LICENSE))
+        for adapter in ('android-aleapp', 'ios-ileapp'):
+            metadata = json.loads((ROOT / 'techniques' / adapter / 'technique.json').read_text())
+            self.assertIn('MIT', metadata['license'])
+
+    def test_root_and_distribution_metadata(self):
+        text = (ROOT / 'LICENSE').read_text()
+        self.assertTrue(text.lstrip().startswith('GNU GENERAL PUBLIC LICENSE\n'))
+        self.assertIn('Version 3, 29 June 2007', text)
+        self.assertIn('END OF TERMS AND CONDITIONS', text)
+        self.assertIn('GPL-3.0-only', (ROOT / 'README.md').read_text())
+        appstream = ET.parse(ROOT / 'apps/desktop/packaging/org.martyrdom.Martyrdom.metainfo.xml')
+        self.assertEqual(appstream.findtext('project_license'), LICENSE)
+        self.assertIn('License: GPL-3.0-only\\n',
+                      (ROOT / 'apps/desktop/packaging/package_linux.py').read_text())
+
+    def test_imported_fixture_attribution_is_preserved(self):
+        fixture = (ROOT / 'techniques/browser-firefox/tests/fixtures/NSS_README.md').read_text()
+        self.assertIn('Apache-2.0', fixture)
+        self.assertIn('browser-forensic-decrypt', fixture)
+        self.assertTrue((ROOT / 'techniques/keepass-recovery/tests/fixtures/UPSTREAM-LICENSE.txt').is_file())
+
+
+if __name__ == '__main__':
+    unittest.main()

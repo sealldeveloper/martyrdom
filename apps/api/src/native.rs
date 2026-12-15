@@ -109,6 +109,22 @@ impl NativeCore {
         })
     }
 
+    /// Advisory wakeup only. Keep polling as a fallback for missed broadcasts;
+    /// consumers must refresh through the usual scoped queries.
+    pub fn on_parent_complete(&self, notify: impl Fn(String, String) + Send + 'static) {
+        use tokio::sync::broadcast::error::RecvError;
+        let mut events = self.state.events.parent_completions();
+        self.runtime.spawn(async move {
+            loop {
+                match events.recv().await {
+                    Ok((case, job)) => notify(case, job),
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => break,
+                }
+            }
+        });
+    }
+
     pub fn list_cases(&self) -> AppResult<Vec<CaseRecord>> {
         self.state.control.list_cases()
     }
@@ -1502,6 +1518,8 @@ mod tests {
             core.create_source(&closed.id, source_input(&evidence, "directory")),
             Err(AppError::Conflict(_))
         ));
+        let (tx, rx) = std::sync::mpsc::channel();
+        core.on_parent_complete(move |case, job| tx.send((case, job)).unwrap());
         let admitted = core
             .create_source(&case.id, source_input(&evidence, "directory"))
             .unwrap();
@@ -1519,6 +1537,10 @@ mod tests {
         loop {
             let source = core.list_sources(&case.id).unwrap().pop().unwrap();
             if source.status == "ready" {
+                assert_eq!(
+                    rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+                    (case.id.clone(), jobs[0].id.clone())
+                );
                 // The indexed root directory itself is a file row.
                 assert_eq!(source.file_count, 2);
                 let files = core.list_files(&case.id, FileQuery::default()).unwrap();

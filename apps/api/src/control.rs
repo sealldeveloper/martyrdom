@@ -20,6 +20,9 @@ use crate::{
 };
 
 const MAX_CASES: i64 = 200;
+// Count from the covering source index without grouping the joined case rows.
+const CASE_BY_ID: &str = "SELECT c.id,c.name,c.number,c.examiner,c.description,c.created_at,c.updated_at,c.status,\
+    (SELECT COUNT(s.id) FROM data_sources s WHERE s.case_id=c.id) FROM cases c WHERE c.id=?";
 const MAX_SOURCES_PER_CASE: i64 = 500;
 const MAX_JOBS_PER_CASE: i64 = 500;
 const MAX_AUDIT_EVENTS_PER_CASE: usize = 200;
@@ -445,6 +448,8 @@ impl SqliteControlStore {
         )?;
         connection.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_jobs_source ON jobs(data_source_id,created_at,id);\
+             CREATE INDEX IF NOT EXISTS idx_jobs_activity ON jobs(case_id,\
+                 CASE WHEN parent_job_id IS NULL THEN 0 ELSE 1 END,created_at DESC,id);\
              CREATE INDEX IF NOT EXISTS idx_module_runs_source ON module_runs(case_id,data_source_id,created_at,id);\
              CREATE TABLE IF NOT EXISTS analysis_plans (\
                  job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,\
@@ -518,9 +523,9 @@ impl ControlStore for SqliteControlStore {
     fn list_cases(&self) -> AppResult<Vec<CaseRecord>> {
         let connection = self.connect()?;
         let mut statement = connection.prepare(
-            "SELECT c.id,c.name,c.number,c.examiner,c.description,c.created_at,c.updated_at,c.status,COUNT(s.id) \
-             FROM cases c LEFT JOIN data_sources s ON s.case_id=c.id \
-             GROUP BY c.id ORDER BY c.updated_at DESC,c.id LIMIT ?",
+            "SELECT c.id,c.name,c.number,c.examiner,c.description,c.created_at,c.updated_at,c.status,\
+             (SELECT COUNT(s.id) FROM data_sources s WHERE s.case_id=c.id) \
+             FROM cases c ORDER BY c.updated_at DESC,c.id LIMIT ?",
         )?;
         let records = statement
             .query_map([MAX_CASES], map_case)?
@@ -530,12 +535,9 @@ impl ControlStore for SqliteControlStore {
 
     fn get_case(&self, id: &str) -> AppResult<Option<CaseRecord>> {
         let connection = self.connect()?;
-        let record = connection.query_row(
-            "SELECT c.id,c.name,c.number,c.examiner,c.description,c.created_at,c.updated_at,c.status,COUNT(s.id) \
-             FROM cases c LEFT JOIN data_sources s ON s.case_id=c.id WHERE c.id=? GROUP BY c.id",
-            [id],
-            map_case,
-        ).optional()?;
+        let record = connection
+            .query_row(CASE_BY_ID, [id], map_case)
+            .optional()?;
         Ok(record)
     }
 
@@ -543,12 +545,7 @@ impl ControlStore for SqliteControlStore {
         let mut connection = self.connect()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = transaction
-            .query_row(
-                "SELECT c.id,c.name,c.number,c.examiner,c.description,c.created_at,c.updated_at,c.status,COUNT(s.id) \
-                 FROM cases c LEFT JOIN data_sources s ON s.case_id=c.id WHERE c.id=? GROUP BY c.id",
-                [id],
-                map_case,
-            )
+            .query_row(CASE_BY_ID, [id], map_case)
             .optional()?
             .ok_or_else(|| AppError::NotFound("case".into()))?;
         if current.updated_at != update.updated_at {
@@ -658,12 +655,7 @@ impl ControlStore for SqliteControlStore {
     fn portable_control_snapshot(&self, case_id: &str) -> AppResult<PortableControlSnapshot> {
         let connection = self.connect()?;
         let case = connection
-            .query_row(
-                "SELECT c.id,c.name,c.number,c.examiner,c.description,c.created_at,c.updated_at,c.status,COUNT(s.id) \
-                 FROM cases c LEFT JOIN data_sources s ON s.case_id=c.id WHERE c.id=? GROUP BY c.id",
-                [case_id],
-                map_case,
-            )
+            .query_row(CASE_BY_ID, [case_id], map_case)
             .optional()?
             .ok_or_else(|| AppError::NotFound("case".into()))?;
         let mut source_statement = connection.prepare(
@@ -1106,10 +1098,12 @@ impl ControlStore for SqliteControlStore {
     fn technique_coverage(&self, case_id: &str) -> AppResult<Vec<JobRecord>> {
         // The activity feed is capped and parent-first. Rank the full case history
         // before projecting one child per source, technique and installed version.
+        // Carry only the integer locator through the sort. Like the original ID
+        // join, exclude NULL IDs after ranking, not before choosing the winner.
         let connection = self.connect()?;
         let mut statement = connection.prepare(
             "WITH ranked AS (
-                SELECT id, ROW_NUMBER() OVER (
+                SELECT rowid AS job_row, ROW_NUMBER() OVER (
                     PARTITION BY data_source_id, technique_id, technique_version
                     ORDER BY created_at DESC, rowid DESC
                 ) AS position FROM jobs
@@ -1117,7 +1111,8 @@ impl ControlStore for SqliteControlStore {
              ) SELECT j.id,j.case_id,j.data_source_id,j.technique_id,j.technique_version,
                 j.parent_job_id,j.status,j.phase,j.processed,j.total,j.warning_count,
                 '',NULL,j.created_at,j.started_at,j.completed_at
-             FROM ranked r JOIN jobs j ON j.id=r.id WHERE r.position=1",
+             FROM ranked r JOIN jobs j ON j.rowid=r.job_row
+             WHERE r.position=1 AND j.id IS NOT NULL",
         )?;
         Ok(statement
             .query_map([case_id], map_job)?
@@ -1431,9 +1426,38 @@ impl ControlStore for SqliteControlStore {
 }
 
 fn update_job_in_connection(connection: &Connection, record: &JobRecord) -> AppResult<()> {
+    let values = params![
+        record.technique_id,
+        record.technique_version,
+        record.parent_job_id,
+        record.status,
+        record.phase,
+        to_i64(record.processed),
+        record.total.map(to_i64),
+        to_i64(record.warning_count),
+        record.message,
+        record.error,
+        record.started_at,
+        record.completed_at,
+        record.id,
+        record.case_id
+    ];
+    // Progress writes already hold a transaction. Avoid rebuilding the activity
+    // index when the parent is unchanged, including NULL for top-level jobs.
+    // Standalone updates stay atomic in one statement.
+    if !connection.is_autocommit()
+        && connection.execute(
+            "UPDATE jobs SET technique_id=?1,technique_version=?2,status=?4,phase=?5,processed=?6,\
+         total=?7,warning_count=?8,message=?9,error=?10,started_at=?11,completed_at=?12 \
+         WHERE id=?13 AND case_id=?14 AND parent_job_id IS ?3",
+            values,
+        )? != 0
+    {
+        return Ok(());
+    }
     let changed = connection.execute(
         "UPDATE jobs SET technique_id=?,technique_version=?,parent_job_id=?,status=?,phase=?,processed=?,total=?,warning_count=?,message=?,error=?,started_at=?,completed_at=? WHERE id=? AND case_id=?",
-        params![record.technique_id, record.technique_version, record.parent_job_id, record.status, record.phase, to_i64(record.processed), record.total.map(to_i64), to_i64(record.warning_count), record.message, record.error, record.started_at, record.completed_at, record.id, record.case_id],
+        values,
     )?;
     if changed == 0 {
         return Err(AppError::NotFound(format!("job {}", record.id)));
@@ -2014,6 +2038,65 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn legacy_activity_index_keeps_parent_first_order_and_limit() {
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("control.sqlite");
+        Connection::open(&path).unwrap().execute_batch(
+            "CREATE TABLE jobs (id TEXT PRIMARY KEY, case_id TEXT, data_source_id TEXT,
+                status TEXT, phase TEXT, processed INTEGER, total INTEGER, warning_count INTEGER,
+                message TEXT, error TEXT, created_at TEXT, started_at TEXT, completed_at TEXT);
+             INSERT INTO jobs VALUES ('parent','case','source','complete','done',0,0,0,'',NULL,'1',NULL,NULL);",
+        ).unwrap();
+        let store = SqliteControlStore::new(&path);
+        store.initialize().unwrap();
+        store.initialize().unwrap();
+        let db = store.connect().unwrap();
+        db.execute_batch(
+            "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<510)
+             INSERT INTO jobs(id,case_id,data_source_id,parent_job_id,status,phase,processed,
+                 total,warning_count,message,created_at)
+             SELECT printf('child-%03d',i),'case','source','parent','complete','done',0,0,0,'','2'
+             FROM ids;",
+        )
+        .unwrap();
+        let jobs = store.list_jobs("case").unwrap();
+        assert_eq!(jobs.len(), 500);
+        assert_eq!(jobs[0].id, "parent");
+        assert_eq!(jobs[1].id, "child-001");
+        assert_eq!(jobs[499].id, "child-499");
+        db.execute_batch("DROP INDEX idx_jobs_activity").unwrap();
+        let unindexed = store.list_jobs("case").unwrap();
+        assert!(
+            jobs.iter()
+                .map(|j| &j.id)
+                .eq(unindexed.iter().map(|j| &j.id))
+        );
+    }
+
+    #[test]
+    fn coverage_ranks_before_excluding_null_ids_and_breaks_ties_by_insertion() {
+        let temp = tempdir().unwrap();
+        let store = SqliteControlStore::new(temp.path().join("control.sqlite"));
+        store.initialize().unwrap();
+        let db = store.connect().unwrap();
+        db.execute_batch(
+            "PRAGMA foreign_keys=OFF;
+             INSERT INTO jobs(id,case_id,data_source_id,technique_id,technique_version,
+                 parent_job_id,status,phase,created_at) VALUES
+             ('z','c','s','example',NULL,'p','complete','done','2'),
+             ('a','c','s','example',NULL,'p','complete','done','2'),
+             ('late','c','s','example',NULL,'p','complete','done','1'),
+             ('other','d','s','example',NULL,'p','complete','done','3'),
+             ('old','c','s','example','1','p','complete','done','1'),
+             (NULL,'c','s','example','1','p','complete','done','2');",
+        )
+        .unwrap();
+        let jobs = store.technique_coverage("c").unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].id, "a");
+    }
+
+    #[test]
     fn migrates_legacy_module_runs_before_creating_its_index() {
         let temp = tempdir().unwrap();
         let path = temp.path().join("control.sqlite");
@@ -2419,6 +2502,17 @@ mod tests {
             store.list_module_runs("case", "source").unwrap()[0].artifact_count,
             3
         );
+        let parent = job.parent_job_id.clone();
+        for (step, id) in [parent.clone(), None, None, parent].into_iter().enumerate() {
+            job.parent_job_id = id;
+            job.message = format!("step {step}");
+            store.persist_technique_progress(&job, &run).unwrap();
+            let saved = store.get_job("case", "source", &job.id).unwrap().unwrap();
+            assert_eq!(
+                serde_json::to_value(saved).unwrap(),
+                serde_json::to_value(&job).unwrap()
+            );
+        }
     }
 
     #[test]
@@ -2496,6 +2590,30 @@ mod tests {
             .complete_derived_imports(std::slice::from_ref(&record.id))
             .unwrap();
         assert!(store.pending_derived_imports().unwrap().is_empty());
+    }
+
+    #[test]
+    fn case_list_keeps_order_limit_and_scoped_source_counts() {
+        let temp = tempdir().unwrap();
+        let store = SqliteControlStore::new(temp.path().join("control.sqlite"));
+        store.initialize().unwrap();
+        store.connect().unwrap().execute_batch(
+            "WITH RECURSIVE ids(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM ids WHERE n<201)
+             INSERT INTO cases(id,name,created_at,updated_at)
+             SELECT printf('%03d',n),'fixture','a',CASE WHEN n=201 THEN 'b' ELSE 'a' END FROM ids;
+             INSERT INTO data_sources(id,case_id,name,path,canonical_path,kind,status,created_at,updated_at)
+             SELECT id,id,'fixture','p','p','directory','ready','a','a' FROM cases WHERE id!='000';"
+        ).unwrap();
+        let cases = store.list_cases().unwrap();
+        assert_eq!(cases.len(), 200);
+        assert_eq!(cases[0].id, "201");
+        assert_eq!(cases[1].id, "000");
+        assert_eq!(cases[199].id, "198");
+        for case in &cases {
+            assert_eq!(case.data_source_count, u64::from(case.id != "000"));
+        }
+        assert_eq!(store.get_case("199").unwrap().unwrap().data_source_count, 1);
+        assert!(store.get_case("missing").unwrap().is_none());
     }
 
     #[test]

@@ -3,7 +3,7 @@
   "id": "org.martyrdom.firefox.credential-audit",
   "name": "Firefox credential recovery audit",
   "version": "0.1.0",
-  "license": "Apache-2.0",
+  "license": "GPL-3.0-only",
   "executable": ["martyrdom-firefox-credential-audit"],
   "mode": "file",
   "selectors": [

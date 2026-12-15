@@ -2,7 +2,7 @@
 
 `martyrdom-android-aleapp` is an isolated `martyrdom.plugin/v1` worker for a separately packaged [ALEAPP](https://github.com/abrignoni/ALEAPP) executable. It runs ALEAPP against coordinator-staged Android evidence, retains the generated HTML report, normalizes bounded TSV exports into selected mobile artifact families, and converts ALEAPP's `_Timeline/tl.db` rows into `timeline.event` records.
 
-The adapter is Apache-2.0. ALEAPP is an independent MIT-licensed project and is **not vendored or downloaded by this crate**.
+The adapter is GPL-3.0-only. ALEAPP is an independent MIT-licensed project and is **not vendored or downloaded by this crate**.
 
 ## Autopsy parity researched
 

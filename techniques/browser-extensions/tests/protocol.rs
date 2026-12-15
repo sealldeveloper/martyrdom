@@ -73,6 +73,44 @@ fn speaks_martyrdom_jsonl_protocol_without_leaking_url_secrets() {
 }
 
 #[test]
+fn preferences_state_is_emitted_without_profile_secrets() {
+    let temp = tempfile::tempdir().unwrap();
+    let staged = temp.path().join("Preferences");
+    std::fs::write(
+        &staged,
+        json!({"extensions":{"settings":{
+            "abcdefghijklmnopabcdefghijklmnop": {
+                "state": 1, "from_webstore": true,
+                "active_permissions": {"api": ["storage"]},
+                "manifest": {"oauth2": {"client_secret": "SECRET_DO_NOT_EMIT"}}
+            }
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+    let frames = run_protocol(&[
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"run-state","config":{}}),
+        json!({"type":"input","input_id":"prefs-1","staged_path":staged,
+            "metadata":{"source_path":"/Users/alice/Library/Application Support/Google/Chrome/Default/Preferences"}}),
+        json!({"type":"finish"}),
+    ]);
+    let artifact = frames
+        .iter()
+        .find(|frame| frame["type"] == "artifact")
+        .unwrap();
+    assert_eq!(artifact["artifact"]["attributes"]["enabled"], true);
+    assert_eq!(
+        artifact["artifact"]["provenance"]["json_pointer"],
+        "/extensions/settings/abcdefghijklmnopabcdefghijklmnop"
+    );
+    assert!(
+        !serde_json::to_string(&frames)
+            .unwrap()
+            .contains("SECRET_DO_NOT_EMIT")
+    );
+}
+
+#[test]
 fn cancel_before_input_produces_recoverable_input_error_and_completion() {
     let frames = run_protocol(&[
         json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"run-cancel","config":{}}),

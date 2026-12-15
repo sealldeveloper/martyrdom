@@ -135,9 +135,14 @@ impl ExtensionCatalog {
         Some(self.aliases.get(&normalized).cloned().unwrap_or(normalized))
     }
 
-    pub(crate) fn rule_for(&self, mime_type: &str) -> Option<&MappingRule> {
-        let canonical = self.canonical_mime(mime_type)?;
-        self.rules.get(&canonical)
+    // Ranked evidence has already been normalized. Preserve the alias lookup
+    // without allocating and validating the same MIME string again.
+    pub(crate) fn rule_for_normalized(&self, mime_type: &str) -> Option<&MappingRule> {
+        let canonical = self
+            .aliases
+            .get(mime_type)
+            .map_or(mime_type, String::as_str);
+        self.rules.get(canonical)
     }
 
     fn insert_built_in(&mut self, mapping: RawMapping) -> Result<(), PluginError> {
@@ -296,7 +301,7 @@ mod tests {
         );
         assert!(
             catalog
-                .rule_for("application/pdf")
+                .rule_for_normalized("application/pdf")
                 .unwrap()
                 .extensions
                 .contains("pdf")
@@ -313,7 +318,7 @@ mod tests {
             }]
         }))
         .unwrap();
-        let rule = catalog.rule_for("application/pdf").unwrap();
+        let rule = catalog.rule_for_normalized("application/pdf").unwrap();
         assert_eq!(rule.extensions.iter().collect::<Vec<_>>(), vec!["safe-pdf"]);
         assert_eq!(rule.origin, "custom");
     }
@@ -328,7 +333,11 @@ mod tests {
             }]
         }))
         .unwrap();
-        let rule = catalog.rule_for("application/gzip").unwrap();
+        let rule = catalog.rule_for_normalized("application/gzip").unwrap();
+        assert!(std::ptr::eq(
+            rule,
+            catalog.rule_for_normalized("application/x-gzip").unwrap()
+        ));
         assert_eq!(
             rule.extensions.iter().collect::<Vec<_>>(),
             vec!["compressed"]

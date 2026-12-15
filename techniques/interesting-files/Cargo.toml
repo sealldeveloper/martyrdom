@@ -2,7 +2,7 @@
 name = "martyrdom-interesting-files"
 version = "0.1.0"
 edition = "2024"
-license = "Apache-2.0"
+license = "GPL-3.0-only"
 description = "Declarative interesting-file rule evaluation technique for Martyrdom"
 publish = false
 

@@ -440,15 +440,7 @@ fn generic_analysis_secrets_are_validated_and_never_persisted() {
     let invalid_requests = [
         json!({
             "techniqueIds": ["org.martyrdom.crypto.aes-recovery"],
-            "analysisSecrets": [],
-        }),
-        json!({
-            "techniqueIds": ["org.martyrdom.crypto.aes-recovery"],
             "analysisSecrets": [secret("keyHex", "rawKeyHex", &"11".repeat(16))],
-        }),
-        json!({
-            "techniqueIds": ["org.martyrdom.windows.dpapi-masterkeys"],
-            "analysisSecrets": [],
         }),
         json!({
             "techniqueIds": ["org.martyrdom.crypto.aes-recovery"],
@@ -490,7 +482,6 @@ fn generic_analysis_secrets_are_validated_and_never_persisted() {
         json!({"techniqueIds":["org.martyrdom.browser.chromium"],"chromiumPlatform":"windows","analysisSecrets":[{"techniqueId":"org.martyrdom.browser.chromium","slot":"prekeyHex","kind":"rawKeyHex","value":"42".repeat(19)}]}),
         json!({"techniqueIds":["org.martyrdom.browser.chromium"],"chromiumPlatform":"linux","analysisSecrets":[{"techniqueId":"org.martyrdom.browser.chromium","slot":"prekeyHex","kind":"rawKeyHex","value":"42".repeat(20)}]}),
         json!({"techniqueIds":["org.martyrdom.chat.electron-secrets"],"electronPlatform":"macos","analysisSecrets":[{"techniqueId":"org.martyrdom.chat.electron-secrets","slot":"prekeyHex","kind":"rawKeyHex","value":"42".repeat(20)}]}),
-        json!({"techniqueIds":["org.martyrdom.windows.efs-recovery"],"analysisSecrets":[]}),
         json!({"techniqueIds":["org.martyrdom.windows.efs-recovery"],"analysisSecrets":[{"techniqueId":"org.martyrdom.windows.efs-recovery","slot":"privateKeyPkcs8Pem","kind":"text","value":"X".repeat(65_537)}]}),
         json!({"techniqueIds":["org.martyrdom.macos.keychain"],"analysisSecrets":[{"techniqueId":"org.martyrdom.macos.keychain","slot":"password","kind":"password","value":"one"},{"techniqueId":"org.martyrdom.macos.keychain","slot":"masterKeyHex","kind":"rawKeyHex","value":"11".repeat(24)}]}),
         json!({"techniqueIds":["org.martyrdom.browser.chromium"],"chromiumPlatform":"macos","analysisSecretReferences":[{"techniqueId":"org.martyrdom.browser.chromium","slot":"wrong","artifactId":"artifact","fieldPath":"/attributes/secret"}]}),
@@ -500,12 +491,28 @@ fn generic_analysis_secrets_are_validated_and_never_persisted() {
         json!({"techniqueIds":["org.martyrdom.browser.chromium"],"chromiumPlatform":"macos","analysisSecretReferences":[{"techniqueId":"org.martyrdom.browser.chromium","slot":"safeStoragePassword","artifactId":"one","fieldPath":"/attributes/secret"},{"techniqueId":"org.martyrdom.browser.chromium","slot":"safeStoragePassword","artifactId":"two","fieldPath":"/attributes/secret"}]}),
         json!({"techniqueIds":["org.martyrdom.browser.chromium"],"chromiumPlatform":"macos","analysisSecretReferences":[{"techniqueId":"org.martyrdom.browser.chromium","slot":"safeStoragePassword","artifactId":"one","fieldPath":"/attributes/secret"},{"techniqueId":"org.martyrdom.chat.electron-secrets","slot":"safeStoragePassword","artifactId":"two","fieldPath":"/attributes/secret"},{"techniqueId":"org.martyrdom.browser.chromium","slot":"safeStoragePassword","artifactId":"three","fieldPath":"/attributes/secret"}]}),
     ];
-    for invalid in invalid_requests {
+    for (index, invalid) in invalid_requests.into_iter().enumerate() {
         let request: CreateAnalysisRun = serde_json::from_value(invalid).unwrap();
         assert!(
             core.start_analysis(&case.id, &source.id, request).is_err(),
-            "invalid generic analysis secret request was admitted"
+            "invalid generic analysis secret request {index} was admitted"
         );
+    }
+
+    // Missing recovery material is allowed at admission, matching the optional
+    // GUI fields. Admission must not be confused with successful decryption:
+    // the worker may fail configuration or find no eligible inputs.
+    for technique in [
+        "org.martyrdom.crypto.aes-recovery",
+        "org.martyrdom.windows.dpapi-masterkeys",
+        "org.martyrdom.windows.efs-recovery",
+    ] {
+        let request: CreateAnalysisRun = serde_json::from_value(json!({
+            "techniqueIds": [technique], "analysisSecrets": []
+        }))
+        .unwrap();
+        let admitted = core.start_analysis(&case.id, &source.id, request).unwrap();
+        wait_for_native_terminal(&core, &case.id, &admitted.job.id);
     }
 
     let keychain_inventory: CreateAnalysisRun = serde_json::from_value(json!({

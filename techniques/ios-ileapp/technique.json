@@ -3,7 +3,7 @@
   "id": "org.martyrdom.ios.ileapp",
   "name": "iOS Analyzer (iLEAPP adapter)",
   "version": "0.1.0",
-  "license": "Apache-2.0 (adapter); MIT iLEAPP executable required separately",
+  "license": "GPL-3.0-only (adapter); MIT iLEAPP executable required separately",
   "executable": ["martyrdom-ios-ileapp"],
   "mode": "file",
   "selectors": [

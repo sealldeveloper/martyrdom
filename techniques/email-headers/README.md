@@ -1,6 +1,6 @@
 # Email headers only
 
-`org.martyrdom.email.headers` · `martyrdom-email-headers` 0.1.0 · Apache-2.0.
+`org.martyrdom.email.headers` · `martyrdom-email-headers` 0.1.0 · GPL-3.0-only.
 
 Tiny **opt-in dispatch package**, not a duplicate parser: the executable calls the existing `martyrdom-email-parser` library's isolated header-only backend. It selects EML sources up to **256 MiB** and emits only **`email.message_headers`**. Full-message email-parser selection, 128-MiB limits and outputs are unchanged.
 

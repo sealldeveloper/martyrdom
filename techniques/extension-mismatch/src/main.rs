@@ -120,23 +120,24 @@ fn run() -> Result<(), PluginError> {
                     continue;
                 };
                 let input = InputMessage {
-                    input_id: input_id.clone(),
+                    input_id,
                     object_id,
                     staged_path,
                     companions,
                     metadata,
                 };
+                let input_id = input.input_id.as_str();
                 let (result, emitted_artifacts, emitted_warnings) = {
-                    let mut sink = ProtocolSink::new(&input_id, &mut output);
+                    let mut sink = ProtocolSink::new(input_id, &mut output);
                     let result = analyze_input(&input, active_config, cancelled.clone(), &mut sink);
                     (result, sink.artifacts, sink.warnings)
                 };
                 match result {
-                    Ok(stats) => output.frame(&json!({
-                        "type":"complete",
-                        "input_id":input_id,
-                        "stats":stats
-                    }))?,
+                    Ok(stats) => output.frame(&Complete {
+                        input_id,
+                        stats: stats.into(),
+                        r#type: "complete",
+                    })?,
                     Err(error) => {
                         output.frame(&json!({
                             "type":"error",
@@ -209,8 +210,72 @@ fn read_commands(sender: mpsc::Sender<Inbound>, cancelled: Arc<AtomicBool>) {
     let _ = sender.send(Inbound::End);
 }
 
+// Match json!'s sorted wire keys without building a JSON tree for every input.
+#[derive(serde::Serialize)]
+struct Complete<'a> {
+    input_id: &'a str,
+    stats: WireStats,
+    r#type: &'static str,
+}
+
+#[derive(serde::Serialize)]
+struct WireStats {
+    artifacts: u64,
+    bytes_read: u64,
+    checked: u64,
+    detected_types: std::collections::BTreeMap<String, u64>,
+    matched: u64,
+    mismatched: u64,
+    skipped_ambiguous: u64,
+    skipped_deleted: u64,
+    skipped_extensionless: u64,
+    skipped_known: u64,
+    skipped_low_confidence: u64,
+    skipped_scope: u64,
+    skipped_unsupported_mime: u64,
+    warnings: u64,
+}
+
+impl From<martyrdom_extension_mismatch::ParseStats> for WireStats {
+    fn from(stats: martyrdom_extension_mismatch::ParseStats) -> Self {
+        let martyrdom_extension_mismatch::ParseStats {
+            artifacts,
+            bytes_read,
+            checked,
+            detected_types,
+            matched,
+            mismatched,
+            skipped_ambiguous,
+            skipped_deleted,
+            skipped_extensionless,
+            skipped_known,
+            skipped_low_confidence,
+            skipped_scope,
+            skipped_unsupported_mime,
+            warnings,
+        } = stats;
+        Self {
+            artifacts,
+            bytes_read,
+            checked,
+            detected_types,
+            matched,
+            mismatched,
+            skipped_ambiguous,
+            skipped_deleted,
+            skipped_extensionless,
+            skipped_known,
+            skipped_low_confidence,
+            skipped_scope,
+            skipped_unsupported_mime,
+            warnings,
+        }
+    }
+}
+
 struct ProtocolOutput<W> {
     writer: W,
+    encoded: Vec<u8>,
     written: u64,
     limit: u64,
 }
@@ -219,13 +284,20 @@ impl<W: Write> ProtocolOutput<W> {
     fn new(writer: W, limit: u64) -> Self {
         Self {
             writer,
+            encoded: Vec::new(),
             written: 0,
             limit,
         }
     }
 
-    fn frame(&mut self, value: &Value) -> Result<(), PluginError> {
-        let mut encoded = serde_json::to_vec(value)?;
+    fn frame(&mut self, value: &impl serde::Serialize) -> Result<(), PluginError> {
+        // Reuse ordinary frame storage, but don't pin an oversized message.
+        let encoded = &mut self.encoded;
+        if encoded.capacity() > 64 * 1024 {
+            *encoded = Vec::new();
+        }
+        encoded.clear();
+        serde_json::to_writer(&mut *encoded, value)?;
         encoded.push(b'\n');
         let next = self
             .written
@@ -234,7 +306,7 @@ impl<W: Write> ProtocolOutput<W> {
         if next > self.limit {
             return Err(PluginError::OutputLimit(self.limit));
         }
-        self.writer.write_all(&encoded)?;
+        self.writer.write_all(encoded)?;
         self.writer.flush()?;
         self.written = next;
         Ok(())
@@ -243,6 +315,46 @@ impl<W: Write> ProtocolOutput<W> {
     fn flush(&mut self) -> Result<(), PluginError> {
         self.writer.flush().map_err(PluginError::Io)
     }
+}
+
+#[test]
+fn completion_matches_sorted_json_and_exact_output_limit() {
+    let input_id = "文\n\"";
+    let stats = martyrdom_extension_mismatch::ParseStats {
+        artifacts: 1,
+        bytes_read: u64::MAX,
+        checked: 3,
+        detected_types: [("text/plain".into(), 4), ("application/pdf".into(), 5)].into(),
+        matched: 6,
+        mismatched: 7,
+        skipped_ambiguous: 8,
+        skipped_deleted: 9,
+        skipped_extensionless: 10,
+        skipped_known: 11,
+        skipped_low_confidence: 12,
+        skipped_scope: 13,
+        skipped_unsupported_mime: 14,
+        warnings: 15,
+    };
+    let expected = format!(
+        "{}\n",
+        json!({"type":"complete", "input_id":input_id, "stats":stats})
+    );
+    let frame = Complete {
+        input_id,
+        stats: stats.into(),
+        r#type: "complete",
+    };
+    let limit = expected.len() as u64;
+    let mut output = ProtocolOutput::new(Vec::new(), limit);
+    output.frame(&frame).unwrap();
+    assert_eq!(output.writer, expected.as_bytes());
+    let mut short = ProtocolOutput::new(Vec::new(), limit - 1);
+    assert!(matches!(
+        short.frame(&frame),
+        Err(PluginError::OutputLimit(_))
+    ));
+    assert!(short.writer.is_empty());
 }
 
 struct ProtocolSink<'a, W> {
@@ -264,12 +376,16 @@ impl<'a, W> ProtocolSink<'a, W> {
 }
 
 impl<W: Write> ArtifactSink for ProtocolSink<'_, W> {
-    fn artifact(&mut self, artifact: Artifact) -> Result<(), PluginError> {
-        self.output.frame(&json!({
+    fn artifact(&mut self, mut artifact: Artifact) -> Result<(), PluginError> {
+        // Move the existing attributes without rebuilding a second JSON map.
+        let attributes = std::mem::take(&mut artifact.attributes);
+        let mut frame = json!({
             "type":"artifact",
             "input_id":self.input_id,
             "artifact":artifact
-        }))?;
+        });
+        frame["artifact"]["attributes"] = Value::Object(attributes);
+        self.output.frame(&frame)?;
         self.artifacts += 1;
         Ok(())
     }

@@ -55,6 +55,16 @@ class WindowsInstallerTests(unittest.TestCase):
                     self.assertEqual(packaging.find_compiler(), str(compiler))
                 compiler.unlink()
 
+    def test_phase_times_are_incremental_and_only_logged_in_actions(self):
+        with patch.dict(os.environ, {'GITHUB_ACTIONS': 'true'}), patch('builtins.print') as log, \
+                patch.object(packaging.time, 'monotonic', side_effect=[15, 17, 20]):
+            installed = packaging.finish_phase('Install', 10)
+            packaging.finish_phase('Verify payload', installed)
+            log.assert_called_with('Windows installer: Verify payload | 2.00s', flush=True)
+            os.environ.pop('GITHUB_ACTIONS')
+            packaging.finish_phase('Uninstall', 17)
+            self.assertEqual(log.call_count, 2)
+
     def test_uninstall_waits_for_relaunched_process_removal(self):
         installed = Mock()
         installed.exists.side_effect = [True, True, False]

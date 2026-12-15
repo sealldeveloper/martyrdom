@@ -1,6 +1,6 @@
 # Windows IIS W3C request metadata
 
-`org.martyrdom.windows.iis` · package/binary `martyrdom-windows-iis` 0.1.0 · Apache-2.0 · protocol `martyrdom.plugin/v1`.
+`org.martyrdom.windows.iis` · package/binary `martyrdom-windows-iis` 0.1.0 · GPL-3.0-only · protocol `martyrdom.plugin/v1`.
 
 Independent Rust executable. Build/test with `cargo build --offline --locked` and `cargo test --offline --locked` in this directory. No API changes, ingestion, networking, config execution or authentication. No external parser executable. Cargo.lock pins dependencies.
 

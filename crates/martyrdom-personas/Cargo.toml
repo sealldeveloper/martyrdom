@@ -2,7 +2,7 @@
 name = "martyrdom-personas"
 version = "0.1.0"
 edition = "2024"
-license = "Apache-2.0"
+license = "GPL-3.0-only"
 description = "Storage-neutral identity clustering, cursor paging, and audited persona split/merge primitives for Martyrdom"
 
 [dependencies]

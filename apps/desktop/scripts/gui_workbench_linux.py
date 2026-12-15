@@ -105,7 +105,7 @@ def main():
                 else:
                     click((290, 24))  # More
                     time.sleep(.3)
-                    click((330, 219))
+                    click((330, 249))  # Edit case, below the Manage cases heading
                 time.sleep(.3)
                 for _ in range(10):
                     run('xdotool', 'key', 'ctrl+equal')

@@ -2,7 +2,7 @@
   "protocol": "martyrdom.plugin/v1",
   "id": "org.martyrdom.chat.signal",
   "name": "Signal chat and desktop app log and SQLite metadata",
-  "version": "0.1.0", "license": "Apache-2.0",
+  "version": "0.1.0", "license": "GPL-3.0-only",
   "executable": ["martyrdom-signal-artifacts"], "mode": "file",
   "selectors": [
     {"basename":"db.sqlite","pathContainsAny":["/.config/Signal/sql/","/AppData/Roaming/Signal/sql/","/Library/Application Support/Signal/sql/"],"caseSensitive":false,"maximumBytes":8589934592},

@@ -3,7 +3,7 @@
   "id": "org.martyrdom.windows.download-origin",
   "name": "Windows Download Origin",
   "version": "0.1.0",
-  "license": "Apache-2.0",
+  "license": "GPL-3.0-only",
   "executable": ["martyrdom-windows-download-origin"],
   "mode": "file",
   "selectors": [

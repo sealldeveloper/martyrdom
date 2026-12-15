@@ -154,7 +154,7 @@ def create_case(app, working, db):
     return gui.until(lambda: persisted_case(db), 30)
 
 
-def add_source(app, working, db, case_id, source_dir):
+def submit_source(app, working, source_dir, *, single_technique=False, enter_path=None):
     add_source = gui.until(lambda: control(app, working, "add-source", "Add data source",
                                            1227, 24, 109), 60)
     screen.focus_window()
@@ -171,12 +171,29 @@ def add_source(app, working, db, case_id, source_dir):
     path, name = gui.until(fields, 30)
     gui.click((path[0] + 65, path[1] + 25))
     screen.focus_window()
-    screen.type_text(str(source_dir))
+    (enter_path or screen.type_text)(str(source_dir))
     gui.click((name[0] + 75, name[1] + 25))
     screen.type_text(SOURCE_NAME)
     # The techniques summary can wrap, moving the footer below the fields.
-    gui.click(gui.until(lambda: control(app, working, "source-filled", "Add source",
-                                        920, name[1] + 161, 76), 30))
+    footer_y = name[1] + 161
+    if single_technique:
+        # Only used by the isolated one-worker fixture at 1350x900.
+        def compatible():
+            shot = gui.capture(working, 'compatible.png')
+            lines = gui.words(shot, working, wide=True)
+            return screen.find(lines, 'all compatible techniques', y_min=150, y_max=750)
+
+        gui.click(gui.until(compatible, 30))
+        footer_y = 588
+    button = gui.until(lambda: control(app, working, "source-filled", "Add source",
+                                       920, footer_y, 76), 30)
+    submitted = time.monotonic()
+    gui.click(button)
+    return submitted
+
+
+def add_source(app, working, db, case_id, source_dir):
+    submit_source(app, working, source_dir)
     return gui.until(lambda: ready_source(db, case_id, source_dir), 120)
 
 

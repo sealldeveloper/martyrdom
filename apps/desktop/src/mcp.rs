@@ -331,7 +331,7 @@ fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0", "id":id, "error":{"code":code,"message":message}})
 }
 
-fn dispatch(endpoint: Option<&Endpoint>, line: &[u8]) -> Option<Value> {
+fn dispatch(endpoint: Option<&Endpoint>, line: &[u8], build_version: &str) -> Option<Value> {
     let Ok(req) = serde_json::from_slice::<Value>(line) else {
         return Some(error(&Value::Null, -32700, "Parse error"));
     };
@@ -359,7 +359,7 @@ fn dispatch(endpoint: Option<&Endpoint>, line: &[u8]) -> Option<Value> {
                 _ => "2025-11-25",
             };
             json!({"protocolVersion":version, "capabilities":{"tools":{}},
-                "serverInfo":{"name":"martyrdom","version":env!("CARGO_PKG_VERSION")}})
+                "serverInfo":{"name":"martyrdom","version":build_version}})
         }
         "ping" => json!({}),
         "tools/list" => json!({"tools":tools()}),
@@ -384,6 +384,7 @@ fn run(
     endpoint: Option<&Endpoint>,
     mut input: impl BufRead,
     mut output: impl Write,
+    build_version: &str,
 ) -> io::Result<()> {
     let mut line = Vec::new();
     loop {
@@ -397,7 +398,7 @@ fn run(
         if n > MAX_REQUEST {
             return Err(io::Error::other("MCP request too large"));
         }
-        if let Some(response) = dispatch(endpoint, &line) {
+        if let Some(response) = dispatch(endpoint, &line, build_version) {
             serde_json::to_writer(&mut output, &response)?;
             output.write_all(b"\n")?;
             output.flush()?;
@@ -405,10 +406,15 @@ fn run(
     }
 }
 
-pub fn stdio() -> io::Result<()> {
+pub fn stdio(build_version: &str) -> io::Result<()> {
     // Registration and discovery work offline; only tools require a session.
     let endpoint = Endpoint::from_env().ok();
-    run(endpoint.as_ref(), io::stdin().lock(), io::stdout().lock())
+    run(
+        endpoint.as_ref(),
+        io::stdin().lock(),
+        io::stdout().lock(),
+        build_version,
+    )
 }
 
 #[cfg(test)]
@@ -446,7 +452,7 @@ mod tests {
 {"jsonrpc":"2.0","method":"tools/call","params":{"name":"martyrdom_navigate","arguments":{"view":"files"}}}
 "#;
         let mut out = Vec::new();
-        run(Some(&endpoint), &input[..], &mut out).unwrap();
+        run(Some(&endpoint), &input[..], &mut out, "1.2.3").unwrap();
         let out = String::from_utf8(out).unwrap();
         assert!(!out.contains("private"));
         assert!(!out.contains(endpoint.token.as_str()));
@@ -455,6 +461,7 @@ mod tests {
             .map(|s| serde_json::from_str(s).unwrap())
             .collect();
         assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0]["result"]["serverInfo"]["version"], "1.2.3");
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 4);
         assert_eq!(lines[2]["id"], "s");
@@ -486,7 +493,7 @@ mod tests {
         }
         let request = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"martyrdom_navigate","arguments":{"view":"summary"}}}"#;
         assert_eq!(
-            dispatch(Some(&client), request).unwrap()["result"]["isError"],
+            dispatch(Some(&client), request, "1.2.3").unwrap()["result"]["isError"],
             true
         );
         assert_eq!(bridge.take_navigation(), None);
@@ -505,7 +512,7 @@ mod tests {
     #[test]
     fn disconnected_tools_report_errors() {
         let request = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"martyrdom_status"}}"#;
-        let response = dispatch(None, request).unwrap();
+        let response = dispatch(None, request, "1.2.3").unwrap();
         assert_eq!(response["result"]["isError"], true);
     }
 
@@ -513,9 +520,12 @@ mod tests {
     fn malformed_and_oversized_frames() {
         let bridge = Bridge::start().unwrap();
         let endpoint = &bridge.endpoint;
-        assert_eq!(dispatch(None, b"{").unwrap()["error"]["code"], -32700);
+        assert_eq!(
+            dispatch(None, b"{", "1.2.3").unwrap()["error"]["code"],
+            -32700
+        );
         let line = vec![b' '; MAX_REQUEST + 1];
-        assert!(run(None, line.as_slice(), io::sink()).is_err());
+        assert!(run(None, line.as_slice(), io::sink(), "1.2.3").is_err());
         bridge.update(json!({"sources":"x".repeat(MAX_DATA)}));
         assert!(endpoint.call(1).is_err());
     }

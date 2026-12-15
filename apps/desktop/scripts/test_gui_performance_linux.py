@@ -205,9 +205,9 @@ class PerformanceUnitTests(unittest.TestCase):
         second = line("Performance file 0100.txt", 280, 204)
         pager = line("Page 2 · 100 rows", 350, 510)
         with mock.patch.object(perf, "frame") as frame:
-            frame.return_value = [total, second, pager]
-            self.assertTrue(perf.file_page(Path("/unused"), 1, 320, 100, 100))
-            frame.return_value = [total, first, line("Page 1 - 100 rows", 350, 480)]
+            frame.return_value = [total, second, pager], 0.75
+            self.assertEqual(perf.file_page(Path("/unused"), 1, 320, 100, 100), 0.75)
+            frame.return_value = [total, first, line("Page 1 - 100 rows", 350, 480)], 0.75
             self.assertTrue(perf.file_page(Path("/unused"), 1, 320, 0, 100))
             # During native page loads the new number can precede the new rows.
             for lines, error in (([line("Loading", 365, 148), first, pager], "320"),
@@ -217,7 +217,7 @@ class PerformanceUnitTests(unittest.TestCase):
                                  ([total, second, line("Page 2 · 17 rows", 350, 510)], "100 rows"),
                                  ([line("17 results", 365, 148), second, pager], "320")):
                 with self.subTest(lines=lines), self.assertRaisesRegex(AssertionError, error):
-                    frame.return_value = lines
+                    frame.return_value = lines, 0.75
                     perf.file_page(Path("/unused"), 1, 320, 100, 100)
 
     def test_refresh_opens_more_before_clicking_menu_item(self):
@@ -228,16 +228,20 @@ class PerformanceUnitTests(unittest.TestCase):
         self.assertGreater(click.call_args_list[1].kwargs["y_min"], 48)
 
     def test_accounts_check_rejects_wrong_pager_and_cross_source_identity(self):
+        header = [("login", 280, 198, 35, 10)]
         alex = [("alex", 280, 224, 25, 10), ("alice", 480, 224, 25, 10)]
-        alice = [("alice", 280, 258, 25, 10)]
-        bob = [("bob", 280, 292, 25, 10)]
-        with mock.patch.object(perf, "frame", return_value=[alex, alice]) as frame, \
+        alice = [("alice", 280, 250, 25, 10)]
+        bob = [("bob", 280, 276, 25, 10)]
+        with mock.patch.object(perf, "frame", return_value=([alex, alice], 0.75)) as frame, \
              mock.patch.object(perf, "run_bounded", return_value="2 of 2 on this page") as run:
+            with self.assertRaisesRegex(AssertionError, "Missing Login column"):
+                perf.account_page(Path("/unused"), 1, ("alice", "alex"))
+            frame.return_value = [header, alex, alice], 0.75
             self.assertTrue(perf.account_page(Path("/unused"), 1, ("alice", "alex")))
-            frame.return_value = [alex]
+            frame.return_value = [header, alex], 0.75
             with self.assertRaisesRegex(AssertionError, "alice not visible"):
                 perf.account_page(Path("/unused"), 1, ("alice", "alex"))
-            frame.return_value = [alex, alice, bob]
+            frame.return_value = [header, alex, alice, bob], 0.75
             with self.assertRaisesRegex(AssertionError, "cross-source"):
                 perf.account_page(Path("/unused"), 1, ("alice", "alex"))
             run.return_value = "3 of 3 on this page"

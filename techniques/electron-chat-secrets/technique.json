@@ -3,7 +3,7 @@
   "id": "org.martyrdom.chat.electron-secrets",
   "name": "Electron Chat Secrets",
   "version": "0.1.0",
-  "license": "Apache-2.0",
+  "license": "GPL-3.0-only",
   "executable": ["martyrdom-electron-chat-secrets"],
   "mode": "file",
   "selectors": [

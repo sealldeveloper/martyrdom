@@ -28,6 +28,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import time
 import tomllib
 from typing import Any
 
@@ -219,7 +220,8 @@ def verify_binary(path: Path, platform: str, arch: str) -> None:
 
 def build(catalog_root: Path | str, output: Path | str, platform: str, target: str,
           cargo: Path | str, rustc: Path | str, expected_workers: int = EXPECTED_WORKERS,
-          fixture_catalog: bool = False, timeout_seconds: int = 3600) -> dict[str, Any]:
+          fixture_catalog: bool = False, timeout_seconds: int = 3600, *,
+          ci_target: Path | None = None, cargo_times: list[float] | None = None) -> dict[str, Any]:
     if platform != host_platform():
         raise BuildError(f"native worker builds for {platform} must run on a {platform} host")
     arch = target_arch(target, platform)
@@ -240,6 +242,11 @@ def build(catalog_root: Path | str, output: Path | str, platform: str, target: s
     packaging.safe_existing(dest.parent, "output parent", directory=True)
     if dest.is_relative_to(catalog) or catalog.is_relative_to(dest):
         raise BuildError("worker output cannot overlap source catalog")
+    if ci_target is not None:
+        ci_target = packaging.safe_existing(ci_target, "CI Cargo target", directory=True)
+        for tree in (dest, catalog):
+            if tree.is_relative_to(ci_target) or ci_target.is_relative_to(tree):
+                raise BuildError("CI Cargo target must be separate from sources and output")
     entries = inventory(catalog, expected_workers, fixture_catalog)
     source_paths = sorted({path for entry in entries for path in
                            (entry["manifest"], entry["cargo_manifest"], entry["lock"],
@@ -251,7 +258,7 @@ def build(catalog_root: Path | str, output: Path | str, platform: str, target: s
     scratch = Path(tempfile.mkdtemp(prefix=f".{dest.name}.build-", dir=dest.parent))
     published = False
     try:
-        target_dir = scratch / ".target"
+        target_dir = ci_target if ci_target is not None else scratch / ".target"
         logs = scratch / ".logs"
         logs.mkdir()
         records = []
@@ -267,6 +274,7 @@ def build(catalog_root: Path | str, output: Path | str, platform: str, target: s
             print(f"building native worker {index}/{len(entries)}: {program}", file=sys.stderr, flush=True)
             log = logs / f"{index:03d}.log"
             try:
+                started = time.monotonic()
                 with log.open("wb") as output_log:
                     result = subprocess.run(cmd, cwd=entry["package"], env=environment,
                                             stdout=output_log, stderr=subprocess.STDOUT,
@@ -277,6 +285,8 @@ def build(catalog_root: Path | str, output: Path | str, platform: str, target: s
                 # Avoid copying full Cargo logs (which may contain machine-private paths).
                 raise BuildError(f"worker build failed for {program} (exit {result.returncode}); "
                                  f"inspect local build log: {log}")
+            if cargo_times is not None:
+                cargo_times.append(time.monotonic() - started)
             built = target_dir / target / "release" / filename
             verify_binary(built, platform, arch)
             for path in source_paths:
@@ -305,7 +315,8 @@ def build(catalog_root: Path | str, output: Path | str, platform: str, target: s
             ],
             "note": "Build and binary header verified only; transitive path-dependency sources and non-source assets are not fully inventoried. Technique runtime, optional backends, GUI integration, dependency bundling and OS parity are unverified.",
         }
-        shutil.rmtree(target_dir)
+        if ci_target is None:
+            shutil.rmtree(target_dir)
         shutil.rmtree(logs)
         (scratch / "build-manifest.json").write_text(json.dumps(report, indent=2, sort_keys=True) + "\n", encoding="utf-8")
         # Do not publish if the output appeared during the long-running build.

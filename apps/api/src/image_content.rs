@@ -3862,11 +3862,14 @@ fn load_windows_wifi_system_hives(
     context: &PendingDpapiContext,
 ) -> AppResult<Vec<ImageCompanion>> {
     let suffix = "Windows/System32/Microsoft/Protect/S-1-5-18/User/";
-    let root = context.masterkey_parent.strip_suffix(suffix)
+    let root = context
+        .masterkey_parent
+        .strip_suffix(suffix)
         .ok_or_else(|| AppError::Conflict("image Wi-Fi Protect context is invalid".into()))?;
     let hive_parent = format!("{root}Windows/System32/config/");
     let connection = Connection::open_with_flags(
-        catalog_path, OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        catalog_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
     let mut statement = connection.prepare(
         "SELECT obj_id,COALESCE(parent_path,''),name,COALESCE(size,0) FROM tsk_files \
@@ -3877,34 +3880,69 @@ fn load_windows_wifi_system_hives(
          ORDER BY obj_id",
     )?;
     let rows = statement.query_map([context.fs_object_id], |row| {
-        Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?, row.get::<_, i64>(3)?))
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+        ))
     })?;
     let mut found: std::collections::HashMap<String, Vec<ImageCompanion>> = Default::default();
     for row in rows {
         let (id, parent, name, size) = row?;
         let parent = normalized_catalog_parent(&parent);
-        if !parent.eq_ignore_ascii_case(&hive_parent) { continue; }
+        if !parent.eq_ignore_ascii_case(&hive_parent) {
+            continue;
+        }
         let key = name.to_ascii_lowercase();
-        if !["system", "security", "system.log1", "system.log2", "security.log1", "security.log2"].contains(&key.as_str()) { continue; }
-        let size = u64::try_from(size).map_err(|_| AppError::Conflict("image Wi-Fi hive has negative size".into()))?;
+        if ![
+            "system",
+            "security",
+            "system.log1",
+            "system.log2",
+            "security.log1",
+            "security.log2",
+        ]
+        .contains(&key.as_str())
+        {
+            continue;
+        }
+        let size = u64::try_from(size)
+            .map_err(|_| AppError::Conflict("image Wi-Fi hive has negative size".into()))?;
         if size > 128 * 1024 * 1024 {
-            return Err(AppError::PayloadTooLarge("image Wi-Fi hive exceeds 128 MiB".into()));
+            return Err(AppError::PayloadTooLarge(
+                "image Wi-Fi hive exceeds 128 MiB".into(),
+            ));
         }
         found.entry(key).or_default().push(ImageCompanion {
             file_id: format!("{source_id}:tsk:{id}"),
-            source_path: catalog_relative_path(&parent, &name), name, size,
+            source_path: catalog_relative_path(&parent, &name),
+            name,
+            size,
         });
     }
     let systems = found.get("system").map_or(0, Vec::len);
     let securities = found.get("security").map_or(0, Vec::len);
-    if systems == 0 && securities == 0 { return Ok(Vec::new()); }
+    if systems == 0 && securities == 0 {
+        return Ok(Vec::new());
+    }
     if systems != 1 || securities != 1 || found.values().any(|members| members.len() != 1) {
-        return Err(AppError::Conflict("image Wi-Fi requires one unambiguous same-installation SYSTEM/SECURITY pair".into()));
+        return Err(AppError::Conflict(
+            "image Wi-Fi requires one unambiguous same-installation SYSTEM/SECURITY pair".into(),
+        ));
     }
     let mut selected = Vec::new();
-    for key in ["system", "security", "system.log1", "system.log2", "security.log1", "security.log2"] {
-        if let Some(mut member) = found.remove(key) { selected.append(&mut member); }
+    for key in [
+        "system",
+        "security",
+        "system.log1",
+        "system.log2",
+        "security.log1",
+        "security.log2",
+    ] {
+        if let Some(mut member) = found.remove(key) {
+            selected.append(&mut member);
+        }
     }
     Ok(selected)
 }
@@ -6379,7 +6417,13 @@ mod tests {
         insert_electron_file(&connection, 1, profile, "p.xml", 80);
         insert_electron_file(&connection, 2, "/Windows/System32/config/", "SYSTEM", 20);
         insert_electron_file(&connection, 3, "/Windows/System32/config/", "SECURITY", 20);
-        insert_electron_file(&connection, 4, "/Other/Windows/System32/config/", "SECURITY", 20);
+        insert_electron_file(
+            &connection,
+            4,
+            "/Other/Windows/System32/config/",
+            "SECURITY",
+            20,
+        );
         drop(connection);
         let context = load_windows_wifi_dpapi_context(&catalog, "source", 1).unwrap();
         let pair = load_windows_wifi_system_hives(&catalog, "source", &context).unwrap();

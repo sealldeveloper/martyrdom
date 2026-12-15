@@ -3,7 +3,7 @@
   "id": "org.martyrdom.picture.analyzer",
   "name": "Picture Analyzer",
   "version": "0.1.0",
-  "license": "Apache-2.0",
+  "license": "GPL-3.0-only",
   "executable": ["martyrdom-picture-analyzer"],
   "mode": "file",
   "selectors": [

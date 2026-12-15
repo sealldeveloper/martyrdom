@@ -383,6 +383,82 @@ struct GeoSourceStamp {
     artifact_count: u64,
 }
 
+fn retain_current_folders(
+    folders: &mut HashMap<(String, Option<String>), SourceExplorer>,
+    previous: &[DataSourceRecord],
+    current: &[DataSourceRecord],
+) {
+    use std::collections::HashSet;
+    fn revision(s: &DataSourceRecord) -> (&str, u64, &str) {
+        (&s.id, s.file_count, &s.status)
+    }
+    let unchanged = |id: &str| {
+        current
+            .iter()
+            .any(|s| s.id == id && previous.iter().any(|old| revision(old) == revision(s)))
+    };
+    if folders.len() < 128 || previous.len().min(current.len()) < 32 {
+        folders.retain(|(id, _), _| unchanged(id));
+        return;
+    }
+    // Deep trees often share one source. Check that revision just once.
+    if let Some((first, _)) = folders.keys().next()
+        && folders.keys().all(|(id, _)| id == first)
+    {
+        if !unchanged(first) {
+            folders.clear();
+        }
+        return;
+    }
+    // Keep any matching revision, even when a source ID occurs twice.
+    let prior: HashSet<_> = previous.iter().map(revision).collect();
+    let valid: HashSet<_> = current
+        .iter()
+        .filter(|s| prior.contains(&revision(s)))
+        .map(|s| s.id.as_str())
+        .collect();
+    folders.retain(|(id, _), _| valid.contains(id.as_str()));
+}
+
+fn source_identities_changed(previous: &[DataSourceRecord], current: &[DataSourceRecord]) -> bool {
+    fn identity(s: &DataSourceRecord) -> (&str, &str, &str) {
+        (&s.id, &s.case_id, &s.created_at)
+    }
+    if previous.len() != current.len() {
+        return true;
+    }
+    // Live updates normally preserve order. Search only for identities that
+    // moved, retaining the original membership semantics for duplicate IDs.
+    previous.iter().zip(current).any(|(old, new)| {
+        identity(old) != identity(new) && !current.iter().any(|s| identity(s) == identity(old))
+    })
+}
+
+// Compare borrowed records on repaint. Sources arrive in creation order,
+// so preserve the catalog's stable ID ordering even for equal IDs.
+fn geo_catalog_matches(
+    catalog: &[GeoSourceStamp],
+    sources: &[DataSourceRecord],
+    case_id: &str,
+) -> bool {
+    let mut scoped = sources.iter().filter(|s| s.case_id == case_id);
+    if catalog.is_empty() {
+        return scoped.next().is_none();
+    }
+    let mut rows: Vec<_> = scoped.collect();
+    if rows.len() != catalog.len() {
+        return false;
+    }
+    rows.sort_by(|a, b| a.id.cmp(&b.id));
+    rows.into_iter().zip(catalog).all(|(s, stamp)| {
+        s.id == stamp.id
+            && s.created_at == stamp.created_at
+            && s.updated_at == stamp.updated_at
+            && s.status == stamp.status
+            && s.artifact_count == stamp.artifact_count
+    })
+}
+
 fn geo_source_catalog(sources: &[DataSourceRecord], case_id: &str) -> Vec<GeoSourceStamp> {
     let mut catalog: Vec<_> = sources
         .iter()
@@ -785,7 +861,8 @@ fn hex_row(chunk: &[u8], offset: u64) -> String {
     let mut output = format!("{offset:016x}  ");
     for column in 0..16 {
         if let Some(byte) = chunk.get(column) {
-            output.push_str(&format!("{byte:02x} "));
+            let cell = hex_cell(*byte, b"0123456789abcdef");
+            output.push_str(std::str::from_utf8(&cell).unwrap());
         } else {
             output.push_str("   ");
         }
@@ -804,6 +881,28 @@ fn hex_row(chunk: &[u8], offset: u64) -> String {
     output
 }
 
+fn hex_cell(byte: u8, digits: &[u8; 16]) -> [u8; 3] {
+    [
+        digits[(byte >> 4) as usize],
+        digits[(byte & 15) as usize],
+        b' ',
+    ]
+}
+
+#[test]
+fn hex_cells_preserve_case_and_spacing() {
+    for byte in 0..=255u8 {
+        assert_eq!(
+            hex_cell(byte, b"0123456789ABCDEF"),
+            format!("{byte:02X} ").as_bytes()
+        );
+        assert_eq!(
+            hex_cell(byte, b"0123456789abcdef"),
+            format!("{byte:02x} ").as_bytes()
+        );
+    }
+}
+
 /// Highlight the exact selected byte offsets in both the hex and ASCII columns.
 fn highlighted_hex_row(
     ui: &egui::Ui,
@@ -814,6 +913,9 @@ fn highlighted_hex_row(
     row_start: usize,
 ) -> egui::text::LayoutJob {
     let mut job = egui::text::LayoutJob::default();
+    // Fixed address, hex cells, separators, then one section per ASCII byte.
+    job.text.reserve(70 + chunk.len());
+    job.sections.reserve(20 + chunk.len());
     let normal = egui::TextFormat {
         font_id: egui::TextStyle::Monospace.resolve(ui.style()),
         color: ui.visuals().text_color(),
@@ -867,7 +969,8 @@ fn highlighted_hex_row(
             } else {
                 normal.clone()
             };
-            job.append(&format!("{byte:02X} "), 0.0, format);
+            let cell = hex_cell(*byte, b"0123456789ABCDEF");
+            job.append(std::str::from_utf8(&cell).unwrap(), 0.0, format);
         } else {
             job.append("   ", 0.0, normal.clone());
         }
@@ -898,7 +1001,7 @@ fn highlighted_hex_row(
         } else {
             '.'
         };
-        job.append(&printable.to_string(), 0.0, format);
+        job.append(printable.encode_utf8(&mut [0; 4]), 0.0, format);
     }
     job
 }
@@ -1083,7 +1186,21 @@ fn prepared_image_is_bounded(image: &egui::ColorImage) -> bool {
 #[derive(Default)]
 struct SearchPages {
     cursor: Option<String>,
-    history: Vec<Option<String>>,
+    history: CursorHistory,
+}
+
+#[test]
+fn quick_search_history_detaches_after_opening_results() {
+    let mut pages = SearchPages::default();
+    pages.step(Some("two".into()));
+    pages.step(Some("three".into()));
+    let mut opened = pages.history.clone();
+    assert!(Arc::ptr_eq(&opened.0, &pages.history.0));
+    pages.step(None);
+    assert_eq!(pages.cursor.as_deref(), Some("two"));
+    assert_eq!(opened.pop(), Some(Some("two".into())));
+    assert_eq!(opened.pop(), Some(None));
+    assert_eq!(pages.history.len(), 1);
 }
 
 impl SearchPages {
@@ -1363,6 +1480,7 @@ enum Event {
         request: PreviewRequest,
         result: Result<PreparedPreview>,
     },
+    ParentComplete(String, String),
     StartupError(String),
 }
 
@@ -1733,6 +1851,15 @@ fn run_core(
             return;
         }
     };
+    let completion_tx = tx.clone();
+    let completion_ctx = ctx.clone();
+    core.on_parent_complete(move |case, job| {
+        send_event(
+            &completion_tx,
+            &completion_ctx,
+            Event::ParentComplete(case, job),
+        );
+    });
     // Inspector reads and parsing never queue behind case scans. Only the newest
     // pending inspection is useful; generation checks fence work already in flight.
     let inspector_core = core.clone();
@@ -2397,6 +2524,49 @@ fn run_preference_worker(
     }
 }
 
+/// Menu visits snapshot both cursor stacks each frame. Detach only when
+/// navigating, so restoring a visit never mutates another visit's cursors.
+#[derive(Clone, Default)]
+struct CursorHistory(Arc<Vec<Option<String>>>);
+
+impl CursorHistory {
+    fn clear(&mut self) {
+        if !self.is_empty() {
+            *self = Self::default();
+        }
+    }
+
+    fn push(&mut self, cursor: Option<String>) {
+        Arc::make_mut(&mut self.0).push(cursor);
+    }
+
+    fn pop(&mut self) -> Option<Option<String>> {
+        Arc::make_mut(&mut self.0).pop()
+    }
+
+    fn len(&self) -> usize {
+        self.0.len()
+    }
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+#[test]
+fn menu_cursor_snapshots_detach_only_on_change() {
+    let mut current = CursorHistory::default();
+    current.push(None);
+    current.push(Some("page-two".into()));
+    let mut saved = current.clone();
+    assert!(Arc::ptr_eq(&saved.0, &current.0));
+    assert_eq!(current.pop(), Some(Some("page-two".into())));
+    current.clear();
+    assert!(current.is_empty());
+    assert_eq!(saved.pop(), Some(Some("page-two".into())));
+    assert_eq!(saved.pop(), Some(None));
+    assert_eq!(saved.pop(), None);
+}
+
 /// Ephemeral in-process view state. Disk serialization uses a separate strict
 /// allowlist in `case_preferences`; no raw result pages or content are captured.
 struct CaseViewState {
@@ -2417,8 +2587,8 @@ struct CaseViewState {
     artifact_desc: bool,
     file_cursor: Option<String>,
     artifact_cursor: Option<String>,
-    file_history: Vec<Option<String>>,
-    artifact_history: Vec<Option<String>>,
+    file_history: CursorHistory,
+    artifact_history: CursorHistory,
     tab: ResultsTab,
     inspector_tab: InspectorTab,
     selected_file: Option<String>,
@@ -2447,8 +2617,8 @@ impl Default for CaseViewState {
             artifact_desc: true,
             file_cursor: None,
             artifact_cursor: None,
-            file_history: Vec::new(),
-            artifact_history: Vec::new(),
+            file_history: CursorHistory::default(),
+            artifact_history: CursorHistory::default(),
             tab: ResultsTab::Files,
             inspector_tab: InspectorTab::Metadata,
             selected_file: None,
@@ -2539,7 +2709,7 @@ struct Desktop {
     explorer: SourceExplorer,
     folders: HashMap<(String, Option<String>), SourceExplorer>,
     explorer_resume_source: Option<String>,
-    sources: Vec<DataSourceRecord>,
+    sources: Arc<Vec<DataSourceRecord>>,
     jobs: Vec<JobRecord>,
     latest_techniques: Option<Vec<JobRecord>>,
     progress_view: progress_view::ProgressView,
@@ -2553,7 +2723,7 @@ struct Desktop {
     file_total: u64,
     file_next: Option<String>,
     file_cursor: Option<String>,
-    file_history: Vec<Option<String>>,
+    file_history: CursorHistory,
     file_request_id: u64,
     file_page: u64,
     file_page_size: u64,
@@ -2567,11 +2737,11 @@ struct Desktop {
     geo_navigation: Option<GeoNavigateRequest>,
     file_sort_by: String,
     file_desc: bool,
-    artifacts: Vec<ArtifactRecord>,
+    artifacts: artifact_columns::ArtifactPage,
     artifact_total: u64,
     artifact_next: Option<String>,
     artifact_cursor: Option<String>,
-    artifact_history: Vec<Option<String>>,
+    artifact_history: CursorHistory,
     artifact_request_id: u64,
     inline_file: Option<artifact_inspector::InlineFile>,
     artifact_sort_by: String,
@@ -2688,6 +2858,8 @@ struct Desktop {
     custom_techniques: bool,
     selected_techniques: Vec<String>,
     last_poll: Instant,
+    probed_empty_page: bool,
+    completion_page: Option<(String, ResultsTab, u64)>,
     new_name: String,
     new_number: String,
     new_examiner: String,
@@ -2788,7 +2960,7 @@ impl Desktop {
             explorer: SourceExplorer::new(""),
             folders: HashMap::new(),
             explorer_resume_source: None,
-            sources: vec![],
+            sources: Arc::default(),
             jobs: vec![],
             latest_techniques: None,
             progress_view: progress_view::ProgressView::default(),
@@ -2807,7 +2979,7 @@ impl Desktop {
             file_total: 0,
             file_next: None,
             file_cursor: None,
-            file_history: vec![],
+            file_history: CursorHistory::default(),
             file_request_id: 0,
             file_page: 1,
             file_page_size: 100,
@@ -2821,11 +2993,11 @@ impl Desktop {
             geo_navigation: None,
             file_sort_by: "name".into(),
             file_desc: false,
-            artifacts: vec![],
+            artifacts: artifact_columns::ArtifactPage::default(),
             artifact_total: 0,
             artifact_next: None,
             artifact_cursor: None,
-            artifact_history: vec![],
+            artifact_history: CursorHistory::default(),
             artifact_request_id: 0,
             inline_file: None,
             artifact_sort_by: "timestamp".into(),
@@ -2942,6 +3114,8 @@ impl Desktop {
             custom_techniques: false,
             selected_techniques: vec![],
             last_poll: Instant::now(),
+            probed_empty_page: false,
+            completion_page: None,
             new_name: String::new(),
             new_number: String::new(),
             new_examiner: String::new(),
@@ -3317,7 +3491,7 @@ impl Desktop {
         self.mcp = Default::default();
         self.invalidate_evidence();
         self.active_case = None;
-        self.sources.clear();
+        self.sources = Arc::default();
         self.jobs.clear();
         self.latest_techniques = None;
         self.analysis_busy = false;
@@ -3396,7 +3570,9 @@ impl Desktop {
     }
 
     fn capture_preferences(&self, case_id: &str) -> Preferences {
-        let view = self.capture_case_view();
+        // Preferences never persist pagination history. Borrow the live fields
+        // instead of cloning every cursor in both histories on each repaint.
+        let view = self;
         let mut saved = Preferences::new(case_id.to_owned());
         saved.options = self.options.clone();
         saved.tab = match view.tab {
@@ -3428,20 +3604,20 @@ impl Desktop {
             .as_deref()
             .and_then(|id| self.source_reference(id));
         saved.explorer_source = view
-            .explorer_source
-            .as_deref()
+            .explorer
+            .source_id()
             .and_then(|id| self.source_reference(id));
-        saved.file_kind_filter = view.file_kind_filter;
-        saved.file_allocation_filter = view.file_allocation_filter;
+        saved.file_kind_filter = view.file_kind_filter.clone();
+        saved.file_allocation_filter = view.file_allocation_filter.clone();
         saved.file_derived_filter = view.file_derived_filter;
-        saved.mime_family_filter = view.mime_family_filter;
+        saved.mime_family_filter = view.mime_family_filter.clone();
         saved.mime_type_input = case_preferences::bounded_text(&view.mime_type_input);
         saved.applied_mime_type = case_preferences::bounded_text(&view.applied_mime_type);
         saved.artifact_type_input = case_preferences::bounded_text(&view.artifact_type_input);
         saved.applied_artifact_type = case_preferences::bounded_text(&view.applied_artifact_type);
-        saved.file_sort_by = view.file_sort_by;
+        saved.file_sort_by = view.file_sort_by.clone();
         saved.file_desc = view.file_desc;
-        saved.artifact_sort_by = view.artifact_sort_by;
+        saved.artifact_sort_by = view.artifact_sort_by.clone();
         saved.artifact_desc = view.artifact_desc;
         // A row ID is only useful when it came from this exact current page,
         // belongs to this case, and its source metadata is present.
@@ -3538,7 +3714,7 @@ impl Desktop {
             self.preferences_loading = false;
             self.pending_preference_load = None;
             self.sources_verified = false;
-            self.sources.clear();
+            self.sources = Arc::default();
             if let Some(case_id) = self.active_case.clone() {
                 self.dispatch(Command::OpenCase(case_id));
             }
@@ -3551,7 +3727,7 @@ impl Desktop {
             self.preferences_loading = false;
             self.pending_preference_load = None;
             self.sources_verified = false;
-            self.sources.clear();
+            self.sources = Arc::default();
             if let Some(case_id) = self.active_case.clone() {
                 self.dispatch(Command::OpenCase(case_id));
             }
@@ -3579,7 +3755,7 @@ impl Desktop {
                     // Current source metadata must be re-read after applying
                     // a saved scope; no page is queried against unverified IDs.
                     self.sources_verified = false;
-                    self.sources.clear();
+                    self.sources = Arc::default();
                     self.dispatch(Command::OpenCase(case_id));
                 }
                 PreferenceReply::Removed { case_id, success } => {
@@ -3641,9 +3817,10 @@ impl Desktop {
             || self.acknowledged_preferences.as_ref() == Some(&self.capture_preferences(case_id))
     }
 
-    fn save_active_preferences(&mut self, force: bool) {
-        let Some(case_id) = self.active_case.clone() else {
-            return;
+    // True only if this frame's snapshot already matches the queued preferences.
+    fn save_active_preferences(&mut self, force: bool) -> bool {
+        let Some(case_id) = self.active_case.as_deref() else {
+            return false;
         };
         if self.deletion_pending.is_some()
             || !self.sources_verified
@@ -3652,20 +3829,20 @@ impl Desktop {
             || self
                 .pending_removals
                 .iter()
-                .any(|removed| removed == &case_id)
+                .any(|removed| removed == case_id)
             || self
                 .removal_inflight
                 .iter()
-                .any(|removed| removed == &case_id)
+                .any(|removed| removed == case_id)
         {
-            return;
+            return false;
         }
-        let saved = self.capture_preferences(&case_id);
+        let saved = self.capture_preferences(case_id);
         if self.last_saved_preferences.as_ref() == Some(&saved) {
-            return;
+            return true;
         }
         if !force && self.last_preference_write.elapsed() < Duration::from_millis(750) {
-            return;
+            return false;
         }
         if let Some(sender) = &self.preference_sender {
             if sender
@@ -3675,8 +3852,10 @@ impl Desktop {
                 self.saves_inflight = self.saves_inflight.saturating_add(1);
                 self.last_saved_preferences = Some(saved);
                 self.last_preference_write = Instant::now();
+                return true;
             }
         }
+        false
     }
 
     fn restore_preferences(&mut self, saved: Preferences) {
@@ -3809,7 +3988,7 @@ impl Desktop {
         self.analysis_source = None;
         self.analysis_busy = false;
         self.clear_analysis_secrets();
-        self.sources.clear();
+        self.sources = Arc::default();
         self.jobs.clear();
         self.latest_techniques = None;
         self.progress_view.clear();
@@ -4077,7 +4256,9 @@ impl Desktop {
             self.geo_navigation = None;
             return;
         };
-        let catalog = geo_source_catalog(&self.sources, &case_id);
+        let replacement = (!geo_catalog_matches(&self.geo_catalog, &self.sources, &case_id))
+            .then(|| geo_source_catalog(&self.sources, &case_id));
+        let catalog = replacement.as_ref().unwrap_or(&self.geo_catalog);
         if catalog.windows(2).any(|pair| pair[0].id == pair[1].id)
             || self
                 .source_filter
@@ -4089,7 +4270,7 @@ impl Desktop {
             self.geo_navigation = None;
             return;
         }
-        if self.geo_catalog != catalog {
+        if let Some(catalog) = replacement {
             self.geolocation_view.clear();
             self.geo_navigation = None;
             self.geo_catalog = catalog;
@@ -4115,7 +4296,7 @@ impl Desktop {
             || point.selection() != selection
             || self.geolocation_view.scope()
                 != Some((selection.case_id.as_str(), self.source_filter.as_deref()))
-            || self.geo_catalog != geo_source_catalog(&self.sources, &selection.case_id)
+            || !geo_catalog_matches(&self.geo_catalog, &self.sources, &selection.case_id)
             || !self
                 .geo_catalog
                 .iter()
@@ -4451,14 +4632,40 @@ impl Desktop {
         self.query_files(cursor, false);
     }
 
+    // Always refresh progress and authoritative totals with the visible page.
+    fn live_page_generation(&self) -> Option<u64> {
+        match self.tab {
+            ResultsTab::Files
+                if !self.registry_file_only && self.pending_deleted_file.is_none() =>
+            {
+                Some(self.file_request_id)
+            }
+            ResultsTab::Artifacts => Some(self.artifact_request_id),
+            _ => None,
+        }
+    }
+
+    fn poll_visible_page(&mut self) {
+        if let Some(id) = self.active_id() {
+            self.dispatch(Command::OpenCase(id));
+        }
+        match self.tab {
+            ResultsTab::Files => self.query_files(self.file_cursor.clone(), true),
+            ResultsTab::Artifacts => self.query_artifacts(self.artifact_cursor.clone(), true),
+            _ => {}
+        }
+    }
+
+    fn can_poll_files(&self) -> bool {
+        !self.files_loading
+            && self.background_files != Some(self.file_request_id)
+            && !self.registry_file_only
+            && self.pending_deleted_file.is_none()
+    }
+
     fn query_files(&mut self, cursor: Option<String>, background: bool) {
         let id = self.file_request_id;
-        if background
-            && (self.files_loading
-                || self.background_files == Some(id)
-                || self.registry_file_only
-                || self.pending_deleted_file.is_some())
-        {
+        if background && !self.can_poll_files() {
             return;
         }
         if let Some(case_id) = self.active_id() {
@@ -4502,9 +4709,13 @@ impl Desktop {
         self.query_artifacts(cursor, false);
     }
 
+    fn can_poll_artifacts(&self) -> bool {
+        !self.artifacts_loading && self.background_artifacts != Some(self.artifact_request_id)
+    }
+
     fn query_artifacts(&mut self, cursor: Option<String>, background: bool) {
         let id = self.artifact_request_id;
-        if background && (self.artifacts_loading || self.background_artifacts == Some(id)) {
+        if background && !self.can_poll_artifacts() {
             return;
         }
         if let Some(case_id) = self.active_id() {
@@ -4669,6 +4880,15 @@ impl Desktop {
                     self.dispatch(Command::ListCases);
                     self.dispatch(Command::ListTechniques);
                 }
+                // Only accelerate the last known parent. Staggered completions
+                // otherwise cause a full case refresh per source.
+                Event::ParentComplete(case, id)
+                    if self.active_case.as_ref() == Some(&case)
+                        && self.sources_verified && !self.preferences_loading
+                        && self.pending_file.is_none() && self.pending_artifact.is_none()
+                        && last_active_parent(&self.jobs, &case, &id) => {
+                    self.completion_page = self.live_page_generation().map(|generation| (case, self.tab, generation));
+                }
                 Event::StartupError(error) => {
                     self.worker_failed = true;
                     self.error = Some(format!("Could not open the case workspace: {error}"));
@@ -4712,7 +4932,7 @@ impl Desktop {
                         }
                         DeletionTarget::Source { case_id, source_id, .. } if succeeded => {
                             if self.active_case.as_deref() == Some(case_id) {
-                                self.sources.retain(|record| record.id != *source_id);
+                                Arc::make_mut(&mut self.sources).retain(|record| record.id != *source_id);
                             }
                         }
                         _ => {}
@@ -4721,7 +4941,7 @@ impl Desktop {
                     // phase: never assume rollback, and re-read authoritative
                     // metadata instead of restoring a pre-delete view.
                     self.invalidate_evidence();
-                    self.sources.clear();
+                    self.sources = Arc::default();
                     self.jobs.clear();
                     self.latest_techniques = None;
                     self.analysis_busy = false;
@@ -4949,12 +5169,7 @@ impl Desktop {
                             };
                             let restored_scope_is_stale = self.pending_source_scope.take()
                                 .as_ref().is_some_and(|reference| !source_matches(reference));
-                            let source_identity_changed = self.sources.len() != sources.len()
-                                || self.sources.iter().any(|previous| {
-                                !sources.iter().any(|current| current.id == previous.id
-                                    && current.case_id == previous.case_id
-                                    && current.created_at == previous.created_at)
-                            });
+                            let source_identity_changed = source_identities_changed(&self.sources, &sources);
                             let previously_selected_source_changed = self.selected_file.as_ref()
                                 .and_then(|id| self.files.iter().find(|file| &file.id == id))
                                 .is_some_and(|file| !self.sources.iter().find(|source| source.id == file.data_source_id)
@@ -5072,7 +5287,7 @@ impl Desktop {
                             let deleted_catalog_changed = source_identity_changed
                                 || self.sources.iter().zip(&sources).any(|(old, new)|
                                     old.updated_at != new.updated_at || old.status != new.status);
-                            if self.geo_catalog != geo_source_catalog(&sources, &case_id) {
+                            if !geo_catalog_matches(&self.geo_catalog, &sources, &case_id) {
                                 self.geolocation_view.clear();
                                 self.geo_catalog.clear();
                                 self.geo_navigation = None;
@@ -5098,8 +5313,8 @@ impl Desktop {
                                 self.file_page = 1;
                                 self.file_page_size = 100;
                             }
-                            self.folders.retain(|(id,_),_| sources.iter().any(|s| &s.id==id && self.sources.iter().any(|old|old.id==s.id && old.file_count==s.file_count && old.status==s.status)));
-                            self.sources = sources;
+                            retain_current_folders(&mut self.folders, &self.sources, &sources);
+                            self.sources = Arc::new(sources);
                             self.sources_verified = true;
                             if source_identity_changed {
                                 self.progress_view.clear();
@@ -5250,7 +5465,7 @@ impl Desktop {
                     if self.tab != ResultsTab::Geolocation || !self.sources_verified || self.preferences_loading
                         || self.deletion_pending.is_some() || self.active_case.as_deref() != Some(&request.case_id)
                         || self.source_filter != request.source_id || self.geo_catalog != catalog
-                        || catalog != geo_source_catalog(&self.sources, &request.case_id)
+                        || !geo_catalog_matches(&catalog, &self.sources, &request.case_id)
                     { continue; }
                     match page {
                         Ok(page) => {
@@ -5265,7 +5480,7 @@ impl Desktop {
                     if self.tab != ResultsTab::Geolocation || !self.sources_verified || self.preferences_loading
                         || self.deletion_pending.is_some() || self.active_case.as_deref() != Some(&request.selection.case_id)
                         || self.geo_catalog != request.catalog
-                        || request.catalog != geo_source_catalog(&self.sources, &request.selection.case_id)
+                        || !geo_catalog_matches(&request.catalog, &self.sources, &request.selection.case_id)
                         || self.geolocation_view.scope() != Some((request.selection.case_id.as_str(), self.source_filter.as_deref()))
                         || self.geo_navigation.as_ref().is_none_or(|pending|
                             pending.generation != request.generation || pending.selection != request.selection)
@@ -5288,10 +5503,10 @@ impl Desktop {
                             self.artifact_request_id = self.artifact_request_id.wrapping_add(1);
                             self.artifacts_loading = false;
                             self.artifact_cursor = found.cursor;
-                            self.artifact_history = found.history;
+                            self.artifact_history = CursorHistory(Arc::new(found.history));
                             self.artifact_total = found.page.total;
                             self.artifact_next = found.page.next_cursor;
-                            self.artifacts = found.page.items;
+                            self.artifacts = found.page.items.into();
                             self.selected_artifact = Some(request.selection.artifact_id);
                             self.selected_file = None;
                             self.pending_artifact = None;
@@ -5371,7 +5586,7 @@ impl Desktop {
                             // row under the same page request ID. Never retain
                             // exact plaintext across a refreshed artifact page.
                             self.artifact_reveal.clear();
-                            self.artifacts = page.items;
+                            self.artifacts = page.items.into();
                             self.artifact_total = page.total;
                             self.artifact_next = page.next_cursor;
                             if self.selected_artifact.as_ref().is_some_and(|id| {
@@ -6387,7 +6602,7 @@ impl Desktop {
                 if !groups.is_empty() {
                     let scope = (self.active_case.as_deref(), self.source_filter.as_deref());
                     let total = groups.iter().map(|g| g.count).sum();
-                    section(&format!("Type  ·  {}", grouped_count(total)))
+                    section(&branch_caption("Type", total))
                         .id_salt((scope, "file-types"))
                         .show(ui, |ui| {
                             for group in groups {
@@ -6516,10 +6731,8 @@ impl Desktop {
                 continue;
             }
             ui.add_space(4.);
-            let caption = branch.map_or_else(
-                || title.to_owned(),
-                |b| format!("{title}  ·  {}", grouped_count(b.count)),
-            );
+            let caption =
+                branch.map_or_else(|| title.to_owned(), |b| branch_caption(title, b.count));
             section(&caption).id_salt((scope, title)).show(ui, |ui| {
                 let links: &[(ResultsTab, &str)] = match title {
                     "Data Artifacts" if self.navigation.visible(Registry) => {
@@ -6562,7 +6775,7 @@ impl Desktop {
                     ui.weak("No indexed entries");
                 }
                 let header = |name: &str, count, active: bool| {
-                    let mut label = RichText::new(format!("{name}  ·  {}", grouped_count(count)));
+                    let mut label = RichText::new(branch_caption(name, count));
                     if active {
                         label = label.color(theme::ACCENT);
                     }
@@ -6857,38 +7070,40 @@ impl Desktop {
                         ui.selectable_value(&mut self.case_status, "closed".into(), "Closed");
                     });
                     let needle = self.case_search.trim().to_lowercase();
-                    let cases: Vec<_> = self
-                        .cases
-                        .iter()
-                        .filter(|case| {
-                            (self.case_status == "all" || case.status == self.case_status)
-                                && (needle.is_empty()
-                                    || case.name.to_lowercase().contains(&needle)
-                                    || case.number.to_lowercase().contains(&needle)
-                                    || case.examiner.to_lowercase().contains(&needle))
-                        })
-                        .map(|case| (case.id.clone(), case.name.clone(), case.number.clone()))
-                        .collect();
-                    let no_matches = cases.is_empty();
-                    for (id, name, number) in cases {
-                        let label = if number.is_empty() {
-                            name
+                    let mut no_matches = true;
+                    // Borrow one row at a time so a click still opens the case immediately.
+                    for index in 0..self.cases.len() {
+                        let case = &self.cases[index];
+                        if self.case_status != "all" && case.status != self.case_status {
+                            continue;
+                        }
+                        if !needle.is_empty()
+                            && !case.name.to_lowercase().contains(&needle)
+                            && !case.number.to_lowercase().contains(&needle)
+                            && !case.examiner.to_lowercase().contains(&needle)
+                        {
+                            continue;
+                        }
+                        no_matches = false;
+                        let numbered;
+                        let label = if case.number.is_empty() {
+                            case.name.as_str()
                         } else {
-                            format!("{name} · {number}")
+                            numbered = format!("{} · {}", case.name, case.number);
+                            numbered.as_str()
                         };
                         if ui
-                            .add(egui::Button::selectable(self.active_case.as_deref() == Some(&id), label.as_str()).truncate())
-                            .on_hover_text(&label)
+                            .add(egui::Button::selectable(self.active_case.as_ref() == Some(&case.id), label).truncate())
+                            .on_hover_text(label)
                             .clicked()
                         {
-                            self.open_case(id);
+                            self.open_case(case.id.clone());
                         }
                     }
                     if let Some(record) = self
                         .active_case
                         .as_ref()
                         .and_then(|id| self.cases.iter().find(|record| &record.id == id))
-                        .cloned()
                     {
                         if ui
                             .add_enabled(
@@ -6901,9 +7116,9 @@ impl Desktop {
                             self.ask_delete(DeletionTarget::Case {
                                 case_id: record.id.clone(),
                                 name: if record.name.is_empty() {
-                                    record.id
+                                    record.id.clone()
                                 } else {
-                                    record.name
+                                    record.name.clone()
                                 },
                             });
                         }
@@ -6934,12 +7149,15 @@ impl Desktop {
                     if ui.add(egui::Button::selectable(all, (icon,"All data sources")).min_size(egui::vec2(ui.available_width(),29.)).truncate()).clicked() {
                         self.select_scope(None);
                     }
-                    for source in self.sources.clone() {
-                        let snapshot = memory_snapshot::is_snapshot(&source);
+                    // Keep the current catalog stable while row actions mutate the app.
+                    let catalog = Arc::clone(&self.sources);
+                    for source in catalog.iter() {
+                        let snapshot = memory_snapshot::is_snapshot(source);
                         let DataSourceRecord { id,name,status,file_count,artifact_count,kind,path,error,.. } = source;
-                        ui.push_id(&id, |ui| {
-                            let selected = self.source_filter.as_deref() == Some(&id);
-                            let display = if name.trim().is_empty() { &path } else { &name };
+                        let (file_count, artifact_count) = (*file_count, *artifact_count);
+                        ui.push_id(id, |ui| {
+                            let selected = self.source_filter.as_deref() == Some(id);
+                            let display = if name.trim().is_empty() { path } else { name };
                             let info = if kind == "disk-image" { "Disk image" } else if kind == "memory-dump" { "Memory dump" } else { "Directory" };
                             let color = match status.as_str() { "ready" => Color32::from_rgb(114,189,145), "failed" => ui.visuals().error_fg_color, _ => ui.visuals().warn_fg_color };
                             let counts = format!("{} · {}", count_label(file_count, "indexed entry"), count_label(artifact_count, "artifact"));
@@ -7326,22 +7544,17 @@ impl Desktop {
                     if partial || (kind == document::Format::Code && content.bytes.len() > 4096) {
                         ui.weak("Partial preview · use Text to browse the full file");
                     }
-                    let text = String::from_utf8_lossy(&content.bytes);
                     if kind == document::Format::Code || (partial && kind != document::Format::Html)
                     {
-                        document::source(
-                            ui,
-                            &file.name,
-                            &file.mime_type,
-                            &text[..text.floor_char_boundary(4096)],
-                        );
+                        let text = source_preview_prefix(&content.bytes);
+                        document::source(ui, &file.name, &file.mime_type, &text);
                     } else {
                         if self.document.is_none() && !self.content_loading {
                             self.content_loading = self.dispatch(Command::ParseDocument(
                                 file.id.clone(),
                                 self.content_request_id,
                                 kind,
-                                text.into_owned(),
+                                String::from_utf8_lossy(&content.bytes).into_owned(),
                             ));
                             if !self.content_loading {
                                 self.document = Some(Err("Preview reader unavailable".into()));
@@ -8218,7 +8431,9 @@ impl Desktop {
                                     self.navigate_byte_page(offset, target);
                                 }
                             } else {
-                                if std::str::from_utf8(&content.bytes).is_err() {
+                                let text = String::from_utf8_lossy(&content.bytes);
+                                // Valid windows are borrowed; only replacements allocate.
+                                if matches!(text, std::borrow::Cow::Owned(_)) {
                                     ui.label("This window contains non-UTF-8 bytes; replacements are shown. Use Hex for exact bytes.");
                                 }
                                 let line = self
@@ -8233,7 +8448,7 @@ impl Desktop {
                                     ui,
                                     &file.name,
                                     &file.mime_type,
-                                    &String::from_utf8_lossy(&content.bytes),
+                                    &text,
                                     line.map_or(1, |p| p.1),
                                 );
                             }
@@ -8279,7 +8494,7 @@ impl Desktop {
                     });
                     ui.horizontal_wrapped(|ui| {
                         if let Some(size) = artifact.details["attributes"]["data_size"].as_u64() {
-                            ui.weak(format!("{} bytes", grouped_count(size)));
+                            ui.weak(grouped_label(size, " bytes"));
                         }
                         if let Some(t) = artifact.details["attributes"]["expires_at"].as_str() {
                             ui.weak(format!("Expires {t}"));
@@ -8515,9 +8730,10 @@ impl Desktop {
                         }
                     });
                     if let Some(file) = self.files.first() {
-                        let path = artifact_display::path(&file.path).replace(['\r', '\n'], " ");
-                        ui.add(egui::Label::new(RichText::new(path).monospace()).truncate())
-                            .on_hover_text(artifact_display::path(&file.path));
+                        let path = artifact_display::path(&file.path);
+                        let title = artifact_display::single_line(&path);
+                        ui.add(egui::Label::new(RichText::new(title).monospace()).truncate())
+                            .on_hover_text(path);
                     }
                     ui.weak("File filters are suspended for this selection.");
                     return;
@@ -9349,20 +9565,20 @@ impl Desktop {
         if let Some(scope) = &self.source_filter {
             source = Some(scope.clone());
         }
-        let label = |s: &DataSourceRecord| {
+        fn label(s: &DataSourceRecord) -> &str {
             if s.name.trim().is_empty() {
-                s.path.clone()
+                &s.path
             } else {
-                s.name.clone()
+                &s.name
             }
-        };
-        let source_label = self
-            .sources
-            .iter()
-            .find(|s| Some(&s.id) == source.as_ref())
-            .map(label)
-            .unwrap_or_else(|| "Choose a data source".into());
+        }
         ui.horizontal(|ui| {
+            let source_label = self
+                .sources
+                .iter()
+                .find(|s| Some(&s.id) == source.as_ref())
+                .map(label)
+                .unwrap_or("Choose a data source");
             ui.strong("Source");
             // ComboBox::width is a minimum, not a cap. Constrain the parent
             // as well, so a long source name cannot push Refresh off screen.
@@ -9371,7 +9587,7 @@ impl Desktop {
                 egui::ComboBox::from_id_salt("tree-source")
                     .width(width)
                     .truncate()
-                    .selected_text(source_label.replace(['\r', '\n'], " "))
+                    .selected_text(artifact_display::single_line(source_label))
                     .show_ui(ui, |ui| {
                         for s in self.sources.iter().filter(|s| {
                             s.file_count > 0
@@ -9380,7 +9596,7 @@ impl Desktop {
                             let title = label(s);
                             let item = egui::Button::selectable(
                                 source.as_ref() == Some(&s.id),
-                                title.replace(['\r', '\n'], " "),
+                                artifact_display::single_line(title),
                             )
                             .wrap();
                             if ui.add(item).on_hover_text(&s.path).clicked() {
@@ -9390,7 +9606,7 @@ impl Desktop {
                         }
                     })
                     .response
-                    .on_hover_text(&source_label);
+                    .on_hover_text(source_label);
             });
             if source.is_some()
                 && ui.button("Refresh").clicked()
@@ -9420,11 +9636,7 @@ impl Desktop {
             self.selected_file = None;
             self.dispatch_explorer(request);
         }
-        let crumbs: Vec<_> = self
-            .explorer
-            .breadcrumbs()
-            .map(|(id, name)| (id.to_owned(), name.to_owned()))
-            .collect();
+        let depth_before_navigation = self.explorer.breadcrumbs().len();
         let mut navigate = None;
         let mut reset_root = false;
         ui.horizontal(|ui| {
@@ -9448,7 +9660,7 @@ impl Desktop {
                 .on_hover_text("Up one directory")
                 .clicked()
             {
-                navigate = Some(crumbs.len().saturating_sub(1));
+                navigate = Some(depth_before_navigation.saturating_sub(1));
             }
             if ui
                 .add(egui::Button::new("Root").frame_when_inactive(false))
@@ -9461,10 +9673,10 @@ impl Desktop {
                 .stick_to_right(true)
                 .show(ui, |ui| {
                     ui.horizontal(|ui| {
-                        for (index, (_, label)) in crumbs.iter().enumerate() {
+                        for (index, (_, label)) in self.explorer.breadcrumbs().enumerate() {
                             ui.weak("/");
                             let label = display_file_name(label);
-                            if index + 1 == crumbs.len() {
+                            if index + 1 == depth_before_navigation {
                                 ui.strong(label);
                             } else if ui
                                 .add(egui::Button::new(label).frame_when_inactive(false))
@@ -9476,11 +9688,22 @@ impl Desktop {
                     });
                 });
         });
+        // A failed dispatch or retry can leave the table visible in this frame.
+        // Keep its original breadcrumb salt even if navigation changes the path.
+        let previous_crumb = if reset_root || navigate.is_some() || self.explorer.error().is_some()
+        {
+            self.explorer
+                .breadcrumbs()
+                .next_back()
+                .map(|(id, name)| (id.to_owned(), name.to_owned()))
+        } else {
+            None
+        };
         let mut request = None;
         if reset_root {
             request = self.explorer.root();
         } else if let Some(depth) = navigate {
-            for _ in depth..crumbs.len() {
+            for _ in depth..depth_before_navigation {
                 request = self.explorer.go_up();
             }
         }
@@ -9509,7 +9732,7 @@ impl Desktop {
                 }
             }
         }
-        let entries = self.explorer.entries().to_vec();
+        let entries = self.explorer.page_snapshot();
         let index = self.table_row(
             ui,
             &entries,
@@ -9548,7 +9771,10 @@ impl Desktop {
             .id_salt((
                 "directory-entries",
                 self.explorer.source_id(),
-                crumbs.last(),
+                previous_crumb
+                    .as_ref()
+                    .map(|(id, name)| (id.as_str(), name.as_str()))
+                    .or_else(|| self.explorer.breadcrumbs().next_back()),
                 self.explorer.metadata().map(|m| m.page),
             ))
             .striped(true)
@@ -9605,7 +9831,7 @@ impl Desktop {
                     });
                     let size = entry
                         .size
-                        .map(|n| format!("{} B", grouped_count(n)))
+                        .map(|n| grouped_label(n, " B"))
                         .unwrap_or_default();
                     let display_path = artifact_display::path(&entry.path);
                     for value in [
@@ -9964,7 +10190,7 @@ impl Desktop {
             table_height,
             reveal,
             &self.artifacts,
-            |body, fields| {
+            |body, fields, schema| {
                 body.rows(row_height, self.artifacts.len(), |mut row| {
                     let artifact = &self.artifacts[row.index()];
                     let is_selected = self.selected_artifact.as_deref() == Some(&artifact.id);
@@ -9972,13 +10198,7 @@ impl Desktop {
                     let cells = artifact_display::cells(artifact, mixed);
                     for &field in fields {
                         let raw = field.value(artifact, &cells);
-                        let rooted;
-                        let value = if field.is_path(&self.applied_artifact_type) {
-                            rooted = artifact_display::path(raw);
-                            rooted.as_str()
-                        } else {
-                            raw
-                        };
+                        let rooted = field.is_path(schema).then(|| artifact_display::path(raw));
                         row.col(|ui| {
                             if field == Display(usize::from(mixed))
                                 && artifact.artifact_type == "web.favicon"
@@ -9989,6 +10209,7 @@ impl Desktop {
                             {
                                 preview = Some(ticket);
                             }
+                            let value = rooted.as_deref().unwrap_or(raw);
                             let text = if !mixed
                                 && field == Display(1)
                                 && artifact.artifact_type == "web.preference"
@@ -10000,7 +10221,7 @@ impl Desktop {
                             } else if mixed && field == Display(0) {
                                 artifact_display::human(value)
                             } else {
-                                value.replace(['\n', '\r'], " ")
+                                artifact_display::single_line(value)
                             };
                             let hint = if !mixed
                                 && field == Display(3)
@@ -10008,7 +10229,7 @@ impl Desktop {
                             {
                                 artifact_display::path(&artifact.source)
                             } else {
-                                value.to_owned()
+                                rooted.unwrap_or_else(|| raw.to_owned())
                             };
                             ui.add(egui::Label::new(text).selectable(false).truncate())
                                 .on_hover_text(hint);
@@ -10472,7 +10693,7 @@ impl Desktop {
                         .on_hover_text("Select never run, cancelled, failed or outdated techniques. Skipped and active techniques are excluded.").clicked()
                         && let Some(c) = &coverage {
                         self.analysis_custom = true;
-                        self.analysis_selection = c.missing.clone();
+                        self.analysis_selection = c.missing.iter().copied().map(str::to_owned).collect();
                     }
                 });
                 ui.small("Missing includes failed, cancelled and not yet run for the current version. Review the selection before starting.");
@@ -11641,34 +11862,19 @@ impl Desktop {
                             ui.label("No matches in this category.");
                             return;
                         }
-                        let row = |ui: &mut egui::Ui, source_id: &str, label: String| {
-                            let source = self
-                                .sources
-                                .iter()
-                                .find(|s| {
-                                    s.id == source_id
-                                        && Some(&s.case_id) == self.active_case.as_ref()
-                                })
-                                .map(|s| s.name.as_str())
+                        let mut lookup = quick_sources(&self.sources, self.active_case.as_deref());
+                        let mut row = |ui: &mut egui::Ui, source_id: &str, label: String| {
+                            let source = lookup(source_id)
                                 .filter(|name| !name.is_empty())
                                 .unwrap_or(source_id);
-                            let title = if self.sources.len() > 1 {
-                                let prefix: String = source.chars().take(28).collect();
-                                let ellipsis = if prefix.len() < source.len() {
-                                    "…"
-                                } else {
-                                    ""
-                                };
-                                format!("{prefix}{ellipsis}  ·  {label}")
-                            } else {
-                                label.clone()
-                            };
+                            let hover = format!("{source} · {source_id}\n{label}");
+                            let title = quick_row_title(source, label, self.sources.len() > 1);
                             ui.add(
-                                egui::Button::selectable(false, title.replace(['\n', '\r'], " "))
+                                egui::Button::selectable(false, title)
                                     .min_size(egui::vec2(ui.available_width(), 28.))
                                     .truncate(),
                             )
-                            .on_hover_text(format!("{source} · {source_id}\n{label}"))
+                            .on_hover_text(hover)
                             .clicked()
                         };
                         if self.quick_tab == ResultsTab::Files {
@@ -11677,11 +11883,13 @@ impl Desktop {
                                 if row(
                                     ui,
                                     &file.data_source_id,
-                                    format!(
-                                        "{} · {}",
+                                    [
                                         display_file_name(&file.name),
-                                        artifact_display::path(&file.path)
-                                    ),
+                                        " · ",
+                                        artifact_display::path_prefix(&file.path),
+                                        &file.path,
+                                    ]
+                                    .concat(),
                                 ) {
                                     picked = Some((ResultsTab::Files, Some(file.id.clone())));
                                 }
@@ -12096,6 +12304,80 @@ impl Drop for Desktop {
     }
 }
 
+fn last_active_parent(jobs: &[JobRecord], case: &str, id: &str) -> bool {
+    let mut parents = jobs.iter().filter(|job| {
+        job.parent_job_id.is_none()
+            && job.case_id == case
+            && matches!(job.status.as_str(), "queued" | "running")
+    });
+    parents.next().is_some_and(|job| job.id == id) && parents.next().is_none()
+}
+
+#[test]
+fn completion_wakeup_only_matches_one_active_parent_in_the_case() {
+    let parent = JobRecord {
+        id: "a".into(),
+        case_id: "case".into(),
+        data_source_id: "src".into(),
+        technique_id: None,
+        technique_version: None,
+        parent_job_id: None,
+        status: "running".into(),
+        phase: String::new(),
+        processed: 0,
+        total: None,
+        warning_count: 0,
+        message: String::new(),
+        error: None,
+        created_at: String::new(),
+        started_at: None,
+        completed_at: None,
+    };
+    let mut jobs = [
+        parent.clone(),
+        JobRecord {
+            id: "b".into(),
+            status: "queued".into(),
+            ..parent
+        },
+    ];
+    assert!(!last_active_parent(&jobs, "case", "a"));
+    jobs[1].parent_job_id = Some("a".into());
+    assert!(last_active_parent(&jobs, "case", "a"));
+    assert!(!last_active_parent(&jobs, "case", "b"));
+    assert!(!last_active_parent(&jobs, "other", "a"));
+    jobs[0].status = "complete".into();
+    assert!(!last_active_parent(&jobs, "case", "a"));
+}
+
+const LIVE_POLL_INTERVAL: Duration = Duration::from_secs(2);
+
+fn live_poll_delay(elapsed: Duration, deleting: bool) -> Duration {
+    // Deletion suppresses dispatch, so never spin on an overdue deadline.
+    if deleting {
+        LIVE_POLL_INTERVAL
+    } else {
+        LIVE_POLL_INTERVAL.saturating_sub(elapsed)
+    }
+}
+
+#[test]
+fn live_poll_repaints_keep_the_original_deadline() {
+    assert_eq!(live_poll_delay(Duration::ZERO, false), LIVE_POLL_INTERVAL);
+    assert_eq!(
+        live_poll_delay(Duration::from_millis(1950), false),
+        Duration::from_millis(50)
+    );
+    assert_eq!(
+        live_poll_delay(Duration::from_secs(3), false),
+        Duration::ZERO
+    );
+    assert_eq!(
+        live_poll_delay(Duration::from_secs(3), true),
+        LIVE_POLL_INTERVAL
+    );
+}
+
 impl eframe::App for Desktop {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         let ctx = ui.ctx().clone();
@@ -12188,22 +12470,46 @@ impl eframe::App for Desktop {
                 }
             }
         }
-        if self.deletion_pending.is_none()
-            && self.last_poll.elapsed() >= Duration::from_secs(2)
-            && self
-                .jobs
-                .iter()
-                .any(|job| matches!(job.status.as_str(), "queued" | "running"))
+        let active_jobs = self
+            .jobs
+            .iter()
+            .any(|job| matches!(job.status.as_str(), "queued" | "running"));
+        // A pre-completion read may still be in flight. Its reply wakes us
+        // again, even if the job list has already settled. Never follow a
+        // pending refresh across navigation, deletion or a changed query.
+        let mut completion_due = false;
+        if let Some((case, tab, generation)) = self.completion_page.take()
+            && self.active_case.as_ref() == Some(&case)
+            && self.tab == tab
+            && self.deletion_pending.is_none()
+            && self.sources_verified
+            && !self.preferences_loading
+            && self.pending_file.is_none()
+            && self.pending_artifact.is_none()
+            && self.live_page_generation() == Some(generation)
+        {
+            let files = tab == ResultsTab::Files;
+            let ready = if files {
+                self.can_poll_files()
+            } else {
+                self.can_poll_artifacts()
+            };
+            if !ready {
+                self.completion_page = Some((case, tab, generation));
+            } else if active_jobs {
+                completion_due = true;
+            } else if files {
+                self.query_files(self.file_cursor.clone(), true);
+            } else {
+                self.query_artifacts(self.artifact_cursor.clone(), true);
+            }
+        }
+        if active_jobs
+            && self.deletion_pending.is_none()
+            && (completion_due || self.last_poll.elapsed() >= LIVE_POLL_INTERVAL)
         {
             self.last_poll = Instant::now();
-            if let Some(id) = self.active_id() {
-                self.dispatch(Command::OpenCase(id));
-            }
-            match self.tab {
-                ResultsTab::Files => self.query_files(self.file_cursor.clone(), true),
-                ResultsTab::Artifacts => self.query_artifacts(self.artifact_cursor.clone(), true),
-                _ => {}
-            }
+            self.poll_visible_page();
             if !self.artifact_facets_view.is_loading() {
                 self.refresh_artifact_facets();
             }
@@ -12219,12 +12525,43 @@ impl eframe::App for Desktop {
                 self.request_source_summary(source_id);
             }
         }
-        if self
-            .jobs
-            .iter()
-            .any(|job| matches!(job.status.as_str(), "queued" | "running"))
+        // Probe an empty first page once per busy period, not on every empty poll.
+        if !active_jobs {
+            self.probed_empty_page = false;
+        } else if !self.probed_empty_page
+            && self.deletion_pending.is_none()
+            && self.sources_verified
+            && !self.preferences_loading
+            && self.pending_file.is_none()
+            && self.pending_artifact.is_none()
+            && match self.tab {
+                ResultsTab::Files => {
+                    self.file_page == 1
+                        && self.files.is_empty()
+                        && self.file_cursor.is_none()
+                        && self.can_poll_files()
+                }
+                ResultsTab::Artifacts => {
+                    self.artifacts.is_empty()
+                        && self.artifact_cursor.is_none()
+                        && self.can_poll_artifacts()
+                }
+                _ => false,
+            }
         {
-            ctx.request_repaint_after(Duration::from_secs(2));
+            let delay = (LIVE_POLL_INTERVAL / 2).saturating_sub(self.last_poll.elapsed());
+            if delay.is_zero() {
+                self.probed_empty_page = true;
+                self.poll_visible_page();
+            } else {
+                ctx.request_repaint_after(delay);
+            }
+        }
+        if active_jobs {
+            ctx.request_repaint_after(live_poll_delay(
+                self.last_poll.elapsed(),
+                self.deletion_pending.is_some(),
+            ));
         }
         if !self.online && !self.worker_failed {
             ctx.request_repaint_after(Duration::from_millis(250));
@@ -12323,7 +12660,7 @@ impl eframe::App for Desktop {
         }
         // Save only bounded UI preferences. Debounce while typing, flush on
         // exit/case switch, and repaint once to commit the final quiet edit.
-        self.save_active_preferences(false);
+        let preferences_current = self.save_active_preferences(false);
         if ((!self.pending_removals.is_empty() || !self.removal_inflight.is_empty())
             && self.preference_sender.is_some())
             || self.preferences_loading
@@ -12350,7 +12687,8 @@ impl eframe::App for Desktop {
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
         }
-        if self.active_case.is_some()
+        if !preferences_current
+            && self.active_case.is_some()
             && self.preference_sender.is_some()
             && self.sources_verified
             && self.pending_file.is_none()
@@ -12405,11 +12743,14 @@ fn case_details_row(ui: &mut egui::Ui, number: &mut String, examiner: &mut Strin
 
 fn case_name(case: &CaseRecord) -> String {
     if case.number.is_empty() {
-        case.name.clone()
-    } else {
-        format!("{} · {}", case.name, case.number)
+        return artifact_display::single_line(&case.name);
     }
-    .replace(['\r', '\n'], " ")
+    const SEP: &str = " · ";
+    let mut label = String::with_capacity(case.name.len() + SEP.len() + case.number.len());
+    artifact_display::push_single_line(&mut label, &case.name);
+    label.push_str(SEP);
+    artifact_display::push_single_line(&mut label, &case.number);
+    label
 }
 
 // Reserve the action before laying out the text: even a multi-line worker
@@ -12532,6 +12873,97 @@ fn explorer_width_limit(available: f32) -> f32 {
     (available - 396.).clamp(175., 440.)
 }
 
+/// Match full lossy decoding followed by truncation at the preview boundary.
+fn source_preview_prefix(bytes: &[u8]) -> std::borrow::Cow<'_, str> {
+    // Lossy decoding never shrinks the input. Include three lookahead bytes
+    // so a four-byte scalar crossing the display limit is decoded normally.
+    const LIMIT: usize = 4096;
+    let mut text = String::from_utf8_lossy(&bytes[..bytes.len().min(LIMIT + 3)]);
+    let end = text.floor_char_boundary(LIMIT);
+    match &mut text {
+        std::borrow::Cow::Borrowed(s) => *s = &s[..end],
+        std::borrow::Cow::Owned(s) => s.truncate(end),
+    }
+    text
+}
+
+#[test]
+fn source_prefix_matches_full_decode_at_multibyte_and_invalid_boundaries() {
+    for len in 4089..4101 {
+        for tail in [
+            "🐾é€".as_bytes(),
+            b"\xf0\x90\x80",
+            b"\xff\x80abc",
+            b"\xe2x",
+            b"",
+        ] {
+            let mut bytes = vec![b'a'; len];
+            bytes.extend_from_slice(tail);
+            let full = String::from_utf8_lossy(&bytes);
+            assert_eq!(
+                source_preview_prefix(&bytes),
+                &full[..full.floor_char_boundary(4096)]
+            );
+        }
+    }
+}
+
+/// Reuse a match only within this repaint. A refreshed catalog may rename a source.
+fn quick_sources<'a>(
+    sources: &'a [DataSourceRecord],
+    case: Option<&'a str>,
+) -> impl FnMut(&str) -> Option<&'a str> {
+    let mut last: Option<&DataSourceRecord> = None;
+    move |id| {
+        if !last.is_some_and(|s| s.id == id) {
+            last = sources
+                .iter()
+                .find(|s| s.id == id && Some(s.case_id.as_str()) == case);
+        }
+        last.map(|s| s.name.as_str())
+    }
+}
+
+/// Compact the visible caption only; the tooltip retains the full source and label.
+fn quick_row_title(source: &str, label: String, multiple: bool) -> String {
+    let title = if multiple {
+        let (prefix, suffix) = match source.char_indices().nth(28) {
+            Some((end, _)) => (&source[..end], "…  ·  "),
+            None => (source, "  ·  "),
+        };
+        let mut title = String::with_capacity(prefix.len() + suffix.len() + label.len());
+        title.push_str(prefix);
+        title.push_str(suffix);
+        title.push_str(&label);
+        title
+    } else {
+        label
+    };
+    if title.contains(['\n', '\r']) {
+        title.replace(['\n', '\r'], " ")
+    } else {
+        title
+    }
+}
+
+#[test]
+fn quick_row_titles_preserve_source_boundaries_and_line_breaks() {
+    let source = "月".repeat(28);
+    assert_eq!(
+        quick_row_title(&source, "x".into(), true),
+        format!("{source}  ·  x")
+    );
+    assert_eq!(
+        quick_row_title(&format!("{source}λ"), "x".into(), true),
+        format!("{source}…  ·  x")
+    );
+    assert_eq!(
+        quick_row_title("a\nb", "c\r\nd".into(), true),
+        "a b  ·  c  d"
+    );
+    assert_eq!(quick_row_title("a\nb", "c\r\nd".into(), false), "c  d");
+}
+
 /// Only for single-line labels. Keep original names in metadata and queries.
 fn display_file_name(name: &str) -> &str {
     if name.is_empty() {
@@ -12544,27 +12976,66 @@ fn display_file_name(name: &str) -> &str {
 }
 
 fn count_label(n: u64, noun: &str) -> String {
-    if n != 1
-        && let Some(prefix) = noun.strip_suffix("entry")
-    {
-        return format!("{} {prefix}entries", grouped_count(n));
-    }
-    format!(
-        "{} {noun}{}",
-        grouped_count(n),
-        if n == 1 { "" } else { "s" }
-    )
+    let (base, ending) = if n == 1 {
+        (noun, "")
+    } else if let Some(prefix) = noun.strip_suffix("entry") {
+        (prefix, "entries")
+    } else {
+        (noun, "s")
+    };
+    let mut buf = [0; 26];
+    let digits = grouped_digits(n, &mut buf);
+    let mut out = String::with_capacity(digits.len() + 1 + base.len() + ending.len());
+    out.push_str(digits);
+    out.push(' ');
+    out.push_str(base);
+    out.push_str(ending);
+    out
+}
+
+fn branch_caption(name: &str, count: u64) -> String {
+    const SEP: &str = "  ·  ";
+    let mut buf = [0; 26];
+    let digits = grouped_digits(count, &mut buf);
+    let mut caption = String::with_capacity(name.len() + SEP.len() + digits.len());
+    caption.push_str(name);
+    caption.push_str(SEP);
+    caption.push_str(digits);
+    caption
 }
 
 fn grouped_count(n: u64) -> String {
-    let digits = n.to_string();
-    let mut out = String::new();
-    for (i, ch) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            out.push(',');
-        }
-        out.push(ch);
+    if n < 1000 {
+        n.to_string()
+    } else {
+        grouped_label(n, "")
     }
+}
+
+fn grouped_digits(mut n: u64, buf: &mut [u8; 26]) -> &str {
+    // At most 20 decimal digits and six separators. Build from the right.
+    let mut pos = buf.len();
+    loop {
+        pos -= 1;
+        buf[pos] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+        if (buf.len() - pos) % 4 == 3 {
+            pos -= 1;
+            buf[pos] = b',';
+        }
+    }
+    std::str::from_utf8(&buf[pos..]).expect("ASCII digits and commas")
+}
+
+fn grouped_label(n: u64, suffix: &str) -> String {
+    let mut buf = [0; 26];
+    let digits = grouped_digits(n, &mut buf);
+    let mut out = String::with_capacity(digits.len() + suffix.len());
+    out.push_str(digits);
+    out.push_str(suffix);
     out
 }
 
@@ -12899,7 +13370,7 @@ mod tests {
         files.step(None);
         assert!(files.cursor.is_none() && files.history.is_empty());
         assert_eq!(artifacts.cursor.as_deref(), Some("artifact-101"));
-        assert_eq!(artifacts.history, vec![None]);
+        assert_eq!(artifacts.history.0.as_slice(), &[None]);
     }
 
     #[test]
@@ -12987,12 +13458,27 @@ mod tests {
 
     #[test]
     fn result_labels_preserve_large_counts_and_singular_nouns() {
+        assert_eq!(
+            super::count_label(u64::MAX, "entry"),
+            "18,446,744,073,709,551,615 entries"
+        );
         assert_eq!(super::count_label(0, "row"), "0 rows");
         assert_eq!(super::count_label(1, "indexed file"), "1 indexed file");
         assert_eq!(super::count_label(1, "indexed entry"), "1 indexed entry");
         assert_eq!(super::count_label(2, "indexed entry"), "2 indexed entries");
         assert_eq!(super::count_label(1_562_083, "result"), "1,562,083 results");
         assert_eq!(super::grouped_count(u64::MAX), "18,446,744,073,709,551,615");
+        assert_eq!(super::branch_caption("Type", 0), "Type  ·  0");
+        assert_eq!(
+            super::branch_caption("λ  ·  山", 1000),
+            "λ  ·  山  ·  1,000"
+        );
+        assert_eq!(super::grouped_label(0, " B"), "0 B");
+        assert_eq!(super::grouped_label(1000, " bytes"), "1,000 bytes");
+        assert_eq!(
+            super::grouped_label(u64::MAX, " B"),
+            "18,446,744,073,709,551,615 B"
+        );
     }
 
     #[test]
@@ -13225,9 +13711,8 @@ mod tests {
         assert_eq!(calls, 2);
     }
 
-    #[test]
-    fn geo_catalog_fences_reused_source_ids_and_revision_changes() {
-        let mut source = DataSourceRecord {
+    fn catalog_fixture() -> DataSourceRecord {
+        DataSourceRecord {
             id: "source-a".into(),
             case_id: "case-a".into(),
             name: "fixture".into(),
@@ -13241,15 +13726,115 @@ mod tests {
             error: None,
             created_at: "old".into(),
             updated_at: "v1".into(),
-        };
+        }
+    }
+
+    #[test]
+    fn folder_retention_matches_revision_scan_across_thresholds() {
+        for n in [31, 32] {
+            let previous: Vec<_> = (0..n)
+                .map(|i| DataSourceRecord {
+                    id: i.to_string(),
+                    ..catalog_fixture()
+                })
+                .collect();
+            let mut current = previous.clone();
+            current[0].status = "running".into();
+            current[1].file_count += 1;
+            current[2].artifact_count += 1;
+            current[3].id = "missing".into();
+            current.push(previous[1].clone());
+            current.reverse();
+            for count in [127, 128] {
+                for span in [1, 4] {
+                    let mut folders: super::HashMap<_, _> = (0..count)
+                        .map(|i| {
+                            let key = ((i % span).to_string(), Some(i.to_string()));
+                            (key, super::SourceExplorer::new("case-a"))
+                        })
+                        .collect();
+                    super::retain_current_folders(&mut folders, &previous, &previous);
+                    assert_eq!(folders.len(), count);
+                    super::retain_current_folders(&mut folders, &previous, &current);
+                    for i in 0..count {
+                        let key = ((i % span).to_string(), Some(i.to_string()));
+                        assert_eq!(folders.contains_key(&key), matches!(i % span, 1 | 2));
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn quick_search_sources_keep_case_and_first_match() {
+        let mut foreign = catalog_fixture();
+        foreign.case_id = "other".into();
+        foreign.name = "wrong".into();
+        let mut duplicate = catalog_fixture();
+        duplicate.name = "later".into();
+        let mut empty = catalog_fixture();
+        empty.id = "empty".into();
+        empty.name.clear();
+        let sources = [foreign, catalog_fixture(), duplicate, empty];
+        let mut lookup = super::quick_sources(&sources, Some("case-a"));
+        for _ in 0..2 {
+            assert_eq!(lookup("source-a"), Some("fixture"));
+            assert_eq!(lookup("source-a"), Some("fixture"));
+            assert_eq!(lookup("missing"), None);
+            assert_eq!(lookup("empty"), Some(""));
+        }
+        assert_eq!(super::quick_sources(&sources, None)("source-a"), None);
+    }
+
+    #[test]
+    fn geo_catalog_fences_reused_source_ids_and_revision_changes() {
+        let mut source = catalog_fixture();
+        let original = source.clone();
+        let mut other = source.clone();
+        other.id = "source-b".into();
+        let pair = [original.clone(), other.clone()];
+        assert!(!super::source_identities_changed(
+            &pair,
+            &[other, original.clone()]
+        ));
+        assert!(super::source_identities_changed(
+            &pair,
+            &[original.clone(), original.clone()]
+        ));
+        assert!(super::source_identities_changed(
+            &pair,
+            std::slice::from_ref(&original)
+        ));
+        let catalog = super::geo_source_catalog(&pair, "case-a");
+        let matches =
+            |rows: &[DataSourceRecord]| super::geo_catalog_matches(&catalog, rows, "case-a");
+        let mut foreign = original.clone();
+        foreign.case_id = "case-b".into();
+        assert!(matches(&[pair[1].clone(), foreign, original.clone()]));
+        assert!(!matches(&pair[..1]));
+        assert!(!matches(&[original.clone(), original.clone()]));
+        let mut changed = pair.clone();
+        changed[0].artifact_count += 1;
+        assert!(!matches(&changed));
+        changed[0] = original.clone();
+        changed[1].status = "running".into();
+        assert!(!matches(&changed));
         let previous = super::geo_source_catalog(&[source.clone()], "case-a");
         source.updated_at = "v2".into();
+        assert!(!super::source_identities_changed(
+            &pair[..1],
+            std::slice::from_ref(&source)
+        ));
         assert_ne!(
             previous,
             super::geo_source_catalog(&[source.clone()], "case-a")
         );
         source.updated_at = "v1".into();
         source.created_at = "replacement".into();
+        assert!(super::source_identities_changed(
+            &pair[..1],
+            std::slice::from_ref(&source)
+        ));
         assert_ne!(previous, super::geo_source_catalog(&[source], "case-a"));
     }
 
@@ -13871,6 +14456,28 @@ mod tests {
     }
 
     #[test]
+    fn toolbar_case_name_preserves_separator_and_each_line_break() {
+        use super::case_name;
+
+        let mut case = CaseRecord {
+            id: "case".into(),
+            name: "Two\r\nlines λ".into(),
+            number: String::new(),
+            examiner: String::new(),
+            description: String::new(),
+            created_at: String::new(),
+            updated_at: String::new(),
+            status: "open".into(),
+            data_source_count: 0,
+        };
+        assert_eq!(case_name(&case), "Two  lines λ");
+        case.number = "N\n2".into();
+        assert_eq!(case_name(&case), "Two  lines λ · N 2");
+        case.name.clear();
+        assert_eq!(case_name(&case), " · N 2");
+    }
+
+    #[test]
     fn deletion_confirmation_requires_current_case_source_name_and_capability() {
         let mut case = CaseRecord {
             id: "case-1".into(),
@@ -14305,14 +14912,20 @@ impl WindowCheck {
     }
 }
 
+#[allow(dead_code)]
 fn main() -> eframe::Result {
+    start_desktop(env!("CARGO_PKG_VERSION"))
+}
+
+/// Also used by the version-only Linux launcher.
+pub fn start_desktop(build_version: &'static str) -> eframe::Result {
     match std::env::args_os()
         .nth(1)
         .as_deref()
         .and_then(|s| s.to_str())
     {
         Some("--mcp") => {
-            if mcp::stdio().is_err() {
+            if mcp::stdio(build_version).is_err() {
                 std::process::exit(1);
             }
             return Ok(());

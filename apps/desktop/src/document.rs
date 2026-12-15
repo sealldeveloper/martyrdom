@@ -1,8 +1,12 @@
 use eframe::egui;
 use egui::text::LayoutJob;
-use egui_extras::syntax_highlighting::SyntectSettings;
 use std::sync::{Arc, Mutex, OnceLock};
-use two_face::re_exports::syntect::easy::HighlightLines;
+use syntect::{easy::HighlightLines, highlighting::ThemeSet, parsing::SyntaxSet};
+
+struct SyntectSettings {
+    ps: SyntaxSet,
+    ts: ThemeSet,
+}
 
 static SETTINGS: OnceLock<SyntectSettings> = OnceLock::new();
 const MAX_LINE: usize = 4096;
@@ -12,7 +16,7 @@ const MAX_SOURCE: usize = 512 * 1024;
 fn settings() -> &'static SyntectSettings {
     SETTINGS.get_or_init(|| SyntectSettings {
         ps: two_face::syntax::extra_newlines(),
-        ..Default::default()
+        ts: ThemeSet::load_defaults(),
     })
 }
 

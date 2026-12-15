@@ -362,15 +362,26 @@ pub(super) struct Groups {
 impl Groups {
     /// Every section is a subset of the checked total, including the separate
     /// Windows index. No sums depend on the currently loaded artifact page.
+    #[cfg(test)]
     pub fn new(observed: &[ObservedType], declared: &[ArtifactDeclarationFacet]) -> Self {
         let catalog: HashMap<_, _> = declared
             .iter()
             .enumerate()
             .map(|(i, row)| (row.artifact_type.as_str(), i))
             .collect();
+        Self::from_catalog(observed, declared, &catalog)
+    }
+
+    pub(super) fn from_catalog(
+        observed: &[ObservedType],
+        declared: &[ArtifactDeclarationFacet],
+        catalog: &HashMap<&str, usize>,
+    ) -> Self {
         let mut groups = Self::default();
+        groups.declarations.reserve(observed.len());
+        groups.rows.reserve(observed.len());
         let mut sections = BTreeMap::<_, Vec<usize>>::new();
-        let mut by_type = HashMap::new();
+        let mut by_type = HashMap::with_capacity(observed.len());
         for (i, row) in observed.iter().enumerate() {
             let kind = row.artifact_type.as_str();
             by_type.insert(kind, i);
@@ -395,11 +406,10 @@ impl Groups {
         }
         groups.all_end = groups.rows.len();
         let mut count = 0;
+        let mut indices = Vec::new();
         for &(section, kinds) in WINDOWS_SECTIONS {
-            let indices: Vec<_> = kinds
-                .iter()
-                .filter_map(|kind| by_type.get(kind).copied())
-                .collect();
+            indices.clear();
+            indices.extend(kinds.iter().filter_map(|kind| by_type.get(kind).copied()));
             count += groups.append(WINDOWS, section, &indices, observed);
         }
         groups.finish(WINDOWS, groups.all_end, count);

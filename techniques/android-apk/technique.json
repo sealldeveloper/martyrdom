@@ -3,7 +3,7 @@
   "id": "org.martyrdom.android.apk",
   "name": "Android APK Analysis",
   "version": "0.1.0",
-  "license": "Apache-2.0",
+  "license": "GPL-3.0-only",
   "executable": ["martyrdom-android-apk"],
   "mode": "file",
   "selectors": [

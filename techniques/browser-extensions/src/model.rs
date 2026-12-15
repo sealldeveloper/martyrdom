@@ -6,7 +6,7 @@ use thiserror::Error;
 
 pub const PLUGIN_ID: &str = "org.martyrdom.browser.extensions";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const HARD_MAX_INPUT_BYTES: u64 = 8 * 1024 * 1024;
+pub const HARD_MAX_INPUT_BYTES: u64 = 32 * 1024 * 1024;
 pub const HARD_MAX_ARTIFACTS: u64 = 10_000;
 
 #[derive(Debug, Clone, Deserialize)]

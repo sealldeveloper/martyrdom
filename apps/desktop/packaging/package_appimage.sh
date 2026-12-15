@@ -17,10 +17,12 @@ chmod +x build/linuxdeploy.AppImage
 arguments=(--appdir "$appdir" --executable "$appdir/usr/bin/martyrdom-desktop" --desktop-file "$packaging/org.martyrdom.Martyrdom.desktop" --icon-file "$root/apps/desktop/assets/martyrdom-icon.png" --icon-filename org.martyrdom.Martyrdom)
 library_path="$appdir/usr/bin"
 while IFS= read -r -d '' binary; do
-  if file "$binary" | grep -q 'ELF.*executable'; then arguments+=(--executable "$binary"); fi
-  if file "$binary" | grep -q 'ELF.*shared object' && [[ "$binary" == *.so* ]]; then
+  # Inspect each file once; keep the two matches independent as before.
+  description=$(file "$binary") || continue
+  if [[ "$description" == *ELF*executable* ]]; then arguments+=(--executable "$binary"); fi
+  if [[ "$description" == *ELF*'shared object'* && "$binary" == *.so* ]]; then
     arguments+=(--library "$binary")
-    directory=$(dirname -- "$binary")
+    directory=${binary%/*}
     case ":$library_path:" in
       *":$directory:"*) ;;
       *) library_path="$library_path:$directory" ;;

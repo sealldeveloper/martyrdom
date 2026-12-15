@@ -3,7 +3,7 @@
   "id": "org.martyrdom.browser.extensions",
   "name": "Browser extension metadata",
   "version": "0.1.0",
-  "license": "Apache-2.0",
+  "license": "GPL-3.0-only",
   "executable": ["martyrdom-browser-extensions"],
   "mode": "file",
   "selectors": [
@@ -12,6 +12,18 @@
       "pathContains": "/Extensions/",
       "caseSensitive": false,
       "maximumBytes": 8388608
+    },
+    {
+      "basename": "Preferences",
+      "pathContainsAny": ["/User Data/", "/Google/Chrome/", "/google-chrome/", "/chromium/", "/Microsoft Edge/", "/microsoft-edge/", "/BraveSoftware/Brave-Browser/", "/brave-browser/", "/Vivaldi/", "/Opera Software/", "/Opera Stable/"],
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "basename": "Secure Preferences",
+      "pathContainsAny": ["/User Data/", "/Google/Chrome/", "/google-chrome/", "/chromium/", "/Microsoft Edge/", "/microsoft-edge/", "/BraveSoftware/Brave-Browser/", "/brave-browser/", "/Vivaldi/", "/Opera Software/", "/Opera Stable/"],
+      "caseSensitive": false,
+      "maximumBytes": 33554432
     },
     {
       "basename": "Info.plist",

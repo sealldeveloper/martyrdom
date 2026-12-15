@@ -3,7 +3,7 @@
   "id": "org.martyrdom.windows.wifi-recovery",
   "name": "Windows Wi-Fi secret recovery",
   "version": "0.1.0",
-  "license": "Apache-2.0",
+  "license": "GPL-3.0-only",
   "executable": ["martyrdom-windows-wifi-recovery"],
   "mode": "file",
   "selectors": [

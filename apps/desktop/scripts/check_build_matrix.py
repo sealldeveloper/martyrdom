@@ -10,11 +10,21 @@ def coverage(rows):
     if not isinstance(rows, list) or not 1 <= len(rows) <= len(EXPECTED):
         raise ValueError('Build matrix must contain one to six native target records')
     seen = set()
+    required = {'platform', 'arch', 'runner'}
     for row in rows:
-        if not isinstance(row, dict) or set(row) != {'platform', 'arch', 'runner'}:
+        if not isinstance(row, dict) or not required.issubset(row):
             raise ValueError('Each build record must contain platform, arch and runner')
-        if any(not isinstance(row[key], str) or not row[key] for key in row):
-            raise ValueError('Build matrix values must be nonempty strings')
+        if any(not isinstance(row[key], str) or not row[key] for key in required):
+            raise ValueError('Build matrix identities must be nonempty strings')
+        options = row.keys() - required
+        if options == {'gui_jobs'} and row['platform'] == 'linux':
+            if type(row['gui_jobs']) is not int or row['gui_jobs'] != 4:
+                raise ValueError('Linux gui_jobs must be the integer 4')
+        elif options == {'verify_archives'} and row['platform'] == 'macos':
+            if not isinstance(row['verify_archives'], bool):
+                raise ValueError('macOS verify_archives must be a boolean')
+        elif options:
+            raise ValueError('Unsupported build matrix options')
         pair = (row['platform'], row['arch'])
         if pair not in EXPECTED:
             raise ValueError('Unsupported native platform/architecture')

@@ -80,16 +80,25 @@ def wait_for_uninstall(installed, timeout=120):
         time.sleep(0.25)
 
 
+def finish_phase(label, start):
+    now = time.monotonic()
+    if os.environ.get('GITHUB_ACTIONS') == 'true':
+        print(f'Windows installer: {label} | {now - start:.2f}s', flush=True)
+    return now
+
+
 def smoke_test(installer, bundle):
     if os.name != 'nt':
         raise RuntimeError('Installer smoke test requires Windows')
     with tempfile.TemporaryDirectory(prefix='martyrdom-installer-') as temporary:
         home = Path(temporary)
         installed = home / 'installed'
+        started = time.monotonic()
         subprocess.run([str(installer), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/SP-',
                         '/TASKS=', f'/DIR={installed}', f'/LOG={home / "install.log"}'], check=True, timeout=300)
         uninstaller = installed / 'unins000.exe'
         try:
+            installed_at = finish_phase('Install', started)
             # Every staged file, including all workers and runtime resources,
             # must survive installation byte-for-byte.
             for source in bundle.rglob('*'):
@@ -98,6 +107,7 @@ def smoke_test(installer, bundle):
                     with source.open('rb') as left, target.open('rb') as right:
                         if hashlib.file_digest(left, 'sha256').digest() != hashlib.file_digest(right, 'sha256').digest():
                             raise RuntimeError(f'Installed file differs: {source.relative_to(bundle)}')
+            verified_at = finish_phase('Verify payload', installed_at)
             request = {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {
                 'protocolVersion': '2025-03-26', 'clientInfo': {'name': 'installer-check', 'version': '1'}, 'capabilities': {}}}
             env = {**os.environ, 'HOME': str(home), 'USERPROFILE': str(home),
@@ -109,11 +119,14 @@ def smoke_test(installer, bundle):
                 raise RuntimeError('Installed GUI initialization failed')
             if not uninstaller.is_file():
                 raise RuntimeError('Installer omitted its uninstaller')
+            finish_phase('Initialize installed GUI', verified_at)
         finally:
             if uninstaller.is_file():
+                removing = time.monotonic()
                 subprocess.run([str(uninstaller), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'],
                                check=True, timeout=120)
                 wait_for_uninstall(installed)
+                finish_phase('Uninstall', removing)
         print('Installer installation, complete payload and installed GUI initialization verified')
 
 
@@ -134,7 +147,9 @@ def main():
     with tempfile.TemporaryDirectory(prefix='martyrdom-inno-') as temporary:
         script = Path(temporary) / 'martyrdom.iss'
         script.write_text(installer_script(bundle, dist, icon, args.version, args.arch), encoding='utf-8-sig')
+        started = time.monotonic()
         subprocess.run([find_compiler(args.iscc), '/Qp', str(script)], check=True)
+        finish_phase('Compile', started)
     output = dist / f'Martyrdom-{args.version}-windows-{args.arch}-setup.exe'
     with output.open('rb') as stream:
         if stream.read(2) != b'MZ' or output.stat().st_size < 1024:

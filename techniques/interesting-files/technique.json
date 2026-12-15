@@ -3,7 +3,7 @@
   "id": "org.martyrdom.interesting.files",
   "name": "Interesting files identifier",
   "version": "0.1.0",
-  "license": "Apache-2.0",
+  "license": "GPL-3.0-only",
   "executable": ["martyrdom-interesting-files"],
   "mode": "file",
   "selectors": [

@@ -2,7 +2,7 @@
 name = "martyrdom-hash-lookup"
 version = "0.1.0"
 edition = "2024"
-license = "Apache-2.0"
+license = "GPL-3.0-only"
 description = "Streaming file hashing and hash-set lookup technique for Martyrdom"
 publish = false
 

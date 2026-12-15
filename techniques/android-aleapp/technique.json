@@ -3,7 +3,7 @@
   "id": "org.martyrdom.android.aleapp",
   "name": "Android Analyzer (aLEAPP adapter)",
   "version": "0.1.0",
-  "license": "Apache-2.0 (adapter); MIT ALEAPP executable required separately",
+  "license": "GPL-3.0-only (adapter); MIT ALEAPP executable required separately",
   "executable": ["martyrdom-android-aleapp"],
   "mode": "file",
   "selectors": [

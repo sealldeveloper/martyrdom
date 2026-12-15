@@ -124,8 +124,28 @@ def open_case(app, working):
 
 
 def open_accounts(app, working):
-    gui.click(gui.until(lambda: shown(app, working, "accounts-tab-probe.png", "os accounts",
-                                      x_min=275, x_max=780, y_min=50, y_max=95), 40))
+    def enabled_tab():
+        # OCR can read the disabled tab while the new scope is loading.
+        shot = "accounts-tab-probe.png"
+        point = shown(app, working, shot, "os accounts",
+                      x_min=275, x_max=780, y_min=50, y_max=95)
+        if not point:
+            # Sparse OCR may skip the outlined tab in this 1350x900 fixture.
+            crop = working / "accounts-tab-label.png"
+            gui.run("magick", str(working / shot), "-crop", "78x18+406+67", "+repage",
+                    "-resize", "400%", "-colorspace", "Gray", "-normalize", "-negate", str(crop))
+            label = screen.run("tesseract", str(crop), "stdout", "--psm", "7")
+            if screen.normalized(label) == "osaccounts":
+                point = (445, 76)
+        if point:
+            x, y = point
+            peak = screen.run("magick", str(working / shot), "-crop",
+                              f"60x14+{x-30}+{y-7}", "-colorspace", "Gray",
+                              "-format", "%[fx:maxima]", "info:")
+            if float(peak) > 0.65:
+                return point
+
+    gui.click(gui.until(enabled_tab, 40))
     gui.until(lambda: shown(app, working, "accounts-heading-probe.png", "indexed identities",
                             x_min=275, x_max=780, y_min=125, y_max=400), 40)
 

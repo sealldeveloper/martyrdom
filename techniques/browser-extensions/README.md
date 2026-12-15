@@ -23,6 +23,8 @@ It extracts:
 - inferred Chromium-family browser, profile name and profile path;
 - enabled state only when the coordinator supplies an explicit boolean.
 
+Chromium `Preferences` and `Secure Preferences` are also selected only under recognized browser profile paths and emit **separate** `web.extension` state records, with exact `/extensions/settings/<id>` JSON-pointer provenance. Only canonical 32-character extension IDs are accepted. State `0` (disabled) and `1` (enabled) yield an enabled boolean; other/unknown states retain their raw integer without guessing whether the extension ran. Numeric install location and explicit Web Store/default/OEM flags are retained without guessing policy or install channel. Recognized Chromium-epoch `install_time` and `last_update_time` are preserved as raw and normalized typed attributes, **not activity timestamps**. Active, granted and withheld API/host permissions are bounded and filtered for unsafe tokens. Arbitrary `manifest`, `pref`, account data, OAuth values, and other profile branches are never serialized. Each input is capped at 32 MiB, 10,000 state records and the configured artifact limit; truncated record sets warn.
+
 Localized `__MSG_*__` names are preserved as localization keys. `_locales` is not staged by this file-mode worker, so it does not invent a resolved display name.
 
 ### Safari
@@ -38,7 +40,7 @@ It extracts bundle identity/version metadata, the Safari extension point, safe w
 
 - **No Firefox duplication:** Firefox `extensions.json` and `addons.json` remain owned by `browser-firefox`.
 - Extension code, icons, locale message catalogs, signed package validation and extension stores are not parsed.
-- Chromium extension enablement is stored in profile Preferences, not `manifest.json`. The artifact emits `enabled: null` unless trusted coordinator metadata supplies it.
+- Manifest artifacts emit `enabled: null` unless trusted coordinator metadata supplies it. Separate Preferences/Secure Preferences state records can be correlated by `extension_id` and `profile_path`; this worker does not merge records across staged files, establish which of two conflicting preference files is newer, or assert that an enabled extension executed.
 - Safari app-extension selection can stage other `.appex` Info.plists; the worker rejects them unless they declare a supported Safari extension point.
 - Installation/update timestamps are not present in these manifests. A normalized artifact timestamp is emitted only when the coordinator supplies an RFC 3339 source-modified timestamp; its raw metadata value is retained.
 - URL credentials, queries and fragments are intentionally removed. Evidence paths, permission scopes and private domains make emitted artifacts `private` sensitivity.
@@ -47,8 +49,8 @@ It extracts bundle identity/version metadata, the Safari extension point, safe w
 ## Safety and bounds
 
 - No network access.
-- Staged regular files only; maximum input size 8 MiB.
-- One artifact per supported input.
+- Staged regular files only; maximum input size 8 MiB for manifests/plists and 32 MiB for profile preference files.
+- One artifact per supported manifest/plist input; profile preference inputs may emit one bounded artifact per canonical extension ID.
 - Bounded strings and permission arrays.
 - Cancellation checks before and after I/O/parsing.
 - JSONL output is capped at 64 MiB by the executable.

@@ -21,7 +21,18 @@ class NativeParityTests(unittest.TestCase):
         self.root = Path(self.tmp.name)
         (self.root / "docs").mkdir()
         self.manifest = self.root / "docs" / "native-gui-status.json"
-        self.data = json.loads(parity.DEFAULT_MANIFEST.read_text(encoding="utf-8"))
+        # Unit tests must not depend on a separately maintained production
+        # inventory or imply that synthetic verification is release evidence.
+        self.data = {
+            "schemaVersion": 1,
+            "releasable": False,
+            "features": [
+                {"id": identifier, "class": classification,
+                 "nativeStatus": "not-started",
+                 **{flag: False for flag in parity.PLATFORMS.values()}}
+                for identifier, classification in parity.EXPECTED.items()
+            ],
+        }
         self.save()
 
     def save(self) -> None:
@@ -31,9 +42,9 @@ class NativeParityTests(unittest.TestCase):
         self.save()
         return "\n".join(parity.check(self.manifest, release=release))
 
-    def test_current_manifest_passes_inventory_but_blocks_release(self) -> None:
-        self.assertEqual(parity.check(parity.DEFAULT_MANIFEST), [])
-        problems = "\n".join(parity.check(parity.DEFAULT_MANIFEST, release=True))
+    def test_fixture_manifest_passes_inventory_but_blocks_release(self) -> None:
+        self.assertEqual(parity.check(self.manifest), [])
+        problems = "\n".join(parity.check(self.manifest, release=True))
         self.assertIn("case-management", problems)
         self.assertIn("nativeStatus=verified", problems)
         self.assertIn("linuxVerified=true", problems)
@@ -47,6 +58,12 @@ class NativeParityTests(unittest.TestCase):
             self.assertEqual(parity.main(["--manifest", str(self.manifest), "--release"]), 1)
         self.assertIn("inventory gate passed", stdout.getvalue())
         self.assertIn("release gate FAILED", stderr.getvalue())
+
+    def test_missing_manifest_fails_closed(self) -> None:
+        missing = self.root / "docs" / "absent-inventory.json"
+        for release in (False, True):
+            with self.subTest(release=release):
+                self.assertIn("cannot read valid JSON", "\n".join(parity.check(missing, release=release)))
 
     def test_malformed_json_schema_and_rows_fail_closed(self) -> None:
         self.manifest.write_text('{"features":[],"features":[]}', encoding="utf-8")

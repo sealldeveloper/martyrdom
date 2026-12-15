@@ -2,7 +2,7 @@
   "protocol": "martyrdom.plugin/v1",
   "id": "org.martyrdom.chat.discord",
   "name": "Discord offline data-package chat artifacts",
-  "version": "0.1.0", "license": "Apache-2.0",
+  "version": "0.1.0", "license": "GPL-3.0-only",
   "executable": ["martyrdom-discord-artifacts"], "mode": "file",
   "selectors": [
     {"basename":"channel.json","sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":true,"maximumBytes":33554432},

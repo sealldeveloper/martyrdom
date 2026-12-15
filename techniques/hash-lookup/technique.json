@@ -3,7 +3,7 @@
   "id": "org.martyrdom.hash.lookup",
   "name": "Hash lookup and known-file classification",
   "version": "0.1.0",
-  "license": "Apache-2.0",
+  "license": "GPL-3.0-only",
   "executable": ["martyrdom-hash-lookup"],
   "mode": "file",
   "selectors": [

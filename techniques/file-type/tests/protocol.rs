@@ -73,6 +73,17 @@ fn emits_typed_result_and_completion_over_protocol() {
     );
     assert_eq!(frames.last().unwrap()["type"], "complete");
     assert_eq!(frames.last().unwrap()["stats"]["artifacts"], 1);
+    assert_eq!(
+        frames.last().unwrap(),
+        &json!({
+            "type": "complete", "input_id": "pdf-1",
+            "stats": {
+                "artifacts": 1, "warnings": 0,
+                "bytes_read": fixture("disguised.bin").metadata().unwrap().len(),
+                "detected_types": {"application/pdf": 1}
+            }
+        })
+    );
 }
 
 #[test]

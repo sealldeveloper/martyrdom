@@ -3,7 +3,7 @@
   "id": "org.martyrdom.photorec.carver",
   "name": "PhotoRec unallocated-space carver",
   "version": "0.1.0",
-  "license": "Apache-2.0 (adapter); GPL-2.0-or-later PhotoRec executable required separately",
+  "license": "GPL-3.0-only (adapter); GPL-2.0-or-later PhotoRec executable required separately",
   "executable": ["martyrdom-photorec-carver"],
   "mode": "file",
   "selectors": [

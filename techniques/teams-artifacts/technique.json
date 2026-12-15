@@ -2,7 +2,7 @@
   "protocol": "martyrdom.plugin/v1",
   "id": "org.martyrdom.chat.teams",
   "name": "Teams offline Graph-exported chat artifacts",
-  "version": "0.1.0", "license": "Apache-2.0",
+  "version": "0.1.0", "license": "GPL-3.0-only",
   "executable": ["martyrdom-teams-artifacts"], "mode": "file",
   "selectors": [
     {"basename":"teams-messages.json","sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":true,"maximumBytes":33554432},

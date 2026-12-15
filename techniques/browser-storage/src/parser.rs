@@ -74,6 +74,15 @@ pub fn parse_input(
 ) -> Result<ParseStats, PluginError> {
     check_cancelled(&cancelled)?;
     if input.staged_path.is_file() && sqlite_header(&input.staged_path)? {
+        if source_name(input)
+            .replace('\\', "/")
+            .to_ascii_lowercase()
+            .contains("/local extension settings/")
+        {
+            return Err(PluginError::UnsupportedInput(
+                "Chromium extension settings require a LevelDB database, not SQLite".into(),
+            ));
+        }
         return parse_sqlite(input, config, &cancelled, sink);
     }
     parse_leveldb_input(input, config, &cancelled, sink)
@@ -90,6 +99,35 @@ fn parse_leveldb_input(
     if lower.contains("/indexeddb/") {
         return Err(PluginError::UnsupportedInput(
             "IndexedDB, V8 serialization, and blob stores are intentionally unsupported".into(),
+        ));
+    }
+    if let Some(extension_id) = extension_storage_id(&source) {
+        let parsed = parse_leveldb(input, config, cancelled)?;
+        let mut stats = ParseStats {
+            inputs: parsed.inputs,
+            records_scanned: parsed.records_scanned,
+            ..ParseStats::default()
+        };
+        for warning in parsed.warnings {
+            sink.warning(warning)?;
+            stats.warnings += 1;
+        }
+        emit_extension_entries(
+            parsed.entries,
+            &browser_context(input),
+            &extension_id,
+            config,
+            cancelled,
+            &mut stats,
+            sink,
+        )?;
+        return Ok(stats);
+    }
+    // Never interpret a similarly named or malformed extension database as ordinary
+    // web storage, even when caller-supplied storage_type metadata says otherwise.
+    if lower.contains("/local extension settings/") {
+        return Err(PluginError::UnsupportedInput(
+            "expected Local Extension Settings/<canonical extension ID>/<LevelDB member>".into(),
         ));
     }
     let explicit_type = metadata_string(&input.metadata, &["storage_type", "storageType"]);
@@ -144,6 +182,128 @@ fn parse_leveldb_input(
         )?;
     }
     Ok(stats)
+}
+
+// Extension chrome.storage.local is a separate LevelDB keyspace: UTF-8 property
+// names map directly to JSON-encoded values. Do not apply Blink's origin-prefixed
+// localStorage key decoder, or confuse Extension State with this database.
+fn extension_storage_id(source: &str) -> Option<String> {
+    let normalized = source.replace('\\', "/");
+    let components: Vec<_> = normalized
+        .split('/')
+        .filter(|part| !part.is_empty())
+        .collect();
+    let index = components
+        .iter()
+        .rposition(|part| part.eq_ignore_ascii_case("Local Extension Settings"))?;
+    let id = *components.get(index + 1)?;
+    if id.len() != 32 || !id.bytes().all(|byte| (b'a'..=b'p').contains(&byte)) {
+        return None;
+    }
+    if components.len() != index + 2 {
+        let member = *components.get(index + 2)?;
+        let suffix = member.rsplit('.').next()?.to_ascii_lowercase();
+        if components.len() != index + 3 || !["log", "ldb", "sst"].contains(&suffix.as_str()) {
+            return None;
+        }
+    }
+    Some(id.to_owned())
+}
+
+fn emit_extension_entries(
+    entries: Vec<RawEntry>,
+    context: &Map<String, Value>,
+    extension_id: &str,
+    config: ParseConfig,
+    cancelled: &AtomicBool,
+    stats: &mut ParseStats,
+    sink: &mut dyn ArtifactSink,
+) -> Result<(), PluginError> {
+    let mut skipped = 0_u64;
+    for entry in entries {
+        check_cancelled(cancelled)?;
+        let Ok(key) = std::str::from_utf8(&entry.key) else {
+            skipped += 1;
+            continue;
+        };
+        if key.is_empty() || key.chars().any(char::is_control) {
+            skipped += 1;
+            continue;
+        }
+        let mut attributes = Map::new();
+        attributes.insert(
+            "record_kind".into(),
+            Value::String("extension_local_storage".into()),
+        );
+        attributes.insert(
+            "storage_type".into(),
+            Value::String("extension_local_storage".into()),
+        );
+        attributes.insert("storage_engine".into(), Value::String("leveldb".into()));
+        attributes.insert(
+            "extension_id".into(),
+            Value::String(extension_id.to_owned()),
+        );
+        let (name, truncated) = bounded_string(key, MAX_ATTRIBUTE_CHARS);
+        attributes.insert("name".into(), Value::String(name.clone()));
+        attributes.insert("key".into(), Value::String(name));
+        if truncated {
+            attributes.insert("key_truncated".into(), Value::Bool(true));
+        }
+        attributes.insert("key_encoding".into(), Value::String("utf-8".into()));
+        add_leveldb_record_attributes(&mut attributes, &entry);
+        if !entry.deleted {
+            attributes.insert("value_bytes".into(), Value::from(entry.value_bytes as u64));
+            attributes.insert("value_present".into(), Value::Bool(entry.value_bytes > 0));
+            // Extension-defined JSON can hide credentials at any depth, including
+            // innocently named keys. Never emit the value or decode a partial JSON.
+            attributes.insert("value_redacted".into(), Value::Bool(true));
+            if !entry.value_truncated {
+                if let Ok(value) = serde_json::from_slice::<Value>(&entry.value) {
+                    let kind = match value {
+                        Value::Null => "null",
+                        Value::Bool(_) => "boolean",
+                        Value::Number(_) => "number",
+                        Value::String(_) => "string",
+                        Value::Array(_) => "array",
+                        Value::Object(_) => "object",
+                    };
+                    attributes.insert("value_json_type".into(), Value::String(kind.into()));
+                } else {
+                    attributes.insert("value_json_valid".into(), Value::Bool(false));
+                }
+            } else {
+                attributes.insert("value_truncated".into(), Value::Bool(true));
+            }
+        }
+        extend_attributes(&mut attributes, context);
+        emit_artifact(
+            Artifact {
+                artifact_type: "web.storage".into(),
+                category: "data".into(),
+                timestamp: None,
+                attributes,
+                provenance: leveldb_provenance(&entry),
+                sensitivity: "sensitive".into(),
+            },
+            entry.container.as_str(),
+            config,
+            stats,
+            sink,
+        )?;
+        maybe_progress(stats, config, "Parsing extension local storage", sink)?;
+    }
+    if skipped > 0 {
+        emit_warning(
+            "UNSUPPORTED_EXTENSION_KEYS",
+            format!(
+                "skipped {skipped} non-UTF-8, empty, or control-character extension storage keys"
+            ),
+            stats,
+            sink,
+        )?;
+    }
+    Ok(())
 }
 
 fn emit_local_entries(

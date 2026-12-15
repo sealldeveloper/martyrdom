@@ -9,7 +9,7 @@
 mod groups;
 mod tree;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, hash_map::Entry};
 
 use eframe::egui::{self, Color32, RichText};
 use martyrdom_api::models::{ArtifactFacetsResponse, ArtifactQuery};
@@ -85,18 +85,19 @@ impl FacetSnapshot {
         }
         let watermark = decimal(&response.watermark).ok_or("invalid facet watermark")?;
         let total = decimal(&response.total).ok_or("invalid artifact total")?;
-        let mut seen = HashSet::new();
+        // Zero counts still participate in duplicate checks but aren't findings.
+        let mut positive = HashMap::with_capacity(response.observed.len());
         let mut observed = Vec::with_capacity(response.observed.len());
-        let mut observed_types = HashSet::new();
         let mut sum = 0_u64;
         for row in &response.observed {
-            if row.artifact_type.is_empty() || !seen.insert(row.artifact_type.as_str()) {
-                return Err("empty or duplicate observed artifact type");
-            }
+            let entry = match positive.entry(row.artifact_type.as_str()) {
+                Entry::Vacant(entry) if !entry.key().is_empty() => entry,
+                _ => return Err("empty or duplicate observed artifact type"),
+            };
             let count = decimal(&row.count).ok_or("invalid observed artifact count")?;
             sum = sum.checked_add(count).ok_or("artifact count overflow")?;
+            entry.insert(count > 0);
             if count > 0 {
-                observed_types.insert(row.artifact_type.as_str());
                 observed.push(ObservedType {
                     artifact_type: row.artifact_type.clone(),
                     count,
@@ -106,17 +107,21 @@ impl FacetSnapshot {
         if sum != total {
             return Err("artifact total differs from observed counts");
         }
-        let mut declared_types = HashSet::new();
+        let mut declared_types = HashMap::with_capacity(response.declared.len());
         let mut declared_only = Vec::new();
         for (index, row) in response.declared.iter().enumerate() {
-            if row.artifact_type.is_empty() || !declared_types.insert(row.artifact_type.as_str()) {
+            if row.artifact_type.is_empty()
+                || declared_types
+                    .insert(row.artifact_type.as_str(), index)
+                    .is_some()
+            {
                 return Err("empty or duplicate declared artifact type");
             }
-            if !observed_types.contains(row.artifact_type.as_str()) {
+            if positive.get(row.artifact_type.as_str()) != Some(&true) {
                 declared_only.push(index);
             }
         }
-        let groups = groups::Groups::new(&observed, &response.declared);
+        let groups = groups::Groups::from_catalog(&observed, &response.declared, &declared_types);
         Ok(Self {
             tree: tree::Tree::new(&observed, &response.declared, &groups),
             groups,
@@ -215,7 +220,7 @@ impl ArtifactFacetsView {
         source_id: Option<String>,
     ) -> Option<ArtifactFacetsRequest> {
         let case_id = case_id.into();
-        if self.scope.as_ref() == Some(&(case_id.clone(), source_id.clone())) {
+        if self.scope() == Some((case_id.as_str(), source_id.as_deref())) {
             return None;
         }
         self.clear();
@@ -446,17 +451,7 @@ impl ArtifactFacetsView {
                         .and_then(|i| snapshot.response.declared[i].label.as_deref())
                         .map(str::trim)
                         .filter(|label| !label.is_empty() && *label != kind);
-                    let caption = match label {
-                        Some(label) => {
-                            format!(
-                                "{} · {} ({})",
-                                short(label),
-                                super::grouped_count(row.count),
-                                short(kind)
-                            )
-                        }
-                        None => format!("{} · {}", short(kind), super::grouped_count(row.count)),
-                    };
+                    let caption = type_caption(label, kind, row.count);
                     let button = egui::Button::new(caption)
                         .selected(self.selected_type.as_deref() == Some(kind))
                         .min_size(egui::vec2(0.0, height))
@@ -514,14 +509,52 @@ impl ArtifactFacetsView {
     }
 }
 
-fn short(text: &str) -> String {
-    const LIMIT: usize = 96;
-    let mut chars = text.chars();
-    let mut shortened: String = chars.by_ref().take(LIMIT).collect();
-    if chars.next().is_some() {
-        shortened.push('…');
+fn type_caption(label: Option<&str>, kind: &str, count: u64) -> String {
+    const SEP: &str = " · ";
+    let mut buf = [0; 26];
+    let digits = super::grouped_digits(count, &mut buf);
+    let name = short(label.unwrap_or(kind));
+    let extra = label.map(|_| short(kind));
+    let mut caption = String::with_capacity(
+        name.len() + SEP.len() + digits.len() + extra.as_ref().map_or(0, |s| s.len() + 3),
+    );
+    caption.push_str(&name);
+    caption.push_str(SEP);
+    caption.push_str(digits);
+    if let Some(kind) = extra {
+        caption.push_str(" (");
+        caption.push_str(&kind);
+        caption.push(')');
     }
-    shortened
+    caption
+}
+
+fn short(text: &str) -> std::borrow::Cow<'_, str> {
+    const LIMIT: usize = 96;
+    if text.len() > LIMIT
+        && let Some((end, _)) = text.char_indices().nth(LIMIT)
+    {
+        let mut shortened = String::with_capacity(end + '…'.len_utf8());
+        shortened.push_str(&text[..end]);
+        shortened.push('…');
+        return shortened.into();
+    }
+    text.into()
+}
+
+#[test]
+fn facet_captions_keep_the_unicode_character_limit() {
+    assert_eq!(type_caption(None, "file.type", 1), "file.type · 1");
+    for ch in ['a', 'λ', '月', '🦀'] {
+        let exact = ch.to_string().repeat(96);
+        assert!(matches!(short(&exact), std::borrow::Cow::Borrowed(s) if s == exact));
+        let long = format!("{exact}x");
+        assert_eq!(short(&long), format!("{exact}…"));
+        assert_eq!(
+            type_caption(Some(&long), &long, 12001),
+            format!("{exact}… · 12,001 ({exact}…)")
+        );
+    }
 }
 
 #[cfg(test)]
@@ -750,6 +783,12 @@ mod tests {
         let retry = view.refresh().unwrap();
         assert!(!view.apply_response(&first, facets(&[], &[("stale", "8")], "8")));
         assert!(!view.apply_response(&retry, facets(&[], &[("one", "2"), ("one", "3")], "5")));
+        assert_eq!(
+            view.error(),
+            Some("empty or duplicate observed artifact type")
+        );
+        let retry = view.refresh().unwrap();
+        assert!(!view.apply_response(&retry, facets(&[], &[("zero", "0"), ("zero", "bad")], "0")));
         assert_eq!(
             view.error(),
             Some("empty or duplicate observed artifact type")

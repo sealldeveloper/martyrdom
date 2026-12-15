@@ -28,6 +28,7 @@ jobs:
       CARGO_BUILD_JOBS: '3'
       CARGO_INCREMENTAL: '0'
       MARTYRDOM_GUI_CARGO_CACHE: ${{ github.workspace }}/.ci-cache/gui
+      MARTYRDOM_PARALLEL_GZIP: ${{ matrix.platform == 'linux' && '1' || '0' }}
       MARTYRDOM_GUI_FAST: ${{ matrix.platform == 'linux' && '1' || '0' }}
       JOBS: '3'
     defaults:
@@ -48,41 +49,154 @@ jobs:
         with:
           python-version: '3.12'
           architecture: ${{ matrix.arch == 'aarch64' && 'arm64' || 'x64' }}
+      - name: Verify project license metadata
+        working-directory: apps/desktop/scripts
+        run: python -B -m unittest test_project_license test_ci_package.ProjectLicenseTests
       - name: Validate and report native matrix coverage
         env:
           BUILD_MATRIX_JSON: ${{ inputs.build_matrix }}
         run: python apps/desktop/scripts/check_build_matrix.py
+      # Native targets use the precompiled standard library, not -Zbuild-std.
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rust-src
-      - name: Compiler cache identity
-        id: cache-compiler
         if: matrix.platform != 'linux' || inputs.linux_bundle_run == ''
-        run: |
-          python - <<'PY'
-          import hashlib, os, subprocess
-          version = subprocess.check_output(['rustc', '-vV'], text=True)
-          print(version)
-          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
-              print('key=' + hashlib.sha256(version.encode()).hexdigest()[:16], file=output)
-          PY
-      - name: Restore GUI Cargo intermediates
-        id: desktop-cache
+      - name: Verify Cargo download cache regressions
+        if: matrix.platform != 'linux' || inputs.linux_bundle_run == ''
+        working-directory: apps/desktop/scripts
+        run: python -B -m unittest test_ci_download_cache test_ci_package.BitLockerPackagingTests
+      # Downloads survive compiler/image changes. Partition primary keys by
+      # architecture so simultaneous jobs cannot freeze an incomplete set of
+      # target-specific crates; other architectures can still seed a cold cache.
+      # Do not cache extracted sources, credentials or executables.
+      - name: Restore Cargo downloads
+        id: cargo-downloads
         if: matrix.platform != 'linux' || inputs.linux_bundle_run == ''
         continue-on-error: true
         uses: actions/cache/restore@v4
         with:
-          path: ${{ env.MARTYRDOM_GUI_CARGO_CACHE }}/${{ matrix.platform }}/${{ matrix.arch }}/gui
-          key: gui-v1-${{ matrix.runner }}-${{ matrix.arch }}-${{ steps.cache-compiler.outputs.key }}-${{ hashFiles('apps/desktop/Cargo.lock', 'apps/desktop/Cargo.toml') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-downloads-v1-${{ runner.os }}-${{ matrix.arch }}-${{ hashFiles('**/Cargo.lock') }}
           restore-keys: |
-            gui-v1-${{ matrix.runner }}-${{ matrix.arch }}-${{ steps.cache-compiler.outputs.key }}-${{ hashFiles('apps/desktop/Cargo.lock', 'apps/desktop/Cargo.toml') }}-
-            gui-v1-${{ matrix.runner }}-${{ matrix.arch }}-${{ steps.cache-compiler.outputs.key }}-
+            cargo-downloads-v1-${{ runner.os }}-${{ matrix.arch }}-
+            cargo-downloads-v1-${{ runner.os }}-
+      - name: Compiler cache identity
+        id: cache-compiler
+        env:
+          GUI_RUNNER: ${{ matrix.runner }}
+          GUI_ARCH: ${{ matrix.arch }}
+        if: matrix.platform != 'linux' || inputs.linux_bundle_run == ''
+        run: |
+          python - <<'PY'
+          import hashlib, os, subprocess
+          from pathlib import Path
+          from apps.desktop.scripts.gui_cache_key import dependency_key, legacy_key
+          version = subprocess.check_output(['rustc', '-vV'], text=True)
+          gui = dependency_key(Path('apps/desktop'))
+          print(version)
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              image = os.environ.get('ImageVersion')
+              if image:
+                  print('gui=' + gui, file=output)
+                  seed = legacy_key(os.environ['GUI_RUNNER'], os.environ['GUI_ARCH'], image, version, gui)
+                  print('legacy=' + seed, file=output)
+                  identity = '\n'.join([version, image, os.environ['RUNNER_TEMP'], os.path.expanduser('~')])
+                  print('native=' + hashlib.sha256(identity.encode()).hexdigest(), file=output)
+          PY
+      - name: Restore worker dependencies
+        id: worker-cache
+        if: steps.cache-compiler.outputs.native != ''
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ runner.temp }}/desktop-cargo/${{ matrix.platform }}/${{ matrix.arch }}/workers
+          key: >-
+            workers-v1-${{ matrix.runner }}-${{ matrix.arch }}-${{ steps.cache-compiler.outputs.native }}-${{ hashFiles(
+            'techniques/*/Cargo.lock', 'techniques/*/Cargo.toml',
+            'crates/martyrdom-chat-forensics/Cargo.toml', 'crates/martyrdom-ios-backup/Cargo.toml',
+            'crates/martyrdom-linux-keyrings/Cargo.toml', 'crates/martyrdom-mobile-backup/Cargo.toml',
+            'crates/martyrdom-uci/Cargo.toml', 'crates/martyrdom-windows-dpapi/Cargo.toml',
+            'crates/martyrdom-windows-efs/Cargo.toml') }}
+          restore-keys: |
+            workers-v1-${{ matrix.runner }}-${{ matrix.arch }}-${{ steps.cache-compiler.outputs.native }}-
+      - name: Discard incomplete worker cache extraction
+        if: steps.worker-cache.outputs.cache-primary-key != '' && steps.worker-cache.outputs.cache-matched-key == ''
+        run: python apps/desktop/scripts/ci_trim.py --discard-incomplete-workers '${{ matrix.platform }}' '${{ matrix.arch }}'
+      - name: Restore Linux and macOS worker metadata
+        if: matrix.platform != 'windows' && steps.worker-cache.outputs.cache-matched-key != ''
+        continue-on-error: true
+        run: python apps/desktop/scripts/ci_metadata.py restore '${{ matrix.arch }}' --workers '${{ matrix.platform }}'
+      - name: Configure worker cache
+        if: steps.worker-cache.outputs.cache-primary-key != ''
+        run: |
+          echo 'MARTYRDOM_WORKER_CACHE=1' >> "$GITHUB_ENV"
+          echo "WORKER_CACHE_STATUS=${{ steps.worker-cache.outputs.cache-hit == 'true' && 'exact' || steps.worker-cache.outputs.cache-matched-key && 'partial' || 'miss' }}" >> "$GITHUB_ENV"
+      - name: Restore GUI Cargo intermediates
+        id: desktop-cache
+        if: steps.cache-compiler.outputs.native != ''
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.MARTYRDOM_GUI_CARGO_CACHE }}/${{ matrix.platform }}/${{ matrix.arch }}/gui
+          # One immutable entry per dependency set, not a full upload per run.
+          key: >-
+            gui-v2-${{ matrix.runner }}-${{ matrix.arch }}-${{ steps.cache-compiler.outputs.native }}-${{ steps.cache-compiler.outputs.gui }}-${{ hashFiles(
+            'apps/api/Cargo.toml', 'techniques/deleted-file-recovery/Cargo.toml', 'techniques/macos-activity/Cargo.toml',
+            'crates/martyrdom-accounts/Cargo.toml', 'crates/martyrdom-core/Cargo.toml',
+            'crates/martyrdom-evidence/Cargo.toml', 'crates/martyrdom-outbox/Cargo.toml',
+            'crates/martyrdom-registry-view/Cargo.toml', 'crates/martyrdom-source-summary/Cargo.toml',
+            'crates/martyrdom-windows-dpapi/Cargo.toml',
+            'crates/martyrdom-tsk-worker/Cargo.lock', 'crates/martyrdom-tsk-worker/Cargo.toml') }}
+          # Both caches use the same native compiler, image and path identity.
+          restore-keys: |
+            gui-v2-${{ matrix.runner }}-${{ matrix.arch }}-${{ steps.cache-compiler.outputs.native }}-
+            ${{ steps.cache-compiler.outputs.legacy }}
+      - name: Discard incomplete GUI cache extraction
+        id: discard-gui
+        # restore-keys also accepts prefix matches (e.g. attempt 10 for attempt 1).
+        # Only the exact successful legacy attempt is eligible for migration.
+        if: >-
+          (matrix.platform != 'linux' || inputs.linux_bundle_run == '') &&
+          (steps.desktop-cache.outputs.cache-matched-key == '' ||
+          (startsWith(steps.desktop-cache.outputs.cache-matched-key, 'gui-v1-') &&
+          steps.desktop-cache.outputs.cache-matched-key != steps.cache-compiler.outputs.legacy))
+        run: python apps/desktop/scripts/ci_trim.py --discard-incomplete-gui '${{ matrix.platform }}' '${{ matrix.arch }}'
+      - name: Remove local outputs from legacy GUI cache
+        id: migrate-gui
+        if: steps.cache-compiler.outputs.legacy != '' && steps.desktop-cache.outputs.cache-matched-key == steps.cache-compiler.outputs.legacy
+        run: python apps/desktop/scripts/ci_trim.py --local-only '${{ matrix.platform }}' '${{ matrix.arch }}'
+      - name: Restore Unix GUI metadata
+        id: gui-metadata
+        if: matrix.platform != 'windows' && startsWith(steps.desktop-cache.outputs.cache-matched-key, 'gui-v2-')
+        continue-on-error: true
+        run: python apps/desktop/scripts/ci_metadata.py restore '${{ matrix.arch }}' '${{ matrix.platform }}'
       - name: Linux build dependencies
         if: matrix.platform == 'linux'
         run: |
-          sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config lld cmake ninja-build autoconf automake libtool gettext autopoint bison flex libssl-dev libsqlite3-dev libasound2-dev libdbus-1-dev libx11-dev libxkbcommon-dev libwayland-dev libgtk-3-dev libgl1-mesa-dev libfuse2 rpm flatpak flatpak-builder appstream appstream-compose ostree zstd patchelf
-          if [[ -z "${PREBUILT_LINUX_RUN:-}" ]]; then python native/tsk-bridge/vendor/vendor.py fetch; fi
+          # The pinned archive fetch uses only setup-python's standard library.
+          fetch_pid=''
+          if [[ -z "${PREBUILT_LINUX_RUN:-}" ]]; then
+            python native/tsk-bridge/vendor/vendor.py fetch &
+            fetch_pid=$!
+          fi
+          apt_status=0
+          sudo apt-get update || apt_status=$?
+          if (( apt_status == 0 )); then
+            sudo apt-get install -y build-essential pkg-config lld cmake ninja-build autoconf automake libtool gettext autopoint bison flex libssl-dev libsqlite3-dev libasound2-dev libdbus-1-dev libx11-dev libxkbcommon-dev libwayland-dev libgtk-3-dev libgl1-mesa-dev libfuse2 rpm flatpak flatpak-builder appstream appstream-compose ostree zstd patchelf pigz || apt_status=$?
+          fi
+          fetch_status=0
+          if [[ -n "$fetch_pid" ]]; then
+            apt_finished=$SECONDS
+            wait "$fetch_pid" || fetch_status=$?
+            echo "Linux setup: APT ${apt_finished}s; remaining archive wait $((SECONDS - apt_finished))s"
+          fi
+          if (( apt_status != 0 )); then exit "$apt_status"; fi
+          exit "$fetch_status"
+      - name: Verify Linux archive parity
+        if: matrix.platform == 'linux' && inputs.linux_bundle_run == ''
+        working-directory: apps/desktop/scripts
+        run: python -B -m unittest test_ci_package.DesktopBuildTests.test_parallel_archive_preserves_tar_stream test_ci_package.DesktopBuildTests.test_failed_compression_preserves_destination
       - name: Windows compiler environment
         if: matrix.platform == 'windows'
         uses: ilammy/msvc-dev-cmd@v1
@@ -105,11 +219,16 @@ jobs:
         shell: pwsh
         run: cargo check --locked --manifest-path techniques/signal-artifacts/Cargo.toml --target-dir "$env:RUNNER_TEMP/chat-identity-tests"
       - name: Windows native package build
+        id: windows-build
         if: matrix.platform == 'windows'
         shell: pwsh
         env:
-          DESKTOP_CACHE_STATUS: ${{ steps.desktop-cache.outputs.cache-matched-key != '' && 'restored' || 'cold' }}
+          DESKTOP_CACHE_STATUS: ${{ steps.discard-gui.outcome == 'success' && 'cold' || steps.desktop-cache.outputs.cache-hit == 'true' && 'exact' || steps.migrate-gui.outcome == 'success' && 'legacy' || 'partial' }}
         run: python apps/desktop/scripts/ci_package.py '${{ matrix.platform }}' '${{ matrix.arch }}'
+      - name: Compare macOS archive contents with serial packaging
+        if: matrix.platform == 'macos' && matrix.verify_archives == true
+        working-directory: apps/desktop/scripts
+        run: python -B -m unittest -v test_ci_package.MacArchiveTests
       - name: macOS worker portability regressions
         if: matrix.platform == 'macos'
         run: |
@@ -117,13 +236,58 @@ jobs:
             cargo check --locked --manifest-path "techniques/$package/Cargo.toml" --target-dir "$RUNNER_TEMP/macos-portability-check"
           done
       - name: Unix native package build
+        id: unix-build
         if: matrix.platform != 'windows' && (matrix.platform != 'linux' || inputs.linux_bundle_run == '')
         shell: bash
         env:
-          DESKTOP_CACHE_STATUS: ${{ steps.desktop-cache.outputs.cache-matched-key != '' && 'restored' || 'cold' }}
+          # Diagnostic opt-in only; never raise the global limit for cold builds.
+          GUI_FOUR_JOBS: ${{ matrix.platform == 'linux' && matrix.gui_jobs == 4 && steps.gui-metadata.outcome == 'success' && steps.gui-metadata.outputs.restored != '' && '1' || '0' }}
+          DESKTOP_CACHE_STATUS: ${{ steps.discard-gui.outcome == 'success' && 'cold' || steps.desktop-cache.outputs.cache-hit == 'true' && 'exact' || steps.migrate-gui.outcome == 'success' && 'legacy' || 'partial' }}
         run: python apps/desktop/scripts/ci_package.py '${{ matrix.platform }}' '${{ matrix.arch }}'
+      - name: Save Cargo downloads
+        if: >-
+          success() && (steps.windows-build.outcome == 'success' || steps.unix-build.outcome == 'success') &&
+          steps.cargo-downloads.outputs.cache-primary-key != '' && steps.cargo-downloads.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ steps.cargo-downloads.outputs.cache-primary-key }}
+      - name: Prepare worker dependency cache
+        id: trim-workers
+        if: >-
+          success() && (steps.windows-build.outcome == 'success' || steps.unix-build.outcome == 'success') &&
+          steps.worker-cache.outputs.cache-primary-key != '' && steps.worker-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        working-directory: apps/desktop/scripts
+        run: |
+          python -B -m unittest test_build_native_workers.WorkerBuildTests.test_worker_cache_patterns_cover_local_packages
+          python ci_trim.py --workers '${{ matrix.platform }}' '${{ matrix.arch }}'
+          if [[ '${{ matrix.platform }}' != windows ]]; then python ci_metadata.py compact '${{ matrix.arch }}' --workers '${{ matrix.platform }}'; fi
+      - name: Save worker dependencies
+        if: success() && steps.trim-workers.outcome == 'success'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ runner.temp }}/desktop-cargo/${{ matrix.platform }}/${{ matrix.arch }}/workers
+          key: ${{ steps.worker-cache.outputs.cache-primary-key }}
+      - name: Prepare GUI dependency cache
+        id: trim-gui
+        # A cancelled restore can leave a partial target even when the key exists.
+        if: >-
+          success() && (steps.windows-build.outcome == 'success' || steps.unix-build.outcome == 'success') &&
+          steps.desktop-cache.outputs.cache-primary-key != '' && steps.desktop-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        working-directory: apps/desktop/scripts
+        run: |
+          python -B -m unittest test_gui_cache_key.WorkflowDependencyTests.test_gui_cache_excludes_all_local_outputs
+          python ci_trim.py '${{ matrix.platform }}' '${{ matrix.arch }}'
+          if [[ '${{ matrix.platform }}' != windows ]]; then python ci_metadata.py compact '${{ matrix.arch }}' '${{ matrix.platform }}'; fi
       - name: Save GUI Cargo intermediates
-        if: always() && steps.desktop-cache.outputs.cache-primary-key != ''
+        if: success() && steps.trim-gui.outcome == 'success'
         continue-on-error: true
         uses: actions/cache/save@v4
         with:
@@ -136,7 +300,17 @@ jobs:
       - name: Windows installer compiler
         if: matrix.platform == 'windows'
         shell: pwsh
-        run: choco install innosetup --yes --no-progress
+        run: |
+          # Hosted images often already have the Chocolatey package and compiler.
+          $manifest = "$env:ChocolateyInstall/lib/InnoSetup/InnoSetup.nuspec"
+          $compiler = "${env:ProgramFiles(x86)}/Inno Setup 6/ISCC.exe"
+          if ($env:ChocolateyInstall -and ${env:ProgramFiles(x86)} -and
+              (Test-Path -LiteralPath $manifest -PathType Leaf) -and
+              (Test-Path -LiteralPath $compiler -PathType Leaf)) {
+            Write-Host "Using preinstalled Inno Setup: $compiler"
+          } else {
+            choco install innosetup --yes --no-progress
+          }
       - name: Build and smoke-test Windows installer
         if: matrix.platform == 'windows'
         shell: pwsh
@@ -158,24 +332,42 @@ jobs:
         if: matrix.platform == 'linux'
         run: |
           rm -rf -- build/gui .ci-cache/gui build/tsk-worker build/tsk-bridge build/tsk-vendor native/tsk-bridge/vendor/work/build
+          rm -rf -- "${RUNNER_TEMP:?}/desktop-cargo/linux"
           df -h .
-      - name: Linux AppImage
+      - name: Linux AppImage and Flatpak runtime
         if: matrix.platform == 'linux'
-        run: bash apps/desktop/packaging/package_appimage.sh '${{ matrix.arch }}'
-      - name: Linux Flatpak runtime
-        if: matrix.platform == 'linux'
+        shell: bash
         run: |
-          flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
-          flatpak install --user --noninteractive --assumeyes flathub org.freedesktop.Platform//25.08 org.freedesktop.Sdk//25.08
+          # Flatpak installs under the runner's home, independently of AppDir.
+          # Join both processes even on failure before subsequent steps read dist.
+          (
+            set -e
+            flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
+            flatpak install --user --noninteractive --assumeyes flathub org.freedesktop.Platform//25.08 org.freedesktop.Sdk//25.08
+          ) &
+          runtime_pid=$!
+          image_status=0
+          runtime_status=0
+          bash apps/desktop/packaging/package_appimage.sh '${{ matrix.arch }}' || image_status=$?
+          wait "$runtime_pid" || runtime_status=$?
+          echo "AppImage exit: $image_status; Flatpak runtime exit: $runtime_status"
+          if (( image_status != 0 )); then exit "$image_status"; fi
+          exit "$runtime_status"
       - name: Linux DEB RPM Flatpak
         if: matrix.platform == 'linux'
         run: |
           python apps/desktop/packaging/package_linux.py --bundle build/Martyrdom --dist dist --name 'Martyrdom-1.0.0-linux-${{ matrix.arch }}' --version 1.0.0 --arch '${{ matrix.arch }}'
+      - name: Write distribution checksums
+        run: |
+          (cd apps/desktop/scripts && python -B -m unittest test_write_checksums)
+          python apps/desktop/scripts/write_checksums.py dist
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: Martyrdom-${{ matrix.platform }}-${{ matrix.arch }}
           path: dist/*
+          # Packages are already compressed. Store them intact in the Actions ZIP.
+          compression-level: 0
           if-no-files-found: warn
           retention-days: 7
       - uses: actions/upload-artifact@v4

@@ -3,7 +3,7 @@
   "id": "org.martyrdom.linux.logs",
   "name": "Linux Logs and Login Accounting",
   "version": "0.1.0",
-  "license": "Apache-2.0",
+  "license": "GPL-3.0-only",
   "executable": ["martyrdom-linux-logs"],
   "mode": "file",
   "selectors": [

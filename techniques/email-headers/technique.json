@@ -3,7 +3,7 @@
   "id":"org.martyrdom.email.headers",
   "name":"Email headers only",
   "version":"0.1.0",
-  "license":"Apache-2.0",
+  "license":"GPL-3.0-only",
   "executable":["martyrdom-email-headers"],
   "mode":"file",
   "selectors":[{"extension":"eml","caseSensitive":false,"maximumBytes":268435456}],

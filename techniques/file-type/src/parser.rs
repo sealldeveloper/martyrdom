@@ -201,7 +201,7 @@ pub fn parse_input(
         sensitivity: "normal".into(),
     };
     sink.artifact(artifact)?;
-    stats.record_type(&detection.mime_type);
+    stats.record_type(detection.mime_type);
     sink.progress(
         bytes_read,
         Some(staged_size.min(config.max_read_bytes as u64)),
@@ -221,43 +221,72 @@ fn read_prefix(
     let limit = config
         .max_read_bytes
         .min(usize::try_from(staged_size).unwrap_or(usize::MAX));
-    let mut output = Vec::with_capacity(limit);
+    let mut output = vec![0_u8; limit];
+    let mut used = 0;
     let mut file = File::open(path)?;
     if intentional_prefix && file.metadata()?.len() != staged_size {
         return Err(PluginError::Protocol(
             "materialized prefix changed size before reading".into(),
         ));
     }
-    let mut buffer = vec![0_u8; config.read_chunk_bytes.min(limit.max(1))];
     let mut next_progress = config.progress_interval_bytes;
-    while output.len() < limit {
+    while used < limit {
         check_cancelled(cancelled)?;
-        let remaining = limit - output.len();
-        let read_size = remaining.min(buffer.len());
-        let count = match file.read(&mut buffer[..read_size]) {
+        let remaining = limit - used;
+        let read_size = remaining.min(config.read_chunk_bytes);
+        let count = match file.read(&mut output[used..used + read_size]) {
             Ok(0) => break,
             Ok(count) => count,
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
             Err(error) => return Err(PluginError::Io(error)),
         };
-        output.extend_from_slice(&buffer[..count]);
+        used += count;
         // A marked input is silent until its staged bytes have been checked.
-        if !intentional_prefix && output.len() >= next_progress {
+        if !intentional_prefix && used >= next_progress {
             sink.progress(
-                output.len() as u64,
+                used as u64,
                 Some(staged_size.min(config.max_read_bytes as u64)),
                 "Reading bounded signature window",
             )?;
             next_progress = next_progress.saturating_add(config.progress_interval_bytes);
         }
     }
-    let bytes_read = output.len() as u64;
+    output.truncate(used);
+    let bytes_read = used as u64;
     if intentional_prefix && (bytes_read != limit as u64 || file.metadata()?.len() != staged_size) {
         return Err(PluginError::Protocol(
             "materialized prefix changed size while reading".into(),
         ));
     }
     Ok((output, bytes_read))
+}
+
+#[test]
+fn short_read_excludes_unfilled_prefix_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("short.bin");
+    let config = ParseConfig::from_json(&serde_json::json!({
+        "readChunkBytes": 512, "progressIntervalBytes": 512
+    }))
+    .unwrap();
+    for len in [0, 1, 511, 512, 513, 1023, 1024] {
+        let bytes = vec![0x53; len];
+        std::fs::write(&path, &bytes).unwrap();
+        let mut sink = CollectingSink::default();
+        // Simulate a file shortened after the initial metadata lookup.
+        let (prefix, count) = read_prefix(
+            &path,
+            2048,
+            &config,
+            &AtomicBool::new(false),
+            &mut sink,
+            false,
+        )
+        .unwrap();
+        assert_eq!(prefix, bytes);
+        assert_eq!(count, len as u64);
+        assert_eq!(sink.progress_messages.len(), len / 512);
+    }
 }
 
 fn materialized_logical_size(

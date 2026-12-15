@@ -3,7 +3,7 @@
   "id": "org.martyrdom.android.appops",
   "name": "Android AppOps and application idle state",
   "version": "0.1.0",
-  "license": "Apache-2.0",
+  "license": "GPL-3.0-only",
   "executable": ["martyrdom-android-appops"],
   "mode": "file",
   "selectors": [

@@ -493,7 +493,7 @@ fn bump_registry_scope_revision(
     Ok(())
 }
 
-fn refresh_registry_detection_candidates(
+fn stage_small_detection_batch(
     connection: &Connection,
     files: &[(&str, &str, &str)],
 ) -> AppResult<()> {
@@ -511,15 +511,21 @@ fn refresh_registry_detection_candidates(
         }
         appender.flush()?;
     }
+    Ok(())
+}
+
+fn refresh_registry_detection_candidates(connection: &Connection) -> AppResult<()> {
     // A stronger later signature may change a previously trusted registry
-    // MIME to another type. Remove and reinsert only the exact changed IDs.
+    // MIME to another type. SEMI JOIN preserves one row per files primary key
+    // even for repeated detections. OFFSET 0 keeps DuckDB from pushing the
+    // expensive name/path checks down to the entire catalog before the join.
     connection.execute_batch(&format!(
         "DELETE FROM registry_hive_candidates c USING registry_hive_detection_files p \
              WHERE c.file_id=p.file_id AND c.case_id=p.case_id AND c.data_source_id=p.data_source_id; \
          INSERT INTO registry_hive_candidates(file_id,case_id,data_source_id,lower_name,display_name,source_path,byte_length,allocation) \
-             SELECT DISTINCT f.id,f.case_id,f.data_source_id,lower(f.name),f.name,f.relative_path,f.size,f.allocation \
-             FROM files f JOIN registry_hive_detection_files p \
-             ON f.id=p.file_id AND f.case_id=p.case_id AND f.data_source_id=p.data_source_id \
+             SELECT f.id,f.case_id,f.data_source_id,lower(f.name),f.name,f.relative_path,f.size,f.allocation \
+             FROM (SELECT f.* FROM files f SEMI JOIN registry_hive_detection_files p \
+                   ON f.id=p.file_id AND f.case_id=p.case_id AND f.data_source_id=p.data_source_id OFFSET 0) f \
              WHERE {REGISTRY_CANDIDATE_SQL}; \
          DROP TABLE registry_hive_detection_files"
     ))?;
@@ -608,11 +614,13 @@ impl DuckDbAnalyticsStore {
         connection.execute_batch(
             "CREATE TEMP TABLE live_scope(source VARCHAR, technique VARCHAR, run_id VARCHAR)",
         )?;
-        for (source, technique, id) in runs {
-            connection.execute(
-                "INSERT INTO live_scope VALUES (?,?,?)",
-                params![source, technique, id],
-            )?;
+        {
+            // Publish the full connection-local snapshot before creating the view.
+            let mut scope = connection.appender("live_scope")?;
+            for (source, technique, id) in runs {
+                scope.append_row(params![source, technique, id])?;
+            }
+            scope.flush()?;
         }
         let database: String =
             connection.query_row("SELECT current_database()", [], |r| r.get(0))?;
@@ -850,9 +858,14 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
              ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS module_run_id VARCHAR;
              ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS technique_id VARCHAR;
              ALTER TABLE artifacts ADD COLUMN IF NOT EXISTS is_current BOOLEAN DEFAULT TRUE;
-             CREATE INDEX IF NOT EXISTS idx_artifacts_current_scope ON artifacts(case_id,data_source_id,is_current,artifact_type,id);
-             CREATE INDEX IF NOT EXISTS idx_artifacts_run ON artifacts(module_run_id,id);
-             CREATE INDEX IF NOT EXISTS idx_artifacts_technique_current ON artifacts(case_id,data_source_id,technique_id,is_current,id);",
+             CREATE INDEX IF NOT EXISTS idx_artifacts_run ON artifacts(module_run_id,id);",
+        )?;
+        // Indexing is_current turns promotion into a delete/reinsert of every
+        // affected artifact in DuckDB. Retain the stable case/type, source,
+        // run and primary-key indexes; retire only the two mutable indexes.
+        connection.execute_batch(
+            "DROP INDEX IF EXISTS idx_artifacts_current_scope;
+             DROP INDEX IF EXISTS idx_artifacts_technique_current;",
         )?;
         // A legacy workspace predates the candidate-only index. Backfill the
         // complete historical files table exactly once, atomically with the
@@ -928,11 +941,11 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                 receipt: None,
             });
         }
-        let canonical = canonical_file_batch(batch, job_id)?;
+        // Release the serialized batch after hashing, before waiting for the writer.
         let logical = OutboxAnalyticsBatch::for_payload(
             job_id,
             batch.batch_sequence,
-            &canonical,
+            &canonical_file_batch(batch, job_id)?,
             &batch.case_id,
             &batch.source_id,
             job_id,
@@ -963,7 +976,8 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
             {
                 let mut appender = connection.appender("files")?;
                 for row in &batch.rows {
-                    let tags = serde_json::to_string(&row.tags)?;
+                    let tags = file_list_json(&row.tags)?;
+                    let ancestry = file_list_json(&row.ancestry_hashes)?;
                     appender.append_row(params![
                         row.id,
                         row.case_id,
@@ -981,7 +995,7 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                         row.kind,
                         row.allocation,
                         to_i64(row.artifact_count),
-                        tags,
+                        tags.as_ref(),
                         row.owner,
                         row.permissions,
                         row.preview_text,
@@ -992,7 +1006,7 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                         row.content_path,
                         i64::from(row.derivation_depth),
                         row.content_sha256,
-                        serde_json::to_string(&row.ancestry_hashes)?,
+                        ancestry.as_ref(),
                     ])?;
                 }
                 appender.flush()?;
@@ -1102,6 +1116,7 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
         let result = (|| -> AppResult<u64> {
             {
                 let mut appender = connection.appender("artifacts")?;
+                let (mut details, mut provenance) = (Vec::new(), Vec::new());
                 for row in &batch.rows {
                     appender.append_row(params![
                         row.id,
@@ -1114,10 +1129,10 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                         row.source,
                         row.timestamp,
                         row.domain,
-                        serde_json::to_string(&row.details)?,
+                        artifact_json(&row.details, &mut details)?,
                         row.parser_id,
                         row.parser_version,
-                        serde_json::to_string(&row.provenance)?,
+                        artifact_json(&row.provenance, &mut provenance)?,
                         batch.module_run_id.as_deref(),
                         batch.technique_id.as_deref(),
                         batch.module_run_id.is_none(),
@@ -1134,19 +1149,11 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                 .iter()
                 .filter_map(|row| trusted_file_type_projection(row).map(|value| (row, value)))
                 .collect::<Vec<_>>();
-            let trusted_files = trusted
+            let trusted_scopes = trusted
                 .iter()
-                .map(|(row, _)| {
-                    (
-                        row.case_id.as_str(),
-                        row.data_source_id.as_str(),
-                        row.file_id
-                            .as_deref()
-                            .expect("trusted detection has file ID"),
-                    )
-                })
-                .collect::<Vec<_>>();
-            if trusted.len() >= 64 {
+                .map(|(row, _)| (row.case_id.as_str(), row.data_source_id.as_str()))
+                .collect::<BTreeSet<_>>();
+            if trusted.len() >= 32 {
                 // A single vectorized UPDATE avoids an indexed UPDATE for every
                 // file in a universal type-identification batch. Collapse repeated
                 // file IDs to the highest confidence, taking the last equal score:
@@ -1160,29 +1167,27 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                             .as_deref()
                             .expect("trusted detection has a file ID"),
                     );
-                    if by_file
-                        .get(&key)
-                        .is_none_or(|(_, prior, _, _): &(&str, i64, &str, &str)| {
-                            *confidence >= *prior
+                    let detection = (
+                        *mime_type,
+                        *confidence,
+                        row.parser_id.as_str(),
+                        row.parser_version.as_str(),
+                    );
+                    by_file
+                        .entry(key)
+                        .and_modify(|prior: &mut (&str, i64, &str, &str)| {
+                            if *confidence >= prior.1 {
+                                *prior = detection;
+                            }
                         })
-                    {
-                        by_file.insert(
-                            key,
-                            (
-                                *mime_type,
-                                *confidence,
-                                row.parser_id.as_str(),
-                                row.parser_version.as_str(),
-                            ),
-                        );
-                    }
+                        .or_insert(detection);
                 }
                 connection.execute_batch(
-                    "CREATE TEMP TABLE mime_projection (case_id VARCHAR, data_source_id VARCHAR, \
+                    "CREATE TEMP TABLE registry_hive_detection_files (case_id VARCHAR, data_source_id VARCHAR, \
                      file_id VARCHAR, mime_type VARCHAR, confidence BIGINT, parser VARCHAR, version VARCHAR)",
                 )?;
                 {
-                    let mut appender = connection.appender("mime_projection")?;
+                    let mut appender = connection.appender("registry_hive_detection_files")?;
                     for ((case_id, source_id, file_id), (mime_type, confidence, parser, version)) in
                         by_file
                     {
@@ -1195,10 +1200,9 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                 connection.execute_batch(
                     "UPDATE files SET detected_mime_type=p.mime_type, detected_mime_confidence=p.confidence, \
                      detected_mime_parser=p.parser, detected_mime_version=p.version \
-                     FROM mime_projection AS p \
+                     FROM registry_hive_detection_files AS p \
                      WHERE files.case_id=p.case_id AND files.data_source_id=p.data_source_id AND files.id=p.file_id \
-                     AND (files.detected_mime_confidence IS NULL OR files.detected_mime_confidence <= p.confidence); \
-                     DROP TABLE mime_projection",
+                     AND (files.detected_mime_confidence IS NULL OR files.detected_mime_confidence <= p.confidence)",
                 )?;
             } else if !trusted.is_empty() {
                 // Small batches keep the lower-setup-cost prepared update.
@@ -1207,7 +1211,15 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                      WHERE case_id=? AND data_source_id=? AND id=? \
                      AND (detected_mime_confidence IS NULL OR detected_mime_confidence <= ?)",
                 )?;
+                let mut trusted_files = Vec::with_capacity(trusted.len());
                 for (row, (mime_type, confidence)) in trusted {
+                    trusted_files.push((
+                        row.case_id.as_str(),
+                        row.data_source_id.as_str(),
+                        row.file_id
+                            .as_deref()
+                            .expect("trusted detection has file ID"),
+                    ));
                     update.execute(params![
                         mime_type,
                         confidence,
@@ -1219,13 +1231,14 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                         confidence,
                     ])?;
                 }
+                stage_small_detection_batch(&connection, &trusted_files)?;
             }
-            refresh_registry_detection_candidates(&connection, &trusted_files)?;
-            for (case_id, source_id) in trusted_files
-                .iter()
-                .map(|(case, source, _)| (*case, *source))
-                .collect::<BTreeSet<_>>()
-            {
+            // The large-batch projection already contains the exact distinct
+            // (case, source, file) keys needed by the candidate refresh.
+            if !trusted_scopes.is_empty() {
+                refresh_registry_detection_candidates(&connection)?;
+            }
+            for (case_id, source_id) in trusted_scopes {
                 bump_registry_scope_revision(&connection, case_id, source_id)?;
             }
             let watermark = self.next_watermark(&connection)?;
@@ -2037,12 +2050,12 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
             DuckValue::Text(source_id.to_owned()),
         ];
         let cursor_clause = if let Some((name, id)) = after {
+            // Both columns are non-null. Compare the exact ORDER BY pair once.
             values.extend([
-                DuckValue::Text(name.to_owned()),
                 DuckValue::Text(name.to_owned()),
                 DuckValue::Text(id.to_owned()),
             ]);
-            " AND (lower(name)>? OR (lower(name)=? AND id>?))"
+            " AND (lower(name),id) > (?,?)"
         } else {
             ""
         };
@@ -2055,39 +2068,26 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
              {cursor_clause} ORDER BY lower(name),id LIMIT ?"
         );
         let mut statement = connection.prepare(&sql)?;
-        let rows = statement.query_map(params_from_iter(values), |row| {
-            let ancestry_hashes = row
-                .get::<_, String>(8)
-                .ok()
-                .and_then(|value| serde_json::from_str(&value).ok())
-                .unwrap_or_default();
-            Ok((
-                CandidateFileRecord {
-                    id: row.get(0)?,
-                    path: row.get(1)?,
-                    mime_type: row.get(2)?,
-                    size: row.get::<_, Option<i64>>(3)?.map(|size| size.max(0) as u64),
-                    allocation: row.get(4)?,
-                    content_path: row.get(5)?,
-                    derivation_depth: row.get::<_, i64>(6)?.clamp(0, u32::MAX as i64) as u32,
-                    content_sha256: row.get(7)?,
-                    ancestry_hashes,
-                },
-                row.get::<_, String>(9)?,
-            ))
+        let rows = statement.query(params_from_iter(values))?;
+        let (page, key) = read_page_rows(rows, limit as u64, 9, |row| {
+            let ancestry_hashes = file_string_list(row, 8).unwrap_or_default();
+            let file = CandidateFileRecord {
+                id: row.get(0)?,
+                path: row.get(1)?,
+                mime_type: row.get(2)?,
+                size: row.get::<_, Option<i64>>(3)?.map(|size| size.max(0) as u64),
+                allocation: row.get(4)?,
+                content_path: row.get(5)?,
+                derivation_depth: row.get::<_, i64>(6)?.clamp(0, u32::MAX as i64) as u32,
+                content_sha256: row.get(7)?,
+                ancestry_hashes,
+            };
+            Ok(file)
         })?;
-        let mut page = rows.collect::<Result<Vec<_>, _>>()?;
-        let has_more = page.len() > limit;
-        if has_more {
-            page.pop();
-        }
-        let next = if has_more {
-            page.last()
-                .map(|(file, name)| (name.clone(), file.id.clone()))
-        } else {
-            None
-        };
-        Ok((page.into_iter().map(|(file, _)| file).collect(), next))
+        let next = key
+            .zip(page.last())
+            .map(|(name, file)| (name, file.id.clone()));
+        Ok((page, next))
     }
 
     fn list_files(&self, case_id: &str, query: &FileQuery) -> AppResult<Page<FileRecord>> {
@@ -2264,64 +2264,75 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
             let needle = DuckValue::Text(format!("%{}%", search.to_lowercase()));
             values.extend([needle.clone(), needle]);
         }
-        if let Some(cursor) = query.cursor.as_deref() {
-            let cursor = decode_cursor(cursor, &cursor_scope, query.page_number())?;
-            let operator = if direction == "DESC" { "<" } else { ">" };
-            clauses.push(format!(
-                "({sort_column} {operator} ? OR ({sort_column} = ? AND id {operator} ?))"
-            ));
-            values.push(DuckValue::Text(cursor.value.clone()));
-            values.push(DuckValue::Text(cursor.value));
-            values.push(DuckValue::Text(cursor.id));
-        }
-        let where_sql = clauses.join(" AND ");
+        let cursor = query
+            .cursor
+            .as_deref()
+            .map(|encoded| decode_cursor(encoded, &cursor_scope, query.page_number()))
+            .transpose()?;
+        let mut where_sql = clauses.join(" AND ");
         let total: i64 = connection.query_row(
-            &format!(
-                "SELECT COUNT(*) FROM files WHERE {}",
-                clauses
-                    .iter()
-                    .take(clauses.len() - usize::from(query.cursor.is_some()))
-                    .cloned()
-                    .collect::<Vec<_>>()
-                    .join(" AND ")
-            ),
-            params_from_iter(
-                values
-                    .iter()
-                    .take(values.len() - if query.cursor.is_some() { 3 } else { 0 })
-                    .cloned(),
-            ),
+            &format!("SELECT COUNT(*) FROM files WHERE {where_sql}"),
+            params_from_iter(&values),
             |row| row.get(0),
         )?;
-        values.push(DuckValue::BigInt((size + 1) as i64));
-        let sql = format!(
-            "SELECT id,case_id,data_source_id,parent_id,name,relative_path,extension,COALESCE(detected_mime_type,mime_type),mime_type,detected_mime_type,detected_mime_confidence,detected_mime_parser,detected_mime_version,size,modified_at,created_at,accessed_at,hash,kind,allocation,artifact_count,tags_json,owner,permissions,preview_text,content_path,COALESCE(derivation_depth,0),content_sha256,COALESCE(ancestry_hashes_json,'[]'),{sort_column} AS cursor_value \
-             FROM files WHERE {where_sql} ORDER BY {sort_column} {direction},id {direction} LIMIT ?"
-        );
-        let mut statement = connection.prepare(&sql)?;
-        let rows = statement.query_map(params_from_iter(values), map_file_with_cursor)?;
-        let mut mapped = rows.collect::<Result<Vec<_>, _>>()?;
-        let has_more = mapped.len() > size as usize;
-        if has_more {
-            mapped.pop();
-        }
-        let next_cursor = if has_more {
-            mapped
-                .last()
-                .map(|(_, value)| {
-                    encode_cursor(
-                        value,
-                        &mapped.last().expect("last exists").0.id,
-                        &cursor_scope,
-                        query.page_number() + 1,
-                    )
-                })
-                .transpose()?
-        } else {
-            None
+        // Only large selections amortize the extra projection and outer sort.
+        let numeric = match query.sort_by.as_deref() {
+            Some("size") if total >= 50_000 => Some("COALESCE(size,-1)"),
+            Some("artifactCount" | "artifact_count") if total >= 50_000 => Some("artifact_count"),
+            _ => None,
         };
+        if let Some(cursor) = cursor {
+            let op = if direction == "DESC" { "<" } else { ">" };
+            if let Some(col) = numeric
+                && let Ok(n) = cursor.value.parse::<i64>()
+                && format!("{n:020}") == cursor.value
+            {
+                where_sql.push_str(&format!(
+                    " AND (({col}>=0),abs({col}::HUGEINT),id) {op} ((?>=0),abs(?::HUGEINT),?)"
+                ));
+                values.extend([DuckValue::BigInt(n), DuckValue::BigInt(n)]);
+            } else {
+                where_sql.push_str(&format!(
+                    " AND ({sort_column} {op} ? OR ({sort_column} = ? AND id {op} ?))"
+                ));
+                values.push(DuckValue::Text(cursor.value.clone()));
+                values.push(DuckValue::Text(cursor.value));
+            }
+            values.push(DuckValue::Text(cursor.id));
+        }
+        // Give DuckDB the bounded lookahead at prepare time. Only this
+        // clamped integer is formatted; filters and cursor values stay bound.
+        let limit = size + 1;
+        const COLUMNS: &str = "id,case_id,data_source_id,parent_id,name,relative_path,extension,COALESCE(detected_mime_type,mime_type),mime_type,detected_mime_type,detected_mime_confidence,detected_mime_parser,detected_mime_version,size,modified_at,created_at,accessed_at,hash,kind,allocation,artifact_count,tags_json,owner,permissions,preview_text,content_path,COALESCE(derivation_depth,0),content_sha256,COALESCE(ancestry_hashes_json,'[]')";
+        let sql = if let Some(col) = numeric {
+            // Padded decimal strings sort negatives first, then by magnitude
+            // within each sign. Widen before abs to cover i64::MIN. Preserve
+            // the original cursor text, but format only the bounded page.
+            format!("SELECT *, {sort_column} AS cursor_value FROM (
+                SELECT {COLUMNS} FROM files WHERE {where_sql}
+                ORDER BY ({col}>=0) {direction},abs({col}::HUGEINT) {direction},id {direction} LIMIT {limit}
+                ) p ORDER BY cursor_value {direction},id {direction}")
+        } else {
+            format!(
+                "SELECT {COLUMNS},{sort_column} AS cursor_value FROM files WHERE {where_sql}
+                ORDER BY {sort_column} {direction},id {direction} LIMIT {limit}"
+            )
+        };
+        let mut statement = connection.prepare(&sql)?;
+        let (items, key) = read_page_rows(
+            statement.query(params_from_iter(values))?,
+            size,
+            29,
+            map_file,
+        )?;
+        let next_cursor = key
+            .zip(items.last())
+            .map(|(value, record)| {
+                encode_cursor(&value, &record.id, &cursor_scope, query.page_number() + 1)
+            })
+            .transpose()?;
         Ok(Page {
-            items: mapped.into_iter().map(|(record, _)| record).collect(),
+            items,
             total: total.max(0) as u64,
             page: query.page_number(),
             page_size: size,
@@ -2377,11 +2388,23 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                     "query cursor does not match the requested page".into(),
                 ));
             }
-            clauses.push(format!(
-                "({sort_column} > ? OR ({sort_column} = ? AND id > ?))"
-            ));
-            values.push(DuckValue::Text(cursor.value.clone()));
-            values.push(DuckValue::Text(cursor.value));
+            // Compare the fixed directory/file prefix separately so rejected rows
+            // need no concatenated key. Keep the original ordering and wire key.
+            let after = "(lower(name) > ? OR (lower(name) = ? AND id > ?))";
+            let key = if let Some(name) = cursor.value.strip_prefix("0:") {
+                clauses.push(format!("(kind != 'directory' OR {after})"));
+                name
+            } else if let Some(name) = cursor.value.strip_prefix("1:") {
+                clauses.push(format!("kind != 'directory' AND {after}"));
+                name
+            } else {
+                clauses.push(format!(
+                    "({sort_column} > ? OR ({sort_column} = ? AND id > ?))"
+                ));
+                &cursor.value
+            };
+            values.push(DuckValue::Text(key.to_owned()));
+            values.push(DuckValue::Text(key.to_owned()));
             values.push(DuckValue::Text(cursor.id));
             cursor.page
         } else {
@@ -2395,33 +2418,29 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                 "SELECT COUNT(*) FROM files WHERE {}",
                 clauses[..base_clause_count].join(" AND ")
             ),
-            params_from_iter(values[..base_value_count].iter().cloned()),
+            params_from_iter(&values[..base_value_count]),
             |row| row.get(0),
         )?;
 
         let where_sql = clauses.join(" AND ");
-        values.push(DuckValue::BigInt((size + 1) as i64));
+        let limit = size + 1;
         let sql = format!(
             "SELECT id,case_id,data_source_id,parent_id,name,relative_path,extension,COALESCE(detected_mime_type,mime_type),mime_type,detected_mime_type,detected_mime_confidence,detected_mime_parser,detected_mime_version,size,modified_at,created_at,accessed_at,hash,kind,allocation,artifact_count,tags_json,owner,permissions,preview_text,content_path,COALESCE(derivation_depth,0),content_sha256,COALESCE(ancestry_hashes_json,'[]'),{sort_column} AS cursor_value \
-             FROM files WHERE {where_sql} ORDER BY {sort_column} ASC,id ASC LIMIT ?"
+             FROM files WHERE {where_sql} ORDER BY {sort_column} ASC,id ASC LIMIT {limit}"
         );
         let mut statement = connection.prepare(&sql)?;
-        let rows = statement.query_map(params_from_iter(values), map_file_with_cursor)?;
-        let mut mapped = rows.collect::<Result<Vec<_>, _>>()?;
-        let has_more = mapped.len() > size as usize;
-        if has_more {
-            mapped.pop();
-        }
-        let next_cursor = if has_more {
-            mapped
-                .last()
-                .map(|(record, value)| encode_cursor(value, &record.id, &cursor_scope, page + 1))
-                .transpose()?
-        } else {
-            None
-        };
+        let (items, key) = read_page_rows(
+            statement.query(params_from_iter(values))?,
+            size,
+            29,
+            map_file,
+        )?;
+        let next_cursor = key
+            .zip(items.last())
+            .map(|(value, record)| encode_cursor(&value, &record.id, &cursor_scope, page + 1))
+            .transpose()?;
         Ok(Page {
-            items: mapped.into_iter().map(|(record, _)| record).collect(),
+            items,
             total: total.max(0) as u64,
             page,
             page_size: size,
@@ -2653,10 +2672,16 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
             Some("source") => "lower(source)",
             _ => "COALESCE(event_timestamp, '')",
         };
-        let mut clauses = vec![
-            "case_id = ?".to_owned(),
-            windows::CURRENT_VISIBLE_ARTIFACT_PREDICATE.to_owned(),
-        ];
+        // Only these two types have cross-parser suppression rules. For
+        // other exact types avoid running unrelated subqueries and JSON
+        // extraction on both the count and page. Keep the live view's flag.
+        let visibility = match query.artifact_type.as_deref() {
+            None | Some("os.installed_application" | "os.usb_device") => {
+                windows::CURRENT_VISIBLE_ARTIFACT_PREDICATE
+            }
+            Some(_) => "COALESCE(artifacts.is_current,TRUE)=TRUE",
+        };
+        let mut clauses = vec!["case_id = ?".to_owned(), visibility.to_owned()];
         let mut values = vec![DuckValue::Text(case_id.to_owned())];
         if let Some(source) = query.data_source_id.as_deref() {
             clauses.push("data_source_id = ?".into());
@@ -2729,7 +2754,7 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
         let count_where = clauses.join(" AND ");
         let total: i64 = connection.query_row(
             &format!("SELECT COUNT(*) FROM artifacts WHERE {count_where}"),
-            params_from_iter(values.clone()),
+            params_from_iter(&values),
             |row| row.get(0),
         )?;
         if let Some(cursor) = query.cursor.as_deref() {
@@ -2748,24 +2773,20 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
             clauses.join(" AND ")
         );
         let mut statement = connection.prepare(&sql)?;
-        let rows = statement.query_map(params_from_iter(values), map_artifact_with_cursor)?;
-        let mut mapped = rows.collect::<Result<Vec<_>, _>>()?;
-        let has_more = mapped.len() > size as usize;
-        if has_more {
-            mapped.pop();
-        }
-        let next_cursor = if has_more {
-            mapped
-                .last()
-                .map(|(record, value)| {
-                    encode_cursor(value, &record.id, &cursor_scope, query.page_number() + 1)
-                })
-                .transpose()?
-        } else {
-            None
-        };
+        let (items, key) = read_page_rows(
+            statement.query(params_from_iter(values))?,
+            size,
+            14,
+            map_artifact,
+        )?;
+        let next_cursor = key
+            .zip(items.last())
+            .map(|(value, record)| {
+                encode_cursor(&value, &record.id, &cursor_scope, query.page_number() + 1)
+            })
+            .transpose()?;
         Ok(Page {
-            items: mapped.into_iter().map(|(record, _)| record).collect(),
+            items,
             total: total.max(0) as u64,
             page: query.page_number(),
             page_size: size,
@@ -4902,16 +4923,72 @@ fn decode_scoped_cursor(encoded: &str, expected_scope: &CursorScope) -> AppResul
     Ok(cursor)
 }
 
+// Queries request one lookahead row. Validate it just like a visible row,
+// but keep only the last visible sort key and avoid a second record vector.
+fn read_page_rows<T>(
+    mut rows: duckdb::Rows<'_>,
+    size: u64,
+    key_column: usize,
+    map: impl Fn(&duckdb::Row<'_>) -> duckdb::Result<T>,
+) -> duckdb::Result<(Vec<T>, Option<String>)> {
+    let limit = size as usize;
+    // Use the executed statement's count only as an allocation hint.
+    let count = rows.as_ref().map_or(0, |stmt| stmt.row_count());
+    let mut items = Vec::with_capacity(count.min(limit));
+    let mut key = None;
+    while let Some(row) = rows.next()? {
+        let item = map(row)?;
+        if items.len() + 1 == limit {
+            key = Some(row.get(key_column)?);
+        } else if row.get_ref(key_column)?.as_str().is_err() {
+            row.get::<_, String>(key_column)?;
+        }
+        if items.len() == limit {
+            return Ok((items, key));
+        }
+        items.push(item);
+    }
+    Ok((items, None))
+}
+
+// Serde emits UTF-8 JSON. Bind it as VARCHAR, not BLOB; append_row consumes
+// the text before the next row reuses this batch-local buffer.
+fn artifact_json<'a>(
+    value: &serde_json::Value,
+    buffer: &'a mut Vec<u8>,
+) -> serde_json::Result<duckdb::types::ToSqlOutput<'a>> {
+    use duckdb::types::{ToSqlOutput, ValueRef};
+    buffer.clear();
+    serde_json::to_writer(&mut *buffer, value)?;
+    Ok(ToSqlOutput::Borrowed(ValueRef::Text(buffer)))
+}
+
+fn file_list_json(values: &[String]) -> serde_json::Result<std::borrow::Cow<'static, str>> {
+    if values.is_empty() {
+        Ok(std::borrow::Cow::Borrowed("[]"))
+    } else {
+        serde_json::to_string(values).map(std::borrow::Cow::Owned)
+    }
+}
+
+fn file_string_list(row: &duckdb::Row<'_>, column: usize) -> duckdb::Result<Vec<String>> {
+    // Borrow VARCHAR data for parsing, preserving DuckDB's String conversion
+    // and error handling for other values. Most files have two empty arrays.
+    let value = row.get_ref(column)?;
+    let owned;
+    let json = match value.as_str() {
+        Ok("[]") => return Ok(Vec::new()),
+        Ok(text) => text,
+        Err(_) => {
+            owned = row.get::<_, String>(column)?;
+            &owned
+        }
+    };
+    Ok(serde_json::from_str(json).unwrap_or_default())
+}
+
 fn map_file(row: &duckdb::Row<'_>) -> duckdb::Result<FileRecord> {
-    map_file_columns(row).map(|(record, _)| record)
-}
-
-fn map_file_with_cursor(row: &duckdb::Row<'_>) -> duckdb::Result<(FileRecord, String)> {
-    map_file_columns(row)
-}
-
-fn map_file_columns(row: &duckdb::Row<'_>) -> duckdb::Result<(FileRecord, String)> {
-    let tags_json: String = row.get(21)?;
+    let tags = file_string_list(row, 21)?;
     let record = FileRecord {
         id: row.get(0)?,
         case_id: row.get(1)?,
@@ -4938,31 +5015,16 @@ fn map_file_columns(row: &duckdb::Row<'_>) -> duckdb::Result<(FileRecord, String
         kind: row.get(18)?,
         allocation: row.get(19)?,
         artifact_count: row.get::<_, i64>(20)?.max(0) as u64,
-        tags: serde_json::from_str(&tags_json).unwrap_or_default(),
+        tags,
         owner: row.get(22)?,
         permissions: row.get(23)?,
         preview_text: row.get(24)?,
         content_path: row.get(25)?,
         derivation_depth: row.get::<_, i64>(26)?.clamp(0, u32::MAX as i64) as u32,
         content_sha256: row.get(27)?,
-        ancestry_hashes: row
-            .get::<_, String>(28)
-            .ok()
-            .and_then(|value| serde_json::from_str(&value).ok())
-            .unwrap_or_default(),
+        ancestry_hashes: file_string_list(row, 28).unwrap_or_default(),
     };
-    let cursor_value = if row.as_ref().column_count() > 29 {
-        row.get(29)?
-    } else {
-        record.name.to_lowercase()
-    };
-    Ok((record, cursor_value))
-}
-
-fn map_artifact_with_cursor(row: &duckdb::Row<'_>) -> duckdb::Result<(ArtifactRecord, String)> {
-    let record = map_artifact(row)?;
-    let cursor_value = row.get(14)?;
-    Ok((record, cursor_value))
+    Ok(record)
 }
 
 fn map_artifact(row: &duckdb::Row<'_>) -> duckdb::Result<ArtifactRecord> {
@@ -5005,34 +5067,20 @@ fn stringify_exact_timestamps_for_response(details: &mut serde_json::Value) {
         return;
     };
     for (key, value) in attributes.iter_mut() {
+        let serde_json::Value::Number(number) = value else {
+            continue;
+        };
         let normalized = key.to_ascii_lowercase();
-        if (normalized.starts_with("raw_")
+        if normalized.starts_with("raw_")
             || normalized.ends_with("_raw")
             || normalized.contains("_raw_")
             || normalized == "rawfiletime"
-            || normalized == "raw_filetime")
-            && let serde_json::Value::Number(number) = value
+            || normalized == "raw_filetime"
         {
             *value = serde_json::Value::String(number.to_string());
         }
     }
-    stringify_browser_raw_timestamps_for_response(details);
-}
-
-fn stringify_browser_raw_timestamps_for_response(details: &mut serde_json::Value) {
-    let Some(attributes) = details
-        .get_mut("attributes")
-        .and_then(serde_json::Value::as_object_mut)
-    else {
-        return;
-    };
-    for (key, value) in attributes.iter_mut() {
-        if key.starts_with("raw_")
-            && let serde_json::Value::Number(number) = value
-        {
-            *value = serde_json::Value::String(number.to_string());
-        }
-    }
+    // Browser records also store raw values inside individual timestamps.
     let Some(timestamps) = attributes
         .get_mut("timestamps")
         .and_then(serde_json::Value::as_object_mut)
@@ -5222,11 +5270,13 @@ struct CanonicalFile<'a> {
     ancestry_hashes: &'a [String],
 }
 
-fn canonical_file_batch(batch: &FileBatch, job_id: &str) -> AppResult<Vec<u8>> {
-    let rows = batch
-        .rows
-        .iter()
-        .map(|row| CanonicalFile {
+// Keep the canonical sequence and field order, without materializing a second
+// batch of wide row projections before serializing the receipt payload.
+struct CanonicalRows<'a>(&'a FileBatch);
+
+impl Serialize for CanonicalRows<'_> {
+    fn serialize<S: serde::Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
+        serializer.collect_seq(self.0.rows.iter().map(|row| CanonicalFile {
             id: &row.id,
             case_id: &row.case_id,
             data_source_id: &row.data_source_id,
@@ -5255,15 +5305,18 @@ fn canonical_file_batch(batch: &FileBatch, job_id: &str) -> AppResult<Vec<u8>> {
             derivation_depth: row.derivation_depth,
             content_sha256: &row.content_sha256,
             ancestry_hashes: &row.ancestry_hashes,
-        })
-        .collect::<Vec<_>>();
+        }))
+    }
+}
+
+fn canonical_file_batch(batch: &FileBatch, job_id: &str) -> AppResult<Vec<u8>> {
     Ok(serde_json::to_vec(&(
         "file-batch-v1",
         &batch.case_id,
         &batch.source_id,
         job_id,
         batch.batch_sequence,
-        rows,
+        CanonicalRows(batch),
     ))?)
 }
 
@@ -6374,6 +6427,12 @@ mod tests {
 
     #[test]
     fn batched_file_type_projection_keeps_confidence_and_input_order() {
+        for count in [4, 31, 32, 63, 64] {
+            check_file_type_projection(count);
+        }
+    }
+
+    fn check_file_type_projection(count: usize) {
         let temp = tempdir().unwrap();
         let store = DuckDbAnalyticsStore::new(temp.path().join("analytics.duckdb"));
         store.initialize().unwrap();
@@ -6385,7 +6444,7 @@ mod tests {
                 batch_sequence: 1,
             })
             .unwrap();
-        let detections = [
+        let mut detections: Vec<_> = [
             ("first", "file-1", "image/png", 90),
             ("weaker", "file-1", "text/plain", 80),
             ("equal", "file-1", "application/pdf", 90),
@@ -6403,6 +6462,11 @@ mod tests {
             row
         })
         .collect();
+        while detections.len() < count {
+            let mut weaker = detections[1].clone();
+            weaker.id = format!("weak-{}", detections.len());
+            detections.push(weaker);
+        }
         store
             .append_artifact_batch(&ArtifactBatch {
                 case_id: "case".into(),
@@ -6512,6 +6576,73 @@ mod tests {
             )
             .unwrap();
         assert_eq!(version, "equal");
+        drop(connection);
+
+        // Each bulk update has 64 detections but just one distinct file.
+        // The shared staging table must refresh that key once, then disappear.
+        for (sequence, mime, expected) in [
+            (3, "application/vnd.microsoft.registry", 1),
+            (4, "image/png", 0),
+        ] {
+            let rows = (0..64)
+                .map(|i| detection(&format!("repeat-{sequence}-{i}"), "file-2", mime, 100))
+                .collect();
+            store
+                .append_artifact_batch(&ArtifactBatch {
+                    case_id: "case".into(),
+                    source_id: "source".into(),
+                    rows,
+                    batch_sequence: sequence,
+                    module_run_id: None,
+                    technique_id: None,
+                })
+                .unwrap();
+            let count: i64 = store
+                .connect()
+                .unwrap()
+                .query_row(
+                    "SELECT count(*) FROM registry_hive_candidates WHERE file_id='file-2'",
+                    [],
+                    |row| row.get(0),
+                )
+                .unwrap();
+            assert_eq!(count, expected);
+        }
+    }
+
+    #[test]
+    fn candidate_page_cap_keeps_tied_unicode_names_across_the_boundary() {
+        let temp = tempdir().unwrap();
+        let store = DuckDbAnalyticsStore::new(temp.path().join("analytics.duckdb"));
+        store.initialize().unwrap();
+        store
+            .append_file_batch(&FileBatch {
+                case_id: "case".into(),
+                source_id: "source".into(),
+                rows: (0..5001)
+                    .rev()
+                    .map(|i| file(&format!("{i:04}"), if i % 2 == 0 { "山A" } else { "山a" }))
+                    .collect(),
+                batch_sequence: 1,
+            })
+            .unwrap();
+        let (page, cursor) = store
+            .candidate_file_page("case", "source", None, usize::MAX)
+            .unwrap();
+        assert_eq!(page.len(), 5000);
+        assert!(
+            page.iter()
+                .enumerate()
+                .all(|(i, row)| row.id == format!("{i:04}"))
+        );
+        let (name, id) = cursor.unwrap();
+        assert_eq!((name.as_str(), id.as_str()), ("山a", "4999"));
+        let (tail, end) = store
+            .candidate_file_page("case", "source", Some((&name, &id)), 5000)
+            .unwrap();
+        assert_eq!(tail.len(), 1);
+        assert_eq!(tail[0].id, "5000");
+        assert!(end.is_none());
     }
 
     #[test]
@@ -6539,6 +6670,32 @@ mod tests {
                 batch_sequence: 1,
             })
             .unwrap();
+        let (minimum, next) = store
+            .candidate_file_page("case", "source", None, 0)
+            .unwrap();
+        assert_eq!(minimum.len(), 1);
+        assert_eq!(next, Some(("same".into(), "01".into())));
+        let (all, end) = store
+            .candidate_file_page("case", "source", None, usize::MAX)
+            .unwrap();
+        assert_eq!(
+            all.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            ["01", "02", "03", "05"]
+        );
+        assert!(end.is_none());
+        let (first, next) = store
+            .candidate_file_page("case", "source", None, 2)
+            .unwrap();
+        assert_eq!(first.len(), 2);
+        assert_eq!(next, Some(("same".into(), "02".into())));
+        let (last, end) = store
+            .candidate_file_page("case", "source", Some(("same", "02")), 2)
+            .unwrap();
+        assert_eq!(
+            last.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(),
+            ["03", "05"]
+        );
+        assert!(end.is_none());
         let mut cursor: Option<(String, String)> = None;
         let mut selected = Vec::new();
         let mut raw_ids = Vec::new();
@@ -6599,6 +6756,210 @@ mod tests {
     }
 
     #[test]
+    fn file_metadata_survives_batch_replay() {
+        let temp = tempdir().unwrap();
+        let store = DuckDbAnalyticsStore::new(temp.path().join("analytics.duckdb"));
+        store.initialize().unwrap();
+        let mut tagged = file("a", "sample");
+        tagged.tags = vec!["quoted\"".into(), "雪".into()];
+        tagged.ancestry_hashes = vec!["parent".into()];
+        let mut batch = FileBatch {
+            case_id: "case".into(),
+            source_id: "source".into(),
+            batch_sequence: 1,
+            rows: vec![tagged, file("b", "empty")],
+        };
+        let first = store.append_file_batch(&batch).unwrap();
+        assert!(!first.duplicate);
+        let replay = store.append_file_batch(&batch).unwrap();
+        assert!(replay.duplicate);
+        assert_eq!(first.watermark, replay.watermark);
+        batch.rows[1].tags.push("different".into());
+        assert!(store.append_file_batch(&batch).is_err());
+        batch.rows[1].tags.clear();
+        for expected in batch.rows {
+            let actual = store.get_file("case", &expected.id).unwrap().unwrap();
+            assert_eq!(actual.tags, expected.tags);
+            assert_eq!(actual.ancestry_hashes, expected.ancestry_hashes);
+        }
+    }
+
+    #[test]
+    fn file_list_json_matches_serde() {
+        for values in [
+            vec![],
+            vec![String::new()],
+            vec!["雪\n\"".into(), "\\".into(), "雪\n\"".into()],
+        ] {
+            let encoded = file_list_json(&values).unwrap();
+            assert_eq!(encoded, serde_json::to_string(&values).unwrap());
+            assert_eq!(
+                matches!(encoded, std::borrow::Cow::Borrowed(_)),
+                values.is_empty()
+            );
+        }
+    }
+
+    #[test]
+    fn file_string_lists_match_owned_decoding() {
+        let db = Connection::open_in_memory().unwrap();
+        for text in ["[]", "[ ]", r#"["λ","a\nb","λ"]"#, "[1]", "null", "bad"] {
+            let actual = db
+                .query_row("SELECT ?", params![text], |row| file_string_list(row, 0))
+                .unwrap();
+            assert_eq!(
+                actual,
+                serde_json::from_str::<Vec<String>>(text).unwrap_or_default()
+            );
+        }
+        assert!(
+            db.query_row("SELECT NULL::VARCHAR", [], |row| file_string_list(row, 0))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn page_keys_require_lookahead_and_validate_every_row() {
+        let db = duckdb::Connection::open_in_memory().unwrap();
+        let read = |count: i64, invalid: i64| {
+            let mut stmt = db.prepare(
+                "SELECT i, CASE WHEN i = ? THEN NULL ELSE 'λ' || i END FROM range(?) t(i) ORDER BY i",
+            )?;
+            let rows = stmt.query([invalid, count])?;
+            read_page_rows(rows, 2, 1, |row| row.get::<_, i64>(0))
+        };
+        assert_eq!(read(0, -1).unwrap(), (vec![], None));
+        assert_eq!(read(1, -1).unwrap(), (vec![0], None));
+        assert_eq!(read(2, -1).unwrap(), (vec![0, 1], None));
+        assert_eq!(read(3, -1).unwrap(), (vec![0, 1], Some("λ1".into())));
+        for invalid in 0..3 {
+            assert!(read(3, invalid).is_err());
+        }
+    }
+
+    #[test]
+    fn numeric_cursor_survives_large_result_threshold() {
+        let temp = tempdir().unwrap();
+        let store = DuckDbAnalyticsStore::new(temp.path().join("threshold.duckdb"));
+        store.initialize().unwrap();
+        let db = store.connect().unwrap();
+        db.execute_batch(
+            "INSERT INTO files (id,case_id,data_source_id,name,relative_path,extension,
+            mime_type,size,kind,allocation,artifact_count,tags_json)
+            SELECT i::VARCHAR,'case','source','file','dir/file'||i,'txt','text/plain',
+                NULL,'file','allocated',2,'[]' FROM range(49999) t(i)",
+        )
+        .unwrap();
+        for (sort, direction, n) in [("size", "asc", -1i64), ("artifact_count", "desc", 2)] {
+            let mut query = FileQuery {
+                sort_by: Some(sort.into()),
+                sort_direction: Some(direction.into()),
+                limit: Some(10),
+                ..Default::default()
+            };
+            let first = store.list_files("case", &query).unwrap();
+            assert_eq!(first.total, 49999);
+            query.cursor = first.next_cursor;
+            query.page = Some(2);
+            let expected = store.list_files("case", &query).unwrap();
+            let id = if n < 0 { "z" } else { "!" };
+            db.execute(
+                "INSERT INTO files SELECT * REPLACE (? AS id) FROM files LIMIT 1",
+                [id],
+            )
+            .unwrap();
+            let actual = store.list_files("case", &query).unwrap();
+            assert_eq!(actual.total, 50000);
+            assert_eq!(actual.next_cursor, expected.next_cursor);
+            assert!(
+                actual
+                    .items
+                    .iter()
+                    .map(|r| &r.id)
+                    .eq(expected.items.iter().map(|r| &r.id))
+            );
+            query.cursor = actual.next_cursor;
+            query.page = Some(3);
+            let third = store.list_files("case", &query).unwrap();
+            db.execute("DELETE FROM files WHERE id=?", [id]).unwrap();
+            assert_eq!(
+                third.next_cursor,
+                store.list_files("case", &query).unwrap().next_cursor
+            );
+        }
+    }
+
+    #[test]
+    fn numeric_file_pages_keep_padded_keys_and_tie_order() {
+        let temp = tempdir().unwrap();
+        let store = DuckDbAnalyticsStore::new(temp.path().join("numbers.duckdb"));
+        store.initialize().unwrap();
+        let values = [-1i64, -1, -10, i64::MIN, 0, 2, 2, 10, i64::MAX];
+        store
+            .append_file_batch(&FileBatch {
+                case_id: "case".into(),
+                source_id: "source".into(),
+                batch_sequence: 1,
+                rows: (0..values.len())
+                    .map(|i| file(&i.to_string(), "item"))
+                    .collect(),
+            })
+            .unwrap();
+        let db = store.connect().unwrap();
+        for (i, value) in values.iter().enumerate() {
+            db.execute(
+                "UPDATE files SET size=?, artifact_count=? WHERE id=?",
+                params![(i != 0).then_some(*value), value, i.to_string()],
+            )
+            .unwrap();
+        }
+        drop(db);
+        for sort in ["size", "artifactCount"] {
+            for direction in ["asc", "desc"] {
+                let mut expected: Vec<_> = values
+                    .iter()
+                    .enumerate()
+                    .map(|(i, n)| (format!("{n:020}"), i.to_string()))
+                    .collect();
+                expected.sort();
+                if direction == "desc" {
+                    expected.reverse();
+                }
+                let mut query = FileQuery {
+                    sort_by: Some(sort.into()),
+                    sort_direction: Some(direction.into()),
+                    limit: Some(3),
+                    ..Default::default()
+                };
+                for (i, chunk) in expected.chunks(3).enumerate() {
+                    query.page = Some(i as u64 + 1);
+                    let page = store.list_files("case", &query).unwrap();
+                    assert_eq!(page.total, 9);
+                    assert!(
+                        page.items
+                            .iter()
+                            .map(|r| &r.id)
+                            .eq(chunk.iter().map(|r| &r.1))
+                    );
+                    if i < 2 {
+                        let scope = CursorScope::for_files("case", &query);
+                        let cursor = decode_cursor(
+                            page.next_cursor.as_deref().unwrap(),
+                            &scope,
+                            i as u64 + 2,
+                        )
+                        .unwrap();
+                        assert_eq!((cursor.value, cursor.id), chunk[2]);
+                    } else {
+                        assert!(page.next_cursor.is_none());
+                    }
+                    query.cursor = page.next_cursor;
+                }
+            }
+        }
+    }
+
+    #[test]
     fn appends_and_cursor_pages_files() {
         let temp = tempdir().unwrap();
         let store = DuckDbAnalyticsStore::new(temp.path().join("analytics.duckdb"));
@@ -6611,6 +6972,22 @@ mod tests {
                 batch_sequence: 1,
             })
             .unwrap();
+        for (limit, bounded, returned) in [(0, 1, 1), (2, 2, 2), (u64::MAX, 500, 2)] {
+            let page = store
+                .list_files(
+                    "case",
+                    &FileQuery {
+                        limit: Some(limit),
+                        page_size: Some(1),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(page.page_size, bounded);
+            assert_eq!(page.items.len(), returned);
+            assert_eq!(page.next_cursor.is_some(), returned < 2);
+            assert_eq!(page.total, 2);
+        }
         let first = store
             .list_files(
                 "case",
@@ -6923,6 +7300,45 @@ mod tests {
     }
 
     #[test]
+    fn hierarchy_cursor_crosses_ties_and_directory_boundary() {
+        let temp = tempdir().unwrap();
+        let store = DuckDbAnalyticsStore::new(temp.path().join("analytics.duckdb"));
+        store.initialize().unwrap();
+        let rows = [
+            ("d2", "Z", "directory"),
+            ("f3", "λ", "file"),
+            ("f1", "0:a", "file"),
+            ("d1", "z", "directory"),
+            ("f2", "0:A", "file"),
+            ("f0", "", "file"),
+        ]
+        .into_iter()
+        .map(|(id, name, kind)| hierarchy_file("case", "source", id, None, name, kind))
+        .collect();
+        store
+            .append_file_batch(&FileBatch {
+                case_id: "case".into(),
+                source_id: "source".into(),
+                rows,
+                batch_sequence: 1,
+            })
+            .unwrap();
+        let mut query = FileHierarchyQuery {
+            limit: Some(1),
+            ..Default::default()
+        };
+        for id in ["d1", "d2", "f0", "f1", "f2", "f3"] {
+            let page = store
+                .list_file_hierarchy("case", "source", None, &query)
+                .unwrap();
+            assert_eq!(page.total, 6);
+            assert_eq!(page.items[0].id, id);
+            assert_eq!(page.next_cursor.is_some(), id != "f3");
+            query.cursor = page.next_cursor;
+        }
+    }
+
+    #[test]
     fn hierarchy_is_source_scoped_directory_first_and_cursor_paged() {
         let temp = tempdir().unwrap();
         let store = DuckDbAnalyticsStore::new(temp.path().join("analytics.duckdb"));
@@ -6994,6 +7410,24 @@ mod tests {
         assert_eq!(first.items[0].name, "alpha");
         assert_eq!(first.items[1].name, "Beta");
         assert!(first.items.iter().all(|item| item.kind == "directory"));
+
+        for (limit, bounded, returned) in [(0, 1, 1), (3, 3, 3), (u64::MAX, 500, 3)] {
+            let page = store
+                .list_file_hierarchy(
+                    "case",
+                    "source",
+                    None,
+                    &FileHierarchyQuery {
+                        limit: Some(limit),
+                        ..Default::default()
+                    },
+                )
+                .unwrap();
+            assert_eq!(page.page_size, bounded);
+            assert_eq!(page.items.len(), returned);
+            assert_eq!(page.next_cursor.is_some(), returned < 3);
+            assert_eq!(page.total, 3);
+        }
 
         let second = store
             .list_file_hierarchy(
@@ -7377,6 +7811,69 @@ mod tests {
     }
 
     #[test]
+    fn exact_timestamp_mapping_preserves_types_and_precision() {
+        let mut details = serde_json::json!({"attributes": {
+            "RAW_山": u64::MAX, "end_Raw": -1, "a_raw_b": 0, "RawFileTime": 42,
+            "raw_text": "001", "draw": 7, "raw_bool": true, "raw_null": null,
+            "timestamps": {"created": {"raw": u64::MAX}, "modified": {"raw": "002"}, "other": 3}
+        }});
+        let expected = serde_json::json!({"attributes": {
+            "RAW_山": "18446744073709551615", "end_Raw": "-1", "a_raw_b": "0", "RawFileTime": "42",
+            "raw_text": "001", "draw": 7, "raw_bool": true, "raw_null": null,
+            "timestamps": {"created": {"raw": "18446744073709551615"}, "modified": {"raw": "002"}, "other": 3}
+        }});
+        for _ in 0..2 {
+            stringify_exact_timestamps_for_response(&mut details);
+            assert_eq!(details, expected);
+        }
+    }
+
+    #[test]
+    fn artifact_batch_preserves_exact_json_across_different_row_lengths() {
+        let temp = tempdir().unwrap();
+        let store = DuckDbAnalyticsStore::new(temp.path().join("analytics.duckdb"));
+        store.initialize().unwrap();
+        let values = [
+            serde_json::json!({"text": "雪\n\"λ\u{0}".repeat(1024)}),
+            serde_json::Value::Null,
+            serde_json::json!([true, false, u64::MAX]),
+            serde_json::json!({}),
+        ];
+        let rows = values
+            .iter()
+            .enumerate()
+            .map(|(i, value)| {
+                let mut row = artifact(&i.to_string(), "test.example", "Example");
+                row.details = value.clone();
+                row.provenance = values[values.len() - 1 - i].clone();
+                row
+            })
+            .collect();
+        let batch = ArtifactBatch {
+            case_id: "case".into(),
+            source_id: "source".into(),
+            rows,
+            batch_sequence: 1,
+            module_run_id: None,
+            technique_id: None,
+        };
+        store.append_artifact_batch(&batch).unwrap();
+        assert!(store.append_artifact_batch(&batch).unwrap().duplicate);
+        let db = store.connect().unwrap();
+        for row in &batch.rows {
+            let stored: (String, String) = db
+                .query_row(
+                    "SELECT details_json, provenance_json FROM artifacts WHERE id=?",
+                    params![row.id],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .unwrap();
+            assert_eq!(stored.0, serde_json::to_string(&row.details).unwrap());
+            assert_eq!(stored.1, serde_json::to_string(&row.provenance).unwrap());
+        }
+    }
+
+    #[test]
     fn appends_and_cursor_pages_artifacts_by_type() {
         let temp = tempdir().unwrap();
         let store = DuckDbAnalyticsStore::new(temp.path().join("analytics.duckdb"));
@@ -7641,6 +8138,66 @@ mod tests {
     }
 
     #[test]
+    fn legacy_artifact_indexes_migrate_without_publishing_staged_rows() {
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("analytics.duckdb");
+        let technique = "org.martyrdom.file.type";
+        {
+            let store = DuckDbAnalyticsStore::new(path.clone());
+            store.initialize().unwrap();
+            for (seq, id) in [(1, "old"), (2, "new")] {
+                store
+                    .append_artifact_batch(&ArtifactBatch {
+                        case_id: "case".into(),
+                        source_id: "source".into(),
+                        rows: vec![run_artifact(id, technique, "1", id)],
+                        batch_sequence: seq,
+                        module_run_id: Some(id.into()),
+                        technique_id: Some(technique.into()),
+                    })
+                    .unwrap();
+            }
+            store
+                .promote_artifact_run("case", "source", technique, "1", "old")
+                .unwrap();
+            store.connect().unwrap().execute_batch(
+                "CREATE INDEX idx_artifacts_current_scope ON artifacts(case_id,data_source_id,is_current,artifact_type,id);
+                 CREATE INDEX idx_artifacts_technique_current ON artifacts(case_id,data_source_id,technique_id,is_current,id);"
+            ).unwrap();
+        }
+        let store = DuckDbAnalyticsStore::new(path.clone());
+        store.initialize().unwrap();
+        store.initialize().unwrap();
+        let reader = store.connect().unwrap();
+        let mutable: i64 = reader.query_row(
+            "SELECT COUNT(*) FROM duckdb_indexes() WHERE table_name='artifacts' AND expressions LIKE '%is_current%'",
+            [], |row| row.get(0),
+        ).unwrap();
+        assert_eq!(mutable, 0);
+        let visible = |db: &Connection| {
+            db.query_row(
+                "SELECT string_agg(id, ',' ORDER BY id) FROM artifacts WHERE is_current",
+                [],
+                |row| row.get::<_, String>(0),
+            )
+            .unwrap()
+        };
+        reader.execute_batch("BEGIN").unwrap();
+        assert_eq!(visible(&reader), "old");
+        store
+            .promote_artifact_run("case", "source", technique, "1", "new")
+            .unwrap();
+        assert_eq!(visible(&reader), "old");
+        reader.execute_batch("COMMIT").unwrap();
+        assert_eq!(visible(&reader), "new");
+        drop(reader);
+        drop(store);
+        let reopened = DuckDbAnalyticsStore::new(path);
+        reopened.initialize().unwrap();
+        assert_eq!(visible(&reopened.connect().unwrap()), "new");
+    }
+
+    #[test]
     fn current_artifact_sets_supersede_only_after_success_without_collapsing_rows() {
         let temp = tempdir().unwrap();
         let store = DuckDbAnalyticsStore::new(temp.path().join("analytics.duckdb"));
@@ -7714,13 +8271,50 @@ mod tests {
         // change the durable result set if this run subsequently fails.
         let running = module_run("run-2", technique, "0.3.0", "running");
         store.set_live_run(&running, true);
+        let other = module_run("other-run", "other-technique", "0.1.0", "running");
+        store.set_live_run(&other, true);
+        let snapshot = store.browse("case").unwrap();
+        store.set_live_run(&other, false);
+        let contains =
+            |connection: &Connection, run: &ModuleRunRecord| {
+                connection.query_row(
+                "SELECT count(*) FROM live_scope WHERE source=? AND technique=? AND run_id=?",
+                params![run.data_source_id, run.technique_id, run.id],
+                |row| row.get::<_, i64>(0),
+            ).unwrap() == 1
+            };
+        assert!(contains(&snapshot, &running));
+        assert!(contains(&snapshot, &other));
+        let updated = store.browse("case").unwrap();
+        assert!(contains(&updated, &running));
+        assert!(!contains(&updated, &other));
+        drop(updated);
+        drop(snapshot);
         let live = store
             .list_artifacts("case", &ArtifactQuery::default())
             .unwrap();
         assert_eq!(live.total, 2);
         assert!(live.items.iter().all(|a| a.id.starts_with("run-2-")));
         assert!(store.get_artifact("case", "run-2-row-a").unwrap().is_some());
+        let exact = ArtifactQuery {
+            artifact_type: Some(live.items[0].artifact_type.clone()),
+            data_source_id: Some("source".into()),
+            ..Default::default()
+        };
+        let filtered = store.list_artifacts("case", &exact).unwrap();
+        assert_eq!(filtered.total, live.total);
+        assert!(
+            filtered
+                .items
+                .iter()
+                .map(|a| &a.id)
+                .eq(live.items.iter().map(|a| &a.id))
+        );
         store.set_live_run(&running, false);
+        let restored = store.list_artifacts("case", &exact).unwrap();
+        assert_eq!(restored.total, 2);
+        assert_eq!(restored.items.len(), 2);
+        assert!(restored.items.iter().all(|a| a.id.starts_with("run-1-")));
         assert!(store.get_artifact("case", "run-2-row-a").unwrap().is_none());
         assert!(store.get_artifact("case", "run-1-row-a").unwrap().is_some());
         // A failed/cancelled rerun is retained for audit but never promoted.
@@ -7971,6 +8565,41 @@ mod tests {
         db.execute_batch("UPDATE artifacts SET is_current=false WHERE id='mac'")
             .unwrap();
         assert_eq!(visible(), "case,other,recent,source");
+    }
+
+    #[test]
+    fn device_visibility_requires_matching_scope_and_nonempty_identity() {
+        let db = Connection::open_in_memory().unwrap();
+        db.execute_batch(
+            "CREATE TABLE artifacts AS SELECT id,case_id,data_source_id,is_current,
+                'os.usb_device' AS artifact_type, NULL::VARCHAR AS file_id,
+                NULL::VARCHAR AS technique_id, 'org.martyrdom.' || parser AS parser_id,
+                to_json(struct_pack(attributes := struct_pack(device_class := cls,
+                    device_instance_id := instance)))::VARCHAR AS details_json
+             FROM (VALUES
+                ('match','c','s',true,'recent-activity',' Å ','abc'),
+                ('case','d','s',true,'recent-activity','Å','abc'),
+                ('source','c','t',true,'recent-activity','Å','abc'),
+                ('empty','c','s',true,'recent-activity','','abc'),
+                ('missing','c','s',true,'recent-activity','Å',NULL),
+                ('device','c','s',true,'windows.devices','å',' ABC '),
+                ('blank','c','s',true,'windows.devices','','abc'),
+                ('null','c','s',true,'windows.devices','Å',NULL)
+             ) t(id,case_id,data_source_id,is_current,parser,cls,instance)",
+        )
+        .unwrap();
+        let sql = format!(
+            "SELECT string_agg(id, ',' ORDER BY id) FROM artifacts WHERE {}",
+            windows::CURRENT_VISIBLE_ARTIFACT_PREDICATE
+        );
+        let visible = || {
+            db.query_row(&sql, [], |row| row.get::<_, String>(0))
+                .unwrap()
+        };
+        assert_eq!(visible(), "blank,case,device,empty,missing,null,source");
+        db.execute_batch("UPDATE artifacts SET is_current=false WHERE id='device'")
+            .unwrap();
+        assert_eq!(visible(), "blank,case,empty,match,missing,null,source");
     }
 
     #[test]

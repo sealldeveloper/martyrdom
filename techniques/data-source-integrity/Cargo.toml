@@ -2,7 +2,7 @@
 name = "martyrdom-data-source-integrity"
 version = "0.1.0"
 edition = "2024"
-license = "Apache-2.0"
+license = "GPL-3.0-only"
 description = "Streaming data-source hash calculation and integrity verification for Martyrdom"
 publish = false
 

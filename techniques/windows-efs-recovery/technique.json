@@ -3,7 +3,7 @@
   "id": "org.martyrdom.windows.efs-recovery",
   "name": "Windows EFS file recovery",
   "version": "0.1.0",
-  "license": "Apache-2.0",
+  "license": "GPL-3.0-only",
   "executable": ["martyrdom-windows-efs-recovery"],
   "mode": "file",
   "selectors": [

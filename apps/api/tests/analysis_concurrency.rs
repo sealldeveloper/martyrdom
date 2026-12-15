@@ -10,7 +10,7 @@ use martyrdom_api::{
     AppState, Config,
     control::now,
     deletion::DeleteScope,
-    models::{ArtifactQuery, CaseRecord, DataSourceRecord, FileBatch, FileRecord, JobRecord},
+    models::{CaseRecord, DataSourceRecord, FileBatch, FileRecord, JobRecord},
     router,
 };
 use serde_json::{Value, json};
@@ -229,6 +229,7 @@ fn fixture_with_batch_limit(sources: usize, files: usize, kind: &str, limit: usi
         ),
     );
     let mut config = Config::for_data_dir(temp.path().join("state"));
+    config.analysis_worker_slots = std::num::NonZeroUsize::new(2);
     config.technique_dev_root = Some(packages);
     config.technique_bin_dir = Some(bins);
     config.tsk_icat_program = Some(fake_icat);
@@ -456,17 +457,45 @@ fn child<'a>(run: &'a Value, id: &str) -> &'a Value {
         .find(|child| child["techniqueId"] == id)
         .unwrap()
 }
-fn visible(f: &Fixture, kind: &str) -> Vec<martyrdom_api::models::ArtifactRecord> {
-    let query: ArtifactQuery = serde_json::from_value(json!({"pageSize":500})).unwrap();
-    f.state
-        .analytics
-        .list_artifacts("CASE", &query)
+struct PromotedArtifact {
+    id: String,
+    details: Value,
+}
+
+// Scheduler publication barriers refer to durable promotion, not interactive
+// live rows. The live browsing contract is covered by live_artifacts.rs.
+fn visible(f: &Fixture, kind: &str) -> Vec<PromotedArtifact> {
+    let connection = duckdb::Connection::open(&f.state.config.analytics_db).unwrap();
+    let mut statement = connection.prepare(
+        "SELECT id,details_json FROM main.artifacts WHERE case_id='CASE' AND artifact_type=? AND is_current ORDER BY id LIMIT 500",
+    ).unwrap();
+    statement
+        .query_map([kind], |row| {
+            Ok((row.get::<_, String>(0)?, row.get::<_, String>(1)?))
+        })
         .unwrap()
-        .items
-        .into_iter()
-        .filter(|artifact| artifact.artifact_type == kind)
+        .map(|row| {
+            let (id, details) = row.unwrap();
+            PromotedArtifact {
+                id,
+                details: serde_json::from_str(&details).unwrap(),
+            }
+        })
         .collect()
 }
+// Interactive reads deliberately overlay live runs. Promotion assertions must
+// inspect the durable table, not mistake staged/live rows for a current set.
+fn durable_artifact_count(f: &Fixture, kind: &str) -> i64 {
+    duckdb::Connection::open(&f.state.config.analytics_db)
+        .unwrap()
+        .query_row(
+            "SELECT count(*) FROM main.artifacts WHERE case_id='CASE' AND artifact_type=? AND is_current",
+            [kind],
+            |row| row.get(0),
+        )
+        .unwrap()
+}
+
 fn assert_bounds(f: &Fixture, expected_peak: usize) {
     let mut active = HashSet::new();
     let mut heavy = HashSet::new();
@@ -751,12 +780,12 @@ async fn producer_and_classifier_closure_promotes_target_before_unrelated_hash_f
             },
         )
         .await;
-        assert!(visible(&f, "test.z-target").is_empty());
+        assert_eq!(durable_artifact_count(&f, "test.z-target"), 0);
         fs::write(f.base.join("release-z-target"), b"release").unwrap();
         wait_jobs(
             &f,
             &format!("{kind}: original+late child target promote before unrelated hash completes"),
-            || visible(&f, "test.z-target").len() == 2,
+            || durable_artifact_count(&f, "test.z-target") == 2,
         )
         .await;
         assert!(
@@ -1068,7 +1097,7 @@ async fn classifier_checkpoint_projects_mime_without_finalizing_or_promoting_bef
             .unwrap();
         assert_eq!(module.status, "running");
         assert!(module.completed_at.is_none());
-        assert!(visible(&f, "file.type").is_empty());
+        assert_eq!(durable_artifact_count(&f, "file.type"), 0);
         assert_eq!(
             f.state
                 .control

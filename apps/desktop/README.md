@@ -8,7 +8,74 @@ The client starts the desktop executable with `--mcp` over stdio. A local, case-
 
 See [AGENTS.md](../../AGENTS.md) for a walkthrough. Install the [agent skill](skills/martyrdom/SKILL.md) using **Copy skill** or print it with `martyrdom-desktop --mcp-skill`. The skill contains no session configuration.
 
+## Measure live file population on Linux
+
+From `apps/desktop`, run the following on a private virtual display with Pillow, Tesseract, ImageMagick and xdotool installed:
+
+```sh
+OMP_THREAD_LIMIT=1 xvfb-run -a -s '-screen 0 1350x900x24' python3 scripts/gui_live_ingest_linux.py target/release/martyrdom-desktop --files 12000
+```
+
+The test creates a disposable workspace and an empty technique catalog. It measures time from submission of the source to the first observed file row and to visible completion, then checks the saved source count (including the directory). These are sampled UI timings, not worker execution times. `running=False` means OCR did not detect “running” in the first sampled frame with rows. It does not prove ingestion had finished. Use more files to observe intermediate updates. Compare builds on the same host with the same file count and CPU allocation.
+
+To measure live artifact rows instead, build `techniques/file-type` in release mode and append `--file-type ../../techniques/file-type/target/release/martyrdom-file-type --files 32000` to the command above in place of `--files 12000`. The test installs only that worker in a temporary catalog, selects it in the source dialog, samples the Artifacts tab, and checks the saved run for one result per file and zero warnings. Timings include source indexing. Compare desktop builds using the same worker binary.
+
+The script reports two different clocks: UI milestones start at source submission, while `saved module duration` uses the stored start and completion timestamps for just the technique run. A full result count can appear before the run finishes. For example, a Linux comparison on four physical cores with 48,000 synthetic text files used two runs per build (optimized, baseline, baseline, optimized), pairing each desktop with its corresponding release worker. Mean times in seconds:
+
+| Milestone | Baseline (`ed4a7d9`) | Optimized |
+| --- | ---: | ---: |
+| First visible artifact row | 2.35 | 1.76 |
+| Full count visible | 12.23 | 11.31 |
+| Completion visible | 18.16 | 12.29 |
+| Saved module duration | 16.20 | 9.57 |
+
+These timings measure the combined changes, not the worker alone. The full count varied from 10.16 to 12.46 seconds on the optimized build; polling and OCR sampling affect when a change is observed. These are examples, not performance thresholds.
+
+### Geolocation repaint measurements
+
+For an offline CPU comparison against `ed4a7d9`, render the split view in an egui context at 1060 × 690 with 5,000 synthetic points, 40 sources and 12 categories. Keep all points in the viewport and use filters that match every point. Alternate baseline and optimized order over 18 paired trials per filter. Discard ten warm-up frames and take the upper median of the next 50. Median frame preparation times across runs on Linux:
+
+| Filter | Baseline | Optimized |
+| --- | ---: | ---: |
+| None | 0.615 ms | 0.315 ms |
+| Text | 1.712 ms | 0.606 ms |
+| UTC start | 1.940 ms | 0.545 ms |
+
+These measure repeated `GeolocationView::ui` calls through `Context::run_ui`, not database reads, initial snapshot loading, GPU rendering or display latency. Dropdown values are reused only until another page arrives or the snapshot resets. At four points, unfiltered frame preparation was 0.042 ms versus 0.041 ms. Map-only mode counts matching viewport rows without sorting a hidden table.
+
 ## Build and run
+
+For local version-only builds on x86-64 GNU/Linux, try `make build-desktop-version BUILD_VERSION=1.2.3` from the repository root. Omit `BUILD_VERSION` to use the manifest version. This experimental target requires Python 3.11+ and Clang and LLD matching rustc’s LLVM major. It builds a separate Cargo project under `apps/desktop/target/version-build` with a stable package identity and passes the requested version through a small launcher. LLD caches ThinLTO outputs. Cargo keeps four launcher slots per configuration, selected by `(major + minor + patch) % 4` so consecutive major, minor or patch releases can each use all four slots. Returning to an unchanged version in a different slot took 0.46–0.49 seconds locally. Versions sharing a slot relink as needed; published outputs remain separate. The first build compiles dependencies from scratch. Every build verifies the executable’s reported version before publishing it to `apps/desktop/target/version-build/versions/<version>/martyrdom-desktop`. Run `make test-desktop-version` to check version rollback, source changes and failed verification offline with a small Rust fixture. This does not stamp the checkout, replace the normal release executable, or produce a distribution. Use a trusted local target directory and keep it with its checkout.
+
+In a local x86-64 Linux trial with four logical CPUs and four Cargo jobs, warm version-only builds of 1.2.4, 2.0.0 and 1.2.3 took 4.16, 3.87 and 3.88 seconds including verification and publication. Each executable matched its own previous SHA-256 digest. These times exclude initial compilation, source or toolchain changes and packaging; the GitHub release workflow does not use this experimental launcher.
+
+For repeated Linux release builds, run `make build-desktop-parallel` from the repository root to keep the default linker, or `make build-desktop-fast` to use `ld.lld` if installed. By default both use eight codegen units for the desktop binary only. In a four-build version-change trial with cached dependencies and the default linker, eight units averaged 85.3 seconds versus 127.1 seconds for one unit. This keeps ThinLTO and dependency caching, uses more parallel CPU time, and can slightly increase binary size. It writes `apps/desktop/target/release/martyrdom-desktop`. Use `make build-desktop` for the standard single-unit release build.
+
+For `scripts/ci_package.py`, set `MARTYRDOM_GUI_FAST=1` on Linux with `ld.lld` to use the same desktop-only fast flags. To reuse Cargo outputs across package runs, set `MARTYRDOM_GUI_CARGO_CACHE` to an absolute directory outside the checkout. Use a trusted cache dedicated to one checkout and toolchain, with one writer at a time through staging. The script separates platforms and architectures, always invokes Cargo with `--locked`, and still requires fresh `build/` and `dist/` directories. Leave both variables unset for the original packaging build.
+
+Linux Actions builds use `MARTYRDOM_PARALLEL_GZIP=1` with `pigz` for the release tarball. This parallelizes gzip compression only; the Python tar writer still determines member order, metadata and links. Leave it unset to use the standard Python compressor. The RPM build uses a temporary uncompressed tarball to avoid compressing the payload twice.
+
+To warm GitHub Actions caches, manually run `build-artifacts.yml` (Build native artifacts) on the default branch. This builds packages without publishing a release. Subsequent runs can restore compatible dependencies. Successful builds save missing dependency-cache entries under GitHub's branch/tag cache-scope rules; runs on tags can restore default-branch entries but save their own entries in the tag scope. CI separates compiled dependencies by runner, architecture and Rust compiler. The `gui-v2` key ignores desktop version-only changes and can fall back to compatible `gui-v1` entries. Keep `CARGO_HOME` stable: moving the registry can invalidate compiled crates even when downloads are identical.
+
+Actions also caches Cargo registry indexes, compressed crate downloads and Git databases, separately from compiled outputs. Download keys cover all lockfiles and partition OS/architecture to avoid simultaneous jobs saving an incomplete target-specific set. Compatible downloads survive compiler/image changes; extracted sources, credentials and Cargo executables are not cached. Normal locked Cargo fetches reuse available downloads and retrieve anything missing; the 92 locked offline worker builds remain unchanged. A cache miss or outage never removes a build or verification step. On Linux, the TSK worker builds after the GUI into the same release target, reusing compatible Rust dependencies while retaining its `native-tsk` feature, bridge tests and packaged capability probe. This does not reuse the native TSK/libbde installation or skip their builds. Compare `Worker dependency fetch` plus download-cache transfer times to measure the net benefit; no hosted speedup is claimed until a warm run is measured.
+
+CI compacts GUI and worker caches on Linux and macOS. It omits `.rmeta` files only when their contents are also in the corresponding `.rlib`, checks SHA-256 on restore and leaves missing metadata for Cargo to rebuild. Compare the job summaries for worker fetch, compilation, GUI build, staging and archive times, and include the separate cache restore and platform packaging steps when assessing total job time.
+
+Native coordinator embedding can set `Config.analysis_worker_slots` to a nonzero fixed slot count (capped at 12); leaving it unset preserves adaptive CPU/memory admission. Scheduler regression fixtures explicitly use two slots so host load cannot change the topology being tested. Normal desktop startup remains adaptive.
+
+The native workers share one Cargo target within the job. Actions restores host and target dependencies separately from the GUI cache, keyed by the compiler environment and worker manifests and locks. Before saving, CI removes local `martyrdom-*` outputs and fingerprints. Linux and macOS also compact duplicate metadata in both `workers/release/deps` and `workers/<target>/release/deps`. In a local mixed-dependency fixture, this reduced the compressed archive from 22.2 MB to 13.6 MB. Cargo reused all 26 registry artifacts after restoration and the rebuilt executable matched the original SHA-256. This measures transfer size, not hosted build time. The cache does not replace the 92 locked offline builds, binary checks or source checks. Compare `Worker dependency fetch` and `Worker compilation` in the job summary and include the worker cache transfer time. The first default-branch run must populate the cache before tags benefit.
+
+In a local two-thread Linux simulation with identical Cargo home and target paths, the cold GUI build took 43m 19s (444 Cargo compilation messages). After restoring the dependency cache, the same build took 6m 27s (11 local crates, no third-party recompilation). These are build times, not hosted job durations: they exclude cache transfer, worker compilation and packaging.
+
+When editing the coordinator too, use `make build-desktop-fast DESKTOP_PARALLEL_API=1` (also supported by `build-desktop-parallel`). This enables eight codegen units for `martyrdom-api` without changing other dependencies. Keep the setting consistent between builds to reuse the coordinator cache. In a separate Linux trial forcing coordinator and desktop rebuilds with `ld.lld`, one/eight/eight/one coordinator units took 125.6/89.5/91.6/133.4 seconds with eight desktop units throughout. The parallel coordinator used about 5% more user CPU time and increased binary size by 0.9%. It does not speed up a cached coordinator on a version-only change.
+
+In a Linux version-only rebuild trial with warm dependencies, four physical cores (eight threads) and eight Cargo jobs, the standard / fast / fast / standard sequence took 117.4 / 83.3 / 81.2 / 119.8 seconds. The fast target reduced mean elapsed time by 31% at the cost of 10% more user CPU time and a 0.45% larger binary. These measurements exclude packaging and cold dependency builds. To compare locally, use a disposable checkout, warm the release cache, and change only the desktop version via `scripts/ci_package.py`'s `set_version` before each timed build. Verify Cargo recompiles only the desktop and the resulting binary reports each new version.
+
+In a local eight-job Linux comparison, four distinct warm version builds (fast / cached / cached / fast) took 84.54 / 3.91 / 3.29 / 83.54 seconds. The cached launcher’s median was 3.60 seconds versus 84.04 seconds, but its binary was 4.4% larger and its initial build took 19m 14s versus 13m 02s. At these rates it takes about five additional version-only builds to recover the cold-build cost. This trial preceded the rollback cache and copy-on-write staging changes.
+
+To repeat the version comparison on Linux with `ld.lld`, run `CARGO_BUILD_JOBS=8 python3 -B scripts/benchmark_versions.py --scratch-parent "$HOME/.cache"` from `apps/desktop`. Use an existing disk-backed directory with room for a fresh release build. The script copies the desktop sources and manifests, links local dependencies, warms both configurations, then times standard/fast/fast/standard builds with distinct versions and checks each executable's reported version. Add `--cached` to compare fast/cached/cached/fast instead. This needs the matching LLVM tools described above and space for two release targets. Each JSON record reports wall time (`seconds`) and combined user and system time for the build processes (`cpu_seconds`). The cached timings include verification and copying to the version-specific output. Keep linked sources unchanged and avoid competing builds. The temporary build tree is removed on exit.
+
+On Linux with `ld.lld` installed, run `make build-desktop-debug-lld` or `make build-desktop-lld` (release) from the repository root for faster relinking. These targets pass `-fuse-ld=lld` only to the desktop binary, so Cargo can reuse dependencies from the corresponding standard build. The optimization profiles and packaging workflow are unchanged. Run the resulting binary directly from `apps/desktop/target/debug/` or `apps/desktop/target/release/`; `cargo run` may switch back to the default linker.
 
 This is the current GUI. See [Desktop analysis tools](ANALYSIS.md) for the file inspector and case workspaces, and [Analysis verification](ANALYSIS_CHECKS.md) for reproducible fixtures, integration checks and interactive test procedures.
 

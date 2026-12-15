@@ -2,7 +2,7 @@
 name = "martyrdom-android-appops"
 version = "0.1.0"
 edition = "2024"
-license = "Apache-2.0"
+license = "GPL-3.0-only"
 description = "Bounded Android AppOps access, history, and application-idle parser for Martyrdom"
 publish = false
 

@@ -15,10 +15,11 @@
 
 - Chromium-family Local Storage LevelDB log records and legacy/uncompressed or Snappy-compressed `.ldb`/`.sst` tables.
 - Chromium-family Session Storage `namespace-*` and `map-*` records.
+- Explicitly staged Chromium `Local Extension Settings/<32-character a-p extension ID>/` LevelDB directories or `.log`/`.ldb`/`.sst` members: `chrome.storage.local` UTF-8 property keys and JSON value type/byte length, with extension ID and profile provenance. Extension values are **always redacted**, including nested JSON, since benign-looking property names can conceal credentials. Deleted keys are retained as tombstone metadata. This uses a distinct key decoder; it does not interpret extension records as origin-prefixed web local storage.
 - LevelDB log fragmentation, WriteBatch sequence numbers, deletions, CRC32C checks, table block handles, restart arrays and raw Snappy blocks are decoded with hard bounds.
 - When a complete staged LevelDB directory or complete member set is supplied, records are reconciled by user key and highest sequence number. Current tombstones are retained as `deleted=true` artifacts.
 
-The manifest deliberately does **not** globally select `CURRENT`, `.log`, `.ldb`, or `.sst`: those names are common outside browser storage, and scheduling one member at a time cannot reliably reconcile the complete database. Until the coordinator can stage a path-constrained LevelDB directory as one input, invoke this worker with an explicitly staged directory/member set whose source path is under a known `Local Storage` or `Session Storage` root. `companions` may carry additional staged LevelDB members. A manually staged individual member is supported, but obsolete values in other unstaged members cannot be reconciled.
+The manifest deliberately does **not** globally select `CURRENT`, `.log`, `.ldb`, or `.sst`: those names are common outside browser storage, and scheduling one member at a time cannot reliably reconcile the complete database. Until the coordinator can stage a path-constrained LevelDB directory as one input, invoke this worker with an explicitly staged directory/member set whose source path is under a known `Local Storage`, `Session Storage`, or canonical `Local Extension Settings/<extension ID>` root. `companions` may carry additional staged LevelDB members. A manually staged individual member is supported, but obsolete values in other unstaged members cannot be reconciled. **Extension storage is not automatically discovered or scheduled by the current manifest/coordinator.** A complete manually staged directory/member set is required for a defensible current-state interpretation; this parser does not reconstruct LevelDB MANIFEST version sets.
 
 The manifest selectors that are enabled are path-constrained to Firefox profile roots or browser-specific Local Storage roots. Modern Firefox `data.sqlite` remains supported by the worker but is not auto-selected, both because the basename is generic and because the bundled Firefox technique already emits the same records.
 
@@ -42,7 +43,7 @@ Defaults are 250,000 artifacts, 2 GiB per file, 4 GiB across a staged LevelDB se
 
 - IndexedDB object stores, V8/structured-clone deserialization, IndexedDB blob files and origin-private file systems.
 - LevelDB deleted-record carving beyond live table/log entries, MANIFEST version-set reconstruction, repair, compaction or lock acquisition.
-- Extension storage formats, service-worker caches, Cache Storage bodies and browser HTTP cache bodies.
+- Chromium `Sync Extension Settings`, `Extension State`, extension IndexedDB, Firefox extension-origin stores, service-worker caches, Cache Storage bodies and browser HTTP cache bodies. Their different key/value formats are not inferred from `chrome.storage.local` records.
 - Decryption, credential recovery, token validation, arbitrary blob export and unallocated-space carving.
 
 ## Overlap and integration
@@ -56,4 +57,4 @@ cargo test --all-targets
 cargo check --all-targets
 ```
 
-Synthetic fixtures cover Chromium Local Storage and Session Storage logs, LevelDB tables, Firefox legacy/modern SQLite, Safari/WebKit SQLite, sensitive-value redaction, truncation, cancellation, selector safety and JSONL protocol behavior.
+Synthetic fixtures cover Chromium Local Storage and Session Storage logs, extension-owned `chrome.storage.local` LevelDB records (including nested-secret redaction, tombstones and strict path guards), LevelDB tables, Firefox legacy/modern SQLite, Safari/WebKit SQLite, sensitive-value redaction, truncation, cancellation, selector safety and JSONL protocol behavior.

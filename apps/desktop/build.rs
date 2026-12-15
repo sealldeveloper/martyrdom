@@ -10,8 +10,14 @@ fn main() {
     let icon = root.join("assets/martyrdom-icon.ico");
     let rc = out.join("martyrdom-icon.rc");
     let resource = out.join("martyrdom-icon.res");
-    fs::write(&rc, format!("1 ICON \"{}\"\n", icon.display().to_string().replace('\\', "/")))
-        .expect("write Windows icon resource");
+    fs::write(
+        &rc,
+        format!(
+            "1 ICON \"{}\"\n",
+            icon.display().to_string().replace('\\', "/")
+        ),
+    )
+    .expect("write Windows icon resource");
     let status = Command::new("rc.exe")
         .arg("/nologo")
         .arg("/fo")
@@ -20,5 +26,8 @@ fn main() {
         .status()
         .expect("Windows SDK rc.exe is required to embed the Martyrdom icon");
     assert!(status.success(), "Windows icon resource compilation failed");
-    println!("cargo:rustc-link-arg-bin=martyrdom-desktop={}", resource.display());
+    println!(
+        "cargo:rustc-link-arg-bin=martyrdom-desktop={}",
+        resource.display()
+    );
 }

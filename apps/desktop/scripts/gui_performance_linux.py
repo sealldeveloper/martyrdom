@@ -8,7 +8,8 @@ After building desktop and seed_native_accounts (or seed_native_performance):
 The selected seeder creates synthetic indexed rows in a fresh private workspace;
 its --check verifier runs before launch and after the GUI has exited. GUI actions
 do not ingest/edit indexed evidence (the app may persist private UI preferences).
-Timings include screenshot capture and OCR (NOT raw DB
+click_to_verified_capture_ms includes input dispatch, failed probes and screen
+capture but excludes button lookup and final OCR. Other timings include OCR (NOT raw DB
 query times); this is a diagnostic, not a browser comparison, large-corpus
 benchmark, release gate, or Windows/macOS performance/parity assertion. The
 accounts fixture has no second result page: paging is explicitly NOT measured
@@ -193,6 +194,7 @@ def frame(working: Path, deadline: float, *, top=False, controls=False):
     raw = working / "screen.png"
     processed = working / "ocr.png"
     run_bounded(("import", "-window", "root", str(raw)), deadline=deadline, cap=8)
+    captured = time.monotonic()
     # The native window occupies 1350x850; the unused black strip of Xvfb
     # below it can wash out labels during contrast normalization.
     crop = "1350x80+0+0" if top else ("800x450+0+0" if controls else "1350x850+0+0")
@@ -214,12 +216,12 @@ def frame(working: Path, deadline: float, *, top=False, controls=False):
             continue
         lines.setdefault(key, []).append((fields[11].lower(), x / 2, y / 2,
                                               width / 2, height / 2))
-    return list(lines.values())
+    return list(lines.values()), captured
 
 
 def find_on_screen(working, deadline, text, *, top=False, **region):
     controls = region.get("x_max", 1350) <= 800 and region.get("y_max", 900) <= 450
-    lines = frame(working, deadline, top=top, controls=controls)
+    lines, _ = frame(working, deadline, top=top, controls=controls)
     point = screen.find(lines, text, **region)
     if not point:
         raise AssertionError(f"{text!r} not found in {region}")
@@ -246,7 +248,9 @@ def click_label(working, process, label, *, seconds=35, top=False, **region):
                                                          top=top, **region), process, seconds)
     deadline = time.monotonic() + 8
     focus(process.pid, deadline)
+    started = time.monotonic()
     click(working, deadline, point)
+    return started
 
 
 def refresh(working, app):
@@ -255,7 +259,7 @@ def refresh(working, app):
 
 
 def account_page(working, deadline, expected):
-    lines = frame(working, deadline)
+    lines, _ = frame(working, deadline)
     # Isolate the six-word pager from its watermark, as in the accounts probe.
     # Keep both OCR commands within this observation's deadline.
     crop = working / "account-pager.png"
@@ -280,7 +284,7 @@ def account_page(working, deadline, expected):
 
 def file_page(working, deadline, total, first_index, count):
     """Verify page identity from visible rows, not merely a persisted index."""
-    lines = frame(working, deadline)
+    lines, captured = frame(working, deadline)
     page = first_index // 100 + 1
     if not screen.find(lines, f"page {page} {count} rows", x_min=275, x_max=600, y_min=325):
         raise AssertionError(f"page {page} with {count} rows is not visible")
@@ -289,7 +293,7 @@ def file_page(working, deadline, total, first_index, count):
     expected = f"performance file {first_index:04}.txt"
     if not screen.find(lines, expected, x_min=275, x_max=510, y_min=185, y_max=230):
         raise AssertionError(f"first expected indexed file {expected} is not visible")
-    return True
+    return captured
 
 
 def measure(binary: Path, seeder: Path, working: Path, fixture="accounts"):
@@ -324,25 +328,30 @@ def measure(binary: Path, seeder: Path, working: Path, fixture="accounts"):
                 click_label(working, app, "data sources", x_max=255, y_min=100, y_max=160)
                 source_region = {"x_max": 255, "y_min": 160, "y_max": 330}
                 if fixture == "performance":
-                    click_label(working, app, "large performance source", **source_region)
-                    wait_visible(lambda deadline: file_page(working, deadline, 320, 0, 100), app, 65)
+                    clicked = click_label(working, app, "large performance source", **source_region)
+                    captured = wait_visible(lambda deadline: file_page(working, deadline, 320, 0, 100), app, 65)
+                    captures = {"first_source": elapsed_ms(clicked, captured), "switch": []}
                     first_source_page = elapsed_ms(first_page_start, time.monotonic())
                     page_start = time.monotonic()
-                    click_label(working, app, "next", x_min=430, x_max=600, y_min=325, y_max=850)
-                    wait_visible(lambda deadline: file_page(working, deadline, 320, 100, 100), app, 65)
+                    clicked = click_label(working, app, "next", x_min=430, x_max=600, y_min=325, y_max=850)
+                    captured = wait_visible(lambda deadline: file_page(working, deadline, 320, 100, 100), app, 65)
+                    captures["next"] = elapsed_ms(clicked, captured)
                     paging = {"status": "measured", "next_file_page_ms":
                               elapsed_ms(page_start, time.monotonic()),
                               "verified_transition": "source-large files 0000 -> 0100; 100 of 320"}
                     page_start = time.monotonic()
-                    click_label(working, app, "previous", x_min=275, x_max=380, y_min=325, y_max=850)
-                    wait_visible(lambda deadline: file_page(working, deadline, 320, 0, 100), app, 65)
+                    clicked = click_label(working, app, "previous", x_min=275, x_max=380, y_min=325, y_max=850)
+                    captured = wait_visible(lambda deadline: file_page(working, deadline, 320, 0, 100), app, 65)
+                    captures["previous"] = elapsed_ms(clicked, captured)
+                    paging["click_to_verified_capture_ms"] = captures
                     paging["previous_file_page_ms"] = elapsed_ms(page_start, time.monotonic())
                     rounds = []
                     for _ in range(3):
                         start = time.monotonic()
                         refresh(working, app)
-                        click_label(working, app, "small performance source", **source_region)
-                        wait_visible(lambda deadline: file_page(working, deadline, 17, 0, 17), app, 55)
+                        clicked = click_label(working, app, "small performance source", **source_region)
+                        captured = wait_visible(lambda deadline: file_page(working, deadline, 17, 0, 17), app, 55)
+                        captures["switch"].append(elapsed_ms(clicked, captured))
                         rounds.append(elapsed_ms(start, time.monotonic()))
                         click_label(working, app, "large performance source", **source_region)
                         wait_visible(lambda deadline: file_page(working, deadline, 320, 0, 100), app, 55)
@@ -415,7 +424,7 @@ def main(argv=None):
               "environment": environment(),
               "scope": f"Disposable {args.fixture} indexed fixture; read-only evidence navigation "
                        "(private UI preferences may be saved); synthetic metadata; "
-                       "no HTTP/API server; no user evidence; OCR-inclusive timings; not web baseline, "
+                       "no HTTP/API server; no user evidence; OCR-inclusive except click_to_verified_capture_ms (includes retries and capture, excludes final OCR); not web baseline, "
                        "million-row corpus, raw query latency, original evidence, other OS, or parity proof."}
     with tempfile.TemporaryDirectory(prefix="martyrdom-gui-perf-") as temp:
         report["measurements"] = measure(args.binary, seeder, Path(temp), args.fixture)

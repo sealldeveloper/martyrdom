@@ -739,6 +739,18 @@ async fn file_hierarchy_routes_are_lazy_sorted_and_isolated() {
 }
 
 #[cfg(unix)]
+fn chromium_fixture_script(script: impl AsRef<str>) -> String {
+    let manifest: Value = serde_json::from_str(include_str!(
+        "../../../techniques/browser-chromium/technique.json"
+    ))
+    .unwrap();
+    script.as_ref().replace(
+        "__CHROMIUM_VERSION__",
+        manifest["version"].as_str().unwrap(),
+    )
+}
+
+#[cfg(unix)]
 #[tokio::test]
 async fn selected_directory_technique_runs_and_commits_normalized_artifacts() {
     use std::os::unix::fs::PermissionsExt;
@@ -759,21 +771,21 @@ async fn selected_directory_technique_runs_and_commits_normalized_artifacts() {
     let worker = technique_bin.join("martyrdom-browser-chromium");
     std::fs::write(
         &worker,
-        r##"#!/bin/sh
+        chromium_fixture_script(r##"#!/bin/sh
 while IFS= read -r line; do
   case "$line" in
     *'"type":"start"'*)
-      printf '%s\n' '{"type":"ready","plugin_version":"0.1.0"}'
+      printf '%s\n' '{"type":"ready","plugin_version":"__CHROMIUM_VERSION__"}'
       ;;
     *'"type":"input"'*)
       input_id=$(printf '%s' "$line" | sed -n 's/.*"input_id":"\([^"]*\)".*/\1/p')
-      printf '{"type":"artifact","input_id":"%s","artifact":{"type":"web.history","category":"data","timestamp":"2026-01-01T00:00:00Z","attributes":{"url":"https://example.test/path","title":"Fixture visit"},"provenance":{"source":"plugin-divergent","table":"visits","rowid":1,"parser":"org.martyrdom.browser.chromium","parser_version":"0.1.0"},"sensitivity":"normal"}}\n' "$input_id"
+      printf '{"type":"artifact","input_id":"%s","artifact":{"type":"web.history","category":"data","timestamp":"2026-01-01T00:00:00Z","attributes":{"url":"https://example.test/path","title":"Fixture visit"},"provenance":{"source":"plugin-divergent","table":"visits","rowid":1,"parser":"org.martyrdom.browser.chromium","parser_version":"__CHROMIUM_VERSION__"},"sensitivity":"normal"}}\n' "$input_id"
       printf '{"type":"complete","input_id":"%s","stats":{"artifacts":1,"warnings":0}}\n' "$input_id"
       ;;
     *'"type":"finish"'*) exit 0 ;;
   esac
 done
-"##,
+"##),
     )
     .unwrap();
     let mut permissions = std::fs::metadata(&worker).unwrap().permissions();
@@ -978,19 +990,19 @@ async fn existing_disk_image_analysis_extracts_inputs_and_sqlite_companions() {
     let worker = technique_bin.join("martyrdom-browser-chromium");
     std::fs::write(
         &worker,
-        format!(
+        chromium_fixture_script(format!(
             r##"#!/bin/sh
 while IFS= read -r line; do
   case "$line" in
     *'"type":"start"'*)
-      printf '%s\n' '{{"type":"ready","plugin_version":"0.1.0"}}'
+      printf '%s\n' '{{"type":"ready","plugin_version":"__CHROMIUM_VERSION__"}}'
       ;;
     *'"type":"input"'*)
       staged_path=$(printf '%s' "$line" | sed -n 's/.*"staged_path":"\([^"]*\)".*/\1/p')
       cmp -- "$staged_path" "{}" || exit 7
       case "$line" in *History-wal*) ;; *) exit 8 ;; esac
       input_id=$(printf '%s' "$line" | sed -n 's/.*"input_id":"\([^"]*\)".*/\1/p')
-      printf '{{"type":"artifact","input_id":"%s","artifact":{{"type":"web.history","category":"data","timestamp":"2026-01-01T00:00:00Z","attributes":{{"url":"https://image.example.test/","title":"Image fixture visit"}},"provenance":{{"source":"History","table":"visits","rowid":1,"parser":"org.martyrdom.browser.chromium","parser_version":"0.1.0"}},"sensitivity":"normal"}}}}\n' "$input_id"
+      printf '{{"type":"artifact","input_id":"%s","artifact":{{"type":"web.history","category":"data","timestamp":"2026-01-01T00:00:00Z","attributes":{{"url":"https://image.example.test/","title":"Image fixture visit"}},"provenance":{{"source":"History","table":"visits","rowid":1,"parser":"org.martyrdom.browser.chromium","parser_version":"__CHROMIUM_VERSION__"}},"sensitivity":"normal"}}}}\n' "$input_id"
       printf '{{"type":"complete","input_id":"%s","stats":{{"artifacts":1,"warnings":0}}}}\n' "$input_id"
       ;;
     *'"type":"finish"'*) exit 0 ;;
@@ -998,7 +1010,7 @@ while IFS= read -r line; do
 done
 "##,
             main_fixture.display(),
-        ),
+        )),
     )
     .unwrap();
     let mut permissions = std::fs::metadata(&worker).unwrap().permissions();

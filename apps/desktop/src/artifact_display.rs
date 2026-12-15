@@ -688,15 +688,28 @@ pub fn table_value(row: &ArtifactRecord) -> &str {
 }
 
 pub fn human(key: &str) -> String {
-    let text = key
+    let mut text = key
         .strip_prefix("os.")
         .unwrap_or(key)
         .replace(['.', '_', '-'], " ");
+    // Reuse the existing allocation unless Unicode casing can change length.
+    if let Some(first) = text.get_mut(..1) {
+        first.make_ascii_uppercase();
+        return text;
+    }
     let mut chars = text.chars();
     chars
         .next()
         .map(|c| format!("{}{}", c.to_uppercase(), chars.as_str()))
         .unwrap_or_default()
+}
+
+#[test]
+fn human_labels_preserve_separators_and_unicode_expansions() {
+    assert_eq!(human("os."), "");
+    assert_eq!(human("os.file_type.name-test"), "File type name test");
+    assert_eq!(human("os.ß_eta"), "SS eta");
+    assert_eq!(human("-ab"), " ab");
 }
 
 pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
@@ -813,21 +826,72 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
     }
 }
 
+pub(super) fn single_line(value: &str) -> String {
+    if !value.contains('\n') && !value.contains('\r') {
+        return value.to_owned();
+    }
+    // Each ASCII break is a UTF-8 boundary and takes exactly one space.
+    let mut line = String::with_capacity(value.len());
+    push_single_line(&mut line, value);
+    line
+}
+
+pub(super) fn push_single_line(line: &mut String, value: &str) {
+    let mut start = 0;
+    for (i, byte) in value.bytes().enumerate() {
+        if matches!(byte, b'\n' | b'\r') {
+            if start != i {
+                line.push_str(&value[start..i]);
+            }
+            line.push(' ');
+            start = i + 1;
+        }
+    }
+    line.push_str(&value[start..]);
+}
+
+#[test]
+fn single_line_preserves_each_break_and_other_whitespace() {
+    for text in [
+        "",
+        "λ山",
+        "a\r\nb",
+        "\t\r\r",
+        "\n\n",
+        "\u{2028} x",
+        "λ\r山\n\r🦀",
+    ] {
+        assert_eq!(single_line(text), text.replace(['\n', '\r'], " "));
+    }
+}
+
 pub fn path(raw: &str) -> String {
+    if path_prefix(raw).is_empty() {
+        raw.into()
+    } else {
+        let mut rooted = String::with_capacity(raw.len() + 1);
+        rooted.push('/');
+        rooted.push_str(raw);
+        rooted
+    }
+}
+
+pub(super) fn path_prefix(raw: &str) -> &'static str {
     if raw.is_empty()
         || raw.starts_with(['/', '\\'])
         || raw.contains("://")
         || raw.as_bytes().get(1) == Some(&b':')
     {
-        raw.into()
+        ""
     } else {
-        format!("/{raw}")
+        "/"
     }
 }
 
 #[test]
 fn root_evidence_paths_once() {
     assert_eq!(path("etc/passwd"), "/etc/passwd");
+    assert_eq!(path("山/λ.txt"), "/山/λ.txt");
     for s in ["", "/etc/passwd", "C:/Users", "https://example.test"] {
         assert_eq!(path(s), s);
     }

@@ -3,7 +3,7 @@
   "id": "org.martyrdom.browser.chromium",
   "name": "Chromium browser artifacts",
   "version": "0.2.0",
-  "license": "Apache-2.0",
+  "license": "GPL-3.0-only",
   "executable": ["martyrdom-browser-chromium"],
   "mode": "file",
   "selectors": [

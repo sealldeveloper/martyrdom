@@ -140,4 +140,4 @@ Android acquisition validation.
 
 - Autopsy 4.23 Android Analyzer user documentation: `https://sleuthkit.org/autopsy/docs/user-docs/4.23.0/android_analyzer_page.html`
 - Autopsy legacy Android analyzers under `InternalPythonModules/android` (contacts, calls, text messages, browser location, installed applications).
-- AOSP Browser provider schemas and AOSP `LocationCache` format. The implementation is original Apache-2.0 Rust code and does not copy or bundle Autopsy/aLEAPP code.
+- AOSP Browser provider schemas and AOSP `LocationCache` format. The implementation is original GPL-3.0-only Rust code and does not copy or bundle Autopsy/aLEAPP code.

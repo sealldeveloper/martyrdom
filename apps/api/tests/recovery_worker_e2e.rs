@@ -1619,7 +1619,10 @@ for line in sys.stdin:
         let artifact = &artifacts.items[0];
         assert_eq!(artifact.parser_id, ELECTRON_ID);
         assert_eq!(artifact.details["sensitivity"], "secret");
-        assert_eq!(artifact.details["attributes"]["origin_url"], "https://slack.invalid");
+        assert_eq!(
+            artifact.details["attributes"]["origin_url"],
+            "https://slack.invalid"
+        );
         assert_eq!(artifact.details["attributes"]["username"], "alice");
         assert_eq!(artifact.details["attributes"]["password"], "[REDACTED]");
 
@@ -1641,11 +1644,7 @@ for line in sys.stdin:
         );
         drop(analytics);
 
-        assert_secret_absent_from_durable_state(
-            &state_dir,
-            &case.id,
-            CHROMIUM_KEYRING_PASSWORD,
-        );
+        assert_secret_absent_from_durable_state(&state_dir, &case.id, CHROMIUM_KEYRING_PASSWORD);
         assert_secret_absent_from_durable_state(&state_dir, &case.id, safe_storage_secret);
     }
 

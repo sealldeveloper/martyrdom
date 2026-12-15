@@ -1,0 +1,11 @@
+# Local agent state and generated build/package outputs.
+/.pi/
+/.ci-cache/
+/build/
+/dist/
+target/
+
+# Python bytecode and local environments.
+__pycache__/
+*.py[cod]
+.venv/

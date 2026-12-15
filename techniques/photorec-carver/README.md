@@ -2,7 +2,7 @@
 
 `martyrdom-photorec-carver` is an isolated `martyrdom.plugin/v1` adapter around the documented, non-interactive PhotoRec executable. It accepts only coordinator-staged **contiguous unallocated-space ranges**, runs PhotoRec without a shell, and emits secret-safe `file.carved` artifacts plus controlled `derived_file` frames. When PhotoRec provides DFXML, every carved file carries byte-run provenance mapped back from the staged range to the original evidence offset.
 
-The adapter is Apache-2.0. PhotoRec is **not copied, linked, or bundled** by this crate and remains GPL-2.0-or-later software supplied separately.
+The adapter is GPL-3.0-only. PhotoRec is **not copied, linked, or bundled** by this crate and remains GPL-2.0-or-later software supplied separately.
 
 ## Autopsy behavior researched
 

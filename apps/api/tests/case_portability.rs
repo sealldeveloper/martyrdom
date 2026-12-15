@@ -460,7 +460,7 @@ async fn portable_import_preserves_ordered_per_source_receipts_and_watermarks() 
             .list_artifacts(imported_case_id, &ArtifactQuery::default())
             .unwrap()
             .total,
-        4
+        5
     );
 
     let connection = duckdb::Connection::open(temp.path().join("state/analytics.duckdb")).unwrap();
@@ -506,7 +506,7 @@ async fn portable_import_preserves_ordered_per_source_receipts_and_watermarks() 
                 source_id("Browser evidence"),
                 "artifacts".into(),
                 0,
-                4
+                5
             ),
             (
                 before as i64 + 3,

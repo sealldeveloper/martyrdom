@@ -500,6 +500,7 @@ struct GovernorState {
 
 #[derive(Default)]
 struct ExecutionGovernor {
+    slot_limit: Option<usize>,
     state: Mutex<GovernorState>,
     changed: std::sync::Condvar,
     // Source summary publication is a separate, short transaction. Never hold
@@ -539,6 +540,13 @@ impl Drop for ExecutionAdmission {
 }
 
 impl ExecutionGovernor {
+    fn with_slot_limit(limit: Option<std::num::NonZeroUsize>) -> Self {
+        Self {
+            slot_limit: limit.map(|value| value.get().min(capacity::MAX_SLOTS)),
+            ..Self::default()
+        }
+    }
+
     fn register(
         self: &Arc<Self>,
         id: &str,
@@ -580,7 +588,9 @@ impl ExecutionGovernor {
 
     fn try_admit(self: &Arc<Self>, id: &str) -> Option<(ReadyExecution, ExecutionAdmission)> {
         // Unit tests exercise two-slot fairness independently of host load.
-        let limit = if cfg!(test) { 2 } else { capacity::slots() };
+        let limit =
+            self.slot_limit
+                .unwrap_or_else(|| if cfg!(test) { 2 } else { capacity::slots() });
         let mut state = self.state.lock().expect("execution governor poisoned");
         if state.active >= limit {
             return None;
@@ -915,6 +925,9 @@ impl IngestService {
         config: Arc<Config>,
     ) -> Self {
         let ingest_slots = Arc::new(tokio::sync::Semaphore::new(config.max_ingest_jobs));
+        let execution_governor = Arc::new(ExecutionGovernor::with_slot_limit(
+            config.analysis_worker_slots,
+        ));
         let artifact_batch_sequence = Arc::new(AtomicU64::new(analytics.watermark() + 1));
         let image_content = Arc::new(TskImageContentReader::with_programs(
             config.data_dir.clone(),
@@ -936,7 +949,7 @@ impl IngestService {
             config,
             image_content,
             ingest_slots,
-            execution_governor: Arc::new(ExecutionGovernor::default()),
+            execution_governor,
             execution_mode: false,
             execution_light_limit: None,
             execution_plan: None,
@@ -4908,7 +4921,10 @@ impl IngestService {
                         let mut source_paths = serde_json::Map::new();
                         source_paths.insert(name, json!(source_path));
                         match self.stage_directory_windows_wifi_hives(
-                            &evidence_root, &input_directory, &mut staged_bytes, byte_limit,
+                            &evidence_root,
+                            &input_directory,
+                            &mut staged_bytes,
+                            byte_limit,
                         ) {
                             Ok((hives, paths)) => {
                                 companions.extend(hives);
@@ -4916,7 +4932,10 @@ impl IngestService {
                             }
                             Err(error) => {
                                 warnings += 1;
-                                skipped_reasons.push(format!("Windows Wi-Fi SYSTEM/SECURITY hives could not be staged: {}", truncate(&error.to_string(), 240)));
+                                skipped_reasons.push(format!(
+                                    "Windows Wi-Fi SYSTEM/SECURITY hives could not be staged: {}",
+                                    truncate(&error.to_string(), 240)
+                                ));
                                 staged_bytes = candidate_start_bytes;
                                 let _ = fs::remove_dir_all(&input_directory);
                                 continue;
@@ -5654,7 +5673,9 @@ impl IngestService {
         let mut current = None;
         let mut actual = PathBuf::new();
         for component in ["Windows", "System32", "config"] {
-            let Some((name, directory)) = unique_evidence_dir(root, current.as_ref(), component, false)? else {
+            let Some((name, directory)) =
+                unique_evidence_dir(root, current.as_ref(), component, false)?
+            else {
                 return Ok((Vec::new(), serde_json::Map::new()));
             };
             actual.push(name);
@@ -5667,32 +5688,59 @@ impl IngestService {
             return Ok((Vec::new(), serde_json::Map::new()));
         }
         if system.is_none() || security.is_none() {
-            return Err(AppError::Conflict("Wi-Fi recovery requires the matching SYSTEM and SECURITY hives together".into()));
+            return Err(AppError::Conflict(
+                "Wi-Fi recovery requires the matching SYSTEM and SECURITY hives together".into(),
+            ));
         }
         let mut result = Vec::new();
         let mut paths = serde_json::Map::new();
-        for wanted in ["SYSTEM", "SECURITY", "SYSTEM.LOG1", "SYSTEM.LOG2", "SECURITY.LOG1", "SECURITY.LOG2"] {
-            let member = if wanted == "SYSTEM" { system.as_ref() }
-                else if wanted == "SECURITY" { security.as_ref() }
-                else { None };
+        for wanted in [
+            "SYSTEM",
+            "SECURITY",
+            "SYSTEM.LOG1",
+            "SYSTEM.LOG2",
+            "SECURITY.LOG1",
+            "SECURITY.LOG2",
+        ] {
+            let member = if wanted == "SYSTEM" {
+                system.as_ref()
+            } else if wanted == "SECURITY" {
+                security.as_ref()
+            } else {
+                None
+            };
             let owned;
-            let (name, file) = if let Some(member) = member { member }
-                else if let Some(found) = unique_evidence_file(root, Some(parent), wanted, false)? {
-                    owned = found;
-                    &owned
-                } else { continue };
+            let (name, file) = if let Some(member) = member {
+                member
+            } else if let Some(found) = unique_evidence_file(root, Some(parent), wanted, false)? {
+                owned = found;
+                &owned
+            } else {
+                continue;
+            };
             if file.len() > 128 * 1024 * 1024 {
-                return Err(AppError::PayloadTooLarge("Wi-Fi hive exceeds 128 MiB".into()));
+                return Err(AppError::PayloadTooLarge(
+                    "Wi-Fi hive exceeds 128 MiB".into(),
+                ));
             }
-            let total = staged_bytes.checked_add(file.len()).ok_or_else(|| AppError::BadRequest("Wi-Fi hive staging bytes overflowed".into()))?;
-            if total > byte_limit { return Err(AppError::Unavailable("Wi-Fi hive staging exceeds its byte limit".into())); }
+            let total = staged_bytes.checked_add(file.len()).ok_or_else(|| {
+                AppError::BadRequest("Wi-Fi hive staging bytes overflowed".into())
+            })?;
+            if total > byte_limit {
+                return Err(AppError::Unavailable(
+                    "Wi-Fi hive staging exceeds its byte limit".into(),
+                ));
+            }
             self.check_execution_bytes(total)?;
             let target = input_directory.join(name);
             self.verify_execution_file_geometry(file)?;
             copy_staging_evidence(root, file, &target)?;
             self.verify_execution_file_geometry(file)?;
             set_read_only(&target)?;
-            paths.insert(name.to_string_lossy().into_owned(), json!(actual.join(name).to_string_lossy().replace('\\', "/")));
+            paths.insert(
+                name.to_string_lossy().into_owned(),
+                json!(actual.join(name).to_string_lossy().replace('\\', "/")),
+            );
             result.push(target);
             *staged_bytes = total;
         }
@@ -14822,6 +14870,41 @@ mod tests {
     }
 
     #[test]
+    fn explicit_worker_capacity_is_bounded_and_opt_in() {
+        assert!(
+            Config::for_data_dir(PathBuf::from("unused"))
+                .analysis_worker_slots
+                .is_none()
+        );
+        assert!(
+            ExecutionGovernor::with_slot_limit(None)
+                .slot_limit
+                .is_none()
+        );
+        assert_eq!(
+            ExecutionGovernor::with_slot_limit(std::num::NonZeroUsize::new(usize::MAX)).slot_limit,
+            Some(capacity::MAX_SLOTS)
+        );
+        let governor = Arc::new(ExecutionGovernor::with_slot_limit(
+            std::num::NonZeroUsize::new(1),
+        ));
+        let _parent = governor.register("fixture", &source_for_test()).unwrap();
+        let light = |index| ReadyExecution {
+            index,
+            heavy: false,
+            inputs: 1,
+        };
+        governor.publish("fixture", vec![light(0)]);
+        let (_, first) = governor.try_admit("fixture").unwrap();
+        governor.publish("fixture", vec![light(1)]);
+        assert!(governor.try_admit("fixture").is_none());
+        drop(first);
+        let (request, second) = governor.try_admit("fixture").unwrap();
+        assert_eq!(request.index, 1);
+        drop(second);
+    }
+
+    #[test]
     fn execution_governor_atomically_skips_blocked_heavy_frontier_and_rotates_parents() {
         let governor = Arc::new(ExecutionGovernor::default());
         let source = source_for_test();
@@ -15854,22 +15937,37 @@ mod tests {
         let mut source = source_for_test();
         source.kind = "directory".into();
         source.path = evidence.to_string_lossy().into_owned();
-        source.canonical_path = evidence.canonicalize().unwrap().to_string_lossy().into_owned();
+        source.canonical_path = evidence
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         let candidate = TechniqueCandidate {
             relative_path: "ProgramData/Microsoft/Wlansvc/Profiles/Interfaces/i/p.xml".into(),
             size: profile.len() as u64,
             ..candidate(0, profile.len() as u64)
         };
-        let (stage, inputs, warnings) = state.ingest.stage_technique_inputs(
-            Path::new(&source.canonical_path), &source,
-            &scheduled_windows_wifi_recovery(), &[candidate], 0,
-        ).unwrap();
+        let (stage, inputs, warnings) = state
+            .ingest
+            .stage_technique_inputs(
+                Path::new(&source.canonical_path),
+                &source,
+                &scheduled_windows_wifi_recovery(),
+                &[candidate],
+                0,
+            )
+            .unwrap();
         assert_eq!(warnings, 0);
         assert_eq!(inputs.len(), 1);
         assert_eq!(inputs[0].companions.len(), 3);
-        assert_eq!(inputs[0].metadata["companion_source_paths"]["SYSTEM"],
-            "Windows/System32/config/SYSTEM");
-        assert_eq!(fs::read(&inputs[0].companions[2]).unwrap(), b"security hive");
+        assert_eq!(
+            inputs[0].metadata["companion_source_paths"]["SYSTEM"],
+            "Windows/System32/config/SYSTEM"
+        );
+        assert_eq!(
+            fs::read(&inputs[0].companions[2]).unwrap(),
+            b"security hive"
+        );
         fs::remove_dir_all(stage).unwrap();
     }
 
@@ -16985,11 +17083,19 @@ mod tests {
             BTreeMap::new(),
             false,
         );
+        assert!(
+            state
+                .ingest
+                .technique_start_config(&mut technique, None)
+                .is_err()
+        );
+        let output = temp.path().join("electron-output");
         for _ in 0..2 {
             let start = state
                 .ingest
-                .technique_start_config(&mut technique, None)
+                .technique_start_config(&mut technique, Some(&output))
                 .unwrap();
+            assert_eq!(start.values["outputDirectory"], json!(output));
             assert_eq!(start.values["electronDecryptSecrets"], json!(true));
             assert_eq!(start.values["electronPlatform"], json!("windows"));
             assert_eq!(

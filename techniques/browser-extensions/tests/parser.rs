@@ -198,6 +198,225 @@ fn honors_coordinator_enabled_and_timestamp_metadata() {
 }
 
 #[test]
+fn chromium_preferences_extension_state_is_allowlisted_and_provenanced() {
+    let temp = tempdir().unwrap();
+    let staged = temp.path().join("Preferences");
+    let id = "abcdefghijklmnopabcdefghijklmnop";
+    std::fs::write(&staged, serde_json::json!({
+        "extensions": {"settings": {
+            id: {
+                "state": 1, "location": 4, "from_webstore": true,
+                "was_installed_by_default": false,
+                "install_time": "13348540800000000", "last_update_time": "13348540800000000",
+                "active_permissions": {
+                    "api": ["storage", "tabs", "SENSITIVE_TOKEN?bad"],
+                    "explicit_host": ["https://example.test/*", "https://user:password@example.test/*", "https://example.test/*?token=SECRET"],
+                    "scriptable_host": ["<all_urls>"]
+                },
+                "manifest": {"oauth2": {"client_secret": "SECRET_OAUTH"}},
+                "pref": {"session": "SECRET_SESSION"}
+            },
+            "not-an-extension-id": {"state": 1, "value": "SECRET_INVALID"}
+        }},
+        "account": {"refresh_token": "SECRET_ACCOUNT"}
+    }).to_string()).unwrap();
+    let input = make_input(
+        staged,
+        "/home/alice/.config/google-chrome/Default/Preferences",
+    );
+    let sink = parse(&input).unwrap();
+    assert_eq!(sink.artifacts.len(), 1);
+    let artifact = &sink.artifacts[0];
+    assert_eq!(artifact.artifact_type, "web.extension");
+    assert_eq!(
+        artifact.provenance.json_pointer.as_deref(),
+        Some("/extensions/settings/abcdefghijklmnopabcdefghijklmnop")
+    );
+    assert_eq!(artifact.attributes["extension_id"], id);
+    assert_eq!(artifact.attributes["profile"], "Default");
+    assert_eq!(artifact.attributes["browser"], "Google Chrome");
+    assert_eq!(artifact.attributes["state_raw"], 1);
+    assert_eq!(artifact.attributes["enabled"], true);
+    assert_eq!(artifact.attributes["install_location_raw"], 4);
+    assert_eq!(artifact.attributes["from_webstore"], true);
+    assert_eq!(
+        artifact.attributes["install_time"],
+        "2024-01-01T00:00:00.000000Z"
+    );
+    assert_eq!(
+        artifact.attributes["active_api_permissions"],
+        serde_json::json!(["storage", "tabs"])
+    );
+    assert_eq!(
+        artifact.attributes["active_host_permissions"],
+        serde_json::json!(["https://example.test/*"])
+    );
+    assert_eq!(
+        artifact.attributes["active_scriptable_host_permissions"],
+        serde_json::json!(["<all_urls>"])
+    );
+    assert!(artifact.timestamp.is_none());
+    let output = serde_json::to_string(&sink.artifacts).unwrap();
+    assert!(!output.contains("SECRET"));
+    assert!(!output.contains("password"));
+}
+
+#[test]
+fn secure_preferences_unknown_state_and_limits_are_not_misrepresented() {
+    let temp = tempdir().unwrap();
+    let staged = temp.path().join("Secure Preferences");
+    let first = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let second = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    std::fs::write(
+        &staged,
+        serde_json::json!({"extensions":{"settings":{
+            first: {"state": 88, "install_time": "not-a-date", "location": "SECRET"},
+            second: {"state": 0}
+        }}})
+        .to_string(),
+    )
+    .unwrap();
+    let input = make_input(
+        staged,
+        "C:\\Users\\alice\\AppData\\Local\\Microsoft\\Edge\\User Data\\Profile 1\\Secure Preferences",
+    );
+    let sink = parse(&input).unwrap();
+    assert_eq!(sink.artifacts.len(), 2);
+    let unknown = &sink.artifacts[0];
+    assert_eq!(unknown.attributes["state_raw"], 88);
+    assert!(unknown.attributes.get("state").is_none());
+    assert_eq!(unknown.attributes["enabled"], Value::Null);
+    assert!(unknown.attributes.get("install_time_raw").is_none());
+    assert_eq!(sink.artifacts[1].attributes["enabled"], false);
+    let mut sink = CollectingSink::default();
+    let stats = parse_input(
+        &input,
+        ParseConfig {
+            max_artifacts: 1,
+            ..ParseConfig::default()
+        },
+        Arc::new(AtomicBool::new(false)),
+        &mut sink,
+    )
+    .unwrap();
+    assert_eq!(stats.artifacts, 1);
+    assert_eq!(stats.warnings, 1);
+    assert_eq!(sink.warnings[0].code, "ARTIFACT_LIMIT");
+    assert!(
+        !serde_json::to_string(&sink.artifacts)
+            .unwrap()
+            .contains("SECRET")
+    );
+}
+
+#[test]
+fn chromium_extension_permissions_and_input_are_bounded() {
+    let temp = tempdir().unwrap();
+    let staged = temp.path().join("Preferences");
+    let id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    let permissions = std::iter::repeat("storage").take(1000).collect::<Vec<_>>();
+    std::fs::write(
+        &staged,
+        serde_json::json!({"extensions":{"settings":{id:{
+            "state": 2, "active_permissions":{"api": permissions}
+        }}}})
+        .to_string(),
+    )
+    .unwrap();
+    let input = make_input(staged, "/home/alice/.config/chromium/Default/Preferences");
+    let sink = parse(&input).unwrap();
+    assert_eq!(sink.artifacts[0].attributes["state_raw"], 2);
+    assert!(sink.artifacts[0].attributes.get("state").is_none());
+    assert_eq!(sink.artifacts[0].attributes["enabled"], Value::Null);
+    assert_eq!(
+        sink.artifacts[0].attributes["active_api_permissions"]
+            .as_array()
+            .unwrap()
+            .len(),
+        256
+    );
+    let mut sink = CollectingSink::default();
+    let error = parse_input(
+        &input,
+        ParseConfig {
+            max_input_bytes: 10,
+            ..ParseConfig::default()
+        },
+        Arc::new(AtomicBool::new(false)),
+        &mut sink,
+    )
+    .unwrap_err();
+    assert!(matches!(error, PluginError::InputTooLarge { .. }));
+}
+
+#[test]
+fn edge_profile_paths_and_ambiguous_states_preserve_evidence() {
+    let temp = tempdir().unwrap();
+    let staged = temp.path().join("Preferences");
+    let id = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    for source in [
+        "C:/Users/alice/AppData/Local/Microsoft/Edge/User Data/Default/Preferences",
+        "/Users/alice/Library/Application Support/Microsoft Edge/Default/Preferences",
+        "/home/alice/.config/microsoft-edge/Default/Preferences",
+    ] {
+        for state in 0..=3 {
+            std::fs::write(
+                &staged,
+                serde_json::json!({"extensions":{"settings":{id:{
+                    "state": state
+                }}}})
+                .to_string(),
+            )
+            .unwrap();
+            let sink = parse(&make_input(staged.clone(), source)).unwrap();
+            let artifact = &sink.artifacts[0];
+            assert_eq!(artifact.attributes["browser"], "Microsoft Edge");
+            assert_eq!(artifact.attributes["state_raw"], state);
+            match state {
+                0 => {
+                    assert_eq!(artifact.attributes["state"], "disabled");
+                    assert_eq!(artifact.attributes["enabled"], false);
+                }
+                1 => {
+                    assert_eq!(artifact.attributes["state"], "enabled");
+                    assert_eq!(artifact.attributes["enabled"], true);
+                }
+                _ => {
+                    assert!(artifact.attributes.get("state").is_none());
+                    assert_eq!(artifact.attributes["enabled"], Value::Null);
+                }
+            }
+            assert!(artifact.timestamp.is_none());
+        }
+    }
+}
+
+#[test]
+fn rejects_unrelated_preferences_and_malformed_profile_state() {
+    let temp = tempdir().unwrap();
+    let staged = temp.path().join("Preferences");
+    std::fs::write(&staged, "{}").unwrap();
+    for source in [
+        "/tmp/Preferences",
+        "/Users/alice/random/Default/Preferences",
+        "/home/alice/.config/google-chrome/../Preferences",
+    ] {
+        assert!(matches!(
+            parse(&make_input(staged.clone(), source)),
+            Err(PluginError::UnsupportedInput(_))
+        ));
+    }
+    std::fs::write(&staged, "{BROKEN").unwrap();
+    assert!(matches!(
+        parse(&make_input(
+            staged,
+            "/home/alice/.config/google-chrome/Default/Preferences"
+        )),
+        Err(PluginError::MalformedManifest(_))
+    ));
+}
+
+#[test]
 fn rejects_oversized_input_before_parsing() {
     let mut config = ParseConfig::default();
     config.max_input_bytes = 10;

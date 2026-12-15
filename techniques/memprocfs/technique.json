@@ -3,7 +3,7 @@
   "id": "org.martyrdom.memprocfs",
   "name": "MemProcFS snapshot inventory",
   "version": "0.1.0",
-  "license": "Apache-2.0",
+  "license": "GPL-3.0-only",
   "executable": ["martyrdom-memprocfs"],
   "mode": "file",
   "selectors": [{"basename": "martyrdom-memprocfs.json", "caseSensitive": true, "maximumBytes": 8388608}],

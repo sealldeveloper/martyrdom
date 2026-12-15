@@ -9,6 +9,7 @@ mod chromium;
 mod model;
 mod parser;
 mod safari;
+mod state;
 mod util;
 
 pub use model::{

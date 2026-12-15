@@ -76,19 +76,18 @@ COALESCE(artifacts.is_current,TRUE)=TRUE AND NOT (
 ) AND NOT (
     artifacts.artifact_type='os.usb_device'
     AND COALESCE(artifacts.technique_id,artifacts.parser_id)='org.martyrdom.recent-activity'
-    AND COALESCE(json_extract_string(artifacts.details_json,'$.attributes.device_class'),'')<>''
-    AND COALESCE(json_extract_string(artifacts.details_json,'$.attributes.device_instance_id'),'')<>''
-    AND EXISTS (
-        SELECT 1 FROM artifacts dedicated
-        WHERE dedicated.case_id=artifacts.case_id
-          AND dedicated.data_source_id=artifacts.data_source_id
-          AND COALESCE(dedicated.is_current,TRUE)=TRUE
+    AND COALESCE(json_extract_string(CASE WHEN artifacts.artifact_type='os.usb_device' THEN artifacts.details_json END,'$.attributes.device_class'),'')<>''
+    AND COALESCE(json_extract_string(CASE WHEN artifacts.artifact_type='os.usb_device' THEN artifacts.details_json END,'$.attributes.device_instance_id'),'')<>''
+    AND (artifacts.case_id, artifacts.data_source_id,
+         upper(trim(COALESCE(json_extract_string(CASE WHEN artifacts.artifact_type='os.usb_device' THEN artifacts.details_json END,'$.attributes.device_class'),''))),
+         upper(trim(COALESCE(json_extract_string(CASE WHEN artifacts.artifact_type='os.usb_device' THEN artifacts.details_json END,'$.attributes.device_instance_id'),'')))) IN (
+        SELECT (dedicated.case_id, dedicated.data_source_id,
+                upper(trim(COALESCE(json_extract_string(dedicated.details_json,'$.attributes.device_class'),''))),
+                upper(trim(COALESCE(json_extract_string(dedicated.details_json,'$.attributes.device_instance_id'),''))))
+        FROM artifacts dedicated
+        WHERE COALESCE(dedicated.is_current,TRUE)=TRUE
           AND dedicated.artifact_type='os.usb_device'
           AND COALESCE(dedicated.technique_id,dedicated.parser_id)='org.martyrdom.windows.devices'
-          AND upper(trim(COALESCE(json_extract_string(dedicated.details_json,'$.attributes.device_class'),'')))=
-              upper(trim(COALESCE(json_extract_string(artifacts.details_json,'$.attributes.device_class'),'')))
-          AND upper(trim(COALESCE(json_extract_string(dedicated.details_json,'$.attributes.device_instance_id'),'')))=
-              upper(trim(COALESCE(json_extract_string(artifacts.details_json,'$.attributes.device_instance_id'),'')))
     )
 )"#;
 

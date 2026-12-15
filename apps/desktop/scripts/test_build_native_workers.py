@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import tomllib
 from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
@@ -79,7 +80,7 @@ class WorkerBuildTests(unittest.TestCase):
         (package / "src/main.rs").write_text("fn main() {}\n")
         return package
 
-    def runner(self, platform="linux", *, fail=None, fake_platform=None,
+    def runner(self, platform="linux", *, ci_target=None, fail=None, fake_platform=None,
                change_source=False, change_rust_source=False):
         target = TARGETS[platform][0]
         native = native_bytes(platform, "aarch64" if target.startswith("aarch64-") else "x86_64")
@@ -110,7 +111,21 @@ class WorkerBuildTests(unittest.TestCase):
         with patch.object(builder, "host_platform", return_value=platform), \
              patch.object(builder.subprocess, "run", side_effect=fake_run):
             return builder.build(self.catalog, self.dest, platform, target, self.cargo, self.rustc,
-                                 expected_workers=2, fixture_catalog=True)
+                                 expected_workers=2, fixture_catalog=True, ci_target=ci_target)
+
+    def test_ci_target_stays_separate_from_publication(self):
+        cache = self.dest.parent / 'compiled'
+        cache.mkdir()
+        marker = cache / 'dependency'
+        marker.touch()
+        with self.assertRaisesRegex(builder.BuildError, 'separate'):
+            self.runner(ci_target=self.catalog)
+        report = self.runner(ci_target=cache)
+        self.assertTrue(marker.exists())
+        self.assertFalse((self.dest / marker.name).exists())
+        self.assertEqual(report['worker_count'], 2)
+        builds = [cmd for cmd, _ in self.commands if '--target-dir' in cmd]
+        self.assertEqual([cmd[cmd.index('--target-dir') + 1] for cmd in builds], [str(cache)] * 2)
 
     def test_catalog_requires_full_count_unless_explicit_fixture(self):
         with self.assertRaisesRegex(builder.BuildError, f"expected {builder.EXPECTED_WORKERS}"):
@@ -118,6 +133,18 @@ class WorkerBuildTests(unittest.TestCase):
         self.assertEqual(len(builder.inventory(self.catalog, 2, True)), 2)
         with self.assertRaisesRegex(builder.BuildError, "fixture"):
             builder.inventory(self.catalog, 2)
+
+    def test_worker_cache_patterns_cover_local_packages(self):
+        catalog = Path(__file__).resolve().parents[3] / 'techniques'
+        for item in builder.inventory(catalog):
+            with self.subTest(program=item['program']):
+                self.assertTrue(item['program'].startswith('martyrdom-'))
+                manifest = tomllib.loads(item['cargo_manifest'].read_text(encoding='utf-8'))
+                self.assertTrue(manifest.get('lib', {}).get('name', 'martyrdom_').startswith('martyrdom_'))
+                lock = tomllib.loads(item['lock'].read_text(encoding='utf-8'))
+                for package in lock['package']:
+                    if 'source' not in package:
+                        self.assertTrue(package['name'].startswith('martyrdom-'), package['name'])
 
     def test_release_catalog_maps_unique_programs(self):
         checkout = Path(__file__).resolve(strict=True).parents[3] / "techniques"

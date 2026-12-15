@@ -28,6 +28,7 @@ import ctypes
 import hashlib
 import json
 import os
+from functools import lru_cache
 from pathlib import Path
 import plistlib
 import shutil
@@ -56,9 +57,17 @@ def absolute_path(value: Path | str, label: str) -> Path:
     return path
 
 
+@lru_cache(maxsize=2048)
+def _path_chain(spelling: str) -> tuple[Path, ...]:
+    # Cache only lexical decomposition, never filesystem state. String keys
+    # preserve exact spelling even where WindowsPath equality folds case.
+    path = Path(spelling)
+    return (*reversed(path.parents), path)
+
+
 def safe_existing(value: Path | str, label: str, *, directory: bool = False) -> Path:
     path = absolute_path(value, label)
-    for ancestor in reversed((path, *path.parents)):
+    for ancestor in _path_chain(str(path)):
         try:
             metadata = ancestor.lstat()
         except OSError as error:

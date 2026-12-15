@@ -2,7 +2,7 @@
 name = "martyrdom-registry-view"
 version = "0.1.0"
 edition = "2024"
-license = "Apache-2.0"
+license = "GPL-3.0-only"
 description = "Safe storage-neutral Windows Registry hive browsing contracts for Martyrdom"
 publish = false
 

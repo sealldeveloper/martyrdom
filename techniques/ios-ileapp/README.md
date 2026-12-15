@@ -2,7 +2,7 @@
 
 `martyrdom-ios-ileapp` is an isolated `martyrdom.plugin/v1` worker that runs a separately packaged [iLEAPP](https://github.com/abrignoni/iLEAPP) executable against a coordinator-staged iOS acquisition. It preserves iLEAPP's HTML report, normalizes bounded TSV exports into typed mobile artifacts, and normalizes iLEAPP's `_Timeline/tl.db` rows into `timeline.event` records.
 
-The adapter is Apache-2.0. iLEAPP is an independent MIT-licensed project and is **not vendored by this crate**.
+The adapter is GPL-3.0-only. iLEAPP is an independent MIT-licensed project and is **not vendored by this crate**.
 
 ## Autopsy parity researched
 

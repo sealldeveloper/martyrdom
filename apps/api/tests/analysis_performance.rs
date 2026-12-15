@@ -270,6 +270,7 @@ fn fixture(kind: &str, seeds: Vec<Seed>, stage_bytes: u64, input_limit: usize) -
     );
     let state_dir = temp.path().join("state");
     let mut config = Config::for_data_dir(state_dir.clone());
+    config.analysis_worker_slots = std::num::NonZeroUsize::new(2);
     config.technique_dev_root = Some(roots);
     config.technique_bin_dir = Some(bins);
     config.tsk_icat_program = Some(fake_icat);
@@ -541,12 +542,22 @@ fn visible_known(fixture: &Fixture) -> Vec<martyrdom_api::models::ArtifactRecord
 }
 
 fn assert_visible_generation(fixture: &Fixture, expected: usize, generation: &str) {
-    let artifacts = visible_known(fixture);
+    // These assertions fence durable current-set promotion. Interactive reads
+    // intentionally show live staged rows before that promotion completes.
+    let connection = duckdb::Connection::open(&fixture.state.config.analytics_db).unwrap();
+    let mut statement = connection.prepare(
+        "SELECT details_json FROM main.artifacts WHERE case_id='CASE' AND artifact_type='test.known' AND is_current",
+    ).unwrap();
+    let artifacts = statement
+        .query_map([], |row| row.get::<_, String>(0))
+        .unwrap()
+        .map(|row| serde_json::from_str::<Value>(&row.unwrap()).unwrap())
+        .collect::<Vec<_>>();
     assert_eq!(artifacts.len(), expected);
     assert!(
         artifacts
             .iter()
-            .all(|artifact| artifact.details["attributes"]["generation"] == generation)
+            .all(|artifact| artifact["attributes"]["generation"] == generation)
     );
 }
 

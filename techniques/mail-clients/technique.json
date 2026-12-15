@@ -3,7 +3,7 @@
   "id": "org.martyrdom.mail.clients",
   "name": "Desktop mail clients",
   "version": "0.1.0",
-  "license": "Apache-2.0",
+  "license": "GPL-3.0-only",
   "executable": ["martyrdom-mail-clients"],
   "mode": "file",
   "selectors": [

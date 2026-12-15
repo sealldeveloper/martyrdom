@@ -1,12 +1,77 @@
 //! Navigation is based on indexed evidence, never on a filtered results page.
 use super::{Desktop, ResultsTab};
 use martyrdom_api::native::NavigationPresence;
+use std::sync::{
+    Arc,
+    mpsc::{SyncSender, TrySendError},
+};
+
+type Revision = (String, String, String, String, u64, u64);
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(super) struct Scope {
     pub case: String,
     pub source: Option<String>,
-    revisions: Vec<(String, String, String, String, u64, u64)>,
+    // The UI and the worker must see the same immutable revision snapshot.
+    revisions: Arc<Vec<Revision>>,
+}
+
+impl Scope {
+    fn same_sources(&self, next: &Self) -> bool {
+        if self.case != next.case
+            || self.source != next.source
+            || self.revisions.len() != next.revisions.len()
+        {
+            return false;
+        }
+        // Counts change frequently, but source order usually stays stable.
+        if self
+            .revisions
+            .iter()
+            .zip(next.revisions.iter())
+            .all(|(a, b)| a.0 == b.0 && a.1 == b.1)
+        {
+            return true;
+        }
+        // Avoid allocating an index for small, reordered catalogs.
+        if self.revisions.len() < 64 {
+            return self
+                .revisions
+                .iter()
+                .all(|a| next.revisions.iter().any(|b| a.0 == b.0 && a.1 == b.1));
+        }
+        let identities: std::collections::HashSet<_> =
+            next.revisions.iter().map(|r| (&r.0, &r.1)).collect();
+        self.revisions
+            .iter()
+            .all(|r| identities.contains(&(&r.0, &r.1)))
+    }
+}
+
+#[test]
+fn source_identity_survives_reordering_but_not_recreation() {
+    let mut current = Scope {
+        case: "case".into(),
+        source: None,
+        revisions: Arc::new(vec![
+            ("a".into(), "created".into(), "".into(), "".into(), 0, 0),
+            ("b".into(), "created".into(), "".into(), "".into(), 0, 0),
+        ]),
+    };
+    for i in 2..128 {
+        let mut revision = current.revisions[0].clone();
+        revision.0 = i.to_string();
+        Arc::make_mut(&mut current.revisions).push(revision);
+    }
+    let old = current.clone();
+    assert!(Arc::ptr_eq(&old.revisions, &current.revisions));
+    Arc::make_mut(&mut current.revisions)[0].4 = 100;
+    assert_eq!(old.revisions[0].4, 0);
+    assert!(old.same_sources(&current));
+    Arc::make_mut(&mut current.revisions).reverse();
+    assert!(old.same_sources(&current));
+    Arc::make_mut(&mut current.revisions)[0].1 = "recreated".into();
+    assert!(!old.same_sources(&current));
 }
 
 #[derive(Default)]
@@ -15,6 +80,7 @@ pub(super) struct Navigation {
     pub generation: u64,
     presence: Option<NavigationPresence>,
     pub failure: Option<String>,
+    pending_request: Option<(Scope, u64)>,
 }
 
 impl Navigation {
@@ -23,6 +89,24 @@ impl Navigation {
         self.generation = self.generation.wrapping_add(1);
         self.presence = None;
         self.failure = None;
+        self.pending_request = None;
+    }
+
+    fn send_pending(&mut self, sender: &SyncSender<(Scope, u64)>) {
+        let Some(request) = self.pending_request.take() else {
+            return;
+        };
+        match sender.try_send(request) {
+            Ok(()) => self.failure = None,
+            Err(TrySendError::Full(request)) => {
+                // Keep only the latest scope and retry on the next frame. Older
+                // replies remain fenced by generation while the queue drains.
+                self.pending_request = Some(request);
+            }
+            Err(TrySendError::Disconnected(_)) => {
+                self.failure = Some("Unable to load views: navigation worker disconnected".into());
+            }
+        }
     }
 
     pub fn visible(&self, tab: ResultsTab) -> bool {
@@ -134,26 +218,61 @@ impl Desktop {
         Some(Scope {
             case,
             source,
-            revisions,
+            revisions: Arc::new(revisions),
         })
     }
 
     pub(super) fn refresh_navigation_index(&mut self) {
-        if let Some(scope) = self.navigation_scope()
-            && self.navigation.scope.as_ref() == Some(&scope)
+        if let Some(scope) = self.navigation.scope.as_ref()
+            && self.matches_navigation_scope(Some(scope))
         {
-            let generation = self.navigation.generation.wrapping_add(1);
-            if self.navigation_tx.try_send((scope, generation)).is_ok() {
-                self.navigation.generation = generation;
-            }
+            let request_scope = scope.clone();
+            self.navigation.generation = self.navigation.generation.wrapping_add(1);
+            self.navigation.pending_request = Some((request_scope, self.navigation.generation));
+            self.navigation.failure = None;
+            self.navigation.send_pending(&self.navigation_tx);
         }
     }
 
+    // Called every frame. Compare the same ordered revisions as navigation_scope
+    // without allocating an owned request until something actually changes.
+    fn matches_navigation_scope(&self, candidate: Option<&Scope>) -> bool {
+        let Some(case) = self.active_case.as_deref().filter(|_| {
+            self.sources_verified && !self.preferences_loading && self.deletion_pending.is_none()
+        }) else {
+            return candidate.is_none();
+        };
+        let Some(scope) = candidate else {
+            return false;
+        };
+        scope.case == case
+            && scope.source == self.source_filter
+            && self
+                .sources
+                .iter()
+                .filter(|s| s.case_id == case && scope.source.as_ref().is_none_or(|id| *id == s.id))
+                .map(|s| {
+                    (
+                        &s.id,
+                        &s.created_at,
+                        &s.updated_at,
+                        &s.status,
+                        s.file_count,
+                        s.artifact_count,
+                    )
+                })
+                .eq(scope
+                    .revisions
+                    .iter()
+                    .map(|r| (&r.0, &r.1, &r.2, &r.3, r.4, r.5)))
+    }
+
     pub(super) fn sync_navigation(&mut self) {
-        let scope = self.navigation_scope();
-        if scope == self.navigation.scope {
+        if self.matches_navigation_scope(self.navigation.scope.as_ref()) {
+            self.navigation.send_pending(&self.navigation_tx);
             return;
         }
+        let scope = self.navigation_scope();
         // Running jobs update counts and timestamps frequently. Keep existing
         // navigation until its replacement arrives, but never across identities.
         let same_sources = self
@@ -161,16 +280,7 @@ impl Desktop {
             .scope
             .as_ref()
             .zip(scope.as_ref())
-            .is_some_and(|(a, b)| {
-                a.case == b.case
-                    && a.source == b.source
-                    && a.revisions.len() == b.revisions.len()
-                    && a.revisions.iter().all(|old| {
-                        b.revisions
-                            .iter()
-                            .any(|new| old.0 == new.0 && old.1 == new.1)
-                    })
-            });
+            .is_some_and(|(a, b)| a.same_sources(b));
         let retained = same_sources
             .then(|| self.navigation.presence.take())
             .flatten();
@@ -185,13 +295,8 @@ impl Desktop {
         presence.artifacts |= scope.revisions.iter().any(|r| r.5 != 0);
         self.navigation.presence = Some(presence);
         self.navigation.scope = Some(scope.clone());
-        if self
-            .navigation_tx
-            .try_send((scope, self.navigation.generation))
-            .is_err()
-        {
-            self.navigation.failure = Some("Unable to load views".into());
-        }
+        self.navigation.pending_request = Some((scope, self.navigation.generation));
+        self.navigation.send_pending(&self.navigation_tx);
     }
 
     pub(super) fn apply_navigation(
@@ -200,8 +305,7 @@ impl Desktop {
         generation: u64,
         result: super::Result<NavigationPresence>,
     ) {
-        if self.navigation.generation != generation
-            || self.navigation_scope().as_ref() != Some(&scope)
+        if self.navigation.generation != generation || !self.matches_navigation_scope(Some(&scope))
         {
             return;
         }
@@ -254,6 +358,50 @@ impl Desktop {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn scope(source: &str) -> Scope {
+        Scope {
+            case: "case".into(),
+            source: Some(source.into()),
+            revisions: Arc::default(),
+        }
+    }
+
+    #[test]
+    fn saturated_queue_retries_only_the_latest_scope() {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        sender.try_send((scope("old"), 0)).unwrap();
+        let mut nav = Navigation::default();
+        nav.generation = 1;
+        nav.pending_request = Some((scope("intermediate"), 1));
+        nav.send_pending(&sender);
+        assert!(nav.pending_request.is_some());
+        assert!(nav.failure.is_none());
+        nav.generation = 2;
+        nav.scope = Some(scope("latest"));
+        nav.pending_request = Some((scope("latest"), 2));
+        nav.send_pending(&sender);
+        assert_eq!(receiver.try_recv().unwrap(), (scope("old"), 0));
+        nav.send_pending(&sender);
+        assert_eq!(receiver.try_recv().unwrap(), (scope("latest"), 2));
+        assert!(nav.pending_request.is_none());
+        assert!(nav.failure.is_none());
+    }
+
+    #[test]
+    fn invalidation_cancels_unsent_navigation_and_disconnect_is_an_error() {
+        let (sender, receiver) = std::sync::mpsc::sync_channel(1);
+        let mut nav = Navigation::default();
+        nav.pending_request = Some((scope("removed"), 0));
+        nav.invalidate();
+        nav.send_pending(&sender);
+        assert!(receiver.try_recv().is_err());
+        drop(receiver);
+        nav.pending_request = Some((scope("current"), nav.generation));
+        nav.send_pending(&sender);
+        assert!(nav.pending_request.is_none());
+        assert!(nav.failure.as_deref().unwrap().contains("disconnected"));
+    }
     #[test]
     fn invalidation_drops_previous_scope_type_counts() {
         let mut nav = Navigation {
@@ -304,7 +452,7 @@ mod tests {
         nav.scope = Some(Scope {
             case: "case".into(),
             source: Some("one".into()),
-            revisions: vec![],
+            revisions: Arc::default(),
         });
         assert!(nav.visible(ResultsTab::Summary));
         assert!(nav.tag("Sensitive"));
