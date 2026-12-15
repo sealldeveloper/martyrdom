@@ -1,8 +1,11 @@
 name: Build native artifacts
 on:
-  push:
-    branches: ['build/multiplatform-20261215']
   workflow_dispatch:
+    inputs:
+      build_matrix:
+        description: 'Native build matrix (JSON array)'
+        required: true
+        default: '[{"platform":"linux","arch":"x86_64","runner":"ubuntu-24.04"},{"platform":"linux","arch":"aarch64","runner":"ubuntu-24.04-arm"},{"platform":"windows","arch":"x86_64","runner":"windows-2025"},{"platform":"windows","arch":"aarch64","runner":"windows-11-arm"},{"platform":"macos","arch":"x86_64","runner":"macos-15-intel"},{"platform":"macos","arch":"aarch64","runner":"macos-15"}]'
 permissions:
   contents: read
 jobs:
@@ -13,13 +16,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - {platform: linux, arch: x86_64, runner: ubuntu-24.04}
-          - {platform: linux, arch: aarch64, runner: ubuntu-24.04-arm}
-          - {platform: windows, arch: x86_64, runner: windows-2025}
-          - {platform: windows, arch: aarch64, runner: windows-11-arm}
-          - {platform: macos, arch: x86_64, runner: macos-15-intel}
-          - {platform: macos, arch: aarch64, runner: macos-15}
+        include: ${{ fromJSON(inputs.build_matrix) }}
     env:
       GIT_DEFAULT_HASH: sha256
       CARGO_BUILD_JOBS: '3'
@@ -44,6 +41,13 @@ jobs:
           python-version: '3.12'
           architecture: ${{ matrix.arch == 'aarch64' && 'arm64' || 'x64' }}
       - uses: dtolnay/rust-toolchain@stable
+        if: matrix.platform != 'windows'
+        with:
+          components: rust-src
+      - uses: dtolnay/rust-toolchain@nightly
+        if: matrix.platform == 'windows'
+        with:
+          components: rust-src
       - name: Linux build dependencies
         if: matrix.platform == 'linux'
         run: |
@@ -65,6 +69,8 @@ jobs:
       - name: Windows native package build
         if: matrix.platform == 'windows'
         shell: pwsh
+        env:
+          RUSTFLAGS: '-Zcrate-attr=feature(windows_by_handle)'
         run: python apps/desktop/scripts/ci_package.py '${{ matrix.platform }}' '${{ matrix.arch }}'
       - name: Unix native package build
         if: matrix.platform != 'windows'

@@ -145,6 +145,9 @@ def main(platform, arch):
         return Path(subprocess.check_output(['rustup', 'which', program], text=True).strip()).resolve(strict=True)
 
     cargo, rustc = tool('cargo'), tool('rustc')
+    # Keep all Cargo subprocesses on the resolved compiler rather than invoking
+    # rustup concurrently through PATH during GUI/bridge dependency builds.
+    os.environ['RUSTC'] = str(rustc)
     target = workers.toolchain_host(rustc)
     if platform != workers.host_platform() or workers.target_arch(target, platform) != arch:
         raise RuntimeError(f'Unexpected runner: {target}')
