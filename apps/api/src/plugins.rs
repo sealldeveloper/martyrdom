@@ -1051,6 +1051,12 @@ fn trusted_catalog_policy(
             "password-vault-inventory",
             "martyrdom-password-vault-inventory",
         ),
+        "org.martyrdom.password.keepassxc-state" => (
+            "Reads bounded KeePassXC default per-user settings and last-active-vault paths without opening vaults, key files or credentials. Windows native execution remains unverified.",
+            false,
+            "keepassxc-state",
+            "martyrdom-keepassxc-state",
+        ),
         _ => ("", false, "", ""),
     };
     let trusted_identity = package_name == expected_package && program == expected_program;
@@ -1079,7 +1085,8 @@ fn catalog_category(id: &str) -> &'static str {
         | "org.martyrdom.chat.discord"
         | "org.martyrdom.chat.teams"
         | "org.martyrdom.chat.electron-secrets" => "Communications",
-        "org.martyrdom.password.vault-inventory" => "Security",
+        "org.martyrdom.password.vault-inventory"
+        | "org.martyrdom.password.keepassxc-state" => "Security",
         id if id.starts_with("org.martyrdom.android.") => "Mobile",
         "org.martyrdom.ios.ileapp" => "Mobile",
         "org.martyrdom.dji.drone" | "org.martyrdom.gpx.analyzer" => "Geolocation",
@@ -1120,7 +1127,10 @@ fn technique_platform(id: &str) -> &'static str {
         | "org.martyrdom.chat.discord"
         | "org.martyrdom.chat.teams"
         | "org.martyrdom.chat.electron-secrets"
-        | "org.martyrdom.password.vault-inventory" => "cross-platform",
+        | "org.martyrdom.password.vault-inventory"
+        // Catalog platform describes supported evidence paths, not validation
+        // of every native worker binary. Windows still needs native tests.
+        | "org.martyrdom.password.keepassxc-state" => "cross-platform",
         id if id.starts_with("org.martyrdom.browser.")
             || id == "org.martyrdom.mail.clients"
             || id == "org.martyrdom.email.parser"
@@ -2078,6 +2088,7 @@ mod tests {
             ("teams-artifacts", "org.martyrdom.chat.teams", "martyrdom-teams-artifacts", "Communications"),
             ("electron-chat-secrets", "org.martyrdom.chat.electron-secrets", "martyrdom-electron-chat-secrets", "Communications"),
             ("password-vault-inventory", "org.martyrdom.password.vault-inventory", "martyrdom-password-vault-inventory", "Security"),
+            ("keepassxc-state", "org.martyrdom.password.keepassxc-state", "martyrdom-keepassxc-state", "Security"),
         ] {
             write_manifest(root.path(), package, id, executable);
             let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
@@ -2095,9 +2106,27 @@ mod tests {
     }
 
     #[test]
+    fn keepassxc_catalog_rejects_lookalike_package_and_executable() {
+        let root = tempdir().unwrap();
+        let id = "org.martyrdom.password.keepassxc-state";
+        for (package, executable) in [
+            ("keepassxc-state-lookalike", "martyrdom-keepassxc-state"),
+            ("keepassxc-state", "martyrdom-keepassxc-state-lookalike"),
+        ] {
+            write_manifest(root.path(), package, id, executable);
+            let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            let definition = catalog.definitions.get(id).unwrap();
+            assert!(!definition.enabled_by_default);
+            assert!(definition.description.contains("Explicit selection is required"));
+            fs::remove_dir_all(root.path().join(package)).unwrap();
+        }
+    }
+
+    #[test]
     fn chat_and_vault_lookalikes_do_not_inherit_identity_policy() {
         assert_eq!(catalog_category("org.martyrdom.chat.unreviewed"), "Other");
         assert_eq!(catalog_category("org.martyrdom.password.vault-inventory-lookalike"), "Other");
+        assert_eq!(catalog_category("org.martyrdom.password.keepassxc-state-lookalike"), "Other");
         assert_eq!(technique_platform("org.martyrdom.chat.unreviewed"), "unknown");
     }
 

@@ -122,7 +122,7 @@ class WorkerBuildTests(unittest.TestCase):
     def test_release_catalog_maps_unique_programs(self):
         checkout = Path(__file__).resolve(strict=True).parents[3] / "techniques"
         items = builder.inventory(checkout)
-        self.assertEqual(len(items), 77)
+        self.assertEqual(len(items), 78)
         self.assertEqual(len({item["program"] for item in items}), len(items))
         identifiers = {item["id"] for item in items}
         self.assertEqual(len(identifiers), len(items))
@@ -130,6 +130,7 @@ class WorkerBuildTests(unittest.TestCase):
         programs = {item["id"]: item["program"] for item in items}
         self.assertEqual(programs["org.martyrdom.memory-overview"], "martyrdom-memory-overview")
         self.assertEqual(programs["org.martyrdom.memory-map"], "martyrdom-memory-map")
+        self.assertEqual(programs["org.martyrdom.password.keepassxc-state"], "martyrdom-keepassxc-state")
         self.assertNotIn("org.martyrdom.example.metadata", identifiers)
 
     def test_builds_locked_offline_explicit_native_target_and_hashed_output(self):

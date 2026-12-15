@@ -179,6 +179,7 @@ struct SensitiveContext<'a> {
     artifact_type: &'a str,
     record_kind: &'a str,
     declared_secret_fields: Option<&'a Vec<Value>>,
+    attributes: &'a Value,
 }
 
 impl<'a> SensitiveContext<'a> {
@@ -189,6 +190,7 @@ impl<'a> SensitiveContext<'a> {
                 .as_str()
                 .unwrap_or_default(),
             declared_secret_fields: row.details["attributes"]["secret_fields"].as_array(),
+            attributes: &row.details["attributes"],
         }
     }
 
@@ -433,6 +435,30 @@ fn path_has(path: &[String], needle: &str) -> bool {
 
 fn sensitive_field(context: SensitiveContext<'_>, path: &[String], key: &str) -> bool {
     let key = normalized_key(key);
+    if matches!(context.artifact_type,
+        "security.keepassxc_recent_vault" | "security.keepassxc_settings")
+    {
+        // This new profile parser emits a small explicit schema. Future or
+        // forged fields must not silently disclose arbitrary INI contents.
+        if path.len() == 1 && path[0] == "attributes" {
+            let value = &context.attributes[key.as_str()];
+            let permitted = match (context.artifact_type, key.as_str()) {
+                ("security.keepassxc_recent_vault", "slot") =>
+                    value.as_str() == Some("last_active_database"),
+                ("security.keepassxc_recent_vault", "vault_existence_assessed" | "vault_opened") =>
+                    value.as_bool() == Some(false),
+                ("security.keepassxc_settings", "remember_last_databases"
+                    | "open_previous_databases_on_startup") => value.is_boolean(),
+                ("security.keepassxc_settings", "number_of_remembered_last_databases") =>
+                    value.as_u64().is_some_and(|number| number <= 100),
+                _ => false,
+            };
+            return !permitted;
+        }
+        if path.is_empty() && matches!(key.as_str(), "title" | "value") {
+            return true;
+        }
+    }
     if key != "secret_fields" && context.declares_secret(path, &key) {
         return true;
     }
@@ -653,6 +679,8 @@ fn sensitive_artifact(row: &ArtifactRecord) -> bool {
             | "os.system_secret"
             | "app.credential"
     ) || row.artifact_type.starts_with("app.") && row.artifact_type.ends_with(".credential")
+        || matches!(row.artifact_type.as_str(),
+            "security.keepassxc_recent_vault" | "security.keepassxc_settings")
         || row.artifact_type.contains("password_note")
         || row.artifact_type.contains("payment")
         || row.artifact_type == "web.autofill"
@@ -660,14 +688,26 @@ fn sensitive_artifact(row: &ArtifactRecord) -> bool {
 }
 
 fn projected_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
-    memory::cells(row).or_else(|| windows::cells(row))
+    let source = row.source.as_str();
+    match row.artifact_type.as_str() {
+        "security.keepassxc_recent_vault" => Some([
+            "Last-active KeePassXC vault", "Path hidden by default", "Not opened", source,
+        ]),
+        "security.keepassxc_settings" => Some([
+            "KeePassXC recent-vault settings", "Configuration only", "No vault assessed", source,
+        ]),
+        _ => memory::cells(row).or_else(|| windows::cells(row)),
+    }
 }
 
 pub fn table_title(row: &ArtifactRecord) -> &str {
     if let Some(values) = projected_cells(row) {
         return values[0];
     }
-    if candidate_is_sensitive(row, &row.title) {
+    if matches!(row.artifact_type.as_str(),
+        "security.keepassxc_recent_vault" | "security.keepassxc_settings")
+        || candidate_is_sensitive(row, &row.title)
+    {
         MASKED_VALUE
     } else {
         &row.title
@@ -747,6 +787,8 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
         "app.slack_installation" => schema("Application", "Version", "Platform", "Source"),
         "app.log_event" => schema("Application", "Event", "Level", "Time"),
         "app.sqlite_store" => schema("Database", "Application", "State", "Source"),
+        "security.keepassxc_recent_vault" => schema("Recent vault", "Path", "Assessment", "Source"),
+        "security.keepassxc_settings" => schema("Settings", "Evidence", "Assessment", "Source"),
         "os.application_state" => schema("Saved window", "Application ID", "Version", "Source"),
         "os.dock_item" => schema("Dock item", "Collection", "Position", "Source"),
         "os.appledouble" => schema(
@@ -1898,7 +1940,10 @@ fn raw_record(row: &ArtifactRecord) -> String {
         return format!("{}\n{}", row.artifact_type, lines.join("\n"));
     }
     let context = SensitiveContext::new(row);
-    let title = if candidate_is_sensitive(row, &row.title) {
+    let title = if matches!(row.artifact_type.as_str(),
+        "security.keepassxc_recent_vault" | "security.keepassxc_settings")
+        || candidate_is_sensitive(row, &row.title)
+    {
         REDACTED_VALUE
     } else {
         &row.title
@@ -2015,7 +2060,9 @@ pub fn details(
         ui.strong("This trace does not confirm that the application was installed.");
     }
     let context = SensitiveContext::new(row);
-    let title_hidden = row.title == REDACTED_VALUE || candidate_is_sensitive(row, &row.title);
+    let title_hidden = row.title == REDACTED_VALUE
+        || sensitive_artifact(row) && row.artifact_type.starts_with("security.keepassxc_")
+        || candidate_is_sensitive(row, &row.title);
     let value_hidden = row.value == REDACTED_VALUE || candidate_is_sensitive(row, &row.value);
     let has_sensitive = title_hidden
         || value_hidden
@@ -2148,6 +2195,49 @@ mod secret_tests {
             provenance: json!({"sourcePath":"Profile/Cookies"}),
             details: json!({"attributes": attributes}),
         }
+    }
+
+    #[test]
+    fn keepassxc_recent_vault_path_is_hidden_in_table_and_raw_record() {
+        let mut row = artifact("security.keepassxc_recent_vault", "vault at /private/ALPHA.kdbx",
+            json!({"vault_path":"/private/ALPHA.kdbx", "slot":"last_active_database",
+                "vault_existence_assessed":false,"vault_opened":false,
+                "unexpected_material":"UNEXPECTED-SECRET"}));
+        row.title = "Vault at /private/ALPHA.kdbx".into();
+        assert_eq!(table_title(&row), "Last-active KeePassXC vault");
+        assert_eq!(table_value(&row), "Path hidden by default");
+        let displayed = cells(&row, false).join("\n");
+        assert!(!displayed.contains("ALPHA"));
+        let raw = redacted_record(&row);
+        assert!(!raw.contains("ALPHA"));
+        assert!(!raw.contains("UNEXPECTED-SECRET"));
+        assert!(raw.contains("last_active_database"));
+        assert!(raw.contains("vault_existence_assessed"));
+        assert!(sensitive_field(SensitiveContext::new(&row), &["attributes".into()], "vault_path"));
+        assert_eq!(columns(&row.artifact_type)[0].0, "Recent vault");
+    }
+
+    #[test]
+    fn keepassxc_settings_show_only_allowlisted_non_secret_configuration() {
+        let row = artifact("security.keepassxc_settings", "SECRET-TITLE",
+            json!({"remember_last_databases":true,
+                "open_previous_databases_on_startup":false,
+                "number_of_remembered_last_databases":3,
+                "custom_keyfile_path":"/private/KEYFILE"}));
+        let raw = redacted_record(&row);
+        assert!(raw.contains("remember_last_databases"));
+        assert!(raw.contains("true"));
+        assert!(raw.contains("number_of_remembered_last_databases"));
+        assert!(!raw.contains("SECRET-TITLE"));
+        assert!(!raw.contains("KEYFILE"));
+        assert_eq!(table_title(&row), "KeePassXC recent-vault settings");
+        assert_eq!(table_value(&row), "Configuration only");
+        let mut malformed = row.clone();
+        malformed.details["attributes"]["remember_last_databases"] = json!("SECRET-AS-BOOLEAN");
+        malformed.details["attributes"]["number_of_remembered_last_databases"] = json!("SECRET-AS-COUNT");
+        let raw = redacted_record(&malformed);
+        assert!(!raw.contains("SECRET-AS-BOOLEAN"));
+        assert!(!raw.contains("SECRET-AS-COUNT"));
     }
 
     #[test]
