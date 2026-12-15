@@ -1,0 +1,15 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.cloud.google-drive-sync-log",
+  "name": "Legacy Google Drive sync log structural timestamps (limited)",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-google-drive-sync-log"],
+  "mode": "file",
+  "selectors": [
+    {"extension":"log","pathContainsAny":["/AppData/Local/Google/Drive/user_default/sync_log.log"],"caseSensitive":false,"maximumBytes":4194304}
+  ],
+  "outputs": ["cloud.google_drive_sync_log_event"],
+  "network": false,
+  "limits": {"memoryMb":128,"timeoutSeconds":120,"maxOutputMb":4}
+}
