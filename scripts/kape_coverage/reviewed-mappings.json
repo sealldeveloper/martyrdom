@@ -1,0 +1,12 @@
+{
+  "mappings": [
+    {
+      "definition": "Targets/Apps/Signal.tkape",
+      "definition_sha256": "5e82e3522c90dc46fb68b0ef719fcdcaa0a27dfb4895a8eb5d0c72521e1a3340",
+      "technique_id": "org.martyrdom.chat.signal",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom source audit",
+      "evidence": "At baseline c0739b2, signal-artifacts parses only selected lifecycle logs and readable db.sqlite into app.log_event/chat.*; it does not collect attachments, read config.json, decrypt stock Signal SQLCipher or include undeclared WAL rows."
+    }
+  ]
+}
