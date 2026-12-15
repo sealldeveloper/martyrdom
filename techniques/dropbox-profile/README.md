@@ -61,7 +61,8 @@ KAPE modules, external tools and network services are never invoked.
   Unknown JSON fields are ignored rather than reported.
 - The database is loaded entirely through a no-follow read into SQLite
   read-only **in-memory deserialization**, with `trusted_schema=OFF`,
-  `query_only=ON`, an ordinary table/schema allowlist and bounded row fields.
+  `query_only=ON`, a full `quick_check`, an ordinary table/schema allowlist
+  and bounded row fields.
   No main-file SQLite open, sidecar/WAL access, or path follow occurs. A
   malformed schema or row gives a static warning and **no event artifacts**.
   More than 1,000 rows gives a `HISTORY_ROW_LIMIT` warning and the first

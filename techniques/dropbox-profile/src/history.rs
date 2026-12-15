@@ -52,6 +52,9 @@ fn read_events(bytes: &[u8], cancelled: &AtomicBool) -> Result<(Vec<SyncEvent>, 
     db.deserialize_read_exact("main", Cursor::new(bytes), bytes.len(), true).map_err(|_| ())?;
     db.execute_batch("PRAGMA trusted_schema=OFF; PRAGMA query_only=ON;").map_err(|_| ())?;
     db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 8192).map_err(|_| ())?;
+    let integrity: String = db.query_row("PRAGMA quick_check", [], |row| row.get(0))
+        .map_err(|_| ())?;
+    if integrity != "ok" { return Err(()); }
     let ordinary: String = db.query_row(
         "SELECT sql FROM sqlite_master WHERE name='sync_history' AND type='table'", [], |row| row.get(0)
     ).map_err(|_| ())?;
