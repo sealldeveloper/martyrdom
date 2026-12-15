@@ -56,10 +56,12 @@ impl Field {
         // timestamp forged onto an un-zoned log or configuration-only record.
         if matches!(row.artifact_type.as_str(),
             "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder"
-                | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle") {
+                | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle")
+            || artifact_display::skype_classic_row(row) {
             match self {
                 Source | Domain | Parser | Version | DataSource | File | Id => return "",
-                Timestamp => return if row.artifact_type == "cloud.onedrive_odl_record" {
+                Timestamp => return if row.artifact_type == "cloud.onedrive_odl_record"
+                    || artifact_display::skype_classic_row(row) {
                     cells[3]
                 } else {
                     ""
@@ -426,6 +428,42 @@ mod tests {
         assert_eq!(mixed, ["chat.telegram_log_lifecycle", "Telegram logging moved", "", ""]);
         for field in [Source, Domain, Parser, Version, DataSource, File, Id, Timestamp] {
             assert_eq!(field.value(&row, &mixed), "", "mixed {field:?}");
+        }
+    }
+
+    #[test]
+    fn skype_classic_saved_metadata_cannot_bypass_private_message_projection() {
+        let row = ArtifactRecord {
+            id: "PRIVATE-ARTIFACT-ID".into(), case_id: "PRIVATE-CASE".into(),
+            data_source_id: "PRIVATE-DATA-SOURCE".into(), file_id: Some("PRIVATE-FILE".into()),
+            artifact_type: "chat.message".into(), title: "PRIVATE-TITLE".into(),
+            value: "PRIVATE-VALUE".into(),
+            source: "C:/Users/PRIVATE-PROFILE/AppData/Roaming/Skype/person/main.db".into(),
+            timestamp: Some("2024-01-01T00:00:00Z".into()),
+            domain: Some("PRIVATE-DOMAIN".into()),
+            parser_id: "org.martyrdom.chat.skype-classic".into(),
+            parser_version: "PRIVATE-PARSER-VERSION".into(),
+            provenance: serde_json::json!({"source":"PRIVATE-PROVENANCE"}),
+            details: serde_json::json!({"sensitivity":"private", "attributes": {
+                "service":"skype_classic", "schema_version":"1", "message_id":"42",
+                "timestamp_raw":"1704067200", "timestamp_format":"unix_seconds",
+                "snapshot_scope":"main_db_only_no_wal_or_sidecars",
+                "author":"alice", "conversation_id":"group-9",
+                "body":"Meet at the café.", "content_format":"plain_text",
+                "password":"PRIVATE-PASSWORD"
+            }}),
+        };
+        for mixed in [false, true] {
+            let cells = artifact_display::cells(&row, mixed);
+            assert_eq!(Title.value(&row, &cells), "Skype classic message (offline snapshot)");
+            assert_eq!(Value.value(&row, &cells), "Meet at the café.");
+            assert_eq!(Timestamp.value(&row, &cells), "2024-01-01T00:00:00Z");
+            for field in [Source, Domain, Parser, Version, DataSource, File, Id] {
+                assert_eq!(field.value(&row, &cells), "", "{field:?} mixed={mixed}");
+            }
+            for field in [Display(0), Display(1), Display(2), Display(3)] {
+                assert!(!field.value(&row, &cells).contains("PRIVATE"));
+            }
         }
     }
 

@@ -301,6 +301,33 @@ mod tests {
         }
     }
     #[test]
+    fn skype_classic_links_hide_body_profile_ids_and_forged_time() {
+        let mut row = forged_restricted_artifact("chat.message");
+        row.parser_id = "org.martyrdom.chat.skype-classic".into();
+        row.details["attributes"]["service"] = json!("skype_classic");
+        row.details["attributes"]["body"] = json!("PRIVATE-CHAT-BODY");
+        row.details["attributes"]["author"] = json!("PRIVATE-AUTHOR");
+        row.details["attributes"]["conversation_id"] = json!("PRIVATE-CONVERSATION");
+        for direct in [true, false] {
+            let reason = if direct { "Indexed file reference" } else { "Path match only" };
+            let link = artifact_link(&row, reason, direct);
+            assert_eq!(link.inferred, !direct);
+            assert_eq!(link.time, None);
+            assert_eq!(link.record.as_deref(), Some(RESTRICTED_ARTIFACT_RECORD));
+            assert_eq!(link.label, "chat.message · Skype classic message (offline snapshot)");
+            let shown = format!("{}\n{}\n{}", link.label, link.reference,
+                link.record.as_deref().unwrap());
+            for private in ["PRIVATE", "person", "/Users/", "+09:30", "2026-04-03"] {
+                assert!(!shown.contains(private), "Skype link exposed {private}");
+            }
+        }
+        // A different chat.message worker must not inherit Skype's policy.
+        row.parser_id = "other-chat-worker".into();
+        row.details["attributes"]["service"] = json!("other_chat");
+        assert!(artifact_link(&row, "Indexed file reference", true).time.is_some());
+    }
+
+    #[test]
     fn ordinary_artifact_links_keep_shared_record_projection() {
         let artifact = forged_restricted_artifact("os.other_record");
         let link = artifact_link(&artifact, "Indexed file reference", true);
@@ -376,7 +403,15 @@ const RESTRICTED_ARTIFACT_RECORD: &str =
     "Restricted artifact metadata hidden in file biography; inspect the case artifact in its dedicated view.";
 
 fn artifact_link(a: &super::ArtifactRecord, reason: &str, direct: bool) -> Link {
-    if let Some(title) = restricted_artifact_title(&a.artifact_type) {
+    // chat.message is shared by other parsers. Restrict only the legacy Skype
+    // worker/service; never interpolate its private body, identity, provenance,
+    // source path, IDs or forged time into a separate file-biography link.
+    let title = if super::artifact_display::skype_classic_row(a) {
+        Some("Skype classic message (offline snapshot)")
+    } else {
+        restricted_artifact_title(&a.artifact_type)
+    };
+    if let Some(title) = title {
         return Link {
             target: None,
             record: Some(RESTRICTED_ARTIFACT_RECORD.into()),
@@ -459,6 +494,12 @@ pub fn run(core: &NativeCore, req: &Request) -> Result<History> {
             history.scanned[0] += 1;
             let direct =
                 a.file_id.as_ref() == Some(&file.id) && a.data_source_id == file.data_source_id;
+            // A private message's arbitrary body, source and imported extra
+            // fields are not trustworthy file-correlation claims. Keep only
+            // the coordinator's direct file ID relationship for Skype rows.
+            if !direct && super::artifact_display::skype_classic_row(&a) {
+                continue;
+            }
             let reason = if direct {
                 "Indexed file reference"
             } else if !file.path.is_empty() && (a.value == file.path || a.source == file.path) {

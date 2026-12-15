@@ -841,7 +841,87 @@ fn telegram_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
     })
 }
 
+// These records contain real private messages, unlike configuration/log markers.
+// Show validated content in the dedicated case view, but never derive a fallback
+// from a source path, title, value, provenance or unrecognized imported fields.
+// This projection is presentation-only: the case evidence remains available to
+// an authorized examiner, and no heuristic can identify every secret in prose.
+pub(crate) fn skype_classic_row(row: &ArtifactRecord) -> bool {
+    row.artifact_type == "chat.message"
+        && (row.parser_id == "org.martyrdom.chat.skype-classic"
+            || row.provenance["techniqueId"] == "org.martyrdom.chat.skype-classic"
+            || row.provenance["parser"] == "org.martyrdom.chat.skype-classic"
+            || row.details["attributes"]["service"] == "skype_classic")
+}
+
+fn skype_secret_like(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    ["password", "passwd", "secret", "token", "cookie", "bearer", "authorization",
+        "apikey", "api_key", "access_key", "private key", "private_key", "session",
+        "oauth", "jwt", "http://", "https://", "skype:", "-----begin", "ghp_", "gho_",
+        "xoxb-", "sk_live_"].iter().any(|word| lower.contains(word))
+        || lower.split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|part| part.starts_with("akia") && part.len() >= 20)
+        || value.split(|c: char| !c.is_ascii_alphanumeric() && c != '+' && c != '/' && c != '=')
+            .any(|part| part.len() >= 40 && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)))
+}
+
+fn skype_identity(value: &str) -> Option<&str> {
+    (!value.is_empty() && value.len() <= 256
+        && !value.chars().any(char::is_control) && !value.contains(['<', '>', '\\'])
+        && !skype_secret_like(value)).then_some(value)
+}
+
+fn skype_body(value: &str) -> Option<&str> {
+    (!value.is_empty() && value.len() <= 2048 && !value.contains(['<', '>', '&'])
+        && !value.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
+        && !skype_secret_like(value)).then_some(value)
+}
+
+struct SkypeFields<'a> {
+    id: &'a str,
+    author: &'a str,
+    conversation: &'a str,
+    body: &'a str,
+    timestamp: &'a str,
+}
+
+fn skype_fields(row: &ArtifactRecord) -> Option<SkypeFields<'_>> {
+    let attrs = &row.details["attributes"];
+    if attrs["service"] != "skype_classic" || attrs["schema_version"] != "1"
+        || attrs["snapshot_scope"] != "main_db_only_no_wal_or_sidecars"
+        || row.details["sensitivity"] != "private" {
+        return None;
+    }
+    let id = attrs["message_id"].as_str()?;
+    let number = id.parse::<i64>().ok().filter(|n| *n > 0)?;
+    if id != number.to_string() { return None; }
+    let raw = attrs["timestamp_raw"].as_str()?;
+    let seconds = raw.parse::<i64>().ok().filter(|n| (946684800..=4102444800).contains(n))?;
+    if raw != seconds.to_string() || attrs["timestamp_format"] != "unix_seconds" { return None; }
+    let expected = chrono::DateTime::<chrono::Utc>::from_timestamp(seconds, 0)?
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let timestamp = row.timestamp.as_deref().filter(|s| *s == expected)?;
+    let author = attrs["author"].as_str().and_then(skype_identity).unwrap_or("");
+    let conversation = attrs["conversation_id"].as_str().and_then(skype_identity).unwrap_or("");
+    let body = if attrs["content_format"] == "plain_text" {
+        attrs["body"].as_str().and_then(skype_body).unwrap_or("")
+    } else { "" };
+    Some(SkypeFields { id, author, conversation, body, timestamp })
+}
+
+fn skype_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    skype_classic_row(row).then(|| {
+        let fields = skype_fields(row);
+        ["Skype classic message (offline snapshot)", fields.as_ref().map_or("", |f| f.body),
+            "", fields.as_ref().map_or("", |f| f.timestamp)]
+    })
+}
+
 fn projected_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    if let Some(cells) = skype_cells(row) {
+        return Some(cells);
+    }
     if let Some(cells) = telegram_cells(row) {
         return Some(cells);
     }
@@ -1207,6 +1287,13 @@ fn macos_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
 }
 
 pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
+    if let Some(values) = skype_cells(row) {
+        return if mixed {
+            [&row.artifact_type, values[0], "", values[3]]
+        } else {
+            values
+        };
+    }
     if let Some(values) = telegram_cells(row) {
         return if mixed {
             [&row.artifact_type, values[0], "", ""]
@@ -1686,6 +1773,65 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
     } else {
         [item, second, third, last]
     }
+}
+
+#[test]
+fn skype_classic_message_projection_preserves_valid_private_evidence_without_raw_fallback() {
+    use serde_json::json;
+    let mut row = ArtifactRecord {
+        id: "PRIVATE-ARTIFACT-ID".into(), case_id: "PRIVATE-CASE-ID".into(),
+        data_source_id: "PRIVATE-DATA-SOURCE".into(), file_id: Some("PRIVATE-FILE-ID".into()),
+        artifact_type: "chat.message".into(),
+        title: "PRIVATE-TITLE".into(), value: "PRIVATE-FORGED-VALUE".into(),
+        source: "C:/Users/PRIVATE-PROFILE/AppData/Roaming/Skype/person/main.db".into(),
+        timestamp: Some("2024-01-01T00:00:00Z".into()),
+        domain: Some("PRIVATE-DOMAIN".into()),
+        parser_id: "org.martyrdom.chat.skype-classic".into(), parser_version: "PRIVATE-VERSION".into(),
+        provenance: json!({"source":"PRIVATE-SOURCE", "api_key":"PRIVATE-API-KEY", "record_path":"PRIVATE-LOCATOR"}),
+        details: json!({"sensitivity":"private", "attributes": {
+            "service":"skype_classic", "schema_version":"1", "message_id":"42",
+            "timestamp_raw":"1704067200", "timestamp_format":"unix_seconds",
+            "snapshot_scope":"main_db_only_no_wal_or_sidecars",
+            "author":"alice", "conversation_id":"group-9",
+            "body":"Meet at the café at seven.", "content_format":"plain_text",
+            "password":"PRIVATE-PASSWORD", "token":"PRIVATE-TOKEN", "unknown":"PRIVATE-UNKNOWN"
+        }, "private":"PRIVATE-DETAILS"}),
+    };
+    assert!(skype_classic_row(&row));
+    assert_eq!(cells(&row, false), ["Skype classic message (offline snapshot)",
+        "Meet at the café at seven.", "", "2024-01-01T00:00:00Z"]);
+    assert_eq!(cells(&row, true), ["chat.message", "Skype classic message (offline snapshot)",
+        "", "2024-01-01T00:00:00Z"]);
+    assert_eq!(table_title(&row), "Skype classic message (offline snapshot)");
+    assert_eq!(table_value(&row), "Meet at the café at seven.");
+    let summary = redacted_record(&row);
+    for good in ["Message ID: 42", "Author: alice", "Conversation: group-9",
+        "Meet at the café at seven.", "WAL, deleted rows and full conversation history were not assessed"] {
+        assert!(summary.contains(good), "missing legitimate private evidence: {good}");
+    }
+    for forbidden in ["PRIVATE", "password", "token", "unknown", "record_path", "source"] {
+        assert!(!summary.contains(forbidden), "unexpected private metadata: {forbidden}");
+    }
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        assert!(details(ui, &row, &mut RevealState::default()).is_none());
+        assert!(!source_line(ui, &row, true));
+    });
+    output.textures_delta.clear();
+
+    // Imported/corrupted metadata cannot be turned into an apparently valid
+    // message or timestamp. Its arbitrary title/value/provenance remain hidden.
+    row.timestamp = Some("PRIVATE-FORGED-UTC".into());
+    assert_eq!(cells(&row, false), ["Skype classic message (offline snapshot)", "", "", ""]);
+    assert!(!redacted_record(&row).contains("Meet at the café"));
+    row.timestamp = Some("2024-01-01T00:00:00Z".into());
+    row.details["attributes"]["body"] = json!("password=PRIVATE-CREDENTIAL");
+    assert_eq!(cells(&row, false)[1], "");
+    assert!(!redacted_record(&row).contains("PRIVATE"));
+    row.details["attributes"]["service"] = json!("PRIVATE-OTHER-SERVICE");
+    assert!(skype_classic_row(&row)); // parser identity alone still guards forged service.
+    assert_eq!(cells(&row, false), ["Skype classic message (offline snapshot)", "", "", ""]);
+    assert!(!redacted_record(&row).contains("PRIVATE"));
 }
 
 #[test]
@@ -2500,6 +2646,25 @@ fn redacted_json(value: &Value, context: SensitiveContext<'_>, path: &mut Vec<St
 }
 
 fn projected_summary(row: &ArtifactRecord) -> Option<Vec<String>> {
+    if skype_classic_row(row) {
+        let mut lines = vec![
+            "Legacy Skype message in an offline main.db snapshot; WAL, deleted rows and full conversation history were not assessed.".to_owned(),
+        ];
+        if let Some(fields) = skype_fields(row) {
+            lines.push(format!("Message ID: {}", fields.id));
+            lines.push(format!("UTC timestamp: {}", fields.timestamp));
+            if !fields.author.is_empty() { lines.push(format!("Author: {}", fields.author)); }
+            if !fields.conversation.is_empty() { lines.push(format!("Conversation: {}", fields.conversation)); }
+            if !fields.body.is_empty() {
+                lines.push(format!("Message body (private evidence): {}", fields.body));
+            } else {
+                lines.push("Message body unavailable or omitted from this snapshot.".to_owned());
+            }
+        } else {
+            lines.push("Unverified message metadata; private fields hidden.".to_owned());
+        }
+        return Some(lines);
+    }
     if let Some([event, clock, _, _]) = telegram_cells(row) {
         let mut lines = vec![
             format!("{event}; lifecycle log marker only, not proof of a complete chat, login or session."),
@@ -2623,7 +2788,8 @@ pub fn source_line(ui: &mut egui::Ui, row: &ArtifactRecord, can_open: bool) -> b
     // paths; do not put them in hover text even when a file link exists.
     if matches!(row.artifact_type.as_str(),
         "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder"
-            | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle") {
+            | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle")
+        || skype_classic_row(row) {
         return false;
     }
     let source = inspector_path(&row.source);
