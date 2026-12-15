@@ -7334,7 +7334,11 @@ impl Desktop {
                                     artifact.id.clone(),
                                     artifact.artifact_type.clone(),
                                     artifact_display::table_title(artifact).to_owned(),
-                                    artifact.source.clone(),
+                                    if artifact_display::skype_classic_row(artifact) {
+                                        "[source path hidden]".to_owned()
+                                    } else {
+                                        artifact.source.clone()
+                                    },
                                 )
                             })
                             .collect::<Vec<_>>();
