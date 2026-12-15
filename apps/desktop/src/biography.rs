@@ -277,6 +277,7 @@ mod tests {
             "security.keepass2_recent_vault", "security.keepassxc_recent_vault",
             "cloud.dropbox_sync_root", "cloud.dropbox_sync_event",
             "app.teams_desktop_config", "chat.telegram_log_lifecycle",
+            "app.filezilla_server_config",
         ] {
             let artifact = forged_restricted_artifact(kind);
             for direct in [true, false] {
@@ -300,6 +301,27 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn filezilla_biography_link_uses_static_setting_title_not_endpoint_or_forged_time() {
+        let mut row = forged_restricted_artifact("app.filezilla_server_config");
+        row.details["attributes"]["host"] = json!("PRIVATE-ENDPOINT");
+        row.details["attributes"]["port"] = json!(22);
+        row.details["attributes"]["password"] = json!("PRIVATE-PASSWORD");
+        row.details["attributes"]["source_kind"] = json!("site_manager");
+        row.details["attributes"]["assessment"] = json!("PRIVATE-FORGED-SUCCESS");
+        for direct in [true, false] {
+            let reason = if direct { "Indexed file reference" } else { "Path match only" };
+            let link = artifact_link(&row, reason, direct);
+            assert_eq!(link.time, None);
+            assert_eq!(link.record.as_deref(), Some(RESTRICTED_ARTIFACT_RECORD));
+            assert_eq!(link.label, "app.filezilla_server_config · FileZilla saved server setting");
+            let shown = format!("{}\n{}\n{}", link.label, link.reference, link.record.unwrap());
+            for private in ["PRIVATE", "/Users/person/", "+09:30", "2026-04-03"] {
+                assert!(!shown.contains(private), "FileZilla link exposed {private}");
+            }
+        }
+    }
+
     #[test]
     fn skype_classic_links_hide_body_profile_ids_and_forged_time() {
         let mut row = forged_restricted_artifact("chat.message");
@@ -394,6 +416,7 @@ fn restricted_artifact_title(kind: &str) -> Option<&'static str> {
         "cloud.dropbox_sync_root" => Some("Dropbox sync root"),
         "cloud.dropbox_sync_event" => Some("Dropbox sync event"),
         "app.teams_desktop_config" => Some("Classic Teams desktop settings"),
+        "app.filezilla_server_config" => Some("FileZilla saved server setting"),
         "chat.telegram_log_lifecycle" => Some("Telegram log lifecycle"),
         _ => None,
     }
@@ -494,10 +517,11 @@ pub fn run(core: &NativeCore, req: &Request) -> Result<History> {
             history.scanned[0] += 1;
             let direct =
                 a.file_id.as_ref() == Some(&file.id) && a.data_source_id == file.data_source_id;
-            // A private message's arbitrary body, source and imported extra
-            // fields are not trustworthy file-correlation claims. Keep only
-            // the coordinator's direct file ID relationship for Skype rows.
-            if !direct && super::artifact_display::skype_classic_row(&a) {
+            // Private Skype messages and FileZilla settings carry arbitrary
+            // source paths and imported fields, not file-correlation claims.
+            // Only the coordinator's direct file ID relationship is trusted.
+            if !direct && (super::artifact_display::skype_classic_row(&a)
+                || super::artifact_display::filezilla_client_row(&a)) {
                 continue;
             }
             let reason = if direct {

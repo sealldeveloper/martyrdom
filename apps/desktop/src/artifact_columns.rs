@@ -56,7 +56,8 @@ impl Field {
         // timestamp forged onto an un-zoned log or configuration-only record.
         if matches!(row.artifact_type.as_str(),
             "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder"
-                | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle")
+                | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle"
+                | "app.filezilla_server_config")
             || artifact_display::skype_classic_row(row) {
             match self {
                 Source | Domain | Parser | Version | DataSource | File | Id => return "",
@@ -129,7 +130,8 @@ impl Layout {
         ui.strong("Columns");
         for field in DEFAULTS.into_iter().chain(METADATA) {
             if matches!(kind, "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder"
-                | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle")
+                | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle"
+                | "app.filezilla_server_config")
                 && matches!(field, Source | Domain | Parser | Version | DataSource | File | Id | Timestamp)
             {
                 continue;
@@ -463,6 +465,37 @@ mod tests {
             }
             for field in [Display(0), Display(1), Display(2), Display(3)] {
                 assert!(!field.value(&row, &cells).contains("PRIVATE"));
+            }
+        }
+    }
+
+    #[test]
+    fn filezilla_custom_columns_cannot_reveal_endpoint_path_or_forged_time() {
+        let row = ArtifactRecord {
+            id: "PRIVATE-ARTIFACT-ID".into(), case_id: "PRIVATE-CASE".into(),
+            data_source_id: "PRIVATE-SOURCE-ID".into(), file_id: Some("PRIVATE-FILE".into()),
+            artifact_type: "app.filezilla_server_config".into(),
+            title: "PRIVATE-TITLE".into(), value: "PRIVATE-PASSWORD".into(),
+            source: "C:/Users/PRIVATE-USER/AppData/Roaming/FileZilla/sitemanager.xml".into(),
+            timestamp: Some("PRIVATE-FORGED-TIMESTAMP".into()),
+            domain: Some("PRIVATE-DOMAIN".into()),
+            parser_id: "PRIVATE-PARSER-ID".into(), parser_version: "PRIVATE-VERSION".into(),
+            provenance: serde_json::json!({"source":"PRIVATE-PROVENANCE"}),
+            details: serde_json::json!({"attributes":{"source_kind":"site_manager",
+                "protocol":"sftp", "host":"private.example.test", "port":22,
+                "username":"PRIVATE-USER", "pass":"PRIVATE-PASSWORD"}}),
+        };
+        for mixed in [false, true] {
+            let cells = artifact_display::cells(&row, mixed);
+            assert_eq!(Title.value(&row, &cells), "FileZilla saved server setting");
+            assert_eq!(Value.value(&row, &cells), "Site manager entry");
+            assert_eq!(Type.value(&row, &cells), "app.filezilla_server_config");
+            for field in [Source, Domain, Parser, Version, DataSource, File, Id, Timestamp] {
+                assert_eq!(field.value(&row, &cells), "", "{field:?} mixed={mixed}");
+            }
+            for field in [Display(0), Display(1), Display(2), Display(3)] {
+                assert!(!field.value(&row, &cells).contains("PRIVATE"));
+                assert!(!field.value(&row, &cells).contains("private.example.test"));
             }
         }
     }

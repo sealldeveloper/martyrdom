@@ -784,6 +784,35 @@ fn syncthing_cells(row: &ArtifactRecord) -> Option<[&'static str; 4]> {
     })
 }
 
+// FileZilla saved/recent server declarations are not connection events. The
+// endpoint and source profile are sensitive; never project a title, source,
+// host, port, provenance, imported unknown attribute or raw XML field. These
+// fixed labels can be shown safely even for malformed/forged imported rows.
+pub(crate) fn filezilla_client_row(row: &ArtifactRecord) -> bool {
+    row.artifact_type == "app.filezilla_server_config"
+}
+
+fn filezilla_cells(row: &ArtifactRecord) -> Option<[&'static str; 4]> {
+    filezilla_client_row(row).then(|| {
+        let kind = match row.details["attributes"]["source_kind"].as_str() {
+            Some("site_manager") => "Site manager entry",
+            Some("recent_servers") => "Recent server entry",
+            _ => "Entry source not verified",
+        };
+        let protocol = match row.details["attributes"]["protocol"].as_str() {
+            Some("ftp") => "FTP setting",
+            Some("sftp") => "SFTP setting",
+            Some("http") => "HTTP setting",
+            Some("ftps") => "FTPS setting",
+            Some("ftpes") => "FTPES setting",
+            Some("https") => "HTTPS setting",
+            Some("insecure_ftp") => "Insecure FTP setting",
+            _ => "Protocol not verified",
+        };
+        ["FileZilla saved server setting", kind, protocol, "Endpoint hidden"]
+    })
+}
+
 // A KeePass 2 MRU entry is a historical path reference, not a database read.
 // Never display even a purportedly benign field from imported/forged JSON:
 // vault paths and unexpected attributes can carry passwords or usernames.
@@ -919,6 +948,9 @@ fn skype_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
 }
 
 fn projected_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    if let Some(cells) = filezilla_cells(row) {
+        return Some(cells);
+    }
     if let Some(cells) = skype_cells(row) {
         return Some(cells);
     }
@@ -1033,6 +1065,7 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
         "app.slack_installation" => schema("Application", "Version", "Platform", "Source"),
         "app.slack_workspace" => schema("Workspace", "Domain", "Team ID", "Source"),
         "app.signal_profile" => schema("Application", "Key fields", "Assessment", "Source"),
+        "app.filezilla_server_config" => schema("Evidence", "Saved in", "Protocol", "Endpoint"),
         "app.teams_desktop_config" => [
             ("Application", ""),
             ("Assessment", ""),
@@ -1287,6 +1320,13 @@ fn macos_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
 }
 
 pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
+    if let Some(values) = filezilla_cells(row) {
+        return if mixed {
+            [&row.artifact_type, values[0], "", ""]
+        } else {
+            values
+        };
+    }
     if let Some(values) = skype_cells(row) {
         return if mixed {
             [&row.artifact_type, values[0], "", values[3]]
@@ -1898,6 +1938,57 @@ fn telegram_lifecycle_projection_is_unzoned_and_never_falls_back_to_private_log_
         assert!(!source_line(ui, &row, true));
     });
     output.textures_delta.clear();
+}
+
+#[test]
+fn filezilla_saved_server_is_configuration_not_connection_and_hides_endpoint() {
+    use serde_json::json;
+    assert_eq!(columns("app.filezilla_server_config"),
+        schema("Evidence", "Saved in", "Protocol", "Endpoint"));
+    let mut row = ArtifactRecord {
+        id: "PRIVATE-ARTIFACT-ID".into(), case_id: "PRIVATE-CASE".into(),
+        data_source_id: "PRIVATE-SOURCE-ID".into(), file_id: Some("PRIVATE-FILE-ID".into()),
+        artifact_type: "app.filezilla_server_config".into(),
+        title: "PRIVATE-TITLE".into(), value: "PRIVATE-PASSWORD".into(),
+        source: "C:/Users/PRIVATE-USER/AppData/Roaming/FileZilla/sitemanager.xml".into(),
+        timestamp: Some("PRIVATE-FORGED-TIME".into()), domain: Some("PRIVATE-DOMAIN".into()),
+        parser_id: "PRIVATE-PARSER-ID".into(), parser_version: "PRIVATE-VERSION".into(),
+        provenance: json!({"source":"PRIVATE-PROVENANCE", "secret":"PRIVATE-TOKEN"}),
+        details: json!({"sensitivity":"sensitive", "attributes": {
+            "application":"filezilla_client", "assessment":"successful_transfer_PRIVATE-LIE",
+            "source_kind":"site_manager", "protocol":"sftp", "host":"private.example.test",
+            "port":22, "username":"PRIVATE-USERNAME", "password":"PRIVATE-PASSWORD",
+            "api_key":"PRIVATE-API-KEY", "unexpected":{"raw":"PRIVATE-RAW"}
+        }, "unexpected":"PRIVATE-DETAILS"}),
+    };
+    assert!(filezilla_client_row(&row));
+    assert_eq!(cells(&row, false), ["FileZilla saved server setting",
+        "Site manager entry", "SFTP setting", "Endpoint hidden"]);
+    assert_eq!(cells(&row, true), ["app.filezilla_server_config",
+        "FileZilla saved server setting", "", ""]);
+    assert_eq!(table_title(&row), "FileZilla saved server setting");
+    assert_eq!(table_value(&row), "Site manager entry");
+    let summary = projected_summary(&row).unwrap().join("\n");
+    assert!(summary.contains("does not prove a connection"));
+    for shown in [summary, redacted_record(&row)] {
+        for forbidden in ["PRIVATE", "private.example.test", "port", "host", "api_key",
+            "successful_transfer", "unexpected", "sitemanager.xml"] {
+            assert!(!shown.contains(forbidden), "projection leaked {forbidden}: {shown}");
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        assert!(details(ui, &row, &mut RevealState::default()).is_none());
+        assert!(!source_line(ui, &row, true));
+    });
+    output.textures_delta.clear();
+    row.details = json!({"attributes":{"source_kind":"PRIVATE-FAKE-SOURCE",
+        "protocol":"sftp PRIVATE-CREDENTIAL", "host":"PRIVATE-FAKE-HOST"}});
+    assert_eq!(cells(&row, false), ["FileZilla saved server setting",
+        "Entry source not verified", "Protocol not verified", "Endpoint hidden"]);
+    assert!(!redacted_record(&row).contains("PRIVATE"));
+    row.details = json!({"attributes":{"source_kind":"recent_servers", "protocol":"ftpes"}});
+    assert_eq!(cells(&row, false)[1..3], ["Recent server entry", "FTPES setting"]);
 }
 
 #[test]
@@ -2646,6 +2737,14 @@ fn redacted_json(value: &Value, context: SensitiveContext<'_>, path: &mut Vec<St
 }
 
 fn projected_summary(row: &ArtifactRecord) -> Option<Vec<String>> {
+    if let Some([_, kind, protocol, _]) = filezilla_cells(row) {
+        return Some(vec![
+            "FileZilla saved server setting found offline; this does not prove a connection, sign-in, transfer or server availability.".to_owned(),
+            format!("Saved in: {kind}"),
+            format!("Protocol: {protocol}"),
+            "Endpoint, profile path, usernames, credentials and unknown fields hidden in this view.".to_owned(),
+        ]);
+    }
     if skype_classic_row(row) {
         let mut lines = vec![
             "Legacy Skype message in an offline main.db snapshot; WAL, deleted rows and full conversation history were not assessed.".to_owned(),
@@ -2788,7 +2887,8 @@ pub fn source_line(ui: &mut egui::Ui, row: &ArtifactRecord, can_open: bool) -> b
     // paths; do not put them in hover text even when a file link exists.
     if matches!(row.artifact_type.as_str(),
         "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder"
-            | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle")
+            | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle"
+            | "app.filezilla_server_config")
         || skype_classic_row(row) {
         return false;
     }
