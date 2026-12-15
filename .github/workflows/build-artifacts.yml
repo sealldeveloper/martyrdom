@@ -7,7 +7,7 @@ on:
         required: false
         default: ''
       build_matrix:
-        description: 'Native build matrix (JSON array)'
+        description: 'Native matrix JSON; default is all six, partial selections are diagnostics only'
         required: true
         default: '[{"platform":"linux","arch":"x86_64","runner":"ubuntu-24.04"},{"platform":"linux","arch":"aarch64","runner":"ubuntu-24.04-arm"},{"platform":"windows","arch":"x86_64","runner":"windows-2025"},{"platform":"windows","arch":"aarch64","runner":"windows-11-arm"},{"platform":"macos","arch":"x86_64","runner":"macos-15-intel"},{"platform":"macos","arch":"aarch64","runner":"macos-26"}]'
 permissions:
@@ -48,6 +48,10 @@ jobs:
         with:
           python-version: '3.12'
           architecture: ${{ matrix.arch == 'aarch64' && 'arm64' || 'x64' }}
+      - name: Validate and report native matrix coverage
+        env:
+          BUILD_MATRIX_JSON: ${{ inputs.build_matrix }}
+        run: python apps/desktop/scripts/check_build_matrix.py
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rust-src

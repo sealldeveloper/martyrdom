@@ -7,6 +7,7 @@ import argparse
 import datetime as dt
 import json
 from pathlib import Path
+import re
 import shutil
 import subprocess
 import tarfile
@@ -61,6 +62,28 @@ def make_deb(bundle: Path, output: Path, version: str, arch: str, packaging: Pat
         run("dpkg-deb", "--info", output)
 
 
+def bundled_sonames(bundle: Path) -> set[str]:
+    """Identify only private ELF libraries; retain system ABI requirements."""
+    sonames = set()
+    for path in sorted(bundle.rglob("*")):
+        if path.is_symlink() or not path.is_file() or not re.search(r"\.so(?:\.[0-9]+)*$", path.name):
+            continue
+        with path.open("rb") as stream:
+            if stream.read(4) != b"\x7fELF":
+                continue
+        # Some wheel libraries omit DT_SONAME but sibling extensions still
+        # reference their filename through DT_NEEDED (vmm.so/leechcore.so).
+        if not re.fullmatch(r"[A-Za-z0-9_.+-]+", path.name):
+            raise ValueError(f"Unsupported bundled library filename: {path.name!r}")
+        sonames.add(path.name)
+        dynamic = subprocess.check_output(["readelf", "--dynamic", "--wide", str(path)], text=True)
+        for name in re.findall(r"\(SONAME\)[^\n]*\[([^\]\n]+)\]", dynamic):
+            if not re.fullmatch(r"[A-Za-z0-9_.+-]+", name):
+                raise ValueError(f"Unsupported bundled library SONAME: {name!r}")
+            sonames.add(name)
+    return sonames
+
+
 def make_rpm(bundle: Path, output: Path, version: str, arch: str, packaging: Path) -> None:
     with tempfile.TemporaryDirectory(prefix="martyrdom-rpm-") as temporary:
         top = Path(temporary)
@@ -72,14 +95,33 @@ def make_rpm(bundle: Path, output: Path, version: str, arch: str, packaging: Pat
         with tarfile.open(source, "w:gz") as archive:
             for child in sorted(payload.iterdir()):
                 archive.add(child, arcname=child.name, recursive=True)
+        private_libraries = bundled_sonames(bundle)
+        preamble = "%global debug_package %{nil}\n"
+        if private_libraries:
+            # RPM expands backslash escapes in %global values. POSIX character
+            # classes survive macro expansion without corrupting the regex.
+            escaped = [name.replace(".", "[.]").replace("+", "[+]") for name in sorted(private_libraries)]
+            expression = "^(" + "|".join(escaped) + ")([(].*)?$"
+            preamble += f"%global __requires_exclude {expression}\n"
+        # These windowing/audio libraries can be loaded dynamically rather than
+        # appearing in DT_NEEDED. Automatic ELF dependency generation below
+        # additionally captures exact glibc/libstdc++/OpenSSL symbol versions.
+        runtime_requires = [
+            "/bin/sh", "libasound.so.2()(64bit)", "libdbus-1.so.3()(64bit)",
+            "libEGL.so.1()(64bit)", "libGL.so.1()(64bit)", "libgtk-3.so.0()(64bit)",
+            "libwayland-client.so.0()(64bit)", "libwayland-cursor.so.0()(64bit)",
+            "libwayland-egl.so.1()(64bit)", "libX11.so.6()(64bit)", "libxkbcommon.so.0()(64bit)",
+        ]
+        if (bundle / "bin/memory/snapshot.py").is_file():
+            runtime_requires.append("python3")
         spec = top / "SPECS/martyrdom.spec"
         spec.write_text(
-            "%global debug_package %{nil}\n"
-            "Name: martyrdom\n"
+            preamble + "Name: martyrdom\n"
             f"Version: {version}\nRelease: 1%{{?dist}}\n"
             "Summary: Native forensic analysis workbench\nLicense: Apache-2.0\n"
             "Source0: martyrdom-payload.tar.gz\n"
-            "AutoReqProv: no\n"
+            "AutoProv: no\n"
+            f"Requires: {', '.join(runtime_requires)}\n"
             "%description\nMartyrdom indexes and analyses forensic evidence using isolated workers.\n"
             "%prep\n%setup -q -c -T\ntar -xzf %{SOURCE0}\n"
             "%build\n"
@@ -96,6 +138,14 @@ def make_rpm(bundle: Path, output: Path, version: str, arch: str, packaging: Pat
             raise RuntimeError(f"expected one RPM, found {len(built)}")
         shutil.copy2(built[0], output)
         run("rpm", "-qip", output)
+        requirements = subprocess.check_output(["rpm", "-qp", "--requires", str(output)], text=True).splitlines()
+        if not any(requirement.startswith("libc.so.6(") for requirement in requirements):
+            raise RuntimeError("RPM ELF runtime dependency generation did not produce glibc ABI requirements")
+        provides = subprocess.check_output(["rpm", "-qp", "--provides", str(output)], text=True).splitlines()
+        for name in private_libraries:
+            if any(value == name or value.startswith(name + "(") for value in requirements + provides):
+                raise RuntimeError(f"Private library leaked into global RPM dependencies/provides: {name}")
+        print("RPM runtime dependencies:\n" + "\n".join(requirements))
 
 
 def make_flatpak(bundle: Path, output: Path, version: str, arch: str, packaging: Path) -> None:

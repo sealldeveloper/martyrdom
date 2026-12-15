@@ -2,16 +2,19 @@
 import argparse
 import json
 from pathlib import Path
+import platform
 import sys
 import tarfile
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import package_native_release as packaging
+import ci_package
 
 
 def stage(archive: Path, output: Path, arch: str) -> dict:
     if output.name != 'Martyrdom' or output.exists() or output.is_symlink():
         raise ValueError('Bundle output must be a new Martyrdom directory')
+    output = output.absolute()
     with tarfile.open(archive, 'r:gz') as stream:
         members = stream.getmembers()
         if not members or len(members) > 10000:
@@ -32,22 +35,27 @@ def stage(archive: Path, output: Path, arch: str) -> dict:
     gui = binary_dir / packaging.GUI_NAME
     if packaging.native_arch(gui, 'linux') != arch:
         raise ValueError('GUI architecture does not match the requested target')
-    count = 0
-    for manifest in catalog.glob('*/technique.json'):
-        data = json.loads(manifest.read_text(encoding='utf-8'))
-        programs = data.get('executable')
-        if not isinstance(programs, list) or len(programs) != 1:
-            raise ValueError('Unexpected worker executable declaration')
-        name = programs[0]
-        if not isinstance(name, str) or Path(name).name != name or '\\' in name:
-            raise ValueError('Worker must be a portable basename')
-        worker = binary_dir / name
+    # Reuse the normal release preflight, not a weaker count-only manifest check.
+    entries = packaging.collect(catalog, binary_dir, 'linux', packaging.EXPECTED_WORKERS)
+    for _, worker, name, _ in entries:
         if packaging.native_arch(worker, 'linux') != arch:
             raise ValueError(f'Worker architecture does not match: {name}')
-        count += 1
-    if count != packaging.EXPECTED_WORKERS:
-        raise ValueError(f'Expected {packaging.EXPECTED_WORKERS} workers, got {count}')
-    return {'native_archive_verified': True, 'architecture': arch, 'worker_count': count}
+    report = packaging.auditor.audit(gui, catalog, binary_dir, 'linux', output)
+    if not report['resource_audit_passed'] or report['counts'].get('catalogued') != packaging.EXPECTED_WORKERS:
+        raise ValueError('Restaged resource audit failed: ' + '; '.join(report['blockers']))
+    cpu = platform.machine().lower()
+    host_arch = {'amd64': 'x86_64', 'arm64': 'aarch64'}.get(cpu, cpu)
+    if not sys.platform.startswith('linux') or host_arch != arch:
+        raise ValueError('Backend runtime verification requires a matching native Linux host')
+    # A prior successful build is not a substitute for exercising what was
+    # actually downloaded and restaged on this packaging runner.
+    ci_package.verify_bitlocker_runtime(binary_dir)
+    ci_package.verify_volatility(binary_dir, 'linux')
+    return {
+        'native_archive_verified': True, 'resource_audit_passed': True,
+        'runtime_capabilities_verified': True, 'architecture': arch,
+        'worker_count': len(entries),
+    }
 
 
 if __name__ == '__main__':

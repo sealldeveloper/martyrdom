@@ -61,5 +61,76 @@ class FlatpakTests(unittest.TestCase):
                 self.assertEqual(calls[4][0][-1], f'app/{packaging.APP_ID}/{arch}/stable')
 
 
+class RpmDependencyTests(unittest.TestCase):
+    def test_private_soname_scan_is_limited_to_elf_libraries(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            library = root / 'libprivate.so.1'
+            library.write_bytes(b'\x7fELF' + bytes(64))
+            (root / 'notes.so').write_text('not an ELF library')
+            with patch.object(packaging.subprocess, 'check_output', return_value=' (SONAME) Library soname: [libprivate.so.1]\n') as probe:
+                self.assertEqual(packaging.bundled_sonames(root), {'libprivate.so.1'})
+            self.assertEqual(probe.call_count, 1)
+
+    def test_library_without_soname_is_private_by_filename(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'vmm.so').write_bytes(b'\x7fELF' + bytes(64))
+            with patch.object(packaging.subprocess, 'check_output', return_value=' (NEEDED) Shared library: [leechcore.so]\n'):
+                self.assertEqual(packaging.bundled_sonames(root), {'vmm.so'})
+
+    def test_unsafe_soname_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'libprivate.so').write_bytes(b'\x7fELF' + bytes(64))
+            with patch.object(packaging.subprocess, 'check_output', return_value=' (SONAME) Library soname: [../../escape]\n'):
+                with self.assertRaises(ValueError):
+                    packaging.bundled_sonames(root)
+
+    def make_fixture_rpm(self, requirements, provides):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            bundle = root / 'Martyrdom'
+            bundle.mkdir()
+
+            def fake_run(*args, **kwargs):
+                if args[0] == 'rpmbuild':
+                    spec = Path(args[-1])
+                    text = spec.read_text()
+                    self.assertIn('AutoProv: no', text)
+                    self.assertNotIn('AutoReqProv: no', text)
+                    self.assertIn('__requires_exclude', text)
+                    expression = next(line for line in text.splitlines() if line.startswith('%global __requires_exclude ')).split(' ', 2)[2]
+                    self.assertNotIn(chr(92), expression)
+                    self.assertIsNotNone(packaging.re.fullmatch(expression, 'libprivate.so.1()(64bit)'))
+                    self.assertIsNone(packaging.re.fullmatch(expression, 'libcrypto.so.3()(64bit)'))
+                    self.assertIn('libEGL.so.1()(64bit)', text)
+                    rpm = spec.parent.parent / 'RPMS/x86_64/martyrdom.rpm'
+                    rpm.parent.mkdir(parents=True)
+                    rpm.write_bytes(b'fixture rpm')
+
+            def query(command, **kwargs):
+                return requirements if '--requires' in command else provides
+
+            with patch.object(packaging, 'bundled_sonames', return_value={'libprivate.so.1'}), \
+                    patch.object(packaging, 'run', side_effect=fake_run), \
+                    patch.object(packaging.subprocess, 'check_output', side_effect=query):
+                packaging.make_rpm(bundle, root / 'out.rpm', '1.0.0', 'x86_64', Path(__file__).parent)
+
+    def test_rpm_keeps_system_abi_requirements_and_no_private_provides(self):
+        self.make_fixture_rpm('libc.so.6(GLIBC_2.34)(64bit)\n', 'martyrdom = 1.0.0\n')
+
+    def test_missing_abi_generation_fails_closed(self):
+        with self.assertRaisesRegex(RuntimeError, 'glibc ABI'):
+            self.make_fixture_rpm('/bin/sh\n', 'martyrdom = 1.0.0\n')
+
+    def test_private_dependencies_or_provides_fail_closed(self):
+        libc = 'libc.so.6(GLIBC_2.34)(64bit)\n'
+        private = 'libprivate.so.1()(64bit)\n'
+        for requirements, provides in ((libc + private, ''), (libc, private)):
+            with self.subTest(requirements=requirements, provides=provides), self.assertRaisesRegex(RuntimeError, 'Private library'):
+                self.make_fixture_rpm(requirements, provides)
+
+
 if __name__ == '__main__':
     unittest.main()
