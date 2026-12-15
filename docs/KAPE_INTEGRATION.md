@@ -7,7 +7,9 @@ A target chooses files to *collect*; a module supplies command lines for an
 **external executable**, which is not included in that repository. Martyrdom
 techniques require implemented, tested parsers and typed outputs. Treating a
 KAPE filename selector or an external command as a working Martyrdom technique
-would be misleading and, for some modules, unsafe.
+would be misleading and, for some modules, unsafe. See
+[KAPE app parser roadmap](KAPE_APP_ROADMAP.md) for reviewed chat, password
+manager and drive-sync artifacts and their deliberately partial coverage.
 
 ## Phases
 
