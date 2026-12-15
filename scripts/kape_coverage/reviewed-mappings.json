@@ -41,6 +41,14 @@
       "evidence": "keepassxc-state reads bounded default-profile KeePassXC INI files, emits a validated LastActiveDatabase path reference from local state and allowlisted recent-vault settings. It does not open vaults, read passwords or keyfiles, parse unverified Qt QStringList values, or prove a referenced vault exists. Windows reader compilation and runtime remain unverified on native Windows."
     },
     {
+      "definition": "Targets/Apps/OneDrive_Metadata.tkape",
+      "definition_sha256": "59b7d8742235875fbbc57d633339f46c8a82447015200e43f5f17777e406bc35",
+      "technique_id": "org.martyrdom.cloud.onedrive-odl",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom OneDrive ODL source and pinned fixture audit",
+      "evidence": "onedrive-odl parses only bounded Windows OneDrive logs/Personal|Business1|Common .odl/.odlgz structural timestamp and code-location records; a hash-pinned 2022 Plaso fixture yielded 3038 records. It does not parse parameters, keystores, current client versions, synced files, or complete sync history and does not prove a successful sync. Native Windows execution remains unverified."
+    },
+    {
       "definition": "Targets/Apps/MicrosoftTeams.tkape",
       "definition_sha256": "779d44c2e2af5a1679b31f213bd4cccef11fda3bb86087428d18296aba3aea5d",
       "technique_id": "org.martyrdom.chat.teams-desktop-config",

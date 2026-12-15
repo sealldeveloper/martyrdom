@@ -31,8 +31,8 @@ completion state.
 
 ## Acquisition mapping and security limits
 
-Pinned [`EricZimmerman/KapeFiles` `Targets/Apps/OneDrive_Metadata.tkape`](https://github.com/EricZimmerman/KapeFiles/blob/9701d67341d390d124e73d36d203b38b0e919983/Targets/Apps/OneDrive_Metadata.tkape)
-at revision `9701d67341d390d124e73d36d203b38b0e919983` has SHA-256
+Pinned [`EricZimmerman/KapeFiles` `Targets/Apps/OneDrive_Metadata.tkape`](https://github.com/EricZimmerman/KapeFiles/blob/454c95aa23cff83f8a568589a6207b53e3b55f8b/Targets/Apps/OneDrive_Metadata.tkape)
+at the catalog's pinned revision `454c95aa23cff83f8a568589a6207b53e3b55f8b` has SHA-256
 `59b7d8742235875fbbc57d633339f46c8a82447015200e43f5f17777e406bc35`.
 Its recursive `C:\\Users\\%user%\\AppData\\Local\\Microsoft\\OneDrive\\` target is a
 **broad acquisition recipe**, not parser coverage. This manifest only
