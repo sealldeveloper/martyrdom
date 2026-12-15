@@ -768,8 +768,27 @@ fn onedrive_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
     })
 }
 
+// Folder ID, label and path can identify people and locations. Never derive
+// display text from those fields, even if an imported record forges a benign
+// assessment or supplies new attributes. Only a known worker mode is shown.
+fn syncthing_cells(row: &ArtifactRecord) -> Option<[&'static str; 4]> {
+    (row.artifact_type == "cloud.syncthing_configured_folder").then(|| {
+        let mode = match row.details["attributes"]["folder_type"].as_str() {
+            Some("sendreceive") => "Send & receive",
+            Some("sendonly") => "Send only",
+            Some("receiveonly") => "Receive only",
+            Some("receiveencrypted") => "Receive encrypted",
+            _ => "Mode not specified",
+        };
+        ["Syncthing folder declaration", mode, "Configuration only", "Private fields hidden"]
+    })
+}
+
 fn projected_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
     if let Some(cells) = onedrive_cells(row) {
+        return Some(cells);
+    }
+    if let Some(cells) = syncthing_cells(row) {
         return Some(cells);
     }
     let source = row.source.as_str();
@@ -878,6 +897,7 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
             ("Electron runtime", ""),
         ],
         "cloud.onedrive_odl_record" => schema("Evidence", "Code file", "Code function", "Timestamp"),
+        "cloud.syncthing_configured_folder" => schema("Evidence", "Folder mode", "Assessment", "Private fields"),
         "cloud.dropbox_sync_root" => schema("Local sync folder", "Account type", "Assessment", "Source"),
         "cloud.dropbox_sync_event" => schema("Local path", "Event", "Direction", "Time"),
         "app.log_event" => schema("Application", "Event", "Level", "Time"),
@@ -1122,6 +1142,13 @@ fn macos_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
 }
 
 pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
+    if let Some(values) = syncthing_cells(row) {
+        return if mixed {
+            [&row.artifact_type, values[0], "", ""]
+        } else {
+            values
+        };
+    }
     if let Some(values) = onedrive_cells(row) {
         return if mixed {
             [&row.artifact_type, values[0], "", values[3]]
@@ -1580,6 +1607,61 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
     } else {
         [item, second, third, last]
     }
+}
+
+#[test]
+fn syncthing_folder_projection_never_displays_private_fields_or_raw_fallback() {
+    use serde_json::json;
+    assert_eq!(columns("cloud.syncthing_configured_folder"),
+        schema("Evidence", "Folder mode", "Assessment", "Private fields"));
+    let mut row = ArtifactRecord {
+        id: "PRIVATE-ARTIFACT-ID".into(), case_id: "PRIVATE-CASE".into(),
+        data_source_id: "PRIVATE-DATA-SOURCE".into(), file_id: Some("PRIVATE-FILE".into()),
+        artifact_type: "cloud.syncthing_configured_folder".into(),
+        title: "PRIVATE-TITLE".into(), value: "PRIVATE-VALUE".into(),
+        source: "C:/Users/PRIVATE-USERNAME/AppData/Local/Syncthing/config.xml".into(),
+        timestamp: Some("PRIVATE-FORGED-TIME".into()), domain: Some("PRIVATE-DOMAIN".into()),
+        parser_id: "PRIVATE-PARSER".into(), parser_version: "PRIVATE-VERSION".into(),
+        provenance: json!({"source":"PRIVATE-PROVENANCE", "record_index":"PRIVATE-RECORD",
+            "peer_id":"PRIVATE-PEER-ID"}),
+        details: json!({"attributes": {
+            "application":"PRIVATE-FORGED-APP",
+            "assessment":"synced_and_exfiltrated_PRIVATE",
+            "folder_id":"PRIVATE-FOLDER-ID", "label":"PRIVATE-LABEL",
+            "folder_path":"C:/Users/PRIVATE-USERNAME/Documents",
+            "folder_type":"sendonly", "api_key":"PRIVATE-API-KEY",
+            "peer_ids":["PRIVATE-PEER-ID"], "unexpected":"PRIVATE-PARAMS"
+        }, "unexpected":"PRIVATE-DETAILS"}),
+    };
+    assert_eq!(cells(&row, false), ["Syncthing folder declaration", "Send only",
+        "Configuration only", "Private fields hidden"]);
+    assert_eq!(cells(&row, true), ["cloud.syncthing_configured_folder",
+        "Syncthing folder declaration", "", ""]);
+    assert_eq!(table_title(&row), "Syncthing folder declaration");
+    assert_eq!(table_value(&row), "Send only");
+    let summary = projected_summary(&row).unwrap().join("\n");
+    assert!(summary.contains("not proof of completed sync"));
+    assert!(summary.contains("Folder mode: Send only"));
+    let raw = redacted_record(&row);
+    for forbidden in ["PRIVATE", "peer_ids", "api_key", "unexpected", "folder_path",
+        "synced_and_exfiltrated"] {
+        assert!(!summary.contains(forbidden), "summary included {forbidden}");
+        assert!(!raw.contains(forbidden), "raw record included {forbidden}");
+    }
+    for (mode, expected) in [
+        ("sendreceive", "Send & receive"), ("receiveonly", "Receive only"),
+        ("receiveencrypted", "Receive encrypted"), ("sendonly", "Send only"),
+        ("PRIVATE-FORGED-MODE", "Mode not specified"),
+    ] {
+        row.details["attributes"]["folder_type"] = json!(mode);
+        assert_eq!(cells(&row, false)[1], expected);
+        assert_eq!(table_value(&row), expected);
+        assert!(!redacted_record(&row).contains("PRIVATE"));
+    }
+    row.details = json!({"attributes": {"folder_type": {"payload":"PRIVATE-PARAMS"},
+        "folder_id":"PRIVATE-ID"}});
+    assert_eq!(cells(&row, false)[1], "Mode not specified");
+    assert!(!redacted_record(&row).contains("PRIVATE"));
 }
 
 #[test]
@@ -2223,6 +2305,13 @@ fn redacted_json(value: &Value, context: SensitiveContext<'_>, path: &mut Vec<St
 }
 
 fn projected_summary(row: &ArtifactRecord) -> Option<Vec<String>> {
+    if let Some([_, mode, _, _]) = syncthing_cells(row) {
+        return Some(vec![
+            "Syncthing folder declared in config.xml. Configuration only; not proof of completed sync, sharing, transfer or exfiltration.".to_owned(),
+            format!("Folder mode: {mode}"),
+            "Folder ID, label and path hidden by default.".to_owned(),
+        ]);
+    }
     if let Some([_, filename, function, time]) = onedrive_cells(row) {
         let mut lines = vec![
             "OneDrive ODL code event; this log record does not prove a completed sync.".to_owned(),
@@ -2318,10 +2407,10 @@ fn inspector_preserves_real_paths_and_removes_only_virtual_root() {
 
 /// Keep navigation next to the exact source, independent of the record renderer.
 pub fn source_line(ui: &mut egui::Ui, row: &ArtifactRecord, can_open: bool) -> bool {
-    // The sensitive ODL projection exposes only timestamp and code location;
-    // the containing path may identify the Windows user. Do not render it or
-    // place it in hover text, even when a file link exists.
-    if row.artifact_type == "cloud.onedrive_odl_record" {
+    // These sensitive cloud records omit Windows user paths and folder paths;
+    // do not put either in hover text even when a file link exists.
+    if matches!(row.artifact_type.as_str(),
+        "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder") {
         return false;
     }
     let source = inspector_path(&row.source);

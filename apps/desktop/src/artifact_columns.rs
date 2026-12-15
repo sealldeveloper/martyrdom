@@ -51,13 +51,18 @@ impl Field {
     }
 
     pub(super) fn value<'a>(self, row: &'a ArtifactRecord, cells: &[&'a str; 4]) -> &'a str {
-        // Sensitive ODL records only project code location and a checked time.
-        // Custom/saved column layouts must not bypass that projection using
-        // raw source, IDs, parser metadata, domain or unvalidated timestamp.
-        if row.artifact_type == "cloud.onedrive_odl_record" {
+        // Sensitive cloud artifacts use allowlisted projections. Custom/saved
+        // layouts must not bypass them via source, IDs, parser metadata, domain
+        // or a timestamp forged on a configuration-only Syncthing record.
+        if matches!(row.artifact_type.as_str(),
+            "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder") {
             match self {
                 Source | Domain | Parser | Version | DataSource | File | Id => return "",
-                Timestamp => return cells[3],
+                Timestamp => return if row.artifact_type == "cloud.onedrive_odl_record" {
+                    cells[3]
+                } else {
+                    ""
+                },
                 _ => {}
             }
         }
@@ -120,8 +125,8 @@ impl Layout {
     fn menu(&mut self, ui: &mut egui::Ui, kind: &str, schema: &Schema, defaults: &[Field]) {
         ui.strong("Columns");
         for field in DEFAULTS.into_iter().chain(METADATA) {
-            if kind == "cloud.onedrive_odl_record"
-                && matches!(field, Source | Domain | Parser | Version | DataSource | File | Id)
+            if matches!(kind, "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder")
+                && matches!(field, Source | Domain | Parser | Version | DataSource | File | Id | Timestamp)
             {
                 continue;
             }
@@ -388,6 +393,39 @@ mod tests {
         let cells = artifact_display::cells(&row, false);
         assert_ne!(Title.value(&row, &cells), "cookie-secret");
         assert_ne!(Value.value(&row, &cells), "cookie-secret");
+    }
+
+    #[test]
+    fn syncthing_saved_raw_columns_cannot_bypass_folder_projection() {
+        let row = ArtifactRecord {
+            id: "PRIVATE-ID".into(), case_id: "PRIVATE-CASE".into(),
+            data_source_id: "PRIVATE-DATA-SOURCE".into(), file_id: Some("PRIVATE-FILE".into()),
+            artifact_type: "cloud.syncthing_configured_folder".into(),
+            title: "PRIVATE-TITLE".into(), value: "PRIVATE-API-KEY".into(),
+            source: "C:/Users/PRIVATE-USERNAME/AppData/Local/Syncthing/config.xml".into(),
+            timestamp: Some("PRIVATE-FORGED-TIME".into()),
+            domain: Some("PRIVATE-DOMAIN".into()), parser_id: "PRIVATE-PARSER".into(),
+            parser_version: "PRIVATE-VERSION".into(),
+            provenance: serde_json::json!({"source":"PRIVATE-PROVENANCE",
+                "record_index":"PRIVATE-RECORD-INDEX"}),
+            details: serde_json::json!({"attributes": {"folder_type":"receiveonly",
+                "folder_id":"PRIVATE-FOLDER-ID", "label":"PRIVATE-LABEL",
+                "folder_path":"C:/Users/PRIVATE-USERNAME/Documents",
+                "api_key":"PRIVATE-API-KEY", "peer_id":"PRIVATE-PEER-ID"}}),
+        };
+        let cells = artifact_display::cells(&row, false);
+        assert_eq!(Title.value(&row, &cells), "Syncthing folder declaration");
+        assert_eq!(Value.value(&row, &cells), "Receive only");
+        assert_eq!(Type.value(&row, &cells), "cloud.syncthing_configured_folder");
+        for field in [Source, Domain, Parser, Version, DataSource, File, Id, Timestamp] {
+            assert_eq!(field.value(&row, &cells), "", "{field:?}");
+        }
+        let mixed = artifact_display::cells(&row, true);
+        for field in [Source, Domain, Parser, Version, DataSource, File, Id, Timestamp] {
+            assert_eq!(field.value(&row, &mixed), "", "mixed {field:?}");
+        }
+        assert_eq!(mixed, ["cloud.syncthing_configured_folder",
+            "Syncthing folder declaration", "", ""]);
     }
 
     #[test]
