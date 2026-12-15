@@ -71,6 +71,14 @@
       "scope": "partial",
       "reviewed_by": "Martyrdom classic Teams source audit",
       "evidence": "teams-desktop-config parses only bounded classic Windows Roaming Microsoft/Teams/desktop-config.json nonsecret preferences from the KAPE target. A published redacted shape plus synthetic tests validate supported fields; it does not infer execution or read IndexedDB, Local Storage, Chromium cache, new Teams Logs, chats or identities. Native Windows runtime needs CI validation."
+    },
+    {
+      "definition": "Targets/Apps/Telegram.tkape",
+      "definition_sha256": "ab37126c2dc7d20d33a9b5d64158c9b268783d41e770fd4d3254d80d5ad57c27",
+      "technique_id": "org.martyrdom.chat.telegram-logs",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom first-party logger and pinned real-format fixture audit",
+      "evidence": "telegram-logs selects only the exact Windows user Roaming Telegram Desktop/log.txt main log, validates its local-clock grammar and launch/log-start markers, and emits only three static lifecycle event kinds with unzoned local time and line provenance. A hash-pinned public first-party issue log yielded three events from thirty lines without emitting log bodies. It does not parse tdata, chat messages, authentication, other log paths or UTC instants; native Windows reader execution is unverified."
     }
   ]
 }
