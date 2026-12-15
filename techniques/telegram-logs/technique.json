@@ -1,0 +1,15 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.chat.telegram-logs",
+  "name": "Telegram Desktop local main-log lifecycle markers (limited)",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-telegram-logs"],
+  "mode": "file",
+  "selectors": [
+    {"basename":"log.txt","pathContains":"/AppData/Roaming/Telegram Desktop/","caseSensitive":false,"maximumBytes":1048576}
+  ],
+  "outputs": ["chat.telegram_log_lifecycle"],
+  "network": false,
+  "limits": {"memoryMb":128,"timeoutSeconds":120,"maxOutputMb":2}
+}
