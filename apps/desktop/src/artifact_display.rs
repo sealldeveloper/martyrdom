@@ -745,6 +745,7 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
         "communications.contact" => schema("Contact", "Organization", "Record ID", "Modified"),
         "stego.indicator" => schema("File", "Indicator", "Confidence", "Source"),
         "app.slack_installation" => schema("Application", "Version", "Platform", "Source"),
+        "app.slack_workspace" => schema("Workspace", "Domain", "Team ID", "Source"),
         "cloud.dropbox_sync_root" => schema("Local sync folder", "Account type", "Assessment", "Source"),
         "cloud.dropbox_sync_event" => schema("Local path", "Event", "Direction", "Time"),
         "app.log_event" => schema("Application", "Event", "Level", "Time"),
@@ -1061,6 +1062,14 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
                 "Slack",
                 field("version").unwrap_or(""),
                 field("platform").unwrap_or(""),
+            )
+        }
+        "app.slack_workspace" => {
+            last = &row.source;
+            (
+                field("name").unwrap_or("Slack workspace"),
+                field("domain").unwrap_or(""),
+                field("id").unwrap_or(""),
             )
         }
         "cloud.dropbox_sync_root" => {
@@ -1484,6 +1493,20 @@ fn same_named_contacts_expose_distinct_source_record_ids() {
     assert_eq!(cells(&row, false), ["Alex", "", "A", ""]);
     row.details["attributes"]["unique_id"] = serde_json::json!("B");
     assert_eq!(cells(&row, false), ["Alex", "", "B", ""]);
+}
+
+#[test]
+fn slack_workspace_row_is_metadata_not_raw_profile() {
+    assert_eq!(columns("app.slack_workspace"), schema("Workspace", "Domain", "Team ID", "Source"));
+    let row = ArtifactRecord {
+        id: "id".into(), case_id: "case".into(), data_source_id: "source".into(),
+        file_id: None, artifact_type: "app.slack_workspace".into(),
+        title: "Workspace".into(), value: String::new(), source: "Slack/storage/root-state.json".into(),
+        timestamp: None, domain: None, parser_id: "test".into(), parser_version: "1".into(),
+        provenance: Value::Null,
+        details: serde_json::json!({"attributes":{"name":"Example Workspace","domain":"example","id":"T12345678","token":"must-not-be-shown"}}),
+    };
+    assert_eq!(cells(&row, false), ["Example Workspace", "example", "T12345678", "Slack/storage/root-state.json"]);
 }
 
 #[test]
