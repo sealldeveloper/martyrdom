@@ -1039,6 +1039,12 @@ fn trusted_catalog_policy(
             "teams-artifacts",
             "martyrdom-teams-artifacts",
         ),
+        "org.martyrdom.chat.teams-desktop-config" => (
+            "Inventories allowlisted classic Teams desktop preferences from an offline Windows profile. Settings on disk do not prove execution, sign-in, or chat activity; Windows worker execution awaits native build/runtime validation.",
+            false,
+            "teams-desktop-config",
+            "martyrdom-teams-desktop-config",
+        ),
         "org.martyrdom.chat.electron-secrets" => (
             "Recovers bounded offline cookies, saved logins, Discord tokens, and Signal database keys from explicitly grouped Chromium-compatible Electron chat stores. Recovery is opt-in and never contacts a live OS credential service.",
             false,
@@ -1084,6 +1090,7 @@ fn catalog_category(id: &str) -> &'static str {
         | "org.martyrdom.chat.telegram"
         | "org.martyrdom.chat.discord"
         | "org.martyrdom.chat.teams"
+        | "org.martyrdom.chat.teams-desktop-config"
         | "org.martyrdom.chat.electron-secrets" => "Communications",
         "org.martyrdom.password.vault-inventory" => "Security",
         "org.martyrdom.cloud.dropbox-profile" => "Cloud Storage",
@@ -1115,7 +1122,8 @@ fn catalog_category(id: &str) -> &'static str {
 fn technique_platform(id: &str) -> &'static str {
     match id {
         id if id.starts_with("org.martyrdom.windows.") => "windows",
-        "org.martyrdom.ntfs.resident-recovery" => "windows",
+        "org.martyrdom.ntfs.resident-recovery"
+        | "org.martyrdom.chat.teams-desktop-config" => "windows",
         id if id.starts_with("org.martyrdom.linux.") => "linux",
         id if id.starts_with("org.martyrdom.macos.") => "macos",
         id if id.starts_with("org.martyrdom.android.") => "android",
@@ -2101,6 +2109,26 @@ mod tests {
             assert_eq!(catalog.resolve_selection(Some(&[id.to_owned()]), "disk-image").unwrap().len(), 1);
             fs::remove_dir_all(root.path().join(package)).unwrap();
         }
+    }
+
+    #[test]
+    fn classic_teams_profile_settings_are_windows_source_and_explicit_only() {
+        let root = tempdir().unwrap();
+        let id = "org.martyrdom.chat.teams-desktop-config";
+        write_manifest(root.path(), "teams-desktop-config", id, "martyrdom-teams-desktop-config");
+        let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = catalog.definitions.get(id).unwrap();
+        assert_eq!(definition.category, "Communications");
+        assert_eq!(technique_platform(id), "windows");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("Windows worker execution awaits native build/runtime validation"));
+        assert!(!definition.description.contains("Explicit selection is required"));
+        assert!(catalog.resolve_selection(None, "disk-image").unwrap().is_empty());
+        assert_eq!(catalog.resolve_selection(Some(&[id.to_owned()]), "disk-image").unwrap().len(), 1);
+        fs::remove_dir_all(root.path().join("teams-desktop-config")).unwrap();
+        write_manifest(root.path(), "lookalike", id, "martyrdom-teams-desktop-config");
+        let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        assert!(lookalike.definitions.get(id).unwrap().description.contains("Explicit selection is required"));
     }
 
     #[test]

@@ -659,8 +659,26 @@ fn sensitive_artifact(row: &ArtifactRecord) -> bool {
             && sensitive_record_kind(SensitiveContext::new(row).record_kind)
 }
 
+// An imported or forged record can carry fields the worker would never emit.
+// Do not let its identity fields or arbitrary JSON become visible through a
+// generic table, inspector or raw-record fallback for this settings-only type.
+fn teams_setting_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    if row.artifact_type != "app.teams_desktop_config" {
+        return None;
+    }
+    let attrs = &row.details["attributes"];
+    let language = attrs["current_web_language"].as_str().filter(|s| {
+        (2..=24).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }).unwrap_or("");
+    let electron = attrs["last_known_electron_version"].as_str().filter(|s| {
+        (3..=30).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            && s.contains('.')
+    }).unwrap_or("");
+    Some(["Classic Teams", "Settings on disk only", language, electron])
+}
+
 fn projected_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
-    memory::cells(row).or_else(|| windows::cells(row))
+    teams_setting_cells(row).or_else(|| memory::cells(row)).or_else(|| windows::cells(row))
 }
 
 pub fn table_title(row: &ArtifactRecord) -> &str {
@@ -747,6 +765,12 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
         "app.slack_installation" => schema("Application", "Version", "Platform", "Source"),
         "app.slack_workspace" => schema("Workspace", "Domain", "Team ID", "Source"),
         "app.signal_profile" => schema("Application", "Key fields", "Assessment", "Source"),
+        "app.teams_desktop_config" => [
+            ("Application", ""),
+            ("Assessment", ""),
+            ("Language", ""),
+            ("Electron runtime", ""),
+        ],
         "cloud.dropbox_sync_root" => schema("Local sync folder", "Account type", "Assessment", "Source"),
         "cloud.dropbox_sync_event" => schema("Local path", "Event", "Direction", "Time"),
         "app.log_event" => schema("Application", "Event", "Level", "Time"),
@@ -1500,6 +1524,43 @@ fn signal_profile_row_never_displays_config_key_material() {
 }
 
 #[test]
+fn classic_teams_settings_display_is_allowlisted_and_never_implies_usage() {
+    let row = ArtifactRecord {
+        id: "teams-config".into(), case_id: "case".into(), data_source_id: "source".into(),
+        file_id: None, artifact_type: "app.teams_desktop_config".into(),
+        title: "PRIVATE-UPN".into(), value: "PRIVATE-CHAT".into(),
+        source: "Users/test/AppData/Roaming/Microsoft/Teams/desktop-config.json".into(),
+        timestamp: None, domain: None, parser_id: "test".into(), parser_version: "1".into(),
+        provenance: serde_json::json!({"account": "PRIVATE-TOKEN"}),
+        details: serde_json::json!({"attributes": {
+            "application": "PRIVATE-UPN", "assessment": "logged_in_and_chatted",
+            "current_web_language": "en-AU", "last_known_electron_version": "12.4.0",
+            "preferences": {"open_as_hidden": false, "disable_gpu": true,
+                "user_upn": "PRIVATE-UPN"},
+            "user_upn": "PRIVATE-UPN", "access_token": "PRIVATE-TOKEN"
+        }}),
+    };
+    assert_eq!(columns(&row.artifact_type)[1].0, "Assessment");
+    assert_eq!(cells(&row, false), ["Classic Teams", "Settings on disk only", "en-AU", "12.4.0"]);
+    assert_eq!(table_title(&row), "Classic Teams");
+    assert_eq!(table_value(&row), "Settings on disk only");
+    let summary = projected_summary(&row).unwrap().join("\n");
+    assert!(summary.contains("does not prove execution"));
+    assert!(summary.contains("Open as hidden: false"));
+    assert!(summary.contains("Disable GPU: true"));
+    let raw = redacted_record(&row);
+    for private in ["PRIVATE-UPN", "PRIVATE-CHAT", "PRIVATE-TOKEN", "logged_in_and_chatted"] {
+        assert!(!raw.contains(private));
+        assert!(!summary.contains(private));
+    }
+    let mut invalid = row;
+    invalid.details["attributes"]["current_web_language"] = serde_json::json!("PRIVATE-UPN@example.test");
+    invalid.details["attributes"]["last_known_electron_version"] = serde_json::json!("PRIVATE-TOKEN");
+    assert_eq!(cells(&invalid, false)[2..], ["", ""]);
+    assert!(!redacted_record(&invalid).contains("PRIVATE-UPN@example.test"));
+}
+
+#[test]
 fn same_named_contacts_expose_distinct_source_record_ids() {
     let mut row = ArtifactRecord {
         id: "id".into(),
@@ -1994,6 +2055,26 @@ fn redacted_json(value: &Value, context: SensitiveContext<'_>, path: &mut Vec<St
 }
 
 fn projected_summary(row: &ArtifactRecord) -> Option<Vec<String>> {
+    if let Some([_, _, language, electron]) = teams_setting_cells(row) {
+        let mut lines = vec![
+            "Classic Teams desktop settings found on disk; this does not prove execution, sign-in, meetings, or chat activity.".to_owned(),
+        ];
+        if !language.is_empty() { lines.push(format!("Web language: {language}")); }
+        if !electron.is_empty() { lines.push(format!("Last known Electron runtime: {electron}")); }
+        let prefs = &row.details["attributes"]["preferences"];
+        for (field, label) in [
+            ("open_as_hidden", "Open as hidden"),
+            ("running_on_close", "Running on close"),
+            ("disable_gpu", "Disable GPU"),
+            ("register_as_im_provider", "Register as IM provider"),
+            ("enable_media_logging_preference_key", "Media logging preference"),
+        ] {
+            if let Some(value) = prefs[field].as_bool() {
+                lines.push(format!("{label}: {value}"));
+            }
+        }
+        return Some(lines);
+    }
     memory::summary(row).or_else(|| windows::summary(row))
 }
 

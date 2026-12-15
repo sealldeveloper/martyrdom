@@ -304,6 +304,7 @@ pub(super) fn classify(kind: &str, platforms: &[String]) -> (&'static str, &'sta
             Some("app") if kind == "app.slack_installation" => (MAIL, "Slack installations"),
             Some("app") if kind == "app.slack_workspace" => (MAIL, "Slack workspaces"),
             Some("app") if kind == "app.signal_profile" => (MAIL, "Signal profiles"),
+            Some("app") if kind == "app.teams_desktop_config" => (MAIL, "Desktop chat settings"),
             Some("app") if matches!(kind, "app.log_event" | "app.sqlite_store") => {
                 (MAIL, "Application logs & databases")
             }
@@ -435,4 +436,12 @@ impl Groups {
                 .map_or(&[], |group| &self.rows[group.rows.clone()]),
         }
     }
+}
+
+#[test]
+fn classic_teams_settings_are_not_classified_as_messages_or_execution() {
+    assert_eq!(classify("app.teams_desktop_config", &["windows".into()]),
+        (MAIL, "Desktop chat settings"));
+    assert_ne!(classify("app.teams_desktop_config", &[]),
+        classify("chat.message", &[]));
 }
