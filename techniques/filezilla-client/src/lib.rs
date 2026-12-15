@@ -83,7 +83,10 @@ impl SourceKind {
 fn admissible_source(source: &str) -> Option<SourceKind> {
     if source.len() > 4096 || source.chars().any(char::is_control) { return None; }
     let normalized = source.replace('\\', "/");
-    if normalized.starts_with("//") || !(normalized.starts_with('/') || normalized.get(..3).is_some_and(|s| s.eq_ignore_ascii_case("C:/"))) { return None; }
+    // NativeCore image-directory indexing supplies `Users/...` without a drive
+    // or leading slash. The exact six-component check below rejects other
+    // relative roots, traversal, UNC/device paths and arbitrary suffixes.
+    if normalized.starts_with("//") { return None; }
     let relative = normalized.strip_prefix('/').unwrap_or(&normalized);
     let relative = if relative.len() >= 3 && relative.as_bytes()[1] == b':' {
         if !relative[..3].eq_ignore_ascii_case("C:/") { return None; }
