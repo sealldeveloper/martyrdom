@@ -1,0 +1,15 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.cloud.megasync-logs",
+  "name": "MEGAsync log structure (partial UTC clock; no sync status)",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-megasync-logs"],
+  "mode": "file",
+  "selectors": [
+    {"extension":"log","pathContainsAny":["/AppData/Local/Mega Limited/MEGAsync/logs/MEGAsync.log"],"caseSensitive":false,"maximumBytes":4194304}
+  ],
+  "outputs": ["cloud.megasync_log_level"],
+  "network": false,
+  "limits": {"memoryMb":128,"timeoutSeconds":120,"maxOutputMb":4}
+}
