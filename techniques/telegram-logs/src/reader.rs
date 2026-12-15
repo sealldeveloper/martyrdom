@@ -20,9 +20,10 @@ pub(crate) fn check_cancelled(cancelled: &AtomicBool) -> Result<(), PluginError>
 }
 
 /// The final component is opened no-follow and checked before and after
-/// reading. Windows additionally reopens the path and compares handle-level
-/// volume/file indices. Ancestors must be coordinator-controlled; this is
-/// NOT an openat2/RESOLVE_NO_SYMLINKS ancestor-containment guarantee.
+/// reading. Windows rejects UNC/device paths and network-mapped drives before
+/// touching staged metadata, rejects reparse ancestors, and compares reopened
+/// handle-level volume/file indices. Ancestors must still be coordinator-owned:
+/// these separate checks are not an atomic no-follow traversal under races.
 pub(crate) fn read_staged(
     path: &Path,
     max_input_bytes: u64,
@@ -30,6 +31,8 @@ pub(crate) fn read_staged(
     cancelled: &AtomicBool,
 ) -> Result<StagedFile, PluginError> {
     check_cancelled(cancelled)?;
+    #[cfg(windows)]
+    check_windows_local_staged_path(path)?;
     let before = std::fs::symlink_metadata(path)?;
     if !regular_without_reparse(&before) {
         return Err(PluginError::UnsupportedInput);
@@ -108,6 +111,87 @@ fn regular_without_reparse(metadata: &Metadata) -> bool {
     true
 }
 
+/// Lexically accept only absolute drive-letter paths (`C:\\staging\\file`).
+/// This rejects UNC (`\\\\host`), verbatim/device (`\\\\?\\`, `\\\\.\\`),
+/// DOS device/ADS colons, drive-relative paths, dot traversal and mixed slashes
+/// before any filesystem metadata call. Do not normalize an unsafe path first.
+#[cfg(any(windows, test))]
+fn windows_local_drive_root(text: &str) -> Option<[u16; 4]> {
+    let bytes = text.as_bytes();
+    if bytes.len() < 5 || !bytes[0].is_ascii_alphabetic()
+        || bytes[1] != b':' || bytes[2] != b'\\' { return None; }
+    let components = text[3..].split('\\').collect::<Vec<_>>();
+    if components.iter().any(|part| part.is_empty() || *part == "." || *part == ".."
+        || part.contains('/') || part.contains(':') || part.ends_with(' ') || part.ends_with('.')
+        || part.chars().any(char::is_control) || windows_reserved_device_name(part)) { return None; }
+    Some([bytes[0].to_ascii_uppercase() as u16, b':' as u16, b'\\' as u16, 0])
+}
+
+/// Reject DOS device aliases too; `C:\\staging\\NUL.txt` can refer to a
+/// device despite its lexically safe drive-letter root.
+#[cfg(any(windows, test))]
+fn windows_reserved_device_name(part: &str) -> bool {
+    let stem = part.split('.').next().unwrap_or("").trim_end_matches(' ').to_ascii_uppercase();
+    if matches!(stem.as_str(), "CON" | "PRN" | "AUX" | "NUL" | "CONIN$" | "CONOUT$") {
+        return true;
+    }
+    if let Some(suffix) = stem.strip_prefix("COM").or_else(|| stem.strip_prefix("LPT")) {
+        return matches!(suffix, "1" | "2" | "3" | "4" | "5" | "6" | "7" | "8" | "9"
+            | "¹" | "²" | "³");
+    }
+    false
+}
+
+/// QueryDosDeviceW must resolve the letter directly to a local volume, not
+/// an SMB redirector, UNC alias, or SUBST indirection (which could mask SMB).
+#[cfg(any(windows, test))]
+fn local_windows_volume_device(target: &str) -> bool {
+    let normalized = target.to_ascii_uppercase();
+    normalized.starts_with("\\DEVICE\\HARDDISKVOLUME")
+        || normalized.starts_with("\\DEVICE\\VOLUME{")
+}
+
+/// Windows GetDriveTypeW: 2 = removable, 3 = fixed, 4 = remote.
+/// Reject unknown, missing, remote, optical and RAM drives (fail closed).
+#[cfg(any(windows, test))]
+fn permitted_windows_drive_type(kind: u32) -> bool { matches!(kind, 2 | 3) }
+
+#[cfg(windows)]
+fn check_windows_local_staged_path(path: &Path) -> Result<(), PluginError> {
+    use std::os::windows::fs::MetadataExt;
+    use windows_sys::Win32::Storage::FileSystem::{GetDriveTypeW, QueryDosDeviceW, FILE_ATTRIBUTE_REPARSE_POINT};
+    let text = path.to_str().ok_or(PluginError::UnsupportedInput)?;
+    let root = windows_local_drive_root(text).ok_or(PluginError::UnsupportedInput)?;
+    // Resolve DOS drive aliases *before* querying the filesystem, to reject
+    // redirectors and SUBST aliases that can otherwise point at remote data.
+    let drive = [root[0], root[1], 0];
+    let mut resolved = [0_u16; 1024];
+    let count = unsafe { QueryDosDeviceW(drive.as_ptr(), resolved.as_mut_ptr(), resolved.len() as u32) };
+    if count == 0 { return Err(PluginError::UnsupportedInput); }
+    let first_end = resolved.iter().position(|unit| *unit == 0).ok_or(PluginError::UnsupportedInput)?;
+    let device = String::from_utf16(&resolved[..first_end]).map_err(|_| PluginError::UnsupportedInput)?;
+    if !local_windows_volume_device(&device) { return Err(PluginError::UnsupportedInput); }
+    // GetDriveTypeW must also precede *all* filesystem metadata/open calls:
+    // symlink_metadata on a mapped SMB drive would already contact the network.
+    if !permitted_windows_drive_type(unsafe { GetDriveTypeW(root.as_ptr()) }) {
+        return Err(PluginError::UnsupportedInput);
+    }
+    // A fixed drive can still contain a junction/symlink into a network share.
+    // Inspect each parent before descending into the next, without following
+    // that parent's reparse point. Trusted coordinator staging prevents races.
+    let mut ancestor = std::path::PathBuf::from(&text[..3]);
+    let components = text[3..].split('\\').collect::<Vec<_>>();
+    for part in &components[..components.len() - 1] {
+        ancestor.push(part);
+        let meta = std::fs::symlink_metadata(&ancestor)
+            .map_err(|_| PluginError::UnsupportedInput)?;
+        if !meta.is_dir() || meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+            return Err(PluginError::UnsupportedInput);
+        }
+    }
+    Ok(())
+}
+
 #[cfg(windows)]
 fn open_no_follow(path: &Path) -> Result<File, PluginError> {
     use std::os::windows::fs::OpenOptionsExt;
@@ -158,3 +242,47 @@ fn verify_windows_path_handle(path: &Path, original: &File) -> Result<(), Plugin
 fn open_no_follow(_path: &Path) -> Result<File, PluginError> { Err(PluginError::UnsupportedInput) }
 #[cfg(not(any(unix, windows)))]
 fn same_file(_left: &Metadata, _right: &Metadata) -> bool { false }
+
+#[cfg(test)]
+mod staging_path_tests {
+    use super::*;
+
+    #[test]
+    fn windows_lexical_gate_rejects_unc_device_ads_and_traversal() {
+        assert_eq!(windows_local_drive_root(r"C:\staged\log.txt"), Some([b'C' as u16, b':' as u16, 92_u16, 0]));
+        for path in [r"\\server\share\log.txt", r"\\?\C:\staged\log.txt",
+            r"\\.\C:\staged\log.txt", r"\??\C:\staged\log.txt",
+            r"\Device\Mup\server\share\log.txt", r"C:staged\log.txt",
+            r"staged\log.txt", r"C:/staged/log.txt", r"C:\staged/child\log.txt",
+            r"C:\staged\..\log.txt", r"C:\staged\.\log.txt",
+            r"C:\staged\\log.txt", r"C:\staged\log.txt:ads",
+            r"C:\staged\NUL.txt", r"C:\staged\COM1", r"C:\staged\LPT¹.txt"] {
+            assert!(windows_local_drive_root(path).is_none(), "{path}");
+        }
+    }
+
+    #[test]
+    fn mapped_and_unknown_drive_types_fail_closed() {
+        for target in [r"\Device\Mup", r"\Device\LanmanRedirector\server",
+            r"\??\UNC\server\share", r"\??\C:\somewhere", r"\Device\CdRom0"] {
+            assert!(!local_windows_volume_device(target), "drive alias {target}");
+        }
+        assert!(local_windows_volume_device(r"\Device\HarddiskVolume4"));
+        assert!(local_windows_volume_device(r"\Device\Volume{a-b}"));
+        for kind in [0, 1, 4, 5, 6, u32::MAX] {
+            assert!(!permitted_windows_drive_type(kind), "drive type {kind}");
+        }
+        assert!(permitted_windows_drive_type(2)); // removable local disk
+        assert!(permitted_windows_drive_type(3)); // fixed local disk
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn malformed_windows_paths_are_rejected_without_network_or_file_open() {
+        for path in [r"\\server\share\missing.log", r"\\?\C:\missing.log",
+            r"\\.\C:\missing.log", r"C:\missing\..\log.txt"] {
+            assert_eq!(check_windows_local_staged_path(Path::new(path)).unwrap_err().code(),
+                "UNSUPPORTED_INPUT");
+        }
+    }
+}

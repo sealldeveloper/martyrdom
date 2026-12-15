@@ -55,9 +55,14 @@ executed by this worker.
   `tdata` reads. `maxInputBytes` can only lower the hard cap. Declared metadata
   size must equal the staged file. Bounded JSONL input/output and cancellation
   checks are used. Unix final component `O_NOFOLLOW | O_NONBLOCK` and file
-  identity checks; Windows reparse rejection, no-follow open, and volume/file
-  index compare. **Trusted staging ancestors are required**; this does not
-  provide `openat2` ancestor containment. Native Windows build/runtime has
+  identity checks. Windows **before staged metadata/open** accepts only absolute
+  DOS-letter paths, rejects UNC/device namespaces, ADS and traversal, checks
+  `QueryDosDeviceW` for a direct local-volume mapping and `GetDriveTypeW` for a
+  fixed/removable (not mapped-network) drive. It then rejects reparse/junction
+  ancestors, opens the final component no-follow, and compares volume/file
+  indices. **Trusted coordinator-owned staging ancestors remain required**:
+  separate checks cannot prevent a concurrent ancestor replacement or provide
+  atomic Windows handle-relative containment. Native Windows build/runtime has
   **not** been verified on this Linux development host.
 - Run `cargo test --offline --locked` here. For an opt-in real-format check,
   independently download the [public first-party issue #3658 attachment](https://github.com/telegramdesktop/tdesktop/files/1430745/log.txt)
