@@ -300,13 +300,14 @@ fn extract_zip_xml(
             break;
         }
         let mut member = archive.by_index(index)?;
-        if !member.is_file() || !is_searchable_xml_member(member.name()) {
+        let name = member.name()?.into_owned();
+        if !member.is_file() || !is_searchable_xml_member(&name) {
             continue;
         }
         if member.size() > config.max_archive_member_bytes {
             result.warnings.push((
                 "ARCHIVE_MEMBER_TOO_LARGE".into(),
-                format!("skipped over-limit text member {:?}", member.name()),
+                format!("skipped over-limit text member {name:?}"),
             ));
             continue;
         }
@@ -315,12 +316,12 @@ fn extract_zip_xml(
                 "ARCHIVE_COMPRESSION_RATIO".into(),
                 format!(
                     "skipped suspiciously compressed text member {:?}",
-                    member.name()
+                    name
                 ),
             ));
             continue;
         }
-        let member_name = sanitize_member_name(member.name());
+        let member_name = sanitize_member_name(&name);
         let remaining = config
             .max_extracted_text_bytes
             .saturating_sub(result.extracted_text_bytes);

@@ -20,7 +20,7 @@ pub(super) fn read(kind: Reader, data: &[u8]) -> Result<Vec<String>> {
     let mut display = 0;
     for i in 0..zip.len() {
         let part = zip.by_index(i)?;
-        let name = part.name().to_lowercase();
+        let name = part.name()?.to_lowercase();
         let relevant = match kind {
             Reader::Document => {
                 matches!(

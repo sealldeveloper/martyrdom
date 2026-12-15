@@ -237,7 +237,7 @@ fn validate_zip<R: Read + Seek>(
         if entry.unix_mode().is_some_and(|m| m & 0o170000 == 0o120000) {
             return Err(BackupError::UnsafeArchive);
         }
-        let path = safe_relative(entry.name())?;
+        let path = safe_relative(&entry.name()?)?;
         let normalized = path
             .to_string_lossy()
             .replace('\\', "/")
