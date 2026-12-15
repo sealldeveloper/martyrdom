@@ -16,6 +16,8 @@ pub fn parse_path(c: &mut Context<'_>, path: &Path) -> Result<(), Error> {
     // pinned handle denies write/delete sharing while SQLite opens the same path.
     let mut pinned = input::open_regular_nofollow(path)?;
     let before = pinned.metadata()?;
+    #[cfg(windows)]
+    let before_identity = file_identity(&pinned)?;
     let len = before.len();
     if len > c.config.max_input_bytes {
         return Err(Error::Limit("input bytes"));
@@ -66,6 +68,10 @@ pub fn parse_path(c: &mut Context<'_>, path: &Path) -> Result<(), Error> {
     c.guard.check()?;
     drop(db);
     let after = pinned.metadata()?;
+    #[cfg(windows)]
+    if file_identity(&pinned)? != before_identity {
+        return Err(Error::Unsafe("staged SQLite identity changed during parse"));
+    }
     if after.len() != len || changed(&before, &after) {
         return Err(Error::Unsafe("staged SQLite geometry changed during parse"));
     }
@@ -334,9 +340,28 @@ fn changed(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
         || a.mtime_nsec() != b.mtime_nsec()
 }
 #[cfg(windows)]
+fn file_identity(file: &std::fs::File) -> Result<(u32, u64), Error> {
+    use std::os::windows::io::AsRawHandle;
+    use windows_sys::Win32::Storage::FileSystem::{
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
+    };
+    let mut information = std::mem::MaybeUninit::<BY_HANDLE_FILE_INFORMATION>::uninit();
+    // SAFETY: the borrowed File keeps its handle valid, and the output points to
+    // sufficient writable storage. Only a successful call initializes it.
+    if unsafe { GetFileInformationByHandle(file.as_raw_handle(), information.as_mut_ptr()) } == 0 {
+        return Err(std::io::Error::last_os_error().into());
+    }
+    // SAFETY: GetFileInformationByHandle returned success above.
+    let information = unsafe { information.assume_init() };
+    Ok((
+        information.dwVolumeSerialNumber,
+        (u64::from(information.nFileIndexHigh) << 32) | u64::from(information.nFileIndexLow),
+    ))
+}
+#[cfg(windows)]
 fn changed(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
-    a.file_index() != b.file_index() || a.last_write_time() != b.last_write_time()
+    a.last_write_time() != b.last_write_time()
 }
 #[cfg(not(any(unix, windows)))]
 fn changed(_: &std::fs::Metadata, _: &std::fs::Metadata) -> bool {
@@ -346,6 +371,21 @@ fn changed(_: &std::fs::Metadata, _: &std::fs::Metadata) -> bool {
 #[cfg(test)]
 mod tests {
     use super::check_page_budget;
+    #[cfg(windows)]
+    #[test]
+    fn windows_file_identity_tracks_the_open_file() {
+        let first = tempfile::tempfile().unwrap();
+        let second = tempfile::tempfile().unwrap();
+        let cloned = first.try_clone().unwrap();
+        assert_eq!(
+            super::file_identity(&first).unwrap(),
+            super::file_identity(&cloned).unwrap()
+        );
+        assert_ne!(
+            super::file_identity(&first).unwrap(),
+            super::file_identity(&second).unwrap()
+        );
+    }
     #[test]
     fn sqlite_signed_page_values_do_not_bypass_the_budget() {
         assert!(check_page_budget(1, 4096, 4096).is_ok());

@@ -41,11 +41,6 @@ jobs:
           python-version: '3.12'
           architecture: ${{ matrix.arch == 'aarch64' && 'arm64' || 'x64' }}
       - uses: dtolnay/rust-toolchain@stable
-        if: matrix.platform != 'windows'
-        with:
-          components: rust-src
-      - uses: dtolnay/rust-toolchain@nightly
-        if: matrix.platform == 'windows'
         with:
           components: rust-src
       - name: Linux build dependencies
@@ -66,12 +61,14 @@ jobs:
           $linker = (Get-Command link.exe -ErrorAction Stop).Source
           Write-Host "Selected linker: $linker"
           if ($linker -notmatch 'Microsoft Visual Studio') { throw 'MSVC linker is not first on PATH' }
+      - name: Windows file identity regression
+        if: matrix.platform == 'windows'
+        shell: pwsh
+        run: cargo test --locked --manifest-path crates/martyrdom-chat-forensics/Cargo.toml --lib windows_file_identity_tracks_the_open_file --target-dir "$env:RUNNER_TEMP/chat-identity-tests"
       - name: Windows native package build
         if: matrix.platform == 'windows'
         shell: pwsh
-        run: |
-          $env:RUSTC_WRAPPER = Join-Path $PWD 'apps/desktop/scripts/windows_rustc.cmd'
-          python apps/desktop/scripts/ci_package.py '${{ matrix.platform }}' '${{ matrix.arch }}'
+        run: python apps/desktop/scripts/ci_package.py '${{ matrix.platform }}' '${{ matrix.arch }}'
       - name: Unix native package build
         if: matrix.platform != 'windows'
         shell: bash
