@@ -152,6 +152,28 @@ class InventoryTests(unittest.TestCase):
         with self.assertRaisesRegex(AuditError, "only reviewed partial"):
             inventory(self.root, mapping_path=mapping, manifest_root=manifest)
 
+    def test_bundled_partial_mappings_match_pinned_targets_and_local_workers(self) -> None:
+        root = Path(__file__).resolve().parents[2]
+        snapshot = json.loads((Path(__file__).parent / "snapshot-454c95aa.json").read_text())
+        mappings = json.loads((Path(__file__).parent / "reviewed-mappings.json").read_text())["mappings"]
+        targets = {item["path"]: item for item in snapshot["definitions"]
+                   if item["kind"] == "target" and item["enabled"]}
+        workers = {json.loads(path.read_text())["id"]
+                   for path in (root / "techniques").glob("*/technique.json")}
+        seen = set()
+        for mapping in mappings:
+            key = (mapping["definition"], mapping["technique_id"])
+            self.assertNotIn(key, seen)
+            seen.add(key)
+            self.assertIn(mapping["definition"], targets)
+            self.assertEqual(mapping["definition_sha256"], targets[mapping["definition"]]["sha256"])
+            self.assertEqual(mapping["scope"], "partial")
+            self.assertIn(mapping["technique_id"], workers)
+            self.assertTrue(mapping["reviewed_by"].strip())
+            self.assertTrue(mapping["evidence"].strip())
+        self.assertEqual(len(mappings), 6)
+        self.assertEqual(len({definition for definition, _ in seen}), 5)
+
     def test_pinned_snapshot_is_deterministic_and_sanitized(self) -> None:
         snapshot = Path(__file__).parent / "snapshot-454c95aa.json"
         report = json.loads(snapshot.read_text())
