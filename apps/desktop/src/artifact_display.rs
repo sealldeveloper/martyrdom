@@ -745,6 +745,7 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
         "communications.contact" => schema("Contact", "Organization", "Record ID", "Modified"),
         "stego.indicator" => schema("File", "Indicator", "Confidence", "Source"),
         "app.slack_installation" => schema("Application", "Version", "Platform", "Source"),
+        "app.signal_profile" => schema("Application", "Key fields", "Assessment", "Source"),
         "app.log_event" => schema("Application", "Event", "Level", "Time"),
         "app.sqlite_store" => schema("Database", "Application", "State", "Source"),
         "os.application_state" => schema("Saved window", "Application ID", "Version", "Source"),
@@ -1059,6 +1060,14 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
                 "Slack",
                 field("version").unwrap_or(""),
                 field("platform").unwrap_or(""),
+            )
+        }
+        "app.signal_profile" => {
+            last = &row.source;
+            (
+                "Signal Desktop",
+                field("database_key_field_presence").unwrap_or("Unclassified"),
+                "Presence only",
             )
         }
         "app.log_event" => (
@@ -1407,6 +1416,24 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
     } else {
         [item, second, third, last]
     }
+}
+
+#[test]
+fn signal_profile_row_never_displays_config_key_material() {
+    assert_eq!(columns("app.signal_profile"), schema("Application", "Key fields", "Assessment", "Source"));
+    let row = ArtifactRecord {
+        id: "id".into(), case_id: "case".into(), data_source_id: "source".into(),
+        file_id: None, artifact_type: "app.signal_profile".into(),
+        title: "Signal profile".into(), value: String::new(),
+        source: "Signal/config.json".into(), timestamp: None, domain: None,
+        parser_id: "test".into(), parser_version: "1".into(),
+        provenance: Value::Null,
+        details: serde_json::json!({"attributes": {
+            "database_key_field_presence": "encrypted_key_field_present",
+            "key": "TEST_KEY_MUST_NOT_APPEAR"
+        }}),
+    };
+    assert_eq!(cells(&row, false), ["Signal Desktop", "encrypted_key_field_present", "Presence only", "Signal/config.json"]);
 }
 
 #[test]

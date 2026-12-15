@@ -300,6 +300,7 @@ pub(super) fn classify(kind: &str, platforms: &[String]) -> (&'static str, &'sta
             }
             Some("stego") => (ANALYSIS, "Steganography"),
             Some("app") if kind == "app.slack_installation" => (MAIL, "Slack installations"),
+            Some("app") if kind == "app.signal_profile" => (MAIL, "Signal profiles"),
             Some("app") if matches!(kind, "app.log_event" | "app.sqlite_store") => {
                 (MAIL, "Application logs & databases")
             }
