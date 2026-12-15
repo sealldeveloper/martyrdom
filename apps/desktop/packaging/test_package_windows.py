@@ -44,6 +44,17 @@ class WindowsInstallerTests(unittest.TestCase):
             compiler.touch()
             self.assertEqual(packaging.find_compiler(compiler), str(compiler.resolve()))
 
+    def test_finds_current_and_previous_compiler_layouts(self):
+        with tempfile.TemporaryDirectory() as root:
+            for version in (6, 7):
+                compiler = Path(root) / f'Inno Setup {version}/ISCC.exe'
+                compiler.parent.mkdir()
+                compiler.touch()
+                with patch.object(packaging.shutil, 'which', return_value=None), patch.dict(
+                        os.environ, {'ProgramFiles': root, 'ProgramFiles(x86)': root}, clear=True):
+                    self.assertEqual(packaging.find_compiler(), str(compiler))
+                compiler.unlink()
+
     def test_compiler_missing_fails(self):
         with patch.object(packaging.shutil, 'which', return_value=None), patch.dict(os.environ, {}, clear=True):
             with self.assertRaises(RuntimeError):

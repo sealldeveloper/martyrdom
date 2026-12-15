@@ -61,11 +61,12 @@ def find_compiler(explicit=None):
     found = shutil.which('ISCC.exe') or shutil.which('iscc')
     if found:
         return found
-    for variable in ('ProgramFiles(x86)', 'ProgramFiles'):
-        candidate = Path(os.environ.get(variable, '')) / 'Inno Setup 6/ISCC.exe'
-        if candidate.is_file():
-            return str(candidate)
-    raise RuntimeError('Inno Setup 6 is required (ISCC.exe not found)')
+    for version in (7, 6):
+        for variable in ('ProgramFiles(x86)', 'ProgramFiles'):
+            candidate = Path(os.environ.get(variable, '')) / f'Inno Setup {version}/ISCC.exe'
+            if candidate.is_file():
+                return str(candidate)
+    raise RuntimeError('Inno Setup 6 or newer is required (ISCC.exe not found)')
 
 
 def smoke_test(installer, bundle):
