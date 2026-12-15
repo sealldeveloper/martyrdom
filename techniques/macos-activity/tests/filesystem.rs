@@ -73,11 +73,14 @@ fn plain_and_multimember_gzip_preserve_dls_versions_and_locations() {
         assert_eq!(rows[0].timestamp, None);
         assert_eq!(rows[0].attributes["event_id"], 0x123456789u64);
         assert_eq!(rows[0].attributes["flags"], 0x80000100u32);
+        assert_eq!(rows[0].attributes["disk_flag_names"], json!(["chown"]));
+        assert_eq!(rows[0].attributes["unknown_flags_raw"], 0x80000000u32);
+        assert_eq!(rows[0].attributes["page_header_unknown_raw"], 0);
         assert!(!rows[0].attributes.contains_key("file_id"));
         assert_eq!(rows[1].attributes["path"], "tmp/α");
         assert_eq!(rows[2].attributes["file_id"], 12345);
-        assert!(!rows[2].attributes.contains_key("doc_id"));
-        assert_eq!(rows[3].attributes["doc_id"], 42);
+        assert!(!rows[2].attributes.contains_key("dls3_extra_raw"));
+        assert_eq!(rows[3].attributes["dls3_extra_raw"], 42);
         assert_eq!(rows[3].attributes["dls_version"], 3);
         let p = &rows[0].provenance;
         assert_eq!(p.source, LOG);
@@ -88,6 +91,43 @@ fn plain_and_multimember_gzip_preserve_dls_versions_and_locations() {
             assert_eq!(p.byte_offset, Some(12));
             assert_eq!(p.byte_length, Some(23));
         }
+    }
+}
+
+#[test]
+fn flags_preserve_unknown_bits_and_do_not_infer_a_timestamp_or_deletion() {
+    let (_dir, input) = fixture(LOG);
+    let mut bytes = page(3, &["Users/test/old.txt"]);
+    bytes[4..8].copy_from_slice(&0x1234_5678u32.to_le_bytes());
+    let flags_at = 12 + "Users/test/old.txt".len() + 1 + 8;
+    bytes[flags_at..flags_at + 4].copy_from_slice(&0x8080_000au32.to_le_bytes());
+    std::fs::write(&input.staged_path, bytes).unwrap();
+    let mut sink = CollectingSink::default();
+    parse_input(&input, Default::default(), Default::default(), &mut sink).unwrap();
+    let a = &sink.artifacts[0];
+    assert_eq!(a.timestamp, None);
+    assert_eq!(a.attributes["flags"], 0x8080_000au32);
+    assert_eq!(a.attributes["disk_flag_names"], json!(["delete", "rename", "file"]));
+    assert_eq!(a.attributes["unknown_flags_raw"], 0x8000_0000u32);
+    assert_eq!(a.attributes["page_header_unknown_raw"], 0x1234_5678u32);
+    assert_eq!(a.attributes["dls3_extra_raw"], 42);
+    assert!(a.attributes.get("deleted").is_none());
+    assert!(a.attributes.get("execution_claim").is_none());
+}
+
+#[test]
+fn rejects_marker_and_nested_paths_before_parsing() {
+    for source in [
+        "/Volumes/Test/.fseventsd/fseventsd-uuid",
+        "/Volumes/Test/.fseventsd/no_log",
+        "/Volumes/Test/.fseventsd/00000000000000ag",
+        "/Volumes/Test/.fseventsd/nested/00000000000000af",
+        "/Volumes/Test/../.fseventsd/00000000000000af",
+        "/Volumes/Test/Elsewhere/00000000000000af",
+    ] {
+        let (_dir, input) = fixture(source);
+        std::fs::write(&input.staged_path, page(1, &["valid"])).unwrap();
+        assert_eq!(error(&input, Default::default()), "UNSUPPORTED_INPUT", "{source}");
     }
 }
 
@@ -110,7 +150,16 @@ fn rejects_damaged_pages_gzip_and_over_budget_expansion() {
     let mut bad_crc = gzip(&page(1, &["test"]));
     let crc = bad_crc.len() - 8;
     bad_crc[crc] ^= 1;
-    for bytes in [short, bad_crc, page(4, &["test"]), b"1SLD".to_vec()] {
+    let mut bad_second_member = gzip(&page(1, &["good"]));
+    bad_second_member.extend(&bad_crc);
+    let mut unterminated_path = page(1, &["test"]);
+    unterminated_path[16] = b'x';
+    std::fs::write(&input.staged_path, bad_second_member).unwrap();
+    let mut sink = CollectingSink::default();
+    let err = parse_input(&input, Default::default(), Default::default(), &mut sink).unwrap_err();
+    assert_eq!(err.code(), "MALFORMED_EVIDENCE");
+    assert!(sink.artifacts.is_empty(), "gzip CRC must be checked before any member emits");
+    for bytes in [short, bad_crc, unterminated_path, page(4, &["test"]), b"1SLD".to_vec()] {
         std::fs::write(&input.staged_path, bytes).unwrap();
         assert_eq!(error(&input, Default::default()), "MALFORMED_EVIDENCE");
     }

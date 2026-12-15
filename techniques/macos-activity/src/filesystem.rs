@@ -62,12 +62,50 @@ fn invalid(reason: &str) -> PluginError {
     PluginError::Malformed(format!("FSEvents: {reason}"))
 }
 
+// Disk logs are 16 hexadecimal characters directly beneath .fseventsd. Marker
+// files (fseventsd-uuid, no_log, etc.) and unrelated nested files must never
+// be interpreted as event streams, even when a broad selector stages them.
+fn disk_log_path(input: &InputMessage) -> bool {
+    let path = crate::model::source_name(input);
+    let mut parts = path.rsplit('/');
+    let Some(name) = parts.next() else { return false };
+    let Some(parent) = parts.next() else { return false };
+    parent.eq_ignore_ascii_case(".fseventsd")
+        && !path.split('/').any(|part| matches!(part, "." | ".."))
+        && name.len() == 16
+        && name.bytes().all(|c| c.is_ascii_hexdigit())
+}
+
+// Flags in *archived disk records*, not the similarly named live FSEventStream
+// API bitmask. These symbolic names come from the on-disk FSE constants;
+// unknown bits are explicitly retained in flags and unknown_flags_raw.
+const DISK_FLAGS: &[(u32, &str)] = &[
+    (0x0000_0001, "create_file"), (0x0000_0002, "delete"),
+    (0x0000_0004, "stat_changed"), (0x0000_0008, "rename"),
+    (0x0000_0010, "content_modified"), (0x0000_0020, "exchange"),
+    (0x0000_0040, "finder_info_changed"), (0x0000_0080, "create_dir"),
+    (0x0000_0100, "chown"), (0x0000_0200, "xattr_modified"),
+    (0x0000_0400, "xattr_removed"), (0x0000_0800, "docid_created"),
+    (0x0000_1000, "docid_changed"), (0x0000_2000, "unmount_pending"),
+    (0x0000_4000, "clone"), (0x0001_0000, "mode_clone"),
+    (0x0002_0000, "truncated_path"), (0x0004_0000, "remote_dir_event"),
+    (0x0008_0000, "mode_last_hlink"), (0x0010_0000, "mode_hlink"),
+    (0x0040_0000, "symbolic_link"), (0x0080_0000, "file"),
+    (0x0100_0000, "directory"), (0x0200_0000, "mount"),
+    (0x0400_0000, "unmount"), (0x2000_0000, "end_of_transaction"),
+];
+
 fn events(
     input: &InputMessage,
     config: ParseConfig,
     cancelled: &AtomicBool,
     sink: &mut dyn ArtifactSink,
 ) -> Result<ParseStats> {
+    if !disk_log_path(input) {
+        return Err(PluginError::UnsupportedInput(
+            "expected a 16-hex-digit log directly beneath .fseventsd".into(),
+        ));
+    }
     let file = File::open(&input.staged_path)?;
     let bytes_read = file.metadata()?.len();
     let limit = config.max_input_bytes.min(MAX_LOG);
@@ -130,6 +168,7 @@ fn events(
             return Err(invalid("bad page length"));
         }
         let end = page + len;
+        let header_unknown_raw = u32::from_le_bytes(header[4..8].try_into().unwrap());
         let mut pos = page + 12;
         while pos < end {
             record(&mut stats, config, cancelled, sink)?;
@@ -154,14 +193,19 @@ fn events(
             let mut attributes = Map::new();
             attributes.insert("path".into(), path.into());
             attributes.insert("dls_version".into(), version.into());
+            attributes.insert("page_header_unknown_raw".into(), header_unknown_raw.into());
             attributes.insert(
                 "event_id".into(),
                 u64::from_le_bytes(fields[..8].try_into().unwrap()).into(),
             );
-            attributes.insert(
-                "flags".into(),
-                u32::from_le_bytes(fields[8..12].try_into().unwrap()).into(),
-            );
+            let flags = u32::from_le_bytes(fields[8..12].try_into().unwrap());
+            attributes.insert("flags".into(), flags.into());
+            let names: Vec<_> = DISK_FLAGS.iter().filter_map(|&(bit, name)| {
+                (flags & bit != 0).then_some(name)
+            }).collect();
+            attributes.insert("disk_flag_names".into(), json!(names));
+            let known = DISK_FLAGS.iter().fold(0u32, |bits, (bit, _)| bits | bit);
+            attributes.insert("unknown_flags_raw".into(), (flags & !known).into());
             if version >= 2 {
                 attributes.insert(
                     "file_id".into(),
@@ -169,8 +213,9 @@ fn events(
                 );
             }
             if version == 3 {
+                // The extra DLS3 field has no confirmed universal semantics.
                 attributes.insert(
-                    "doc_id".into(),
+                    "dls3_extra_raw".into(),
                     u32::from_le_bytes(fields[20..24].try_into().unwrap()).into(),
                 );
             }

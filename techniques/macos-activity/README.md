@@ -11,9 +11,16 @@
 | `com.apple.LaunchServices.QuarantineEventsV2` | `os.quarantine_event` | LaunchServices download/quarantine record, including agent and recorded URLs. It is not proof the file executed. |
 | user or system `TCC.db` | `os.privacy_consent` | TCC policy state for a client/service. It is not proof that the protected resource was accessed. |
 | `knowledgeC.db` | `os.timeline_activity` | Recognized CoreDuet `ZOBJECT` fields and time roles. Streams vary by OS release; the parser does not infer user intent. |
+| `.fseventsd/<16-hex-digit log>` | `os.fsevent` | Per-volume archival file-system notification records with raw on-disk flags, event ID and path, not per-event timestamps or proof of file existence. |
 | `*.savedState/windows.plist` | `os.application_state` | Persisted Cocoa window titles, frames, application identity/version, and bounded UI state. No precise execution timestamp is claimed. |
 
 The technique deliberately does not duplicate accounts, applications, launch items, shell history, mounts, or recent-item evidence already handled by `macos-system`. It also does not guess at `data.data` or `window_*.data` NSKeyedArchiver payloads.
+
+## FSEvents disk logs
+
+The existing FSEvents reader handles raw and concatenated gzip-member disk-log pages (`1SLD`, `2SLD`, `3SLD`), with a 64 MiB compressed **and** decompressed ceiling, record/text/artifact limits, and gzip CRC validation before emitting records. It now rejects marker files and unrelated nested paths even if selected by the broader `.fseventsd/` manifest selector. Every record retains the original event ID, 32-bit flag mask, file/node ID for DLS2/3, and the DLS3 extra field as `dls3_extra_raw` (its meaning is unconfirmed). Page-header unknown data remains `page_header_unknown_raw`. The bounded `disk_flag_names` list interprets only documented **on-disk** bits; `unknown_flags_raw` retains all remaining bits, and neither flag naming nor a delete/rename notification establishes a completed deletion, move, present-day file state, or process responsible. Recorded paths are evidence only: never resolved. Raw files have byte-offset provenance; gzip sources use uncompressed offsets because the record's compressed byte offset cannot be established without a member index. No event time exists in these records; the artifact timestamp stays absent and a log-file modification time must not be promoted to the event time. Multi-byte paths not valid UTF-8 are rejected, not lossy-decoded; unsupported signatures and damaged pages fail closed.
+
+Format reference: [libyal's on-disk FSEvents disk-log specification](https://github.com/libyal/dtformats/blob/main/documentation/MacOS%20File%20System%20Events%20Disk%20Log%20Stream%20format.asciidoc) (working reverse-engineered document, not an Apple guarantee); DLS3 extra-field semantics are deliberately not inferred.
 
 ## Finder metadata
 
@@ -31,7 +38,7 @@ LaunchServices and KnowledgeC floating-point dates are retained raw and normaliz
 
 ## Privacy and limitations
 
-Quarantine URLs, TCC clients/services, window titles, and KnowledgeC strings may be sensitive. They are emitted as evidence rather than silently redacted. TCC schema meanings and KnowledgeC streams vary by macOS release; unknown fields are not guessed. `auth_value` receives only the documented broad mapping (`0` denied, `2` allowed, `3` limited; `1` remains unknown-or-prompt). No unified logs, FSEvents, Spotlight, deleted-row recovery, encrypted database recovery, or arbitrary keyed-archive deserialization is performed.
+Quarantine URLs, TCC clients/services, window titles, and KnowledgeC strings may be sensitive. They are emitted as evidence rather than silently redacted. TCC schema meanings and KnowledgeC streams vary by macOS release; unknown fields are not guessed. `auth_value` receives only the documented broad mapping (`0` denied, `2` allowed, `3` limited; `1` remains unknown-or-prompt). No unified-log message reconstruction, Spotlight index parsing, deleted-row recovery, encrypted database recovery, or arbitrary keyed-archive deserialization is performed.
 
 ## Configuration
 
