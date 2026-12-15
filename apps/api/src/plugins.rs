@@ -1033,6 +1033,12 @@ fn trusted_catalog_policy(
             "telegram-logs",
             "martyrdom-telegram-logs",
         ),
+        "org.martyrdom.chat.mirc-logs" => (
+            "Extracts only a bounded mIRC historical Session Start marker with local-time source notation from offline Windows user logs. No messages, UTC instant, completed session or message delivery is established. Native Windows build/runtime validation is pending.",
+            false,
+            "mirc-logs",
+            "martyrdom-mirc-logs",
+        ),
         "org.martyrdom.chat.skype-classic" => (
             "Extracts bounded private legacy Skype main.db message records from an offline Windows profile. Main-database snapshot only: no WAL completeness or modern Skype support. Optional message text may contain sensitive data despite heuristic filtering; no account credential columns or network access. Native Windows build/runtime validation is pending.",
             false,
@@ -1143,6 +1149,7 @@ fn catalog_category(id: &str) -> &'static str {
         | "org.martyrdom.chat.signal"
         | "org.martyrdom.chat.telegram"
         | "org.martyrdom.chat.telegram-logs"
+        | "org.martyrdom.chat.mirc-logs"
         | "org.martyrdom.chat.skype-classic"
         | "org.martyrdom.chat.discord"
         | "org.martyrdom.chat.teams"
@@ -1192,6 +1199,7 @@ fn technique_platform(id: &str) -> &'static str {
         | "org.martyrdom.password.keepass2-config"
         | "org.martyrdom.chat.telegram-logs"
         | "org.martyrdom.chat.skype-classic"
+        | "org.martyrdom.chat.mirc-logs"
         | "org.martyrdom.transfer.filezilla-client"
         | "org.martyrdom.cloud.google-drive-sync-log"
         | "org.martyrdom.cloud.megasync-logs" => "windows",
@@ -2425,6 +2433,46 @@ mod tests {
             assert_eq!(fake.definitions.get(&fake_id).unwrap().category, "Other");
             assert_eq!(technique_platform(&fake_id), "unknown");
         }
+    }
+
+    #[test]
+    fn mirc_logs_catalog_requires_exact_identity_and_explicit_windows_selection() {
+        let root = tempdir().unwrap();
+        let id = "org.martyrdom.chat.mirc-logs";
+        write_manifest(root.path(), "mirc-logs", id, "martyrdom-mirc-logs");
+        let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = catalog.definitions.get(id).unwrap();
+        assert_eq!(definition.category, "Communications");
+        assert_eq!(technique_platform(id), "windows");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("bounded mIRC historical Session Start marker"));
+        assert!(definition.description.contains("local-time source notation"));
+        assert!(definition.description.contains("No messages, UTC instant, completed session or message delivery is established"));
+        assert!(definition.description.contains("Native Windows build/runtime validation is pending"));
+        assert!(!definition.description.contains("Explicit selection is required"));
+        assert!(catalog.resolve_selection(None, "disk-image").unwrap().is_empty());
+        assert_eq!(catalog.resolve_selection(Some(&[id.to_owned()]), "disk-image").unwrap().len(), 1);
+        fs::remove_dir_all(root.path().join("mirc-logs")).unwrap();
+
+        for (package, executable) in [
+            ("mirc-logs-lookalike", "martyrdom-mirc-logs"),
+            ("mirc-logs", "martyrdom-mirc-logs-lookalike"),
+        ] {
+            write_manifest(root.path(), package, id, executable);
+            let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            let definition = lookalike.definitions.get(id).unwrap();
+            assert!(!definition.enabled_by_default);
+            assert!(definition.description.contains("Explicit selection is required"));
+            fs::remove_dir_all(root.path().join(package)).unwrap();
+        }
+        let lookalike_id = "org.martyrdom.chat.mirc-logs-lookalike";
+        write_manifest(root.path(), "mirc-logs", lookalike_id, "martyrdom-mirc-logs");
+        let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = lookalike.definitions.get(lookalike_id).unwrap();
+        assert_eq!(definition.category, "Other");
+        assert_eq!(technique_platform(lookalike_id), "unknown");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("Explicit selection is required"));
     }
 
     #[test]
