@@ -10,8 +10,11 @@
     "dls_version": {"enum": [1, 2, 3]},
     "event_id": {"type": "integer", "minimum": 0},
     "flags": {"type": "integer", "minimum": 0},
+    "disk_flag_names": {"type": "array", "items": {"type": "string"}, "maxItems": 26},
+    "unknown_flags_raw": {"type": "integer", "minimum": 0},
+    "page_header_unknown_raw": {"type": "integer", "minimum": 0},
     "file_id": {"type": "integer", "minimum": 0},
-    "doc_id": {"type": "integer", "minimum": 0}
+    "dls3_extra_raw": {"type": "integer", "minimum": 0}
   },
   "additionalProperties": false,
   "allOf": [
@@ -32,9 +35,9 @@
           "dls_version": {"minimum": 3}
         }
       },
-      "then": {"required": ["doc_id"]},
+      "then": {"required": ["dls3_extra_raw"]},
       "else": {
-        "not": {"required": ["doc_id"]}
+        "not": {"required": ["dls3_extra_raw"]}
       }
     }
   ]
