@@ -248,6 +248,66 @@ mod tests {
         egui::__run_test_ctx(|ctx| window.show(ctx, Some("different"), &source_list));
         assert!(!window.open && window.request.is_none() && window.result.is_none());
     }
+    fn forged_restricted_artifact(kind: &str) -> super::super::ArtifactRecord {
+        super::super::ArtifactRecord {
+            id: "PRIVATE-ARTIFACT-ID".into(),
+            case_id: "fixture".into(),
+            data_source_id: "PRIVATE-SOURCE-ID".into(),
+            file_id: Some("PRIVATE-FILE-ID".into()),
+            artifact_type: kind.into(),
+            title: "PRIVATE-TITLE /Users/person/private".into(),
+            value: "PRIVATE-VALUE /Users/person/private".into(),
+            source: "/Users/person/PRIVATE-SOURCE-PATH".into(),
+            timestamp: Some("2026-04-03T01:02:03+09:30".into()),
+            domain: Some("PRIVATE-DOMAIN".into()),
+            details: json!({"attributes": {
+                "oldPath": "PRIVATE-OLD-PATH", "newPath": "PRIVATE-NEW-PATH",
+                "event": "PRIVATE-EVENT", "logger_timezone": "PRIVATE-LOGGER-TIMEZONE",
+                "local_path": "PRIVATE-LOCAL-PATH", "folder_id": "PRIVATE-FOLDER-ID"
+            }}),
+            parser_id: "PRIVATE-PARSER-ID".into(),
+            parser_version: "PRIVATE-PARSER-VERSION".into(),
+            provenance: json!({"logger_timezone": "PRIVATE-PROVENANCE-TIMEZONE"}),
+        }
+    }
+    #[test]
+    fn restricted_artifact_links_exclude_forged_private_fields_and_time() {
+        for kind in [
+            "cloud.onedrive_odl_record", "cloud.syncthing_configured_folder",
+            "security.keepass2_recent_vault", "security.keepassxc_recent_vault",
+            "cloud.dropbox_sync_root", "cloud.dropbox_sync_event",
+            "app.teams_desktop_config", "chat.telegram_log_lifecycle",
+        ] {
+            let artifact = forged_restricted_artifact(kind);
+            for direct in [true, false] {
+                let reason = if direct { "Indexed file reference" } else { "Path match only" };
+                let link = artifact_link(&artifact, reason, direct);
+                assert_eq!(link.inferred, !direct, "{kind}");
+                assert_eq!(link.time, None, "{kind}");
+                assert_eq!(link.label, format!("{kind} · {}", restricted_artifact_title(kind).unwrap()));
+                assert!(link.reference.starts_with(reason), "{kind}");
+                assert!(link.reference.contains(restricted_artifact_title(kind).unwrap()), "{kind}");
+                assert!(link.reference.contains("Restricted assessment"), "{kind}");
+                assert_eq!(link.record.as_deref(), Some(RESTRICTED_ARTIFACT_RECORD), "{kind}");
+                let visible = format!("{}\n{}\n{}\n{}", link.label, link.reference,
+                    link.time.as_deref().unwrap_or(""), link.record.as_deref().unwrap_or(""));
+                for private in [
+                    "PRIVATE-", "/Users/person/", "+09:30", "2026-04-03",
+                    "logger_timezone", "oldPath", "newPath", "local_path",
+                ] {
+                    assert!(!visible.contains(private), "{kind} exposed {private} in link");
+                }
+            }
+        }
+    }
+    #[test]
+    fn ordinary_artifact_links_keep_shared_record_projection() {
+        let artifact = forged_restricted_artifact("os.other_record");
+        let link = artifact_link(&artifact, "Indexed file reference", true);
+        assert_eq!(link.record, Some(artifact_record(&artifact)));
+        assert!(link.reference.contains(&artifact.data_source_id));
+        assert_eq!(link.time, artifact.timestamp);
+    }
     #[test]
     fn orders_by_instant_without_guessing_a_zone() {
         let first = time_key(Some("2026-04-03T01:00:00+03:00"));
@@ -292,6 +352,73 @@ fn reference(f: &FileRecord) -> String {
         f.allocation,
         f.hash.as_deref().unwrap_or("not reported")
     )
+}
+
+// Biography links are a separate display surface from the artifact table.
+// Never derive a restricted link's title, reference or time from imported
+// artifact fields: even apparently harmless fields may be forged with paths,
+// account IDs or a logger's private timezone. Keep these titles static.
+fn restricted_artifact_title(kind: &str) -> Option<&'static str> {
+    match kind {
+        "cloud.onedrive_odl_record" => Some("OneDrive log code event"),
+        "cloud.syncthing_configured_folder" => Some("Syncthing folder declaration"),
+        "security.keepass2_recent_vault" => Some("KeePass 2 recent vault reference"),
+        "security.keepassxc_recent_vault" => Some("Last-active KeePassXC vault"),
+        "cloud.dropbox_sync_root" => Some("Dropbox sync root"),
+        "cloud.dropbox_sync_event" => Some("Dropbox sync event"),
+        "app.teams_desktop_config" => Some("Classic Teams desktop settings"),
+        "chat.telegram_log_lifecycle" => Some("Telegram log lifecycle"),
+        _ => None,
+    }
+}
+
+const RESTRICTED_ARTIFACT_RECORD: &str =
+    "Restricted artifact metadata hidden in file biography; inspect the case artifact in its dedicated view.";
+
+fn artifact_link(a: &super::ArtifactRecord, reason: &str, direct: bool) -> Link {
+    if let Some(title) = restricted_artifact_title(&a.artifact_type) {
+        return Link {
+            target: None,
+            record: Some(RESTRICTED_ARTIFACT_RECORD.into()),
+            time: None,
+            label: format!("{} · {title}", a.artifact_type),
+            inferred: !direct,
+            reference: format!("{reason} · {title} · Restricted assessment; private artifact metadata hidden"),
+        };
+    }
+    let mut detail = String::new();
+    if let Some(fields) = attributes(&a.details).as_object() {
+        for key in [
+            "oldPath", "newPath", "oldName", "newName", "originalPath", "original_path",
+            "original_name", "original_size", "deletedAt", "deletion_time", "reason",
+            "action", "event", "application", "latitude", "longitude", "deviceName",
+        ] {
+            if let Some(v) = fields.get(key)
+                && (v.is_string() || v.is_number())
+            {
+                detail.push_str(&format!("\n{key}: {}", short(&v.to_string())));
+            }
+        }
+    }
+    let title = super::artifact_display::table_title(a);
+    let value = super::artifact_display::table_value(a);
+    Link {
+        target: None,
+        record: Some(artifact_record(a)),
+        time: a.timestamp.clone(),
+        label: format!("{} · {}", a.artifact_type, short(title)),
+        inferred: !direct,
+        reference: format!(
+            "{reason} · source {} · artifact {}\n{} · {} {}\n{}{}",
+            a.data_source_id,
+            a.id,
+            short(&a.source),
+            a.parser_id,
+            a.parser_version,
+            short(value),
+            detail
+        ),
+    }
 }
 
 pub fn run(core: &NativeCore, req: &Request) -> Result<History> {
@@ -351,53 +478,7 @@ pub fn run(core: &NativeCore, req: &Request) -> Result<History> {
                 break;
             }
             history.linked_sources.insert(a.data_source_id.clone());
-            let mut detail = String::new();
-            if let Some(fields) = attributes(&a.details).as_object() {
-                for key in [
-                    "oldPath",
-                    "newPath",
-                    "oldName",
-                    "newName",
-                    "originalPath",
-                    "original_path",
-                    "original_name",
-                    "original_size",
-                    "deletedAt",
-                    "deletion_time",
-                    "reason",
-                    "action",
-                    "event",
-                    "application",
-                    "latitude",
-                    "longitude",
-                    "deviceName",
-                ] {
-                    if let Some(v) = fields.get(key)
-                        && (v.is_string() || v.is_number())
-                    {
-                        detail.push_str(&format!("\n{key}: {}", short(&v.to_string())));
-                    }
-                }
-            }
-            let title = super::artifact_display::table_title(&a);
-            let value = super::artifact_display::table_value(&a);
-            history.links.push(Link {
-                target: None,
-                record: Some(artifact_record(&a)),
-                time: a.timestamp.clone(),
-                label: format!("{} · {}", a.artifact_type, short(title)),
-                inferred: !direct,
-                reference: format!(
-                    "{reason} · source {} · artifact {}\n{} · {} {}\n{}{}",
-                    a.data_source_id,
-                    a.id,
-                    short(&a.source),
-                    a.parser_id,
-                    a.parser_version,
-                    short(value),
-                    detail
-                ),
-            });
+            history.links.push(artifact_link(&a, reason, direct));
         }
         cursor = page.next_cursor;
         if cursor.is_none() || history.partial {
