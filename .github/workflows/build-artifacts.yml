@@ -27,6 +27,8 @@ jobs:
       PREBUILT_LINUX_RUN: ${{ inputs.linux_bundle_run }}
       CARGO_BUILD_JOBS: '3'
       CARGO_INCREMENTAL: '0'
+      MARTYRDOM_GUI_CARGO_CACHE: ${{ github.workspace }}/.ci-cache/gui
+      MARTYRDOM_GUI_FAST: ${{ matrix.platform == 'linux' && '1' || '0' }}
       JOBS: '3'
     defaults:
       run:
@@ -49,11 +51,33 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rust-src
+      - name: Compiler cache identity
+        id: cache-compiler
+        if: matrix.platform != 'linux' || inputs.linux_bundle_run == ''
+        run: |
+          python - <<'PY'
+          import hashlib, os, subprocess
+          version = subprocess.check_output(['rustc', '-vV'], text=True)
+          print(version)
+          with open(os.environ['GITHUB_OUTPUT'], 'a', encoding='utf-8') as output:
+              print('key=' + hashlib.sha256(version.encode()).hexdigest()[:16], file=output)
+          PY
+      - name: Restore GUI Cargo intermediates
+        id: desktop-cache
+        if: matrix.platform != 'linux' || inputs.linux_bundle_run == ''
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: ${{ env.MARTYRDOM_GUI_CARGO_CACHE }}/${{ matrix.platform }}/${{ matrix.arch }}/gui
+          key: gui-v1-${{ matrix.runner }}-${{ matrix.arch }}-${{ steps.cache-compiler.outputs.key }}-${{ hashFiles('apps/desktop/Cargo.lock', 'apps/desktop/Cargo.toml') }}-${{ github.run_id }}-${{ github.run_attempt }}
+          restore-keys: |
+            gui-v1-${{ matrix.runner }}-${{ matrix.arch }}-${{ steps.cache-compiler.outputs.key }}-${{ hashFiles('apps/desktop/Cargo.lock', 'apps/desktop/Cargo.toml') }}-
+            gui-v1-${{ matrix.runner }}-${{ matrix.arch }}-${{ steps.cache-compiler.outputs.key }}-
       - name: Linux build dependencies
         if: matrix.platform == 'linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config cmake ninja-build autoconf automake libtool gettext autopoint bison flex libssl-dev libsqlite3-dev libasound2-dev libdbus-1-dev libx11-dev libxkbcommon-dev libwayland-dev libgtk-3-dev libgl1-mesa-dev libfuse2 rpm flatpak flatpak-builder appstream appstream-compose zstd patchelf
+          sudo apt-get install -y build-essential pkg-config lld cmake ninja-build autoconf automake libtool gettext autopoint bison flex libssl-dev libsqlite3-dev libasound2-dev libdbus-1-dev libx11-dev libxkbcommon-dev libwayland-dev libgtk-3-dev libgl1-mesa-dev libfuse2 rpm flatpak flatpak-builder appstream appstream-compose ostree zstd patchelf
           if [[ -z "${PREBUILT_LINUX_RUN:-}" ]]; then python native/tsk-bridge/vendor/vendor.py fetch; fi
       - name: Windows compiler environment
         if: matrix.platform == 'windows'
@@ -78,6 +102,8 @@ jobs:
       - name: Windows native package build
         if: matrix.platform == 'windows'
         shell: pwsh
+        env:
+          DESKTOP_CACHE_STATUS: ${{ steps.desktop-cache.outputs.cache-matched-key != '' && 'restored' || 'cold' }}
         run: python apps/desktop/scripts/ci_package.py '${{ matrix.platform }}' '${{ matrix.arch }}'
       - name: macOS worker portability regressions
         if: matrix.platform == 'macos'
@@ -88,7 +114,16 @@ jobs:
       - name: Unix native package build
         if: matrix.platform != 'windows' && (matrix.platform != 'linux' || inputs.linux_bundle_run == '')
         shell: bash
+        env:
+          DESKTOP_CACHE_STATUS: ${{ steps.desktop-cache.outputs.cache-matched-key != '' && 'restored' || 'cold' }}
         run: python apps/desktop/scripts/ci_package.py '${{ matrix.platform }}' '${{ matrix.arch }}'
+      - name: Save GUI Cargo intermediates
+        if: always() && steps.desktop-cache.outputs.cache-primary-key != ''
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: ${{ env.MARTYRDOM_GUI_CARGO_CACHE }}/${{ matrix.platform }}/${{ matrix.arch }}/gui
+          key: ${{ steps.desktop-cache.outputs.cache-primary-key }}
       - name: Download prebuilt Linux bundle
         if: matrix.platform == 'linux' && inputs.linux_bundle_run != ''
         uses: actions/download-artifact@v4
@@ -105,7 +140,7 @@ jobs:
       - name: Free Linux compiler intermediates
         if: matrix.platform == 'linux'
         run: |
-          rm -rf -- build/gui build/tsk-worker build/tsk-bridge build/tsk-vendor native/tsk-bridge/vendor/work/build
+          rm -rf -- build/gui .ci-cache/gui build/tsk-worker build/tsk-bridge build/tsk-vendor native/tsk-bridge/vendor/work/build
           df -h .
       - name: Linux AppImage
         if: matrix.platform == 'linux'

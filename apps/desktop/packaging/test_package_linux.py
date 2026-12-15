@@ -53,7 +53,12 @@ class FlatpakTests(unittest.TestCase):
 
                 with patch.object(packaging, 'run', side_effect=record):
                     packaging.make_flatpak(bundle, root / 'test.flatpak', '1.0.0', arch, Path(__file__).parent)
-                self.assertEqual([str(call[0][0]) for call in calls], ['flatpak-builder', 'flatpak', 'flatpak'])
+                self.assertEqual(
+                    [str(call[0][0]) for call in calls],
+                    ['flatpak-builder', 'flatpak', 'ostree', 'flatpak', 'ostree'],
+                )
+                self.assertEqual(calls[2][0][2:], ('init', '--mode=archive-z2'))
+                self.assertEqual(calls[4][0][-1], f'app/{packaging.APP_ID}/{arch}/stable')
 
 
 if __name__ == '__main__':

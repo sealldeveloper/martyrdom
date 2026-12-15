@@ -18,6 +18,17 @@ dev-desktop:
 build-desktop:
 	cd apps/desktop && cargo build --release --locked
 
+# Linux with ld.lld installed. Keep linker changes on the desktop binary so
+# cached dependencies remain reusable with standard builds.
+.PHONY: build-desktop-lld build-desktop-debug-lld
+build-desktop-lld build-desktop-debug-lld:
+	cd apps/desktop && cargo rustc --locked $(if $(filter build-desktop-lld,$@),--release) --bin martyrdom-desktop -- -C link-arg=-fuse-ld=lld
+
+DESKTOP_PARALLEL_API ?= 0
+.PHONY: build-desktop-fast build-desktop-parallel
+build-desktop-fast build-desktop-parallel:
+	cd apps/desktop && cargo $(if $(filter 1,$(DESKTOP_PARALLEL_API)),--config profile.release.package.martyrdom-api.codegen-units=8) rustc --release --locked --bin martyrdom-desktop -- $(if $(filter build-desktop-fast,$@),-C link-arg=-fuse-ld=lld) -C codegen-units=8
+
 test-desktop:
 	cd apps/desktop && cargo test --all-targets --locked
 

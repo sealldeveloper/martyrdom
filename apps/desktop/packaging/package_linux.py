@@ -143,7 +143,10 @@ def make_flatpak(bundle: Path, output: Path, version: str, arch: str, packaging:
         run("flatpak-builder", "--user", "--force-clean", f"--state-dir={work / 'state'}",
             f"--arch={arch}", f"--repo={repository}", work / "build", manifest_path, cwd=work)
         run("flatpak", "build-bundle", f"--arch={arch}", repository, output, APP_ID, "stable")
-        run("flatpak", "build-import-bundle", work / "verify-repo", output)
+        verify_repository = work / "verify-repo"
+        run("ostree", f"--repo={verify_repository}", "init", "--mode=archive-z2")
+        run("flatpak", "build-import-bundle", verify_repository, output)
+        run("ostree", f"--repo={verify_repository}", "rev-parse", f"app/{APP_ID}/{arch}/stable")
 
 
 def main() -> None:

@@ -7,6 +7,7 @@ import re
 import shutil
 import subprocess
 import sys
+import time
 import tomllib
 
 import build_native_workers as workers
@@ -130,6 +131,36 @@ def verify_volatility(binary_dir, platform):
         raise RuntimeError('Worker could not start the bundled offline Volatility 3 engine')
 
 
+def build_gui(cargo, desktop, build, platform, arch):
+    # Reuse only Cargo intermediates, never an already-staged release bundle.
+    # Cargo still checks locked dependencies and source freshness every time.
+    target_dir = build / 'gui'
+    cache = os.environ.get('MARTYRDOM_GUI_CARGO_CACHE')
+    if cache:
+        if not Path(cache).is_absolute():
+            raise ValueError('MARTYRDOM_GUI_CARGO_CACHE must be an absolute path')
+        target_dir = Path(cache) / platform / arch / 'gui'
+    fast = platform == 'linux' and os.environ.get('MARTYRDOM_GUI_FAST') == '1'
+    command = [cargo, 'rustc' if fast else 'build', '--locked', '--release', '--bin',
+               packaging.GUI_NAME, '--manifest-path', desktop / 'Cargo.toml', '--target-dir', target_dir]
+    if fast:
+        # Apply these flags only to the desktop crate: dependency cache keys
+        # remain compatible with standard builds and release thin-LTO remains.
+        command.extend(['--', '-C', 'link-arg=-fuse-ld=lld', '-C', 'codegen-units=8'])
+    subprocess.run(command, check=True)
+    exe = packaging.GUI_NAME + ('.exe' if platform == 'windows' else '')
+    binary = target_dir / 'release' / exe
+    if cache:
+        packaging.safe_existing(binary, 'cached desktop binary')
+        expected = tomllib.loads((desktop / 'Cargo.toml').read_text(encoding='utf-8'))['package']['version']
+        request = {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}}
+        reply = subprocess.check_output([binary, '--mcp'], input=json.dumps(request) + '\n',
+                                        text=True, encoding='utf-8', timeout=30)
+        if json.loads(reply)['result']['serverInfo']['version'] != expected:
+            raise RuntimeError('Cached desktop version does not match the release manifest')
+    return binary
+
+
 def main(platform, arch):
     root = Path(__file__).resolve().parents[3]
     desktop = root / 'apps/desktop'
@@ -152,23 +183,33 @@ def main(platform, arch):
     target = workers.toolchain_host(rustc)
     if platform != workers.host_platform() or workers.target_arch(target, platform) != arch:
         raise RuntimeError(f'Unexpected runner: {target}')
+    summary = os.environ.get('GITHUB_STEP_SUMMARY')
+    if summary:
+        with open(summary, 'a', encoding='utf-8') as out:
+            print(f'### {name}\n', file=out)
+            cache_status = os.environ.get('DESKTOP_CACHE_STATUS', 'unknown')
+            jobs = os.environ.get('CARGO_BUILD_JOBS', 'auto')
+            print(f'Cargo dependency cache: **{cache_status}** · Cargo jobs: **{jobs}**\n', file=out)
+    started = time.monotonic()
     inventory = workers.inventory(catalog)
     for item in inventory:
         subprocess.run([cargo, 'fetch', '--locked', '--target', target,
                         '--manifest-path', item['cargo_manifest']], check=True)
+    fetched = time.monotonic()
     binaries = build / 'workers'
     workers.build(catalog, binaries, platform, target, cargo, rustc)
-    subprocess.run([cargo, 'build', '--locked', '--release', '--bin', packaging.GUI_NAME,
-                    '--manifest-path', desktop / 'Cargo.toml', '--target-dir', build / 'gui'], check=True)
-    exe = packaging.GUI_NAME + ('.exe' if platform == 'windows' else '')
+    compiled = time.monotonic()
+    gui = build_gui(cargo, desktop, build, platform, arch)
+    linked = time.monotonic()
     bundle = build / ('Martyrdom.app' if platform == 'macos' else 'Martyrdom')
-    packaging.stage(build / 'gui/release' / exe, catalog, binaries, bundle, platform)
+    packaging.stage(gui, catalog, binaries, bundle, platform)
     binary_dir = bundle / {'linux': 'bin', 'windows': '.', 'macos': 'Contents/MacOS'}[platform]
     if platform in BITLOCKER_PACKAGE_PLATFORMS:
         stage_linux_bitlocker_runtime(root, build, bundle, binary_dir, cargo)
     bundle_memprocfs.stage(platform, arch, binary_dir)
     bundle_volatility.stage(platform, arch, binary_dir)
     verify_volatility(binary_dir, platform)
+    staged = time.monotonic()
     if platform == 'macos':
         info = bundle / 'Contents/Info.plist'
         properties = plistlib.loads(info.read_bytes())
@@ -182,6 +223,15 @@ def main(platform, arch):
     else:
         archive = 'zip' if platform == 'windows' else 'gztar'
         shutil.make_archive(str(dist / name), archive, root_dir=build, base_dir=bundle.name)
+
+    if summary:
+        with open(summary, 'a', encoding='utf-8') as out:
+            print('Phase | Seconds\n--- | ---:', file=out)
+            print(f'Worker dependency fetch | {fetched - started:.1f}', file=out)
+            print(f'Worker compilation | {compiled - fetched:.1f}', file=out)
+            print(f'Desktop build and version check | {linked - compiled:.1f}', file=out)
+            print(f'Staging and runtime checks | {staged - linked:.1f}', file=out)
+            print(f'Archive and signing | {time.monotonic() - staged:.1f}', file=out)
 
 
 if __name__ == '__main__':

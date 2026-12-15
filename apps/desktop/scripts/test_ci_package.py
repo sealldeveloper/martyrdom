@@ -15,6 +15,44 @@ sys.path.insert(0, str(Path(__file__).parent))
 import ci_package
 
 
+class DesktopBuildTests(unittest.TestCase):
+    def test_default_build_and_platform_scoped_fast_cache(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {}, clear=True), \
+                patch.object(ci_package.subprocess, 'run') as run, \
+                patch.object(ci_package.subprocess, 'check_output') as probe, \
+                patch.object(ci_package.packaging, 'safe_existing'):
+            root = Path(tmp).resolve()
+            build = root / 'build'
+            exe = ci_package.build_gui('cargo', root, build, 'linux', 'x86_64')
+            self.assertEqual(exe, build / 'gui/release/martyrdom-desktop')
+            run.assert_called_once_with([
+                'cargo', 'build', '--locked', '--release', '--bin', 'martyrdom-desktop',
+                '--manifest-path', root / 'Cargo.toml', '--target-dir', build / 'gui',
+            ], check=True)
+            probe.assert_not_called()
+            (root / 'Cargo.toml').write_text('[package]\nversion = "1.2.3"\n')
+            probe.return_value = json.dumps({'result': {'serverInfo': {'version': '1.2.3'}}})
+            os.environ.update(MARTYRDOM_GUI_FAST='1', MARTYRDOM_GUI_CARGO_CACHE=str(root / 'cache'))
+            exe = ci_package.build_gui('cargo', root, build, 'linux', 'x86_64')
+            self.assertEqual(exe, root / 'cache/linux/x86_64/gui/release/martyrdom-desktop')
+            self.assertEqual(run.call_args.args[0][1:4], ['rustc', '--locked', '--release'])
+            self.assertEqual(run.call_args.args[0][-5:], [
+                '--', '-C', 'link-arg=-fuse-ld=lld', '-C', 'codegen-units=8',
+            ])
+            for platform, suffix in [('windows', '.exe'), ('macos', '')]:
+                exe = ci_package.build_gui('cargo', root, build, platform, 'aarch64')
+                self.assertEqual(exe, root / f'cache/{platform}/aarch64/gui/release/martyrdom-desktop{suffix}')
+                self.assertNotIn('--', run.call_args.args[0])
+            os.environ['MARTYRDOM_GUI_CARGO_CACHE'] = 'relative'
+            with self.assertRaises(ValueError):
+                ci_package.build_gui('cargo', root, build, 'linux', 'x86_64')
+            self.assertEqual(run.call_count, 4)
+            os.environ['MARTYRDOM_GUI_CARGO_CACHE'] = str(root / 'cache')
+            probe.return_value = json.dumps({'result': {'serverInfo': {'version': '1.2.2'}}})
+            with self.assertRaisesRegex(RuntimeError, 'version'):
+                ci_package.build_gui('cargo', root, build, 'linux', 'x86_64')
+
+
 class BitLockerPackagingTests(unittest.TestCase):
     def test_native_bridge_packaging_is_explicitly_linux_only(self):
         self.assertEqual(ci_package.BITLOCKER_PACKAGE_PLATFORMS, {"linux"})
