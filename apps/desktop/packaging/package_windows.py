@@ -9,6 +9,7 @@ import re
 import shutil
 import subprocess
 import tempfile
+import time
 
 
 def quoted(path):
@@ -69,6 +70,16 @@ def find_compiler(explicit=None):
     raise RuntimeError('Inno Setup 6 or newer is required (ISCC.exe not found)')
 
 
+def wait_for_uninstall(installed, timeout=120):
+    # Inno's uninstaller relaunches from a temporary copy. The original
+    # process can exit before that copy removes the installation and itself.
+    deadline = time.monotonic() + timeout
+    while installed.exists():
+        if time.monotonic() >= deadline:
+            raise RuntimeError(f'Uninstaller did not remove installation: {installed}')
+        time.sleep(0.25)
+
+
 def smoke_test(installer, bundle):
     if os.name != 'nt':
         raise RuntimeError('Installer smoke test requires Windows')
@@ -102,6 +113,7 @@ def smoke_test(installer, bundle):
             if uninstaller.is_file():
                 subprocess.run([str(uninstaller), '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART'],
                                check=True, timeout=120)
+                wait_for_uninstall(installed)
         print('Installer installation, complete payload and installed GUI initialization verified')
 
 

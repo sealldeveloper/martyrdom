@@ -2,7 +2,7 @@ import os
 from pathlib import Path
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 import package_windows as packaging
 
@@ -54,6 +54,30 @@ class WindowsInstallerTests(unittest.TestCase):
                         os.environ, {'ProgramFiles': root, 'ProgramFiles(x86)': root}, clear=True):
                     self.assertEqual(packaging.find_compiler(), str(compiler))
                 compiler.unlink()
+
+    def test_uninstall_waits_for_relaunched_process_removal(self):
+        installed = Mock()
+        installed.exists.side_effect = [True, True, False]
+        with patch.object(packaging.time, 'monotonic', return_value=0), patch.object(
+                packaging.time, 'sleep') as sleep:
+            packaging.wait_for_uninstall(installed)
+        self.assertEqual(sleep.call_count, 2)
+
+    def test_uninstall_timeout_is_a_failure(self):
+        installed = Mock()
+        installed.exists.return_value = True
+        with patch.object(packaging.time, 'monotonic', side_effect=[0, 121]), patch.object(
+                packaging.time, 'sleep') as sleep:
+            with self.assertRaisesRegex(RuntimeError, 'did not remove installation'):
+                packaging.wait_for_uninstall(installed)
+        sleep.assert_not_called()
+
+    def test_uninstall_already_removed_needs_no_wait(self):
+        installed = Mock()
+        installed.exists.return_value = False
+        with patch.object(packaging.time, 'sleep') as sleep:
+            packaging.wait_for_uninstall(installed)
+        sleep.assert_not_called()
 
     def test_compiler_missing_fails(self):
         with patch.object(packaging.shutil, 'which', return_value=None), patch.dict(os.environ, {}, clear=True):
