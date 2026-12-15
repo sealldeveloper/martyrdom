@@ -123,7 +123,7 @@ class WorkerBuildTests(unittest.TestCase):
         checkout = Path(__file__).resolve(strict=True).parents[3] / "techniques"
         items = builder.inventory(checkout)
         self.assertEqual(len(items), builder.EXPECTED_WORKERS)
-        self.assertEqual(builder.EXPECTED_WORKERS, 87)
+        self.assertEqual(builder.EXPECTED_WORKERS, 88)
         self.assertEqual(len({item["program"] for item in items}), len(items))
         identifiers = {item["id"] for item in items}
         self.assertEqual(len(identifiers), len(items))
@@ -139,6 +139,7 @@ class WorkerBuildTests(unittest.TestCase):
         self.assertEqual(programs["org.martyrdom.chat.skype-classic"], "martyrdom-skype-classic")
         self.assertEqual(programs["org.martyrdom.transfer.filezilla-client"], "martyrdom-filezilla-client")
         self.assertEqual(programs["org.martyrdom.cloud.google-drive-sync-log"], "martyrdom-google-drive-sync-log")
+        self.assertEqual(programs["org.martyrdom.cloud.megasync-logs"], "martyrdom-megasync-logs")
         self.assertEqual(programs["org.martyrdom.password.keepassxc-state"], "martyrdom-keepassxc-state")
         self.assertEqual(programs["org.martyrdom.password.keepass2-config"], "martyrdom-keepass2-config")
         self.assertNotIn("org.martyrdom.example.metadata", identifiers)

@@ -1075,6 +1075,12 @@ fn trusted_catalog_policy(
             "google-drive-sync-log",
             "martyrdom-google-drive-sync-log",
         ),
+        "org.martyrdom.cloud.megasync-logs" => (
+            "Extracts bounded offline Windows MEGAsync log levels and partial UTC month/day/time markers only. No year or absolute timestamp is inferred; message text is excluded and log markers do not prove sync success. Native Windows build/runtime validation is pending.",
+            false,
+            "megasync-logs",
+            "martyrdom-megasync-logs",
+        ),
         "org.martyrdom.cloud.dropbox-profile" => (
             "Reads bounded Dropbox profile sync-root references and historical main-database sync events; does not follow paths, assess WAL completeness, decrypt databases, recover credentials or contact Dropbox.",
             false,
@@ -1147,6 +1153,7 @@ fn catalog_category(id: &str) -> &'static str {
         | "org.martyrdom.password.keepass2-config" => "Security",
         "org.martyrdom.transfer.filezilla-client" => "File Transfer",
         "org.martyrdom.cloud.google-drive-sync-log"
+        | "org.martyrdom.cloud.megasync-logs"
         | "org.martyrdom.cloud.dropbox-profile"
         | "org.martyrdom.cloud.onedrive-odl"
         | "org.martyrdom.cloud.syncthing-config" => "Cloud Storage",
@@ -1186,7 +1193,8 @@ fn technique_platform(id: &str) -> &'static str {
         | "org.martyrdom.chat.telegram-logs"
         | "org.martyrdom.chat.skype-classic"
         | "org.martyrdom.transfer.filezilla-client"
-        | "org.martyrdom.cloud.google-drive-sync-log" => "windows",
+        | "org.martyrdom.cloud.google-drive-sync-log"
+        | "org.martyrdom.cloud.megasync-logs" => "windows",
         id if id.starts_with("org.martyrdom.linux.") => "linux",
         id if id.starts_with("org.martyrdom.macos.") => "macos",
         id if id.starts_with("org.martyrdom.android.") => "android",
@@ -2417,6 +2425,47 @@ mod tests {
             assert_eq!(fake.definitions.get(&fake_id).unwrap().category, "Other");
             assert_eq!(technique_platform(&fake_id), "unknown");
         }
+    }
+
+    #[test]
+    fn megasync_logs_catalog_requires_exact_identity_and_explicit_windows_selection() {
+        let root = tempdir().unwrap();
+        let id = "org.martyrdom.cloud.megasync-logs";
+        write_manifest(root.path(), "megasync-logs", id, "martyrdom-megasync-logs");
+        let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = catalog.definitions.get(id).unwrap();
+        assert_eq!(definition.category, "Cloud Storage");
+        assert_eq!(technique_platform(id), "windows");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("partial UTC month/day/time markers only"));
+        assert!(definition.description.contains("No year or absolute timestamp is inferred"));
+        assert!(definition.description.contains("message text is excluded"));
+        assert!(definition.description.contains("do not prove sync success"));
+        assert!(definition.description.contains("Native Windows build/runtime validation is pending"));
+        assert!(!definition.description.contains("Explicit selection is required"));
+        assert!(catalog.resolve_selection(None, "disk-image").unwrap().is_empty());
+        assert_eq!(catalog.resolve_selection(Some(&[id.to_owned()]), "disk-image").unwrap().len(), 1);
+        fs::remove_dir_all(root.path().join("megasync-logs")).unwrap();
+
+        for (package, executable) in [
+            ("megasync-logs-lookalike", "martyrdom-megasync-logs"),
+            ("megasync-logs", "martyrdom-megasync-logs-lookalike"),
+        ] {
+            write_manifest(root.path(), package, id, executable);
+            let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            let definition = lookalike.definitions.get(id).unwrap();
+            assert!(!definition.enabled_by_default);
+            assert!(definition.description.contains("Explicit selection is required"));
+            fs::remove_dir_all(root.path().join(package)).unwrap();
+        }
+        let lookalike_id = "org.martyrdom.cloud.megasync-logs-lookalike";
+        write_manifest(root.path(), "megasync-logs", lookalike_id, "martyrdom-megasync-logs");
+        let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = lookalike.definitions.get(lookalike_id).unwrap();
+        assert_eq!(definition.category, "Other");
+        assert_eq!(technique_platform(lookalike_id), "unknown");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("Explicit selection is required"));
     }
 
     #[test]
