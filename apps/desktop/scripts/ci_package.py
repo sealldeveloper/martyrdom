@@ -188,7 +188,12 @@ def sign_macos_bundle(bundle):
         if magic not in macho_magic:
             raise RuntimeError(f'Non-Mach-O resource in Contents/MacOS; move it to Resources: {path}')
         code.append(path)
-    for path in sorted(code, key=lambda value: (-len(value.parts), str(value))):
+    # codesign recognizes CFBundleExecutable as the containing app, so signing
+    # it can validate sibling workers too (notably on Intel macOS). Sign every
+    # other leaf first, then the main executable, then seal the outer bundle.
+    main_executable = code_root / 'martyrdom-desktop'
+    for path in sorted(code, key=lambda value: (
+            value == main_executable, -len(value.parts), str(value))):
         subprocess.run(['codesign', '--force', '--sign', '-', path], check=True)
         subprocess.run(['codesign', '--verify', '--strict', path], check=True)
     subprocess.run(['codesign', '--force', '--sign', '-', bundle], check=True)

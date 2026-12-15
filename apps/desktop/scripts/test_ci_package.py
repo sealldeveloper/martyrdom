@@ -76,6 +76,8 @@ class MacSigningTests(unittest.TestCase):
             signs = [command[-1] for command in commands if '--sign' in command]
             self.assertEqual(signs[0], code / 'volatility/vol')
             self.assertEqual(set(signs[:-1]), set(binaries))
+            self.assertEqual(signs[-2], code / 'martyrdom-desktop')
+            self.assertEqual(signs.index(code / 'martyrdom-worker'), 1)
             self.assertEqual(signs[-1], root)
             self.assertEqual(commands[-1], ['codesign', '--verify', '--deep', '--strict', root])
             self.assertEqual(len(commands), 8)
