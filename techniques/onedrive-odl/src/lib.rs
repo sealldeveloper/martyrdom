@@ -30,6 +30,8 @@ pub fn parse_input(input: &InputMessage, config: &ParseConfig, cancelled: Arc<At
     }
     if !input.companions.is_empty() || input.metadata.contains_key("materialization")
         || input.staged_path.as_os_str().len() > 16 * 1024 { return Err(PluginError::UnsupportedInput); }
+    #[cfg(windows)]
+    require_local_windows_stage(&input.staged_path)?;
     let mut stats = ParseStats::default();
     let Some((source, gzipped)) = input.metadata.get("source_path").and_then(Value::as_str)
         .and_then(valid_source) else {
@@ -104,6 +106,24 @@ fn valid_source(source: &str) -> Option<(&str, bool)> {
     Some((source, gzipped))
 }
 
+// A network:false worker must not resolve an attacker-supplied staged UNC,
+// device, or mapped-SMB drive. Staging ancestors remain coordinator-owned.
+#[cfg(windows)]
+fn require_local_windows_stage(path: &std::path::Path) -> Result<(), PluginError> {
+    use std::path::{Component, Prefix};
+    let drive = match path.components().next() {
+        Some(Component::Prefix(prefix)) if path.is_absolute() => match prefix.kind() {
+            Prefix::Disk(letter) => letter,
+            _ => return Err(PluginError::UnsupportedInput),
+        },
+        _ => return Err(PluginError::UnsupportedInput),
+    };
+    let root = [drive as u16, b':' as u16, b'\\' as u16, 0];
+    let kind = unsafe { windows_sys::Win32::Storage::FileSystem::GetDriveTypeW(root.as_ptr()) };
+    if !matches!(kind, 2 | 3) { return Err(PluginError::UnsupportedInput); }
+    Ok(())
+}
+
 fn matches_scope(value: &str) -> bool {
     ["Personal", "Business1", "Common"].iter().any(|scope| value.eq_ignore_ascii_case(scope))
 }
@@ -173,6 +193,14 @@ fn parse_records(data: &[u8], cancelled: &AtomicBool) -> Result<Vec<Record>, Plu
 #[cfg(test)]
 mod unit {
     use super::*;
+    #[cfg(windows)]
+    #[test]
+    fn staged_network_and_device_paths_are_refused_without_opening_them() {
+        for path in [r"\\server\share\staged.odl", r"\\?\C:\staged.odl", r"staged.odl"] {
+            assert!(require_local_windows_stage(std::path::Path::new(path)).is_err());
+        }
+    }
+
     #[test]
     fn only_windows_user_scopes_and_file_suffixes() {
         for source in ["Users/u/AppData/Local/Microsoft/OneDrive/logs/Personal/a.odl",

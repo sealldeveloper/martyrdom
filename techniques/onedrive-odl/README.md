@@ -57,7 +57,8 @@ This technique is opt-in under the desktop technique discovery policy.
   leave previously emitted records, but never a successful completion frame.
 - Unix opens the final component `O_NOFOLLOW | O_NONBLOCK`, comparing file
   identity before/after. Windows opens with `FILE_FLAG_OPEN_REPARSE_POINT`,
-  rejects reparse attributes and compares reopened handle volume/file index.
+  rejects reparse attributes and compares reopened handle volume/file index;
+  staged UNC/device paths and mapped network drives are rejected before open.
   Both require coordinator-owned trusted staging ancestors: no claim of
   `openat2` ancestor containment. Other platforms fail closed. Windows
   behavior requires a native Windows build/tests; development verification
