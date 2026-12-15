@@ -283,7 +283,7 @@ jobs:
         continue-on-error: true
         working-directory: apps/desktop/scripts
         run: |
-          python -B -m unittest test_gui_cache_key.WorkflowDependencyTests.test_gui_cache_excludes_all_local_outputs
+          python -B -m unittest test_ci_cache_layout test_gui_cache_key.WorkflowDependencyTests.test_gui_cache_excludes_all_local_outputs
           python ci_trim.py '${{ matrix.platform }}' '${{ matrix.arch }}'
           if [[ '${{ matrix.platform }}' != windows ]]; then python ci_metadata.py compact '${{ matrix.arch }}' '${{ matrix.platform }}'; fi
       - name: Save GUI Cargo intermediates

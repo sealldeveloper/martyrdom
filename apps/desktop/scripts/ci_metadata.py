@@ -8,6 +8,8 @@ from pathlib import Path
 import sys
 import tempfile
 
+from ci_cache_layout import report_gui_layout
+
 
 def compact(deps):
     def inspect_one(meta):
@@ -119,6 +121,9 @@ if __name__ == '__main__':
         platform = options[0] if options else 'linux'
         deps = Path(os.environ['MARTYRDOM_GUI_CARGO_CACHE']).resolve() / platform / arch / 'gui/release/deps'
         if deps.resolve() != deps or not deps.is_dir():
+            print('GUI metadata arguments:', repr(sys.argv[1:]), flush=True)
+            report_gui_layout(Path(os.environ['MARTYRDOM_GUI_CARGO_CACHE']), platform, arch,
+                              'metadata ' + operation + ' precondition failed')
             raise ValueError('Expected disposable Cargo dependencies')
         count = restore(deps, output=os.environ.get('GITHUB_OUTPUT')) if operation == 'restore' else compact(deps)
     else:

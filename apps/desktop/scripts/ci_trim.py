@@ -5,6 +5,8 @@ from pathlib import Path
 import shutil
 import subprocess
 
+from ci_cache_layout import report_gui_layout
+
 
 def trim_objects(folder):
     if folder.resolve() != folder:
@@ -52,6 +54,8 @@ def trim(root, platform, arch, *, local_only=False):
     release = root.resolve() / platform / arch / 'gui' / 'release'
     if not release.is_dir() or release.resolve() != release:
         raise RuntimeError('Expected disposable Cargo target')
+    if os.environ.get('GITHUB_ACTIONS') == 'true':
+        report_gui_layout(root, platform, arch, 'before trim')
     timings = release.parent / 'cargo-timings'
     if not local_only and timings.is_dir() and timings.resolve() == timings:
         shutil.rmtree(timings)
@@ -60,6 +64,8 @@ def trim(root, platform, arch, *, local_only=False):
             trim_objects(folder)
     # The checkout, not an earlier cache, must supply local crate outputs.
     remove_local(release)
+    if os.environ.get('GITHUB_ACTIONS') == 'true':
+        report_gui_layout(root, platform, arch, 'after trim')
 
 
 def trim_workers(root, platform, arch):
