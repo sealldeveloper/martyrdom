@@ -6740,6 +6740,7 @@ fn standalone_primary_only_technique(id: &str) -> bool {
             | "org.martyrdom.chat.skype-classic"
             | "org.martyrdom.transfer.filezilla-client"
             | "org.martyrdom.cloud.google-drive-sync-log"
+            | "org.martyrdom.cloud.megasync-logs"
     )
 }
 
@@ -6804,7 +6805,8 @@ mod performance_policy_tests {
         for id in ["org.martyrdom.cloud.dropbox-profile", "org.martyrdom.cloud.onedrive-odl",
             "org.martyrdom.cloud.syncthing-config", "org.martyrdom.password.keepassxc-state",
             "org.martyrdom.password.keepass2-config", "org.martyrdom.chat.skype-classic",
-            "org.martyrdom.transfer.filezilla-client", "org.martyrdom.cloud.google-drive-sync-log"]
+            "org.martyrdom.transfer.filezilla-client", "org.martyrdom.cloud.google-drive-sync-log",
+            "org.martyrdom.cloud.megasync-logs"]
         {
             assert!(skip_ordinary_companions(id), "{id} must not receive SQLite sidecars");
         }
@@ -11659,6 +11661,7 @@ mod tests {
             ("org.martyrdom.chat.skype-classic", "Users/a/AppData/Roaming/Skype/research/main.db"),
             ("org.martyrdom.transfer.filezilla-client", "Users/a/AppData/Roaming/FileZilla/sitemanager.xml"),
             ("org.martyrdom.cloud.google-drive-sync-log", "Users/a/AppData/Local/Google/Drive/user_default/sync_log.log"),
+            ("org.martyrdom.cloud.megasync-logs", "Users/a/AppData/Local/Mega Limited/MEGAsync/logs/MEGAsync.log"),
         ].into_iter().enumerate() {
             let primary = evidence.join(relative);
             fs::create_dir_all(primary.parent().unwrap()).unwrap();
