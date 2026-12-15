@@ -1,0 +1,16 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.transfer.filezilla-client",
+  "name": "FileZilla Client saved and recent server settings (offline)",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-filezilla-client"],
+  "mode": "file",
+  "selectors": [
+    {"basename":"recentservers.xml","pathContainsAny":["/AppData/Roaming/FileZilla/"],"caseSensitive":false,"maximumBytes":1048576},
+    {"basename":"sitemanager.xml","pathContainsAny":["/AppData/Roaming/FileZilla/"],"caseSensitive":false,"maximumBytes":1048576}
+  ],
+  "outputs": ["app.filezilla_server_config"],
+  "network": false,
+  "limits": {"memoryMb":128,"timeoutSeconds":120,"maxOutputMb":1}
+}
