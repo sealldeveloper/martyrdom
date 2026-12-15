@@ -1033,6 +1033,12 @@ fn trusted_catalog_policy(
             "telegram-logs",
             "martyrdom-telegram-logs",
         ),
+        "org.martyrdom.chat.skype-classic" => (
+            "Extracts bounded legacy Skype main.db message records from an offline Windows profile. Main-database snapshot only: no WAL completeness, modern Skype support, credentials or network access. Native Windows build/runtime validation is pending.",
+            false,
+            "skype-classic",
+            "martyrdom-skype-classic",
+        ),
         "org.martyrdom.chat.discord" => (
             "Parses supported offline Discord data-package messages and channel metadata; references are not downloaded and account tokens are never extracted.",
             false,
@@ -1119,6 +1125,7 @@ fn catalog_category(id: &str) -> &'static str {
         | "org.martyrdom.chat.signal"
         | "org.martyrdom.chat.telegram"
         | "org.martyrdom.chat.telegram-logs"
+        | "org.martyrdom.chat.skype-classic"
         | "org.martyrdom.chat.discord"
         | "org.martyrdom.chat.teams"
         | "org.martyrdom.chat.teams-desktop-config"
@@ -1162,7 +1169,8 @@ fn technique_platform(id: &str) -> &'static str {
         | "org.martyrdom.cloud.onedrive-odl"
         | "org.martyrdom.cloud.syncthing-config"
         | "org.martyrdom.password.keepass2-config"
-        | "org.martyrdom.chat.telegram-logs" => "windows",
+        | "org.martyrdom.chat.telegram-logs"
+        | "org.martyrdom.chat.skype-classic" => "windows",
         id if id.starts_with("org.martyrdom.linux.") => "linux",
         id if id.starts_with("org.martyrdom.macos.") => "macos",
         id if id.starts_with("org.martyrdom.android.") => "android",
@@ -2330,6 +2338,36 @@ mod tests {
         assert_eq!(technique_platform(lookalike_id), "unknown");
         assert!(!definition.enabled_by_default);
         assert!(definition.description.contains("Explicit selection is required"));
+    }
+
+    #[test]
+    fn skype_classic_catalog_requires_exact_identity_and_explicit_selection() {
+        let root = tempdir().unwrap();
+        let id = "org.martyrdom.chat.skype-classic";
+        write_manifest(root.path(), "skype-classic", id, "martyrdom-skype-classic");
+        let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = catalog.definitions.get(id).unwrap();
+        assert_eq!(definition.category, "Communications");
+        assert_eq!(technique_platform(id), "windows");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("legacy Skype main.db"));
+        assert!(definition.description.contains("no WAL completeness"));
+        assert_eq!(catalog.resolve_selection(Some(&[id.to_owned()]), "directory").unwrap().len(), 1);
+        fs::remove_dir_all(root.path().join("skype-classic")).unwrap();
+        for (package, executable) in [
+            ("skype-classic-lookalike", "martyrdom-skype-classic"),
+            ("skype-classic", "martyrdom-skype-classic-lookalike"),
+        ] {
+            write_manifest(root.path(), package, id, executable);
+            let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            assert!(lookalike.definitions.get(id).unwrap().description.contains("Explicit selection is required"));
+            fs::remove_dir_all(root.path().join(package)).unwrap();
+        }
+        let lookalike_id = "org.martyrdom.chat.skype-classic-lookalike";
+        write_manifest(root.path(), "skype-classic", lookalike_id, "martyrdom-skype-classic");
+        let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        assert_eq!(lookalike.definitions.get(lookalike_id).unwrap().category, "Other");
+        assert_eq!(technique_platform(lookalike_id), "unknown");
     }
 
     #[test]

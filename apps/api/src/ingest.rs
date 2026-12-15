@@ -6737,6 +6737,7 @@ fn standalone_primary_only_technique(id: &str) -> bool {
             | "org.martyrdom.cloud.syncthing-config"
             | "org.martyrdom.password.keepassxc-state"
             | "org.martyrdom.password.keepass2-config"
+            | "org.martyrdom.chat.skype-classic"
     )
 }
 
@@ -6800,7 +6801,7 @@ mod performance_policy_tests {
         assert!(!skip_ordinary_companions("org.martyrdom.chat.custom"));
         for id in ["org.martyrdom.cloud.dropbox-profile", "org.martyrdom.cloud.onedrive-odl",
             "org.martyrdom.cloud.syncthing-config", "org.martyrdom.password.keepassxc-state",
-            "org.martyrdom.password.keepass2-config"]
+            "org.martyrdom.password.keepass2-config", "org.martyrdom.chat.skype-classic"]
         {
             assert!(skip_ordinary_companions(id), "{id} must not receive SQLite sidecars");
         }
@@ -11652,6 +11653,7 @@ mod tests {
             ("org.martyrdom.password.keepassxc-state", "Users/a/AppData/Local/KeePassXC/keepassxc.ini"),
             ("org.martyrdom.password.keepass2-config", "Users/a/AppData/Roaming/KeePass/KeePass.config.xml"),
             ("org.martyrdom.chat.teams-desktop-config", "Users/a/AppData/Roaming/Microsoft/Teams/desktop-config.json"),
+            ("org.martyrdom.chat.skype-classic", "Users/a/AppData/Roaming/Skype/research/main.db"),
         ].into_iter().enumerate() {
             let primary = evidence.join(relative);
             fs::create_dir_all(primary.parent().unwrap()).unwrap();
