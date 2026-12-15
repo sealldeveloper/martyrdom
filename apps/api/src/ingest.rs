@@ -6721,6 +6721,22 @@ fn chat_metadata_technique(id: &str) -> bool {
             | "org.martyrdom.chat.telegram"
             | "org.martyrdom.chat.discord"
             | "org.martyrdom.chat.teams"
+            | "org.martyrdom.chat.telegram-logs"
+            | "org.martyrdom.chat.teams-desktop-config"
+    )
+}
+
+// These workers accept one complete staged primary file and explicitly do not
+// consume SQLite sidecars. In particular, Dropbox history is a main-database
+// snapshot: it does not claim WAL coverage. Never stage unrelated -wal/-shm/
+// -journal siblings (including for non-SQLite inputs such as log.txt).
+fn standalone_primary_only_technique(id: &str) -> bool {
+    matches!(id,
+        "org.martyrdom.cloud.dropbox-profile"
+            | "org.martyrdom.cloud.onedrive-odl"
+            | "org.martyrdom.cloud.syncthing-config"
+            | "org.martyrdom.password.keepassxc-state"
+            | "org.martyrdom.password.keepass2-config"
     )
 }
 
@@ -6735,6 +6751,7 @@ fn electron_secret_technique(id: &str) -> bool {
 fn skip_ordinary_companions(id: &str) -> bool {
     materialization_prefix_bytes(id).is_some()
         || chat_metadata_technique(id)
+        || standalone_primary_only_technique(id)
         || windows_account_secret_technique(id)
         || electron_secret_technique(id)
 }
@@ -6764,7 +6781,8 @@ mod performance_policy_tests {
     #[test]
     fn exact_chat_budgets_partition_every_input_without_companions() {
         for id in ["org.martyrdom.chat.slack", "org.martyrdom.chat.signal",
-            "org.martyrdom.chat.telegram", "org.martyrdom.chat.discord", "org.martyrdom.chat.teams"]
+            "org.martyrdom.chat.telegram", "org.martyrdom.chat.discord", "org.martyrdom.chat.teams",
+            "org.martyrdom.chat.telegram-logs", "org.martyrdom.chat.teams-desktop-config"]
         {
             assert!(skip_ordinary_companions(id));
             for image in [false, true] {
@@ -6780,6 +6798,13 @@ mod performance_policy_tests {
         }
         assert_eq!(worker_batch_limits("org.martyrdom.chat.custom", true, 10_000, 99), (10_000, 99));
         assert!(!skip_ordinary_companions("org.martyrdom.chat.custom"));
+        for id in ["org.martyrdom.cloud.dropbox-profile", "org.martyrdom.cloud.onedrive-odl",
+            "org.martyrdom.cloud.syncthing-config", "org.martyrdom.password.keepassxc-state",
+            "org.martyrdom.password.keepass2-config"]
+        {
+            assert!(skip_ordinary_companions(id), "{id} must not receive SQLite sidecars");
+        }
+        assert!(!skip_ordinary_companions("org.martyrdom.cloud.dropbox-history-future"));
     }
 
     #[test]
@@ -11606,6 +11631,52 @@ mod tests {
         assert!(too_large.is_empty());
         assert_eq!(warnings, 1);
         fs::remove_dir_all(stage).unwrap();
+    }
+
+    #[test]
+    fn directory_standalone_workers_plan_and_stage_only_primary_files() {
+        let temp = tempdir().unwrap();
+        let evidence = temp.path().join("evidence");
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let mut source = source_for_test();
+        source.kind = "directory".into();
+        source.path = evidence.to_string_lossy().into_owned();
+        fs::create_dir_all(&evidence).unwrap();
+        source.canonical_path = evidence.canonicalize().unwrap().to_string_lossy().into_owned();
+
+        for (index, (id, relative)) in [
+            ("org.martyrdom.chat.telegram-logs", "Users/a/AppData/Roaming/Telegram Desktop/log.txt"),
+            ("org.martyrdom.cloud.dropbox-profile", "Users/a/AppData/Local/Dropbox/instance1/sync_history.db"),
+            ("org.martyrdom.cloud.onedrive-odl", "Users/a/AppData/Local/Microsoft/OneDrive/logs/Personal/sync.odl"),
+            ("org.martyrdom.cloud.syncthing-config", "Users/a/AppData/Local/Syncthing/config.xml"),
+            ("org.martyrdom.password.keepassxc-state", "Users/a/AppData/Local/KeePassXC/keepassxc.ini"),
+            ("org.martyrdom.password.keepass2-config", "Users/a/AppData/Roaming/KeePass/KeePass.config.xml"),
+            ("org.martyrdom.chat.teams-desktop-config", "Users/a/AppData/Roaming/Microsoft/Teams/desktop-config.json"),
+        ].into_iter().enumerate() {
+            let primary = evidence.join(relative);
+            fs::create_dir_all(primary.parent().unwrap()).unwrap();
+            fs::write(&primary, b"primary!").unwrap();
+            fs::write(primary.with_file_name(format!("{}-wal", primary.file_name().unwrap().to_string_lossy())), b"sidecar").unwrap();
+            let candidate = TechniqueCandidate {
+                relative_path: relative.into(), size: 8, ..candidate(index, 8)
+            };
+            let mut technique = scheduled_embedded();
+            technique.definition.manifest.id = id.into();
+            let pending = VecDeque::from([candidate.clone()]);
+            let plan = state.ingest.light_materialization_plan(
+                Some(Path::new(&source.canonical_path)), &source, &technique.definition, &pending, 16,
+            ).expect("standalone primary should fit the light plan");
+            assert_eq!(plan.inputs, 1, "{id}");
+            assert_eq!(plan.geometry.len(), 1, "{id} must not plan a sidecar");
+            let (stage, inputs, warnings) = state.ingest.stage_technique_inputs(
+                Path::new(&source.canonical_path), &source, &technique, &[candidate], index,
+            ).unwrap();
+            assert_eq!(warnings, 0, "{id}");
+            assert_eq!(inputs.len(), 1, "{id}");
+            assert!(inputs[0].companions.is_empty(), "{id} must not receive a sidecar");
+            assert_eq!(fs::read(&inputs[0].staged_path).unwrap(), b"primary!");
+            fs::remove_dir_all(stage).unwrap();
+        }
     }
 
     #[cfg(unix)]
