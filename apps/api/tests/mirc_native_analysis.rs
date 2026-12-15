@@ -86,7 +86,8 @@ fn mirc_directory_analysis_persists_only_unzoned_session_start() {
         "local_clock": "Thu Feb 29 01:02:03 2024",
         "clock_basis": "source_wall_clock_without_timezone"
     }));
-    assert_eq!(item.details["provenance"]["source"], "mIRC user log (path withheld)");
+    assert_eq!(item.provenance["source"], "mIRC user log (path withheld)");
+    assert_eq!(item.provenance["techniqueId"], "org.martyrdom.chat.mirc-logs");
     let details = item.details.to_string();
     for forbidden in [MESSAGE_SECRET, SOURCE_SECRET, "NOT_A_MIRC_LOG_SIDECAR"] {
         assert!(!details.contains(forbidden), "raw message, filename or sidecar in worker output");
