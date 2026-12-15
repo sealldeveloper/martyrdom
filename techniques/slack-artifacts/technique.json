@@ -1,8 +1,8 @@
 {
   "protocol": "martyrdom.plugin/v1",
   "id": "org.martyrdom.chat.slack",
-  "name": "Slack offline installation metadata and exported chat artifacts",
-  "version": "0.1.0", "license": "Apache-2.0",
+  "name": "Slack offline profile metadata, installation and exported chat artifacts",
+  "version": "0.2.0", "license": "Apache-2.0",
   "executable": ["martyrdom-slack-artifacts"], "mode": "file",
   "selectors": [
     {"basename":"com.slack.Slack.metainfo.xml","caseSensitive":true,"maximumBytes":524288},
@@ -10,6 +10,7 @@
     {"basename":"slack.desktop","caseSensitive":false,"maximumBytes":524288},
     {"basename":"RELEASES","pathContains":"/Slack/packages/","caseSensitive":false,"maximumBytes":524288},
     {"basename":"Info.plist","pathContains":"/Slack.app/Contents/","caseSensitive":false,"maximumBytes":524288},
+    {"basename":"root-state.json","pathSuffix":"/Slack/storage/root-state.json","pathContainsAny":["/AppData/Roaming/Slack/storage/","/Packages/com.tinyspeck.slackdesktop_8yrtsj140pw4g/LocalCache/Roaming/Slack/storage/","/Packages/91750D7E.Slack_8she8kybcnzg4/LocalCache/Roaming/Slack/storage/","/Library/Application Support/Slack/storage/","/.config/Slack/storage/"],"caseSensitive":false,"maximumBytes":1048576},
     {"basename":"users.json","sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":true,"maximumBytes":33554432},
     {"basename":"channels.json","sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":true,"maximumBytes":33554432},
     {"basename":"groups.json","sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":true,"maximumBytes":33554432},
@@ -17,7 +18,7 @@
     {"basename":"mpims.json","sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":true,"maximumBytes":33554432},
     {"basenamePrefix":"20","extension":"json","sourceRootOnly":true,"sourceRootMaxDepth":16,"caseSensitive":true,"maximumBytes":33554432}
   ],
-  "outputs": ["app.slack_installation","chat.message","chat.conversation","chat.contact","chat.attachment","chat.store"],
+  "outputs": ["app.slack_installation","app.slack_workspace","chat.message","chat.conversation","chat.contact","chat.attachment","chat.store"],
   "network": false,
   "limits": {"memoryMb":512,"timeoutSeconds":120,"maxOutputMb":128}
 }

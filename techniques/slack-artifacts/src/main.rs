@@ -12,6 +12,7 @@ mod protocol {
     include!("../../../crates/martyrdom-chat-forensics/src/protocol.rs");
 }
 mod installation;
+mod profile;
 
 fn main() {
     if let Err(error) = protocol::run(Service::Slack) {
@@ -21,6 +22,9 @@ fn main() {
 }
 
 fn parse_input(service: Service, input: &Input, config: Config, guard: Guard, sink: &mut dyn Sink) -> Result<Stats, Error> {
+    if input.basename().eq_ignore_ascii_case("root-state.json") {
+        return profile::parse_input(service, input, config, guard, sink);
+    }
     let Some(kind) = installation::Kind::select(&input.source()) else {
         return martyrdom_chat_forensics::parse_input(service, input, config, guard, sink);
     };
