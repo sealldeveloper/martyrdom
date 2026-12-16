@@ -1558,7 +1558,7 @@ mod tests {
                 for size in [0, 4096, 5 * 1024 * 1024 * 1024] {
                     for (definition, matcher) in definitions.iter().zip(&matchers) {
                         // Pinned KAPE target intersections intentionally narrow
-                        // these four former manifest-only matcher behaviors.
+                        // these five former manifest-only matcher behaviors.
                         // Their acquisition-root contract is tested separately.
                         if matches!(
                             definition.manifest.id.as_str(),
@@ -1566,6 +1566,7 @@ mod tests {
                                 | "org.martyrdom.chat.mirc-logs"
                                 | "org.martyrdom.cloud.onedrive-odl"
                                 | "org.martyrdom.cloud.megasync-logs"
+                                | "org.martyrdom.cloud.google-drive-sync-log"
                         ) {
                             continue;
                         }
@@ -1621,6 +1622,13 @@ mod tests {
                 "martyrdom-megasync-logs",
                 "Users/a/AppData/Local/Mega Limited/MEGAsync/logs/MEGAsync.log",
                 "Users/a/AppData/Local/Mega Limited/MEGAsync-fake/logs/MEGAsync.log",
+            ),
+            (
+                "google-drive-sync-log",
+                "org.martyrdom.cloud.google-drive-sync-log",
+                "martyrdom-google-drive-sync-log",
+                "Users/a/AppData/Local/Google/Drive/user_default/sync_log.log",
+                "Users/a/AppData/Local/Google/DriveFS/user_default/sync_log.log",
             ),
         ];
         for (package, id, executable, accepted, rejected) in cases {
