@@ -1094,6 +1094,12 @@ fn trusted_catalog_policy(
             "zoom-qos",
             "martyrdom-zoom-qos",
         ),
+        "org.martyrdom.chat.opencode-log" => (
+            "Experimental, opt-in: extracts bounded structural OpenCode application-log timestamp, severity and line/offset provenance from an offline Windows user profile. No prompts, tool output, run identifiers or raw messages are emitted; log records do not establish conversations, completed actions or complete history. Original Windows source path and native Windows runtime validation remain unverified.",
+            false,
+            "opencode-log",
+            "martyrdom-opencode-log",
+        ),
         "org.martyrdom.chat.electron-secrets" => (
             "Recovers bounded offline cookies, saved logins, Discord tokens, and Signal database keys from explicitly grouped Chromium-compatible Electron chat stores. Recovery is opt-in and never contacts a live OS credential service.",
             false,
@@ -1187,6 +1193,7 @@ fn catalog_category(id: &str) -> &'static str {
         | "org.martyrdom.chat.teams"
         | "org.martyrdom.chat.teams-desktop-config"
         | "org.martyrdom.app.zoom-qos"
+        | "org.martyrdom.chat.opencode-log"
         | "org.martyrdom.chat.electron-secrets" => "Communications",
         "org.martyrdom.password.vault-inventory"
         | "org.martyrdom.password.keepassxc-state"
@@ -1228,6 +1235,7 @@ fn technique_platform(id: &str) -> &'static str {
         "org.martyrdom.ntfs.resident-recovery"
         | "org.martyrdom.chat.teams-desktop-config"
         | "org.martyrdom.app.zoom-qos"
+        | "org.martyrdom.chat.opencode-log"
         | "org.martyrdom.cloud.onedrive-odl"
         | "org.martyrdom.cloud.syncthing-config"
         | "org.martyrdom.password.keepass2-config"
@@ -1566,7 +1574,7 @@ mod tests {
                 for size in [0, 4096, 5 * 1024 * 1024 * 1024] {
                     for (definition, matcher) in definitions.iter().zip(&matchers) {
                         // Pinned KAPE target intersections intentionally narrow
-                        // these thirteen former manifest-only matcher behaviors.
+                        // these fourteen former manifest-only matcher behaviors.
                         // Their acquisition-root contract is tested separately.
                         if matches!(
                             definition.manifest.id.as_str(),
@@ -1581,6 +1589,7 @@ mod tests {
                                 | "org.martyrdom.transfer.filezilla-client"
                                 | "org.martyrdom.chat.teams-desktop-config"
                                 | "org.martyrdom.app.zoom-qos"
+                                | "org.martyrdom.chat.opencode-log"
                                 | "org.martyrdom.password.keepass2-config"
                                 | "org.martyrdom.password.keepassxc-state"
                         ) {
@@ -1680,6 +1689,13 @@ mod tests {
                 "martyrdom-zoom-qos",
                 "Users/a/AppData/Roaming/Zoom/logs/tpstat/tp_stat_123_0.log",
                 "Users/a/Documents/Zoom/tpstat/tp_stat_123_0.log",
+            ),
+            (
+                "opencode-log",
+                "org.martyrdom.chat.opencode-log",
+                "martyrdom-opencode-log",
+                "Users/a/.local/share/opencode/log/opencode.log",
+                "Users/a/.local/share/opencode/snapshot/opencode.log",
             ),
             (
                 "syncthing-config",
@@ -2426,6 +2442,68 @@ mod tests {
         let fake = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
         assert_eq!(fake.definitions.get(fake_id).unwrap().category, "Other");
         assert_eq!(technique_platform(fake_id), "unknown");
+    }
+
+    #[test]
+    fn experimental_opencode_log_catalog_requires_exact_identity_and_explicit_windows_selection() {
+        let root = tempdir().unwrap();
+        let id = "org.martyrdom.chat.opencode-log";
+        write_manifest(root.path(), "opencode-log", id, "martyrdom-opencode-log");
+        let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = catalog.definitions.get(id).unwrap();
+        assert_eq!(definition.category, "Communications");
+        assert_eq!(technique_platform(id), "windows");
+        assert!(!definition.enabled_by_default);
+        for qualifier in [
+            "Experimental, opt-in",
+            "structural OpenCode application-log",
+            "No prompts, tool output, run identifiers or raw messages",
+            "do not establish conversations",
+            "native Windows runtime validation remain unverified",
+        ] {
+            assert!(definition.description.contains(qualifier), "missing {qualifier}");
+        }
+        assert!(catalog.resolve_selection(None, "disk-image").unwrap().is_empty());
+        assert_eq!(catalog.resolve_selection(Some(&[id.to_owned()]), "disk-image").unwrap().len(), 1);
+        fs::remove_dir_all(root.path().join("opencode-log")).unwrap();
+        for (package, executable) in [
+            ("opencode-log-lookalike", "martyrdom-opencode-log"),
+            ("opencode-log", "martyrdom-opencode-log-lookalike"),
+        ] {
+            write_manifest(root.path(), package, id, executable);
+            let fake = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            assert!(fake.definitions.get(id).unwrap().description.contains("Explicit selection is required"));
+            fs::remove_dir_all(root.path().join(package)).unwrap();
+        }
+        let fake_id = "org.martyrdom.chat.opencode-log-lookalike";
+        write_manifest(root.path(), "opencode-log", fake_id, "martyrdom-opencode-log");
+        let fake = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        assert_eq!(fake.definitions.get(fake_id).unwrap().category, "Other");
+        assert_eq!(technique_platform(fake_id), "unknown");
+    }
+
+    #[test]
+    fn bundled_opencode_log_selector_intersects_pinned_acquisition_root() {
+        let catalog = TechniqueCatalog::bundled().unwrap();
+        let id = "org.martyrdom.chat.opencode-log";
+        let definition = catalog.definitions.get(id).unwrap();
+        assert_eq!(definition.manifest.outputs, ["chat.opencode_log_event"]);
+        assert_eq!(definition.manifest.mode, TechniqueMode::File);
+        assert!(!definition.enabled_by_default);
+        let host = Path::new("/tmp/evidence/Users/a/.local/share/opencode/log/opencode.log");
+        let good = Path::new("Users/a/.local/share/opencode/log/opencode.log");
+        assert!(definition.matches_file_in_source(host, good, "text/plain", 1));
+        assert!(!definition.matches_file_in_source(host, good, "text/plain", 16_777_217));
+        for outside in [
+            "Users/a/.local/share/opencode/storage/opencode.log",
+            "Users/a/.local/share/opencode/snapshot/opencode.log",
+            "Users/a/.local/share/opencode-fake/log/opencode.log",
+            "Users/a/.local/share/opencode/log/../log/opencode.log",
+        ] {
+            assert!(!definition.matches_file_in_source(host, Path::new(outside), "text/plain", 1));
+        }
+        // The manifest and KAPE gate are candidate filters; the worker's
+        // independent exact-source check rejects nested/rotated files.
     }
 
     #[test]

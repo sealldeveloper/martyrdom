@@ -59,6 +59,7 @@ jobs:
           cargo test --locked --manifest-path techniques/keepassxc-state/Cargo.toml
           cargo test --locked --manifest-path techniques/teams-desktop-config/Cargo.toml
           cargo test --locked --manifest-path techniques/zoom-qos/Cargo.toml
+          cargo test --locked --manifest-path techniques/opencode-log/Cargo.toml
           cargo test --locked --manifest-path techniques/onedrive-odl/Cargo.toml
           cargo test --locked --manifest-path techniques/syncthing-config/Cargo.toml
           cargo test --locked --manifest-path techniques/keepass2-config/Cargo.toml
