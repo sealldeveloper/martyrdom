@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Experimental rclone saved backend declaration (no remote name, settings, or transfer claim)",
+  "type": "object", "additionalProperties": false,
+  "required": ["type", "category", "sensitivity", "attributes", "provenance"],
+  "properties": {
+    "type": {"const": "cloud.rclone_configured_backend"},
+    "category": {"const": "cloud"},
+    "sensitivity": {"const": "private"},
+    "attributes": {
+      "type": "object", "additionalProperties": false,
+      "required": ["application", "assessment", "backend_type"],
+      "properties": {
+        "application": {"const": "rclone"},
+        "assessment": {"const": "configuration_only_not_proof_of_transfer"},
+        "backend_type": {"enum": ["local", "drive", "dropbox", "onedrive", "s3", "box", "webdav", "mega"]}
+      }
+    },
+    "provenance": {
+      "type": "object", "additionalProperties": false,
+      "required": ["source", "parser", "parser_version", "section_ordinal"],
+      "properties": {
+        "source": {"const": "rclone_v1_56_plus_direct_windows_user_config"},
+        "parser": {"const": "org.martyrdom.cloud.rclone-config"},
+        "parser_version": {"type": "string", "maxLength": 40},
+        "section_ordinal": {"type": "integer", "minimum": 1, "maximum": 128}
+      }
+    }
+  }
+}

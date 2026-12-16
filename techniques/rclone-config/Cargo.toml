@@ -1,0 +1,29 @@
+[package]
+name = "martyrdom-rclone-config"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Experimental opt-in offline structural rclone configuration reader"
+publish = false
+
+[lib]
+name = "martyrdom_rclone_config"
+path = "src/lib.rs"
+
+[[bin]]
+name = "martyrdom-rclone-config"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tempfile = "3"
