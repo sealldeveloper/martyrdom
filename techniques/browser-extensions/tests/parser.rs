@@ -89,6 +89,9 @@ fn attributes_supported_chromium_fork_extensions_without_guessing_lookalikes() {
         ("/Users/u/Library/Application Support/Arc/User Data/Default/Extensions/abcdefghijklmnopabcdefghijklmnop/1.2.3_0/manifest.json", "Arc"),
         ("C:\\Users\\u\\AppData\\Local\\Packages\\TheBrowserCompany.Arc_ttt1ap7aakyb4\\LocalCache\\Local\\Arc\\User Data\\Default\\Extensions\\abcdefghijklmnopabcdefghijklmnop\\1.2.3_0\\manifest.json", "Arc"),
         ("/Users/u/Library/Application Support/Vivaldi/Default/Extensions/abcdefghijklmnopabcdefghijklmnop/1.2.3_0/manifest.json", "Vivaldi"),
+        ("C:/Users/u/AppData/Local/Yandex/YandexBrowser/User Data/Default/Extensions/abcdefghijklmnopabcdefghijklmnop/1.2.3_0/manifest.json", "Yandex Browser"),
+        ("/Users/u/Library/Application Support/Yandex/YandexBrowser/Profile 2/Extensions/abcdefghijklmnopabcdefghijklmnop/1.2.3_0/manifest.json", "Yandex Browser"),
+        ("/home/u/.cache/yandex-browser/Default/Extensions/abcdefghijklmnopabcdefghijklmnop/1.2.3_0/manifest.json", "Yandex Browser"),
         ("/Users/u/Library/Application Support/BraveSoftware/Brave-Browser/Default/Extensions/abcdefghijklmnopabcdefghijklmnop/1.2.3_0/manifest.json", "Brave"),
     ] {
         let sink = parse(&make_input(fixture("chromium-manifest.json"), source)).unwrap();
@@ -97,6 +100,14 @@ fn attributes_supported_chromium_fork_extensions_without_guessing_lookalikes() {
     let wrong = "/Users/u/Downloads/Arc/User Data/Default/Extensions/abcdefghijklmnopabcdefghijklmnop/1.2.3_0/manifest.json";
     let sink = parse(&make_input(fixture("chromium-manifest.json"), wrong)).unwrap();
     assert_eq!(sink.artifacts[0].attributes["browser"], "Chromium");
+    for wrong in [
+        "/home/u/.config/yandex-browser/Default/Extensions/abcdefghijklmnopabcdefghijklmnop/1.2.3_0/manifest.json",
+        "/home/u/.cache/yandex-browser/Profile x/Extensions/abcdefghijklmnopabcdefghijklmnop/1.2.3_0/manifest.json",
+        "/home/u/.cache/yandex-browser/Default/../Extensions/abcdefghijklmnopabcdefghijklmnop/1.2.3_0/manifest.json",
+    ] {
+        let sink = parse(&make_input(fixture("chromium-manifest.json"), wrong)).unwrap();
+        assert_ne!(sink.artifacts[0].attributes["browser"], "Yandex Browser", "{wrong}");
+    }
 }
 
 #[test]

@@ -20,6 +20,9 @@
     { "basename": "Preferences", "pathContains": "/Opera Software/", "caseSensitive": false, "maximumBytes": 134217728 },
     { "basename": "Preferences", "pathContains": "/Library/Application Support/com.operasoftware.OperaGX/", "caseSensitive": false, "maximumBytes": 134217728 },
     { "basename": "Preferences", "pathContains": "/Library/Application Support/Arc/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Preferences", "pathContains": "/AppData/Local/Yandex/YandexBrowser/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Preferences", "pathContains": "/Library/Application Support/Yandex/YandexBrowser/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Preferences", "pathContains": "/.cache/yandex-browser/", "caseSensitive": false, "maximumBytes": 134217728 },
     { "basename": "Preferences", "pathContains": "/AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
 
     { "basename": "Secure Preferences", "pathContains": "/AppData/Local/Google/Chrome/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
@@ -35,6 +38,9 @@
     { "basename": "Secure Preferences", "pathContains": "/Opera Software/", "caseSensitive": false, "maximumBytes": 134217728 },
     { "basename": "Secure Preferences", "pathContains": "/Library/Application Support/com.operasoftware.OperaGX/", "caseSensitive": false, "maximumBytes": 134217728 },
     { "basename": "Secure Preferences", "pathContains": "/Library/Application Support/Arc/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Secure Preferences", "pathContains": "/AppData/Local/Yandex/YandexBrowser/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Secure Preferences", "pathContains": "/Library/Application Support/Yandex/YandexBrowser/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Secure Preferences", "pathContains": "/.cache/yandex-browser/", "caseSensitive": false, "maximumBytes": 134217728 },
     { "basename": "Secure Preferences", "pathContains": "/AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
 
     { "basename": "Network Persistent State", "pathContains": "/AppData/Local/Google/Chrome/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
@@ -50,6 +56,9 @@
     { "basename": "Network Persistent State", "pathContains": "/Opera Software/", "caseSensitive": false, "maximumBytes": 134217728 },
     { "basename": "Network Persistent State", "pathContains": "/Library/Application Support/com.operasoftware.OperaGX/", "caseSensitive": false, "maximumBytes": 134217728 },
     { "basename": "Network Persistent State", "pathContains": "/Library/Application Support/Arc/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Network Persistent State", "pathContains": "/AppData/Local/Yandex/YandexBrowser/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Network Persistent State", "pathContains": "/Library/Application Support/Yandex/YandexBrowser/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "Network Persistent State", "pathContains": "/.cache/yandex-browser/", "caseSensitive": false, "maximumBytes": 134217728 },
     { "basename": "Network Persistent State", "pathContains": "/AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
 
     { "basename": "TransportSecurity", "pathContains": "/AppData/Local/Google/Chrome/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
@@ -65,6 +74,9 @@
     { "basename": "TransportSecurity", "pathContains": "/Opera Software/", "caseSensitive": false, "maximumBytes": 134217728 },
     { "basename": "TransportSecurity", "pathContains": "/Library/Application Support/com.operasoftware.OperaGX/", "caseSensitive": false, "maximumBytes": 134217728 },
     { "basename": "TransportSecurity", "pathContains": "/Library/Application Support/Arc/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "TransportSecurity", "pathContains": "/AppData/Local/Yandex/YandexBrowser/User Data/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "TransportSecurity", "pathContains": "/Library/Application Support/Yandex/YandexBrowser/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "TransportSecurity", "pathContains": "/.cache/yandex-browser/", "caseSensitive": false, "maximumBytes": 134217728 },
     { "basename": "TransportSecurity", "pathContains": "/AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/", "caseSensitive": false, "maximumBytes": 134217728 }
   ],
   "outputs": [

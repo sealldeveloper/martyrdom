@@ -357,6 +357,25 @@ fn infer_browser(source_path: &str) -> String {
     "Chromium".into()
 }
 
+pub(crate) fn yandex_profile_path(path: &str) -> bool {
+    let lower = path.replace('\\', "/").to_ascii_lowercase();
+    ["/appdata/local/yandex/yandexbrowser/user data/",
+     "/library/application support/yandex/yandexbrowser/",
+     "/.cache/yandex-browser/"]
+        .iter()
+        .any(|root| lower.find(root).is_some_and(|index| {
+            let prefix = &lower[..index];
+            let Some((home, user)) = prefix.rsplit_once('/') else { return false };
+            let expected_home = if *root == "/.cache/yandex-browser/" { "/home" } else { "/users" };
+            if !home.ends_with(expected_home) || user.is_empty() || matches!(user, "." | "..") { return false; }
+            let tail = &lower[index + root.len()..];
+            let Some((profile, rest)) = tail.split_once('/') else { return false };
+            let valid = profile == "default"
+                || profile.strip_prefix("profile ").is_some_and(|number| number.parse::<u32>().is_ok());
+            valid && !rest.is_empty() && !rest.split('/').any(|part| part == "." || part == "..")
+        }))
+}
+
 fn metadata_browser_from_path(path: &str) -> Option<&'static str> {
     let lower = path.replace('\\', "/").to_ascii_lowercase();
     if lower.contains("/microsoft/edge/") || lower.contains("/edge/user data/") {
@@ -378,6 +397,8 @@ fn metadata_browser_from_path(path: &str) -> Option<&'static str> {
         || lower.contains("/appdata/local/packages/thebrowsercompany.arc_ttt1ap7aakyb4/localcache/local/arc/user data/")
     {
         Some("Arc")
+    } else if yandex_profile_path(path) {
+        Some("Yandex Browser")
     } else if lower.contains("/google/chrome/")
         || lower.contains("/google-chrome/")
         || lower.contains("/chrome/user data/")

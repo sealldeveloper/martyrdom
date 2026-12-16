@@ -68,6 +68,25 @@ fn infer_family(lower_path: &str) -> &'static str {
     }
 }
 
+fn yandex_profile_path(path: &str) -> bool {
+    let lower = path.replace('\\', "/").to_ascii_lowercase();
+    ["/appdata/local/yandex/yandexbrowser/user data/",
+     "/library/application support/yandex/yandexbrowser/",
+     "/.cache/yandex-browser/"]
+        .iter()
+        .any(|root| lower.find(root).is_some_and(|index| {
+            let prefix = &lower[..index];
+            let Some((home, user)) = prefix.rsplit_once('/') else { return false };
+            let expected_home = if *root == "/.cache/yandex-browser/" { "/home" } else { "/users" };
+            if !home.ends_with(expected_home) || user.is_empty() || matches!(user, "." | "..") { return false; }
+            let tail = &lower[index + root.len()..];
+            let Some((profile, rest)) = tail.split_once('/') else { return false };
+            let valid = profile == "default"
+                || profile.strip_prefix("profile ").is_some_and(|number| number.parse::<u32>().is_ok());
+            valid && !rest.is_empty() && !rest.split('/').any(|part| part == "." || part == "..")
+        }))
+}
+
 fn infer_browser(lower_path: &str, family: &str) -> &'static str {
     match family {
         "firefox" => "Mozilla Firefox",
@@ -86,13 +105,65 @@ fn infer_browser(lower_path: &str, family: &str) -> &'static str {
             || lower_path.contains("/.config/opera/") => "Opera",
         _ if lower_path.contains("/library/application support/arc/user data/")
             || lower_path.contains("/appdata/local/packages/thebrowsercompany.arc_ttt1ap7aakyb4/localcache/local/arc/user data/") => "Arc",
+        _ if yandex_profile_path(lower_path) => "Yandex Browser",
         _ if lower_path.contains("chromium") => "Chromium",
         _ => "Google Chrome",
     }
 }
 
+#[cfg(test)]
+mod yandex_tests {
+    use super::browser_context;
+    use crate::model::InputMessage;
+    use serde_json::{Map, Value};
+
+    fn browser(path: &str) -> Value {
+        let mut metadata = Map::new();
+        metadata.insert("source_path".into(), Value::from(path));
+        let input = InputMessage {
+            input_id: "test".into(), object_id: None,
+            staged_path: "/stage/example.localstorage".into(), companions: vec![], metadata,
+        };
+        browser_context(&input)["browser"].clone()
+    }
+
+    #[test]
+    fn yandex_requires_documented_root_and_profile() {
+        for path in [
+            "C:/Users/u/AppData/Local/Yandex/YandexBrowser/User Data/Default/Local Storage/example.localstorage",
+            "/Users/u/Library/Application Support/Yandex/YandexBrowser/Profile 2/Local Storage/example.localstorage",
+            "/home/u/.cache/yandex-browser/Default/Local Storage/example.localstorage",
+        ] {
+            assert_eq!(browser(path), "Yandex Browser", "{path}");
+        }
+        let mut metadata = Map::new();
+        metadata.insert("source_path".into(), Value::from("/Users/u/Library/Application Support/Yandex/YandexBrowser/Default/Local Storage/example.localstorage"));
+        let input = InputMessage { input_id: "test".into(), object_id: None, staged_path: "/stage/input".into(), companions: vec![], metadata };
+        assert_eq!(browser_context(&input)["profile_path"], "/Users/u/Library/Application Support/Yandex/YandexBrowser/Default");
+        for path in [
+            "/home/u/.config/yandex-browser/Default/example.localstorage",
+            "/home/u/.cache/yandex-browser/Profile x/example.localstorage",
+            "/home/u/Downloads/yandex/Default/example.localstorage",
+            "/home/u/Downloads/.cache/yandex-browser/Default/example.localstorage",
+            "C:/Users/u/Downloads/AppData/Local/Yandex/YandexBrowser/User Data/Default/example.localstorage",
+        ] {
+            assert_ne!(browser(path), "Yandex Browser", "{path}");
+        }
+    }
+}
+
 fn infer_profile(source_path: &str, family: &str) -> Option<(String, String)> {
     let normalized = source_path.replace('\\', "/");
+    if family == "chromium" && yandex_profile_path(&normalized) {
+        let lower_path = normalized.to_ascii_lowercase();
+        for root in ["/appdata/local/yandex/yandexbrowser/user data/", "/library/application support/yandex/yandexbrowser/", "/.cache/yandex-browser/"] {
+            if let Some(start) = lower_path.find(root) {
+                let profile_start = start + root.len();
+                let profile = normalized[profile_start..].split('/').next()?;
+                return Some((profile.to_owned(), normalized[..profile_start + profile.len()].to_owned()));
+            }
+        }
+    }
     let components = normalized
         .split('/')
         .filter(|component| !component.is_empty())

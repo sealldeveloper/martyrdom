@@ -194,6 +194,8 @@ fn infer_browser(path: &str) -> &'static str {
         || path.contains("/appdata/local/packages/thebrowsercompany.arc_ttt1ap7aakyb4/localcache/local/arc/user data/")
     {
         "Arc"
+    } else if yandex_profile_path(path) {
+        "Yandex Browser"
     } else if path.contains("/google/chrome/")
         || path.contains("/google-chrome/")
         || path.contains("/com.google.chrome/")
@@ -202,6 +204,25 @@ fn infer_browser(path: &str) -> &'static str {
     } else {
         "Chromium"
     }
+}
+
+fn yandex_profile_path(path: &str) -> bool {
+    let lower = path.replace('\\', "/").to_ascii_lowercase();
+    ["/appdata/local/yandex/yandexbrowser/user data/",
+     "/library/application support/yandex/yandexbrowser/",
+     "/.cache/yandex-browser/"]
+        .iter()
+        .any(|root| lower.find(root).is_some_and(|index| {
+            let prefix = &lower[..index];
+            let Some((home, user)) = prefix.rsplit_once('/') else { return false };
+            let expected_home = if *root == "/.cache/yandex-browser/" { "/home" } else { "/users" };
+            if !home.ends_with(expected_home) || user.is_empty() || matches!(user, "." | "..") { return false; }
+            let tail = &lower[index + root.len()..];
+            let Some((profile, rest)) = tail.split_once('/') else { return false };
+            let valid = profile == "default"
+                || profile.strip_prefix("profile ").is_some_and(|number| number.parse::<u32>().is_ok());
+            valid && !rest.is_empty() && !rest.split('/').any(|part| part == "." || part == "..")
+        }))
 }
 
 fn infer_profile(path: &str) -> Option<String> {
@@ -289,6 +310,9 @@ mod tests {
             ("C:\\Users\\u\\AppData\\Local\\Packages\\TheBrowserCompany.Arc_ttt1ap7aakyb4\\LocalCache\\Local\\Arc\\User Data\\Default\\Preferences", "Arc", "Default"),
             ("/Users/u/Library/Application Support/BraveSoftware/Brave-Browser/Default/Preferences", "Brave", "Default"),
             ("/Users/u/Library/Application Support/Vivaldi/Default/Preferences", "Vivaldi", "Default"),
+            ("C:/Users/u/AppData/Local/Yandex/YandexBrowser/User Data/Profile 2/Preferences", "Yandex Browser", "Profile 2"),
+            ("/Users/u/Library/Application Support/Yandex/YandexBrowser/Default/Preferences", "Yandex Browser", "Default"),
+            ("/home/u/.cache/yandex-browser/Default/Network Persistent State", "Yandex Browser", "Default"),
         ] {
             let parsed = context(source);
             assert_eq!(parsed["browser"], browser, "{source}");
@@ -296,6 +320,9 @@ mod tests {
         }
         let wrong = context("C:/Users/u/AppData/Local/Packages/TheBrowserCompany.Arc_wrong/LocalCache/Local/Arc/User Data/Default/Preferences");
         assert_eq!(wrong["browser"], "Chromium");
+        for path in ["/home/u/.config/yandex-browser/Default/Preferences", "/home/u/Downloads/yandex/Default/Preferences", "/home/u/Downloads/.cache/yandex-browser/Default/Preferences", "C:/Users/u/Downloads/AppData/Local/Yandex/YandexBrowser/User Data/Default/Preferences", "/home/u/.cache/yandex-browser/Profile xx/Preferences", "/home/u/.cache/yandex-browser/Default/../Preferences"] {
+            assert_ne!(context(path)["browser"], "Yandex Browser", "{path}");
+        }
         let electron = context("/evidence/Acme/User Data/Default/Preferences");
         assert_eq!(electron["browser"], "Chromium");
         assert_eq!(electron["profile"], "Default");

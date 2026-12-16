@@ -154,8 +154,10 @@ impl PreparedDecryptor {
             ChromiumPlatform::Macos => ResolvedPlatform::Macos,
             ChromiumPlatform::Windows => ResolvedPlatform::Windows,
         };
+        let supported_decrypt =
+            !crate::model::yandex_profile_path(&crate::model::source_name(input));
         let mut linux_keyring_failure = None;
-        let recovered_safe_storage = if platform == ResolvedPlatform::Linux
+        let recovered_safe_storage = if supported_decrypt && platform == ResolvedPlatform::Linux
             && config.safe_storage_password.is_none()
             && config.linux_keyring.supplied()
         {
@@ -174,8 +176,9 @@ impl PreparedDecryptor {
         } else {
             None
         };
-        let safe_storage_key = match platform {
-            ResolvedPlatform::Linux => config
+        let safe_storage_key = match (supported_decrypt, platform) {
+            (false, _) => None,
+            (true, ResolvedPlatform::Linux) => config
                 .safe_storage_password
                 .map(|password| {
                     Zeroizing::new(derive_key(password.as_bytes(), LINUX_ITERATIONS).to_vec())
@@ -185,20 +188,23 @@ impl PreparedDecryptor {
                         .as_deref()
                         .map(|secret| Zeroizing::new(derive_key(secret, LINUX_ITERATIONS).to_vec()))
                 }),
-            ResolvedPlatform::Macos => config.safe_storage_password.map(|password| {
+            (true, ResolvedPlatform::Macos) => config.safe_storage_password.map(|password| {
                 Zeroizing::new(derive_key(password.as_bytes(), MAC_ITERATIONS).to_vec())
             }),
-            ResolvedPlatform::Windows | ResolvedPlatform::Unknown => None,
+            (true, ResolvedPlatform::Windows | ResolvedPlatform::Unknown) => None,
         };
-        let linux_v10_key = (platform == ResolvedPlatform::Linux)
+        let linux_v10_key = (supported_decrypt && platform == ResolvedPlatform::Linux)
             .then(|| Zeroizing::new(derive_key(LINUX_V10_PASSWORD, LINUX_ITERATIONS).to_vec()));
         let mut dpapi_failure = None;
         let master_key = config
             .master_key
-            .filter(|key| key.len() == 32)
+            .filter(|key| supported_decrypt && key.len() == 32)
             .map(|key| Zeroizing::new(key.to_vec()))
             .or_else(|| {
-                if platform != ResolvedPlatform::Windows || !config.dpapi.supplied() {
+                if !supported_decrypt
+                    || platform != ResolvedPlatform::Windows
+                    || !config.dpapi.supplied()
+                {
                     return None;
                 }
                 match recover_profile_key(input, config.dpapi) {
@@ -218,7 +224,10 @@ impl PreparedDecryptor {
                 }
             });
         Self {
-            enabled: config.enabled,
+            // Yandex's documented profile layout does not establish compatibility
+            // with Chrome's basic-store, keyring, or profile-key semantics. Retain
+            // ciphertext metadata rather than claiming a fork-specific decrypt.
+            enabled: config.enabled && supported_decrypt,
             platform,
             safe_storage_key,
             linux_v10_key,
@@ -390,6 +399,29 @@ mod tests {
                 .encrypt_padded_vec_mut::<Pkcs7>(plaintext),
         );
         encrypted
+    }
+
+    #[test]
+    fn yandex_values_are_retained_encrypted_without_fork_specific_key_evidence() {
+        for source in [
+            "/home/a/.cache/yandex-browser/Default/Login Data",
+            "C:/Users/a/AppData/Local/Yandex/YandexBrowser/User Data/Default/Login Data",
+            "/Users/a/Library/Application Support/Yandex/YandexBrowser/Profile 2/Login Data",
+        ] {
+            let prepared = PreparedDecryptor::new(
+                &input(source),
+                ChromiumDecryptConfig {
+                    enabled: true,
+                    safe_storage_password: Some("unverified-keyring-secret"),
+                    ..Default::default()
+                },
+            );
+            assert_eq!(
+                prepared.decrypt(b"v10ciphertext").unwrap_err(),
+                DecryptFailure::Disabled,
+                "{source}"
+            );
+        }
     }
 
     #[test]

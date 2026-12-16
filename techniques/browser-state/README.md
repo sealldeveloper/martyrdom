@@ -53,7 +53,7 @@ The existing `browser-chromium` technique also reads `Preferences` and `Secure P
 
 ## Detection and attribution
 
-The manifest always combines an exact basename with a Chromium-family profile-path marker. It never globally schedules generic `Preferences` files. Matching is case-insensitive to support mixed-case and Windows evidence paths. The parser infers Google Chrome, Microsoft Edge, Brave, Vivaldi, Opera or generic Chromium conservatively from the original source path and records the profile directory when recognizable.
+Yandex Browser selection uses documented Windows `AppData/Local/Yandex/YandexBrowser/User Data/`, macOS `Library/Application Support/Yandex/YandexBrowser/`, and Linux `.cache/yandex-browser/` roots; attribution additionally requires an immediate `Default` or numeric `Profile N` child. Only supported Chromium-format state files are parsed, not Yandex-specific data. The manifest always combines an exact basename with a Chromium-family profile-path marker. It never globally schedules generic `Preferences` files. Matching is case-insensitive to support mixed-case and Windows evidence paths. The parser infers Google Chrome, Microsoft Edge, Brave, Vivaldi, Opera, Yandex Browser or generic Chromium conservatively from the original source path and records the profile directory when recognizable.
 
 ## Secret handling
 

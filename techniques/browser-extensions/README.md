@@ -1,4 +1,6 @@
-# Browser extension metadata technique
+# Browser extension metadata
+
+Yandex Browser Chromium-format extension manifests and `Preferences`/`Secure Preferences` state are selected under its documented Windows `AppData/Local/Yandex/YandexBrowser/User Data/`, macOS `Library/Application Support/Yandex/YandexBrowser/`, and Linux `.cache/yandex-browser/` roots. Attribution requires an immediate `Default` or numeric `Profile N` directory. Other locations and Yandex-specific extension formats are not inferred. technique
 
 `martyrdom-browser-extensions` is a read-only `martyrdom.plugin/v1` JSONL worker that emits normalized `web.extension` artifacts from coordinator-staged browser extension metadata.
 

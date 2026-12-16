@@ -1,4 +1,6 @@
-# Browser HTTP cache metadata technique
+# Browser HTTP cache metadata
+
+Yandex Browser paths under its documented Windows `AppData/Local/Yandex/YandexBrowser/User Data/`, macOS `Library/Application Support/Yandex/YandexBrowser/`, and Linux `.cache/yandex-browser/` roots are attributed only with an immediate `Default` or numeric `Profile N` directory. The selector covers only legacy Chromium `Cache/data_0`–`data_3`; modern simple/LevelDB caches and Yandex-specific layouts remain unsupported. technique
 
 `org.martyrdom.browser.cache` is a standalone, read-only `martyrdom.plugin/v1` JSONL worker for bounded browser HTTP-cache metadata. It emits `web.cache` artifacts and never emits response bodies, request bodies, cookies, authorization headers, encrypted cache blocks, or arbitrary serialized payloads.
 

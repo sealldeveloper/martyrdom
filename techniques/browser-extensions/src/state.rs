@@ -194,7 +194,9 @@ fn profile_location(source: &str) -> Result<(String, String, String), PluginErro
     let profile = parts[parts.len() - 2];
     let prefix = &parts[..parts.len() - 2];
     let lower = format!("/{}/", prefix.join("/").to_ascii_lowercase());
-    let browser = if lower.contains("/google/chrome/")
+    let browser = if crate::chromium::yandex_profile_path(source) {
+        "Yandex Browser"
+    } else if lower.contains("/google/chrome/")
         || lower.contains("/google-chrome/")
         || lower.contains("/chrome/user data/")
     {

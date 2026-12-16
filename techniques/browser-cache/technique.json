@@ -49,7 +49,10 @@
         "/Library/Application Support/Vivaldi/",
         "/Library/Application Support/com.operasoftware.Opera/",
         "/Library/Application Support/com.operasoftware.OperaGX/",
-        "/Library/Application Support/Arc/User Data/"
+        "/Library/Application Support/Arc/User Data/",
+        "/AppData/Local/Yandex/YandexBrowser/User Data/",
+        "/Library/Application Support/Yandex/YandexBrowser/",
+        "/.cache/yandex-browser/"
       ],
       "caseSensitive": false,
       "maximumBytes": 4294967296
@@ -79,7 +82,10 @@
         "/Library/Application Support/Vivaldi/",
         "/Library/Application Support/com.operasoftware.Opera/",
         "/Library/Application Support/com.operasoftware.OperaGX/",
-        "/Library/Application Support/Arc/User Data/"
+        "/Library/Application Support/Arc/User Data/",
+        "/AppData/Local/Yandex/YandexBrowser/User Data/",
+        "/Library/Application Support/Yandex/YandexBrowser/",
+        "/.cache/yandex-browser/"
       ],
       "caseSensitive": false,
       "maximumBytes": 4294967296
@@ -109,7 +115,10 @@
         "/Library/Application Support/Vivaldi/",
         "/Library/Application Support/com.operasoftware.Opera/",
         "/Library/Application Support/com.operasoftware.OperaGX/",
-        "/Library/Application Support/Arc/User Data/"
+        "/Library/Application Support/Arc/User Data/",
+        "/AppData/Local/Yandex/YandexBrowser/User Data/",
+        "/Library/Application Support/Yandex/YandexBrowser/",
+        "/.cache/yandex-browser/"
       ],
       "caseSensitive": false,
       "maximumBytes": 4294967296
@@ -139,7 +148,10 @@
         "/Library/Application Support/Vivaldi/",
         "/Library/Application Support/com.operasoftware.Opera/",
         "/Library/Application Support/com.operasoftware.OperaGX/",
-        "/Library/Application Support/Arc/User Data/"
+        "/Library/Application Support/Arc/User Data/",
+        "/AppData/Local/Yandex/YandexBrowser/User Data/",
+        "/Library/Application Support/Yandex/YandexBrowser/",
+        "/.cache/yandex-browser/"
       ],
       "caseSensitive": false,
       "maximumBytes": 4294967296

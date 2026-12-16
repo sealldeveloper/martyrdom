@@ -175,6 +175,8 @@ pub fn browser_context(input: &InputMessage) -> Map<String, Value> {
                 "Opera".to_owned()
             } else if is_arc_path(&lower) {
                 "Arc".to_owned()
+            } else if yandex_profile_path(&source_path) {
+                "Yandex Browser".to_owned()
             } else if is_google_chrome_path(&lower) {
                 "Google Chrome".to_owned()
             } else {
@@ -247,6 +249,35 @@ fn is_arc_path(path: &str) -> bool {
     let normalized = path.replace('\\', "/");
     normalized.contains("/library/application support/arc/user data/")
         || normalized.contains("/appdata/local/packages/thebrowsercompany.arc_ttt1ap7aakyb4/localcache/local/arc/user data/")
+}
+
+// The vendor roots and the immediate Default/Profile N child are both required;
+// a generic User Data directory or a pathname containing "yandex" is not proof.
+pub(crate) fn yandex_profile_path(path: &str) -> bool {
+    let normalized = path.replace('\\', "/");
+    let lower = normalized.to_ascii_lowercase();
+    let roots = [
+        "/appdata/local/yandex/yandexbrowser/user data/",
+        "/library/application support/yandex/yandexbrowser/",
+        "/.cache/yandex-browser/",
+    ];
+    roots.iter().any(|root| {
+        let Some(index) = lower.find(root) else { return false };
+        let prefix = &lower[..index];
+        let Some((home, user)) = prefix.rsplit_once('/') else { return false };
+        let expected_home = if *root == "/.cache/yandex-browser/" { "/home" } else { "/users" };
+        if !home.ends_with(expected_home) || user.is_empty() || matches!(user, "." | "..") {
+            return false;
+        }
+        let tail = &normalized[index + root.len()..];
+        // Chromium Local State lives in the vendor root rather than a profile.
+        if tail.eq_ignore_ascii_case("Local State") { return true; }
+        let Some((profile, artifact)) = tail.split_once('/') else { return false };
+        let valid = profile.eq_ignore_ascii_case("Default")
+            || profile.get(..8).is_some_and(|prefix| prefix.eq_ignore_ascii_case("Profile "))
+                && profile[8..].parse::<u32>().is_ok();
+        valid && !artifact.is_empty() && !artifact.split('/').any(|part| part == ".." || part == ".")
+    })
 }
 
 fn is_google_chrome_path(path: &str) -> bool {
@@ -390,6 +421,32 @@ mod tests {
         assert_eq!(context("/Users/u/Library/Application Support/Arc/User Data/Default/History")["browser"], "Arc");
         assert_eq!(context("C:\\Users\\u\\AppData\\Local\\Packages\\TheBrowserCompany.Arc_ttt1ap7aakyb4\\LocalCache\\Local\\Arc\\User Data\\Default\\History")["browser"], "Arc");
         assert_eq!(context("/Users/u/Downloads/Arc/User Data/Default/History")["browser"], "Chromium");
+        for path in [
+            "C:/Users/u/AppData/Local/Yandex/YandexBrowser/User Data/Default/History",
+            "/Users/u/Library/Application Support/Yandex/YandexBrowser/Profile 2/History",
+            "/home/u/.cache/yandex-browser/Default/Network/Cookies",
+            "/evidence/image/home/u/.cache/yandex-browser/Default/History",
+            "D:/case/image/C/Users/u/AppData/Local/Yandex/YandexBrowser/User Data/Default/History",
+        ] {
+            let parsed = context(path);
+            assert_eq!(parsed["browser"], "Yandex Browser", "{path}");
+            assert_ne!(parsed["profile"], "unknown", "{path}");
+        }
+        let local_state = context("/Users/u/Library/Application Support/Yandex/YandexBrowser/Local State");
+        assert_eq!(local_state["browser"], "Yandex Browser");
+        assert_eq!(local_state["profile"], "unknown");
+        for path in [
+            "/home/u/.config/yandex-browser/Default/History",
+            "/home/u/Downloads/yandex/Default/History",
+            "/home/u/Downloads/.cache/yandex-browser/Default/History",
+            "C:/Users/u/Downloads/AppData/Local/Yandex/YandexBrowser/User Data/Default/History",
+            "/home/u/.cache/yandex-browser/places.sqlite",
+            "/home/u/.cache/yandex-browser/Profile x/History",
+            "/home/u/.cache/yandex-browser/Default/../History",
+            "/home/u/.cache/yandex-browser-evil/Default/History",
+        ] {
+            assert_ne!(context(path)["browser"], "Yandex Browser", "{path}");
+        }
     }
 
     #[test]

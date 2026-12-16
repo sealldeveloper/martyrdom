@@ -1,5 +1,7 @@
 # Browser Web Storage technique
 
+Yandex Browser is automatically selected under documented Windows `AppData/Local/Yandex/YandexBrowser/User Data/`, macOS `Library/Application Support/Yandex/YandexBrowser/`, and Linux `.cache/yandex-browser/` roots, with an immediate `Default` or numeric `Profile N` child. Auto-selectors cover only legacy Chromium SQLite/`.localstorage` files; modern LevelDB and Yandex-specific storage require explicit staging and compatible format evidence.
+
 `martyrdom-browser-storage` is a standalone, read-only `martyrdom.plugin/v1` worker for browser Local Storage and Session Storage. It emits normalized `web.storage` artifacts and does not modify evidence, use the network, decrypt protected data, or emit opaque blob bodies.
 
 ## Supported inputs

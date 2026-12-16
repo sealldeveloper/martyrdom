@@ -92,6 +92,62 @@ pub fn cache_artifact(
     }
 }
 
+fn yandex_profile_path(path: &str) -> bool {
+    let lower = path.replace('\\', "/").to_ascii_lowercase();
+    ["/appdata/local/yandex/yandexbrowser/user data/",
+     "/library/application support/yandex/yandexbrowser/",
+     "/.cache/yandex-browser/"]
+        .iter()
+        .any(|root| lower.find(root).is_some_and(|index| {
+            let prefix = &lower[..index];
+            let Some((home, user)) = prefix.rsplit_once('/') else { return false };
+            let expected_home = if *root == "/.cache/yandex-browser/" { "/home" } else { "/users" };
+            if !home.ends_with(expected_home) || user.is_empty() || matches!(user, "." | "..") { return false; }
+            let tail = &lower[index + root.len()..];
+            let Some((profile, rest)) = tail.split_once('/') else { return false };
+            let valid = profile == "default"
+                || profile.strip_prefix("profile ").is_some_and(|number| number.parse::<u32>().is_ok());
+            valid && !rest.is_empty() && !rest.split('/').any(|part| part == "." || part == "..")
+        }))
+}
+
+#[cfg(test)]
+mod yandex_tests {
+    use super::browser_context;
+    use crate::model::InputMessage;
+    use serde_json::{Map, Value};
+
+    fn browser(path: &str) -> Value {
+        let mut metadata = Map::new();
+        metadata.insert("source_path".into(), Value::from(path));
+        let input = InputMessage {
+            input_id: "test".into(), object_id: None,
+            staged_path: "/stage/data_0".into(), companions: vec![], metadata,
+        };
+        browser_context(&input, "chromium", "Google Chrome")["browser"].clone()
+    }
+
+    #[test]
+    fn identifies_only_documented_yandex_profile_paths() {
+        for path in [
+            "C:/Users/u/AppData/Local/Yandex/YandexBrowser/User Data/Default/Cache/data_0",
+            "/Users/u/Library/Application Support/Yandex/YandexBrowser/Profile 2/Cache/data_0",
+            "/home/u/.cache/yandex-browser/Default/Cache/data_0",
+        ] {
+            assert_eq!(browser(path), "Yandex Browser", "{path}");
+        }
+        for path in [
+            "/home/u/.config/yandex-browser/Default/Cache/data_0",
+            "/home/u/.cache/yandex-browser/Profile x/Cache/data_0",
+            "/home/u/Downloads/yandex/Default/Cache/data_0",
+            "/home/u/Downloads/.cache/yandex-browser/Default/Cache/data_0",
+            "C:/Users/u/Downloads/AppData/Local/Yandex/YandexBrowser/User Data/Default/Cache/data_0",
+        ] {
+            assert_ne!(browser(path), "Yandex Browser", "{path}");
+        }
+    }
+}
+
 pub fn browser_context(
     input: &InputMessage,
     browser_family: &str,
@@ -113,6 +169,7 @@ pub fn browser_context(
                 || lower.contains("/.config/opera/") => "Opera".into(),
             "chromium" if lower.contains("/library/application support/arc/user data/")
                 || lower.contains("/appdata/local/packages/thebrowsercompany.arc_ttt1ap7aakyb4/localcache/local/arc/user data/") => "Arc".into(),
+            "chromium" if yandex_profile_path(&source_path) => "Yandex Browser".into(),
             "chromium" if lower.contains("chromium") => "Chromium".into(),
             _ => fallback_browser.into(),
         });
@@ -154,6 +211,16 @@ fn infer_profile(family: &str, path: &str) -> Option<(String, String)> {
         .collect::<Vec<_>>();
     match family {
         "chromium" => {
+            if yandex_profile_path(&normalized) {
+                let lower_path = normalized.to_ascii_lowercase();
+                for root in ["/appdata/local/yandex/yandexbrowser/user data/", "/library/application support/yandex/yandexbrowser/", "/.cache/yandex-browser/"] {
+                    if let Some(start) = lower_path.find(root) {
+                        let profile_start = start + root.len();
+                        let name = normalized[profile_start..].split('/').next()?;
+                        return Some((name.to_owned(), normalized[..profile_start + name.len()].to_owned()));
+                    }
+                }
+            }
             for marker in ["opera gx stable", "opera stable", "com.operasoftware.operagx", "com.operasoftware.opera"] {
                 if let Some(index) = lower.iter().position(|component| component == marker) {
                     return Some((components[index].to_owned(), components[..=index].join("/")));
