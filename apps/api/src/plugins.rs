@@ -1142,6 +1142,12 @@ fn trusted_catalog_policy(
             "syncthing-config",
             "martyrdom-syncthing-config",
         ),
+        "org.martyrdom.cloud.rclone-config" => (
+            "Experimental, opt-in: inventories allowlisted rclone saved backend types from only the direct offline Windows user Roaming rclone.conf. No remote names, credential values, private paths or raw config are emitted. A saved configuration does not establish a working remote, transfer, sync completion or exfiltration. Consented Windows fixture and native Windows runtime validation are pending.",
+            false,
+            "rclone-config",
+            "martyrdom-rclone-config",
+        ),
         "org.martyrdom.password.vault-inventory" => (
             "Identifies supported KeePass and Password Safe headers and explicitly labeled password-store candidates without extracting credentials or attempting decryption.",
             false,
@@ -1203,7 +1209,8 @@ fn catalog_category(id: &str) -> &'static str {
         | "org.martyrdom.cloud.megasync-logs"
         | "org.martyrdom.cloud.dropbox-profile"
         | "org.martyrdom.cloud.onedrive-odl"
-        | "org.martyrdom.cloud.syncthing-config" => "Cloud Storage",
+        | "org.martyrdom.cloud.syncthing-config"
+        | "org.martyrdom.cloud.rclone-config" => "Cloud Storage",
         id if id.starts_with("org.martyrdom.android.") => "Mobile",
         "org.martyrdom.ios.ileapp" => "Mobile",
         "org.martyrdom.dji.drone" | "org.martyrdom.gpx.analyzer" => "Geolocation",
@@ -1238,6 +1245,7 @@ fn technique_platform(id: &str) -> &'static str {
         | "org.martyrdom.chat.opencode-log"
         | "org.martyrdom.cloud.onedrive-odl"
         | "org.martyrdom.cloud.syncthing-config"
+        | "org.martyrdom.cloud.rclone-config"
         | "org.martyrdom.password.keepass2-config"
         | "org.martyrdom.chat.telegram-logs"
         | "org.martyrdom.chat.skype-classic"
@@ -1586,6 +1594,7 @@ mod tests {
                                 | "org.martyrdom.cloud.megasync-logs"
                                 | "org.martyrdom.cloud.google-drive-sync-log"
                                 | "org.martyrdom.cloud.syncthing-config"
+                                | "org.martyrdom.cloud.rclone-config"
                                 | "org.martyrdom.transfer.filezilla-client"
                                 | "org.martyrdom.chat.teams-desktop-config"
                                 | "org.martyrdom.app.zoom-qos"
@@ -1703,6 +1712,13 @@ mod tests {
                 "martyrdom-syncthing-config",
                 "Users/a/AppData/Local/Syncthing/config.xml",
                 "Users/a/AppData/Local/Syncthing/nested/config.xml",
+            ),
+            (
+                "rclone-config",
+                "org.martyrdom.cloud.rclone-config",
+                "martyrdom-rclone-config",
+                "Users/a/AppData/Roaming/rclone/rclone.conf",
+                "Users/a/AppData/Local/rclone/rclone.conf",
             ),
             (
                 "keepass2-config",
@@ -2582,6 +2598,73 @@ mod tests {
         assert_eq!(technique_platform(lookalike_id), "unknown");
         assert!(!definition.enabled_by_default);
         assert!(definition.description.contains("Explicit selection is required"));
+    }
+
+    #[test]
+    fn experimental_rclone_config_catalog_requires_exact_identity_and_explicit_windows_selection() {
+        let root = tempdir().unwrap();
+        let id = "org.martyrdom.cloud.rclone-config";
+        write_manifest(root.path(), "rclone-config", id, "martyrdom-rclone-config");
+        let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = catalog.definitions.get(id).unwrap();
+        assert_eq!(definition.category, "Cloud Storage");
+        assert_eq!(technique_platform(id), "windows");
+        assert!(!definition.enabled_by_default);
+        for qualifier in [
+            "Experimental, opt-in",
+            "allowlisted rclone saved backend types",
+            "direct offline Windows user Roaming rclone.conf",
+            "No remote names, credential values, private paths or raw config",
+            "does not establish a working remote, transfer, sync completion or exfiltration",
+            "Consented Windows fixture and native Windows runtime validation are pending",
+        ] {
+            assert!(definition.description.contains(qualifier), "missing {qualifier}");
+        }
+        assert!(catalog.resolve_selection(None, "disk-image").unwrap().is_empty());
+        assert_eq!(catalog.resolve_selection(Some(&[id.to_owned()]), "disk-image").unwrap().len(), 1);
+        fs::remove_dir_all(root.path().join("rclone-config")).unwrap();
+        for (package, executable) in [
+            ("rclone-config-lookalike", "martyrdom-rclone-config"),
+            ("rclone-config", "martyrdom-rclone-config-lookalike"),
+        ] {
+            write_manifest(root.path(), package, id, executable);
+            let fake = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            assert!(fake.definitions.get(id).unwrap().description.contains("Explicit selection is required"));
+            fs::remove_dir_all(root.path().join(package)).unwrap();
+        }
+        let fake_id = "org.martyrdom.cloud.rclone-config-lookalike";
+        write_manifest(root.path(), "rclone-config", fake_id, "martyrdom-rclone-config");
+        let fake = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        assert_eq!(fake.definitions.get(fake_id).unwrap().category, "Other");
+        assert_eq!(technique_platform(fake_id), "unknown");
+    }
+
+    #[test]
+    fn bundled_rclone_config_selector_intersects_pinned_direct_user_roaming_rule() {
+        let catalog = TechniqueCatalog::bundled().unwrap();
+        let id = "org.martyrdom.cloud.rclone-config";
+        let definition = catalog.definitions.get(id).unwrap();
+        assert_eq!(definition.manifest.outputs, ["cloud.rclone_configured_backend"]);
+        assert_eq!(definition.manifest.mode, TechniqueMode::File);
+        assert!(!definition.enabled_by_default);
+        let host = Path::new("/tmp/evidence/Users/a/AppData/Roaming/rclone/rclone.conf");
+        let good = Path::new("Users/a/AppData/Roaming/rclone/rclone.conf");
+        assert!(definition.matches_file_in_source(host, good, "text/plain", 1));
+        assert!(definition.matches_file_in_source(host, Path::new("D:/Users/a/AppData/Roaming/rclone/rclone.conf"), "text/plain", 1));
+        assert!(!definition.matches_file_in_source(host, good, "text/plain", 1_048_577));
+        for outside in [
+            "Users/a/AppData/Local/rclone/rclone.conf",
+            "Users/a/.config/rclone/rclone.conf",
+            "Users/a/AppData/Roaming/rclone/nested/rclone.conf",
+            "Users/a/AppData/Roaming/rclone-fake/rclone.conf",
+            "Users/a/AppData/Roaming/rclone/../rclone/rclone.conf",
+            "Windows/System32/config/systemprofile/AppData/Roaming/rclone/rclone.conf",
+            "fake/Users/a/AppData/Roaming/rclone/rclone.conf",
+        ] {
+            assert!(!definition.matches_file_in_source(host, Path::new(outside), "text/plain", 1), "outside reviewed direct KAPE rule: {outside}");
+        }
+        // The selector and byte-pinned KAPE gate identify only candidates;
+        // the worker independently checks original source path and file grammar.
     }
 
     #[test]

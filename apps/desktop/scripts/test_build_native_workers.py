@@ -123,7 +123,7 @@ class WorkerBuildTests(unittest.TestCase):
         checkout = Path(__file__).resolve(strict=True).parents[3] / "techniques"
         items = builder.inventory(checkout)
         self.assertEqual(len(items), builder.EXPECTED_WORKERS)
-        self.assertEqual(builder.EXPECTED_WORKERS, 92)
+        self.assertEqual(builder.EXPECTED_WORKERS, 93)
         self.assertEqual(len({item["program"] for item in items}), len(items))
         identifiers = {item["id"] for item in items}
         self.assertEqual(len(identifiers), len(items))
@@ -134,6 +134,7 @@ class WorkerBuildTests(unittest.TestCase):
         self.assertEqual(programs["org.martyrdom.cloud.dropbox-profile"], "martyrdom-dropbox-profile")
         self.assertEqual(programs["org.martyrdom.cloud.onedrive-odl"], "martyrdom-onedrive-odl")
         self.assertEqual(programs["org.martyrdom.cloud.syncthing-config"], "martyrdom-syncthing-config")
+        self.assertEqual(programs["org.martyrdom.cloud.rclone-config"], "martyrdom-rclone-config")
         self.assertEqual(programs["org.martyrdom.chat.teams-desktop-config"], "martyrdom-teams-desktop-config")
         self.assertEqual(programs["org.martyrdom.app.zoom-qos"], "martyrdom-zoom-qos")
         self.assertEqual(programs["org.martyrdom.chat.opencode-log"], "martyrdom-opencode-log")
