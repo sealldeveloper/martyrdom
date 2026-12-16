@@ -17,6 +17,7 @@ const MEGASYNC: &str = include_str!("../kape-targets/Megasync.tkape");
 const GOOGLE_DRIVE: &str = include_str!("../kape-targets/GoogleDrive_Metadata.tkape");
 const KEEPASS: &str = include_str!("../kape-targets/Keepass.tkape");
 const KEEPASS_XC: &str = include_str!("../kape-targets/KeepassXC.tkape");
+const SYNCTHING: &str = include_str!("../kape-targets/Syncthing.tkape");
 const CLINE_SHA: &str = "9f07bf799b7e9f41d7f8167958c02dad2628bf561bc5841e9ed89df175f3263a";
 const MIRC_SHA: &str = "7888665f1c0b63f043339dd46d2785a724d0bceb6dd73ab0a3e524940d5cf8e4";
 const TELEGRAM_SHA: &str = "ab37126c2dc7d20d33a9b5d64158c9b268783d41e770fd4d3254d80d5ad57c27";
@@ -25,13 +26,19 @@ const MEGASYNC_SHA: &str = "26d1102266e06b12ec339938188666da939349d5a04a54cd4ac2
 const GOOGLE_DRIVE_SHA: &str = "fe16dea88aaa3073b9347bce9c07ced50e55e67bc7779e7ab1fe3dd2728ff248";
 const KEEPASS_SHA: &str = "feb782b9437a61ba561070a1b50ae98c8de854fc63aa5dea6f95ba4505df4961";
 const KEEPASS_XC_SHA: &str = "bbe8cd2279a75833796e999cb7f51823184b7f5a7c5f01c0710c8f8643791960";
+const SYNCTHING_SHA: &str = "29de87d593b97305ee6113aa389913c38ebb80f044c8cec17553f5b4ed2e8379";
+
+#[derive(Debug)]
+enum FileScope {
+    Recursive,
+    DirectAny,
+    DirectSuffix(String),
+}
 
 #[derive(Debug)]
 struct Root {
     components: Vec<String>,
-    // None means a recursive directory target; Some means a nonrecursive
-    // FileMask such as "*.ini" for one direct child only.
-    extension: Option<String>,
+    scope: FileScope,
 }
 
 fn pinned_rule(source: &str, hash: &str, name: &str) -> Option<Root> {
@@ -64,12 +71,12 @@ fn pinned_rule(source: &str, hash: &str, name: &str) -> Option<Root> {
         if found.is_some() || !recursive || mask {
             return None;
         }
-        found = Some(root_from_path(path?, None)?);
+        found = Some(root_from_path(path?, FileScope::Recursive)?);
     }
     found
 }
 
-fn root_from_path(path: &str, extension: Option<&str>) -> Option<Root> {
+fn root_from_path(path: &str, scope: FileScope) -> Option<Root> {
     let components: Vec<_> = path.trim_end_matches('\\').split('\\').collect();
     let (drive, rest) = components.split_first()?;
     if !drive.eq_ignore_ascii_case("C:") || rest.len() < 4
@@ -80,7 +87,7 @@ fn root_from_path(path: &str, extension: Option<&str>) -> Option<Root> {
     }
     Some(Root {
         components: rest.iter().map(|part| part.to_ascii_lowercase()).collect(),
-        extension: extension.map(|value| format!(".{value}")),
+        scope,
     })
 }
 
@@ -119,7 +126,44 @@ fn pinned_masked_rule(source: &str, hash: &str, name: &str, extension: &str) -> 
         if found.is_some() || recursive || mask != Some(expected_mask.as_str()) {
             return None;
         }
-        found = Some(root_from_path(path?, Some(extension))?);
+        found = Some(root_from_path(
+            path?,
+            FileScope::DirectSuffix(format!(".{extension}")),
+        )?);
+    }
+    found
+}
+
+// KAPE's documented defaults for omitted FileMask and Recursive are * and
+// false. This reviewed subtarget therefore selects immediate children only.
+fn pinned_direct_rule(source: &str, hash: &str, name: &str) -> Option<Root> {
+    if format!("{:x}", Sha256::digest(source.as_bytes())) != hash {
+        return None;
+    }
+    let normalized = source.replace("\r\n", "\n");
+    let mut found = None;
+    for block in normalized.split("\n    -\n") {
+        let fields = block.lines().filter_map(|line| {
+            line.strip_prefix("        ").and_then(|entry| entry.split_once(": "))
+        });
+        let mut selected = false;
+        let mut path = None;
+        let mut explicit_scope = false;
+        for (key, value) in fields {
+            match key {
+                "Name" if value == name => selected = true,
+                "Path" => path = Some(value),
+                "Recursive" | "FileMask" => explicit_scope = true,
+                _ => {}
+            }
+        }
+        if !selected {
+            continue;
+        }
+        if found.is_some() || explicit_scope {
+            return None;
+        }
+        found = Some(root_from_path(path?, FileScope::DirectAny)?);
     }
     found
 }
@@ -133,6 +177,7 @@ fn roots_for(technique_id: &str) -> Option<&'static [Root]> {
     static GOOGLE_DRIVE_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     static KEEPASS_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     static KEEPASS_XC_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
+    static SYNCTHING_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     match technique_id {
         "org.martyrdom.chat.cline-task-history" => Some(CLINE_ROOTS.get_or_init(|| {
             pinned_rule(CLINE, CLINE_SHA, "Cline Tasks").into_iter().collect()
@@ -174,6 +219,11 @@ fn roots_for(technique_id: &str) -> Option<&'static [Root]> {
                 .filter_map(|name| pinned_masked_rule(KEEPASS_XC, KEEPASS_XC_SHA, name, "ini"))
                 .collect()
         })),
+        "org.martyrdom.cloud.syncthing-config" => Some(SYNCTHING_ROOTS.get_or_init(|| {
+            pinned_direct_rule(SYNCTHING, SYNCTHING_SHA, "Syncthing Configuration and Certificates")
+                .into_iter()
+                .collect()
+        })),
         _ => None,
     }
 }
@@ -201,9 +251,10 @@ fn indexed_components(path: &str) -> Option<Vec<String>> {
 }
 
 fn matches_root(root: &Root, path: &[String]) -> bool {
-    if match &root.extension {
-        None => path.len() <= root.components.len(),
-        Some(ext) => path.len() != root.components.len() + 1
+    if match &root.scope {
+        FileScope::Recursive => path.len() <= root.components.len(),
+        FileScope::DirectAny => path.len() != root.components.len() + 1,
+        FileScope::DirectSuffix(ext) => path.len() != root.components.len() + 1
             || !path.last().is_some_and(|name| name.len() > ext.len() && name.ends_with(ext)),
     } {
         return false;
@@ -317,6 +368,19 @@ mod tests {
         assert!(pinned_masked_rule(KEEPASS, KEEPASS_XC_SHA, "Keepass User Config", "xml").is_none());
         assert_eq!(roots_for(keepass).unwrap().len(), 1);
         assert_eq!(roots_for(xc).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn syncthing_unmasked_default_is_direct_only_and_not_synctrazor() {
+        let id = "org.martyrdom.cloud.syncthing-config";
+        assert!(permits(id, "Users/a/AppData/Local/Syncthing/config.xml"));
+        assert!(permits(id, "D:/Users/a/AppData/Local/Syncthing/config.xml"));
+        assert!(!permits(id, "Users/a/AppData/Local/Syncthing/nested/config.xml"));
+        assert!(!permits(id, "Users/a/AppData/Local/SyncTrazor/config.xml"));
+        assert!(!permits(id, "Users/a/AppData/Roaming/SyncTrazor/config.xml"));
+        assert!(!permits(id, "Users/a/AppData/Local/Syncthing-copy/config.xml"));
+        assert!(pinned_direct_rule(SYNCTHING, KEEPASS_SHA, "Syncthing Configuration and Certificates").is_none());
+        assert_eq!(roots_for(id).unwrap().len(), 1);
     }
 
     #[test]
