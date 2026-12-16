@@ -285,6 +285,7 @@ pub(super) fn classify(kind: &str, platforms: &[String]) -> (&'static str, &'sta
             (FILES, "Cloud storage log events"),
         "cloud.syncthing_configured_folder" => (FILES, "Cloud storage configuration"),
         "app.filezilla_server_config" => (APPLICATIONS, "Stored transfer settings"),
+        "app.zoom_qos_observation" => (MAIL, "Experimental QoS observations"),
         "chat.telegram_log_lifecycle" => (MAIL, "Application lifecycle logs"),
         "chat.mirc_log_session" => (MAIL, "Historical session headers"),
         "chat.cline_message_structure" => (MAIL, "Offline message structures"),
@@ -521,6 +522,10 @@ fn filezilla_saved_servers_are_configuration_not_network_activity() {
 
 #[test]
 fn classic_teams_settings_are_not_classified_as_messages_or_execution() {
+    assert_eq!(classify("app.zoom_qos_observation", &["windows".into()]),
+        (MAIL, "Experimental QoS observations"));
+    assert_ne!(classify("app.zoom_qos_observation", &[]),
+        classify("chat.message", &[]));
     assert_eq!(classify("app.teams_desktop_config", &["windows".into()]),
         (MAIL, "Desktop chat settings"));
     assert_ne!(classify("app.teams_desktop_config", &[]),

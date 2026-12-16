@@ -687,6 +687,93 @@ fn sensitive_artifact(row: &ArtifactRecord) -> bool {
             && sensitive_record_kind(SensitiveContext::new(row).record_kind)
 }
 
+// Zoom's opt-in QoS JSONL contains a meeting number in its filename. Neither
+// that identifier nor arbitrary imported JSON/provenance may enter any display
+// surface. Check the entire worker output shape before showing *any* metric;
+// timeStamp is a raw number of unknown units, never a timeline instant.
+pub(crate) fn zoom_qos_row(row: &ArtifactRecord) -> bool {
+    row.artifact_type == "app.zoom_qos_observation"
+}
+
+struct ZoomQosProjection {
+    raw_time_stamp: u64,
+    measurements: Vec<String>,
+}
+
+fn zoom_qos_projection(row: &ArtifactRecord) -> Option<ZoomQosProjection> {
+    const ID: &str = "org.martyrdom.app.zoom-qos";
+    if !zoom_qos_row(row) || row.parser_id != ID
+        || row.provenance["parser"] != ID || row.provenance["techniqueId"] != ID
+        || row.provenance["source"] != "zoom_autosave_qos_jsonl"
+        || row.provenance["lineNumber"].as_u64().is_none_or(|n| !(1..=8000).contains(&n))
+        || row.provenance["byteOffset"].as_u64().is_none_or(|n| n > 50_000_000)
+        || row.details["category"] != "application"
+        || row.details["sensitivity"] != "private" || row.timestamp.is_some() {
+        return None;
+    }
+    let attrs = row.details["attributes"].as_object()?;
+    if attrs.is_empty() || attrs.len() > 4 || attrs.keys().any(|key| {
+        !matches!(key.as_str(), "rawTimeStamp" | "audio" | "video" | "share")
+    }) { return None; }
+    let raw_time_stamp = attrs.get("rawTimeStamp")?.as_u64()
+        .filter(|n| *n > 0 && *n <= i64::MAX as u64)?;
+    let mut measurements = Vec::new();
+    let mut has_media = false;
+    for media in ["audio", "video", "share"] {
+        let Some(directions) = attrs.get(media) else { continue; };
+        has_media = true;
+        let directions = directions.as_object()?;
+        if directions.is_empty() || directions.len() > 2
+            || directions.keys().any(|key| !matches!(key.as_str(), "recv" | "send")) {
+            return None;
+        }
+        for direction in ["recv", "send"] {
+            let Some(metrics) = directions.get(direction) else { continue; };
+            let metrics = metrics.as_object()?;
+            if metrics.is_empty() || metrics.len() > 7 { return None; }
+            let width = metrics.get("resolutionWidthPx");
+            let height = metrics.get("resolutionHeightPx");
+            if width.is_some() != height.is_some() { return None; }
+            for (name, value) in metrics {
+                let (label, suffix, max) = match name.as_str() {
+                    "avgLossPercent" => ("average packet loss", "%", 100.0),
+                    "maxLossPercent" => ("maximum packet loss", "%", 100.0),
+                    "jitterMs" => ("jitter", " ms", 60_000.0),
+                    "latencyMs" => ("latency", " ms", 60_000.0),
+                    "fps" if media != "audio" => ("frame rate", " fps", 240.0),
+                    "resolutionWidthPx" | "resolutionHeightPx" if media != "audio" => {
+                        if value.as_u64().is_none_or(|n| !(1..=16_384).contains(&n)) {
+                            return None;
+                        }
+                        // Render a pair once, after both dimensions are checked.
+                        continue;
+                    }
+                    _ => return None,
+                };
+                let number = value.as_f64()?;
+                if !number.is_finite() || !(0.0..=max).contains(&number) { return None; }
+                measurements.push(format!("{media} {direction} {label}: {number}{suffix}"));
+            }
+            if let (Some(width), Some(height)) = (width, height) {
+                measurements.push(format!("{media} {direction} resolution: {} × {} px",
+                    width.as_u64()?, height.as_u64()?));
+            }
+        }
+    }
+    if !has_media || measurements.is_empty() { return None; }
+    Some(ZoomQosProjection { raw_time_stamp, measurements })
+}
+
+fn zoom_qos_cells(row: &ArtifactRecord) -> Option<[&'static str; 4]> {
+    zoom_qos_row(row).then(|| {
+        if zoom_qos_projection(row).is_some() {
+            ["Zoom QoS sample (experimental)", "Offline metrics", "Raw clock in inspector", "No UTC instant inferred"]
+        } else {
+            ["Zoom QoS sample (experimental)", "Unverified observation", "", "No time inferred"]
+        }
+    })
+}
+
 // An imported or forged record can carry fields the worker would never emit.
 // Do not let its identity fields or arbitrary JSON become visible through a
 // generic table, inspector or raw-record fallback for this settings-only type.
@@ -1146,6 +1233,9 @@ fn skype_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
 }
 
 fn projected_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    if let Some(cells) = zoom_qos_cells(row) {
+        return Some(cells);
+    }
     if let Some(cells) = cline_cells(row) {
         return Some(cells);
     }
@@ -1276,6 +1366,7 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
         "app.slack_workspace" => schema("Workspace", "Domain", "Team ID", "Source"),
         "app.signal_profile" => schema("Application", "Key fields", "Assessment", "Source"),
         "app.filezilla_server_config" => schema("Evidence", "Saved in", "Protocol", "Endpoint"),
+        "app.zoom_qos_observation" => schema("Evidence", "Assessment", "Raw clock", "Time basis"),
         "app.teams_desktop_config" => [
             ("Application", ""),
             ("Assessment", ""),
@@ -1534,6 +1625,13 @@ fn macos_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
 }
 
 pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
+    if let Some(values) = zoom_qos_cells(row) {
+        return if mixed {
+            [&row.artifact_type, values[0], "", ""]
+        } else {
+            values
+        };
+    }
     if let Some(values) = cline_cells(row) {
         return if mixed {
             [&row.artifact_type, values[0], "", ""]
@@ -2386,6 +2484,71 @@ fn megasync_log_uses_yearless_utc_clock_without_raw_or_inferred_instant() {
     row.timestamp = Some("2024-02-29T23:59:59Z".into());
     assert_eq!(cells(&row, false)[1], "");
     assert!(!redacted_record(&row).contains("2024"));
+}
+
+#[test]
+fn zoom_qos_projection_preserves_only_validated_metrics_and_uninterpreted_raw_clock() {
+    use serde_json::json;
+    const ID: &str = "org.martyrdom.app.zoom-qos";
+    assert_eq!(columns("app.zoom_qos_observation"),
+        schema("Evidence", "Assessment", "Raw clock", "Time basis"));
+    let mut row = ArtifactRecord {
+        id: "PRIVATE-ARTIFACT-ID".into(), case_id: "PRIVATE-CASE".into(),
+        data_source_id: "PRIVATE-SOURCE-ID".into(), file_id: Some("PRIVATE-FILE-ID".into()),
+        artifact_type: "app.zoom_qos_observation".into(), title: "PRIVATE-MEETING".into(),
+        value: "PRIVATE-LOG-BODY".into(), source: "Users/PRIVATE-PROFILE/AppData/Roaming/Zoom/logs/tpstat/tp_stat_987654321_0.log".into(),
+        timestamp: None, domain: Some("PRIVATE-DOMAIN".into()), parser_id: ID.into(),
+        parser_version: "PRIVATE-VERSION".into(),
+        provenance: json!({"parser":ID, "techniqueId":ID,
+            "source":"zoom_autosave_qos_jsonl", "lineNumber":1, "byteOffset":0,
+            "inputSourcePath":"PRIVATE-PATH", "meeting":"PRIVATE-MEETING"}),
+        details: json!({"category":"application", "sensitivity":"private",
+            "attributes":{"rawTimeStamp":1717654324777_u64,
+                "audio":{"recv":{"avgLossPercent":0.0,"latencyMs":7.0}},
+                "video":{"send":{"fps":27.0,"resolutionWidthPx":640,"resolutionHeightPx":360}}}}),
+    };
+    assert!(zoom_qos_row(&row));
+    assert_eq!(cells(&row, false), ["Zoom QoS sample (experimental)", "Offline metrics",
+        "Raw clock in inspector", "No UTC instant inferred"]);
+    assert_eq!(cells(&row, true), ["app.zoom_qos_observation",
+        "Zoom QoS sample (experimental)", "", ""]);
+    assert_eq!(table_title(&row), "Zoom QoS sample (experimental)");
+    assert_eq!(table_value(&row), "Offline metrics");
+    let summary = projected_summary(&row).unwrap().join("\n");
+    assert!(summary.contains("Raw timeStamp (unknown units): 1717654324777"));
+    assert!(summary.contains("audio recv latency: 7 ms"));
+    assert!(summary.contains("video send frame rate: 27 fps"));
+    assert!(summary.contains("video send resolution: 640 × 360 px"));
+    assert!(!summary.contains("UTC instant: 20"));
+    for visible in [summary, redacted_record(&row)] {
+        for private in ["PRIVATE", "987654321", "tp_stat_", "inputSourcePath"] {
+            assert!(!visible.contains(private), "Zoom projection leaked {private}: {visible}");
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        assert!(details(ui, &row, &mut RevealState::default()).is_none());
+        assert!(!source_line(ui, &row, true));
+    });
+    output.textures_delta.clear();
+    let baseline = row.clone();
+    row.details["attributes"]["meetingNumber"] = json!("PRIVATE-MEETING");
+    assert_eq!(table_value(&row), "Unverified observation");
+    assert!(!redacted_record(&row).contains("1717654324777"));
+    assert!(!redacted_record(&row).contains("PRIVATE"));
+    let mut forged = baseline.clone();
+    forged.details["attributes"]["audio"]["recv"]["latencyMs"] = json!("PRIVATE-METRIC");
+    assert_eq!(table_value(&forged), "Unverified observation");
+    forged = baseline.clone();
+    forged.details["attributes"]["video"]["send"]["fps"] = json!(241.0);
+    assert_eq!(table_value(&forged), "Unverified observation");
+    forged = baseline.clone();
+    forged.provenance["parser"] = json!("PRIVATE-FORGED-PARSER");
+    assert_eq!(table_value(&forged), "Unverified observation");
+    forged = baseline;
+    forged.timestamp = Some("2024-06-06T00:00:00Z".into());
+    assert_eq!(table_value(&forged), "Unverified observation");
+    assert!(!redacted_record(&forged).contains("2024-06-06"));
 }
 
 #[test]
@@ -3244,6 +3407,20 @@ fn redacted_json(value: &Value, context: SensitiveContext<'_>, path: &mut Vec<St
 }
 
 fn projected_summary(row: &ArtifactRecord) -> Option<Vec<String>> {
+    if zoom_qos_row(row) {
+        let mut lines = vec![
+            "Experimental Zoom Autosave QoS observation from an offline log; no complete app-authored fixture or native Windows runtime validation.".to_owned(),
+            "Meeting number, source path and unknown fields hidden. Sampling does not prove a complete meeting, attendance or network outcome.".to_owned(),
+            "Zoom has not documented timeStamp units or timezone; no UTC instant is inferred.".to_owned(),
+        ];
+        if let Some(projection) = zoom_qos_projection(row) {
+            lines.push(format!("Raw timeStamp (unknown units): {}", projection.raw_time_stamp));
+            lines.extend(projection.measurements);
+        } else {
+            lines.push("Unverified observation; raw time and metrics hidden.".to_owned());
+        }
+        return Some(lines);
+    }
     if cline_task_history_row(row) {
         let mut lines = vec![
             "Offline Cline task-history message structure only; not a complete conversation or proof of Windows runtime activity.".to_owned(),
@@ -3450,7 +3627,7 @@ pub fn source_line(ui: &mut egui::Ui, row: &ArtifactRecord, can_open: bool) -> b
             | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle"
             | "app.filezilla_server_config" | "cloud.google_drive_sync_log_event"
             | "cloud.megasync_log_level" | "chat.mirc_log_session"
-            | "chat.cline_message_structure")
+            | "chat.cline_message_structure" | "app.zoom_qos_observation")
         || skype_classic_row(row) {
         return false;
     }

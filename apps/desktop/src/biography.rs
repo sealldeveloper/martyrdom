@@ -276,7 +276,7 @@ mod tests {
             "cloud.onedrive_odl_record", "cloud.syncthing_configured_folder",
             "security.keepass2_recent_vault", "security.keepassxc_recent_vault",
             "cloud.dropbox_sync_root", "cloud.dropbox_sync_event",
-            "app.teams_desktop_config", "chat.telegram_log_lifecycle",
+            "app.teams_desktop_config", "app.zoom_qos_observation", "chat.telegram_log_lifecycle",
             "app.filezilla_server_config", "cloud.google_drive_sync_log_event",
             "cloud.megasync_log_level", "chat.mirc_log_session",
             "chat.cline_message_structure",
@@ -506,6 +506,7 @@ fn restricted_artifact_title(kind: &str) -> Option<&'static str> {
         "cloud.dropbox_sync_root" => Some("Dropbox sync root"),
         "cloud.dropbox_sync_event" => Some("Dropbox sync event"),
         "app.teams_desktop_config" => Some("Classic Teams desktop settings"),
+        "app.zoom_qos_observation" => Some("Zoom QoS sample (experimental)"),
         "app.filezilla_server_config" => Some("FileZilla saved server setting"),
         "chat.telegram_log_lifecycle" => Some("Telegram log lifecycle"),
         _ => None,
@@ -615,7 +616,8 @@ pub fn run(core: &NativeCore, req: &Request) -> Result<History> {
                 || super::artifact_display::google_drive_sync_log_row(&a)
                 || super::artifact_display::megasync_log_row(&a)
                 || super::artifact_display::mirc_log_row(&a)
-                || super::artifact_display::cline_task_history_row(&a)) {
+                || super::artifact_display::cline_task_history_row(&a)
+                || super::artifact_display::zoom_qos_row(&a)) {
                 continue;
             }
             let reason = if direct {

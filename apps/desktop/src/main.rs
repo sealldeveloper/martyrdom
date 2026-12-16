@@ -584,6 +584,7 @@ fn linked_artifacts_on_page<'a>(
 /// inspectors; never put private profile paths in its label or hover text.
 fn linked_artifact_source_label(artifact: &ArtifactRecord) -> &str {
     if artifact_display::skype_classic_row(artifact)
+        || artifact_display::zoom_qos_row(artifact)
         || artifact_display::filezilla_client_row(artifact)
         || artifact_display::mirc_log_row(artifact)
         || artifact_display::cline_task_history_row(artifact)
@@ -605,10 +606,11 @@ fn linked_artifact_source_label(artifact: &ArtifactRecord) -> &str {
 // can still deliberately open the original file from the Files tab.
 fn artifact_allows_source_navigation(row: &ArtifactRecord) -> bool {
     !artifact_display::cline_task_history_row(row)
+        && !artifact_display::zoom_qos_row(row)
 }
 
 fn artifact_header_time(row: &ArtifactRecord) -> Option<&str> {
-    if artifact_display::cline_task_history_row(row) {
+    if artifact_display::cline_task_history_row(row) || artifact_display::zoom_qos_row(row) {
         None
     } else {
         row.timestamp.as_deref().filter(|time| !time.is_empty())
@@ -12294,7 +12296,7 @@ mod tests {
             "cloud.syncthing_configured_folder", "security.keepass2_recent_vault",
             "chat.telegram_log_lifecycle", "cloud.google_drive_sync_log_event",
             "cloud.megasync_log_level", "chat.mirc_log_session",
-            "chat.cline_message_structure"] {
+            "chat.cline_message_structure", "app.zoom_qos_observation"] {
             assert_eq!(linked_artifact_source_label(&make(kind)), "[source path hidden]", "{kind}");
         }
         let mut skype = make("chat.message");
@@ -12302,6 +12304,27 @@ mod tests {
         assert_eq!(linked_artifact_source_label(&skype), "[source path hidden]");
         assert_eq!(linked_artifact_source_label(&make("bookmark")),
             "Users/private-user/AppData/Roaming/secret");
+    }
+
+    #[test]
+    fn zoom_qos_link_hides_meeting_filename_and_cannot_open_source_or_infer_time() {
+        let row = ArtifactRecord {
+            id: "PRIVATE-ARTIFACT".into(), case_id: "case".into(),
+            data_source_id: "source".into(), file_id: Some("file".into()),
+            artifact_type: "app.zoom_qos_observation".into(),
+            title: "PRIVATE-MEETING".into(), value: "PRIVATE-LOG".into(),
+            source: "Users/PRIVATE-USER/AppData/Roaming/Zoom/logs/tpstat/tp_stat_123456789_0.log".into(),
+            timestamp: Some("PRIVATE-FORGED-UTC".into()), domain: None,
+            details: Default::default(), parser_id: String::new(),
+            parser_version: String::new(), provenance: Default::default(),
+        };
+        assert_eq!(linked_artifact_source_label(&row), "[source path hidden]");
+        assert!(!super::artifact_allows_source_navigation(&row));
+        assert_eq!(super::artifact_header_time(&row), None);
+        let mut ordinary = row;
+        ordinary.artifact_type = "bookmark".into();
+        assert!(super::artifact_allows_source_navigation(&ordinary));
+        assert_eq!(super::artifact_header_time(&ordinary), Some("PRIVATE-FORGED-UTC"));
     }
 
     #[test]

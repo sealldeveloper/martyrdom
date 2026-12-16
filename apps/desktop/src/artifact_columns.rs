@@ -59,7 +59,7 @@ impl Field {
                 | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle"
                 | "app.filezilla_server_config" | "cloud.google_drive_sync_log_event"
                 | "cloud.megasync_log_level" | "chat.mirc_log_session"
-                | "chat.cline_message_structure")
+                | "chat.cline_message_structure" | "app.zoom_qos_observation")
             || artifact_display::skype_classic_row(row) {
             match self {
                 Source | Domain | Parser | Version | DataSource | File | Id => return "",
@@ -136,7 +136,7 @@ impl Layout {
                 | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle"
                 | "app.filezilla_server_config" | "cloud.google_drive_sync_log_event"
                 | "cloud.megasync_log_level" | "chat.mirc_log_session"
-                | "chat.cline_message_structure")
+                | "chat.cline_message_structure" | "app.zoom_qos_observation")
                 && matches!(field, Source | Domain | Parser | Version | DataSource | File | Id | Timestamp)
             {
                 continue;
@@ -587,6 +587,48 @@ mod tests {
         assert_eq!(Value.value(&valid, &cells), "WARN");
         assert_eq!(cells[2], "03/01-12:00:00.000001");
         assert_eq!(Timestamp.value(&valid, &cells), "");
+    }
+
+    #[test]
+    fn zoom_qos_custom_columns_never_expose_meeting_id_or_forged_time() {
+        const ID: &str = "org.martyrdom.app.zoom-qos";
+        let mut row = ArtifactRecord {
+            id: "PRIVATE-ARTIFACT-ID".into(), case_id: "PRIVATE-CASE".into(),
+            data_source_id: "PRIVATE-SOURCE-ID".into(), file_id: Some("PRIVATE-FILE".into()),
+            artifact_type: "app.zoom_qos_observation".into(),
+            title: "PRIVATE-MEETING".into(), value: "PRIVATE-RAW".into(),
+            source: "Users/PRIVATE-USER/AppData/Roaming/Zoom/logs/tpstat/tp_stat_123456_0.log".into(),
+            timestamp: Some("2024-06-06T00:00:00Z".into()), domain: Some("PRIVATE-DOMAIN".into()),
+            parser_id: ID.into(), parser_version: "PRIVATE-VERSION".into(),
+            provenance: serde_json::json!({"parser":ID, "techniqueId":ID,
+                "source":"zoom_autosave_qos_jsonl", "lineNumber":1, "byteOffset":0,
+                "meeting":"PRIVATE-MEETING"}),
+            details: serde_json::json!({"category":"application", "sensitivity":"private",
+                "attributes":{"rawTimeStamp":1717654324777_u64,
+                    "audio":{"recv":{"jitterMs":4.0}}}}),
+        };
+        for mixed in [false, true] {
+            let cells = artifact_display::cells(&row, mixed);
+            assert_eq!(Type.value(&row, &cells), "app.zoom_qos_observation");
+            assert_eq!(Title.value(&row, &cells), "Zoom QoS sample (experimental)");
+            assert_eq!(Value.value(&row, &cells), "Unverified observation");
+            for field in [Source, Domain, Parser, Version, DataSource, File, Id, Timestamp] {
+                assert_eq!(field.value(&row, &cells), "", "{field:?}, mixed={mixed}");
+            }
+            for field in [Display(0), Display(1), Display(2), Display(3)] {
+                assert!(!field.value(&row, &cells).contains("PRIVATE"));
+                assert!(!field.value(&row, &cells).contains("123456"));
+            }
+        }
+        row.timestamp = None;
+        let cells = artifact_display::cells(&row, false);
+        assert_eq!(Value.value(&row, &cells), "Offline metrics");
+        assert_eq!(Timestamp.value(&row, &cells), "");
+        row.details["attributes"]["audio"]["recv"]["password"] =
+            serde_json::json!("PRIVATE-PASSWORD");
+        let cells = artifact_display::cells(&row, false);
+        assert_eq!(Value.value(&row, &cells), "Unverified observation");
+        assert_eq!(Timestamp.value(&row, &cells), "");
     }
 
     #[test]
