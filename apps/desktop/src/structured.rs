@@ -11,7 +11,10 @@ enum Kind {
 }
 fn kind(name: &str, mime: &str) -> Option<Kind> {
     let n = name.to_ascii_lowercase();
-    if matches!(n.as_str(), "$i30" | "$i30:$index_allocation" | "$i30:$index_root") {
+    if matches!(
+        n.as_str(),
+        "$i30" | "$i30:$index_allocation" | "$i30:$index_root"
+    ) {
         return Some(Kind::DirectoryIndex);
     }
     if n.starts_with("._") || n == ".ds_store" {

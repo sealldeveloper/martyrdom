@@ -10,7 +10,7 @@
 //! The legacy live adapter loads at most 5,000 raw geo.location artifacts;
 //! invalid coordinates count towards that cap, never towards map points.
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::HashSet;
 
 use eframe::egui::{self, Color32, Pos2, RichText, Sense, Stroke, Vec2};
 use martyrdom_api::models::{ArtifactQuery, ArtifactRecord, Page};
@@ -370,7 +370,14 @@ struct Filter {
 }
 
 impl Filter {
-    fn matches(&self, point: &GeoPoint) -> bool {
+    fn predicate(&self) -> impl Fn(&GeoPoint) -> bool + '_ {
+        let start = parse_rfc3339_epoch(&self.start_utc);
+        let end = parse_rfc3339_epoch(&self.end_utc);
+        let query = self.query.to_lowercase();
+        move |point| self.matches(point, start, end, &query)
+    }
+
+    fn matches(&self, point: &GeoPoint, start: Option<i64>, end: Option<i64>, query: &str) -> bool {
         if !self.source.is_empty() && point.source_id != self.source {
             return false;
         }
@@ -392,16 +399,13 @@ impl Filter {
             };
             // Convert only explicit Z/offset timestamps to UTC; raw local
             // clock text with absent timezone is never treated as an instant.
-            if (!self.start_utc.is_empty()
-                && parse_rfc3339_epoch(&self.start_utc).is_some_and(|start| timestamp < start))
-                || (!self.end_utc.is_empty()
-                    && parse_rfc3339_epoch(&self.end_utc).is_some_and(|end| timestamp >= end))
+            if start.is_some_and(|start| timestamp < start)
+                || end.is_some_and(|end| timestamp >= end)
             {
                 return false;
             }
         }
         if !self.query.is_empty() {
-            let query = self.query.to_lowercase();
             if ![
                 &point.label,
                 &point.evidence_path,
@@ -409,7 +413,7 @@ impl Filter {
                 &point.source_id,
             ]
             .iter()
-            .any(|field| field.to_lowercase().contains(&query))
+            .any(|field| field.to_lowercase().contains(query))
             {
                 return false;
             }
@@ -419,7 +423,15 @@ impl Filter {
 }
 
 #[derive(Debug)]
+struct LocationFacets {
+    sources: Vec<String>,
+    categories: Vec<String>,
+    truncated: bool,
+}
+
+#[derive(Debug)]
 pub struct GeolocationView {
+    facets: Option<LocationFacets>,
     scope: Option<(String, Option<String>)>,
     generation: u128,
     pending: Option<GeoRequest>,
@@ -448,6 +460,7 @@ impl Default for GeolocationView {
             scope: None,
             generation: 0,
             pending: None,
+            facets: None,
             points: vec![],
             seen_ids: HashSet::new(),
             seen_cursors: HashSet::new(),
@@ -522,6 +535,7 @@ impl GeolocationView {
     fn reset_snapshot(&mut self) {
         self.pending = None;
         self.points.clear();
+        self.facets = None;
         self.seen_ids.clear();
         self.seen_cursors.clear();
         self.watermark = None;
@@ -609,6 +623,7 @@ impl GeolocationView {
         }
         self.watermark = Some(page.as_of_watermark);
         self.total = Some(page.total);
+        self.facets = None;
         for artifact in page.items {
             if artifact.case_id != request.case_id
                 || request
@@ -684,12 +699,20 @@ impl GeolocationView {
         Some(point.selection())
     }
 
+    fn matching_points(&self) -> Vec<usize> {
+        let matches = self.filter.predicate();
+        self.points.iter().enumerate()
+            .filter_map(|(index, point)| matches(point).then_some(index))
+            .collect()
+    }
+
+    #[cfg(test)]
     fn visible_points(&self) -> Vec<usize> {
-        let mut rows = self
-            .points
-            .iter()
-            .enumerate()
-            .filter(|(_, point)| self.filter.matches(point))
+        self.viewport_rows(&self.matching_points())
+    }
+
+    fn viewport_indices<'a>(&'a self, matching: &'a [usize]) -> impl Iterator<Item = usize> + 'a {
+        matching.iter().map(|&index| (index, &self.points[index]))
             .filter(|(_, point)| {
                 self.bounds
                     .project(point.latitude, point.longitude)
@@ -700,14 +723,17 @@ impl GeolocationView {
                     .is_none_or(|cell| self.cell(point) == Some(cell))
             })
             .map(|(index, _)| index)
-            .collect::<Vec<_>>();
+    }
+
+    fn viewport_rows(&self, matching: &[usize]) -> Vec<usize> {
+        let mut rows = self.viewport_indices(matching).collect::<Vec<_>>();
         rows.sort_unstable_by(|left, right| {
             let left = &self.points[*left];
             let right = &self.points[*right];
             right
                 .timestamp
                 .cmp(&left.timestamp)
-                .then(left.id.cmp(&right.id))
+                .then_with(|| left.id.cmp(&right.id))
         });
         rows
     }
@@ -851,15 +877,16 @@ impl GeolocationView {
             ui.colored_label(ERROR, "Use UTC timestamps YYYY-MM-DDTHH:MM:SSZ with start before end; time filtering is not applied until corrected.");
             return outcome;
         }
-        let total_matching = self
-            .points
-            .iter()
-            .filter(|point| self.filter.matches(point))
-            .count();
-        let rows = self.visible_points();
+        // Share this frame's filter results, not the viewport: map controls
+        // can change the bounds before clustering, and marker sums use input order.
+        let matching = self.matching_points();
+        let total_matching = matching.len();
+        // Map-only mode needs the same pre-interaction count, not a sorted table.
+        let rows = (self.mode != ViewMode::Map).then(|| self.viewport_rows(&matching));
+        let visible = rows.as_ref().map_or_else(|| self.viewport_indices(&matching).count(), Vec::len);
         ui.label(format!(
             "{total_matching} matching retained points · {} in viewport{}",
-            rows.len(),
+            visible,
             if self.selected_cluster.is_some() {
                 " / selected cluster"
             } else {
@@ -867,9 +894,9 @@ impl GeolocationView {
             }
         ));
         if self.mode != ViewMode::Table {
-            self.map_ui(ui, pane.y, compact);
+            self.map_ui(ui, pane.y, compact, &matching);
         }
-        if self.mode != ViewMode::Map {
+        if let Some(rows) = rows {
             self.table_ui(ui, &rows, &mut outcome);
         }
         outcome
@@ -899,8 +926,17 @@ impl GeolocationView {
                 self.row_page = 0;
             }
         });
-        let (sources, source_truncated) = self.facet_values(|point| &point.source_id);
-        let (categories, category_truncated) = self.facet_values(|point| &point.category);
+        // Dropdowns describe all retained points, independent of filters and zoom.
+        if self.facets.is_none() {
+            let (sources, source_truncated) = self.facet_values(|point| &point.source_id);
+            let (categories, category_truncated) = self.facet_values(|point| &point.category);
+            self.facets = Some(LocationFacets {
+                sources,
+                categories,
+                truncated: source_truncated || category_truncated,
+            });
+        }
+        let facets = self.facets.as_ref().unwrap();
         ui.horizontal_wrapped(|ui| {
             if self
                 .scope
@@ -917,7 +953,7 @@ impl GeolocationView {
                     })
                     .show_ui(ui, |ui| {
                         ui.selectable_value(&mut self.filter.source, String::new(), "All");
-                        for source in &sources {
+                        for source in &facets.sources {
                             ui.selectable_value(&mut self.filter.source, source.clone(), source);
                         }
                     });
@@ -932,7 +968,7 @@ impl GeolocationView {
                 })
                 .show_ui(ui, |ui| {
                     ui.selectable_value(&mut self.filter.category, String::new(), "All");
-                    for category in &categories {
+                    for category in &facets.categories {
                         ui.selectable_value(&mut self.filter.category, category.clone(), category);
                     }
                 });
@@ -970,7 +1006,7 @@ impl GeolocationView {
                     }
                 });
         });
-        if source_truncated || category_truncated {
+        if facets.truncated {
             ui.colored_label(WARNING, "More than 100 distinct source/category facet values; only the first 100 are listed. The retained snapshot is unchanged.");
         }
         let fields = [
@@ -999,7 +1035,7 @@ impl GeolocationView {
             });
     }
 
-    fn map_ui(&mut self, ui: &mut egui::Ui, pane_height: f32, compact: bool) {
+    fn map_ui(&mut self, ui: &mut egui::Ui, pane_height: f32, compact: bool, matching: &[usize]) {
         ui.horizontal_wrapped(|ui| {
             for (direction, label) in [
                 (Move::West, "West"),
@@ -1061,11 +1097,10 @@ impl GeolocationView {
         }
         // The aggregate contains at most 20 × 15 drawn markers, never 5,000
         // per-point controls or expensive label layout on each frame.
-        let mut clusters: BTreeMap<(u32, u32), (usize, f32, f32)> = BTreeMap::new();
-        for point in &self.points {
-            if !self.filter.matches(point) {
-                continue;
-            }
+        // X-major order preserves (x, y) paint order and equal-distance hover ties.
+        let mut clusters = [(0usize, 0f32, 0f32); (GRID_X * GRID_Y) as usize];
+        for &index in matching {
+            let point = &self.points[index];
             let Some((x, y)) = self.bounds.project(point.latitude, point.longitude) else {
                 continue;
             };
@@ -1073,20 +1108,24 @@ impl GeolocationView {
                 ((x * GRID_X as f32).floor() as u32).min(GRID_X - 1),
                 ((y * GRID_Y as f32).floor() as u32).min(GRID_Y - 1),
             );
-            let cluster = clusters.entry(cell).or_insert((0, 0.0, 0.0));
+            let cluster = &mut clusters[(cell.0 * GRID_Y + cell.1) as usize];
             cluster.0 += 1;
             cluster.1 += x;
             cluster.2 += y;
         }
         let hover = response.hover_pos();
-        let mut nearest: Option<((u32, u32), f32)> = None;
-        for (cell, &(count, x, y)) in &clusters {
+        let mut nearest: Option<((u32, u32), f32, usize)> = None;
+        for (index, &(count, x, y)) in clusters.iter().enumerate() {
+            if count == 0 {
+                continue;
+            }
+            let cell = (index as u32 / GRID_Y, index as u32 % GRID_Y);
             let location = Pos2::new(
                 rect.left() + rect.width() * x / count as f32,
                 rect.top() + rect.height() * y / count as f32,
             );
             let radius = if count > 1 { 8.0 } else { 5.0 };
-            let color = if self.selected_cluster == Some(*cell) {
+            let color = if self.selected_cluster == Some(cell) {
                 Color32::from_rgb(255, 216, 105)
             } else {
                 Color32::from_rgb(106, 180, 232)
@@ -1095,18 +1134,16 @@ impl GeolocationView {
             if let Some(pointer) = hover {
                 let distance = pointer.distance_sq(location);
                 if distance < 20.0_f32.powi(2)
-                    && nearest.is_none_or(|(_, current)| distance < current)
+                    && nearest.is_none_or(|(_, current, _)| distance < current)
                 {
-                    nearest = Some((*cell, distance));
+                    nearest = Some((cell, distance, count));
                 }
             }
         }
-        if let Some((cell, _)) = nearest {
-            if let Some((count, _, _)) = clusters.get(&cell) {
-                response
-                    .clone()
-                    .on_hover_text(format!("{count} retained locations · select cluster"));
-            }
+        if let Some((cell, _, count)) = nearest {
+            response
+                .clone()
+                .on_hover_text(format!("{count} retained locations · select cluster"));
             if response.clicked() {
                 self.selected_cluster = if self.selected_cluster == Some(cell) {
                     None
@@ -1379,6 +1416,28 @@ mod tests {
     }
 
     #[test]
+    fn dropdowns_follow_appended_pages_and_reset_on_scope_change() {
+        let ctx = egui::Context::default();
+        let draw = |view: &mut GeolocationView| {
+            let mut output = ctx.run_ui(Default::default(), |ui| view.filters_ui(ui));
+            output.textures_delta.clear(); // No renderer in this test.
+        };
+        let mut view = GeolocationView::new();
+        let request = view.select_scope("case", None).unwrap();
+        let first = artifact("a", "case", "z", json!(1), json!(2));
+        let next = view.apply_page(&request, page(vec![first], 1, 2, Some("next"), 42)).unwrap();
+        draw(&mut view);
+        assert_eq!(view.facets.as_ref().unwrap().sources, ["z"]);
+        let second = artifact("b", "case", "a", json!(3), json!(4));
+        view.apply_page(&next, page(vec![second], 2, 2, None, 42));
+        draw(&mut view);
+        assert_eq!(view.facets.as_ref().unwrap().sources, ["a", "z"]);
+        view.select_scope("other", None).unwrap();
+        draw(&mut view);
+        assert!(view.facets.as_ref().unwrap().sources.is_empty());
+    }
+
+    #[test]
     fn geo_modes_fit_compact_and_wide_panes() {
         let ctx = egui::Context::default();
         let mut view = GeolocationView::new();
@@ -1510,6 +1569,26 @@ mod tests {
         };
         view.bounds = crossing;
         assert_eq!(view.visible_points().len(), 2);
+    }
+
+    #[test]
+    fn filtered_map_order_is_independent_of_table_order_and_viewport() {
+        let mut view = GeolocationView::new();
+        for (id, lon) in [("z", 5), ("a", -5), ("outside", 60), ("other", 0)] {
+            let item = artifact(id, "c", "s", json!(0), json!(lon));
+            let mut point = GeoPoint::from_artifact(&item).unwrap();
+            point.label = if id == "other" { "skip" } else { "Café" }.into();
+            view.points.push(point);
+        }
+        view.filter.query = "CAFÉ".into();
+        let matches = view.matching_points();
+        assert_eq!(matches, [0, 1, 2]);
+        view.bounds = Bounds { north: 10., south: -10., west: -10., east: 10. };
+        assert_eq!(view.viewport_rows(&matches), [1, 0]);
+        view.selected_cluster = view.cell(&view.points[0]);
+        assert_eq!(view.viewport_rows(&matches), [0]);
+        view.filter.query = "absent".into();
+        assert!(view.matching_points().is_empty());
     }
 
     #[test]
@@ -1696,9 +1775,37 @@ mod tests {
             end_utc: "2025-01-01T00:00:01Z".into(),
             ..Filter::default()
         };
-        assert!(filter.matches(&offset_point));
+        let matches = filter.predicate();
+        assert!(matches(&offset_point));
+        offset_point.timestamp = Some("2025-01-01T10:30:01+10:30".into());
+        assert!(!matches(&offset_point));
         offset_point.timestamp = Some("2025-01-01T10:30:00".into());
-        assert!(!filter.matches(&offset_point));
+        assert!(!matches(&offset_point));
+    }
+
+    #[test]
+    fn map_paints_occupied_cells_in_column_then_row_order() {
+        let mut view = GeolocationView::new();
+        // Reverse input order, include both viewport corners and a repeated point.
+        for (lat, lon) in [(-85, 180), (-85, -180), (85, -180), (85, -180)] {
+            let row = artifact("point", "c", "s", json!(lat), json!(lon));
+            view.points.push(GeoPoint::from_artifact(&row).unwrap());
+        }
+        let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
+            view.map_ui(ui, 690., false, &[0, 1, 2, 3]);
+        });
+        output.textures_delta.clear();
+        let markers: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+            egui::Shape::Circle(circle) => Some((circle.center, circle.radius)),
+            _ => None,
+        }).collect();
+        assert_eq!(markers.len(), 3);
+        assert_eq!(markers[0].1, 8.0);
+        assert_eq!(markers[1].1, 5.0);
+        assert_eq!(markers[0].0.x, markers[1].0.x);
+        assert!(markers[0].0.y < markers[1].0.y);
+        assert!(markers[1].0.x < markers[2].0.x);
+        assert_eq!(markers[1].0.y, markers[2].0.y);
     }
 
     #[test]

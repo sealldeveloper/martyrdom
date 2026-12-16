@@ -1,20 +1,20 @@
 //! Case-level coverage is derived from reported jobs, not inferred from file counts.
 use super::{DataSourceRecord, JobRecord, TechniqueSummary, egui};
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 #[derive(Default)]
-pub(super) struct SourceCoverage {
+pub(super) struct SourceCoverage<'a> {
     pub complete: usize,
     pub skipped: usize,
     pub active: usize,
-    pub missing: Vec<String>,
+    pub missing: Vec<&'a str>,
     pub total: usize,
 }
 
-impl SourceCoverage {
+impl<'a> SourceCoverage<'a> {
     pub fn new(
         source: &DataSourceRecord,
-        techniques: &[TechniqueSummary],
+        techniques: &'a [TechniqueSummary],
         latest: &[JobRecord],
     ) -> Self {
         let states: BTreeMap<_, _> = latest
@@ -41,7 +41,7 @@ impl SourceCoverage {
                 Some("complete") => result.complete += 1,
                 Some("skipped") => result.skipped += 1,
                 Some("running" | "queued") => result.active += 1,
-                _ => result.missing.push(t.id.clone()),
+                _ => result.missing.push(t.id.as_str()),
             }
         }
         result
@@ -87,6 +87,14 @@ fn scoped_jobs<'a>(
         .collect()
 }
 
+fn group_jobs<'a>(jobs: &[&'a JobRecord]) -> HashMap<&'a str, Vec<&'a JobRecord>> {
+    let mut groups = HashMap::<_, Vec<_>>::new();
+    for &job in jobs {
+        groups.entry(job.data_source_id.as_str()).or_default().push(job);
+    }
+    groups
+}
+
 fn history_limit_reached(case: &str, jobs: &[JobRecord]) -> bool {
     // ControlStore::list_jobs caps the case before we filter removed sources.
     jobs.iter()
@@ -128,10 +136,11 @@ impl Dashboard {
                 ui.colored_label(ui.visuals().warn_fg_color,
                     "500-job history limit reached. Parent jobs are listed first; module runs and older jobs may be missing.");
             }
-            let current = scoped.iter().copied();
+            // Avoid scanning the whole history per source, but skip indexing small cases.
+            let groups = (ids.len() >= 32 && scoped.len() >= 64).then(|| group_jobs(&scoped));
             let mut totals = BTreeMap::<&str,usize>::new();
             let mut warnings = 0u64;
-            for job in current.clone() {
+            for job in &scoped {
                 *totals.entry(&job.status).or_default()+=1;
                 warnings=warnings.saturating_add(job.warning_count);
             }
@@ -171,8 +180,13 @@ impl Dashboard {
                     let mut visible = false;
                     if let Some(err)=&source.error {ui.colored_label(ui.visuals().error_fg_color,err);}
                     let mut seen=HashSet::new();
-                    let matches=|text:&str| query.is_empty() || source.name.to_lowercase().contains(&query) || text.to_lowercase().contains(&query);
-                    for job in current.clone().filter(|j|j.data_source_id==source.id) {
+                    let source_matches = query.is_empty() || source.name.to_lowercase().contains(&query);
+                    let matches = |text: &str| source_matches || text.to_lowercase().contains(&query);
+                    let candidates = match &groups {
+                        Some(by_source) => by_source.get(source.id.as_str()).map_or(&[][..], Vec::as_slice),
+                        None => scoped.as_slice(),
+                    };
+                    for job in candidates.iter().copied().filter(|j|j.data_source_id==source.id) {
                         if let Some(id)=&job.technique_id {seen.insert(id.as_str());}
                         let difference=shortfall(job.processed,job.total);
                         if self.gaps_only && difference.is_none() && !attention(&job.status,job.warning_count,job.error.is_some()) {continue;}
@@ -259,6 +273,11 @@ mod tests {
             ["first", "retry"]
         );
         assert!(scoped_jobs("a", &HashSet::new(), &jobs).is_empty());
+        let mixed = [&jobs[0], &jobs[2], &jobs[1], &jobs[0]];
+        let groups = group_jobs(&mixed);
+        assert_eq!(groups["s"].iter().map(|j| j.id.as_str()).collect::<Vec<_>>(),
+                   ["first", "retry", "first"]);
+        assert_eq!(groups["old"][0].id, "gone");
         let mut capped = vec![jobs[0].clone(); 499];
         capped.push(jobs[3].clone()); // Foreign case must not trigger a warning.
         assert!(!history_limit_reached("a", &capped));

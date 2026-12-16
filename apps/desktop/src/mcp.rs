@@ -6,7 +6,10 @@ use std::{
     env,
     io::{self, BufRead, Read, Write},
     net::{Ipv4Addr, TcpListener, TcpStream},
-    sync::{Arc, Mutex, atomic::{AtomicBool, Ordering}},
+    sync::{
+        Arc, Mutex,
+        atomic::{AtomicBool, Ordering},
+    },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
 };
@@ -59,19 +62,25 @@ impl Bridge {
         let state = Arc::new(State::default());
         let shared = state.clone();
         let token = endpoint.token.clone();
-        let worker = thread::Builder::new().name("desktop-mcp".into()).spawn(move || {
-            while !shared.stopped.load(Ordering::Acquire) {
-                match listener.accept() {
-                    Ok((socket, peer)) if peer.ip().is_loopback() => {
-                        // A bad or abandoned connection must not kill the listener.
-                        let _ = serve(socket, &token, &shared);
+        let worker = thread::Builder::new()
+            .name("desktop-mcp".into())
+            .spawn(move || {
+                while !shared.stopped.load(Ordering::Acquire) {
+                    match listener.accept() {
+                        Ok((socket, peer)) if peer.ip().is_loopback() => {
+                            // A bad or abandoned connection must not kill the listener.
+                            let _ = serve(socket, &token, &shared);
+                        }
+                        Ok(_) => (),
+                        Err(_) => thread::park_timeout(Duration::from_millis(25)),
                     }
-                    Ok(_) => (),
-                    Err(_) => thread::park_timeout(Duration::from_millis(25)),
                 }
-            }
-        })?;
-        Ok(Self { endpoint, state, worker: Some(worker) })
+            })?;
+        Ok(Self {
+            endpoint,
+            state,
+            worker: Some(worker),
+        })
     }
 
     /// Contains a secret valid only while this bridge lives. Never log it.
@@ -82,7 +91,8 @@ impl Bridge {
                 "MARTYRDOM_MCP_PORT": self.endpoint.port.to_string(),
                 "MARTYRDOM_MCP_TOKEN": self.endpoint.token.as_str()
             }
-        }}}).to_string()
+        }}})
+        .to_string()
     }
 
     pub fn update(&self, mut snapshot: Value) {
@@ -121,10 +131,18 @@ impl<'a> Exchange<'a> {
         let wait = Some(Duration::from_millis(100));
         socket.set_read_timeout(wait)?;
         socket.set_write_timeout(wait)?;
-        Ok(Self { socket, deadline: Instant::now() + TIMEOUT, stopped })
+        Ok(Self {
+            socket,
+            deadline: Instant::now() + TIMEOUT,
+            stopped,
+        })
     }
 
-    fn transfer(&mut self, len: usize, mut step: impl FnMut(&mut TcpStream, usize) -> io::Result<usize>) -> io::Result<()> {
+    fn transfer(
+        &mut self,
+        len: usize,
+        mut step: impl FnMut(&mut TcpStream, usize) -> io::Result<usize>,
+    ) -> io::Result<()> {
         let mut pos = 0;
         while pos < len {
             if self.stopped.load(Ordering::Acquire) || Instant::now() >= self.deadline {
@@ -133,7 +151,16 @@ impl<'a> Exchange<'a> {
             match step(&mut self.socket, pos) {
                 Ok(0) => return Err(io::ErrorKind::UnexpectedEof.into()),
                 Ok(n) => pos += n,
-                Err(e) if matches!(e.kind(), io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock | io::ErrorKind::Interrupted) => (),
+                Err(e)
+                    if matches!(
+                        e.kind(),
+                        io::ErrorKind::TimedOut
+                            | io::ErrorKind::WouldBlock
+                            | io::ErrorKind::Interrupted
+                    ) =>
+                {
+                    ()
+                }
                 Err(e) => return Err(e),
             }
         }
@@ -203,7 +230,8 @@ fn serve(socket: TcpStream, token: &str, state: &State) -> io::Result<()> {
         payload.0
     } else if let Some(&view) = VIEWS.get(op - READS.len()) {
         let available = state.snapshot.lock().unwrap()["status"]["available_views"]
-            .as_array().is_some_and(|views| views.iter().any(|v| v == view));
+            .as_array()
+            .is_some_and(|views| views.iter().any(|v| v == view));
         if available {
             *state.navigation.lock().unwrap() = Some(view.to_owned());
             json!({"queued":view}).to_string().into_bytes()
@@ -221,8 +249,11 @@ fn serve(socket: TcpStream, token: &str, state: &State) -> io::Result<()> {
 impl Endpoint {
     fn from_env() -> io::Result<Self> {
         let invalid = || io::Error::other("Missing or invalid Martyrdom MCP configuration");
-        let port = env::var("MARTYRDOM_MCP_PORT").ok()
-            .and_then(|s| s.parse::<u16>().ok()).filter(|p| *p != 0).ok_or_else(invalid)?;
+        let port = env::var("MARTYRDOM_MCP_PORT")
+            .ok()
+            .and_then(|s| s.parse::<u16>().ok())
+            .filter(|p| *p != 0)
+            .ok_or_else(invalid)?;
         let token = Zeroizing::new(env::var("MARTYRDOM_MCP_TOKEN").map_err(|_| invalid())?);
         if token.len() != 64 || !token.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(invalid());
@@ -285,22 +316,29 @@ fn command(params: &Value) -> Option<u8> {
         let index = VIEWS.iter().position(|&v| v == view)?;
         return (args.len() == 1).then_some((READS.len() + index) as u8);
     }
-    if let Some(args) = args && !args.as_object()?.is_empty() {
+    if let Some(args) = args
+        && !args.as_object()?.is_empty()
+    {
         return None;
     }
-    READS.iter().position(|&(key, _)| key == name).map(|i| i as u8)
+    READS
+        .iter()
+        .position(|&(key, _)| key == name)
+        .map(|i| i as u8)
 }
 
 fn error(id: &Value, code: i32, message: &str) -> Value {
     json!({"jsonrpc":"2.0", "id":id, "error":{"code":code,"message":message}})
 }
 
-fn dispatch(endpoint: Option<&Endpoint>, line: &[u8]) -> Option<Value> {
+fn dispatch(endpoint: Option<&Endpoint>, line: &[u8], build_version: &str) -> Option<Value> {
     let Ok(req) = serde_json::from_slice::<Value>(line) else {
         return Some(error(&Value::Null, -32700, "Parse error"));
     };
     let invalid = || Some(error(&Value::Null, -32600, "Invalid request"));
-    let Some(method) = req["method"].as_str() else { return invalid() };
+    let Some(method) = req["method"].as_str() else {
+        return invalid();
+    };
     if req["jsonrpc"] != "2.0" {
         return invalid();
     }
@@ -321,14 +359,18 @@ fn dispatch(endpoint: Option<&Endpoint>, line: &[u8]) -> Option<Value> {
                 _ => "2025-11-25",
             };
             json!({"protocolVersion":version, "capabilities":{"tools":{}},
-                "serverInfo":{"name":"martyrdom","version":env!("CARGO_PKG_VERSION")}})
+                "serverInfo":{"name":"martyrdom","version":build_version}})
         }
         "ping" => json!({}),
         "tools/list" => json!({"tools":tools()}),
         "tools/call" => {
-            let Some(op) = command(params) else { return bad_args() };
+            let Some(op) = command(params) else {
+                return bad_args();
+            };
             match endpoint.and_then(|ep| ep.call(op).ok()) {
-                Some(text) => json!({"isError":usize::from(op) >= READS.len() && !text.starts_with('{'),"content":[{"type":"text","text":text}]}),
+                Some(text) => {
+                    json!({"isError":usize::from(op) >= READS.len() && !text.starts_with('{'),"content":[{"type":"text","text":text}]})
+                }
                 None => json!({"isError":true,"content":[{"type":"text",
                     "text":"Desktop unavailable, session expired, or result too large"}]}),
             }
@@ -338,18 +380,25 @@ fn dispatch(endpoint: Option<&Endpoint>, line: &[u8]) -> Option<Value> {
     Some(json!({"jsonrpc":"2.0", "id":id, "result":result}))
 }
 
-fn run(endpoint: Option<&Endpoint>, mut input: impl BufRead, mut output: impl Write) -> io::Result<()> {
+fn run(
+    endpoint: Option<&Endpoint>,
+    mut input: impl BufRead,
+    mut output: impl Write,
+    build_version: &str,
+) -> io::Result<()> {
     let mut line = Vec::new();
     loop {
         line.clear();
-        let n = (&mut input).take(MAX_REQUEST as u64 + 1).read_until(b'\n', &mut line)?;
+        let n = (&mut input)
+            .take(MAX_REQUEST as u64 + 1)
+            .read_until(b'\n', &mut line)?;
         if n == 0 {
             return Ok(());
         }
         if n > MAX_REQUEST {
             return Err(io::Error::other("MCP request too large"));
         }
-        if let Some(response) = dispatch(endpoint, &line) {
+        if let Some(response) = dispatch(endpoint, &line, build_version) {
             serde_json::to_writer(&mut output, &response)?;
             output.write_all(b"\n")?;
             output.flush()?;
@@ -357,10 +406,10 @@ fn run(endpoint: Option<&Endpoint>, mut input: impl BufRead, mut output: impl Wr
     }
 }
 
-pub fn stdio() -> io::Result<()> {
+pub fn stdio(build_version: &str) -> io::Result<()> {
     // Registration and discovery work offline; only tools require a session.
     let endpoint = Endpoint::from_env().ok();
-    run(endpoint.as_ref(), io::stdin().lock(), io::stdout().lock())
+    run(endpoint.as_ref(), io::stdin().lock(), io::stdout().lock(), build_version)
 }
 
 #[cfg(test)]
@@ -375,11 +424,22 @@ mod tests {
         assert_eq!(server["command"], "/tmp/app name");
         assert_eq!(server["args"], json!(["--mcp"]));
         let endpoint = Endpoint {
-            port: server["env"]["MARTYRDOM_MCP_PORT"].as_str().unwrap().parse().unwrap(),
-            token: Zeroizing::new(server["env"]["MARTYRDOM_MCP_TOKEN"].as_str().unwrap().into()),
+            port: server["env"]["MARTYRDOM_MCP_PORT"]
+                .as_str()
+                .unwrap()
+                .parse()
+                .unwrap(),
+            token: Zeroizing::new(
+                server["env"]["MARTYRDOM_MCP_TOKEN"]
+                    .as_str()
+                    .unwrap()
+                    .into(),
+            ),
         };
         assert_eq!(endpoint.token.len(), 64);
-        bridge.update(json!({"status":"ready", "sources":[1], "artifact_counts":{"a":2}, "extra":"private"}));
+        bridge.update(
+            json!({"status":"ready", "sources":[1], "artifact_counts":{"a":2}, "extra":"private"}),
+        );
         let input = br#"{"jsonrpc":"2.0","method":"initialize","id":1,"params":{"protocolVersion":"2025-06-18"}}
 {"jsonrpc":"2.0","method":"notifications/initialized"}
 {"jsonrpc":"2.0","method":"tools/list","id":2}
@@ -387,12 +447,16 @@ mod tests {
 {"jsonrpc":"2.0","method":"tools/call","params":{"name":"martyrdom_navigate","arguments":{"view":"files"}}}
 "#;
         let mut out = Vec::new();
-        run(Some(&endpoint), &input[..], &mut out).unwrap();
+        run(Some(&endpoint), &input[..], &mut out, "1.2.3").unwrap();
         let out = String::from_utf8(out).unwrap();
         assert!(!out.contains("private"));
         assert!(!out.contains(endpoint.token.as_str()));
-        let lines: Vec<Value> = out.lines().map(|s| serde_json::from_str(s).unwrap()).collect();
+        let lines: Vec<Value> = out
+            .lines()
+            .map(|s| serde_json::from_str(s).unwrap())
+            .collect();
         assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0]["result"]["serverInfo"]["version"], "1.2.3");
         assert_eq!(lines[0]["result"]["protocolVersion"], "2025-06-18");
         assert_eq!(lines[1]["result"]["tools"].as_array().unwrap().len(), 4);
         assert_eq!(lines[2]["id"], "s");
@@ -415,15 +479,23 @@ mod tests {
         assert_eq!(bridge.take_navigation(), None);
         assert!(command(&json!({"name":"martyrdom_extra"})).is_none());
         assert!(command(&json!({"name":"martyrdom_status","arguments":{"path":"x"}})).is_none());
-        for args in [json!({}), json!({"view":"other"}), json!({"view":"files","path":"x"})] {
+        for args in [
+            json!({}),
+            json!({"view":"other"}),
+            json!({"view":"files","path":"x"}),
+        ] {
             assert!(command(&json!({"name":"martyrdom_navigate","arguments":args})).is_none());
         }
         let request = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"martyrdom_navigate","arguments":{"view":"summary"}}}"#;
-        assert_eq!(dispatch(Some(&client), request).unwrap()["result"]["isError"], true);
+        assert_eq!(
+            dispatch(Some(&client), request, "1.2.3").unwrap()["result"]["isError"],
+            true
+        );
         assert_eq!(bridge.take_navigation(), None);
         bridge.update(json!({"status":{"available_views":VIEWS}}));
         for view in VIEWS {
-            let op = command(&json!({"name":"martyrdom_navigate","arguments":{"view":view}})).unwrap();
+            let op =
+                command(&json!({"name":"martyrdom_navigate","arguments":{"view":view}})).unwrap();
             client.call(op).unwrap();
             assert_eq!(bridge.take_navigation().as_deref(), Some(view));
             assert_eq!(bridge.take_navigation(), None);
@@ -435,7 +507,7 @@ mod tests {
     #[test]
     fn disconnected_tools_report_errors() {
         let request = br#"{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"martyrdom_status"}}"#;
-        let response = dispatch(None, request).unwrap();
+        let response = dispatch(None, request, "1.2.3").unwrap();
         assert_eq!(response["result"]["isError"], true);
     }
 
@@ -443,9 +515,9 @@ mod tests {
     fn malformed_and_oversized_frames() {
         let bridge = Bridge::start().unwrap();
         let endpoint = &bridge.endpoint;
-        assert_eq!(dispatch(None, b"{").unwrap()["error"]["code"], -32700);
+        assert_eq!(dispatch(None, b"{", "1.2.3").unwrap()["error"]["code"], -32700);
         let line = vec![b' '; MAX_REQUEST + 1];
-        assert!(run(None, line.as_slice(), io::sink()).is_err());
+        assert!(run(None, line.as_slice(), io::sink(), "1.2.3").is_err());
         bridge.update(json!({"sources":"x".repeat(MAX_DATA)}));
         assert!(endpoint.call(1).is_err());
     }

@@ -33,7 +33,12 @@ impl Desktop {
         if self.mcp.session.as_ref().is_some_and(|(id, _)| id != case) {
             self.mcp = Integration::default();
         }
-        let Integration { open, session, message, refreshed } = &mut self.mcp;
+        let Integration {
+            open,
+            session,
+            message,
+            refreshed,
+        } = &mut self.mcp;
         if *open {
             egui::Window::new("MCP integration").open(open).default_width(420.).resizable(false).show(ctx, |ui| {
                 ui.set_max_width(420.);
@@ -84,19 +89,40 @@ impl Desktop {
                 json!({"kind":s.kind,"status":s.status,"files":s.file_count,"artifacts":s.artifact_count})
             }).collect::<Vec<_>>());
             let facets = &self.artifact_facets_view;
-            let counts = (self.sources_verified && facets.scope() == Some((case, self.source_filter.as_deref())) && facets.tree().is_some()).then(|| {
-                facets.observed_types().iter().take(1024).map(|t| json!({"type":t.artifact_type,"count":t.count})).collect::<Vec<_>>()
+            let counts = (self.sources_verified
+                && facets.scope() == Some((case, self.source_filter.as_deref()))
+                && facets.tree().is_some())
+            .then(|| {
+                facets
+                    .observed_types()
+                    .iter()
+                    .take(1024)
+                    .map(|t| json!({"type":t.artifact_type,"count":t.count}))
+                    .collect::<Vec<_>>()
             });
-            let available: Vec<_> = [ResultsTab::Files, ResultsTab::Artifacts, ResultsTab::Accounts, ResultsTab::Registry, ResultsTab::Summary]
-                .into_iter().filter(|tab| self.navigation.visible(*tab))
-                .map(|tab| format!("{tab:?}").to_lowercase()).collect();
+            let available: Vec<_> = [
+                ResultsTab::Files,
+                ResultsTab::Artifacts,
+                ResultsTab::Accounts,
+                ResultsTab::Registry,
+                ResultsTab::Summary,
+            ]
+            .into_iter()
+            .filter(|tab| self.navigation.visible(*tab))
+            .map(|tab| format!("{tab:?}").to_lowercase())
+            .collect();
             bridge.update(json!({
                 "status":{"available_views":available,"case_open":true,"view":format!("{:?}",self.tab).to_lowercase(),"active_jobs":self.jobs.iter().filter(|j| matches!(j.status.as_str(), "queued" | "running")).count()},
                 "sources":{"items":sources,"truncated":self.sources.len()>256},
                 "artifact_counts":{"items":counts,"source_filtered":self.source_filter.is_some(),"refreshing":facets.is_loading(),"truncated":facets.observed_types().len()>1024}
             }));
         }
-        if ctx.memory(|m| m.top_modal_layer().is_some()) || self.deletion_pending.is_some() || self.deletion_target.is_some() { return; }
+        if ctx.memory(|m| m.top_modal_layer().is_some())
+            || self.deletion_pending.is_some()
+            || self.deletion_target.is_some()
+        {
+            return;
+        }
         let target = match bridge.take_navigation().as_deref() {
             Some("files") => ResultsTab::Files,
             Some("artifacts") => ResultsTab::Artifacts,
@@ -105,6 +131,8 @@ impl Desktop {
             Some("summary") => ResultsTab::Summary,
             _ => return,
         };
-        if self.navigation.visible(target) { self.explorer_tab(target); }
+        if self.navigation.visible(target) {
+            self.explorer_tab(target);
+        }
     }
 }

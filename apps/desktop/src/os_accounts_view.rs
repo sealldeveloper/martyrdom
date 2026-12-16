@@ -11,7 +11,8 @@ use martyrdom_accounts::{
     AccountAttribute, AccountCredential, AccountCredentialSummary, AccountDetails, AccountQuery,
     AccountSummary, AssociatedObject, AssociationKind, AssociationQuery, AttributeQuery,
     AttributeValue, CredentialQuery, CredentialSecretDescriptor, CredentialSecretField, CursorPage,
-    ExactProvenance, MAX_PAGE_LIMIT, MAX_SEARCH_BYTES, OpaqueCursor, SourceLocator, ValidationError,
+    ExactProvenance, MAX_PAGE_LIMIT, MAX_SEARCH_BYTES, OpaqueCursor, SourceLocator,
+    ValidationError,
 };
 
 const ERROR: Color32 = Color32::from_rgb(223, 98, 98);
@@ -41,7 +42,9 @@ pub struct OsAccountsRequest {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AccountOperation {
     Search(AccountQuery),
-    Detail { account_id: String },
+    Detail {
+        account_id: String,
+    },
     Attributes(AttributeQuery),
     Associations(AssociationQuery),
     Credentials(CredentialQuery),
@@ -801,7 +804,12 @@ impl OsAccountsView {
         requests
     }
 
-    pub fn show(&mut self, ui: &mut egui::Ui, source_name: Option<&str>, docked: bool) -> Vec<OsAccountsRequest> {
+    pub fn show(
+        &mut self,
+        ui: &mut egui::Ui,
+        source_name: Option<&str>,
+        docked: bool,
+    ) -> Vec<OsAccountsRequest> {
         let mut requests = vec![];
         if !docked {
             let details_were_visible = self.compact_details;
@@ -1210,7 +1218,11 @@ impl OsAccountsView {
                     116.
                 };
                 egui::ScrollArea::vertical()
-                    .id_salt(("account-credentials-list", &self.selected_id, &self.credentials.cursor))
+                    .id_salt((
+                        "account-credentials-list",
+                        &self.selected_id,
+                        &self.credentials.cursor,
+                    ))
                     .max_height(list_height)
                     .show(ui, |ui| {
                         for credential in &page.items {
@@ -1652,11 +1664,17 @@ fn credential_summary_label(credential: &AccountCredentialSummary) -> String {
         .as_deref()
         .or(credential.sid.as_deref())
         .unwrap_or("Account credential");
-    let state = credential_safe_metadata(credential, &["state", "credential_state", "recovery_state"])
-        .unwrap_or("Not recorded");
+    let state =
+        credential_safe_metadata(credential, &["state", "credential_state", "recovery_state"])
+            .unwrap_or("Not recorded");
     let method = credential_safe_metadata(
         credential,
-        &["method", "credential_method", "recovery_method", "derivation_method"],
+        &[
+            "method",
+            "credential_method",
+            "recovery_method",
+            "derivation_method",
+        ],
     )
     .unwrap_or("Not recorded");
     format!(
@@ -1682,9 +1700,7 @@ fn json_value_text(value: &serde_json::Value) -> String {
     match value {
         serde_json::Value::Null => "Null".into(),
         serde_json::Value::String(value) => value.clone(),
-        serde_json::Value::Bool(value) => {
-            if *value { "True" } else { "False" }.into()
-        }
+        serde_json::Value::Bool(value) => if *value { "True" } else { "False" }.into(),
         serde_json::Value::Number(value) => value.to_string(),
         serde_json::Value::Array(_) | serde_json::Value::Object(_) => value.to_string(),
     }
@@ -1704,15 +1720,9 @@ fn credential_secret_eye_button(
     revealed: bool,
     enabled: bool,
 ) -> egui::Response {
-    let label = format!(
-        "{} {field_name}",
-        if revealed { "Hide" } else { "Reveal" }
-    );
-    let (rect, response) =
-        ui.allocate_exact_size(egui::vec2(24., 24.), egui::Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, enabled, label.clone())
-    });
+    let label = format!("{} {field_name}", if revealed { "Hide" } else { "Reveal" });
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(24., 24.), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label.clone()));
     let visuals = ui.style().interact_selectable(&response, revealed);
     if revealed || response.hovered() || response.has_focus() {
         ui.painter().rect(
@@ -1765,11 +1775,8 @@ fn credential_secret_field_ui(
                 ui.set_width(label_width);
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(format!(
-                            "{} · {:?}",
-                            descriptor.name, descriptor.kind
-                        ))
-                        .weak(),
+                        egui::RichText::new(format!("{} · {:?}", descriptor.name, descriptor.kind))
+                            .weak(),
                     )
                     .wrap(),
                 );
@@ -1805,12 +1812,8 @@ fn credential_secret_field_ui(
                 }
             },
         );
-        let eye = credential_secret_eye_button(
-            ui,
-            &descriptor.name,
-            revealed.is_some(),
-            eye_enabled,
-        );
+        let eye =
+            credential_secret_eye_button(ui, &descriptor.name, revealed.is_some(), eye_enabled);
         clicked = eye_enabled && eye.clicked();
     });
     clicked
@@ -1959,7 +1962,6 @@ mod tests {
         AccountStatus, AccountType, CredentialSecretKind, CredentialSecretValue, DataSourceRef,
         ProvenanceSourceKind, Realm, RealmScope, ScopeConfidence,
     };
-
 
     fn account(id: &str) -> AccountSummary {
         AccountSummary {
@@ -2423,11 +2425,7 @@ mod tests {
         );
         view.apply_reply(
             &request,
-            Ok(OsAccountsResponse::Credentials(page(
-                vec![row],
-                None,
-                None,
-            ))),
+            Ok(OsAccountsResponse::Credentials(page(vec![row], None, None))),
         );
         assert_eq!(view.selected_credential_id.as_deref(), Some("credential-a"));
         assert!(!view.selected_credential_revealed());
@@ -2559,7 +2557,10 @@ mod tests {
         let retained = view.revealed_credential.as_ref().unwrap();
         assert_eq!(retained.secrets.len(), 1);
         assert_eq!(retained.secrets[0].name, "lm_hash");
-        assert_eq!(credential_secret_text(&retained.secrets[0], true), "LM-SENTINEL");
+        assert_eq!(
+            credential_secret_text(&retained.secrets[0], true),
+            "LM-SENTINEL"
+        );
 
         view.clear_credential_reveal();
         assert!(view.revealed_credential.is_none());
@@ -2577,9 +2578,10 @@ mod tests {
             view.revealed_credential.as_ref().unwrap().secrets[0].name,
             "nt_hash"
         );
-        assert!(view
-            .reveal_selected_credential_field("undeclared_secret")
-            .is_none());
+        assert!(
+            view.reveal_selected_credential_field("undeclared_secret")
+                .is_none()
+        );
         assert!(view.revealed_credential.is_none());
     }
 

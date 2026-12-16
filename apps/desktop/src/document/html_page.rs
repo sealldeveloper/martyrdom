@@ -172,11 +172,18 @@ fn text(out: &mut Vec<Item>, raw: &str, style: Style) {
         out.push(Item::Text(raw.into(), style));
         return;
     }
+    // Collapse whitespace as before, but decide whether to keep a leading
+    // space before writing it instead of copying the whole text node.
+    let keep_leading = match out.last() {
+        Some(Item::Text(prev, _)) => !prev.ends_with(' '),
+        Some(Item::Check { .. } | Item::Anchor(_)) => true,
+        _ => false,
+    };
     let mut s = String::new();
     let mut space = false;
     for ch in raw.chars() {
         if ch.is_ascii_whitespace() {
-            space = true;
+            space = keep_leading || !s.is_empty();
         } else {
             if space {
                 s.push(' ');
@@ -187,13 +194,6 @@ fn text(out: &mut Vec<Item>, raw: &str, style: Style) {
     }
     if space {
         s.push(' ');
-    }
-    if let Some(Item::Text(prev, _)) = out.last() {
-        if prev.ends_with(' ') && s.starts_with(' ') {
-            s.remove(0);
-        }
-    } else if !matches!(out.last(), Some(Item::Check { .. } | Item::Anchor(_))) {
-        s = s.trim_start_matches(' ').to_owned();
     }
     if !s.is_empty() {
         out.push(Item::Text(s, style));

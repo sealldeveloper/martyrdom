@@ -156,6 +156,7 @@ mod tests {
                     kind: "directory".into(),
                     path: folder.to_string_lossy().into_owned(),
                     technique_ids: Some(vec![]),
+                    bitlocker_unlock: None,
                 },
             )
             .unwrap()

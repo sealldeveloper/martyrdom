@@ -61,7 +61,10 @@ struct Walk {
 }
 
 fn address(root: &str, input: &str) -> Result<String, &'static str> {
-    if input.trim().is_empty() || input.len() > MAX_PATH_BYTES || input.chars().any(char::is_control) {
+    if input.trim().is_empty()
+        || input.len() > MAX_PATH_BYTES
+        || input.chars().any(char::is_control)
+    {
         return Err("Enter a valid registry key path.");
     }
     let path = input.trim_matches(['/', '\\']).replace('/', "\\");
@@ -73,8 +76,10 @@ fn address(root: &str, input: &str) -> Result<String, &'static str> {
     } else {
         format!("{root}\\{path}")
     };
-    if target.len() > MAX_PATH_BYTES || target.split('\\').any(str::is_empty)
-        || target.matches('\\').count() > MAX_TREE_DEPTH {
+    if target.len() > MAX_PATH_BYTES
+        || target.split('\\').any(str::is_empty)
+        || target.matches('\\').count() > MAX_TREE_DEPTH
+    {
         return Err("Key path exceeds the tree limit or contains an empty component.");
     }
     Ok(target)
@@ -97,7 +102,9 @@ impl RegistryView {
 
     /// Tree/search selections supersede any outstanding address walk.
     pub(super) fn navigation_selected(&mut self) {
-        let Some(key) = &self.selected_key else { return };
+        let Some(key) = &self.selected_key else {
+            return;
+        };
         let nav = &mut self.nav;
         nav.pending = None;
         nav.error = None;
@@ -128,7 +135,13 @@ impl RegistryView {
                 return None;
             }
         };
-        self.advance(Walk { destination, target, waiting: None, cursors: HashSet::new(), steps: 0 })
+        self.advance(Walk {
+            destination,
+            target,
+            waiting: None,
+            cursors: HashSet::new(),
+            steps: 0,
+        })
     }
 
     /// Called only after apply_reply accepted a Keys reply (including errors).
@@ -137,8 +150,12 @@ impl RegistryView {
             return None;
         }
         let walk = self.nav.pending.take()?;
-        let Operation::Keys(query) = &request.operation else { return None };
-        if self.selected_hive() != Some(&query.locator) { return None; }
+        let Operation::Keys(query) = &request.operation else {
+            return None;
+        };
+        if self.selected_hive() != Some(&query.locator) {
+            return None;
+        }
         let branch = self.branches.get(&query.parent_path)?;
         if let Some(message) = &branch.page.error {
             self.nav.error = Some(format!("Could not load {}: {message}", query.parent_path));
@@ -156,9 +173,14 @@ impl RegistryView {
             let branch = self.branches.entry(parent.clone()).or_default();
             branch.expanded = true;
             let page = branch.page.page.as_ref();
-            if let Some(child) = page.and_then(|p| p.items.iter().find(|k| {
-                k.path.rsplit('\\').next().is_some_and(|name| name.eq_ignore_ascii_case(component))
-            })) {
+            if let Some(child) = page.and_then(|p| {
+                p.items.iter().find(|k| {
+                    k.path
+                        .rsplit('\\')
+                        .next()
+                        .is_some_and(|name| name.eq_ignore_ascii_case(component))
+                })
+            }) {
                 key = child.clone();
                 continue;
             }
@@ -176,7 +198,9 @@ impl RegistryView {
                 let Some(next) = &page.next_cursor else {
                     self.nav.error = Some(if page.truncated {
                         format!("Cannot resolve {component}: child list is truncated.")
-                    } else { format!("Key not found: {}", walk.target) });
+                    } else {
+                        format!("Key not found: {}", walk.target)
+                    });
                     return None;
                 };
                 let next = next.expose().to_owned();
@@ -185,7 +209,9 @@ impl RegistryView {
                     return None;
                 }
                 Some(next)
-            } else { None };
+            } else {
+                None
+            };
             if self.total_tree_items() >= MAX_TREE_ROWS {
                 self.nav.error = Some("Tree limit reached. Refresh the hive and try again.".into());
                 return None;
@@ -196,92 +222,169 @@ impl RegistryView {
             self.nav.pending = Some(walk);
             return Some(request);
         }
-        if self.selected_hive() != Some(&key.provenance.evidence.locator) { return None; }
+        if self.selected_hive() != Some(&key.provenance.evidence.locator) {
+            return None;
+        }
         // Commit history/tab changes only after successful resolution.
         let nav = &mut self.nav;
         match walk.destination {
             Destination::Visit(_) => {}
             Destination::History(i) => nav.tabs[nav.active].position = i,
-            Destination::Tab { index, close_current } => {
+            Destination::Tab {
+                index,
+                close_current,
+            } => {
                 let old = nav.active;
                 nav.active = index;
                 if close_current && old != index {
                     nav.tabs.remove(old);
-                    if old < index { nav.active -= 1; }
+                    if old < index {
+                        nav.active -= 1;
+                    }
                 }
             }
         }
         let request = self.select_key_summary(key);
-        if request.is_none() { self.navigation_selected(); }
+        if request.is_none() {
+            self.navigation_selected();
+        }
         request
     }
 
     pub(super) fn navigation_ui(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let (Some(key), Some(hive), Some(opened)) = (&self.selected_key, &self.selected_locator, &self.opened) else { return };
-        if self.nav.tabs.is_empty() { return; }
+        let (Some(key), Some(hive), Some(opened)) =
+            (&self.selected_key, &self.selected_locator, &self.opened)
+        else {
+            return;
+        };
+        if self.nav.tabs.is_empty() {
+            return;
+        }
         let nav = &mut self.nav;
         if let Some(waiting) = nav.pending.as_ref().and_then(|w| w.waiting.as_ref())
             && let Operation::Keys(query) = &waiting.operation
-            && self.branches.get(&query.parent_path).and_then(|b| b.page.pending.as_ref()) != Some(waiting) {
+            && self
+                .branches
+                .get(&query.parent_path)
+                .and_then(|b| b.page.pending.as_ref())
+                != Some(waiting)
+        {
             nav.pending = None;
             nav.error = Some("Key request was replaced. Try again.".into());
         }
         let mut go = None;
         ui.horizontal_wrapped(|ui| {
             let tab = &nav.tabs[nav.active];
-            if ui.add_enabled(tab.position > 0, egui::Button::new("Back")).clicked() {
+            if ui
+                .add_enabled(tab.position > 0, egui::Button::new("Back"))
+                .clicked()
+            {
                 go = Some(Destination::History(tab.position - 1));
             }
-            if ui.add_enabled(tab.position + 1 < tab.history.len(), egui::Button::new("Forward")).clicked() {
+            if ui
+                .add_enabled(
+                    tab.position + 1 < tab.history.len(),
+                    egui::Button::new("Forward"),
+                )
+                .clicked()
+            {
                 go = Some(Destination::History(tab.position + 1));
             }
-            if ui.add_enabled(key.path != opened.root.path, egui::Button::new("Up")).clicked()
-                && let Some((parent, _)) = key.path.rsplit_once('\\') {
+            if ui
+                .add_enabled(key.path != opened.root.path, egui::Button::new("Up"))
+                .clicked()
+                && let Some((parent, _)) = key.path.rsplit_once('\\')
+            {
                 go = Some(Destination::Visit(parent.into()));
             }
             let width = (ui.available_width() - 155.0).max(120.0);
-            let edit = ui.add(egui::TextEdit::singleline(&mut nav.address).desired_width(width).hint_text("Key path"));
+            let edit = ui.add(
+                egui::TextEdit::singleline(&mut nav.address)
+                    .desired_width(width)
+                    .hint_text("Key path"),
+            );
             if edit.changed() {
                 nav.pending = None;
                 nav.error = None;
             }
-            if ui.button("Go").clicked() || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter))) {
+            if ui.button("Go").clicked()
+                || (edit.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+            {
                 go = Some(Destination::Visit(nav.address.clone()));
             }
             ui.menu_button("Favorites", |ui| {
                 ui.label("Session only · current hive");
-                let saved = nav.favorites.iter().any(|f| &f.hive == hive && f.path == key.path);
-                if ui.add_enabled(!saved && nav.favorites.len() < MAX_FAVORITES, egui::Button::new("Add current key")).clicked() {
-                    nav.favorites.push(Favorite { hive: hive.clone(), path: key.path.clone(), note: String::new() });
+                let saved = nav
+                    .favorites
+                    .iter()
+                    .any(|f| &f.hive == hive && f.path == key.path);
+                if ui
+                    .add_enabled(
+                        !saved && nav.favorites.len() < MAX_FAVORITES,
+                        egui::Button::new("Add current key"),
+                    )
+                    .clicked()
+                {
+                    nav.favorites.push(Favorite {
+                        hive: hive.clone(),
+                        path: key.path.clone(),
+                        note: String::new(),
+                    });
                 }
                 let mut remove = None;
-                egui::ScrollArea::vertical().max_height(280.0).show(ui, |ui| {
-                    for (i, f) in nav.favorites.iter_mut().enumerate().filter(|(_, f)| &f.hive == hive) {
-                        ui.push_id(&f.path, |ui| {
-                            ui.separator();
-                            if ui.button(f.path.as_str()).clicked() {
-                                go = Some(Destination::Visit(f.path.clone()));
-                                ui.close();
-                            }
-                            ui.horizontal(|ui| {
-                                ui.add(egui::TextEdit::singleline(&mut f.note).hint_text("Note").char_limit(512));
-                                if ui.small_button("Remove").clicked() { remove = Some(i); }
+                egui::ScrollArea::vertical()
+                    .max_height(280.0)
+                    .show(ui, |ui| {
+                        for (i, f) in nav
+                            .favorites
+                            .iter_mut()
+                            .enumerate()
+                            .filter(|(_, f)| &f.hive == hive)
+                        {
+                            ui.push_id(&f.path, |ui| {
+                                ui.separator();
+                                if ui.button(f.path.as_str()).clicked() {
+                                    go = Some(Destination::Visit(f.path.clone()));
+                                    ui.close();
+                                }
+                                ui.horizontal(|ui| {
+                                    ui.add(
+                                        egui::TextEdit::singleline(&mut f.note)
+                                            .hint_text("Note")
+                                            .char_limit(512),
+                                    );
+                                    if ui.small_button("Remove").clicked() {
+                                        remove = Some(i);
+                                    }
+                                });
                             });
-                        });
-                    }
-                });
-                if let Some(i) = remove { nav.favorites.remove(i); }
+                        }
+                    });
+                if let Some(i) = remove {
+                    nav.favorites.remove(i);
+                }
             });
         });
         ui.horizontal_wrapped(|ui| {
             for (index, tab) in nav.tabs.iter().enumerate() {
                 let path = &tab.history[tab.position];
                 let name = path.rsplit('\\').next().unwrap_or(path);
-                if ui.add(egui::Button::selectable(index == nav.active, name).truncate()).on_hover_text(path).clicked() {
-                    go = Some(Destination::Tab { index, close_current: false });
+                if ui
+                    .add(egui::Button::selectable(index == nav.active, name).truncate())
+                    .on_hover_text(path)
+                    .clicked()
+                {
+                    go = Some(Destination::Tab {
+                        index,
+                        close_current: false,
+                    });
                 }
             }
-            if ui.add_enabled(nav.tabs.len() < MAX_TABS, egui::Button::new("+ Tab")).on_hover_text("Open current key in a new tab").clicked() {
+            if ui
+                .add_enabled(nav.tabs.len() < MAX_TABS, egui::Button::new("+ Tab"))
+                .on_hover_text("Open current key in a new tab")
+                .clicked()
+            {
                 nav.pending = None;
                 nav.error = None;
                 nav.active = nav.tabs.len();
@@ -290,9 +393,15 @@ impl RegistryView {
                 nav.tabs.push(tab);
                 nav.address.clone_from(&key.path);
             }
-            if ui.add_enabled(nav.tabs.len() > 1, egui::Button::new("Close tab")).clicked() {
+            if ui
+                .add_enabled(nav.tabs.len() > 1, egui::Button::new("Close tab"))
+                .clicked()
+            {
                 let index = if nav.active == 0 { 1 } else { nav.active - 1 };
-                go = Some(Destination::Tab { index, close_current: true });
+                go = Some(Destination::Tab {
+                    index,
+                    close_current: true,
+                });
             }
             if nav.pending.is_some() {
                 ui.spinner();
@@ -302,8 +411,12 @@ impl RegistryView {
                 }
             }
         });
-        if let Some(message) = &nav.error { ui.colored_label(ERROR, message); }
-        if let Some(destination) = go && let Some(request) = self.navigate(destination) {
+        if let Some(message) = &nav.error {
+            ui.colored_label(ERROR, message);
+        }
+        if let Some(destination) = go
+            && let Some(request) = self.navigate(destination)
+        {
             actions.push(Action::Request(request));
         }
     }
@@ -311,8 +424,8 @@ impl RegistryView {
 
 #[cfg(test)]
 mod navigation_tests {
-    use super::*;
     use super::super::tests::{key, locator, page, select_and_open};
+    use super::*;
 
     fn view() -> RegistryView {
         let mut view = RegistryView::new();
@@ -337,7 +450,9 @@ mod navigation_tests {
         let more = v.apply_reply(&first, Ok(Reply::Keys(children))).remove(0);
         assert!(matches!(&more.operation, Operation::Keys(q)
             if q.page.cursor.as_ref().unwrap().expose() == "opaque"));
-        let next = v.apply_reply(&more, Ok(Reply::Keys(page(vec![child(r"ROOT\A")])))).remove(0);
+        let next = v
+            .apply_reply(&more, Ok(Reply::Keys(page(vec![child(r"ROOT\A")]))))
+            .remove(0);
         assert_eq!(v.selected_key().unwrap().path, "ROOT");
         let values = v.apply_reply(&next, Ok(Reply::Keys(page(vec![child(r"ROOT\A\B")]))));
         assert!(matches!(&values[0].operation, Operation::Values(q) if q.key_path == r"ROOT\A\B"));
@@ -353,7 +468,10 @@ mod navigation_tests {
         let mut v = view();
         let first = v.navigate(Destination::Visit("A/B".into())).unwrap();
         assert!(v.navigate(Destination::Visit("ROOT".into())).is_none());
-        assert!(v.apply_reply(&first, Ok(Reply::Keys(page(vec![child(r"ROOT\A")])))).is_empty());
+        assert!(
+            v.apply_reply(&first, Ok(Reply::Keys(page(vec![child(r"ROOT\A")]))))
+                .is_empty()
+        );
         assert_eq!(v.nav.address, "ROOT");
         assert!(v.nav.pending.is_none());
     }
@@ -364,8 +482,16 @@ mod navigation_tests {
         let mut tab = Tab::default();
         tab.record(r"ROOT\A");
         v.nav.tabs.push(tab);
-        let request = v.navigate(Destination::Tab { index: 1, close_current: true }).unwrap();
-        assert!(v.apply_reply(&request, Err("unavailable".into())).is_empty());
+        let request = v
+            .navigate(Destination::Tab {
+                index: 1,
+                close_current: true,
+            })
+            .unwrap();
+        assert!(
+            v.apply_reply(&request, Err("unavailable".into()))
+                .is_empty()
+        );
         assert!(v.nav.error.as_ref().unwrap().contains("unavailable"));
         assert_eq!(v.nav.tabs.len(), 2);
         assert_eq!(v.nav.active, 0);

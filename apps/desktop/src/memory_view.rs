@@ -17,7 +17,11 @@ enum Platform {
 }
 
 #[derive(Clone, Copy, PartialEq)]
-enum Engine { V3, V2, Both }
+enum Engine {
+    V3,
+    V2,
+    Both,
+}
 
 pub(super) struct MemoryOptions {
     engine: Engine,
@@ -32,7 +36,7 @@ impl Default for MemoryOptions {
     fn default() -> Self {
         Self {
             engine: Engine::V3,
-            auto: false,
+            auto: true,
             remote: true,
             profile: String::new(),
             platform: Platform::Windows,
@@ -46,10 +50,17 @@ impl MemoryOptions {
         if self.engine == Engine::V2 {
             return &["pslist", "modules", "netscan"];
         }
-        match if self.auto || self.engine == Engine::Both { Platform::Windows } else { self.platform } {
+        match if self.auto || self.engine == Engine::Both {
+            Platform::Windows
+        } else {
+            self.platform
+        } {
             Platform::Windows => &[
-                "windows.pslist.PsList", "windows.modules.Modules", "windows.netscan.NetScan",
-                "windows.svcscan.SvcScan", "windows.registry.hivelist.HiveList",
+                "windows.pslist.PsList",
+                "windows.modules.Modules",
+                "windows.netscan.NetScan",
+                "windows.svcscan.SvcScan",
+                "windows.registry.hivelist.HiveList",
             ],
             Platform::Linux => &["linux.pslist.PsList", "linux.lsmod.Lsmod"],
             Platform::Mac => &["mac.pslist.PsList", "mac.lsmod.Lsmod"],
@@ -57,23 +68,50 @@ impl MemoryOptions {
     }
 
     pub fn config(&self, kind: &str, ids: &Option<Vec<String>>) -> Option<Value> {
-        if kind != "memory-dump" || ids.as_ref().is_some_and(|list| !list.iter().any(|id| id == "org.martyrdom.volatility")) {
+        if kind != "memory-dump"
+            || ids
+                .as_ref()
+                .is_some_and(|list| !list.iter().any(|id| id == "org.martyrdom.volatility"))
+        {
             return None;
         }
-        let plugins: Vec<_> = self.plugins().iter().zip(self.enabled)
-            .filter_map(|(name, on)| on.then_some(name)).collect();
+        let plugins: Vec<_> = self
+            .plugins()
+            .iter()
+            .zip(self.enabled)
+            .filter_map(|(name, on)| on.then_some(name))
+            .collect();
         let mut config = json!({"plugins":plugins, "volatilityVersion": if self.engine == Engine::V2 { 2 } else { 3 }});
-        if self.engine != Engine::V3 { config["profile"] = json!(self.profile.trim()); }
-        if self.engine == Engine::Both { config["includeVolatility2"] = json!(true); }
-        if self.engine != Engine::V2 { config["remoteIsf"] = json!(self.remote); }
-        if self.auto { config["autoDetectOs"] = json!(true); }
+        if self.engine != Engine::V3 {
+            config["profile"] = json!(self.profile.trim());
+        }
+        if self.engine == Engine::Both {
+            config["includeVolatility2"] = json!(true);
+        }
+        if self.engine != Engine::V2 {
+            config["remoteIsf"] = json!(self.remote);
+            if self.remote {
+                config["remoteIsfUrl"] = json!(crate::NativeCore::REMOTE_ISF_URL);
+            }
+        }
+        if self.auto {
+            config["autoDetectOs"] = json!(true);
+        }
         Some(config)
     }
 
     pub fn valid(&self) -> bool {
         let p = self.profile.trim();
-        let count = if self.engine == Engine::Both { 3 } else { self.plugins().len() };
-        self.enabled[..count].contains(&true) && (self.engine == Engine::V3 || (p.starts_with("Win") && (4..=64).contains(&p.len()) && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')))
+        let count = if self.engine == Engine::Both {
+            3
+        } else {
+            self.plugins().len()
+        };
+        self.enabled[..count].contains(&true)
+            && (self.engine == Engine::V3
+                || (p.starts_with("Win")
+                    && (4..=64).contains(&p.len())
+                    && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')))
     }
 
     pub fn ui(&mut self, ui: &mut egui::Ui) {
@@ -87,7 +125,12 @@ impl MemoryOptions {
         ui.horizontal_wrapped(|ui| {
             if self.engine != Engine::V3 {
                 ui.label("Windows profile");
-                ui.add(egui::TextEdit::singleline(&mut self.profile).desired_width(150.).hint_text("Win7SP1x64").char_limit(64));
+                ui.add(
+                    egui::TextEdit::singleline(&mut self.profile)
+                        .desired_width(150.)
+                        .hint_text("Win7SP1x64")
+                        .char_limit(64),
+                );
             } else if !self.auto {
                 ui.selectable_value(&mut self.platform, Platform::Windows, "Windows");
                 ui.selectable_value(&mut self.platform, Platform::Linux, "Linux");
@@ -95,14 +138,24 @@ impl MemoryOptions {
             }
         });
         ui.horizontal_wrapped(|ui| {
-            let labels = ["Processes", "Kernel modules", "Network connections", "Services", "Registry hives"];
+            let labels = [
+                "Processes",
+                "Kernel modules",
+                "Network connections",
+                "Services",
+                "Registry hives",
+            ];
             let visible = self.plugins().len();
             for (on, label) in self.enabled[..visible].iter_mut().zip(labels) {
                 ui.checkbox(on, label);
             }
         });
         if !self.valid() {
-            let message = if self.engine != Engine::V3 { "Select a shared inventory and supply a Windows profile for Volatility 2." } else { "Select at least one inventory." };
+            let message = if self.engine != Engine::V3 {
+                "Select a shared inventory and supply a Windows profile for Volatility 2."
+            } else {
+                "Select at least one inventory."
+            };
             ui.colored_label(ui.visuals().warn_fg_color, message);
         }
         ui.weak("Desktop packages include Volatility 3. Volatility 2 requires a separate installation on Linux.");
@@ -110,8 +163,21 @@ impl MemoryOptions {
             ui.weak("Detection runs locally during analysis. Linux and macOS use Volatility 3 processes and modules only. Unknown OS: select manually and rerun.");
         }
         if self.engine != Engine::V2 {
-            ui.checkbox(&mut self.remote, "Use remote ISF index (GitHub)").on_hover_text("Abyss-W4tcher/volatility3-symbols · banners/banners.json");
-            if self.remote { ui.weak("Linux and macOS only. Downloads can reveal the kernel build to GitHub. Uncheck to run offline. Windows uses local symbols."); }
+            let url = crate::NativeCore::REMOTE_ISF_URL;
+            ui.horizontal_wrapped(|ui| {
+                ui.checkbox(&mut self.remote, "Use remote ISF index");
+                if self.remote && ui.small_button("Copy URL").clicked() {
+                    ui.ctx().copy_text(url.into());
+                }
+            });
+            if self.remote {
+                ui.add(
+                    egui::Label::new(egui::RichText::new(url).monospace())
+                        .wrap()
+                        .selectable(true),
+                );
+                ui.weak("Volatility 3 uses matching symbols downloaded during Linux and macOS analysis. GitHub may see the kernel build. Windows uses local symbols only.");
+            }
             ui.collapsing("Local symbols", symbols);
         }
     }
@@ -124,7 +190,10 @@ const OS_DIRS: [&str; 3] = ["windows", "linux", "mac"];
 // schema, symbol identity and compatibility with the dump when it runs.
 fn isf_os(data: &[u8]) -> Option<&'static str> {
     let v: Value = serde_json::from_slice(data).ok()?;
-    if !matches!(v["metadata"]["format"].as_str()?, "6.0.0" | "6.1.0" | "6.2.0" | "6.3.0") {
+    if !matches!(
+        v["metadata"]["format"].as_str()?,
+        "6.0.0" | "6.1.0" | "6.2.0" | "6.3.0"
+    ) {
         return None;
     }
     for field in ["base_types", "user_types", "symbols", "enums"] {
@@ -133,19 +202,29 @@ fn isf_os(data: &[u8]) -> Option<&'static str> {
             return None;
         }
     }
-    if !v["symbols"].as_object()?.values().all(|s| s["address"].is_u64())
+    if !v["symbols"]
+        .as_object()?
+        .values()
+        .all(|s| s["address"].is_u64())
         || !v["base_types"].as_object()?.values().all(|t| {
-            t["size"].is_u64() && t["kind"].is_string() && t["signed"].is_boolean()
+            t["size"].is_u64()
+                && t["kind"].is_string()
+                && t["signed"].is_boolean()
                 && matches!(t["endian"].as_str(), Some("big" | "little"))
         })
         || !v["user_types"].as_object()?.values().all(|t| {
-            t["size"].is_u64() && t["kind"].is_string() && t["fields"].as_object().is_some_and(|fields| {
-                fields.values().all(|f| f["offset"].is_u64() && f["type"]["kind"].is_string())
-            })
+            t["size"].is_u64()
+                && t["kind"].is_string()
+                && t["fields"].as_object().is_some_and(|fields| {
+                    fields
+                        .values()
+                        .all(|f| f["offset"].is_u64() && f["type"]["kind"].is_string())
+                })
         })
-        || !v["enums"].as_object()?.values().all(|e| {
-            e["size"].is_u64() && e["base"].is_string() && e["constants"].is_object()
-        })
+        || !v["enums"]
+            .as_object()?
+            .values()
+            .all(|e| e["size"].is_u64() && e["base"].is_string() && e["constants"].is_object())
     {
         return None;
     }
@@ -153,19 +232,29 @@ fn isf_os(data: &[u8]) -> Option<&'static str> {
         let pdb = &win["pdb"];
         let guid = pdb["GUID"].as_str()?;
         let database = pdb["database"].as_str()?;
-        return (guid.len() == 32 && guid.bytes().all(|b| b.is_ascii_hexdigit())
+        return (guid.len() == 32
+            && guid.bytes().all(|b| b.is_ascii_hexdigit())
             && pdb["machine_type"].is_u64()
             && (1..=u32::MAX as u64).contains(&pdb["age"].as_u64()?)
             && database.to_ascii_lowercase().ends_with(".pdb")
-            && database.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
-            .then_some("windows");
+            && database
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)))
+        .then_some("windows");
     }
     // Vol3 identifies Linux and macOS by base64-encoded kernel banners.
-    for (key, prefix, os) in [("linux_banner", "TGludXggdmVyc2lvbi", "linux"), ("version", "RGFyd2luIEtlcm5lbC", "mac")] {
+    for (key, prefix, os) in [
+        ("linux_banner", "TGludXggdmVyc2lvbi", "linux"),
+        ("version", "RGFyd2luIEtlcm5lbC", "mac"),
+    ] {
         if let Some(banner) = v["symbols"][key]["constant_data"].as_str()
-            && banner.starts_with(prefix) && banner.len() % 4 == 0
+            && banner.starts_with(prefix)
+            && banner.len() % 4 == 0
             && banner.len() - banner.trim_end_matches('=').len() <= 2
-            && banner.trim_end_matches('=').bytes().all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
+            && banner
+                .trim_end_matches('=')
+                .bytes()
+                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'+' | b'/'))
         {
             return Some(os);
         }
@@ -176,32 +265,49 @@ fn isf_os(data: &[u8]) -> Option<&'static str> {
 fn directory(path: &Path, create: bool) -> io::Result<bool> {
     if create {
         let mut builder = fs::DirBuilder::new();
-        #[cfg(unix)] {
+        #[cfg(unix)]
+        {
             use std::os::unix::fs::DirBuilderExt;
             builder.mode(0o700);
         }
-        if let Err(e) = builder.create(path) && e.kind() != io::ErrorKind::AlreadyExists {
+        if let Err(e) = builder.create(path)
+            && e.kind() != io::ErrorKind::AlreadyExists
+        {
             return Err(e);
         }
     }
     match path.symlink_metadata() {
         Ok(m) if m.is_dir() => Ok(true),
         Err(e) if e.kind() == io::ErrorKind::NotFound && !create => Ok(false),
-        _ => Err(io::Error::other("Expected a local symbol directory, not a link or file.")),
+        _ => Err(io::Error::other(
+            "Expected a local symbol directory, not a link or file.",
+        )),
     }
 }
 
 fn import(root: &Path, input: &Path) -> io::Result<()> {
-    if !input.is_absolute() || input.to_string_lossy().starts_with(['\\']) || input.to_string_lossy().starts_with("//")
-        || !input.symlink_metadata()?.is_file() || input.extension().is_none_or(|s| !s.eq_ignore_ascii_case("json")) {
+    if !input.is_absolute()
+        || input.to_string_lossy().starts_with(['\\'])
+        || input.to_string_lossy().starts_with("//")
+        || !input.symlink_metadata()?.is_file()
+        || input
+            .extension()
+            .is_none_or(|s| !s.eq_ignore_ascii_case("json"))
+    {
         return Err(io::Error::other("Choose a local .json file, not a link."));
     }
     let mut data = Vec::new();
-    fs::File::open(input)?.take(MAX_ISF + 1).read_to_end(&mut data)?;
+    fs::File::open(input)?
+        .take(MAX_ISF + 1)
+        .read_to_end(&mut data)?;
     if data.len() as u64 > MAX_ISF {
         return Err(io::Error::other("Symbol file exceeds 128 MiB."));
     }
-    let os = isf_os(&data).ok_or_else(|| io::Error::other("Expected ISF 6.0 to 6.3 with kernel symbol tables and a PDB identity or OS banner."))?;
+    let os = isf_os(&data).ok_or_else(|| {
+        io::Error::other(
+            "Expected ISF 6.0 to 6.3 with kernel symbol tables and a PDB identity or OS banner.",
+        )
+    })?;
     directory(root, true)?;
     let folder = root.join(os);
     directory(&folder, true)?;
@@ -221,7 +327,9 @@ fn inspect(root: &Path) -> io::Result<String> {
             if directory(&folder, false)? {
                 for entry in folder.read_dir()? {
                     let entry = entry?;
-                    if entry.file_type()?.is_file() && entry.path().extension().is_some_and(|s| s == "json") {
+                    if entry.file_type()?.is_file()
+                        && entry.path().extension().is_some_and(|s| s == "json")
+                    {
                         *count += 1;
                     }
                 }
@@ -229,7 +337,9 @@ fn inspect(root: &Path) -> io::Result<String> {
         }
     }
     let [windows, linux, mac] = counts;
-    Ok(format!("Cached files: Windows {windows} · Linux {linux} · macOS {mac}"))
+    Ok(format!(
+        "Cached files: Windows {windows} · Linux {linux} · macOS {mac}"
+    ))
 }
 
 #[derive(Default)]
@@ -245,10 +355,13 @@ pub fn symbols(ui: &mut egui::Ui) {
         ui.label("No compatible local home directory.");
         return;
     };
-    ui.add(egui::Label::new(root.display().to_string()).truncate()).on_hover_text(root.display().to_string());
+    ui.add(egui::Label::new(root.display().to_string()).truncate())
+        .on_hover_text(root.display().to_string());
     ui.weak("Import trusted kernel ISF JSON (6.0 to 6.3, up to 128 MiB). Shared across cases for future runs. Manual import is offline. File counts do not confirm a match.");
     let id = egui::Id::unique("memory-symbols-cache");
-    let state = ui.ctx().data_mut(|d| d.get_temp_mut_or_default::<Arc<Mutex<Cache>>>(id).clone());
+    let state = ui
+        .ctx()
+        .data_mut(|d| d.get_temp_mut_or_default::<Arc<Mutex<Cache>>>(id).clone());
     let mut cache = state.lock().unwrap();
     let mut refresh = cache.summary.is_empty() && cache.error.is_none();
     let mut input: Option<PathBuf> = None;
@@ -259,7 +372,9 @@ pub fn symbols(ui: &mut egui::Ui) {
         } else {
             refresh |= ui.button("Refresh").clicked();
             if ui.button("Import ISF…").clicked() {
-                input = rfd::FileDialog::new().add_filter("ISF JSON", &["json"]).pick_file();
+                input = rfd::FileDialog::new()
+                    .add_filter("ISF JSON", &["json"])
+                    .pick_file();
             }
         }
         ui.label(&cache.summary);
@@ -272,16 +387,23 @@ pub fn symbols(ui: &mut egui::Ui) {
         cache.error = None;
         let result = state.clone();
         let ctx = ui.ctx().clone();
-        if let Err(e) = std::thread::Builder::new().name("offline-symbols".into()).spawn(move || {
-            let imported = input.map(|path| import(&root, &path)).transpose();
-            let summary = inspect(&root);
-            let mut cache = result.lock().unwrap();
-            cache.busy = false;
-            cache.error = imported.as_ref().err().or_else(|| summary.as_ref().err()).map(ToString::to_string);
-            cache.summary = summary.unwrap_or_default();
-            drop(cache);
-            ctx.request_repaint();
-        }) {
+        if let Err(e) = std::thread::Builder::new()
+            .name("offline-symbols".into())
+            .spawn(move || {
+                let imported = input.map(|path| import(&root, &path)).transpose();
+                let summary = inspect(&root);
+                let mut cache = result.lock().unwrap();
+                cache.busy = false;
+                cache.error = imported
+                    .as_ref()
+                    .err()
+                    .or_else(|| summary.as_ref().err())
+                    .map(ToString::to_string);
+                cache.summary = summary.unwrap_or_default();
+                drop(cache);
+                ctx.request_repaint();
+            })
+        {
             cache.busy = false;
             cache.error = Some(e.to_string());
         }
@@ -292,10 +414,28 @@ pub fn symbols(ui: &mut egui::Ui) {
 fn memory_selection() {
     let mut options = MemoryOptions::default();
     assert!(options.config("directory", &None).is_none());
-    assert!(options.config("memory-dump", &Some(vec!["org.martyrdom.memory-overview".into()])).is_none());
-    assert_eq!(options.config("memory-dump", &None).unwrap()["volatilityVersion"], 3);
+    assert!(
+        options
+            .config(
+                "memory-dump",
+                &Some(vec!["org.martyrdom.memory-overview".into()])
+            )
+            .is_none()
+    );
+    assert_eq!(
+        options.config("memory-dump", &None).unwrap()["volatilityVersion"],
+        3
+    );
+    assert_eq!(
+        options.config("memory-dump", &None).unwrap()["autoDetectOs"],
+        true
+    );
+    options.auto = false;
     options.platform = Platform::Linux;
-    assert_eq!(options.config("memory-dump", &None).unwrap()["plugins"], json!(["linux.pslist.PsList", "linux.lsmod.Lsmod"]));
+    assert_eq!(
+        options.config("memory-dump", &None).unwrap()["plugins"],
+        json!(["linux.pslist.PsList", "linux.lsmod.Lsmod"])
+    );
     options.platform = Platform::Mac;
     options.enabled = [false, false, true, true, true];
     assert!(!options.valid());
@@ -307,14 +447,18 @@ fn memory_selection() {
     let legacy = options.config("memory-dump", &None).unwrap();
     assert_eq!(legacy["plugins"], json!(["modules"]));
     assert!(legacy.get("remoteIsf").is_none());
+    assert!(legacy.get("remoteIsfUrl").is_none());
     options.engine = Engine::Both;
     options.auto = true;
     let both = options.config("memory-dump", &None).unwrap();
     assert_eq!(both["includeVolatility2"], true);
     assert_eq!(both["autoDetectOs"], true);
     assert_eq!(both["remoteIsf"], true);
+    assert_eq!(both["remoteIsfUrl"], crate::NativeCore::REMOTE_ISF_URL);
     options.remote = false;
-    assert_eq!(options.config("memory-dump", &None).unwrap()["remoteIsf"], false);
+    let offline = options.config("memory-dump", &None).unwrap();
+    assert_eq!(offline["remoteIsf"], false);
+    assert!(offline.get("remoteIsfUrl").is_none());
 }
 
 #[test]

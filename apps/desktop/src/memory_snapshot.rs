@@ -1,24 +1,160 @@
 use super::{NativeCore, Result};
-use std::{path::{Path, PathBuf}, process::{Command, Stdio}, time::{Duration, Instant}};
+use std::{
+    path::{Path, PathBuf},
+    process::{Command, Stdio},
+    time::{Duration, Instant},
+};
+
+pub fn is_snapshot(source: &super::DataSourceRecord) -> bool {
+    source.kind == "directory"
+        && (source.name.starts_with("MemProcFS · ")
+            || source.name == "MemProcFS metadata snapshot"
+            || Path::new(&source.path)
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with("MemProcFS-")))
+}
+
+pub fn attach(core: &NativeCore, case: &str, source: &str, workspace: &Path) -> Result<String> {
+    use sha2::{Digest, Sha256};
+    let dump = core
+        .verified_memory_path(case, source)
+        .map_err(|e| e.to_string())?;
+    let workspace = workspace.canonicalize().map_err(|e| e.to_string())?;
+    // Directory evidence must never overlap the workspace. Use a private sibling,
+    // keyed by the original source rather than its potentially ambiguous basename.
+    let parent = workspace
+        .parent()
+        .ok_or("No parent directory for derived evidence")?;
+    let key = format!("{:x}", Sha256::digest(format!("{case}\0{source}")));
+    let linux = core
+        .memory_platform(case, source)
+        .map_err(|e| e.to_string())?
+        == Some("linux");
+    let engine = if linux { "Linux memory" } else { "MemProcFS" };
+    let prefix = format!("{engine}-{}-", &key[..20]);
+    let sources = core.list_sources(case).map_err(|e| e.to_string())?;
+    for item in &sources {
+        let path = Path::new(&item.canonical_path);
+        if item.kind != "directory" {
+            continue;
+        }
+        if path.parent() == Some(parent)
+            && path
+                .file_name()
+                .is_some_and(|n| n.to_string_lossy().starts_with(&prefix))
+            && !linux
+            && path.join("martyrdom-memprocfs.json").is_file()
+        {
+            return Ok("MemProcFS filesystem already attached.".into());
+        }
+        if parent.starts_with(path) {
+            return Err("Cannot write inside an evidence directory.".into());
+        }
+    }
+    let (dir, partial) = if linux {
+        let (dir, fingerprint, partial) =
+            super::linux_snapshot::build(core, case, source, parent, &prefix)?;
+        for item in sources.iter().filter(|s| s.kind == "directory") {
+            let path = Path::new(&item.canonical_path);
+            if path.parent() == Some(parent)
+                && path.is_dir()
+                && path
+                    .file_name()
+                    .is_some_and(|n| n.to_string_lossy().starts_with(&fingerprint))
+            {
+                return Ok("Linux memory filesystem already attached.".into());
+            }
+        }
+        (dir, partial)
+    } else {
+        (build(core, case, source, parent, &prefix)?, false)
+    };
+    let label = dump.file_name().unwrap_or_default().to_string_lossy();
+    if !linux && !dir.path().join("martyrdom-memprocfs.json").is_file() {
+        return Err("MemProcFS helper is outdated. Update the desktop memory bundle.".into());
+    }
+    let input = super::CreateDataSource {
+        name: Some(format!("{engine} · {label}")),
+        path: dir
+            .path()
+            .to_str()
+            .ok_or("Invalid snapshot path")?
+            .to_owned(),
+        kind: "directory".into(),
+        technique_ids: None,
+        bitlocker_unlock: None,
+    };
+    core.create_source(case, input).map_err(|e| e.to_string())?;
+    let _ = dir.keep();
+    let coverage = if partial {
+        " Some inventory entries were unavailable or filtered."
+    } else {
+        ""
+    };
+    Ok(format!(
+        "{engine} filesystem added to Data sources.{coverage}"
+    ))
+}
 
 pub fn run(core: &NativeCore, case: &str, source: &str, parent: &Path) -> Result<PathBuf> {
-    let verify = || core.verified_memory_path(case, source).map_err(|e| e.to_string());
+    if core
+        .memory_platform(case, source)
+        .map_err(|e| e.to_string())?
+        == Some("linux")
+    {
+        return super::linux_snapshot::build(core, case, source, parent, "Linux memory-")
+            .map(|(dir, _, _)| dir.keep());
+    }
+    build(core, case, source, parent, "MemProcFS-").map(tempfile::TempDir::keep)
+}
+
+fn build(
+    core: &NativeCore,
+    case: &str,
+    source: &str,
+    parent: &Path,
+    prefix: &str,
+) -> Result<tempfile::TempDir> {
+    let verify = || {
+        core.verified_memory_path(case, source)
+            .map_err(|e| e.to_string())
+    };
     let dump = verify()?;
-    let helper = std::env::current_exe().map_err(|e| e.to_string())?.with_file_name("memory").join("snapshot.py");
+    let helper = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .with_file_name("memory")
+        .join("snapshot.py");
     if !helper.is_file() {
         return Err("MemProcFS is not installed beside this desktop build. Use a supported x64 Windows or Linux package.".into());
     }
     let parent = parent.canonicalize().map_err(|e| e.to_string())?;
     let mut builder = tempfile::Builder::new();
-    #[cfg(unix)] {
+    #[cfg(unix)]
+    {
         use std::os::unix::fs::PermissionsExt;
         builder.permissions(std::fs::Permissions::from_mode(0o700));
     }
-    let dir = builder.prefix("MemProcFS-").tempdir_in(parent).map_err(|e| e.to_string())?;
-    let python = if cfg!(windows) { "python.exe" } else { "python3" };
-    let mut child = Command::new(python).args(["-I", "-B"]).arg(helper).arg(&dump).arg(dir.path())
-        .current_dir(dir.path()).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-        .env_remove("MARTYRDOM_MCP_TOKEN").spawn().map_err(|_| "MemProcFS requires Python 3 on PATH.".to_string())?;
+    let dir = builder
+        .prefix(prefix)
+        .tempdir_in(parent)
+        .map_err(|e| e.to_string())?;
+    let python = if cfg!(windows) {
+        "python.exe"
+    } else {
+        "python3"
+    };
+    let mut child = Command::new(python)
+        .args(["-I", "-B"])
+        .arg(helper)
+        .arg(&dump)
+        .arg(dir.path())
+        .current_dir(dir.path())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .env_remove("MARTYRDOM_MCP_TOKEN")
+        .spawn()
+        .map_err(|_| "MemProcFS requires Python 3 on PATH.".to_string())?;
     let started = Instant::now();
     loop {
         match child.try_wait() {
@@ -32,9 +168,13 @@ pub fn run(core: &NativeCore, case: &str, source: &str, parent: &Path) -> Result
             }
         }
     }
-    if verify()? != dump || !dir.path().read_dir().is_ok_and(|mut iter| matches!(iter.next(), Some(Ok(_)))) {
+    if verify()? != dump
+        || !dir
+            .path()
+            .read_dir()
+            .is_ok_and(|mut iter| matches!(iter.next(), Some(Ok(_))))
+    {
         return Err("Memory source changed or snapshot is empty.".into());
     }
-    std::fs::write(dir.path().join("martyrdom-source.json"), serde_json::json!({"source_id":source,"format":"MemProcFS metadata snapshot","derived":true}).to_string()).map_err(|e| e.to_string())?;
-    Ok(dir.keep())
+    Ok(dir)
 }

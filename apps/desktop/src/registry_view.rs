@@ -285,7 +285,9 @@ const HIVE_GRIP_HEIGHT: f32 = 12.;
 
 fn hive_table_height(space: f32, requested: Option<f32>) -> f32 {
     // Leave one hive row and enough explorer space for the open/retry controls.
-    requested.unwrap_or(space * 0.35).clamp(26., (space - 150.).max(26.))
+    requested
+        .unwrap_or(space * 0.35)
+        .clamp(26., (space - 150.).max(26.))
 }
 
 fn hive_grip(ui: &mut egui::Ui, space: f32, height: f32, requested: &mut Option<f32>) {
@@ -297,7 +299,11 @@ fn hive_grip(ui: &mut egui::Ui, space: f32, height: f32, requested: &mut Option<
         .on_hover_and_drag_cursor(egui::CursorIcon::ResizeVertical)
         .on_hover_text("Drag to resize the hive explorer · Double-click to reset");
     let center = rect.center();
-    ui.painter().hline(rect.x_range(), center.y, ui.visuals().widgets.noninteractive.bg_stroke);
+    ui.painter().hline(
+        rect.x_range(),
+        center.y,
+        ui.visuals().widgets.noninteractive.bg_stroke,
+    );
     ui.painter().rect_filled(
         egui::Rect::from_center_size(center, egui::vec2(44., 4.)),
         2.,
@@ -306,7 +312,9 @@ fn hive_grip(ui: &mut egui::Ui, space: f32, height: f32, requested: &mut Option<
     if response.double_clicked() {
         *requested = None;
         ui.ctx().request_repaint();
-    } else if response.dragged() && let Some(pos) = response.interact_pointer_pos() {
+    } else if response.dragged()
+        && let Some(pos) = response.interact_pointer_pos()
+    {
         *requested = Some(hive_table_height(space, Some(height + (pos.y - center.y))));
         ui.ctx().request_repaint();
     }
@@ -1142,8 +1150,13 @@ impl RegistryView {
         let compact = ui.available_width() < 660. || ui.available_height() < 320.;
         ui.horizontal_wrapped(|ui| {
             if self.selected_locator.is_some() {
-                let visible = if compact { &mut self.compact_catalog } else { &mut self.show_catalog };
-                ui.toggle_value(visible, "Hives").on_hover_text("Show or hide the hive list");
+                let visible = if compact {
+                    &mut self.compact_catalog
+                } else {
+                    &mut self.show_catalog
+                };
+                ui.toggle_value(visible, "Hives")
+                    .on_hover_text("Show or hide the hive list");
             }
             ui.label("Page size");
             egui::ComboBox::from_id_salt("registry-page-size")
@@ -1198,7 +1211,12 @@ impl RegistryView {
             ui.label("No indexed registry-hive candidates.");
         }
         let selected = self.selected_locator.is_some();
-        let list_visible = !selected || if compact { self.compact_catalog } else { self.show_catalog };
+        let list_visible = !selected
+            || if compact {
+                self.compact_catalog
+            } else {
+                self.show_catalog
+            };
         if list_visible && !hives.is_empty() {
             let size = egui::vec2(ui.available_width(), 26.);
             let (rect, _) = ui.allocate_exact_size(size, egui::Sense::hover());
@@ -1262,7 +1280,11 @@ impl RegistryView {
             return actions;
         };
         egui::ScrollArea::vertical()
-            .id_salt(("registry-explorer", &locator.data_source_id, &locator.file_id))
+            .id_salt((
+                "registry-explorer",
+                &locator.data_source_id,
+                &locator.file_id,
+            ))
             .auto_shrink([false, false])
             .min_scrolled_height(80.)
             .show(ui, |ui| self.show_explorer(ui, locator, actions))
@@ -1278,10 +1300,7 @@ impl RegistryView {
         ui.heading("Hive explorer");
         ui.horizontal_wrapped(|ui| {
             if ui
-                .add_enabled(
-                    self.inspection.is_none(),
-                    egui::Button::new("Open source"),
-                )
+                .add_enabled(self.inspection.is_none(), egui::Button::new("Open source"))
                 .clicked()
             {
                 actions.push(Action::OpenIndexedFile(locator.clone()));
@@ -1393,11 +1412,16 @@ impl RegistryView {
         ui.horizontal_wrapped(|ui| {
             let width = (ui.available_width() - 340.0).clamp(145.0, 400.0);
             let find = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
-            let response = ui.add(egui::TextEdit::singleline(&mut self.search_draft)
-                .desired_width(width).hint_text("Search this hive…"));
-            if find { response.request_focus(); }
-            let submitted = response.lost_focus()
-                && ui.input(|input| input.key_pressed(egui::Key::Enter));
+            let response = ui.add(
+                egui::TextEdit::singleline(&mut self.search_draft)
+                    .desired_width(width)
+                    .hint_text("Search this hive…"),
+            );
+            if find {
+                response.request_focus();
+            }
+            let submitted =
+                response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter));
             egui::ComboBox::from_id_salt("registry-search-scope")
                 .selected_text(scope_label(self.search_scope))
                 .show_ui(ui, |ui| {
@@ -1435,20 +1459,34 @@ impl RegistryView {
             let left = (width * self.tree_fraction).clamp(195., width - 400.);
             ui.horizontal_top(|ui| {
                 ui.spacing_mut().item_spacing.x = 5.;
-                ui.allocate_ui_with_layout(egui::vec2(left, height), egui::Layout::top_down(egui::Align::Min), |ui| {
-                    ui.set_width(left);
-                    self.show_keys(ui, &mut actions);
-                });
-                let (rect, grip) = ui.allocate_exact_size(egui::vec2(8., height), egui::Sense::click_and_drag());
+                ui.allocate_ui_with_layout(
+                    egui::vec2(left, height),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(left);
+                        self.show_keys(ui, &mut actions);
+                    },
+                );
+                let (rect, grip) =
+                    ui.allocate_exact_size(egui::vec2(8., height), egui::Sense::click_and_drag());
                 let grip = grip.on_hover_cursor(egui::CursorIcon::ResizeHorizontal);
                 if grip.double_clicked() {
                     self.tree_fraction = 0.32;
                 } else if grip.dragged() {
                     self.tree_fraction = ((left + grip.drag_delta().x) / width).clamp(0.15, 0.65);
                 }
-                let color = if grip.hovered() || grip.dragged() { crate::theme::ACCENT } else { ui.visuals().widgets.noninteractive.bg_stroke.color };
-                ui.painter().vline(rect.center().x, rect.y_range(), (1., color));
-                ui.painter().rect_filled(egui::Rect::from_center_size(rect.center(), egui::vec2(3., 32.)), 2., color);
+                let color = if grip.hovered() || grip.dragged() {
+                    crate::theme::ACCENT
+                } else {
+                    ui.visuals().widgets.noninteractive.bg_stroke.color
+                };
+                ui.painter()
+                    .vline(rect.center().x, rect.y_range(), (1., color));
+                ui.painter().rect_filled(
+                    egui::Rect::from_center_size(rect.center(), egui::vec2(3., 32.)),
+                    2.,
+                    color,
+                );
                 ui.vertical(|ui| {
                     ui.heading("Key values and provenance");
                     self.show_values(ui, &mut actions);
@@ -1463,8 +1501,10 @@ impl RegistryView {
             ui.horizontal(|ui| {
                 ui.heading("Search results");
                 if let Some(page) = &self.search.page
-                    && page.previous_cursor.is_none() && page.next_cursor.is_none()
-                    && !page.truncated && page.items.len() as u64 == page.total.0
+                    && page.previous_cursor.is_none()
+                    && page.next_cursor.is_none()
+                    && !page.truncated
+                    && page.items.len() as u64 == page.total.0
                 {
                     ui.weak(crate::count_label(page.total.0, "hit"));
                 }
@@ -1525,25 +1565,65 @@ impl RegistryView {
                                     .is_some_and(|selected| selected.path == key.path);
                                 let keys = crate::count_label(key.subkey_count.0, "key");
                                 let values = crate::count_label(key.value_count.0, "value");
-                                let (icon, _) = ui.allocate_exact_size(egui::vec2(15., 15.), egui::Sense::hover());
-                                let tint = if expanded { crate::theme::ACCENT } else { ui.visuals().weak_text_color() };
+                                let (icon, _) = ui.allocate_exact_size(
+                                    egui::vec2(15., 15.),
+                                    egui::Sense::hover(),
+                                );
+                                let tint = if expanded {
+                                    crate::theme::ACCENT
+                                } else {
+                                    ui.visuals().weak_text_color()
+                                };
                                 let top = icon.min + egui::vec2(0., 2.);
-                                ui.painter().rect_filled(egui::Rect::from_min_size(top, egui::vec2(7., 4.)), 1., tint);
-                                ui.painter().rect_stroke(egui::Rect::from_min_size(top + egui::vec2(0., 2.), egui::vec2(15., 10.)), 2., (1., tint), egui::StrokeKind::Inside);
-                                let response = ui.add(egui::Button::selectable(selected, &key.name)
-                                    .min_size(egui::vec2(ui.available_width(), 26.)).truncate())
+                                ui.painter().rect_filled(
+                                    egui::Rect::from_min_size(top, egui::vec2(7., 4.)),
+                                    1.,
+                                    tint,
+                                );
+                                ui.painter().rect_stroke(
+                                    egui::Rect::from_min_size(
+                                        top + egui::vec2(0., 2.),
+                                        egui::vec2(15., 10.),
+                                    ),
+                                    2.,
+                                    (1., tint),
+                                    egui::StrokeKind::Inside,
+                                );
+                                let response = ui
+                                    .add(
+                                        egui::Button::selectable(selected, &key.name)
+                                            .min_size(egui::vec2(ui.available_width(), 26.))
+                                            .truncate(),
+                                    )
                                     .on_hover_text(format!("{}\n{keys} · {values}", key.path));
-                                if response.clicked() && let Some(request) = self.select_key(&key.path) {
+                                if response.clicked()
+                                    && let Some(request) = self.select_key(&key.path)
+                                {
                                     actions.push(Action::Request(request));
                                 }
-                                if response.double_clicked() && key.subkey_count.0 > 0 && let Some(request) = self.toggle_key(&key.path) {
+                                if response.double_clicked()
+                                    && key.subkey_count.0 > 0
+                                    && let Some(request) = self.toggle_key(&key.path)
+                                {
                                     actions.push(Action::Request(request));
                                 }
                                 response.context_menu(|ui| {
-                                    if ui.button("Copy key path").clicked() { ui.ctx().copy_text(key.path.clone()); ui.close(); }
-                                    if ui.button("Copy key name").clicked() { ui.ctx().copy_text(key.name.clone()); ui.close(); }
-                                    if key.subkey_count.0 > 0 && ui.button(if expanded { "Collapse" } else { "Expand" }).clicked() {
-                                        if let Some(request) = self.toggle_key(&key.path) { actions.push(Action::Request(request)); }
+                                    if ui.button("Copy key path").clicked() {
+                                        ui.ctx().copy_text(key.path.clone());
+                                        ui.close();
+                                    }
+                                    if ui.button("Copy key name").clicked() {
+                                        ui.ctx().copy_text(key.name.clone());
+                                        ui.close();
+                                    }
+                                    if key.subkey_count.0 > 0
+                                        && ui
+                                            .button(if expanded { "Collapse" } else { "Expand" })
+                                            .clicked()
+                                    {
+                                        if let Some(request) = self.toggle_key(&key.path) {
+                                            actions.push(Action::Request(request));
+                                        }
                                         ui.close();
                                     }
                                 });
@@ -1663,8 +1743,10 @@ impl RegistryView {
                 }
             });
         if self.search.page.as_ref().is_some_and(|page| {
-            page.previous_cursor.is_some() || page.next_cursor.is_some()
-                || page.truncated || page.items.len() as u64 != page.total.0
+            page.previous_cursor.is_some()
+                || page.next_cursor.is_some()
+                || page.truncated
+                || page.items.len() as u64 != page.total.0
         }) && let Some(forward) = self.search.pager(ui, "hit")
             && let Some(request) = self.more_search(forward)
         {

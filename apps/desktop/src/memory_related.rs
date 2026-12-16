@@ -11,9 +11,13 @@ fn basename(path: &str) -> Option<&str> {
         return None;
     }
     let name = path.rsplit(['/', '\\']).next()?;
-    if name.len() > 255 || name.trim() != name || name.ends_with('.')
+    if name.len() > 255
+        || name.trim() != name
+        || name.ends_with('.')
         || !name.chars().any(char::is_alphanumeric)
-        || !name.chars().all(|c| c.is_alphanumeric() || " ._-+()[]".contains(c))
+        || !name
+            .chars()
+            .all(|c| c.is_alphanumeric() || " ._-+()[]".contains(c))
     {
         return None;
     }
@@ -63,11 +67,14 @@ struct Candidate<'a> {
 fn candidates<'a>(memory: &'a [ArtifactRecord], disk: &'a [ArtifactRecord]) -> Vec<Candidate<'a>> {
     let mut index = BTreeMap::new();
     for row in memory {
-        if !row.case_id.is_empty() && !row.data_source_id.is_empty()
+        if !row.case_id.is_empty()
+            && !row.data_source_id.is_empty()
             && let Some(name) = memory_name(row)
         {
-            index.entry((&row.case_id, name.to_ascii_lowercase()))
-                .or_insert_with(Vec::new).push((row, name));
+            index
+                .entry((&row.case_id, name.to_ascii_lowercase()))
+                .or_insert_with(Vec::new)
+                .push((row, name));
         }
     }
     let mut pairs = Vec::new();
@@ -82,7 +89,11 @@ fn candidates<'a>(memory: &'a [ArtifactRecord], disk: &'a [ArtifactRecord]) -> V
             if let Some(matches) = index.get(&(&row.case_id, key)) {
                 for &(memory, name) in matches {
                     if memory.data_source_id != row.data_source_id {
-                        pairs.push(Candidate { name, memory, disk: row });
+                        pairs.push(Candidate {
+                            name,
+                            memory,
+                            disk: row,
+                        });
                         // One extra pair distinguishes truncation from an exact fit.
                         if pairs.len() > LIMIT {
                             return pairs;
@@ -99,13 +110,17 @@ fn description(pair: &Candidate<'_>) -> String {
     let mem = &pair.memory.details["attributes"];
     let disk = &pair.disk.details["attributes"];
     let kind = if pair.memory.artifact_type == "memory.process" {
-        mem["pid"].as_u64().map_or_else(|| "Process".into(), |pid| format!("PID {pid}"))
+        mem["pid"]
+            .as_u64()
+            .map_or_else(|| "Process".into(), |pid| format!("PID {pid}"))
     } else {
         String::from("Module")
     };
     let observation = match pair.disk.artifact_type.as_str() {
-        "os.prefetch_execution" => disk["run_count"].as_u64()
-            .map_or_else(|| "Prefetch".into(), |n| format!("Prefetch · run count {n}")),
+        "os.prefetch_execution" => disk["run_count"].as_u64().map_or_else(
+            || "Prefetch".into(),
+            |n| format!("Prefetch · run count {n}"),
+        ),
         "fs.mft_record" => String::from(match disk["inUse"].as_bool() {
             Some(true) => "MFT · allocated",
             Some(false) => "MFT · unallocated",
@@ -131,25 +146,32 @@ pub fn related(ui: &mut egui::Ui, memory: &[ArtifactRecord], disk: &[ArtifactRec
         ui.weak("No matching names in the loaded records. This does not rule out a relationship.");
         return;
     }
-    let count = if pairs.len() > LIMIT { format!("First {LIMIT}") } else { pairs.len().to_string() };
-    ui.weak(format!("{count} candidate pairs · Hover for source and artifact IDs"));
+    let count = if pairs.len() > LIMIT {
+        format!("First {LIMIT}")
+    } else {
+        pairs.len().to_string()
+    };
+    ui.weak(format!(
+        "{count} candidate pairs · Hover for source and artifact IDs"
+    ));
     ui.separator();
     let height = ui.text_style_height(&egui::TextStyle::Body);
-    egui::ScrollArea::vertical().id_salt("memory-related").show_rows(
-        ui, height, pairs.len().min(LIMIT), |ui, range| {
+    egui::ScrollArea::vertical()
+        .id_salt("memory-related")
+        .show_rows(ui, height, pairs.len().min(LIMIT), |ui, range| {
             for pair in &pairs[range] {
                 let label = description(pair);
-                ui.add(egui::Label::new(&label).truncate()).on_hover_ui(|ui| {
-                    ui.strong(label);
-                    for (role, row) in [("Memory", pair.memory), ("Disk", pair.disk)] {
-                        ui.separator();
-                        ui.label(format!("{role} source: {}", row.data_source_id));
-                        ui.label(format!("Artifact: {}", row.id));
-                    }
-                });
+                ui.add(egui::Label::new(&label).truncate())
+                    .on_hover_ui(|ui| {
+                        ui.strong(label);
+                        for (role, row) in [("Memory", pair.memory), ("Disk", pair.disk)] {
+                            ui.separator();
+                            ui.label(format!("{role} source: {}", row.data_source_id));
+                            ui.label(format!("Artifact: {}", row.id));
+                        }
+                    });
             }
-        },
-    );
+        });
 }
 
 #[cfg(test)]
@@ -159,43 +181,98 @@ mod tests {
 
     fn row(source: &str, kind: &str, attrs: Value) -> ArtifactRecord {
         ArtifactRecord {
-            id: "record".into(), case_id: "case".into(), data_source_id: source.into(),
-            file_id: None, artifact_type: kind.into(), title: "ignored.exe".into(),
-            value: "ignored.exe".into(), source: String::new(), timestamp: None, domain: None,
-            details: json!({"attributes":attrs}), parser_id: String::new(),
-            parser_version: String::new(), provenance: Value::Null,
+            id: "record".into(),
+            case_id: "case".into(),
+            data_source_id: source.into(),
+            file_id: None,
+            artifact_type: kind.into(),
+            title: "ignored.exe".into(),
+            value: "ignored.exe".into(),
+            source: String::new(),
+            timestamp: None,
+            domain: None,
+            details: json!({"attributes":attrs}),
+            parser_id: String::new(),
+            parser_version: String::new(),
+            provenance: Value::Null,
         }
     }
 
     #[test]
     fn joins_only_named_metadata_and_deduplicates_aliases() {
         let memory = [
-            row("ram", "memory.process", json!({"process_name":"Demo.exe", "pid":7})),
+            row(
+                "ram",
+                "memory.process",
+                json!({"process_name":"Demo.exe", "pid":7}),
+            ),
             row("ram", "memory.module", json!({"path":"/lib/Demo.sys"})),
         ];
         let disk = [
-            row("disk", "os.program_presence", json!({"path": r"C:\bin\demo.exe", "file_name":"DEMO.EXE"})),
-            row("disk", "os.prefetch_execution", json!({"executableName":"DEMO.EXE", "run_count":3})),
-            row("disk", "fs.mft_record", json!({"isDirectory":false,"inUse":false,
-                "fileNames":[{"filename":"other.sys"},{"filename":"demo.sys"},{"filename":"DEMO.SYS"}]})),
+            row(
+                "disk",
+                "os.program_presence",
+                json!({"path": r"C:\bin\demo.exe", "file_name":"DEMO.EXE"}),
+            ),
+            row(
+                "disk",
+                "os.prefetch_execution",
+                json!({"executableName":"DEMO.EXE", "run_count":3}),
+            ),
+            row(
+                "disk",
+                "fs.mft_record",
+                json!({"isDirectory":false,"inUse":false,
+                "fileNames":[{"filename":"other.sys"},{"filename":"demo.sys"},{"filename":"DEMO.SYS"}]}),
+            ),
         ];
         let pairs = candidates(&memory, &disk);
         assert_eq!(pairs.len(), 3);
-        assert_eq!(description(&pairs[1]), "Demo.exe · PID 7 · Prefetch · run count 3");
-        assert_eq!(description(&pairs[2]), "Demo.sys · Module · MFT · unallocated");
+        assert_eq!(
+            description(&pairs[1]),
+            "Demo.exe · PID 7 · Prefetch · run count 3"
+        );
+        assert_eq!(
+            description(&pairs[2]),
+            "Demo.sys · Module · MFT · unallocated"
+        );
     }
 
     #[test]
     fn rejects_wrong_scope_substrings_directories_and_unrelated_fields() {
-        let memory = [row("ram", "memory.process", json!({"process_name":"ignored.exe"}))];
-        let mut foreign = row("disk", "os.program_presence", json!({"file_name":"ignored.exe"}));
+        let memory = [row(
+            "ram",
+            "memory.process",
+            json!({"process_name":"ignored.exe"}),
+        )];
+        let mut foreign = row(
+            "disk",
+            "os.program_presence",
+            json!({"file_name":"ignored.exe"}),
+        );
         foreign.case_id = "other".into();
         let disk = [
             foreign,
-            row("ram", "os.program_presence", json!({"file_name":"ignored.exe"})),
-            row("disk", "os.program_presence", json!({"path":"notignored.exe"})),
-            row("disk", "fs.mft_record", json!({"isDirectory":true,"fileNames":[{"filename":"ignored.exe"}]})),
-            row("disk", "os.prefetch_execution", json!({"referencedFiles":["ignored.exe"]})),
+            row(
+                "ram",
+                "os.program_presence",
+                json!({"file_name":"ignored.exe"}),
+            ),
+            row(
+                "disk",
+                "os.program_presence",
+                json!({"path":"notignored.exe"}),
+            ),
+            row(
+                "disk",
+                "fs.mft_record",
+                json!({"isDirectory":true,"fileNames":[{"filename":"ignored.exe"}]}),
+            ),
+            row(
+                "disk",
+                "os.prefetch_execution",
+                json!({"referencedFiles":["ignored.exe"]}),
+            ),
             row("disk", "other", json!({"file_name":"ignored.exe"})),
         ];
         assert!(candidates(&memory, &disk).is_empty());

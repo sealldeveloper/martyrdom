@@ -48,6 +48,9 @@ def inventory():
     from volatility3 import framework, cli
     from volatility3.framework import constants
     from volatility3.framework.constants import architectures  # Registers the Linux architecture constants.
+    # LinuxKernelIntermedSymbols references extensions.network even for PsList
+    # and Lsmod. Normally plugin discovery imports these types as a side effect.
+    from volatility3.framework.symbols.linux.extensions import network
     constants.OFFLINE = True
     # No filesystem plugin discovery, including beside the frozen executable.
     framework.import_files = lambda *a, **kw: []

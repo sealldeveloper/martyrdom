@@ -11,8 +11,10 @@ Contents/Resources/techniques and a minimal Contents/Info.plist.
 
 Only manifests and their named worker binaries are copied; no API/web server,
 source code, optional external backends, installer, signatures or dependencies.
-The staged resources are audited, not executed. Build all 77 worker binaries for
-*the selected OS and architecture* beforehand. No cross-OS runtime claim is made.
+The staged resources are audited, not executed. The production catalog currently
+contains 118 technique manifests, but the metadata-only example is deliberately
+excluded: build all 117 examiner-facing worker binaries for *the selected OS and
+architecture* beforehand. No cross-OS runtime claim is made.
 Source identities/content are checked across copying, but this command assumes
 trusted inputs and an output parent not concurrently writable by adversaries;
 filesystem mutation/parent swaps cannot be fully excluded without pinned paths.
@@ -26,6 +28,7 @@ import ctypes
 import hashlib
 import json
 import os
+from functools import lru_cache
 from pathlib import Path
 import plistlib
 import shutil
@@ -35,7 +38,7 @@ import tempfile
 
 import audit_release_resources as auditor
 
-EXPECTED_WORKERS = 77
+EXPECTED_WORKERS = 117
 GUI_NAME = "martyrdom-desktop"
 # These are never workers, even if a malformed catalog names one.
 FORBIDDEN_PROGRAMS = {"martyrdom-desktop", "martyrdom-api", "martyrdom-web"}
@@ -54,9 +57,17 @@ def absolute_path(value: Path | str, label: str) -> Path:
     return path
 
 
+@lru_cache(maxsize=2048)
+def _path_chain(spelling: str) -> tuple[Path, ...]:
+    # Cache only lexical decomposition, never filesystem state. String keys
+    # preserve exact spelling even where WindowsPath equality folds case.
+    path = Path(spelling)
+    return (*reversed(path.parents), path)
+
+
 def safe_existing(value: Path | str, label: str, *, directory: bool = False) -> Path:
     path = absolute_path(value, label)
-    for ancestor in reversed((path, *path.parents)):
+    for ancestor in _path_chain(str(path)):
         try:
             metadata = ancestor.lstat()
         except OSError as error:

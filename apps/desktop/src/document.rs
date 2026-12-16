@@ -1,8 +1,12 @@
 use eframe::egui;
 use egui::text::LayoutJob;
-use egui_extras::syntax_highlighting::SyntectSettings;
 use std::sync::{Arc, Mutex, OnceLock};
-use two_face::re_exports::syntect::easy::HighlightLines;
+use syntect::{easy::HighlightLines, highlighting::ThemeSet, parsing::SyntaxSet};
+
+struct SyntectSettings {
+    ps: SyntaxSet,
+    ts: ThemeSet,
+}
 
 static SETTINGS: OnceLock<SyntectSettings> = OnceLock::new();
 const MAX_LINE: usize = 4096;
@@ -12,7 +16,7 @@ const MAX_SOURCE: usize = 512 * 1024;
 fn settings() -> &'static SyntectSettings {
     SETTINGS.get_or_init(|| SyntectSettings {
         ps: two_face::syntax::extra_newlines(),
-        ..Default::default()
+        ts: ThemeSet::load_defaults(),
     })
 }
 
@@ -365,6 +369,7 @@ fn data(label: &str, value: &serde_json::Value, depth: usize) -> Result<Node, St
     Ok(Node(format!("{label}  ·  {}", children.len()), children))
 }
 
+#[path = "document/html_page.rs"]
 mod html_page;
 #[derive(Debug)]
 pub enum Document {
@@ -376,16 +381,29 @@ pub enum Document {
 impl Document {
     pub fn directory_index(mut value: serde_json::Value) -> Result<Self, String> {
         let entries = value["entries"].take();
-        value.as_object_mut().ok_or("Invalid directory index")?.remove("entries");
+        value
+            .as_object_mut()
+            .ok_or("Invalid directory index")?
+            .remove("entries");
         let mut rows = Vec::new();
         for entry in entries.as_array().ok_or("Missing index entries")? {
             let name = entry["filename"].as_str().unwrap_or("Unknown");
-            let kind = if entry["source"] == "slack_candidate" { "Slack candidate" } else { "Index entry" };
+            let kind = if entry["source"] == "slack_candidate" {
+                "Slack candidate"
+            } else {
+                "Index entry"
+            };
             let mut row = data("Entry", entry, 1)?;
-            row.0 = format!("{name}  ·  {kind}  ·  MFT {}  ·  {} bytes", entry["file_reference"]["mft_record"], entry["real_size"]);
+            row.0 = format!(
+                "{name}  ·  {kind}  ·  MFT {}  ·  {} bytes",
+                entry["file_reference"]["mft_record"], entry["real_size"]
+            );
             rows.push(row);
         }
-        let heading = format!("NTFS directory index · $I30  ·  {} entries  ·  {} slack candidates", value["index_entry_count"], value["slack_candidate_count"]);
+        let heading = format!(
+            "NTFS directory index · $I30  ·  {} entries  ·  {} slack candidates",
+            value["index_entry_count"], value["slack_candidate_count"]
+        );
         rows.push(data("Index structure and interpretation", &value, 1)?);
         Ok(Self::Tree(Node(heading, rows)))
     }

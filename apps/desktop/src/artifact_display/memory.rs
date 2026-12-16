@@ -18,6 +18,11 @@ fn projection(kind: &str) -> Option<Projection> {
                 ("Endianness", "endianness"),
             ],
             extra: &[
+                ("System version", "system_version"),
+                ("Processes", "process_count"),
+                ("Modules", "module_count"),
+                ("Services", "service_count"),
+                ("Partial inventory", "partial"),
                 ("Container version", "container_version"),
                 ("Detection basis", "format_basis"),
                 ("Filename hint", "format_hint"),
@@ -40,17 +45,52 @@ fn projection(kind: &str) -> Option<Projection> {
                 ("Nonzero pages", "nonzero_pages"),
             ],
         },
+        "memory.filesystem_entry" => Projection {
+            table: [
+                ("Filesystem", "filesystem"),
+                ("Entry", "entry_kind"),
+                ("PID", "pid"),
+                ("Process", "process_name"),
+            ],
+            extra: &[
+                ("PPID", "ppid"),
+                ("Module", "module_name"),
+                ("Code size", "code_size"),
+                ("Kernel release", "kernel_release"),
+                ("OS version", "os_version"),
+            ],
+        },
         "memory.service" => Projection {
-            table: [("Service", "service_name"), ("Display name", "display_name"), ("State", "state"), ("Start", "start_type")],
+            table: [
+                ("Service", "service_name"),
+                ("Display name", "display_name"),
+                ("State", "state"),
+                ("Start", "start_type"),
+            ],
             extra: &[("PID", "pid"), ("Type", "service_type")],
         },
         "memory.hive" => Projection {
-            table: [("Hive", "hive_path"), ("Offset", "offset"), ("Backend", "backend"), ("Version", "volatility_version")],
+            table: [
+                ("Hive", "hive_path"),
+                ("Offset", "offset"),
+                ("Backend", "backend"),
+                ("Version", "volatility_version"),
+            ],
             extra: &[],
         },
         "memory.map" => Projection {
-            table: [("Reader", "backend"), ("Layout", "layout"), ("Sampled", "sampled_pages"), ("Pages", "total_pages")],
-            extra: &[("Page size", "page_size"), ("Size", "size_bytes"), ("Zero", "zero_pages"), ("Nonzero", "nonzero_pages")],
+            table: [
+                ("Reader", "backend"),
+                ("Layout", "layout"),
+                ("Sampled", "sampled_pages"),
+                ("Pages", "total_pages"),
+            ],
+            extra: &[
+                ("Page size", "page_size"),
+                ("Size", "size_bytes"),
+                ("Zero", "zero_pages"),
+                ("Nonzero", "nonzero_pages"),
+            ],
         },
         "memory.process" => Projection {
             table: [
@@ -75,7 +115,11 @@ fn projection(kind: &str) -> Option<Projection> {
                 ("Size", "size"),
                 ("Path", "path"),
             ],
-            extra: &[("Offset", "offset"), ("Code size", "code_size")],
+            extra: &[
+                ("PID", "pid"),
+                ("Offset", "offset"),
+                ("Code size", "code_size"),
+            ],
         },
         "memory.network" => Projection {
             table: [
@@ -99,7 +143,9 @@ fn projection(kind: &str) -> Option<Projection> {
 
 fn safe<'a>(row: &ArtifactRecord, value: &'a Value) -> Option<&'a str> {
     let s = text(value.as_str()?)?;
-    if s.contains("://") || s.contains(['?', '=']) || s.contains(char::is_control)
+    if s.contains("://")
+        || s.contains(['?', '='])
+        || s.contains(char::is_control)
         || candidate_is_sensitive(row, s)
     {
         return None;
@@ -122,11 +168,16 @@ pub(super) fn summary(row: &ArtifactRecord) -> Option<Vec<String>> {
     let fields = projection(&row.artifact_type)?;
     let attrs = &row.details["attributes"];
     let mut lines = Vec::new();
-    for (label, key) in fields.table.into_iter().chain(fields.extra.iter().copied()).chain([
-        ("Engine", "engine_version"),
-        ("Volatility version", "volatility_version"),
-        ("Backend", "backend"),
-    ]) {
+    for (label, key) in fields
+        .table
+        .into_iter()
+        .chain(fields.extra.iter().copied())
+        .chain([
+            ("Engine", "engine_version"),
+            ("Volatility version", "volatility_version"),
+            ("Backend", "backend"),
+        ])
+    {
         let value = &attrs[key];
         if let Some(s) = safe(row, value) {
             lines.push(format!("{label}: {s}"));
@@ -147,10 +198,18 @@ mod tests {
 
     fn row(kind: &str, attributes: Value) -> ArtifactRecord {
         ArtifactRecord {
-            id: "id".into(), case_id: "case".into(), data_source_id: "source".into(),
-            file_id: None, artifact_type: kind.into(), title: "hidden-marker".into(),
-            value: "hidden-marker".into(), source: "fixture".into(), timestamp: None,
-            domain: None, parser_id: "test".into(), parser_version: "1".into(),
+            id: "id".into(),
+            case_id: "case".into(),
+            data_source_id: "source".into(),
+            file_id: None,
+            artifact_type: kind.into(),
+            title: "hidden-marker".into(),
+            value: "hidden-marker".into(),
+            source: "fixture".into(),
+            timestamp: None,
+            domain: None,
+            parser_id: "test".into(),
+            parser_version: "1".into(),
             provenance: json!({"volatility_plugin":"fixture.plugin", "locator":"hidden-marker"}),
             details: json!({"attributes":attributes}),
         }
@@ -159,14 +218,34 @@ mod tests {
     #[test]
     fn memory_projections_and_scalar_metadata() {
         for (kind, mut attrs, label, expected, detail) in [
-            ("memory.overview", json!({"format":"raw", "platform":"Windows", "architecture":"x64", "endianness":"little", "zero_pages":0}),
-                "Format", ["raw", "Windows", "x64", "little"], "Zero pages: 0"),
-            ("memory.process", json!({"process_name":"app.exe", "pid":"12", "ppid":"0", "create_time":"now", "wow64":false}),
-                "Process", ["app.exe", "12", "0", "now"], "WOW64: false"),
-            ("memory.module", json!({"module_name":"a.sys", "base":"0x1000", "size":4096, "path":"/a.sys"}),
-                "Module", ["a.sys", "0x1000", "", "/a.sys"], "Size: 4096"),
-            ("memory.network", json!({"protocol":"TCP", "local_address":"::1", "remote_address":"::2", "state":"OPEN", "remote_port":443}),
-                "Protocol", ["TCP", "::1", "::2", "OPEN"], "Remote port: 443"),
+            (
+                "memory.overview",
+                json!({"format":"raw", "platform":"Windows", "architecture":"x64", "endianness":"little", "zero_pages":0}),
+                "Format",
+                ["raw", "Windows", "x64", "little"],
+                "Zero pages: 0",
+            ),
+            (
+                "memory.process",
+                json!({"process_name":"app.exe", "pid":"12", "ppid":"0", "create_time":"now", "wow64":false}),
+                "Process",
+                ["app.exe", "12", "0", "now"],
+                "WOW64: false",
+            ),
+            (
+                "memory.module",
+                json!({"module_name":"a.sys", "base":"0x1000", "size":4096, "path":"/a.sys"}),
+                "Module",
+                ["a.sys", "0x1000", "", "/a.sys"],
+                "Size: 4096",
+            ),
+            (
+                "memory.network",
+                json!({"protocol":"TCP", "local_address":"::1", "remote_address":"::2", "state":"OPEN", "remote_port":443}),
+                "Protocol",
+                ["TCP", "::1", "::2", "OPEN"],
+                "Remote port: 443",
+            ),
         ] {
             attrs["backend"] = json!("fixture");
             attrs["volatility_version"] = json!("3.0");
@@ -178,7 +257,12 @@ mod tests {
             assert_eq!(table_title(&record), expected[0]);
             assert_eq!(table_value(&record), expected[1]);
             let preview = redacted_record(&record);
-            for line in [detail, "Backend: fixture", "Volatility version: 3.0", "Volatility plugin: fixture.plugin"] {
+            for line in [
+                detail,
+                "Backend: fixture",
+                "Volatility version: 3.0",
+                "Volatility plugin: fixture.plugin",
+            ] {
                 assert!(preview.lines().any(|s| s == line), "{line}");
             }
             assert!(!preview.contains("hidden-marker"));
@@ -187,10 +271,13 @@ mod tests {
 
     #[test]
     fn unsafe_or_missing_metadata_never_falls_back_to_raw_values() {
-        let mut record = row("memory.module", json!({
-            "module_name":"https://hidden-marker", "base":{"raw":"hidden-marker"},
-            "path":"token=hidden-marker", "process_name":"hidden-marker"
-        }));
+        let mut record = row(
+            "memory.module",
+            json!({
+                "module_name":"https://hidden-marker", "base":{"raw":"hidden-marker"},
+                "path":"token=hidden-marker", "process_name":"hidden-marker"
+            }),
+        );
         record.provenance["volatility_plugin"] = json!("bad\nhidden-marker");
         assert_eq!(cells(&record, false), [""; 4]);
         assert_eq!(table_title(&record), "");

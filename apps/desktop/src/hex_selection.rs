@@ -39,7 +39,9 @@ impl Selection {
     }
 
     fn extend(&mut self, row: usize, column: usize, len: usize) {
-        if self.pane == Pane::Offset { return; }
+        if self.pane == Pane::Offset {
+            return;
+        }
         self.end = (row * 16 + byte_column(self.pane, column)).min(len.saturating_sub(1));
     }
 
@@ -123,8 +125,10 @@ pub fn interact(
             .or_else(|| response.interact_pointer_pos())
     {
         let (row, col) = cell(pos);
-        if col >= HEX && ui.input(|i| i.modifiers.shift)
-            && let Some(active) = selection && active.pane != Pane::Offset
+        if col >= HEX
+            && ui.input(|i| i.modifiers.shift)
+            && let Some(active) = selection
+            && active.pane != Pane::Offset
         {
             active.extend(row, col, bytes.len());
         } else {
@@ -171,7 +175,10 @@ mod tests {
         selected.extend(3, 3, 64);
         assert!(selected.contains(Pane::Offset, 16));
         assert!(!selected.contains(Pane::Offset, 48));
-        assert_eq!(selected.text(&[0; 64], 0x10000).unwrap(), "0000000000010010");
+        assert_eq!(
+            selected.text(&[0; 64], 0x10000).unwrap(),
+            "0000000000010010"
+        );
     }
 
     #[test]

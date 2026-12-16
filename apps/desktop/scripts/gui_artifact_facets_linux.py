@@ -27,11 +27,11 @@ def snapshot(app, working, name):
     return shot, lines
 
 
-def observed(app, working, name, count):
+def observed(app, working, name, count, total_count):
     def loaded():
         shot, lines = snapshot(app, working, name + "-probe.png")
-        suffix = "" if count == 1 else "s"
-        total = screen.find(lines, f"{count} observed artifact{suffix}", x_min=325, x_max=1000,
+        suffix = "" if total_count == 1 else "s"
+        total = screen.find(lines, f"{total_count} observed artifact{suffix}", x_min=325, x_max=1000,
                             y_min=155, y_max=500)
         assert total, "facet total does not match source scope"
         # Isolate the modal controls below the total from the dimmed table.
@@ -64,7 +64,10 @@ def navigate(app, working, name, count, names):
     gui.click(gui.until(lambda: accounts.shown(app, working, "groups-probe.png",
                                               "artifact groups", x_min=275, x_max=600,
                                               y_min=95, y_max=145), 45))
-    gui.click(observed(app, working, name + "-facet", count))
+    # The Alice source also contains one non-account artifact. Assert the
+    # full scoped total separately from the exact os.account row count.
+    total_count = count + int("alice" in names)
+    gui.click(observed(app, working, name + "-facet", count, total_count))
     def loaded():
         shot, lines = snapshot(app, working, name + "-rows-probe.png")
         assert not screen.find(lines, "observed types", x_min=325, y_min=160), (

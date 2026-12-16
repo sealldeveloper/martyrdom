@@ -112,6 +112,17 @@ class NativePackagingTests(unittest.TestCase):
                 self.skipTest("runner lacks Windows symlink privilege")
             raise
 
+    def test_repeated_fingerprints_recheck_contents_and_ancestors(self):
+        source = self.workers / 'sample'
+        source.write_bytes(b'one')
+        first = package.fingerprint(source)
+        source.write_bytes(b'two')
+        self.assertNotEqual(first[-1], package.fingerprint(source)[-1])
+        moved = self.workers.rename(self.workers.with_name('moved'))
+        self.symlink(self.workers, moved, directory=True)
+        with self.assertRaisesRegex(package.PackagingError, 'symlink forbidden'):
+            package.fingerprint(source)
+
     def test_copy_time_symlink_substitution_fails(self):
         original_copy = package.shutil.copy2
         victim = self.workers / "martyrdom-beta"

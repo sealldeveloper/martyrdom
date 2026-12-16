@@ -91,10 +91,11 @@ impl Tree {
                 name: match kind {
                     "memory.overview" => "Dump overview".into(),
                     "memory.process" => "Processes".into(),
-                    "memory.module" => "Kernel modules".into(),
+                    "memory.module" => "Modules".into(),
                     "memory.network" => "Network connections".into(),
                     "memory.hive" => "Registry hives".into(),
                     "memory.service" => "Services".into(),
+                    "memory.filesystem_entry" => "Filesystem entries".into(),
                     "memory.map" => "Page samples".into(),
                     "os.application_trace" => "Application traces".into(),
                     "os.ds_store_entry" => "Finder · .DS_Store".into(),
@@ -135,7 +136,12 @@ fn application_credentials_route_to_accounts_and_sessions() {
         ("Applications", "Accounts & sessions")
     );
     let index = groups::Groups::new(&rows, &[]);
-    assert!(index.choices.iter().any(|group| group.name == "Applications"));
+    assert!(
+        index
+            .choices
+            .iter()
+            .any(|group| group.name == "Applications")
+    );
     assert!(matches!(
         index.rows(Some("Applications")),
         [
@@ -228,8 +234,17 @@ fn macos_subtree_partitions_exact_types_and_exclusive_declarations() {
 
 #[test]
 fn windows_activity_is_grouped_once() {
-    let rows = ["fs.mft_record", "fs.usn_record", "os.user_access_logging", "os.timeline_activity", "os.event_log_record"]
-        .map(|kind| ObservedType { artifact_type: kind.into(), count: 1 });
+    let rows = [
+        "fs.mft_record",
+        "fs.usn_record",
+        "os.user_access_logging",
+        "os.timeline_activity",
+        "os.event_log_record",
+    ]
+    .map(|kind| ObservedType {
+        artifact_type: kind.into(),
+        count: 1,
+    });
     let tree = Tree::new(&rows, &[], &groups::Groups::new(&rows, &[]));
     let windows = &tree.data.subtrees["Windows"];
     assert_eq!((tree.data.count, windows.count), (5, 5));
@@ -308,7 +323,10 @@ fn tree_partitions_observations_without_counting_windows_shortcuts_twice() {
     let tree = Tree::new(&rows, &[], &groups::Groups::new(&rows, &[]));
     assert_eq!(tree.data.subtrees.len(), 1);
     assert_eq!(tree.data.subtrees["Windows"].count, 3);
-    assert_eq!(tree.data.subtrees["Windows"].categories["Event logs"][0].kind, "os.event_log_record");
+    assert_eq!(
+        tree.data.subtrees["Windows"].categories["Event logs"][0].kind,
+        "os.event_log_record"
+    );
     assert_eq!(
         (tree.data.count, tree.results.count, tree.reports.count),
         (15, 6, 3)

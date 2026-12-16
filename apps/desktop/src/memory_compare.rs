@@ -20,14 +20,21 @@ fn field(row: &ArtifactRecord, key: &str) -> Option<String> {
 type Key = Vec<(&'static str, String)>;
 
 fn observation(row: &ArtifactRecord) -> Option<Key> {
-    let (required, optional): (&[&'static str], &[&'static str]) = match row.artifact_type.as_str() {
-        "memory.process" => (&["process_name", "pid"], &["create_time", "exit_time", "ppid"]),
+    let (required, optional): (&[&'static str], &[&'static str]) = match row.artifact_type.as_str()
+    {
+        "memory.process" => (
+            &["process_name", "pid"],
+            &["create_time", "exit_time", "ppid"],
+        ),
         "memory.module" => (&["module_name"], &["size"]),
         "memory.network" => (
             &["protocol", "local_address", "local_port"],
             &["remote_address", "remote_port", "pid", "state"],
         ),
-        "memory.service" => (&["service_name"], &["state", "start_type", "service_type", "pid"]),
+        "memory.service" => (
+            &["service_name"],
+            &["state", "start_type", "service_type", "pid"],
+        ),
         _ => return None,
     };
     let mut key = Vec::with_capacity(required.len() + optional.len());
@@ -54,7 +61,12 @@ impl Inventory {
         if self.usable.contains(&0) {
             return None;
         }
-        Some(self.counts.into_iter().filter(|(_, [a, b])| a != b).collect())
+        Some(
+            self.counts
+                .into_iter()
+                .filter(|(_, [a, b])| a != b)
+                .collect(),
+        )
     }
 }
 
@@ -172,7 +184,11 @@ fn process_events(rows: &[ArtifactRecord]) -> Timeline {
 
 const EXPORT_LIMIT: usize = 10_000;
 
-fn export_csv(path: &std::path::Path, data: &Timeline, rows: &[ArtifactRecord]) -> std::io::Result<()> {
+fn export_csv(
+    path: &std::path::Path,
+    data: &Timeline,
+    rows: &[ArtifactRecord],
+) -> std::io::Result<()> {
     use chrono::Datelike;
     use std::io::{ErrorKind, Write};
     if !(1..=EXPORT_LIMIT).contains(&data.events.len()) {
@@ -189,8 +205,10 @@ fn export_csv(path: &std::path::Path, data: &Timeline, rows: &[ArtifactRecord]) 
                 return Err(ErrorKind::InvalidInput.into());
             }
             let name = field(row, "process_name").unwrap_or_else(|| "Unknown process".into());
-            let pid = field(row, "pid").and_then(|s| s.parse::<u32>().ok())
-                .map(|n| n.to_string()).unwrap_or_else(|| "?".into());
+            let pid = field(row, "pid")
+                .and_then(|s| s.parse::<u32>().ok())
+                .map(|n| n.to_string())
+                .unwrap_or_else(|| "?".into());
             // Only this quoted cell contains evidence text. Always start it with
             // a literal word, not a formula marker, and escape embedded quotes.
             let message = format!("Process: {name} (PID {pid})").replace('"', "\"\"");
@@ -209,15 +227,25 @@ fn export_button(ui: &mut egui::Ui, data: &Timeline, rows: &[ArtifactRecord]) {
         return;
     }
     let id = ui.make_persistent_id(("timesketch_export", &rows[data.events[0].1].data_source_id));
-    if ui.button("Export Timesketch CSV…").on_hover_text("Save loaded process events only. Choose a new filename.").clicked() {
+    if ui
+        .button("Export Timesketch CSV…")
+        .on_hover_text("Save loaded process events only. Choose a new filename.")
+        .clicked()
+    {
         ui.data_mut(|d| d.remove::<String>(id));
-        if let Some(path) = rfd::FileDialog::new().add_filter("CSV", &["csv"])
-            .set_file_name("process-timeline.csv").save_file() {
+        if let Some(path) = rfd::FileDialog::new()
+            .add_filter("CSV", &["csv"])
+            .set_file_name("process-timeline.csv")
+            .save_file()
+        {
             let status = match export_csv(&path, data, rows) {
                 Ok(()) => format!("Saved {} process events.", data.events.len()),
-                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists =>
-                    "File already exists. Choose another filename.".to_owned(),
-                Err(_) => "Could not save CSV. Check the destination and timestamp range.".to_owned(),
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => {
+                    "File already exists. Choose another filename.".to_owned()
+                }
+                Err(_) => {
+                    "Could not save CSV. Check the destination and timestamp range.".to_owned()
+                }
             };
             ui.data_mut(|d| d.insert_temp(id, status));
         }
@@ -233,7 +261,12 @@ pub fn timeline(ui: &mut egui::Ui, rows: &[ArtifactRecord]) -> Option<usize> {
         ui.weak("No process inventory loaded. Run process analysis to populate the timeline.");
         return None;
     }
-    ui.label(format!("{} events · {} undated processes · {} invalid event times", data.events.len(), data.undated, data.invalid));
+    ui.label(format!(
+        "{} events · {} undated processes · {} invalid event times",
+        data.events.len(),
+        data.undated,
+        data.invalid
+    ));
     ui.weak("UTC (assumed for unzoned times). Missing exit times do not establish that a process was running.");
     if data.events.is_empty() {
         ui.label("No usable process timestamps.");
@@ -241,15 +274,25 @@ pub fn timeline(ui: &mut egui::Ui, rows: &[ArtifactRecord]) -> Option<usize> {
     }
     export_button(ui, &data, rows);
     let mut clicked = None;
-    egui::ScrollArea::vertical().id_salt("memory_timeline")
+    egui::ScrollArea::vertical()
+        .id_salt("memory_timeline")
         .show_rows(ui, 26.0, data.events.len(), |ui, range| {
             for (time, index, event) in &data.events[range] {
                 let row = &rows[*index];
                 let name = field(row, "process_name").unwrap_or_else(|| "Unknown process".into());
                 let pid = field(row, "pid").unwrap_or_else(|| "?".into());
-                let text = format!("{}   {event}   {name}   PID {pid}", time.format("%Y-%m-%d %H:%M:%S%.f"));
-                if ui.add_sized([ui.available_width(), 26.0], egui::Button::selectable(false, text.as_str()).truncate())
-                    .on_hover_text(text).clicked() {
+                let text = format!(
+                    "{}   {event}   {name}   PID {pid}",
+                    time.format("%Y-%m-%d %H:%M:%S%.f")
+                );
+                if ui
+                    .add_sized(
+                        [ui.available_width(), 26.0],
+                        egui::Button::selectable(false, text.as_str()).truncate(),
+                    )
+                    .on_hover_text(text)
+                    .clicked()
+                {
                     clicked = Some(*index);
                 }
             }
@@ -264,10 +307,20 @@ mod tests {
 
     fn row(kind: &str, attributes: Value) -> ArtifactRecord {
         ArtifactRecord {
-            id: "r".into(), case_id: "c".into(), data_source_id: "s".into(), file_id: None,
-            artifact_type: format!("memory.{kind}"), title: "PRIVATE".into(), value: "PRIVATE".into(),
-            source: String::new(), timestamp: None, domain: None, details: json!({"attributes": attributes}),
-            parser_id: String::new(), parser_version: String::new(), provenance: Value::Null,
+            id: "r".into(),
+            case_id: "c".into(),
+            data_source_id: "s".into(),
+            file_id: None,
+            artifact_type: format!("memory.{kind}"),
+            title: "PRIVATE".into(),
+            value: "PRIVATE".into(),
+            source: String::new(),
+            timestamp: None,
+            domain: None,
+            details: json!({"attributes": attributes}),
+            parser_id: String::new(),
+            parser_version: String::new(),
+            provenance: Value::Null,
         }
     }
 
@@ -283,10 +336,19 @@ mod tests {
     #[test]
     fn keeps_multiplicity_pid_reuse_and_state_differences_without_raw_fields() {
         let before = vec![
-            row("process", json!({"pid":2,"process_name":"app","create_time":100})),
+            row(
+                "process",
+                json!({"pid":2,"process_name":"app","create_time":100}),
+            ),
             row("module", json!({"module_name":"a","path":"PRIVATE"})),
-            row("network", json!({"protocol":"TCP","local_address":"::1","local_port":5,"state":"LISTEN"})),
-            row("service", json!({"service_name":"svc","start_type":"Manual","command":"PRIVATE"})),
+            row(
+                "network",
+                json!({"protocol":"TCP","local_address":"::1","local_port":5,"state":"LISTEN"}),
+            ),
+            row(
+                "service",
+                json!({"service_name":"svc","start_type":"Manual","command":"PRIVATE"}),
+            ),
         ];
         let mut after = before.clone();
         after[0].details["attributes"]["create_time"] = json!(200);
@@ -302,18 +364,24 @@ mod tests {
     #[test]
     fn csv_uses_utc_safe_cells_and_only_process_metadata() {
         let rows = [
-            row("process", json!({"pid":"=1", "process_name":"=a,\"b\"", "command":"PRIVATE",
-                "create_time":"2024-01-01T01:30:00.125+02:00"})),
+            row(
+                "process",
+                json!({"pid":"=1", "process_name":"=a,\"b\"", "command":"PRIVATE",
+                "create_time":"2024-01-01T01:30:00.125+02:00"}),
+            ),
             row("module", json!({"create_time":1})),
         ];
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("events.csv");
         let data = process_events(&rows);
         export_csv(&path, &data, &rows).unwrap();
-        assert_eq!(std::fs::read_to_string(&path).unwrap(), concat!(
-            "datetime,timestamp_desc,message\r\n",
-            "2023-12-31T23:30:00.125Z,Created,\"Process: =a,\"\"b\"\" (PID ?)\"\r\n"
-        ));
+        assert_eq!(
+            std::fs::read_to_string(&path).unwrap(),
+            concat!(
+                "datetime,timestamp_desc,message\r\n",
+                "2023-12-31T23:30:00.125Z,Created,\"Process: =a,\"\"b\"\" (PID ?)\"\r\n"
+            )
+        );
         std::fs::write(&path, b"keep").unwrap();
         assert!(export_csv(&path, &data, &rows).is_err());
         assert_eq!(std::fs::read(&path).unwrap(), b"keep");
@@ -335,15 +403,33 @@ mod tests {
     fn timeline_keeps_source_indices_normalizes_offsets_and_marks_uncertainty() {
         let mut rows = vec![
             row("module", json!({"create_time":1})),
-            row("process", json!({"create_time":"2024-01-01T01:00:00+01:00","exit_time":"2024-01-01 00:03:00 UTC+0000"})),
+            row(
+                "process",
+                json!({"create_time":"2024-01-01T01:00:00+01:00","exit_time":"2024-01-01 00:03:00 UTC+0000"}),
+            ),
             row("process", json!({"create_time":"2024-01-01 00:01:00"})),
             row("process", json!({"exit_time":"bad"})),
             row("process", json!({})),
         ];
         rows[4].timestamp = Some("2024-01-01T00:02:00Z".into());
         let result = process_events(&rows);
-        assert_eq!((result.processes, result.undated, result.invalid), (4, 1, 1));
-        let order: Vec<_> = result.events.iter().map(|&(_, i, label)| (i, label)).collect();
-        assert_eq!(order, [(1, "Created"), (2, "Created"), (4, "Record time"), (1, "Exited")]);
+        assert_eq!(
+            (result.processes, result.undated, result.invalid),
+            (4, 1, 1)
+        );
+        let order: Vec<_> = result
+            .events
+            .iter()
+            .map(|&(_, i, label)| (i, label))
+            .collect();
+        assert_eq!(
+            order,
+            [
+                (1, "Created"),
+                (2, "Created"),
+                (4, "Record time"),
+                (1, "Exited")
+            ]
+        );
     }
 }

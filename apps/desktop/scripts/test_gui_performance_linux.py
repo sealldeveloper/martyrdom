@@ -228,16 +228,20 @@ class PerformanceUnitTests(unittest.TestCase):
         self.assertGreater(click.call_args_list[1].kwargs["y_min"], 48)
 
     def test_accounts_check_rejects_wrong_pager_and_cross_source_identity(self):
+        header = [("login", 280, 198, 35, 10)]
         alex = [("alex", 280, 224, 25, 10), ("alice", 480, 224, 25, 10)]
-        alice = [("alice", 280, 258, 25, 10)]
-        bob = [("bob", 280, 292, 25, 10)]
+        alice = [("alice", 280, 250, 25, 10)]
+        bob = [("bob", 280, 276, 25, 10)]
         with mock.patch.object(perf, "frame", return_value=[alex, alice]) as frame, \
              mock.patch.object(perf, "run_bounded", return_value="2 of 2 on this page") as run:
+            with self.assertRaisesRegex(AssertionError, "Missing Login column"):
+                perf.account_page(Path("/unused"), 1, ("alice", "alex"))
+            frame.return_value = [header, alex, alice]
             self.assertTrue(perf.account_page(Path("/unused"), 1, ("alice", "alex")))
-            frame.return_value = [alex]
+            frame.return_value = [header, alex]
             with self.assertRaisesRegex(AssertionError, "alice not visible"):
                 perf.account_page(Path("/unused"), 1, ("alice", "alex"))
-            frame.return_value = [alex, alice, bob]
+            frame.return_value = [header, alex, alice, bob]
             with self.assertRaisesRegex(AssertionError, "cross-source"):
                 perf.account_page(Path("/unused"), 1, ("alice", "alex"))
             run.return_value = "3 of 3 on this page"

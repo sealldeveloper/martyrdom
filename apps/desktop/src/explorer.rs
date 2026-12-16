@@ -7,7 +7,7 @@
 //! bounded number of opaque cursors are retained; previous pages are fetched
 //! again rather than cached.
 
-use std::collections::VecDeque;
+use std::{collections::VecDeque, sync::Arc};
 
 use martyrdom_api::models::{FileHierarchyQuery, FileRecord, Page};
 
@@ -67,9 +67,10 @@ struct DirectoryCrumb {
 pub struct SourceExplorer {
     case_id: String,
     source_id: Option<String>,
-    breadcrumbs: Vec<DirectoryCrumb>,
+    // Menu bookmarks share the complete ancestor path and its saved page cursors.
+    breadcrumbs: Arc<Vec<DirectoryCrumb>>,
     history: VecDeque<CursorPosition>,
-    entries: Vec<FileRecord>,
+    entries: Arc<[FileRecord]>,
     metadata: Option<PageMetadata>,
     loading: bool,
     error: Option<String>,
@@ -82,9 +83,9 @@ impl SourceExplorer {
         Self {
             case_id: case_id.into(),
             source_id: None,
-            breadcrumbs: Vec::new(),
+            breadcrumbs: Arc::default(),
             history: VecDeque::new(),
-            entries: Vec::new(),
+            entries: Arc::default(),
             metadata: None,
             loading: false,
             error: None,
@@ -106,10 +107,15 @@ impl SourceExplorer {
     }
 
     /// Directory IDs and labels, from source root to the current directory.
-    pub fn breadcrumbs(&self) -> impl Iterator<Item = (&str, &str)> {
+    pub fn breadcrumbs(&self) -> impl ExactSizeIterator<Item = (&str, &str)> + DoubleEndedIterator {
         self.breadcrumbs
             .iter()
             .map(|crumb| (crumb.id.as_str(), crumb.name.as_str()))
+    }
+
+    // A row action can update the explorer while its current frame is rendering.
+    pub fn page_snapshot(&self) -> Arc<[FileRecord]> {
+        Arc::clone(&self.entries)
     }
 
     pub fn entries(&self) -> &[FileRecord] {
@@ -158,7 +164,7 @@ impl SourceExplorer {
         self.invalidate();
         self.case_id = case_id.into();
         self.source_id = None;
-        self.breadcrumbs.clear();
+        self.breadcrumbs = Arc::default();
         self.history.clear();
     }
 
@@ -167,7 +173,7 @@ impl SourceExplorer {
     pub fn select_source(&mut self, source_id: impl Into<String>) -> Option<ExplorerRequest> {
         self.invalidate();
         self.source_id = None;
-        self.breadcrumbs.clear();
+        self.breadcrumbs = Arc::default();
         self.history.clear();
         let source_id = source_id.into();
         if source_id.is_empty() {
@@ -230,7 +236,7 @@ impl SourceExplorer {
         let id = current.id.clone();
         let name = current.name.clone();
         let history = std::mem::take(&mut self.history);
-        self.breadcrumbs.push(DirectoryCrumb { id, name, history });
+        Arc::make_mut(&mut self.breadcrumbs).push(DirectoryCrumb { id, name, history });
         self.first_page();
         Ok(self.request().expect("a selected source exists"))
     }
@@ -238,7 +244,7 @@ impl SourceExplorer {
     /// Go to the parent directory and re-fetch its prior page. No full pages
     /// are retained in breadcrumbs.
     pub fn go_up(&mut self) -> Option<ExplorerRequest> {
-        let crumb = self.breadcrumbs.pop()?;
+        let crumb = Arc::make_mut(&mut self.breadcrumbs).pop()?;
         self.history = crumb.history;
         self.request()
     }
@@ -246,7 +252,7 @@ impl SourceExplorer {
     /// Return to the source root and fetch its first page.
     pub fn root(&mut self) -> Option<ExplorerRequest> {
         self.source_id.as_ref()?;
-        self.breadcrumbs.clear();
+        self.breadcrumbs = Arc::default();
         self.first_page();
         self.request()
     }
@@ -320,7 +326,7 @@ impl SourceExplorer {
             self.finish_error("invalid source explorer page".into());
             return false;
         }
-        self.entries = page.items;
+        self.entries = page.items.into();
         self.metadata = Some(PageMetadata {
             total: page.total,
             page: page.page,
@@ -358,7 +364,7 @@ impl SourceExplorer {
             .checked_add(1)
             .expect("source explorer request generation exhausted");
         self.pending = None;
-        self.entries.clear();
+        self.entries = Arc::default();
         self.metadata = None;
         self.loading = false;
         self.error = None;
@@ -406,7 +412,7 @@ impl SourceExplorer {
     }
 
     fn finish_error(&mut self, error: String) {
-        self.entries.clear();
+        self.entries = Arc::default();
         self.metadata = None;
         self.loading = false;
         self.error = Some(error);
@@ -587,7 +593,11 @@ mod tests {
             &children,
             page(vec![file("child", "one", Some("dir"), "file")], 1, None)
         ));
+        let mut saved = state.bookmark();
+        assert!(Arc::ptr_eq(&state.breadcrumbs, &saved.breadcrumbs));
         let back = state.go_up().unwrap();
+        assert_eq!(saved.parent_id(), Some("dir"));
+        assert_eq!(saved.go_up().unwrap().query.cursor, back.query.cursor);
         assert_eq!(back.parent_id, None);
         assert_eq!(back.query.page, Some(2));
         assert_eq!(back.query.cursor.as_deref(), Some("next"));
@@ -600,6 +610,22 @@ mod tests {
         assert!(state.previous_page().is_none());
         let root = state.root().unwrap();
         assert_eq!(root.query.page, Some(1));
+    }
+
+    #[test]
+    fn frame_snapshot_is_shared_and_stays_bound_to_its_page() {
+        let mut state = SourceExplorer::new("case-a");
+        let request = state.select_source("one").unwrap();
+        let rows = vec![file("first", "one", None, "file")];
+        assert!(state.apply_page(&request, page(rows, 1, None)));
+        let frame = state.page_snapshot();
+        assert!(std::sync::Arc::ptr_eq(&frame, &state.page_snapshot()));
+        let refresh = state.refresh().unwrap();
+        assert!(state.entries().is_empty());
+        let updated = vec![file("updated", "one", None, "file")];
+        assert!(state.apply_page(&refresh, page(updated, 1, None)));
+        assert_eq!(frame[0].id, "first");
+        assert_eq!(state.entries()[0].id, "updated");
     }
 
     #[test]

@@ -143,7 +143,8 @@ impl RevealState {
             }
             Ok(_) => {
                 self.revealed = None;
-                self.error = Some("The revealed field identity did not match the current artifact.".into());
+                self.error =
+                    Some("The revealed field identity did not match the current artifact.".into());
                 true
             }
             Err(error) => {
@@ -311,8 +312,10 @@ fn fail_closed_credential_artifact(artifact_type: &str) -> bool {
 }
 
 fn credential_metadata_key(key: &str) -> bool {
-    matches!(key, "secretfields" | "secretfieldsredacted" | "confidential")
-        || key.ends_with("present")
+    matches!(
+        key,
+        "secretfields" | "secretfieldsredacted" | "confidential"
+    ) || key.ends_with("present")
         || key.ends_with("bytes")
         || key.ends_with("length")
         || key.ends_with("lengthbytes")
@@ -326,8 +329,7 @@ fn credential_metadata_key(key: &str) -> bool {
         || key.ends_with("sha256")
         || matches!(
             key,
-            "id"
-                | "accountid"
+            "id" | "accountid"
                 | "sid"
                 | "accountsid"
                 | "usersid"
@@ -686,15 +688,28 @@ pub fn table_value(row: &ArtifactRecord) -> &str {
 }
 
 pub fn human(key: &str) -> String {
-    let text = key
+    let mut text = key
         .strip_prefix("os.")
         .unwrap_or(key)
         .replace(['.', '_', '-'], " ");
+    // Reuse the existing allocation unless Unicode casing can change length.
+    if let Some(first) = text.get_mut(..1) {
+        first.make_ascii_uppercase();
+        return text;
+    }
     let mut chars = text.chars();
     chars
         .next()
         .map(|c| format!("{}{}", c.to_uppercase(), chars.as_str()))
         .unwrap_or_default()
+}
+
+#[test]
+fn human_labels_preserve_separators_and_unicode_expansions() {
+    assert_eq!(human("os."), "");
+    assert_eq!(human("os.file_type.name-test"), "File type name test");
+    assert_eq!(human("os.ß_eta"), "SS eta");
+    assert_eq!(human("-ab"), " ab");
 }
 
 pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
@@ -811,21 +826,64 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
     }
 }
 
+pub(super) fn single_line(value: &str) -> String {
+    if !value.contains('\n') && !value.contains('\r') {
+        return value.to_owned();
+    }
+    // Each ASCII break is a UTF-8 boundary and takes exactly one space.
+    let mut line = String::with_capacity(value.len());
+    push_single_line(&mut line, value);
+    line
+}
+
+pub(super) fn push_single_line(line: &mut String, value: &str) {
+    let mut start = 0;
+    for (i, byte) in value.bytes().enumerate() {
+        if matches!(byte, b'\n' | b'\r') {
+            if start != i {
+                line.push_str(&value[start..i]);
+            }
+            line.push(' ');
+            start = i + 1;
+        }
+    }
+    line.push_str(&value[start..]);
+}
+
+#[test]
+fn single_line_preserves_each_break_and_other_whitespace() {
+    for text in ["", "λ山", "a\r\nb", "\t\r\r", "\n\n", "\u{2028} x", "λ\r山\n\r🦀"] {
+        assert_eq!(single_line(text), text.replace(['\n', '\r'], " "));
+    }
+}
+
 pub fn path(raw: &str) -> String {
+    if path_prefix(raw).is_empty() {
+        raw.into()
+    } else {
+        let mut rooted = String::with_capacity(raw.len() + 1);
+        rooted.push('/');
+        rooted.push_str(raw);
+        rooted
+    }
+}
+
+pub(super) fn path_prefix(raw: &str) -> &'static str {
     if raw.is_empty()
         || raw.starts_with(['/', '\\'])
         || raw.contains("://")
         || raw.as_bytes().get(1) == Some(&b':')
     {
-        raw.into()
+        ""
     } else {
-        format!("/{raw}")
+        "/"
     }
 }
 
 #[test]
 fn root_evidence_paths_once() {
     assert_eq!(path("etc/passwd"), "/etc/passwd");
+    assert_eq!(path("山/λ.txt"), "/山/λ.txt");
     for s in ["", "/etc/passwd", "C:/Users", "https://example.test"] {
         assert_eq!(path(s), s);
     }
@@ -1156,9 +1214,7 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
                 .or(field("signon_realm"))
                 .or(row.domain.as_deref())
                 .unwrap_or("Login"),
-            if SensitiveContext::new(row)
-                .declares_secret(&["attributes".into()], "username")
-            {
+            if SensitiveContext::new(row).declares_secret(&["attributes".into()], "username") {
                 MASKED_VALUE
             } else {
                 field("username").unwrap_or("")
@@ -1671,9 +1727,7 @@ fn eye_accessible_label(field_name: &str, visible: bool) -> String {
 fn eye_button(ui: &mut egui::Ui, field_name: &str, visible: bool, enabled: bool) -> bool {
     let label = eye_accessible_label(field_name, visible);
     let (rect, response) = ui.allocate_exact_size(egui::vec2(24., 20.), egui::Sense::click());
-    response.widget_info(|| {
-        egui::WidgetInfo::labeled(egui::Role::Button, enabled, label.clone())
-    });
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label.clone()));
     let visuals = ui.style().interact_selectable(&response, visible);
     if visible || response.hovered() || response.has_focus() {
         ui.painter().rect(
@@ -1740,12 +1794,7 @@ fn field_row(
         )
         .on_hover_text(name);
         if hidden {
-            let clicked = eye_button(
-                ui,
-                name,
-                revealed.is_some(),
-                !reveal_state.pending(),
-            );
+            let clicked = eye_button(ui, name, revealed.is_some(), !reveal_state.pending());
             if clicked && request.is_none() {
                 *request = reveal_state.request(row, pointer);
             }
@@ -1763,11 +1812,7 @@ fn field_row(
         // Sensitive plaintext is deliberately non-selectable. Copying it
         // requires the separate button that appears only after exact reveal.
         // The ordinary renderer remains selectable for examiner metadata.
-        ui.add(
-            egui::Label::new(value)
-                .wrap()
-                .selectable(!hidden),
-        );
+        ui.add(egui::Label::new(value).wrap().selectable(!hidden));
     });
 }
 
@@ -1909,11 +1954,7 @@ fn raw_record(row: &ArtifactRecord) -> String {
         &row.value
     };
     let details = redacted_json(&row.details, context, &mut Vec::new());
-    let provenance = redacted_json(
-        &row.provenance,
-        context,
-        &mut vec!["provenance".into()],
-    );
+    let provenance = redacted_json(&row.provenance, context, &mut vec!["provenance".into()]);
     format!(
         "{}\n{}\n{}\n{details:#}\n{provenance:#}",
         row.artifact_type, title, value
@@ -1945,7 +1986,10 @@ fn inspector_path(raw: &str) -> String {
 
 #[test]
 fn inspector_preserves_real_paths_and_removes_only_virtual_root() {
-    assert_eq!(inspector_path("/[root]/Windows/System32/config/SAM"), "/Windows/System32/config/SAM");
+    assert_eq!(
+        inspector_path("/[root]/Windows/System32/config/SAM"),
+        "/Windows/System32/config/SAM"
+    );
     assert_eq!(inspector_path("[root]/Users/test"), "/Users/test");
     assert_eq!(inspector_path("Users/[root]/test"), "/Users/[root]/test");
     assert_eq!(inspector_path(""), "");
@@ -1955,21 +1999,33 @@ fn inspector_preserves_real_paths_and_removes_only_virtual_root() {
 pub fn source_line(ui: &mut egui::Ui, row: &ArtifactRecord, can_open: bool) -> bool {
     let source = inspector_path(&row.source);
     let linked = row.file_id.as_deref().is_some_and(|id| !id.is_empty());
-    if source.is_empty() && !linked { return false; }
+    if source.is_empty() && !linked {
+        return false;
+    }
     let mut open = false;
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 9.;
         ui.weak("Source");
         if linked && can_open {
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Min), |ui| {
-                open = ui.add_enabled(can_open, egui::Button::new(egui::RichText::new("Open source").color(super::theme::ACCENT)).frame(false))
-                    .on_hover_text("Open source file in Files").clicked();
+                open = ui
+                    .add_enabled(
+                        can_open,
+                        egui::Button::new(
+                            egui::RichText::new("Open source").color(super::theme::ACCENT),
+                        )
+                        .frame(false),
+                    )
+                    .on_hover_text("Open source file in Files")
+                    .clicked();
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                    ui.add(egui::Label::new(&source).wrap().selectable(true)).on_hover_text(&row.source);
+                    ui.add(egui::Label::new(&source).wrap().selectable(true))
+                        .on_hover_text(&row.source);
                 });
             });
         } else {
-            ui.add(egui::Label::new(&source).wrap().selectable(true)).on_hover_text(&row.source);
+            ui.add(egui::Label::new(&source).wrap().selectable(true))
+                .on_hover_text(&row.source);
         }
     });
     open
@@ -2020,11 +2076,7 @@ pub fn details(
     let has_sensitive = title_hidden
         || value_hidden
         || has_sensitive_value(&row.details, context, &mut Vec::new())
-        || has_sensitive_value(
-            &row.provenance,
-            context,
-            &mut vec!["provenance".into()],
-        );
+        || has_sensitive_value(&row.provenance, context, &mut vec!["provenance".into()]);
     if has_sensitive {
         ui.horizontal_wrapped(|ui| {
             if reveal_state.pending() {
@@ -2209,9 +2261,11 @@ mod secret_tests {
             }),
         );
         assert_eq!(cells(&recovered_username, false)[1], MASKED_VALUE);
-        assert!(!cells(&recovered_username, false)
-            .join(" ")
-            .contains("recovered-username-secret"));
+        assert!(
+            !cells(&recovered_username, false)
+                .join(" ")
+                .contains("recovered-username-secret")
+        );
     }
 
     #[test]
@@ -2274,10 +2328,7 @@ mod secret_tests {
         }
     }
 
-    fn reveal(
-        request: &RevealRequest,
-        value: Value,
-    ) -> Result<ArtifactSecretReveal, String> {
+    fn reveal(request: &RevealRequest, value: Value) -> Result<ArtifactSecretReveal, String> {
         Ok(ArtifactSecretReveal {
             artifact_id: request.artifact_id.clone(),
             data_source_id: request.data_source_id.clone(),
@@ -2295,7 +2346,10 @@ mod secret_tests {
 
     #[test]
     fn revealed_secret_copy_preserves_plaintext_and_structured_values() {
-        assert_eq!(secret_copy_text(&json!("NT-HASH-SENTINEL")), "NT-HASH-SENTINEL");
+        assert_eq!(
+            secret_copy_text(&json!("NT-HASH-SENTINEL")),
+            "NT-HASH-SENTINEL"
+        );
         assert_eq!(
             secret_copy_text(&json!(["FIRST-HASH", "SECOND-HASH"])),
             "[\"FIRST-HASH\",\"SECOND-HASH\"]"
@@ -2399,9 +2453,7 @@ mod secret_tests {
         );
         let mut state = RevealState::default();
         state.select(Some(&row), 1);
-        let token = state
-            .request(&row, "/attributes/token".into())
-            .unwrap();
+        let token = state.request(&row, "/attributes/token".into()).unwrap();
         assert!(state.apply(&token, reveal(&token, json!("TOKEN-SENTINEL"))));
         assert_eq!(
             state.revealed_value("/attributes/token"),
@@ -2409,14 +2461,9 @@ mod secret_tests {
         );
         assert!(state.revealed_value("/attributes/password").is_none());
 
-        let password = state
-            .request(&row, "/attributes/password".into())
-            .unwrap();
+        let password = state.request(&row, "/attributes/password".into()).unwrap();
         assert!(state.revealed_value("/attributes/token").is_none());
-        assert!(state.apply(
-            &password,
-            reveal(&password, json!("PASSWORD-SENTINEL")),
-        ));
+        assert!(state.apply(&password, reveal(&password, json!("PASSWORD-SENTINEL")),));
         assert!(state.revealed_value("/attributes/token").is_none());
         assert_eq!(
             state.revealed_value("/attributes/password"),

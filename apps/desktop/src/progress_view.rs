@@ -1,4 +1,5 @@
 //! Read-only, bounded job/run drilldown. Queries and joins run on the case worker.
+use super::artifact_display::single_line;
 use eframe::egui;
 use martyrdom_api::{
     NativeCore,
@@ -23,6 +24,7 @@ pub(super) struct Request {
 pub(super) struct Snapshot {
     records: NativeProgress,
     by_job: HashMap<String, usize>,
+    first_run: Vec<Option<usize>>,
 }
 
 impl Request {
@@ -56,17 +58,37 @@ impl Request {
             .enumerate()
             .map(|(i, job)| (job.id.clone(), i))
             .collect();
-        Ok(Snapshot { records, by_job })
+        let mut snapshot = Snapshot {
+            first_run: vec![None; records.jobs.len()],
+            records,
+            by_job,
+        };
+        // Match the drawer's first valid run in reversed display order once,
+        // rather than searching the full snapshot for each row on each frame.
+        for (i, run) in snapshot.records.runs.iter().enumerate() {
+            if let Some(job) = snapshot.job_index_for(run) {
+                snapshot.first_run[job].get_or_insert(i);
+            }
+        }
+        Ok(snapshot)
     }
 }
 
 impl Snapshot {
+    fn run_for(&self, job_id: &str) -> Option<&ModuleRunRecord> {
+        let job = *self.by_job.get(job_id)?;
+        self.records.runs.get(self.first_run[job]?)
+    }
+
+    fn job_for(&self, run: &ModuleRunRecord) -> Option<&JobRecord> {
+        self.records.jobs.get(self.job_index_for(run)?)
+    }
+
     // A legacy run can lack a job, or its job can be outside the bounded page.
     // Never infer a total, phase, or parent from a different attempt.
-    fn job_for(&self, run: &ModuleRunRecord) -> Option<&JobRecord> {
-        self.by_job
-            .get(&run.job_id)
-            .and_then(|i| self.records.jobs.get(*i))
+    fn job_index_for(&self, run: &ModuleRunRecord) -> Option<usize> {
+        let index = *self.by_job.get(&run.job_id)?;
+        self.records.jobs.get(index)
             .filter(|job| {
                 !run.job_id.is_empty()
                     && job.case_id == run.case_id
@@ -74,6 +96,7 @@ impl Snapshot {
                     && job.technique_id.as_deref() == Some(run.technique_id.as_str())
                     && job.technique_version.as_deref() == Some(run.technique_version.as_str())
             })
+            .map(|_| index)
     }
 }
 
@@ -92,13 +115,19 @@ pub(super) struct ProgressView {
 }
 
 fn progress_counts(processed: u64, total: Option<u64>) -> (f32, String) {
+    use std::fmt::Write;
     let Some(n) = total.filter(|&n| n > 0) else {
-        return (0., format!("{processed} processed"));
+        let mut text = String::with_capacity(30);
+        write!(text, "{processed} processed").unwrap();
+        return (0., text);
     };
     // Rounding 999/1000 to 100% would imply the last unit was processed.
     let percent = u128::from(processed.min(n)) * 100 / u128::from(n);
     let fraction = (processed.min(n) as f64 / n as f64) as f32;
-    (fraction, format!("{processed} / {n}   ·   {percent}%"))
+    // Two 20-digit counts, separators and at most four bytes for 100%.
+    let mut text = String::with_capacity(55);
+    write!(text, "{processed} / {n}   ·   {percent}%").unwrap();
+    (fraction, text)
 }
 
 impl ProgressView {
@@ -163,30 +192,47 @@ impl ProgressView {
         enabled: bool,
         can_retry: bool,
     ) -> (Option<Request>, Option<super::Command>) {
-        let mut parents: Vec<_> = jobs
-            .iter()
-            .filter(|j| {
-                j.case_id == case
-                    && j.parent_job_id.is_none()
-                    && source.is_none_or(|id| id == j.data_source_id)
-                    && sources
-                        .iter()
-                        .any(|s| s.case_id == case && s.id == j.data_source_id)
-            })
-            .collect();
-        parents.sort_by_key(|j| match j.status.as_str() {
+        // For large unfiltered histories, avoid scanning the entire catalog
+        // for every parent. Keep the index local to this frame and case.
+        let source_ids = (source.is_none() && sources.len() >= 64 && jobs.len() >= 64)
+            .then(|| sources.iter().filter(|s| s.case_id == case)
+                .map(|s| s.id.as_str()).collect::<std::collections::HashSet<_>>());
+        // For a single source every matching parent needs the same catalog check.
+        // Keep it lazy and frame-local so a missing or removed source stays hidden.
+        let selected_present = std::cell::OnceCell::new();
+        let in_case = |id: &str| sources.iter().any(|s| s.case_id == case && s.id == id);
+        let parents = jobs.iter().filter(|j| {
+            j.case_id == case
+                && j.parent_job_id.is_none()
+                && match source {
+                    Some(id) => id == j.data_source_id && *selected_present.get_or_init(|| in_case(id)),
+                    None => source_ids.as_ref().map_or_else(
+                        || in_case(&j.data_source_id),
+                        |ids| ids.contains(j.data_source_id.as_str()),
+                    ),
+                }
+        });
+        let priority = |j: &&JobRecord| match j.status.as_str() {
             "running" => 0,
             "queued" => 1,
             _ => 2,
-        });
-        let Some(current) = parents.first() else {
+        };
+        // The collapsed dock needs only the first job in stable priority order.
+        let mut active = 0usize;
+        let mut parent_count = 0usize;
+        let mut details_jobs = Vec::new();
+        let collecting_history = self.open && self.history;
+        let Some(current) = parents.clone().inspect(|job| {
+            parent_count += 1;
+            let live = matches!(job.status.as_str(), "running" | "queued");
+            active += usize::from(live);
+            if collecting_history || (self.open && live) {
+                details_jobs.push(*job);
+            }
+        }).min_by_key(priority) else {
             self.clear();
             return (None, None);
         };
-        let active = parents
-            .iter()
-            .filter(|j| matches!(j.status.as_str(), "running" | "queued"))
-            .count();
         let mut action = None;
         let mut request = None;
         egui::Panel::bottom("analysis-summary")
@@ -225,7 +271,7 @@ impl ProgressView {
                         let name = source_label(sources, &current.data_source_id);
                         ui.add_sized(
                             [190., 20.],
-                            egui::Label::new(name.replace(['\r', '\n'], " ")).truncate(),
+                            egui::Label::new(single_line(name)).truncate(),
                         )
                         .on_hover_text(name);
                     }
@@ -257,7 +303,7 @@ impl ProgressView {
                             ui.add_sized(
                                 [width, 20.],
                                 egui::Label::new(
-                                    egui::RichText::new(message.replace(['\r', '\n'], " ")).small(),
+                                    egui::RichText::new(single_line(message)).small(),
                                 )
                                 .truncate(),
                             )
@@ -283,17 +329,9 @@ impl ProgressView {
         if self.open {
             let mut details = |ui: &mut egui::Ui| {
                 let visible = active.max(1);
-                let previous = parents.len() - visible;
-                let has_children = |job: &JobRecord| {
-                    jobs.iter().any(|child| {
-                        child.case_id == case
-                            && child.data_source_id == job.data_source_id
-                            && child.parent_job_id.as_ref() == Some(&job.id)
-                    })
-                };
-                let standalone = visible == 1 && !has_children(current);
+                let previous = parent_count - visible;
                 ui.spacing_mut().item_spacing.y = 3.;
-                ui.horizontal(|ui| {
+                let header = ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.history, false, "Current");
                     let label = if previous == 0 {
                         "History".to_owned()
@@ -319,14 +357,31 @@ impl ProgressView {
                                 .on_hover_text(&caption);
                         }
                     }
-                    if !self.history && visible == 1 && !standalone {
+                    // Only Current needs the child scan, including on a tab change.
+                    let single = !self.history && visible == 1;
+                    let standalone = single && !has_children(jobs, case, current);
+                    if single && !standalone {
                         ui.separator();
                         ui.add(
-                            egui::Label::new(current.message.replace(['\r', '\n'], " ")).truncate(),
+                            egui::Label::new(single_line(&current.message)).truncate(),
                         )
                         .on_hover_text(&current.message);
                     }
+                    standalone
                 });
+                let standalone = header.inner;
+                // Resolve after tab clicks. The common single-current view needs
+                // neither a second scan nor a sort of completed attempts.
+                let parents = if !self.history && visible == 1 {
+                    std::slice::from_ref(&current)
+                } else {
+                    if (self.history && !collecting_history) || details_jobs.is_empty() {
+                        details_jobs.clear();
+                        details_jobs.extend(parents.clone());
+                    }
+                    details_jobs.sort_by_key(priority);
+                    details_jobs.as_slice()
+                };
                 ui.separator();
                 egui::ScrollArea::vertical()
                     .id_salt((
@@ -339,9 +394,11 @@ impl ProgressView {
                     .min_scrolled_height(36.)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        let mut attempt = |ui: &mut egui::Ui, job: &JobRecord| {
-                            let show_details = !self.history && standalone;
-                            let analysis = !show_details && has_children(job);
+                        // Build only for long histories, after the tab click is applied.
+                        let children = (self.history && previous >= 128)
+                            .then(|| child_keys(jobs, case));
+                        let mut attempt = |ui: &mut egui::Ui, job: &JobRecord, analysis: bool| {
+                            let show_details = standalone;
                             let error_id = ui.scope_id().with(("attempt-error", &job.id));
                             let mut expanded =
                                 ui.data(|d| d.get_temp::<bool>(error_id).unwrap_or(false));
@@ -349,7 +406,7 @@ impl ProgressView {
                                 let name = source_label(sources, &job.data_source_id);
                                 let width = (ui.available_width() * 0.36).min(320.);
                                 let label = egui::Label::new(
-                                    egui::RichText::new(name.replace(['\r', '\n'], " ")).strong(),
+                                    egui::RichText::new(single_line(name)).strong(),
                                 )
                                 .truncate();
                                 if show_details {
@@ -411,7 +468,7 @@ impl ProgressView {
                                             .on_hover_text(err);
                                     }
                                 } else if self.history || visible > 1 {
-                                    let short = job.message.replace(['\r', '\n'], " ");
+                                    let short = single_line(&job.message);
                                     ui.add(
                                         egui::Label::new(egui::RichText::new(short).small())
                                             .truncate(),
@@ -438,21 +495,41 @@ impl ProgressView {
                             if visible < parents.len() {
                                 ui.strong("Previous attempts");
                                 for job in &parents[visible..] {
-                                    attempt(ui, job);
+                                    let analysis = children.as_ref().map_or_else(
+                                        || has_children(jobs, case, job),
+                                        |keys| keys.contains(&(job.data_source_id.as_str(), job.id.as_str())),
+                                    );
+                                    attempt(ui, job, analysis);
                                 }
                                 ui.separator();
                             }
                         } else {
-                            for parent in &parents[..visible] {
-                                attempt(ui, parent);
-                                let mut children: Vec<_> = jobs
-                                    .iter()
-                                    .filter(|j| {
-                                        j.case_id == case
-                                            && j.data_source_id == parent.data_source_id
-                                            && j.parent_job_id.as_ref() == Some(&parent.id)
-                                    })
-                                    .collect();
+                            let visible_parents = &parents[..visible];
+                            // Direct scans are cheaper for small, dense lists.
+                            let mut grouped = (visible >= 16 && jobs.len() >= 512)
+                                .then(|| group_children(jobs, case, visible_parents));
+                            for parent in visible_parents {
+                                if standalone {
+                                    // The header already established this job has no children.
+                                    attempt(ui, parent, false);
+                                    continue;
+                                }
+                                let mut scanned;
+                                let children = if let Some(groups) = &mut grouped {
+                                    // Sort in place; repeated parents share the same stable order.
+                                    groups.get_mut(&(parent.data_source_id.as_str(), parent.id.as_str()))
+                                        .expect("every visible parent has a group")
+                                } else {
+                                    scanned = jobs.iter()
+                                        .filter(|j| {
+                                            j.case_id == case
+                                                && j.data_source_id == parent.data_source_id
+                                                && j.parent_job_id.as_ref() == Some(&parent.id)
+                                        })
+                                        .collect();
+                                    &mut scanned
+                                };
+                                attempt(ui, parent, !children.is_empty());
                                 children.sort_by_key(|j| match j.status.as_str() {
                                     "running" => 0,
                                     "failed" => 1,
@@ -460,11 +537,7 @@ impl ProgressView {
                                     _ => 3,
                                 });
                                 for (i, child) in children.iter().enumerate() {
-                                    let run = self.data.as_ref().and_then(|s| {
-                                        s.records.runs.iter().find(|r| {
-                                            r.job_id == child.id && s.job_for(r).is_some()
-                                        })
-                                    });
+                                    let run = self.data.as_ref().and_then(|s| s.run_for(&child.id));
                                     current_row(ui, child, run, techniques, sources, i);
                                 }
                             }
@@ -542,7 +615,7 @@ impl ProgressView {
                 };
                 refresh = ui.add_enabled(!self.loading, egui::Button::new("Refresh")).clicked();
                 if self.loading { ui.spinner(); }
-                ui.add(egui::Label::new(scope.replace(['\r', '\n'], " ")).truncate()).on_hover_text(scope);
+                ui.add(egui::Label::new(single_line(&scope)).truncate()).on_hover_text(scope);
             });
             if let Some(error) = &self.error { ui.colored_label(ui.visuals().error_fg_color, error); }
             let Some(snapshot) = &self.data else { return; };
@@ -611,6 +684,39 @@ impl ProgressView {
     }
 }
 
+fn group_children<'a>(
+    jobs: &'a [JobRecord],
+    case: &str,
+    parents: &[&'a JobRecord],
+) -> std::collections::HashMap<(&'a str, &'a str), Vec<&'a JobRecord>> {
+    let mut groups: std::collections::HashMap<_, Vec<_>> = parents
+        .iter()
+        .map(|p| ((p.data_source_id.as_str(), p.id.as_str()), Vec::new()))
+        .collect();
+    for job in jobs {
+        if let Some(parent) = job.parent_job_id.as_deref()
+            && job.case_id == case
+            && let Some(group) = groups.get_mut(&(job.data_source_id.as_str(), parent))
+        {
+            group.push(job);
+        }
+    }
+    groups
+}
+
+fn has_children(jobs: &[JobRecord], case: &str, job: &JobRecord) -> bool {
+    jobs.iter().any(|child| {
+        child.case_id == case && child.data_source_id == job.data_source_id
+            && child.parent_job_id.as_ref() == Some(&job.id)
+    })
+}
+
+fn child_keys<'a>(jobs: &'a [JobRecord], case: &str) -> std::collections::HashSet<(&'a str, &'a str)> {
+    jobs.iter().filter(|child| child.case_id == case)
+        .filter_map(|child| Some((child.data_source_id.as_str(), child.parent_job_id.as_deref()?)))
+        .collect()
+}
+
 fn source_label<'a>(sources: &'a [DataSourceRecord], id: &'a str) -> &'a str {
     sources
         .iter()
@@ -667,7 +773,7 @@ fn current_row(
                             ui.set_min_width(w);
                             ui.add(
                                 egui::Label::new(
-                                    egui::RichText::new(text.replace(['\n', '\r'], " ")).color(c),
+                                    egui::RichText::new(single_line(text)).color(c),
                                 )
                                 .truncate(),
                             )
@@ -677,8 +783,12 @@ fn current_row(
                 };
                 cell(ui, (width * 0.24).min(320.), name, theme::TEXT);
                 cell(ui, 80., &job.status, color);
+                let (fraction, counts) = if width > 580. {
+                    progress_counts(job.processed, job.total)
+                } else {
+                    (0., String::new())
+                };
                 if width > 860. {
-                    let (fraction, _) = progress_counts(job.processed, job.total);
                     let meter = width * 0.14;
                     if job.total.is_some_and(|n| n > 0) {
                         ui.add(
@@ -693,7 +803,6 @@ fn current_row(
                     }
                 }
                 if width > 580. {
-                    let (_, counts) = progress_counts(job.processed, job.total);
                     cell(
                         ui,
                         132.,
@@ -724,7 +833,7 @@ fn current_row(
                 };
                 ui.add(
                     egui::Label::new(
-                        egui::RichText::new(message.replace(['\n', '\r'], " ")).color(ink),
+                        egui::RichText::new(single_line(message)).color(ink),
                     )
                     .truncate(),
                 )
@@ -870,6 +979,159 @@ mod tests {
     }
 
     #[test]
+    fn dock_preserves_current_order_and_history_after_live_updates() {
+        let template = fixture().jobs.pop().unwrap();
+        let mut sources = Vec::new();
+        let mut jobs = Vec::new();
+        for (id, status) in [("older", "complete"), ("waiting", "queued"), ("busy", "running"), ("last", "failed")] {
+            sources.push(DataSourceRecord {
+                id: id.into(), case_id: "case".into(), name: id.into(), path: String::new(),
+                canonical_path: String::new(), kind: "directory".into(), status: "ready".into(),
+                file_count: 0, artifact_count: 0, technique_ids: vec![], error: None,
+                created_at: "time".into(), updated_at: "time".into(),
+            });
+            jobs.push(JobRecord {
+                id: id.into(), data_source_id: id.into(), status: status.into(),
+                parent_job_id: None, ..template.clone()
+            });
+        }
+        let ctx = egui::Context::default();
+        let mut view = ProgressView { open: true, ..Default::default() };
+        let mut render = |history, rows: &[JobRecord], expected: &[&str], count| {
+            view.history = history;
+            let mut output = ctx.run_ui(Default::default(), |ui| {
+                let _ = view.dock(ui, "case", None, &sources, &[], rows, None, true, false);
+            });
+            // Headless test: inspect the text shapes without a GPU texture upload.
+            output.textures_delta.clear();
+            let labels: Vec<_> = output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            }).collect();
+            assert!(labels.contains(&format!("History ({count})").as_str()), "{labels:?}");
+            let names: Vec<_> = labels.iter().copied().filter(|s| sources.iter().any(|src| src.name == *s)).collect();
+            assert_eq!(names, expected);
+            (labels.contains(&"Cancel"), labels.contains(&"Retry"))
+        };
+        render(false, &jobs, &["busy", "busy", "waiting"], 2);
+        render(true, &jobs, &["busy", "older", "last"], 2);
+        jobs[2].status = "complete".into();
+        render(false, &jobs, &["waiting", "waiting"], 3);
+        render(true, &jobs, &["waiting", "older", "busy", "last"], 3);
+
+        // A matching parent ID on another source must not expose controls.
+        jobs.push(JobRecord { parent_job_id: Some("waiting".into()), ..template });
+        assert_eq!(render(false, &jobs, &["waiting", "waiting"], 3), (false, false));
+        jobs[4].data_source_id = "waiting".into();
+        assert_eq!(render(false, &jobs, &["waiting", "waiting"], 3), (true, false));
+        jobs[1].status = "failed".into();
+        assert_eq!(render(true, &jobs, &["older", "waiting", "busy", "last"], 3), (false, true));
+    }
+
+    #[test]
+    fn dock_grouping_threshold_preserves_rendered_text_and_positions() {
+        let source = DataSourceRecord {
+            id: "source".into(), case_id: "case".into(), name: "Example".into(), path: String::new(),
+            canonical_path: String::new(), kind: "directory".into(), status: "ready".into(),
+            file_count: 0, artifact_count: 0, technique_ids: vec![], error: None,
+            created_at: "time".into(), updated_at: "time".into(),
+        };
+        let template = fixture().jobs.pop().unwrap();
+        let mut jobs: Vec<_> = (0..16).map(|i| JobRecord {
+            id: i.to_string(), parent_job_id: None, status: "queued".into(), ..template.clone()
+        }).collect();
+        for (name, status) in [("second", "failed"), ("first", "running"), ("third", "failed")] {
+            jobs.push(JobRecord {
+                id: name.into(), technique_id: Some(name.into()), status: status.into(),
+                parent_job_id: Some("0".into()), ..template.clone()
+            });
+        }
+        jobs.resize(512, JobRecord { case_id: "elsewhere".into(), ..template });
+        let render = |rows: &[JobRecord]| {
+            let mut view = ProgressView { open: true, ..Default::default() };
+            let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
+                let _ = view.dock(ui, "case", None, std::slice::from_ref(&source), &[], rows, None, true, false);
+            });
+            output.textures_delta.clear();
+            output.shapes.iter().filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) => Some((t.galley.text().to_owned(), t.pos)),
+                _ => None,
+            }).collect::<Vec<_>>()
+        };
+        let indexed = render(&jobs);
+        assert_eq!(indexed, render(&jobs[..511]));
+        let names: Vec<_> = indexed.iter().map(|(name, _)| name.as_str())
+            .filter(|name| matches!(*name, "first" | "second" | "third")).collect();
+        assert_eq!(names, ["first", "second", "third"]);
+    }
+
+    #[test]
+    fn current_row_preserves_counts_and_line_breaks_at_different_widths() {
+        let mut job = fixture().jobs.pop().unwrap();
+        job.processed = 999;
+        job.total = Some(1000);
+        job.error = None;
+        job.message = "a\r\nb\nc".into();
+        for (width, status, show_counts) in [
+            (540., "running", false), (740., "running", true),
+            (1100., "running", true), (1100., "queued", false),
+        ] {
+            job.status = status.into();
+            let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
+                ui.set_width(width);
+                current_row(ui, &job, None, &[], &[], 0);
+            });
+            output.textures_delta.clear();
+            let has = |text: &str| output.shapes.iter().any(|shape| {
+                matches!(&shape.shape, egui::Shape::Text(t) if t.galley.text() == text)
+            });
+            assert!(has("a  b c"), "{width} {status}");
+            assert_eq!(has("999 / 1000   ·   99%"), show_counts, "{width} {status}");
+        }
+    }
+
+    #[test]
+    fn grouped_children_preserve_order_and_scope() {
+        let mut parent = fixture().jobs[0].clone();
+        parent.id = "root".into();
+        parent.data_source_id = "source".into();
+        parent.parent_job_id = None;
+        let mut jobs = vec![parent.clone(); 5];
+        for (i, job) in jobs.iter_mut().enumerate() {
+            job.id = i.to_string();
+            job.case_id = "case".into();
+            job.parent_job_id = Some(parent.id.clone());
+        }
+        jobs[1].case_id = "other".into();
+        jobs[2].data_source_id = "other".into();
+        jobs[3].parent_job_id = Some("hidden".into());
+        let groups = group_children(&jobs, "case", &[&parent, &parent]);
+        assert_eq!(groups.len(), 1);
+        let ids: Vec<_> = groups[&("source", "root")].iter().map(|j| j.id.as_str()).collect();
+        assert_eq!(ids, ["0", "4"]);
+    }
+
+    #[test]
+    fn history_child_keys_match_scoped_scan() {
+        let mut jobs = fixture().jobs;
+        let mut other = jobs[0].clone();
+        other.case_id = "other".into();
+        other.parent_job_id = Some("elsewhere".into());
+        jobs.push(other);
+        let keys = child_keys(&jobs, "case");
+        assert_eq!(keys.len(), 1);
+        for source in ["source", "different"] {
+            for id in ["root", "elsewhere", "job1"] {
+                let mut parent = jobs[0].clone();
+                parent.id = id.into();
+                parent.data_source_id = source.into();
+                parent.parent_job_id = None;
+                assert_eq!(keys.contains(&(source, id)), has_children(&jobs, "case", &parent));
+            }
+        }
+    }
+
+    #[test]
     fn bottom_bar_never_rounds_unfinished_counts_to_complete() {
         assert!(progress_counts(999, Some(1000)).1.ends_with("99%"));
         assert!(
@@ -921,6 +1183,21 @@ mod tests {
         let refresh = view.begin("case", None);
         view.apply(refresh.clone(), refresh.project(ingest()));
         assert!(!view.jobs_tab);
+    }
+
+    #[test]
+    fn indexed_run_skips_mismatched_attempts_and_keeps_display_order() {
+        let request = ProgressView::default().begin("case", None);
+        let mut records = fixture();
+        let mut run = records.runs[0].clone();
+        run.id = "second".into();
+        records.runs.push(run.clone());
+        run.id = "wrong-version".into();
+        run.technique_version = "2".into();
+        records.runs.push(run);
+        let snapshot = request.project(records).unwrap();
+        assert_eq!(snapshot.run_for("job1").unwrap().id, "second");
+        assert!(snapshot.run_for("missing").is_none());
     }
 
     #[test]

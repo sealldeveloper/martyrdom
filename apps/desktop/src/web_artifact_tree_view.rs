@@ -770,12 +770,15 @@ fn tree_header(
         },
     );
     let mut button = if profile {
-        egui::Button::selectable(false, (arrow, crate::group_icons::icon("Profile", false), label))
+        egui::Button::selectable(
+            false,
+            (arrow, crate::group_icons::icon("Profile", false), label),
+        )
     } else {
         egui::Button::selectable(false, (arrow, label))
     }
-        .min_size(egui::vec2(ui.available_width(), 28.0))
-        .truncate();
+    .min_size(egui::vec2(ui.available_width(), 28.0))
+    .truncate();
     if compact {
         button = button.right_text(""); // trailing spacer keeps disclosure arrows aligned
     } else {

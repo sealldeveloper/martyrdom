@@ -28,8 +28,8 @@ const METADATA: [Field; 11] = [
 ];
 
 impl Field {
-    pub(super) fn is_path(self, kind: &str) -> bool {
-        let (label, key) = self.heading(&artifact_display::columns(kind));
+    pub(super) fn is_path(self, schema: &Schema) -> bool {
+        let (label, key) = self.heading(schema);
         key == "source" || matches!(label, "Original path" | "Trash path" | "Source path")
     }
 
@@ -143,6 +143,45 @@ impl Layout {
 
 struct Drag(egui::Id, Field);
 
+// Column discovery can inspect every row. Keep its result with the immutable
+// page, never with a query or row IDs (live refreshes can change values).
+#[derive(Default)]
+pub(super) struct ArtifactPage {
+    records: Vec<ArtifactRecord>,
+    account_fields: std::sync::OnceLock<Vec<Field>>,
+    other_fields: std::sync::OnceLock<Vec<Field>>,
+}
+
+impl From<Vec<ArtifactRecord>> for ArtifactPage {
+    fn from(records: Vec<ArtifactRecord>) -> Self {
+        Self { records, ..Self::default() }
+    }
+}
+
+impl std::ops::Deref for ArtifactPage {
+    type Target = [ArtifactRecord];
+
+    fn deref(&self) -> &Self::Target {
+        &self.records
+    }
+}
+
+impl ArtifactPage {
+    pub(super) fn clear(&mut self) {
+        *self = Self::default();
+    }
+
+    fn defaults(&self, kind: &str) -> &[Field] {
+        // These are the only kind-dependent branches in default_fields.
+        let cache = match kind {
+            "" => return &DEFAULTS,
+            "os.account" => &self.account_fields,
+            _ => &self.other_fields,
+        };
+        cache.get_or_init(|| default_fields(kind, self))
+    }
+}
+
 fn default_fields(kind: &str, records: &[ArtifactRecord]) -> Vec<Field> {
     if kind.is_empty() || records.is_empty() {
         return DEFAULTS.to_vec();
@@ -193,11 +232,17 @@ fn linux_account_defaults_keep_item_and_rooted_source() {
         provenance: serde_json::Value::Null,
         details: serde_json::json!({"attributes":{"username":"alex"}}),
     };
+    let mut page = ArtifactPage::from(vec![row.clone()]);
+    for kind in ["os.account", "", "other", "os.account"] {
+        assert_eq!(page.defaults(kind), default_fields(kind, &page));
+    }
+    page.clear();
+    assert_eq!(page.defaults("os.account"), DEFAULTS);
     let fields = default_fields("os.account", std::slice::from_ref(&row));
     assert_eq!(fields, [Display(0), Display(2)]);
     let cells = artifact_display::cells(&row, false);
     assert_eq!(fields[0].value(&row, &cells), "alex");
-    assert!(fields[1].is_path("os.account"));
+    assert!(fields[1].is_path(&artifact_display::columns("os.account")));
     assert_eq!(
         artifact_display::path(fields[1].value(&row, &cells)),
         "/etc/passwd"
@@ -210,20 +255,18 @@ pub(super) fn table(
     sort: (&str, bool),
     height: f32,
     reveal: Option<usize>,
-    records: &[ArtifactRecord],
-    rows: impl FnOnce(TableBody<'_>, &[Field]),
+    records: &ArtifactPage,
+    rows: impl FnOnce(TableBody<'_>, &[Field], &Schema),
 ) -> Option<&'static str> {
     let schema = artifact_display::columns(kind);
     let id = ui.scope_id().with(("artifact-columns", kind));
-    let defaults = default_fields(kind, records);
-    let saved = ui.ctx().data(|d| d.get_temp::<Layout>(id));
-    let custom = saved.is_some();
-    let mut layout = saved.unwrap_or_else(|| Layout {
-        visible: defaults.clone(),
-        reset_widths: false,
-    });
-    // Apply edits next frame so header and body always use the same projection.
-    let fields = layout.visible.clone();
+    let defaults = records.defaults(kind);
+    let mut saved = ui.ctx().data(|d| d.get_temp::<Layout>(id));
+    let reset = saved.as_mut().is_some_and(|layout| std::mem::take(&mut layout.reset_widths));
+    // Borrow this frame's projection. Only copy it when a menu or drop needs an edit.
+    let fields = saved.as_ref().map_or(defaults, |layout| layout.visible.as_slice());
+    let mut pending = None;
+    let edit = || Layout { visible: fields.to_vec(), reset_widths: false };
     let mut requested = None;
     let width = ui.available_width().max(fields.len() as f32 * 125.);
     egui::ScrollArea::horizontal()
@@ -240,7 +283,7 @@ pub(super) fn table(
                 .striped(true)
                 .resizable(true)
                 .vscroll(true);
-            if std::mem::take(&mut layout.reset_widths) {
+            if reset {
                 table.reset();
             }
             if let Some(index) = reveal {
@@ -292,7 +335,9 @@ pub(super) fn table(
                             if !key.is_empty() && response.clicked() {
                                 requested = Some(key);
                             }
-                            response.context_menu(|ui| layout.menu(ui, &schema, &defaults));
+                            response.context_menu(|ui| {
+                                pending.get_or_insert_with(edit).menu(ui, &schema, defaults);
+                            });
                             response.dnd_set_drag_payload(Drag(id, field));
                             if let Some(drag) = response.dnd_hover_payload::<Drag>()
                                 && drag.0 == id
@@ -306,7 +351,7 @@ pub(super) fn table(
                                 };
                                 ui.painter().vline(x, rect.y_range(), (2., theme::ACCENT));
                                 if response.dnd_release_payload::<Drag>().is_some() {
-                                    layout.move_to(drag.1, index);
+                                    pending.get_or_insert_with(edit).move_to(drag.1, index);
                                 }
                             }
                             let hint = if key.is_empty() {
@@ -320,12 +365,15 @@ pub(super) fn table(
                         });
                     }
                 })
-                .body(|body| rows(body, &fields));
+                .body(|body| rows(body, fields, &schema));
         });
-    if layout.reset_widths {
+    let changed = pending.as_ref().is_some_and(|layout| layout.reset_widths);
+    if changed {
         ui.ctx().request_repaint();
     }
-    if custom || layout.reset_widths {
+    if let Some(layout) = pending.or(saved)
+        && (changed || reset || layout.visible == defaults)
+    {
         ui.ctx().data_mut(|d| {
             if layout.visible == defaults {
                 d.remove::<Layout>(id);
