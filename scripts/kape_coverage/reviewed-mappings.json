@@ -127,6 +127,30 @@
       "scope": "partial",
       "reviewed_by": "Martyrdom Cline v3.38.3 writer and pinned issue export audit",
       "evidence": "cline-task-history reads only a bounded direct-child VS Code user globalStorage/saoudrizwan.claude-dev/tasks/<taskId>/api_conversation_history.json, emitting private message ordinals, user/assistant roles and content-block type counts without message text, tool inputs/results, IDs, source paths or timestamps. A hash-pinned 9455-byte Windows Cline 3.38.3 issue export yielded six structural messages in an opt-in worker test; its original on-disk path is not independently proven. The KAPE target's other task, settings, checkpoint and cache files, current Cline 4.x format, complete chats and native Windows execution remain unverified."
+    },
+    {
+      "definition": "Targets/Apps/Zoom.tkape",
+      "definition_sha256": "ebca333d2a8ff6433c8c0654e0c484690a5edfee7d56cbf0d8c57a8bd2ebfecf",
+      "technique_id": "org.martyrdom.app.zoom-qos",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom Zoom opt-in QoS parser and pinned acquisition-root audit",
+      "evidence": "zoom-qos is an experimental default-off worker limited to the exact direct Windows user Roaming Zoom/logs/tpstat/tp_stat_<digits>_<index>.log JSONL path under the pinned recursive logs target. It validates the bounded complete file, emits only allowlisted unit-named QoS measurements and raw numeric timeStamp with no UTC interpretation, and suppresses meeting IDs, paths, participant details and raw JSON. Synthetic worker and Linux NativeCore tests passed; no complete app-authored QoS fixture, version-specific grammar, recording or native Windows runtime was verified."
+    },
+    {
+      "definition": "Targets/Apps/OpenCode.tkape",
+      "definition_sha256": "1549a3b2f8428e51fa32ddfd9dbe5e15c1a3a3ec4b054b083ccd3458b88566e6",
+      "technique_id": "org.martyrdom.chat.opencode-log",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom OpenCode logger source and opt-in log-header audit",
+      "evidence": "opencode-log is an experimental default-off worker limited to exact direct Windows user .local/share/opencode/log/opencode.log under the pinned recursive log target. It validates bounded complete log headers and emits only UTC timestamp, severity and static line provenance, not run ID, prompts, tool outputs or message body. A hash-gated external 1.17.14 issue attachment validates the structural grammar, but original Windows disk path and redistribution rights are unverified. Synthetic worker, Linux NativeCore and focused desktop privacy tests passed; native Windows runtime and the other target subroots remain unverified."
+    },
+    {
+      "definition": "Targets/Apps/RcloneConf.tkape",
+      "definition_sha256": "1bd2034e7807e713a692f67da96f0dff2a456f61c20126bcdff69f4a325c6ed9",
+      "technique_id": "org.martyrdom.cloud.rclone-config",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom rclone first-party config source and direct-rule parser audit",
+      "evidence": "rclone-config is experimental and default-off, admitting only an exact direct Windows user Roaming/rclone/rclone.conf selected by the pinned rule. It strictly validates a bounded, unencrypted INI subset and emits allowlisted backend type, section ordinal and static provenance, never remote name, paths, values, credentials or transfer claims. Synthetic worker and Linux NativeCore tests and a disposable Linux v1.73.0 app-produced config smoke passed. No app-produced Windows fixture, native Windows runtime or complete target coverage is verified; service, portable, legacy and recursive drive collection rules are excluded."
     }
   ]
 }
