@@ -600,6 +600,21 @@ fn linked_artifact_source_label(artifact: &ArtifactRecord) -> &str {
     }
 }
 
+// Cline's task history contains private prompts and tool output. A structural
+// artifact cannot act as a shortcut into the verbatim Files inspector; analysts
+// can still deliberately open the original file from the Files tab.
+fn artifact_allows_source_navigation(row: &ArtifactRecord) -> bool {
+    !artifact_display::cline_task_history_row(row)
+}
+
+fn artifact_header_time(row: &ArtifactRecord) -> Option<&str> {
+    if artifact_display::cline_task_history_row(row) {
+        None
+    } else {
+        row.timestamp.as_deref().filter(|time| !time.is_empty())
+    }
+}
+
 /// Reject a selection from another case/source before opening a bounded page.
 /// Catalog labels and type prefixes are never used as query filters.
 fn facet_navigation_query(
@@ -4998,7 +5013,7 @@ impl Desktop {
                 Event::SourceFile(g,id,result) => {
                     if g==self.artifact_request_id && self.tab==ResultsTab::Artifacts && self.selected_artifact.as_ref()==Some(&id) {
                         match result {
-                            Ok(file) if self.registry_scope_valid(&file.case_id,Some(&file.data_source_id)) && self.artifacts.iter().any(|r|r.id==id && r.file_id.as_ref()==Some(&file.id)) => {
+                            Ok(file) if self.registry_scope_valid(&file.case_id,Some(&file.data_source_id)) && self.artifacts.iter().any(|r| r.id == id && r.file_id.as_ref() == Some(&file.id) && artifact_allows_source_navigation(r)) => {
                                 self.invalidate_content();self.invalidate_hex_search();self.pending_deleted_file=None;self.pending_file=None;
                                 self.file_request_id=self.file_request_id.wrapping_add(1);self.files_loading=false;self.file_history.clear();self.file_next=None;self.file_cursor=None;self.file_page=1;self.file_total=1;
                                 self.selected_file=Some(file.id.clone());self.files=vec![file];self.registry_file_only=true;self.inspector_tab=InspectorTab::Text;self.tab=ResultsTab::Files;
@@ -7075,7 +7090,7 @@ impl Desktop {
                     && let Some(source) = self.sources.iter().find(|s| s.id == row.data_source_id) {
                     ui.weak(&source.name);
                 }
-                if let Some(time) = row.timestamp.as_deref().filter(|s| !s.is_empty()) { ui.weak(time); }
+                if let Some(time) = artifact_header_time(row) { ui.weak(time); }
                 return;
             }
             ui.vertical(|ui| {
@@ -7688,7 +7703,7 @@ impl Desktop {
                         &mut self.artifact_reveal,
                     );
                 }
-                let source = open.then(|| {
+                let source = (open && artifact_allows_source_navigation(artifact)).then(|| {
                     Command::SourceFile(
                         self.artifact_request_id,
                         artifact.case_id.clone(),
@@ -9391,7 +9406,7 @@ impl Desktop {
                     if response.clicked() || response.secondary_clicked() {
                         selected = Some(artifact.id.clone());
                     }
-                    if artifact.file_id.is_some() {
+                    if artifact.file_id.is_some() && artifact_allows_source_navigation(artifact) {
                         let mut open = response.double_clicked();
                         response.context_menu(|ui| {
                             if ui.button("Go to source file · Read verbatim").clicked() {
@@ -12287,6 +12302,24 @@ mod tests {
         assert_eq!(linked_artifact_source_label(&skype), "[source path hidden]");
         assert_eq!(linked_artifact_source_label(&make("bookmark")),
             "Users/private-user/AppData/Roaming/secret");
+    }
+
+    #[test]
+    fn cline_artifacts_do_not_navigate_to_verbatim_sources_or_show_forged_header_time() {
+        let row = ArtifactRecord {
+            id: "cline".into(), case_id: "case".into(), data_source_id: "source".into(),
+            file_id: Some("file".into()), artifact_type: "chat.cline_message_structure".into(),
+            title: String::new(), value: String::new(), source: "private/path".into(),
+            timestamp: Some("FORGED_PRIVATE_TIME".into()), domain: None,
+            details: Default::default(), parser_id: String::new(),
+            parser_version: String::new(), provenance: Default::default(),
+        };
+        assert!(!super::artifact_allows_source_navigation(&row));
+        assert_eq!(super::artifact_header_time(&row), None);
+        let mut ordinary = row.clone();
+        ordinary.artifact_type = "bookmark".into();
+        assert!(super::artifact_allows_source_navigation(&ordinary));
+        assert_eq!(super::artifact_header_time(&ordinary), Some("FORGED_PRIVATE_TIME"));
     }
 
     #[test]

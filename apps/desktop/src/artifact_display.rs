@@ -790,14 +790,23 @@ fn cline_structure(row: &ArtifactRecord) -> Option<ClineStructure<'_>> {
     }
     let attrs = row.details["attributes"].as_object()?;
     if attrs.len() != 6 { return None; }
-    let ordinal = attrs.get("message_ordinal")?.as_u64().filter(|n| *n > 0)?;
+    // Mirror the worker's per-message bounds. Do not present impossible
+    // imported rows as verified structure (the whole-file 16,384 block limit
+    // cannot be established from an individual artifact).
+    let ordinal = attrs.get("message_ordinal")?.as_u64().filter(|n| (1..=2048).contains(n))?;
     let role = match attrs.get("role")?.as_str()? {
         "user" => "user", "assistant" => "assistant", _ => return None,
     };
     let counts = ["text_blocks", "tool_use_blocks", "tool_result_blocks", "other_blocks"]
         .map(|key| attrs.get(key).and_then(Value::as_u64))
         .into_iter().collect::<Option<Vec<_>>>()?;
-    Some(ClineStructure { ordinal, role, counts: counts.try_into().ok()? })
+    let counts: [u64; 4] = counts.try_into().ok()?;
+    let total = counts.iter().try_fold(0_u64, |sum, count| sum.checked_add(*count))?;
+    if total > 512 || (role == "assistant" && counts[2] != 0)
+        || (role == "user" && counts[1] != 0) {
+        return None;
+    }
+    Some(ClineStructure { ordinal, role, counts })
 }
 
 fn cline_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
@@ -2191,7 +2200,7 @@ fn cline_structure_projects_only_verified_counts_and_never_exposes_content_or_ti
             "recordPath":"PRIVATE-RECORD", "tool_name":"PRIVATE-TOOL"}),
         details: json!({"category":"communications", "sensitivity":"private",
             "attributes":{"message_ordinal":3, "role":"assistant", "text_blocks":2,
-                "tool_use_blocks":1, "tool_result_blocks":4, "other_blocks":0},
+                "tool_use_blocks":1, "tool_result_blocks":0, "other_blocks":0},
             "message":"PRIVATE-CONTENT", "raw_metadata":"PRIVATE-METADATA"}),
     };
     assert!(cline_task_history_row(&row));
@@ -2202,7 +2211,7 @@ fn cline_structure_projects_only_verified_counts_and_never_exposes_content_or_ti
     assert_eq!(table_value(&row), "assistant");
     let summary = projected_summary(&row).unwrap().join("\n");
     for field in ["Message ordinal (1-based): 3", "Role: assistant", "Text blocks: 2",
-        "Tool-use blocks: 1", "Tool-result blocks: 4", "Other blocks: 0"] {
+        "Tool-use blocks: 1", "Tool-result blocks: 0", "Other blocks: 0"] {
         assert!(summary.contains(field), "missing validated structural field {field}");
     }
     let ctx = egui::Context::default();
@@ -2218,6 +2227,17 @@ fn cline_structure_projects_only_verified_counts_and_never_exposes_content_or_ti
         }
     }
     let valid = row.clone();
+    for (role, field, value) in [
+        ("assistant", "tool_result_blocks", json!(1)),
+        ("user", "tool_use_blocks", json!(1)),
+        ("assistant", "text_blocks", json!(513)),
+        ("assistant", "message_ordinal", json!(2049)),
+    ] {
+        let mut impossible = valid.clone();
+        impossible.details["attributes"]["role"] = json!(role);
+        impossible.details["attributes"][field] = value;
+        assert_eq!(cells(&impossible, false)[1], "Unverified structure", "{field}");
+    }
     row.details["attributes"]["content"] = json!("PRIVATE-INJECTED-CONTENT");
     assert_eq!(cells(&row, false)[1], "Unverified structure");
     assert!(!redacted_record(&row).contains("PRIVATE-INJECTED-CONTENT"));
