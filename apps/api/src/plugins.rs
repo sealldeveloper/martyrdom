@@ -1088,6 +1088,12 @@ fn trusted_catalog_policy(
             "teams-desktop-config",
             "martyrdom-teams-desktop-config",
         ),
+        "org.martyrdom.app.zoom-qos" => (
+            "Experimental, opt-in: extracts allowlisted Zoom autosaved QoS measurements from offline Windows tpstat JSONL. Only synthetic tests exist; a complete app-authored fixture and native Windows validation are pending. Raw source time has no verified units or timezone and must not be converted to UTC; QoS samples do not establish meeting attendance, identity, or complete history.",
+            false,
+            "zoom-qos",
+            "martyrdom-zoom-qos",
+        ),
         "org.martyrdom.chat.electron-secrets" => (
             "Recovers bounded offline cookies, saved logins, Discord tokens, and Signal database keys from explicitly grouped Chromium-compatible Electron chat stores. Recovery is opt-in and never contacts a live OS credential service.",
             false,
@@ -1180,6 +1186,7 @@ fn catalog_category(id: &str) -> &'static str {
         | "org.martyrdom.chat.discord"
         | "org.martyrdom.chat.teams"
         | "org.martyrdom.chat.teams-desktop-config"
+        | "org.martyrdom.app.zoom-qos"
         | "org.martyrdom.chat.electron-secrets" => "Communications",
         "org.martyrdom.password.vault-inventory"
         | "org.martyrdom.password.keepassxc-state"
@@ -1220,6 +1227,7 @@ fn technique_platform(id: &str) -> &'static str {
         id if id.starts_with("org.martyrdom.windows.") => "windows",
         "org.martyrdom.ntfs.resident-recovery"
         | "org.martyrdom.chat.teams-desktop-config"
+        | "org.martyrdom.app.zoom-qos"
         | "org.martyrdom.cloud.onedrive-odl"
         | "org.martyrdom.cloud.syncthing-config"
         | "org.martyrdom.password.keepass2-config"
@@ -1558,7 +1566,7 @@ mod tests {
                 for size in [0, 4096, 5 * 1024 * 1024 * 1024] {
                     for (definition, matcher) in definitions.iter().zip(&matchers) {
                         // Pinned KAPE target intersections intentionally narrow
-                        // these twelve former manifest-only matcher behaviors.
+                        // these thirteen former manifest-only matcher behaviors.
                         // Their acquisition-root contract is tested separately.
                         if matches!(
                             definition.manifest.id.as_str(),
@@ -1572,6 +1580,7 @@ mod tests {
                                 | "org.martyrdom.cloud.syncthing-config"
                                 | "org.martyrdom.transfer.filezilla-client"
                                 | "org.martyrdom.chat.teams-desktop-config"
+                                | "org.martyrdom.app.zoom-qos"
                                 | "org.martyrdom.password.keepass2-config"
                                 | "org.martyrdom.password.keepassxc-state"
                         ) {
@@ -1664,6 +1673,13 @@ mod tests {
                 "martyrdom-teams-desktop-config",
                 "Users/a/AppData/Roaming/Microsoft/Teams/desktop-config.json",
                 "Users/a/AppData/Roaming/Microsoft/Teams/nested/desktop-config.json",
+            ),
+            (
+                "zoom-qos",
+                "org.martyrdom.app.zoom-qos",
+                "martyrdom-zoom-qos",
+                "Users/a/AppData/Roaming/Zoom/logs/tpstat/tp_stat_123_0.log",
+                "Users/a/Documents/Zoom/tpstat/tp_stat_123_0.log",
             ),
             (
                 "syncthing-config",
@@ -2371,6 +2387,45 @@ mod tests {
         write_manifest(root.path(), "lookalike", id, "martyrdom-teams-desktop-config");
         let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
         assert!(lookalike.definitions.get(id).unwrap().description.contains("Explicit selection is required"));
+    }
+
+    #[test]
+    fn experimental_zoom_qos_catalog_requires_exact_identity_and_explicit_windows_selection() {
+        let root = tempdir().unwrap();
+        let id = "org.martyrdom.app.zoom-qos";
+        write_manifest(root.path(), "zoom-qos", id, "martyrdom-zoom-qos");
+        let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = catalog.definitions.get(id).unwrap();
+        assert_eq!(definition.category, "Communications");
+        assert_eq!(technique_platform(id), "windows");
+        assert!(!definition.enabled_by_default);
+        for qualifier in [
+            "Experimental, opt-in",
+            "Only synthetic tests",
+            "native Windows validation",
+            "no verified units or timezone",
+            "must not be converted to UTC",
+            "do not establish meeting attendance",
+        ] {
+            assert!(definition.description.contains(qualifier), "missing {qualifier}");
+        }
+        assert_eq!(catalog.resolve_selection(None, "disk-image").unwrap().len(), 0);
+        assert_eq!(catalog.resolve_selection(Some(&[id.to_owned()]), "disk-image").unwrap().len(), 1);
+        fs::remove_dir_all(root.path().join("zoom-qos")).unwrap();
+        for (package, executable) in [
+            ("zoom-qos-lookalike", "martyrdom-zoom-qos"),
+            ("zoom-qos", "martyrdom-zoom-qos-lookalike"),
+        ] {
+            write_manifest(root.path(), package, id, executable);
+            let fake = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            assert!(fake.definitions.get(id).unwrap().description.contains("Explicit selection is required"));
+            fs::remove_dir_all(root.path().join(package)).unwrap();
+        }
+        let fake_id = "org.martyrdom.app.zoom-qos-lookalike";
+        write_manifest(root.path(), "zoom-qos", fake_id, "martyrdom-zoom-qos");
+        let fake = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        assert_eq!(fake.definitions.get(fake_id).unwrap().category, "Other");
+        assert_eq!(technique_platform(fake_id), "unknown");
     }
 
     #[test]

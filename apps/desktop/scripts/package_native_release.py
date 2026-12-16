@@ -35,7 +35,7 @@ import tempfile
 
 import audit_release_resources as auditor
 
-EXPECTED_WORKERS = 90
+EXPECTED_WORKERS = 91
 GUI_NAME = "martyrdom-desktop"
 # These are never workers, even if a malformed catalog names one.
 FORBIDDEN_PROGRAMS = {"martyrdom-desktop", "martyrdom-api", "martyrdom-web"}
