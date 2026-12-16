@@ -4,7 +4,9 @@ Martyrdom is a cross-platform, local-first digital-forensics workbench. The supp
 
 > Use Martyrdom only with evidence and systems you are authorized to examine. Source evidence is treated as read-only; recovered credentials and decrypted derivatives are sensitive case material.
 
-## Release 1.0.0
+## Release 1.0.1
+
+See the [1.0.1 changelog](CHANGELOG.md) for the new analysis workflow, technique catalogue additions and platform changes.
 
 Release builds are produced for Linux, Windows, and macOS on x86-64 and ARM64. Linux release assets include portable archives, AppImage, Flatpak, DEB, and RPM packages. Platform packaging is automated by [the desktop release workflow](.github/workflows/desktop-build.yml).
 
