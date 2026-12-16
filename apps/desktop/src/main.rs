@@ -586,6 +586,7 @@ fn linked_artifact_source_label(artifact: &ArtifactRecord) -> &str {
     if artifact_display::skype_classic_row(artifact)
         || artifact_display::filezilla_client_row(artifact)
         || artifact_display::mirc_log_row(artifact)
+        || artifact_display::cline_task_history_row(artifact)
         || matches!(artifact.artifact_type.as_str(),
             "cloud.onedrive_odl_record"
                 | "cloud.syncthing_configured_folder"
@@ -12277,7 +12278,8 @@ mod tests {
         for kind in ["app.filezilla_server_config", "cloud.onedrive_odl_record",
             "cloud.syncthing_configured_folder", "security.keepass2_recent_vault",
             "chat.telegram_log_lifecycle", "cloud.google_drive_sync_log_event",
-            "cloud.megasync_log_level", "chat.mirc_log_session"] {
+            "cloud.megasync_log_level", "chat.mirc_log_session",
+            "chat.cline_message_structure"] {
             assert_eq!(linked_artifact_source_label(&make(kind)), "[source path hidden]", "{kind}");
         }
         let mut skype = make("chat.message");
