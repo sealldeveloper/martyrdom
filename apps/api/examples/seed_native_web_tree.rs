@@ -191,6 +191,16 @@ fn main() -> Result<(), Box<dyn Error>> {
             )],
         ),
     ] {
+        let mut files = files;
+        let mut artifacts = artifacts;
+        if env::var_os("MARTYRDOM_FIXTURE_LINKS").is_some() {
+            for (n, a) in artifacts.iter_mut().enumerate() {
+                a.artifact_type = "web.download".into();
+                a.parser_id = if source_id == SOURCE_B { "synthetic.future" } else { ["chromium", "firefox", "safari"][n] }.into();
+                a.details = json!({"attributes":{"url":"https://example.test/demo", "target_path":files[n].path, "url_chain":["https://example.test/start","https://example.test/demo"]}});
+                files[n].hash = Some("ab".repeat(32));
+            }
+        }
         state.analytics.append_file_batch(&FileBatch {
             case_id: CASE.into(),
             source_id: source_id.into(),
@@ -209,7 +219,9 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // Assert the projection and the exact queries used by the browser's two
     // distinct navigation routes before offering this workspace to the GUI.
-    verify_workspace(&state)?;
+    if env::var_os("MARTYRDOM_FIXTURE_LINKS").is_none() {
+        verify_workspace(&state)?;
+    }
     drop(state);
     println!(
         "Seeded synthetic indexed browser profiles in {CASE}, sources {SOURCE_A} and {SOURCE_B}"

@@ -1,0 +1,43 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.shadow-copies",
+  "name": "Windows Shadow Copies",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": [
+    "martyrdom-windows-shadow-copies"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "img",
+      "caseSensitive": false,
+      "maximumBytes": 1099511627776
+    },
+    {
+      "extension": "dd",
+      "caseSensitive": false,
+      "maximumBytes": 1099511627776
+    },
+    {
+      "extension": "raw",
+      "caseSensitive": false,
+      "maximumBytes": 1099511627776
+    },
+    {
+      "extension": "ntfs",
+      "caseSensitive": false,
+      "maximumBytes": 1099511627776
+    }
+  ],
+  "outputs": [
+    "vss.snapshot",
+    "vss.preserved_block"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 600,
+    "maxOutputMb": 64
+  }
+}

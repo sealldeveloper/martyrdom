@@ -1,0 +1,82 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.audio.transcription",
+  "name": "Offline Audio Transcription",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": [
+    "martyrdom-audio-transcription"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "wav",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "extension": "mp3",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "extension": "mp4",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "extension": "flac",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "extension": "m4a",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "extension": "ogg",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "extension": "opus",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "extension": "webm",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "extension": "avi",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "extension": "mkv",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "extension": "mov",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "extension": "aac",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    }
+  ],
+  "outputs": [
+    "audio.transcript"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 4096,
+    "timeoutSeconds": 3600,
+    "maxOutputMb": 64
+  }
+}

@@ -1,0 +1,65 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.remote.activity",
+  "name": "Remote Access Artifacts",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": [
+    "martyrdom-remote-access-artifacts"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "ad.trace",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "ad_svc.trace",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "connection_trace.txt",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "Connections.txt",
+      "pathContains": "TeamViewer",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "Connections_incoming.txt",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "RustDesk_rCURRENT.log",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "extension": "log",
+      "basenamePrefix": "TeamViewer",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "extension": "log",
+      "basenamePrefix": "RustDesk_",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    }
+  ],
+  "outputs": [
+    "remote.log_event"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 64
+  }
+}

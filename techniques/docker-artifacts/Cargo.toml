@@ -1,0 +1,10 @@
+[package]
+name = "martyrdom-docker-artifacts"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[dependencies]
+martyrdom-recovery = {path="../../crates/martyrdom-recovery"}
+serde_json = "1"
+chrono={version="0.4",default-features=false,features=["std"]}

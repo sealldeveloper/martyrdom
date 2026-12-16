@@ -1,0 +1,92 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.phone-link",
+  "name": "Windows Phone Link",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": [
+    "martyrdom-windows-phone-link"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "phone.db",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": "calling.db",
+      "caseSensitive": false,
+      "maximumBytes": 268435456,
+      "pathContainsAny": [
+        "YourPhone",
+        "PhoneLink",
+        "Phone Link"
+      ]
+    },
+    {
+      "basename": "contacts.db",
+      "caseSensitive": false,
+      "maximumBytes": 268435456,
+      "pathContainsAny": [
+        "YourPhone",
+        "PhoneLink",
+        "Phone Link"
+      ]
+    },
+    {
+      "basename": "notifications.db",
+      "caseSensitive": false,
+      "maximumBytes": 268435456,
+      "pathContainsAny": [
+        "YourPhone",
+        "PhoneLink",
+        "Phone Link"
+      ]
+    },
+    {
+      "basename": "photos.db",
+      "caseSensitive": false,
+      "maximumBytes": 268435456,
+      "pathContainsAny": [
+        "YourPhone",
+        "PhoneLink",
+        "Phone Link"
+      ]
+    },
+    {
+      "basename": "messaging.db",
+      "caseSensitive": false,
+      "maximumBytes": 268435456,
+      "pathContainsAny": [
+        "YourPhone",
+        "PhoneLink",
+        "Phone Link"
+      ]
+    },
+    {
+      "basename": "devices.db",
+      "caseSensitive": false,
+      "maximumBytes": 268435456,
+      "pathContainsAny": [
+        "YourPhone",
+        "PhoneLink",
+        "Phone Link"
+      ]
+    }
+  ],
+  "outputs": [
+    "phone.message",
+    "phone.contact",
+    "phone.notification",
+    "phone.call",
+    "phone.device",
+    "phone.media"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 64
+  }
+}

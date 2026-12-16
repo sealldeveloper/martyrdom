@@ -1,0 +1,10 @@
+# Editor, PDF, audio and print workers
+
+Select these optional workers under Run analysis. Outputs may contain sensitive document or conversation text.
+
+- **VS Code and Codium History** recognizes `Code`, `Code - Insiders`, `Code - OSS`, `VSCodium`, `Codium`, `VSCodium - Insiders`, `Cursor` and portable `user-data` profiles, case-insensitively. Include the product folder in the source path. `User/History` index entries and snapshot files are separate records linked by `version_path`. A history entry does not prove the snapshot still exists. Backups include the resource URI and up to 64 KiB of text. Also parses workspace.json and the recently opened list in globalStorage/state.vscdb. File limit 32 MiB.
+- **PDF Revision Recovery** follows supported `/Prev` references. For each candidate, `[0,end_exclusive)` is the historical byte range; compare its SHA-256 before further use. Plain object previews and prior hashes are heuristic, not rendered pages. No object-stream expansion, decryption, or guaranteed deletion detection.
+- **Offline Audio Transcription** requires `ffmpeg` and whisper.cpp `whisper-cli` on PATH. Set `MARTYRDOM_WHISPER_MODEL` to an absolute path to a local multilingual model before launching the desktop. No automatic model download. Processes the first audio stream for approximately one hour at most. Some containers require seeking and may not decode through a pipe. Segment times are media offsets, not wall-clock times. Verify machine transcripts against the recording.
+- **Windows Print History** emits candidate strings from SHD, SPL format and text previews, candidate PDF boundaries, and PrintService Operational event 307 fields. Match numeric spool filenames to job IDs cautiously: IDs can repeat. The worker does not render print jobs.
+
+Build the four debug binaries under `techniques/{vscode-history,pdf-revision-recovery,audio-transcription,windows-print-history}`. Run `python3 scripts/test_editor_media.py` on Linux with FFmpeg. The audio test substitutes deterministic whisper-cli output; it does not test recognition accuracy.

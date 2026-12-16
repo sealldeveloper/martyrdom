@@ -105,6 +105,8 @@ mod gallery;
 mod lab;
 mod snapshots;
 mod technique_selection;
+mod sessions;
+mod evidence_links;
 type Result<T> = std::result::Result<T, String>;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -1201,6 +1203,8 @@ fn run_hex_search(
     let mut search = match ByteSearch::new(
         request.pattern.clone(),
         request.start,
+    Links(evidence_links::Request),
+    Sessions(sessions::Request),
         request.file_size,
         chunk_size,
     ) {
@@ -1316,6 +1320,8 @@ fn run_preview(
                 if media {
                     "Unable to read complete local media. Check source availability and retry."
                         .to_owned()
+    Links(evidence_links::Request, Result<evidence_links::Report>),
+    Sessions(sessions::Request, Result<sessions::Report>),
                 } else {
                     error.to_string()
                 }
@@ -1934,6 +1940,14 @@ fn run_core(
             | Command::ParseDocument(..)
             | Command::Preview(_)
             | Command::Wifi(..) => unreachable!("dedicated inspector reader"),
+                    Command::Links(r) => {
+                        let result = evidence_links::run(&analysis_core, &r);
+                        Event::Links(r, result)
+                    }
+                    Command::Sessions(r) => {
+                        let result = sessions::run(&analysis_core, &r);
+                        Event::Sessions(r, result)
+                    }
             Command::Strings(request) => Event::Strings {
                 page: core
                     .read_strings_page(
@@ -2011,7 +2025,7 @@ fn run_core(
                 };
                 Event::Favicon(ticket, favicon_view::load(&core, &request))
             }
-            request @ (Command::Gallery(_)
+            request @ (Command::Links(_) | Command::Sessions(_) | Command::Gallery(_)
             | Command::Biography(_)
             | Command::Snapshots(_)
             | Command::Lab(_)) => {
@@ -2400,6 +2414,8 @@ impl Desktop {
         let (commands, rx) = mpsc::sync_channel(64);
         document::warmup(&ctx);
         let (inspector_tx, inspector_rx) = mpsc::sync_channel(16);
+                    Command::Links(r) => Event::Links(r, Err(message.into())),
+                    Command::Sessions(r) => Event::Sessions(r, Err(message.into())),
         let (navigation_tx, navigation_rx) = mpsc::sync_channel(8);
         let (tx, events) = mpsc::channel();
         let hex_generation = Arc::new(AtomicU64::new(0));
@@ -2614,6 +2630,8 @@ impl Desktop {
             last_poll: Instant::now(),
             new_name: String::new(),
             new_number: String::new(),
+    links: evidence_links::Workspace,
+    sessions: sessions::Workspace,
             new_examiner: String::new(),
             new_description: String::new(),
         }
@@ -2950,6 +2968,8 @@ impl Desktop {
             InspectorTab::Text => "text",
             InspectorTab::Hex => "hex",
             InspectorTab::Strings => "strings",
+            links: evidence_links::Workspace::default(),
+            sessions: sessions::Workspace::default(),
             InspectorTab::Artifacts => "artifacts",
             InspectorTab::Preview => "preview",
             InspectorTab::Application => "application",
@@ -5731,6 +5751,8 @@ impl Desktop {
                             (10., 9.),
                             (12., 11.),
                             (12., 13.),
+                Event::Links(request, result) => self.links.receive(request, result),
+                Event::Sessions(request, result) => self.sessions.receive(request, result),
                         ]);
                     }
                     _ => {
@@ -5977,6 +5999,16 @@ impl Desktop {
                             });
                             let mut group = header(category, count, active);
                             if *category == "Memory explorer" { group = group.default_open(true); }
+        for (title, mode) in [("Browser downloads", evidence_links::Mode::Downloads), ("Cross-device correlation", evidence_links::Mode::Devices)] {
+            if ui.add_enabled(has_case, egui::Button::new(title)).clicked() {
+                self.links.mode = Some(mode);
+                ui.close();
+            }
+        }
+        if ui.add_enabled(has_case, egui::Button::new("Activity sessions")).clicked() {
+            self.sessions.open = true;
+            ui.close();
+        }
                             if let Some(platform) = parent {
                                 group = group.id_salt((scope, title, platform, category));
                             }
@@ -12454,6 +12486,7 @@ mod tests {
             Some(3)
         );
         assert_eq!(bounded_inspector_window(InspectorTab::Hex, Some(0)), None);
+                ("Activity sessions", &mut self.sessions.open),
         assert_eq!(bounded_inspector_window(InspectorTab::Hex, None), None);
         assert_eq!(
             bounded_inspector_window(InspectorTab::Hex, Some(100_000)),
@@ -12586,6 +12619,14 @@ mod tests {
             assert_eq!(
                 config
                     .technique_root
+        if let Some(r) = self.links.show(&ctx, self.active_case.as_deref().filter(|_| self.sources_verified && self.deletion_pending.is_none()), self.source_filter.as_deref(), &self.sources)
+            && !self.dispatch(Command::Links(r.clone())) {
+            self.links.receive(r, Err("Analysis worker unavailable".into()));
+        }
+        if let Some(r) = self.sessions.show(&ctx, self.active_case.as_deref().filter(|_| self.sources_verified && self.deletion_pending.is_none()), self.source_filter.as_deref(), &self.sources)
+            && !self.dispatch(Command::Sessions(r.clone())) {
+            self.sessions.receive(r, Err("Analysis worker unavailable".into()));
+        }
                     .as_ref()
                     .unwrap()
                     .canonicalize()

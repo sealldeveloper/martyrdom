@@ -1,0 +1,84 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.editor.history",
+  "name": "VS Code and Codium History",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": [
+    "martyrdom-vscode-history"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "pathContainsAny": [
+        "Code/User/History/",
+        "Code - Insiders/User/History/",
+        "Code - OSS/User/History/",
+        "VSCodium/User/History/",
+        "Codium/User/History/",
+        "VSCodium - Insiders/User/History/",
+        "Cursor/User/History/",
+        "user-data/User/History/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "pathContainsAny": [
+        "Code/Backups/",
+        "Code - Insiders/Backups/",
+        "Code - OSS/Backups/",
+        "VSCodium/Backups/",
+        "Codium/Backups/",
+        "VSCodium - Insiders/Backups/",
+        "Cursor/Backups/",
+        "user-data/Backups/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "pathContainsAny": [
+        "Code/User/workspaceStorage/",
+        "Code - Insiders/User/workspaceStorage/",
+        "Code - OSS/User/workspaceStorage/",
+        "VSCodium/User/workspaceStorage/",
+        "Codium/User/workspaceStorage/",
+        "VSCodium - Insiders/User/workspaceStorage/",
+        "Cursor/User/workspaceStorage/",
+        "user-data/User/workspaceStorage/"
+      ],
+      "basename": "workspace.json",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "pathContainsAny": [
+        "Code/User/globalStorage/",
+        "Code - Insiders/User/globalStorage/",
+        "Code - OSS/User/globalStorage/",
+        "VSCodium/User/globalStorage/",
+        "Codium/User/globalStorage/",
+        "VSCodium - Insiders/User/globalStorage/",
+        "Cursor/User/globalStorage/",
+        "user-data/User/globalStorage/"
+      ],
+      "basename": "state.vscdb",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    }
+  ],
+  "outputs": [
+    "editor.version",
+    "editor.snapshot",
+    "editor.backup",
+    "editor.workspace",
+    "editor.recent"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 64
+  }
+}

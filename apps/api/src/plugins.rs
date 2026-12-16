@@ -919,6 +919,116 @@ fn trusted_catalog_policy(
             "windows-defender",
             "martyrdom-windows-defender",
         ),
+        "org.martyrdom.windows.phone-link" => (
+            "Reads accessible Phone Link messages, calls, contacts, notifications and device records.",
+            false, "windows-phone-link", "martyrdom-windows-phone-link",
+        ),
+        "org.martyrdom.windows.sticky-notes" => (
+            "Reads modern and legacy Sticky Notes, including retained deletion markers.",
+            false, "windows-sticky-notes", "martyrdom-windows-sticky-notes",
+        ),
+        "org.martyrdom.docker.artifacts" => (
+            "Reads offline container metadata, image history, mounts and JSON logs.",
+            false, "docker-artifacts", "martyrdom-docker-artifacts",
+        ),
+        "org.martyrdom.windows.wsl" => (
+            "Reads WSL distribution registrations, configuration and virtual disk signatures.",
+            false, "wsl-artifacts", "martyrdom-wsl-artifacts",
+        ),
+        "org.martyrdom.bluetooth.history" => (
+            "Reads Windows, BlueZ and macOS Bluetooth device records.",
+            false, "bluetooth-history", "martyrdom-bluetooth-history",
+        ),
+        "org.martyrdom.git.history" => (
+            "Reads Git refs, reflogs and verified loose objects.",
+            false, "git-history", "martyrdom-git-history",
+        ),
+        "org.martyrdom.cloud.dropbox" => (
+            "Reads local Dropbox account, cache and accessible sync metadata.",
+            false, "dropbox-artifacts", "martyrdom-dropbox-artifacts",
+        ),
+        "org.martyrdom.torrent.artifacts" => (
+            "Parses BitTorrent metadata, info hashes and client resume records offline.",
+            false, "torrent-artifacts", "martyrdom-torrent-artifacts",
+        ),
+        "org.martyrdom.office.autorecovery" => (
+            "Inspects Office recovery and backup files for document text and metadata.",
+            false, "office-autorecovery", "martyrdom-office-autorecovery",
+        ),
+        "org.martyrdom.editor.history" => (
+            "Reads VS Code, Codium, VSCodium and Cursor local versions, backups and workspace history.",
+            false, "vscode-history", "martyrdom-vscode-history",
+        ),
+        "org.martyrdom.pdf.revisions" => (
+            "Identifies incremental PDF revisions, byte ranges and historical object changes.",
+            false, "pdf-revision-recovery", "martyrdom-pdf-revision-recovery",
+        ),
+        "org.martyrdom.audio.transcription" => (
+            "Transcribes media locally using FFmpeg, whisper-cli and a configured local model.",
+            false, "audio-transcription", "martyrdom-audio-transcription",
+        ),
+        "org.martyrdom.windows.print-history" => (
+            "Indexes spool content, shadow metadata and PrintService job events.",
+            false, "windows-print-history", "martyrdom-windows-print-history",
+        ),
+        "org.martyrdom.remote.activity" => (
+            "Reads local AnyDesk, TeamViewer and RustDesk connection and transfer log evidence.",
+            false, "remote-access-artifacts", "martyrdom-remote-access-artifacts",
+        ),
+        "org.martyrdom.windows.logfile" => (
+            "Parses intact NTFS log transactions and available filename index records.",
+            false, "ntfs-logfile", "martyrdom-ntfs-logfile",
+        ),
+        "org.martyrdom.cloud.google-drive" => (
+            "Reads DriveFS metadata, parent links and local cache references.",
+            false, "cloud-google-drive", "martyrdom-cloud-google-drive",
+        ),
+        "org.martyrdom.image.perceptual" => (
+            "Calculates 64-bit average, difference and perceptual hashes for raster images.",
+            false, "perceptual-hashing", "martyrdom-perceptual-hashing",
+        ),
+        "org.martyrdom.cloud.onedrive" => (
+            "Reads local OneDrive sync metadata, resource references and deletion records.",
+            false,
+            "cloud-onedrive",
+            "martyrdom-cloud-onedrive",
+        ),
+        "org.martyrdom.windows.notifications" => (
+            "Reads Windows notification previews, application identifiers and timestamps.",
+            false,
+            "windows-notifications",
+            "martyrdom-windows-notifications",
+        ),
+        "org.martyrdom.chat.whatsapp" => (
+            "Reads accessible WhatsApp chat, contact, call and media databases.",
+            false,
+            "whatsapp-artifacts",
+            "martyrdom-whatsapp-artifacts",
+        ),
+        "org.martyrdom.ai.history" => (
+            "Parses local ChatGPT and Claude conversation exports and Claude Code and Codex transcripts.",
+            false,
+            "ai-chat-history",
+            "martyrdom-ai-chat-history",
+        ),
+        "org.martyrdom.sqlite.recovery" => (
+            "Recovers table leaf records from committed SQLite WAL frames and intact freelist pages.",
+            false,
+            "sqlite-recovery",
+            "martyrdom-sqlite-recovery",
+        ),
+        "org.martyrdom.leveldb.recovery" => (
+            "Shows physical LevelDB value versions and deletion markers in logs and tables.",
+            false,
+            "leveldb-recovery",
+            "martyrdom-leveldb-recovery",
+        ),
+        "org.martyrdom.windows.shadow-copies" => (
+            "Reads VSS snapshots and preserved blocks in raw NTFS volume files.",
+            false,
+            "windows-shadow-copies",
+            "martyrdom-windows-shadow-copies",
+        ),
         "org.martyrdom.windows.search-index" => (
             "Extracts bounded modern Windows Search SQLite property-store metadata with schema-driven values and exact timestamps.",
             false,
@@ -1156,6 +1266,15 @@ fn valid_identifier(value: &str) -> bool {
             || !segment
                 .bytes()
                 .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
+        "org.martyrdom.remote.activity" | "org.martyrdom.cloud.google-drive"
+        | "org.martyrdom.cloud.onedrive" | "org.martyrdom.ai.history" => "Recent Activity",
+        "org.martyrdom.image.perceptual" | "org.martyrdom.audio.transcription" => "Media",
+        "org.martyrdom.office.autorecovery" | "org.martyrdom.pdf.revisions" => "File Analysis",
+        "org.martyrdom.docker.artifacts" | "org.martyrdom.bluetooth.history"
+        | "org.martyrdom.git.history" | "org.martyrdom.cloud.dropbox"
+        | "org.martyrdom.torrent.artifacts" => "Recent Activity",
+        "org.martyrdom.editor.history" => "Recent Activity",
+        "org.martyrdom.chat.whatsapp" => "Communications",
         {
             return false;
         }
@@ -1178,6 +1297,7 @@ fn validate_manifest(manifest: &TechniqueManifest) -> AppResult<()> {
         || manifest.name.len() > 160
         || manifest.version.is_empty()
         || manifest.version.len() > 64
+        "org.martyrdom.sqlite.recovery" | "org.martyrdom.leveldb.recovery" => "Carving",
         || manifest.license.is_empty()
         || manifest.executable.is_empty()
         || manifest.outputs.is_empty()
@@ -1205,6 +1325,21 @@ fn validate_manifest(manifest: &TechniqueManifest) -> AppResult<()> {
             manifest.id
         )));
     }
+        | "org.martyrdom.chat.whatsapp"
+        | "org.martyrdom.cloud.onedrive"
+        | "org.martyrdom.cloud.google-drive"
+        | "org.martyrdom.remote.activity"
+        | "org.martyrdom.image.perceptual"
+        | "org.martyrdom.docker.artifacts"
+        | "org.martyrdom.bluetooth.history"
+        | "org.martyrdom.git.history"
+        | "org.martyrdom.cloud.dropbox"
+        | "org.martyrdom.torrent.artifacts"
+        | "org.martyrdom.office.autorecovery"
+        | "org.martyrdom.editor.history"
+        | "org.martyrdom.pdf.revisions"
+        | "org.martyrdom.audio.transcription"
+        | "org.martyrdom.ai.history"
     if manifest.executable.iter().any(|argument| {
         argument.is_empty() || argument.len() > 4096 || argument.chars().any(char::is_control)
     }) {

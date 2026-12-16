@@ -8659,6 +8659,11 @@ fn normalize_artifact(
         }
         if let Some(profile) = input.metadata.get("profile_path") {
             provenance.insert("electronProfilePath".into(), profile.clone());
+        if technique.definition.manifest.id == "org.martyrdom.audio.transcription"
+            && let Some(model) = std::env::var_os("MARTYRDOM_WHISPER_MODEL")
+        {
+            command.env("MARTYRDOM_WHISPER_MODEL", model);
+        }
         }
         if let Some(app) = input.metadata.get("electron_app") {
             provenance.insert("electronApp".into(), app.clone());

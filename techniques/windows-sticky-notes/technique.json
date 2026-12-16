@@ -1,0 +1,33 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.sticky-notes",
+  "name": "Windows Sticky Notes",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": [
+    "martyrdom-windows-sticky-notes"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "plum.sqlite",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "snt",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    }
+  ],
+  "outputs": [
+    "notes.sticky",
+    "notes.history"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 64
+  }
+}

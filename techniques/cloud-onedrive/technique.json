@@ -1,0 +1,35 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.cloud.onedrive",
+  "name": "OneDrive Activity",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": [
+    "martyrdom-cloud-onedrive"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "SyncEngineDatabase.db",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "SafeDelete.db",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    }
+  ],
+  "outputs": [
+    "onedrive.file",
+    "onedrive.folder",
+    "onedrive.scope",
+    "onedrive.deletion"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 64
+  }
+}
