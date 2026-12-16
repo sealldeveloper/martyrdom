@@ -23,6 +23,7 @@ const FILEZILLA_CLIENT: &str = include_str!("../kape-targets/FileZillaClient.tka
 const MICROSOFT_TEAMS: &str = include_str!("../kape-targets/MicrosoftTeams.tkape");
 const ZOOM: &str = include_str!("../kape-targets/Zoom.tkape");
 const OPENCODE: &str = include_str!("../kape-targets/OpenCode.tkape");
+const RCLONE: &str = include_str!("../kape-targets/RcloneConf.tkape");
 const CLINE_SHA: &str = "9f07bf799b7e9f41d7f8167958c02dad2628bf561bc5841e9ed89df175f3263a";
 const MIRC_SHA: &str = "7888665f1c0b63f043339dd46d2785a724d0bceb6dd73ab0a3e524940d5cf8e4";
 const TELEGRAM_SHA: &str = "ab37126c2dc7d20d33a9b5d64158c9b268783d41e770fd4d3254d80d5ad57c27";
@@ -37,6 +38,7 @@ const FILEZILLA_CLIENT_SHA: &str = "964138d93d9dd1facd7995878826e25193fb72a75d4a
 const MICROSOFT_TEAMS_SHA: &str = "779d44c2e2af5a1679b31f213bd4cccef11fda3bb86087428d18296aba3aea5d";
 const ZOOM_SHA: &str = "ebca333d2a8ff6433c8c0654e0c484690a5edfee7d56cbf0d8c57a8bd2ebfecf";
 const OPENCODE_SHA: &str = "1549a3b2f8428e51fa32ddfd9dbe5e15c1a3a3ec4b054b083ccd3458b88566e6";
+const RCLONE_SHA: &str = "1bd2034e7807e713a692f67da96f0dff2a456f61c20126bcdff69f4a325c6ed9";
 
 #[derive(Debug)]
 enum FileScope {
@@ -280,6 +282,48 @@ fn pinned_exact_masked_rule(
     found
 }
 
+// RcloneConf has legacy, service-profile and recursive C: rules too. Only its
+// reviewed v1.56+ direct user Roaming rule can reach this worker. Pin the
+// complete definition, exact rule name and single-quoted mask, with no
+// Recursive attribute; the worker narrows the source and config grammar again.
+fn pinned_rclone_user_rule() -> Option<Root> {
+    if format!("{:x}", Sha256::digest(RCLONE.as_bytes())) != RCLONE_SHA {
+        return None;
+    }
+    let normalized = RCLONE.replace("\r\n", "\n");
+    let mut found = None;
+    for block in normalized.split("\n    -\n") {
+        let fields = block.lines().filter_map(|line| {
+            line.strip_prefix("        ").and_then(|entry| entry.split_once(": "))
+        });
+        let mut selected = false;
+        let mut path = None;
+        let mut mask = None;
+        let mut recursive = false;
+        for (key, value) in fields {
+            match key {
+                "Name" if value == "Rclone config - User config Folder - Roaming" => selected = true,
+                "Path" => path = Some(value),
+                "FileMask" => mask = Some(value),
+                "Recursive" => recursive = true,
+                _ => {}
+            }
+        }
+        if !selected {
+            continue;
+        }
+        if found.is_some()
+            || recursive
+            || mask != Some("'rclone.conf'")
+            || path != Some("C:\\Users\\%user%\\AppData\\Roaming\\rclone")
+        {
+            return None;
+        }
+        found = Some(root_from_path(path?, FileScope::DirectName("rclone.conf".into()))?);
+    }
+    found
+}
+
 // The FileZilla target's single-quoted '*.xml*' mask is broader than this
 // worker's two exact XML basenames. The manifest intersects it after this
 // direct-child KAPE rule; do not interpret the target's 'Log Files' label as
@@ -332,6 +376,7 @@ fn roots_for(technique_id: &str) -> Option<&'static [Root]> {
     static MICROSOFT_TEAMS_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     static ZOOM_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     static OPENCODE_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
+    static RCLONE_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     match technique_id {
         "org.martyrdom.chat.cline-task-history" => Some(CLINE_ROOTS.get_or_init(|| {
             pinned_rule(CLINE, CLINE_SHA, "Cline Tasks").into_iter().collect()
@@ -406,6 +451,9 @@ fn roots_for(technique_id: &str) -> Option<&'static [Root]> {
             pinned_rule(OPENCODE, OPENCODE_SHA, "OpenCode Logs")
                 .into_iter()
                 .collect()
+        })),
+        "org.martyrdom.cloud.rclone-config" => Some(RCLONE_ROOTS.get_or_init(|| {
+            pinned_rclone_user_rule().into_iter().collect()
         })),
         _ => None,
     }
@@ -626,6 +674,30 @@ mod tests {
         }
         assert!(pinned_rule(OPENCODE, CLINE_SHA, "OpenCode Logs").is_none());
         assert!(pinned_rule(OPENCODE, OPENCODE_SHA, "OpenCode File Snapshots").is_some());
+        assert_eq!(roots_for(id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn rclone_config_intersects_only_pinned_direct_user_roaming_rule() {
+        let id = "org.martyrdom.cloud.rclone-config";
+        let direct = "Users/a/AppData/Roaming/rclone/rclone.conf";
+        assert!(permits(id, direct));
+        assert!(permits(id, &format!("D:/{direct}")));
+        for bad in [
+            "ZZ:/Users/a/AppData/Roaming/rclone/rclone.conf",
+            "Users/a/AppData/Local/rclone/rclone.conf",
+            "Users/a/.config/rclone/rclone.conf",
+            "Users/a/.rclone.conf",
+            "Windows/System32/config/systemprofile/AppData/Roaming/rclone/rclone.conf",
+            "Users/a/AppData/Roaming/rclone/nested/rclone.conf",
+            "Users/a/AppData/Roaming/rclone/rclone.conf.bak",
+            "Users/a/AppData/Roaming/rclone-fake/rclone.conf",
+            "fake/Users/a/AppData/Roaming/rclone/rclone.conf",
+            "Users/a/AppData/Roaming/rclone/../rclone/rclone.conf",
+        ] {
+            assert!(!permits(id, bad), "outside reviewed direct KAPE rule: {bad}");
+        }
+        assert!(pinned_rclone_user_rule().is_some());
         assert_eq!(roots_for(id).unwrap().len(), 1);
     }
 

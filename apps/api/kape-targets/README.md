@@ -4,7 +4,7 @@
 `Megasync.tkape`, `GoogleDrive_Metadata.tkape`, `Keepass.tkape`,
 `KeepassXC.tkape`, `Syncthing.tkape`, `Skype.tkape`,
 `FileZillaClient.tkape`, `MicrosoftTeams.tkape`, `Zoom.tkape` and
-`OpenCode.tkape` are
+`OpenCode.tkape` and `RcloneConf.tkape` are
 byte-for-byte copies of their namesakes in `Targets/Apps/` at KapeFiles revision
 `454c95aa23cff83f8a568589a6207b53e3b55f8b`. They are included solely
 for read-only acquisition-root matching of indexed evidence files; no KAPE
@@ -40,8 +40,13 @@ its experimental worker independently narrows this to a direct `opencode.log`.
 The target's session database, traces, snapshots, storage and configuration
 are not inputs to this log worker. The public issue-uploaded log has not been
 proven to originate at the indexed Windows source path, and Windows runtime
-validation remains pending. Other
-subtargets and unreviewed KAPE rules are **not** parser claims.
+validation remains pending. Rclone intersects only the direct user Roaming
+`rclone.conf` rule (v1.56+); the experimental worker must independently reject
+all settings except a validated allowlisted backend type. The target's legacy,
+service-profile, portable and recursive drive rules are **not** enabled by
+this worker. Configuration presence is neither evidence of a transfer nor
+proof of a working remote. No native Windows capture or runtime validation
+exists. Other subtargets and unreviewed KAPE rules are **not** parser claims.
 
 A hit is a path-shaped candidate, not proof of the original Windows drive, a live installation, a
 complete history or any recovered content. KAPE substitutes the selected
