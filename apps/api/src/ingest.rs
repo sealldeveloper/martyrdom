@@ -6744,6 +6744,8 @@ fn standalone_primary_only_technique(id: &str) -> bool {
             | "org.martyrdom.chat.mirc-logs"
             | "org.martyrdom.chat.cline-task-history"
             | "org.martyrdom.chat.opencode-log"
+            | "org.martyrdom.cloud.rclone-config"
+            | "org.martyrdom.app.zoom-qos"
     )
 }
 
@@ -6810,7 +6812,8 @@ mod performance_policy_tests {
             "org.martyrdom.password.keepass2-config", "org.martyrdom.chat.skype-classic",
             "org.martyrdom.transfer.filezilla-client", "org.martyrdom.cloud.google-drive-sync-log",
             "org.martyrdom.cloud.megasync-logs", "org.martyrdom.chat.mirc-logs",
-            "org.martyrdom.chat.cline-task-history", "org.martyrdom.chat.opencode-log"]
+            "org.martyrdom.chat.cline-task-history", "org.martyrdom.chat.opencode-log",
+            "org.martyrdom.cloud.rclone-config", "org.martyrdom.app.zoom-qos"]
         {
             assert!(skip_ordinary_companions(id), "{id} must not receive SQLite sidecars");
         }
