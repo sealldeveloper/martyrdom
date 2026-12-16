@@ -21,6 +21,7 @@ const SYNCTHING: &str = include_str!("../kape-targets/Syncthing.tkape");
 const SKYPE: &str = include_str!("../kape-targets/Skype.tkape");
 const FILEZILLA_CLIENT: &str = include_str!("../kape-targets/FileZillaClient.tkape");
 const MICROSOFT_TEAMS: &str = include_str!("../kape-targets/MicrosoftTeams.tkape");
+const ZOOM: &str = include_str!("../kape-targets/Zoom.tkape");
 const CLINE_SHA: &str = "9f07bf799b7e9f41d7f8167958c02dad2628bf561bc5841e9ed89df175f3263a";
 const MIRC_SHA: &str = "7888665f1c0b63f043339dd46d2785a724d0bceb6dd73ab0a3e524940d5cf8e4";
 const TELEGRAM_SHA: &str = "ab37126c2dc7d20d33a9b5d64158c9b268783d41e770fd4d3254d80d5ad57c27";
@@ -33,6 +34,7 @@ const SYNCTHING_SHA: &str = "29de87d593b97305ee6113aa389913c38ebb80f044c8cec1755
 const SKYPE_SHA: &str = "aaf36fb9d50e910a3a648d52487546971f9a1ba17fc5cac33ccc695df8423e00";
 const FILEZILLA_CLIENT_SHA: &str = "964138d93d9dd1facd7995878826e25193fb72a75d4a19100d6266acf487a428";
 const MICROSOFT_TEAMS_SHA: &str = "779d44c2e2af5a1679b31f213bd4cccef11fda3bb86087428d18296aba3aea5d";
+const ZOOM_SHA: &str = "ebca333d2a8ff6433c8c0654e0c484690a5edfee7d56cbf0d8c57a8bd2ebfecf";
 
 #[derive(Debug)]
 enum FileScope {
@@ -77,6 +79,43 @@ fn pinned_rule(source: &str, hash: &str, name: &str) -> Option<Root> {
             continue;
         }
         if found.is_some() || !recursive || mask {
+            return None;
+        }
+        found = Some(root_from_path(path?, FileScope::Recursive)?);
+    }
+    found
+}
+
+// Zoom's modern logs subtarget explicitly uses FileMask: "*" plus recursive
+// collection. Do not admit XP, Documents recordings, or Outlook-plugin JSON.
+// The Zoom worker independently narrows this root to exact tpstat JSONL names.
+fn pinned_recursive_star_rule(source: &str, hash: &str, name: &str) -> Option<Root> {
+    if format!("{:x}", Sha256::digest(source.as_bytes())) != hash {
+        return None;
+    }
+    let normalized = source.replace("\r\n", "\n");
+    let mut found = None;
+    for block in normalized.split("\n    -\n") {
+        let fields = block.lines().filter_map(|line| {
+            line.strip_prefix("        ").and_then(|entry| entry.split_once(": "))
+        });
+        let mut selected = false;
+        let mut path = None;
+        let mut mask = None;
+        let mut recursive = None;
+        for (key, value) in fields {
+            match key {
+                "Name" if value == name => selected = true,
+                "Path" => path = Some(value),
+                "FileMask" => mask = Some(value),
+                "Recursive" => recursive = Some(value),
+                _ => {}
+            }
+        }
+        if !selected {
+            continue;
+        }
+        if found.is_some() || recursive != Some("true") || mask != Some("\"*\"") {
             return None;
         }
         found = Some(root_from_path(path?, FileScope::Recursive)?);
@@ -289,6 +328,7 @@ fn roots_for(technique_id: &str) -> Option<&'static [Root]> {
     static SKYPE_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     static FILEZILLA_CLIENT_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     static MICROSOFT_TEAMS_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
+    static ZOOM_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     match technique_id {
         "org.martyrdom.chat.cline-task-history" => Some(CLINE_ROOTS.get_or_init(|| {
             pinned_rule(CLINE, CLINE_SHA, "Cline Tasks").into_iter().collect()
@@ -353,6 +393,11 @@ fn roots_for(technique_id: &str) -> Option<&'static [Root]> {
             )
             .into_iter()
             .collect()
+        })),
+        "org.martyrdom.app.zoom-qos" => Some(ZOOM_ROOTS.get_or_init(|| {
+            pinned_recursive_star_rule(ZOOM, ZOOM_SHA, "Zoom client logs")
+                .into_iter()
+                .collect()
         })),
         _ => None,
     }
@@ -532,6 +577,21 @@ mod tests {
         assert!(!permits(id, "Users/a/AppData/Local/Packages/Microsoft.SkypeApp_x/LocalState/profile/main.db"));
         assert!(!permits(id, "Users/a/AppData/Roaming/Skype-copy/profile/main.db"));
         assert!(pinned_exact_masked_rule(SKYPE, CLINE_SHA, "main.db Win7+", "main.db", true).is_none());
+        assert_eq!(roots_for(id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn zoom_qos_only_uses_modern_recursive_logs_root() {
+        let id = "org.martyrdom.app.zoom-qos";
+        assert!(permits(id, "Users/a/AppData/Roaming/Zoom/logs/tpstat/tp_stat_123_0.log"));
+        assert!(permits(id, "F:/Users/a/AppData/Roaming/Zoom/logs/tpstat/tp_stat_123_1.log"));
+        // This is an acquisition-root test: the worker must further check the
+        // exact tpstat source filename and contents before emitting artifacts.
+        assert!(permits(id, "Users/a/AppData/Roaming/Zoom/logs/other.log"));
+        assert!(!permits(id, "Users/a/Documents/Zoom/tpstat/tp_stat_123_0.log"));
+        assert!(!permits(id, "Documents and Settings/a/Application Data/Zoom/tpstat/tp_stat_123_0.log"));
+        assert!(!permits(id, "Users/a/AppData/Roaming/Zoom Plugin/tpstat/tp_stat_123_0.log"));
+        assert!(!permits(id, "Users/a/AppData/Roaming/Zoom-fake/logs/tpstat/tp_stat_123_0.log"));
         assert_eq!(roots_for(id).unwrap().len(), 1);
     }
 

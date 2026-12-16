@@ -3,7 +3,7 @@
 `Cline.tkape`, `mIRC.tkape`, `Telegram.tkape`, `OneDrive_Metadata.tkape`,
 `Megasync.tkape`, `GoogleDrive_Metadata.tkape`, `Keepass.tkape`,
 `KeepassXC.tkape`, `Syncthing.tkape`, `Skype.tkape`,
-`FileZillaClient.tkape` and `MicrosoftTeams.tkape` are
+`FileZillaClient.tkape`, `MicrosoftTeams.tkape` and `Zoom.tkape` are
 byte-for-byte copies of their namesakes in `Targets/Apps/` at KapeFiles revision
 `454c95aa23cff83f8a568589a6207b53e3b55f8b`. They are included solely
 for read-only acquisition-root matching of indexed evidence files; no KAPE
@@ -28,8 +28,13 @@ legacy-message parser inputs. FileZilla Client intersects its direct
 basenames; the separate SQLite3 rule and XML backups are not parsed. Classic
 Teams intersects only the direct `desktop-config.json` mask under the user
 Roaming `Microsoft/Teams/` root with its settings worker; modern Store logs,
-Chromium caches and IndexedDB are not parsed by this worker. Other subtargets
-and unreviewed KAPE rules are **not** parser claims.
+Chromium caches and IndexedDB are not parsed by this worker. Zoom's modern
+recursive Roaming `Zoom/logs` target explicitly has `FileMask: "*"`; the
+experimental QoS worker independently narrows it to `logs/tpstat/tp_stat_*.log`
+with a strict numeric filename. Recordings, XP logs, Outlook-plugin JSON and
+arbitrary log files are not parsed by that worker. No complete verified Zoom
+client-authored QoS fixture or Windows runtime validation exists. Other
+subtargets and unreviewed KAPE rules are **not** parser claims.
 
 A hit is a path-shaped candidate, not proof of the original Windows drive, a live installation, a
 complete history or any recovered content. KAPE substitutes the selected
