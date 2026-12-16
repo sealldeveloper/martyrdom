@@ -6742,6 +6742,7 @@ fn standalone_primary_only_technique(id: &str) -> bool {
             | "org.martyrdom.cloud.google-drive-sync-log"
             | "org.martyrdom.cloud.megasync-logs"
             | "org.martyrdom.chat.mirc-logs"
+            | "org.martyrdom.chat.cline-task-history"
     )
 }
 
@@ -6807,7 +6808,8 @@ mod performance_policy_tests {
             "org.martyrdom.cloud.syncthing-config", "org.martyrdom.password.keepassxc-state",
             "org.martyrdom.password.keepass2-config", "org.martyrdom.chat.skype-classic",
             "org.martyrdom.transfer.filezilla-client", "org.martyrdom.cloud.google-drive-sync-log",
-            "org.martyrdom.cloud.megasync-logs", "org.martyrdom.chat.mirc-logs"]
+            "org.martyrdom.cloud.megasync-logs", "org.martyrdom.chat.mirc-logs",
+            "org.martyrdom.chat.cline-task-history"]
         {
             assert!(skip_ordinary_companions(id), "{id} must not receive SQLite sidecars");
         }
@@ -11664,6 +11666,7 @@ mod tests {
             ("org.martyrdom.cloud.google-drive-sync-log", "Users/a/AppData/Local/Google/Drive/user_default/sync_log.log"),
             ("org.martyrdom.cloud.megasync-logs", "Users/a/AppData/Local/Mega Limited/MEGAsync/logs/MEGAsync.log"),
             ("org.martyrdom.chat.mirc-logs", "Users/a/AppData/Roaming/mIRC/logs/#channel.log"),
+            ("org.martyrdom.chat.cline-task-history", "Users/a/AppData/Roaming/Code/User/globalStorage/saoudrizwan.claude-dev/tasks/12345/api_conversation_history.json"),
         ].into_iter().enumerate() {
             let primary = evidence.join(relative);
             fs::create_dir_all(primary.parent().unwrap()).unwrap();
