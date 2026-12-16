@@ -1,0 +1,15 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.chat.cline-task-history",
+  "name": "Cline VS Code task-history message structure (limited)",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-cline-task-history"],
+  "mode": "file",
+  "selectors": [
+    {"basename":"api_conversation_history.json","pathContains":"/AppData/Roaming/Code/User/globalStorage/saoudrizwan.claude-dev/tasks/","caseSensitive":false,"maximumBytes":8388608}
+  ],
+  "outputs": ["chat.cline_message_structure"],
+  "network": false,
+  "limits": {"memoryMb":512,"timeoutSeconds":120,"maxOutputMb":2}
+}
