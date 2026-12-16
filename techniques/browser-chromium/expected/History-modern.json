@@ -1,0 +1,33 @@
+{
+  "artifact_counts": {
+    "web.history": 1,
+    "web.search": 1,
+    "web.download": 1
+  },
+  "history": {
+    "timestamp": "2024-01-02T03:04:05.123456Z",
+    "url": "https://example.test/search?q=forensics",
+    "title": "Example Search",
+    "raw_visit_time": "13348638245123456",
+    "table": "visits",
+    "rowid": 42,
+    "schema_version": 142
+  },
+  "search": {
+    "term": "forensic browser history",
+    "url": "https://example.test/search?q=forensics",
+    "raw_visit_time": "13348638245123456",
+    "table": "keyword_search_terms"
+  },
+  "download": {
+    "timestamp": "2024-01-02T03:04:05.123456Z",
+    "download_id": 7,
+    "target_path": "/home/examiner/Downloads/example.bin",
+    "url_chain": [
+      "https://redirect.test/file",
+      "https://cdn.example.test/example.bin"
+    ],
+    "table": "downloads",
+    "rowid": 7
+  }
+}

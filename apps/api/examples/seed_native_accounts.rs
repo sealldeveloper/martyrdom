@@ -289,20 +289,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         updated_at: DATE.into(),
         data_source_count: 2,
     })?;
-    state
-        .control
-        .create_source(&source(
-            ALICE_SOURCE,
-            "Alice fixture source",
-            include_secret_uat,
-        ))?;
-    state
-        .control
-        .create_source(&source(
-            BOB_SOURCE,
-            "Bob fixture source",
-            include_secret_uat,
-        ))?;
+    state.control.create_source(&source(
+        ALICE_SOURCE,
+        "Alice fixture source",
+        include_secret_uat,
+    ))?;
+    state.control.create_source(&source(
+        BOB_SOURCE,
+        "Bob fixture source",
+        include_secret_uat,
+    ))?;
     state.analytics.append_file_batch(&FileBatch {
         case_id: CASE.into(),
         source_id: ALICE_SOURCE.into(),

@@ -14,8 +14,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     Artifact, ArtifactSink, InputMessage, ParseConfig, ParseStats, PluginError, Warning,
-    model::provenance,
-    time::timeline_timestamp,
+    model::provenance, time::timeline_timestamp,
 };
 
 const SQLITE_HEADER: &[u8; 16] = b"SQLite format 3\0";
@@ -58,13 +57,8 @@ pub fn parse(
     let temporary = tempfile::Builder::new()
         .prefix("martyrdom-activities-")
         .tempdir()?;
-    let copied_path = prepare_read_only_copy(
-        input,
-        temporary.path(),
-        config,
-        cancelled.clone(),
-        stats,
-    )?;
+    let copied_path =
+        prepare_read_only_copy(input, temporary.path(), config, cancelled.clone(), stats)?;
 
     let mut connection = Connection::open_with_flags(
         &copied_path,
@@ -228,9 +222,7 @@ fn activity_tables(connection: &Connection) -> Result<Vec<String>, PluginError> 
     let mut selected = Vec::new();
     for name in names {
         let name = name.map_err(|error| PluginError::Sqlite(error.to_string()))?;
-        if name.eq_ignore_ascii_case("Activity")
-            || name.eq_ignore_ascii_case("ActivityOperation")
-        {
+        if name.eq_ignore_ascii_case("Activity") || name.eq_ignore_ascii_case("ActivityOperation") {
             selected.push(name);
         }
     }
@@ -271,7 +263,9 @@ fn parse_table(
         return Ok(());
     }
 
-    let has_payload = available.iter().any(|name| name.eq_ignore_ascii_case("Payload"));
+    let has_payload = available
+        .iter()
+        .any(|name| name.eq_ignore_ascii_case("Payload"));
     let has_clipboard = available
         .iter()
         .any(|name| name.eq_ignore_ascii_case("ClipboardPayload"));
@@ -281,9 +275,7 @@ fn parse_table(
         expressions.push("length(\"Payload\") AS \"__pm_payload_bytes\"".into());
     }
     if has_clipboard {
-        expressions.push(
-            "length(\"ClipboardPayload\") AS \"__pm_clipboard_payload_bytes\"".into(),
-        );
+        expressions.push("length(\"ClipboardPayload\") AS \"__pm_clipboard_payload_bytes\"".into());
     }
     let limit = config.max_records.saturating_add(1);
     let sql = format!(
@@ -371,8 +363,18 @@ fn activity_artifact(
     }
 
     copy_scalar(&mut attributes, values, "AppActivityId", "activity_id");
-    copy_identifier(&mut attributes, values, "ParentActivityId", "parent_activity_id");
-    copy_identifier(&mut attributes, values, "GroupAppActivityId", "group_activity_id");
+    copy_identifier(
+        &mut attributes,
+        values,
+        "ParentActivityId",
+        "parent_activity_id",
+    );
+    copy_identifier(
+        &mut attributes,
+        values,
+        "GroupAppActivityId",
+        "group_activity_id",
+    );
     copy_scalar(&mut attributes, values, "ActivityType", "activity_type");
     copy_scalar(&mut attributes, values, "ActivityStatus", "activity_status");
     copy_scalar(&mut attributes, values, "OperationType", "operation_type");
@@ -383,9 +385,19 @@ fn activity_artifact(
     copy_scalar(&mut attributes, values, "MatchId", "match_id");
     copy_scalar(&mut attributes, values, "Priority", "priority");
     copy_scalar(&mut attributes, values, "IsLocalOnly", "is_local_only");
-    copy_scalar(&mut attributes, values, "PlatformDeviceId", "platform_device_id");
+    copy_scalar(
+        &mut attributes,
+        values,
+        "PlatformDeviceId",
+        "platform_device_id",
+    );
     copy_scalar(&mut attributes, values, "EnterpriseId", "enterprise_id");
-    copy_scalar(&mut attributes, values, "__pm_payload_bytes", "payload_bytes");
+    copy_scalar(
+        &mut attributes,
+        values,
+        "__pm_payload_bytes",
+        "payload_bytes",
+    );
     copy_scalar(
         &mut attributes,
         values,
@@ -414,7 +426,10 @@ fn activity_artifact(
         if top_timestamp.is_none() && matches!(role, "modified" | "started") {
             top_timestamp = evidence.normalized_utc.clone();
         }
-        timestamps.insert(role.into(), serde_json::to_value(&evidence).unwrap_or(Value::Null));
+        timestamps.insert(
+            role.into(),
+            serde_json::to_value(&evidence).unwrap_or(Value::Null),
+        );
     }
     attributes.insert("timestamps".into(), Value::Object(timestamps));
     attributes.insert("execution_inference".into(), json!(false));
@@ -583,10 +598,9 @@ fn user_sid(input: &InputMessage) -> Option<String> {
 
 fn looks_like_sid(value: &str) -> bool {
     value.starts_with("S-1-")
-        && value
-            .split('-')
-            .skip(2)
-            .all(|part| !part.is_empty() && part.chars().all(|character| character.is_ascii_digit()))
+        && value.split('-').skip(2).all(|part| {
+            !part.is_empty() && part.chars().all(|character| character.is_ascii_digit())
+        })
 }
 
 fn guid_string(bytes: &[u8]) -> String {

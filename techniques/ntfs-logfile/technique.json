@@ -1,0 +1,27 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.logfile",
+  "name": "NTFS $LogFile",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": [
+    "martyrdom-ntfs-logfile"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "$LogFile",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    }
+  ],
+  "outputs": [
+    "fs.log_transaction"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 64
+  }
+}

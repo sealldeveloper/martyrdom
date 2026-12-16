@@ -137,12 +137,13 @@ pub fn parse_input(
         if read == 0 {
             break;
         }
-        let next = (bytes.len() as u64)
-            .checked_add(read as u64)
-            .ok_or(PluginError::InputTooLarge {
-                actual: u64::MAX,
-                limit: config.max_input_bytes,
-            })?;
+        let next =
+            (bytes.len() as u64)
+                .checked_add(read as u64)
+                .ok_or(PluginError::InputTooLarge {
+                    actual: u64::MAX,
+                    limit: config.max_input_bytes,
+                })?;
         if next > config.max_input_bytes {
             return Err(PluginError::InputTooLarge {
                 actual: next,
@@ -165,7 +166,10 @@ pub fn parse_input(
     attributes.insert("evidenceKind".into(), json!("mark-of-the-web"));
     attributes.insert("platform".into(), json!("windows"));
     attributes.insert("streamName".into(), json!("Zone.Identifier"));
-    attributes.insert("streamRepresentation".into(), json!(identity.representation));
+    attributes.insert(
+        "streamRepresentation".into(),
+        json!(identity.representation),
+    );
     attributes.insert("encoding".into(), json!(parsed.encoding.name()));
     attributes.insert("networkAccessed".into(), json!(false));
 
@@ -288,7 +292,12 @@ pub fn parse_input(
 fn identify_input(input: &InputMessage) -> Result<InputIdentity, PluginError> {
     let explicit_source = metadata_string(
         &input.metadata,
-        &["stream_source_path", "streamSourcePath", "source_path", "sourcePath"],
+        &[
+            "stream_source_path",
+            "streamSourcePath",
+            "source_path",
+            "sourcePath",
+        ],
     );
     let source = explicit_source
         .map(ToOwned::to_owned)
@@ -498,7 +507,9 @@ fn detect_encoding(bytes: &[u8]) -> (TextEncoding, usize) {
     let pairs = sample.len() / 2;
     if pairs >= 4 {
         let zero_even = (0..pairs).filter(|index| sample[index * 2] == 0).count();
-        let zero_odd = (0..pairs).filter(|index| sample[index * 2 + 1] == 0).count();
+        let zero_odd = (0..pairs)
+            .filter(|index| sample[index * 2 + 1] == 0)
+            .count();
         if zero_odd * 2 >= pairs && zero_even * 4 < pairs {
             return (TextEncoding::Utf16Le, 0);
         }
@@ -621,12 +632,7 @@ fn parse_assignment(
         }
     }
     let value = decode_range(bytes, encoding, value_start, value_end - value_start)?;
-    Ok(Some((
-        key,
-        value,
-        value_start,
-        value_end - value_start,
-    )))
+    Ok(Some((key, value, value_start, value_end - value_start)))
 }
 
 fn decode_range(
@@ -903,7 +909,11 @@ fn safe_url_summary(value: &str) -> Value {
         if let Some(port) = url.port() {
             object.insert("port".into(), json!(port));
         }
-        let mut origin = format!("{}://{}", url.scheme().to_ascii_lowercase(), host.to_ascii_lowercase());
+        let mut origin = format!(
+            "{}://{}",
+            url.scheme().to_ascii_lowercase(),
+            host.to_ascii_lowercase()
+        );
         if let Some(port) = url.port() {
             origin.push(':');
             origin.push_str(&port.to_string());
@@ -923,7 +933,10 @@ fn safe_url_summary(value: &str) -> Value {
     } else {
         object.insert(
             "safeDisplay".into(),
-            json!(format!("{}:[resource-redacted]", url.scheme().to_ascii_lowercase())),
+            json!(format!(
+                "{}:[resource-redacted]",
+                url.scheme().to_ascii_lowercase()
+            )),
         );
     }
     Value::Object(object)
@@ -970,8 +983,14 @@ fn extract_timestamps(metadata: &Map<String, Value>) -> (Map<String, Value>, Opt
     for (name, aliases) in [
         ("downloaded", &["download_time", "downloadTime"][..]),
         ("created", &["source_created_time", "sourceCreatedTime"][..]),
-        ("modified", &["source_modified_time", "sourceModifiedTime"][..]),
-        ("accessed", &["source_accessed_time", "sourceAccessedTime"][..]),
+        (
+            "modified",
+            &["source_modified_time", "sourceModifiedTime"][..],
+        ),
+        (
+            "accessed",
+            &["source_accessed_time", "sourceAccessedTime"][..],
+        ),
         ("changed", &["source_changed_time", "sourceChangedTime"][..]),
     ] {
         if output.contains_key(name) {
@@ -997,34 +1016,40 @@ fn extract_timestamps(metadata: &Map<String, Value>) -> (Map<String, Value>, Opt
 
 fn canonical_timestamp(value: &Value, metadata_key: &str) -> Option<Value> {
     let mut result = Map::new();
-    let (raw, normalized, epoch, unit, precision, timezone) = if let Some(object) = value.as_object() {
-        let raw = object.get("raw").and_then(raw_scalar_string);
-        let normalized = object
-            .get("normalizedUtc")
-            .or_else(|| object.get("normalized_utc"))
-            .and_then(Value::as_str)
-            .and_then(normalize_rfc3339);
-        let epoch = object.get("epoch").and_then(Value::as_str).map(ToOwned::to_owned);
-        let unit = object.get("unit").and_then(Value::as_str).map(ToOwned::to_owned);
-        let precision = object
-            .get("precision")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned);
-        let timezone = object
-            .get("timezone")
-            .and_then(Value::as_str)
-            .map(ToOwned::to_owned);
-        let calculated = normalized.or_else(|| {
-            raw.as_deref().and_then(|raw| {
-                normalize_epoch(raw, epoch.as_deref(), unit.as_deref())
-            })
-        });
-        (raw, calculated, epoch, unit, precision, timezone)
-    } else {
-        let raw = raw_scalar_string(value)?;
-        let normalized = normalize_rfc3339(&raw);
-        (Some(raw), normalized, None, None, None, None)
-    };
+    let (raw, normalized, epoch, unit, precision, timezone) =
+        if let Some(object) = value.as_object() {
+            let raw = object.get("raw").and_then(raw_scalar_string);
+            let normalized = object
+                .get("normalizedUtc")
+                .or_else(|| object.get("normalized_utc"))
+                .and_then(Value::as_str)
+                .and_then(normalize_rfc3339);
+            let epoch = object
+                .get("epoch")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let unit = object
+                .get("unit")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let precision = object
+                .get("precision")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let timezone = object
+                .get("timezone")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned);
+            let calculated = normalized.or_else(|| {
+                raw.as_deref()
+                    .and_then(|raw| normalize_epoch(raw, epoch.as_deref(), unit.as_deref()))
+            });
+            (raw, calculated, epoch, unit, precision, timezone)
+        } else {
+            let raw = raw_scalar_string(value)?;
+            let normalized = normalize_rfc3339(&raw);
+            (Some(raw), normalized, None, None, None, None)
+        };
     if raw.is_none() && normalized.is_none() {
         return None;
     }
@@ -1076,8 +1101,14 @@ fn normalize_epoch(raw: &str, epoch: Option<&str>, unit: Option<&str>) -> Option
         }
         ("unix", "seconds") => (value, 0),
         ("unix", "milliseconds") => (value.div_euclid(1_000), value.rem_euclid(1_000) * 1_000_000),
-        ("unix", "microseconds") => (value.div_euclid(1_000_000), value.rem_euclid(1_000_000) * 1_000),
-        ("unix", "nanoseconds") => (value.div_euclid(1_000_000_000), value.rem_euclid(1_000_000_000)),
+        ("unix", "microseconds") => (
+            value.div_euclid(1_000_000),
+            value.rem_euclid(1_000_000) * 1_000,
+        ),
+        ("unix", "nanoseconds") => (
+            value.div_euclid(1_000_000_000),
+            value.rem_euclid(1_000_000_000),
+        ),
         _ => return None,
     };
     let seconds = i64::try_from(seconds).ok()?;

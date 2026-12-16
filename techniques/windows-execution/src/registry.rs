@@ -1,7 +1,4 @@
-use std::{
-    collections::BTreeMap,
-    sync::atomic::AtomicBool,
-};
+use std::{collections::BTreeMap, sync::atomic::AtomicBool};
 
 use notatin::{
     cell_key_node::CellKeyNode, cell_value::CellValue, parser::ParserIterator,
@@ -10,7 +7,9 @@ use notatin::{
 use serde_json::{Map, Value, json};
 
 use crate::{
-    model::{Artifact, InputMessage, ParseConfig, ParseStats, PluginError, provenance, source_name},
+    model::{
+        Artifact, InputMessage, ParseConfig, ParseStats, PluginError, provenance, source_name,
+    },
     parser::{ArtifactSink, check_cancelled, emit_artifact, emit_warning},
     time::{filetime_json, filetime_to_rfc3339},
 };
@@ -143,7 +142,10 @@ pub fn parse_registry_hive(
             }
             "system" => {
                 if is_select_key(&snapshot.lower_path) {
-                    selected_control_set = snapshot.value("current").and_then(cell_u64).map(|v| v as u32);
+                    selected_control_set = snapshot
+                        .value("current")
+                        .and_then(cell_u64)
+                        .map(|v| v as u32);
                 }
                 if is_relevant_system_key(&snapshot.lower_path) {
                     system_keys.push(snapshot);
@@ -209,7 +211,9 @@ fn parse_amcache_key(
 ) -> Result<(), PluginError> {
     // Pretty paths may omit the hive root. Match one exact record shape only.
     let path = key.lower_path.rsplit_once(r"\root\").map_or(
-        key.lower_path.strip_prefix(r"root\").unwrap_or(&key.lower_path),
+        key.lower_path
+            .strip_prefix(r"root\")
+            .unwrap_or(&key.lower_path),
         |(_, tail)| tail,
     );
     let mut parts = path.split('\\');
@@ -249,11 +253,7 @@ fn parse_amcache_key(
             ("6", "size"),
         ]
     } else if kind == "amcache_program_legacy" {
-        &[
-            ("0", "name"),
-            ("1", "version"),
-            ("2", "publisher"),
-        ]
+        &[("0", "name"), ("1", "version"), ("2", "publisher")]
     } else if kind == "amcache_inventory_application" {
         &[
             ("Name", "name"),
@@ -305,7 +305,10 @@ fn parse_amcache_key(
                 }
                 primary.get_or_insert(value);
                 attributes.insert((*role).into(), content);
-                fields.insert((*role).into(), reg_source("Amcache.hve", key, Some(value), None));
+                fields.insert(
+                    (*role).into(),
+                    reg_source("Amcache.hve", key, Some(value), None),
+                );
             }
         }
     }
@@ -448,8 +451,14 @@ fn parse_appcompat_key(
         attributes.insert("hive".into(), Value::String("SYSTEM".into()));
         attributes.insert("registry_key".into(), Value::String(key.path.clone()));
         attributes.insert("registry_value".into(), Value::String(value.name.clone()));
-        attributes.insert("cache_blob_offset".into(), json!(record.blob_offset.to_string()));
-        attributes.insert("cache_entry_length".into(), json!(record.blob_length.to_string()));
+        attributes.insert(
+            "cache_blob_offset".into(),
+            json!(record.blob_offset.to_string()),
+        );
+        attributes.insert(
+            "cache_entry_length".into(),
+            json!(record.blob_length.to_string()),
+        );
         if let Some(flags) = record.insert_flags {
             attributes.insert("insert_flags_raw".into(), json!(flags));
         }
@@ -481,7 +490,8 @@ fn parse_appcompat_key(
                 "cached_file_modified":reg_source("SYSTEM",key,Some(value),Some(record.blob_offset))
             }),
         );
-        let mut prov = registry_provenance(input, "SYSTEM", key, Some(value), "appcompatcache-10ts");
+        let mut prov =
+            registry_provenance(input, "SYSTEM", key, Some(value), "appcompatcache-10ts");
         prov.byte_length = Some(value.length);
         emit_artifact(
             Artifact {
@@ -584,7 +594,10 @@ fn parse_service(
     }
 
     let mut attributes = base_attributes("os.service", "windows_service", "high", false);
-    attributes.insert("configuration_kind".into(), Value::String("persistence".into()));
+    attributes.insert(
+        "configuration_kind".into(),
+        Value::String("persistence".into()),
+    );
     attributes.insert("service_name".into(), Value::String(service_name.into()));
     attributes.insert("control_set".into(), json!(control_set));
     attributes.insert("hive".into(), Value::String("SYSTEM".into()));
@@ -620,7 +633,10 @@ fn parse_service(
         }
     }
     if let Some(start) = root.value("start").and_then(cell_u64) {
-        attributes.insert("start_type".into(), Value::String(service_start_type(start).into()));
+        attributes.insert(
+            "start_type".into(),
+            Value::String(service_start_type(start).into()),
+        );
         attributes.insert("enabled".into(), Value::Bool(start != 4));
     }
     if let Some(kind) = root.value("type").and_then(cell_u64) {
@@ -635,10 +651,7 @@ fn parse_service(
             );
         }
     }
-    let timestamp = filetime_json(
-        root.last_write_raw,
-        reg_source("SYSTEM", root, None, None),
-    );
+    let timestamp = filetime_json(root.last_write_raw, reg_source("SYSTEM", root, None, None));
     attributes.insert(
         "timestamps".into(),
         json!({"registry_key_last_write":timestamp}),
@@ -696,8 +709,21 @@ fn parse_run_key(
                 continue;
             }
             let mut attributes = base_attributes("os.autorun_entry", run_kind, "high", false);
-            attributes.insert("configuration_kind".into(), Value::String("persistence".into()));
-            attributes.insert("autorun_scope".into(), Value::String(if hive == "ntuser.dat" { "user" } else { "machine" }.into()));
+            attributes.insert(
+                "configuration_kind".into(),
+                Value::String("persistence".into()),
+            );
+            attributes.insert(
+                "autorun_scope".into(),
+                Value::String(
+                    if hive == "ntuser.dat" {
+                        "user"
+                    } else {
+                        "machine"
+                    }
+                    .into(),
+                ),
+            );
             attributes.insert("entry_name".into(), Value::String(value.name.clone()));
             attributes.insert("command".into(), Value::String(command));
             attributes.insert("hive".into(), Value::String(display_hive(hive).into()));
@@ -718,7 +744,8 @@ fn parse_run_key(
                 "field_provenance".into(),
                 json!({"command":reg_source(display_hive(hive),key,Some(value),None)}),
             );
-            let mut prov = registry_provenance(input, display_hive(hive), key, Some(value), "run-key/v1");
+            let mut prov =
+                registry_provenance(input, display_hive(hive), key, Some(value), "run-key/v1");
             prov.byte_length = Some(value.length);
             emit_artifact(
                 Artifact {
@@ -750,9 +777,7 @@ fn parse_mru_key(
         return Ok(());
     };
     for value in &key.values {
-        if value.name.is_empty()
-            || matches!(value.lower_name.as_str(), "mrulist" | "mrulistex")
-        {
+        if value.name.is_empty() || matches!(value.lower_name.as_str(), "mrulist" | "mrulistex") {
             continue;
         }
         for (index, raw_item) in cell_strings(&value.content, config.max_text_bytes)
@@ -785,7 +810,13 @@ fn parse_mru_key(
                 "field_provenance".into(),
                 json!({"item":reg_source(display_hive(hive),key,Some(value),None)}),
             );
-            let mut prov = registry_provenance(input, display_hive(hive), key, Some(value), "application-mru/v1");
+            let mut prov = registry_provenance(
+                input,
+                display_hive(hive),
+                key,
+                Some(value),
+                "application-mru/v1",
+            );
             prov.byte_length = Some(value.length);
             emit_artifact(
                 Artifact {
@@ -907,9 +938,7 @@ fn classify_mru_key(path: &str) -> Option<(&'static str, &'static str)> {
     if path.ends_with(r"software\microsoft\mediaplayer\player\recenturllist") {
         return Some(("windows_media_player", "media_player_recent_url"));
     }
-    if path.ends_with(r"software\7-zip\fm")
-        || path.ends_with(r"software\7-zip\compression")
-    {
+    if path.ends_with(r"software\7-zip\fm") || path.ends_with(r"software\7-zip\compression") {
         return Some(("7-zip", "7zip_history"));
     }
     if path.ends_with(r"software\winrar\archistory")
@@ -1110,11 +1139,7 @@ fn parse_modern_shimcache(data: &[u8], max_text_bytes: usize) -> Vec<ShimcacheRe
             cursor = offset + 4;
             continue;
         };
-        if path_len == 0
-            || path_len > max_text_bytes
-            || path_len % 2 != 0
-            || path_end + 12 > end
-        {
+        if path_len == 0 || path_len > max_text_bytes || path_len % 2 != 0 || path_end + 12 > end {
             cursor = offset + 4;
             continue;
         }
@@ -1147,7 +1172,9 @@ fn parse_modern_shimcache(data: &[u8], max_text_bytes: usize) -> Vec<ShimcacheRe
 fn looks_like_windows_path(value: &str) -> bool {
     let value = value.trim();
     value.contains('\\')
-        && value.chars().any(|character| character.is_ascii_alphanumeric())
+        && value
+            .chars()
+            .any(|character| character.is_ascii_alphanumeric())
         && !value.chars().any(|character| character == '\u{fffd}')
 }
 
@@ -1195,7 +1222,10 @@ fn add_profile_context(input: &InputMessage, attributes: &mut Map<String, Value>
             .iter()
             .position(|component| component.eq_ignore_ascii_case(marker))
         {
-            if let Some(profile) = components.get(position + 1).filter(|value| !value.is_empty()) {
+            if let Some(profile) = components
+                .get(position + 1)
+                .filter(|value| !value.is_empty())
+            {
                 attributes.insert("profile_name".into(), Value::String((*profile).into()));
                 attributes.insert(
                     "profile_root".into(),
@@ -1208,7 +1238,9 @@ fn add_profile_context(input: &InputMessage, attributes: &mut Map<String, Value>
 
 fn cell_json(value: &CellValue, max: usize) -> Option<Value> {
     match value {
-        CellValue::String(value) => Some(Value::String(truncate(value.trim_end_matches('\0'), max))),
+        CellValue::String(value) => {
+            Some(Value::String(truncate(value.trim_end_matches('\0'), max)))
+        }
         CellValue::MultiString(values) => {
             let mut remaining = max;
             let mut output = Vec::new();
@@ -1268,7 +1300,13 @@ fn cell_length(value: &CellValue) -> u64 {
         CellValue::String(value) => value.encode_utf16().count().saturating_mul(2) as u64,
         CellValue::MultiString(values) => values
             .iter()
-            .map(|value| value.encode_utf16().count().saturating_add(1).saturating_mul(2))
+            .map(|value| {
+                value
+                    .encode_utf16()
+                    .count()
+                    .saturating_add(1)
+                    .saturating_mul(2)
+            })
             .sum::<usize>() as u64,
         CellValue::Binary(value) => value.len() as u64,
         CellValue::U32(_) | CellValue::I32(_) => 4,
@@ -1319,15 +1357,21 @@ fn truncate(value: &str, max: usize) -> String {
 }
 
 fn le_u16(data: &[u8], offset: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(data.get(offset..offset + 2)?.try_into().ok()?))
+    Some(u16::from_le_bytes(
+        data.get(offset..offset + 2)?.try_into().ok()?,
+    ))
 }
 
 fn le_u32(data: &[u8], offset: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(data.get(offset..offset + 4)?.try_into().ok()?))
+    Some(u32::from_le_bytes(
+        data.get(offset..offset + 4)?.try_into().ok()?,
+    ))
 }
 
 fn le_u64(data: &[u8], offset: usize) -> Option<u64> {
-    Some(u64::from_le_bytes(data.get(offset..offset + 8)?.try_into().ok()?))
+    Some(u64::from_le_bytes(
+        data.get(offset..offset + 8)?.try_into().ok()?,
+    ))
 }
 
 fn is_backup_path(source: &str) -> bool {
@@ -1346,7 +1390,8 @@ mod tests {
         use super::*;
         let input: InputMessage = serde_json::from_value(json!({
             "input_id":"test", "staged_path":"Amcache.hve"
-        })).unwrap();
+        }))
+        .unwrap();
         for (path, field, source) in [
             (r"InventoryApplicationFile\id", "path", "LongPath"),
             (r"Root\InventoryApplication\id", "name", "Name"),
@@ -1355,18 +1400,41 @@ mod tests {
             (r"Root\InventoryApplication\id\nested", "", ""),
             (r"File\vol", "", ""),
         ] {
-            let values = ["LowerCaseLongPath", "LongPath", "Name", "15", "0", "Version", "FileVersion"]
-                .into_iter().enumerate().map(|(n, name)| RegValue {
-                    name: name.into(), lower_name: name.to_ascii_lowercase(),
-                    content: CellValue::String(if n == 0 { "" } else { "fixture" }.into()),
-                    length: 14, offset: 100 + n as u64,
-                }).collect();
+            let values = [
+                "LowerCaseLongPath",
+                "LongPath",
+                "Name",
+                "15",
+                "0",
+                "Version",
+                "FileVersion",
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(n, name)| RegValue {
+                name: name.into(),
+                lower_name: name.to_ascii_lowercase(),
+                content: CellValue::String(if n == 0 { "" } else { "fixture" }.into()),
+                length: 14,
+                offset: 100 + n as u64,
+            })
+            .collect();
             let key = KeySnapshot {
-                path: path.into(), lower_path: path.to_ascii_lowercase(), offset: 10,
-                last_write_raw: 0, values,
+                path: path.into(),
+                lower_path: path.to_ascii_lowercase(),
+                offset: 10,
+                last_write_raw: 0,
+                values,
             };
             let mut sink = crate::CollectingSink::default();
-            parse_amcache_key(&input, &key, Default::default(), &mut ParseStats::default(), &mut sink).unwrap();
+            parse_amcache_key(
+                &input,
+                &key,
+                Default::default(),
+                &mut ParseStats::default(),
+                &mut sink,
+            )
+            .unwrap();
             if field.is_empty() {
                 assert!(sink.artifacts.is_empty());
                 continue;
@@ -1380,8 +1448,8 @@ mod tests {
     }
 
     use super::{
-        base_attributes, cell_json, classify_mru_key, normalize_mru_item,
-        parse_modern_shimcache, parse_shimcache, run_key_kind, service_type_flags,
+        base_attributes, cell_json, classify_mru_key, normalize_mru_item, parse_modern_shimcache,
+        parse_shimcache, run_key_kind, service_type_flags,
     };
 
     #[test]

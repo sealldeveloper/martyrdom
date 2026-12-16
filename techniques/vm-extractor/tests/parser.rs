@@ -4,9 +4,7 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
-use martyrdom_vm_extractor::{
-    CollectingSink, InputMessage, ParseConfig, PluginError, parse_input,
-};
+use martyrdom_vm_extractor::{CollectingSink, InputMessage, ParseConfig, PluginError, parse_input};
 use serde_json::{Map, Value};
 use tempfile::tempdir;
 

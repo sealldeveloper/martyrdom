@@ -1,0 +1,24 @@
+[
+  {
+    "type": "web.favicon",
+    "category": "data",
+    "attributes": {
+      "url": "https://partial.test/icon.svg",
+      "icon_url": "https://partial.test/icon.svg",
+      "icon_id": 9,
+      "data_present": true,
+      "data_size": 0
+    },
+    "provenance": {
+      "table": "moz_icons",
+      "rowid": 9,
+      "schema_version": 41,
+      "columns": [
+        "moz_icons.id",
+        "moz_icons.icon_url",
+        "moz_icons.data"
+      ]
+    },
+    "sensitivity": "private"
+  }
+]

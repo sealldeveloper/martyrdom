@@ -120,7 +120,9 @@ fn analytics_ahead_is_reconciled_once_and_pending_event_replays_by_durable_id() 
     };
 
     // Crash boundary: DuckDB rows and receipt commit, while SQLite remains behind.
-    let analytics_commit = analytics.append_file_batch_for_job(&batch, &job.id).unwrap();
+    let analytics_commit = analytics
+        .append_file_batch_for_job(&batch, &job.id)
+        .unwrap();
     let receipt = analytics_commit.receipt.clone().unwrap();
     let outbox_control = martyrdom_outbox::ControlStore::new(&control_path);
     let coordinator = CommitCoordinator::new(
@@ -129,7 +131,9 @@ fn analytics_ahead_is_reconciled_once_and_pending_event_replays_by_durable_id() 
     );
     assert_eq!(
         coordinator.inspect_run(&job.id).unwrap(),
-        coordinator.inspect_run_with_latest(&job.id, Some(receipt.clone())).unwrap()
+        coordinator
+            .inspect_run_with_latest(&job.id, Some(receipt.clone()))
+            .unwrap()
     );
     assert_eq!(
         coordinator.inspect_run(&job.id).unwrap().consistency,
@@ -143,7 +147,9 @@ fn analytics_ahead_is_reconciled_once_and_pending_event_replays_by_durable_id() 
     job.processed = applied.checkpoint.processed_rows;
     assert_eq!(
         coordinator.inspect_run(&job.id).unwrap(),
-        coordinator.inspect_run_with_latest(&job.id, Some(receipt.clone())).unwrap()
+        coordinator
+            .inspect_run_with_latest(&job.id, Some(receipt.clone()))
+            .unwrap()
     );
     assert_eq!(
         coordinator.inspect_run(&job.id).unwrap().consistency,
@@ -154,7 +160,9 @@ fn analytics_ahead_is_reconciled_once_and_pending_event_replays_by_durable_id() 
     assert_eq!(stored_job.warning_count, 2);
 
     // Exact retries return the same receipt and do not create another event.
-    let retry = analytics.append_file_batch_for_job(&batch, &job.id).unwrap();
+    let retry = analytics
+        .append_file_batch_for_job(&batch, &job.id)
+        .unwrap();
     assert!(retry.duplicate);
     assert_eq!(retry.rows, 2);
     assert_eq!(retry.receipt.as_ref(), Some(&receipt));
@@ -171,7 +179,11 @@ fn analytics_ahead_is_reconciled_once_and_pending_event_replays_by_durable_id() 
     assert_eq!(durable[0].sequence, applied.event_id);
     assert_eq!(durable[0].event_type, "ingest.batchCommitted");
     assert_eq!(
-        outbox_control.event(applied.event_id).unwrap().unwrap().status,
+        outbox_control
+            .event(applied.event_id)
+            .unwrap()
+            .unwrap()
+            .status,
         OutboxStatus::Delivered
     );
     assert_eq!(bus.backlog("case", applied.event_id, 10).unwrap().len(), 0);
@@ -197,23 +209,65 @@ fn startup_recovers_analytics_ahead_without_duplicate_control_events() {
         rows: vec![file("one"), file("two")],
         batch_sequence: 1,
     };
-    let receipt = analytics.append_file_batch_for_job(&batch, &job.id).unwrap().receipt.unwrap();
-    assert!(martyrdom_outbox::ControlStore::new(&config.control_db).checkpoint(&job.id).unwrap().is_none());
+    let receipt = analytics
+        .append_file_batch_for_job(&batch, &job.id)
+        .unwrap()
+        .receipt
+        .unwrap();
+    assert!(
+        martyrdom_outbox::ControlStore::new(&config.control_db)
+            .checkpoint(&job.id)
+            .unwrap()
+            .is_none()
+    );
     drop(analytics);
     for _ in 0..2 {
         let state = AppState::bootstrap(config.clone()).unwrap();
-        let checkpoint = martyrdom_outbox::ControlStore::new(&config.control_db).checkpoint(&job.id).unwrap().unwrap();
+        let checkpoint = martyrdom_outbox::ControlStore::new(&config.control_db)
+            .checkpoint(&job.id)
+            .unwrap()
+            .unwrap();
         assert_eq!(checkpoint.last_sequence, receipt.id.sequence);
         assert_eq!(checkpoint.processed_rows, 2);
-        let recovered = state.control.get_job("case", "source", &job.id).unwrap().unwrap();
+        let recovered = state
+            .control
+            .get_job("case", "source", &job.id)
+            .unwrap()
+            .unwrap();
         assert_eq!(recovered.processed, 2);
         assert_eq!(recovered.status, "failed");
         assert_eq!(recovered.phase, "interrupted");
         assert!(recovered.completed_at.is_some());
-        assert_eq!(state.control.get_source("case", "source").unwrap().unwrap().status, "failed");
-        assert_eq!(state.control.get_job("case", "source", &empty_job.id).unwrap().unwrap().processed, 0);
-        assert!(martyrdom_outbox::ControlStore::new(&config.control_db).checkpoint(&empty_job.id).unwrap().is_none());
-        assert_eq!(martyrdom_outbox::ControlStore::new(&config.control_db).outbox_count().unwrap(), 1);
+        assert_eq!(
+            state
+                .control
+                .get_source("case", "source")
+                .unwrap()
+                .unwrap()
+                .status,
+            "failed"
+        );
+        assert_eq!(
+            state
+                .control
+                .get_job("case", "source", &empty_job.id)
+                .unwrap()
+                .unwrap()
+                .processed,
+            0
+        );
+        assert!(
+            martyrdom_outbox::ControlStore::new(&config.control_db)
+                .checkpoint(&empty_job.id)
+                .unwrap()
+                .is_none()
+        );
+        assert_eq!(
+            martyrdom_outbox::ControlStore::new(&config.control_db)
+                .outbox_count()
+                .unwrap(),
+            1
+        );
         drop(state);
     }
 }
@@ -229,10 +283,24 @@ fn ordered_latest_receipt_reads_match_individual_reads_with_missing_and_duplicat
         rows: vec![file("one")],
         batch_sequence: 1,
     };
-    analytics.append_file_batch_for_job(&batch, "first").unwrap();
-    analytics.append_file_batch_for_job(&FileBatch { source_id: "second-source".into(), rows: vec![file("two")], ..batch }, "second").unwrap();
+    analytics
+        .append_file_batch_for_job(&batch, "first")
+        .unwrap();
+    analytics
+        .append_file_batch_for_job(
+            &FileBatch {
+                source_id: "second-source".into(),
+                rows: vec![file("two")],
+                ..batch
+            },
+            "second",
+        )
+        .unwrap();
     let ids = ["missing", "second", "first", "second", "missing"];
-    let sequential: Vec<_> = ids.iter().map(|id| analytics.outbox_latest_receipt(id).unwrap()).collect();
+    let sequential: Vec<_> = ids
+        .iter()
+        .map(|id| analytics.outbox_latest_receipt(id).unwrap())
+        .collect();
     assert_eq!(analytics.outbox_latest_receipts(&ids).unwrap(), sequential);
     assert_eq!(analytics.outbox_latest_receipts(&[]).unwrap(), Vec::new());
 }
@@ -252,12 +320,18 @@ fn changed_batch_content_is_rejected_without_advancing_control_state() {
         rows: vec![file("one")],
         batch_sequence: 1,
     };
-    analytics.append_file_batch_for_job(&first, &job.id).unwrap();
+    analytics
+        .append_file_batch_for_job(&first, &job.id)
+        .unwrap();
     let changed = FileBatch {
         rows: vec![file("changed")],
         ..first
     };
-    assert!(analytics.append_file_batch_for_job(&changed, &job.id).is_err());
+    assert!(
+        analytics
+            .append_file_batch_for_job(&changed, &job.id)
+            .is_err()
+    );
     let outbox = martyrdom_outbox::ControlStore::new(control_path);
     assert!(outbox.checkpoint(&job.id).unwrap().is_none());
     assert_eq!(outbox.outbox_count().unwrap(), 0);

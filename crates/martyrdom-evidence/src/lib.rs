@@ -270,7 +270,9 @@ pub enum EvidenceError {
     DirectoryNameBytesExceeded { maximum: usize },
     #[error("operating system returned an invalid directory entry name")]
     InvalidDirectoryEntryName,
-    #[error("requested range offset={offset} length={length} exceeds source length {source_length}")]
+    #[error(
+        "requested range offset={offset} length={length} exceeds source length {source_length}"
+    )]
     RangeOutOfBounds {
         offset: u64,
         length: usize,
@@ -332,9 +334,7 @@ impl EvidenceRoot {
         validate_options(options)?;
         let opened = platform::open_root(path.as_ref(), options.no_atime)?;
         if opened.metadata.kind != SourceKind::Directory {
-            return Err(EvidenceError::NotDirectory {
-                path: opened.path,
-            });
+            return Err(EvidenceError::NotDirectory { path: opened.path });
         }
         let anchor = Arc::new(RootAnchor {
             path: opened.path,

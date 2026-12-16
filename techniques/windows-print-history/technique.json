@@ -1,0 +1,39 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.print-history",
+  "name": "Windows Print History",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": [
+    "martyrdom-windows-print-history"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "shd",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "extension": "spl",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "Microsoft-Windows-PrintService%4Operational.evtx",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    }
+  ],
+  "outputs": [
+    "print.job",
+    "print.spool",
+    "print.shadow"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 64
+  }
+}

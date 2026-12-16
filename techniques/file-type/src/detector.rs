@@ -232,9 +232,11 @@ fn refine_zip(bytes: &[u8], mut detection: Detection) -> Detection {
 fn detect_text(bytes: &[u8], file_size: u64) -> Option<Detection> {
     if bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
         let text = std::str::from_utf8(bytes.get(3..)?).ok()?;
-        if is_probably_text(text.as_bytes()) {
+        if !text.as_bytes().contains(&0) && acceptable_control_ratio(text) {
             return Some(text_detection(text, file_size == bytes.len() as u64, 3, 90));
         }
+        // The BOM itself can tip a borderline control ratio below 1%.
+        // Check the full window below just as for unmarked input.
     }
     if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
         return Some(Detection::new(
@@ -251,21 +253,25 @@ fn detect_text(bytes: &[u8], file_size: u64) -> Option<Detection> {
             }],
         ));
     }
-    if !is_probably_text(bytes) {
+    if bytes.contains(&0) {
         return None;
     }
     let text = std::str::from_utf8(bytes).ok()?;
+    if !acceptable_control_ratio(text) {
+        return None;
+    }
     Some(text_detection(text, file_size == bytes.len() as u64, 0, 70))
 }
 
 fn text_detection(text: &str, complete: bool, bom_offset: usize, plain_score: u8) -> Detection {
     let trimmed = text.trim_start_matches(char::is_whitespace);
     let content_offset = bom_offset + text.len().saturating_sub(trimmed.len());
-    let lowercase_prefix = trimmed
-        .chars()
-        .take(256)
-        .collect::<String>()
-        .to_ascii_lowercase();
+    let starts_html = |prefix: &[u8]| {
+        trimmed
+            .as_bytes()
+            .get(..prefix.len())
+            .is_some_and(|head| head.eq_ignore_ascii_case(prefix))
+    };
     if trimmed.starts_with("<?xml") {
         return heuristic_detection(
             "application/xml",
@@ -276,17 +282,14 @@ fn text_detection(text: &str, complete: bool, bom_offset: usize, plain_score: u8
             5,
         );
     }
-    if lowercase_prefix.starts_with("<!doctype html")
-        || lowercase_prefix.starts_with("<html")
-        || lowercase_prefix.starts_with("<head")
-    {
+    if starts_html(b"<!doctype html") || starts_html(b"<html") || starts_html(b"<head") {
         return heuristic_detection(
             "text/html",
             "HTML document",
             92,
             "text.html",
             content_offset,
-            lowercase_prefix.len().min(32),
+            trimmed.len().min(32),
         );
     }
     if trimmed.starts_with("#!/bin/") || trimmed.starts_with("#!/usr/bin/env ") {
@@ -364,17 +367,39 @@ fn is_complete_json(text: &str) -> bool {
     IgnoredAny::deserialize(&mut deserializer).is_ok() && deserializer.end().is_ok()
 }
 
-fn is_probably_text(bytes: &[u8]) -> bool {
-    if bytes.is_empty() || bytes.contains(&0) || std::str::from_utf8(bytes).is_err() {
+fn acceptable_control_ratio(text: &str) -> bool {
+    let bytes = text.as_bytes();
+    if bytes.is_empty() {
         return false;
     }
-    let controls = bytes
-        .iter()
-        .filter(|byte| {
-            byte.is_ascii_control() && !matches!(**byte, b'\t' | b'\n' | b'\r' | 0x0c | 0x08)
-        })
-        .count();
-    controls.saturating_mul(100) <= bytes.len()
+    if bytes.len() >= 64 {
+        // 240 is a multiple of 16 and small enough for a byte accumulator.
+        // Count ASCII controls except BS, TAB, LF, FF and CR.
+        let mut controls = 0usize;
+        for chunk in bytes.chunks(240) {
+            let count: u8 = chunk.iter().map(|&b| {
+                u8::from((b < 8) | (b == 11) | (14..32).contains(&b) | (b == 127))
+            }).sum();
+            controls += usize::from(count);
+            if controls > bytes.len() / 100 {
+                return false;
+            }
+        }
+        return true;
+    }
+    // Short windows cannot contain even one counted control.
+    const CONTROL: [u8; 256] = {
+        let mut table = [0; 256];
+        let mut i = 0;
+        while i < table.len() {
+            let byte = i as u8;
+            table[i] = (byte.is_ascii_control()
+                && !matches!(byte, b'\t' | b'\n' | b'\r' | 0x0c | 0x08)) as u8;
+            i += 1;
+        }
+        table
+    };
+    bytes.iter().all(|&b| CONTROL[b as usize] == 0)
 }
 
 fn unknown_detection() -> Detection {
@@ -401,12 +426,7 @@ fn confidence_label(score: u8) -> &'static str {
 }
 
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() {
-        return Some(0);
-    }
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
+    memchr::memmem::find(haystack, needle)
 }
 
 #[cfg(test)]
@@ -418,10 +438,91 @@ mod tests {
     }
 
     #[test]
+    fn equal_priority_matches_preserve_catalog_order_across_offsets() {
+        let catalog = catalog().with_custom_from_config(&serde_json::json!({
+            "customSignatures": [
+                {"id":"example.offset", "mimeType":"application/x-offset", "description":"Offset",
+                 "patterns":[{"offset":1,"ascii":"PDF"}]},
+                {"id":"example.prefix", "mimeType":"application/x-prefix", "description":"Prefix",
+                 "patterns":[{"offset":0,"ascii":"%PD"}]}
+            ]
+        })).unwrap();
+        assert_eq!(detect_type(b"%PDF-", 5, &catalog).mime_type, "application/x-prefix");
+        assert_eq!(detect_type(b"!PDF-", 5, &catalog).mime_type, "application/x-offset");
+        assert!(best_matching_rule(&catalog, &[], true).is_none());
+        for rule in &catalog.rules {
+            let mut input = vec![0; catalog.required_prefix_bytes()];
+            for pattern in &rule.patterns {
+                input[pattern.offset..][..pattern.bytes.len()].copy_from_slice(&pattern.bytes);
+            }
+            let expected = catalog.rules.iter()
+                .filter(|r| r.custom == rule.custom && rule_matches(r, &input))
+                .max_by_key(|r| (r.priority, r.confidence, r.patterns.iter().map(|p| p.bytes.len()).sum::<usize>()));
+            let actual = best_matching_rule(&catalog, &input, rule.custom);
+            assert_eq!(actual.map(|r| &r.id), expected.map(|r| &r.id));
+        }
+    }
+
+    #[test]
     fn identifies_signature_without_extension() {
         let detection = detect_type(b"%PDF-1.7\n", 9, &catalog());
         assert_eq!(detection.mime_type, "application/pdf");
         assert_eq!(detection.method, "signature");
+    }
+
+    #[test]
+    fn shebang_range_matches_first_line_at_byte_cap() {
+        for n in 250..260 {
+            for tail in ["", "\r", "\n", "\r\n", "\r\r\n", "山\n", "🦀\r\n"] {
+                let line = format!("#!/bin/{}{tail}", "x".repeat(n - 7));
+                let result = text_detection(&line, true, 3, 70);
+                assert_eq!(result.mime_type, "text/x-shellscript");
+                assert_eq!(result.byte_ranges[0].offset, 3);
+                assert_eq!(result.byte_ranges[0].length, line.lines().next().unwrap().len().min(256) as u64);
+            }
+        }
+    }
+
+    #[test]
+    fn html_prefix_preserves_case_insensitive_matches_and_byte_ranges() {
+        for prefix in ["<HtMl", "<HEad", "<!DOCTYPE HTML"] {
+            for n in [0, 16, 300] {
+                let text = format!("\u{2003}{prefix}{}", "λ".repeat(n));
+                let result = text_detection(&text, true, 0, 70);
+                assert_eq!(result.mime_type, "text/html");
+                assert_eq!(result.byte_ranges[0].offset, 3);
+                assert_eq!(result.byte_ranges[0].length, (text.len() - 3).min(32) as u64);
+            }
+        }
+        assert_eq!(text_detection("<he💡", true, 0, 70).mime_type, "text/plain");
+    }
+
+    #[test]
+    fn control_ratio_matches_reference_across_chunk_boundaries() {
+        for len in [1, 63, 64, 99, 100, 239, 240, 241, 480, 481] {
+            for byte in 0..=127 {
+                for count in [1, len / 100, len / 100 + 1, len] {
+                    let mut bytes = vec![b'a'; len];
+                    bytes[len - count..].fill(byte);
+                    let counted = byte.is_ascii_control() && !matches!(byte, 8 | 9 | 10 | 12 | 13);
+                    assert_eq!(acceptable_control_ratio(std::str::from_utf8(&bytes).unwrap()),
+                        !counted || count * 100 <= len);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn marked_text_preserves_control_threshold_and_null_rejection() {
+        let mut bytes = b"\xef\xbb\xbf\x01".to_vec();
+        bytes.resize(99, b'a');
+        assert!(detect_text(&bytes, 99).is_none());
+        bytes.push(b'a');
+        assert!(detect_text(&bytes, 100).is_some());
+        bytes.resize(103, b'a');
+        assert!(detect_text(&bytes, 103).is_some());
+        bytes[3] = 0;
+        assert!(detect_text(&bytes, 103).is_none());
     }
 
     #[test]

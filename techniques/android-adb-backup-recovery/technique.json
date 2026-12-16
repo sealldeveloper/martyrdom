@@ -1,0 +1,15 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.android.adb-backup-recovery",
+  "name": "Android ADB backup recovery",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-android-adb-backup-recovery"],
+  "mode": "file",
+  "selectors": [
+    {"extension": "ab", "caseSensitive": false, "maximumBytes": 68719476736}
+  ],
+  "outputs": ["file.decrypted"],
+  "network": false,
+  "limits": {"memoryMb": 128, "timeoutSeconds": 7200, "maxOutputMb": 65536}
+}

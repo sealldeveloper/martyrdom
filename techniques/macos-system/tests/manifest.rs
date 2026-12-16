@@ -40,11 +40,17 @@ fn manifest_declares_exact_contract() {
             "os.volume_mount"
         ])
     );
-    assert!(manifest["selectors"].as_array().unwrap().iter().any(|selector| {
-        selector["basename"] == "com.apple.dock.plist"
-            && selector["pathSuffix"] == "/Library/Preferences/com.apple.dock.plist"
-            && selector["caseSensitive"] == false
-    }));
+    assert!(
+        manifest["selectors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|selector| {
+                selector["basename"] == "com.apple.dock.plist"
+                    && selector["pathSuffix"] == "/Library/Preferences/com.apple.dock.plist"
+                    && selector["caseSensitive"] == false
+            })
+    );
     assert!(
         manifest["selectors"]
             .as_array()

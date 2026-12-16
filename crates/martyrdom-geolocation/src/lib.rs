@@ -152,9 +152,15 @@ pub struct Motion {
 
 impl Motion {
     fn validate(&self) -> Result<(), GeoError> {
-        if self.accuracy_meters.is_some_and(|value| !value.is_finite() || value < 0.0)
-            || self.speed_meters_per_second.is_some_and(|value| !value.is_finite() || value < 0.0)
-            || self.heading_degrees.is_some_and(|value| !value.is_finite() || !(0.0..=360.0).contains(&value))
+        if self
+            .accuracy_meters
+            .is_some_and(|value| !value.is_finite() || value < 0.0)
+            || self
+                .speed_meters_per_second
+                .is_some_and(|value| !value.is_finite() || value < 0.0)
+            || self
+                .heading_degrees
+                .is_some_and(|value| !value.is_finite() || !(0.0..=360.0).contains(&value))
         {
             return Err(GeoError::InvalidMotion);
         }
@@ -218,7 +224,9 @@ impl PointRecord {
             || self.source.evidence_path.len() > 16_384
             || self.attributes.len() > MAX_ATTRIBUTES
         {
-            return Err(GeoError::InvalidRecord("record exceeds text or attribute bounds"));
+            return Err(GeoError::InvalidRecord(
+                "record exceeds text or attribute bounds",
+            ));
         }
         Ok(())
     }
@@ -249,16 +257,27 @@ pub struct PathRecord {
 
 impl PathRecord {
     pub fn validate(&self) -> Result<(), GeoError> {
-        if self.id.is_empty() || self.label.is_empty() || self.geometry.len() < 2 || self.geometry.len() > MAX_PATH_VERTICES {
+        if self.id.is_empty()
+            || self.label.is_empty()
+            || self.geometry.len() < 2
+            || self.geometry.len() > MAX_PATH_VERTICES
+        {
             return Err(GeoError::InvalidPath);
         }
         for coordinate in &self.geometry {
             coordinate.validate()?;
         }
-        if self.distance_meters.is_some_and(|value| !value.is_finite() || value < 0.0) {
+        if self
+            .distance_meters
+            .is_some_and(|value| !value.is_finite() || value < 0.0)
+        {
             return Err(GeoError::InvalidPath);
         }
-        if self.start_micros.zip(self.end_micros).is_some_and(|(start, end)| start > end) {
+        if self
+            .start_micros
+            .zip(self.end_micros)
+            .is_some_and(|(start, end)| start > end)
+        {
             return Err(GeoError::InvalidPath);
         }
         Ok(())
@@ -288,10 +307,17 @@ impl GeoFilter {
         {
             return Err(GeoError::InvalidQuery("too many filter values"));
         }
-        if self.start_micros.zip(self.end_micros).is_some_and(|(start, end)| start >= end) {
+        if self
+            .start_micros
+            .zip(self.end_micros)
+            .is_some_and(|(start, end)| start >= end)
+        {
             return Err(GeoError::InvalidQuery("time range is empty or reversed"));
         }
-        if self.maximum_accuracy_meters.is_some_and(|value| !value.is_finite() || value < 0.0) {
+        if self
+            .maximum_accuracy_meters
+            .is_some_and(|value| !value.is_finite() || value < 0.0)
+        {
             return Err(GeoError::InvalidQuery("accuracy bound is invalid"));
         }
         Ok(())
@@ -452,18 +478,34 @@ impl GeolocationIndex {
         request.filter.validate()?;
         self.check_watermark(request.expected_watermark)?;
         let maximum = request.max_clusters.clamp(1, MAX_CLUSTERS);
-        let matches: Vec<&PointRecord> = self.points.values().filter(|point| matches_filter(point, &request.filter)).collect();
-        let visible: Vec<&PointRecord> = matches.iter().copied().filter(|point| request.bounds.contains(point.coordinate)).collect();
-        let cells = usize::from(request.zoom.clamp(1, 20)).saturating_mul(2).clamp(2, 64);
+        let matches: Vec<&PointRecord> = self
+            .points
+            .values()
+            .filter(|point| matches_filter(point, &request.filter))
+            .collect();
+        let visible: Vec<&PointRecord> = matches
+            .iter()
+            .copied()
+            .filter(|point| request.bounds.contains(point.coordinate))
+            .collect();
+        let cells = usize::from(request.zoom.clamp(1, 20))
+            .saturating_mul(2)
+            .clamp(2, 64);
         let mut groups: BTreeMap<(usize, usize), Vec<&PointRecord>> = BTreeMap::new();
         for point in &visible {
-            let Some((x, y)) = request.bounds.project(point.coordinate) else { continue };
+            let Some((x, y)) = request.bounds.project(point.coordinate) else {
+                continue;
+            };
             let cell_x = ((x * cells as f64).floor() as usize).min(cells - 1);
             let cell_y = ((y * cells as f64).floor() as usize).min(cells - 1);
             groups.entry((cell_x, cell_y)).or_default().push(point);
         }
         let truncated = groups.len() > maximum;
-        let clusters = groups.into_iter().take(maximum).map(|((x, y), points)| build_cluster(cells, x, y, &points)).collect();
+        let clusters = groups
+            .into_iter()
+            .take(maximum)
+            .map(|((x, y), points)| build_cluster(cells, x, y, &points))
+            .collect();
         Ok(ViewportPage {
             clusters,
             total_matching_points: matches.len() as u64,
@@ -483,7 +525,10 @@ impl GeolocationIndex {
         let offset = if let Some(cursor) = request.cursor.as_deref() {
             let envelope = decode_cursor(cursor)?;
             if envelope.watermark != self.watermark {
-                return Err(GeoError::SnapshotMismatch { expected: envelope.watermark, actual: self.watermark });
+                return Err(GeoError::SnapshotMismatch {
+                    expected: envelope.watermark,
+                    actual: self.watermark,
+                });
             }
             if envelope.query_fingerprint != fingerprint {
                 return Err(GeoError::CursorQueryMismatch);
@@ -492,26 +537,71 @@ impl GeolocationIndex {
         } else {
             0
         };
-        let mut matches: Vec<&PointRecord> = self.points.values()
-            .filter(|point| request.bounds.contains(point.coordinate) && matches_filter(point, &request.filter))
-            .filter(|point| request.cluster_id.as_ref().is_none_or(|cluster| point_cluster_id(point, request.bounds, cluster).as_deref() == Some(cluster)))
+        let mut matches: Vec<&PointRecord> = self
+            .points
+            .values()
+            .filter(|point| {
+                request.bounds.contains(point.coordinate) && matches_filter(point, &request.filter)
+            })
+            .filter(|point| {
+                request.cluster_id.as_ref().is_none_or(|cluster| {
+                    point_cluster_id(point, request.bounds, cluster).as_deref() == Some(cluster)
+                })
+            })
             .collect();
         matches.sort_by(|left, right| compare_points(left, right, request.sort));
         let total = matches.len();
-        let items = matches.iter().skip(offset).take(limit).map(|point| (*point).clone()).collect();
+        let items = matches
+            .iter()
+            .skip(offset)
+            .take(limit)
+            .map(|point| (*point).clone())
+            .collect();
         let next_offset = offset.saturating_add(limit);
-        let next_cursor = (next_offset < total).then(|| encode_cursor(&CursorEnvelope { watermark: self.watermark, query_fingerprint: fingerprint, offset: next_offset })).transpose()?;
-        Ok(PointPage { items, next_cursor, total: total as u64, watermark: self.watermark })
+        let next_cursor = (next_offset < total)
+            .then(|| {
+                encode_cursor(&CursorEnvelope {
+                    watermark: self.watermark,
+                    query_fingerprint: fingerprint,
+                    offset: next_offset,
+                })
+            })
+            .transpose()?;
+        Ok(PointPage {
+            items,
+            next_cursor,
+            total: total as u64,
+            watermark: self.watermark,
+        })
     }
 
-    pub fn paths_in_viewport(&self, bounds: Bounds, maximum: usize) -> Result<Vec<PathRecord>, GeoError> {
+    pub fn paths_in_viewport(
+        &self,
+        bounds: Bounds,
+        maximum: usize,
+    ) -> Result<Vec<PathRecord>, GeoError> {
         bounds.validate()?;
-        Ok(self.paths.values().filter(|path| path.geometry.iter().any(|coordinate| bounds.contains(*coordinate))).take(maximum.min(1_000)).cloned().collect())
+        Ok(self
+            .paths
+            .values()
+            .filter(|path| {
+                path.geometry
+                    .iter()
+                    .any(|coordinate| bounds.contains(*coordinate))
+            })
+            .take(maximum.min(1_000))
+            .cloned()
+            .collect())
     }
 
     fn check_watermark(&self, expected: Option<u64>) -> Result<(), GeoError> {
-        if let Some(expected) = expected && expected != self.watermark {
-            return Err(GeoError::SnapshotMismatch { expected, actual: self.watermark });
+        if let Some(expected) = expected
+            && expected != self.watermark
+        {
+            return Err(GeoError::SnapshotMismatch {
+                expected,
+                actual: self.watermark,
+            });
         }
         Ok(())
     }
@@ -530,12 +620,25 @@ fn point_cluster_id(point: &PointRecord, bounds: Bounds, requested: &str) -> Opt
 }
 
 fn build_cluster(cells: usize, cell_x: usize, cell_y: usize, points: &[&PointRecord]) -> Cluster {
-    let latitude = points.iter().map(|point| point.coordinate.latitude).sum::<f64>() / points.len() as f64;
-    let longitude = points.iter().map(|point| point.coordinate.longitude).sum::<f64>() / points.len() as f64;
-    let altitude_values: Vec<f64> = points.iter().filter_map(|point| point.coordinate.altitude_meters).collect();
+    let latitude = points
+        .iter()
+        .map(|point| point.coordinate.latitude)
+        .sum::<f64>()
+        / points.len() as f64;
+    let longitude = points
+        .iter()
+        .map(|point| point.coordinate.longitude)
+        .sum::<f64>()
+        / points.len() as f64;
+    let altitude_values: Vec<f64> = points
+        .iter()
+        .filter_map(|point| point.coordinate.altitude_meters)
+        .collect();
     let mut categories = BTreeMap::<String, u64>::new();
     for point in points {
-        *categories.entry(point.source.category_id.clone()).or_default() += 1;
+        *categories
+            .entry(point.source.category_id.clone())
+            .or_default() += 1;
     }
     let (west, east) = minimal_longitude_bounds(points);
     Cluster {
@@ -543,31 +646,57 @@ fn build_cluster(cells: usize, cell_x: usize, cell_y: usize, points: &[&PointRec
         centroid: Coordinate {
             latitude,
             longitude,
-            altitude_meters: (!altitude_values.is_empty()).then(|| altitude_values.iter().sum::<f64>() / altitude_values.len() as f64),
+            altitude_meters: (!altitude_values.is_empty())
+                .then(|| altitude_values.iter().sum::<f64>() / altitude_values.len() as f64),
         },
         bounds: Bounds {
-            north: points.iter().map(|point| point.coordinate.latitude).fold(f64::NEG_INFINITY, f64::max),
-            south: points.iter().map(|point| point.coordinate.latitude).fold(f64::INFINITY, f64::min),
+            north: points
+                .iter()
+                .map(|point| point.coordinate.latitude)
+                .fold(f64::NEG_INFINITY, f64::max),
+            south: points
+                .iter()
+                .map(|point| point.coordinate.latitude)
+                .fold(f64::INFINITY, f64::min),
             west,
             east,
         },
         point_count: points.len() as u64,
-        category_counts: categories.into_iter().map(|(category_id, count)| CategoryCount { category_id, count }).collect(),
-        maximum_sensitivity: points.iter().map(|point| point.sensitivity).max().unwrap_or(Sensitivity::Unknown),
-        earliest_micros: points.iter().filter_map(|point| point.timestamp.normalized_micros).min(),
-        latest_micros: points.iter().filter_map(|point| point.timestamp.normalized_micros).max(),
+        category_counts: categories
+            .into_iter()
+            .map(|(category_id, count)| CategoryCount { category_id, count })
+            .collect(),
+        maximum_sensitivity: points
+            .iter()
+            .map(|point| point.sensitivity)
+            .max()
+            .unwrap_or(Sensitivity::Unknown),
+        earliest_micros: points
+            .iter()
+            .filter_map(|point| point.timestamp.normalized_micros)
+            .min(),
+        latest_micros: points
+            .iter()
+            .filter_map(|point| point.timestamp.normalized_micros)
+            .max(),
         sample: points[0].clone(),
     }
 }
 
 fn minimal_longitude_bounds(points: &[&PointRecord]) -> (f64, f64) {
-    let mut longitudes: Vec<f64> = points.iter().map(|point| point.coordinate.longitude).collect();
+    let mut longitudes: Vec<f64> = points
+        .iter()
+        .map(|point| point.coordinate.longitude)
+        .collect();
     longitudes.sort_by(f64::total_cmp);
     if longitudes.len() < 2 {
         let value = longitudes.first().copied().unwrap_or(0.0);
         return (value, value);
     }
-    let mut largest_gap = (longitudes[0] + 360.0 - longitudes[longitudes.len() - 1], longitudes.len() - 1);
+    let mut largest_gap = (
+        longitudes[0] + 360.0 - longitudes[longitudes.len() - 1],
+        longitudes.len() - 1,
+    );
     for index in 0..longitudes.len() - 1 {
         let gap = longitudes[index + 1] - longitudes[index];
         if gap > largest_gap.0 {
@@ -590,17 +719,26 @@ fn matches_filter(point: &PointRecord, filter: &GeoFilter) -> bool {
         return false;
     }
     if let Some(maximum) = filter.maximum_accuracy_meters
-        && point.motion.accuracy_meters.is_none_or(|accuracy| accuracy > maximum)
+        && point
+            .motion
+            .accuracy_meters
+            .is_none_or(|accuracy| accuracy > maximum)
     {
         return false;
     }
     if let Some(start) = filter.start_micros
-        && point.timestamp.normalized_micros.is_none_or(|time| time < start)
+        && point
+            .timestamp
+            .normalized_micros
+            .is_none_or(|time| time < start)
     {
         return false;
     }
     if let Some(end) = filter.end_micros
-        && point.timestamp.normalized_micros.is_none_or(|time| time >= end)
+        && point
+            .timestamp
+            .normalized_micros
+            .is_none_or(|time| time >= end)
     {
         return false;
     }
@@ -621,8 +759,14 @@ fn matches_filter(point: &PointRecord, filter: &GeoFilter) -> bool {
 
 fn compare_points(left: &PointRecord, right: &PointRecord, sort: PointSort) -> Ordering {
     let order = match sort {
-        PointSort::TimeAscending => left.timestamp.normalized_micros.cmp(&right.timestamp.normalized_micros),
-        PointSort::TimeDescending => right.timestamp.normalized_micros.cmp(&left.timestamp.normalized_micros),
+        PointSort::TimeAscending => left
+            .timestamp
+            .normalized_micros
+            .cmp(&right.timestamp.normalized_micros),
+        PointSort::TimeDescending => right
+            .timestamp
+            .normalized_micros
+            .cmp(&left.timestamp.normalized_micros),
         PointSort::Label => left.label.to_lowercase().cmp(&right.label.to_lowercase()),
     };
     order.then_with(|| left.id.cmp(&right.id))
@@ -633,20 +777,50 @@ fn aggregate_facets<'a>(points: impl Iterator<Item = &'a PointRecord>) -> GeoFac
     let mut categories = BTreeMap::<(String, String), u64>::new();
     let mut sensitivities = BTreeMap::<Sensitivity, u64>::new();
     for point in points {
-        *sources.entry((point.source.data_source_id.clone(), point.source.data_source_name.clone())).or_default() += 1;
-        *categories.entry((point.source.category_id.clone(), point.source.category_label.clone())).or_default() += 1;
+        *sources
+            .entry((
+                point.source.data_source_id.clone(),
+                point.source.data_source_name.clone(),
+            ))
+            .or_default() += 1;
+        *categories
+            .entry((
+                point.source.category_id.clone(),
+                point.source.category_label.clone(),
+            ))
+            .or_default() += 1;
         *sensitivities.entry(point.sensitivity).or_default() += 1;
     }
     GeoFacets {
-        sources: sources.into_iter().map(|((id, label), count)| FacetValue { id, label, count }).take(MAX_FILTER_VALUES).collect(),
-        categories: categories.into_iter().map(|((id, label), count)| FacetValue { id, label, count }).take(MAX_FILTER_VALUES).collect(),
-        sensitivities: sensitivities.into_iter().map(|(value, count)| FacetValue { id: format!("{value:?}").to_lowercase(), label: format!("{value:?}"), count }).collect(),
+        sources: sources
+            .into_iter()
+            .map(|((id, label), count)| FacetValue { id, label, count })
+            .take(MAX_FILTER_VALUES)
+            .collect(),
+        categories: categories
+            .into_iter()
+            .map(|((id, label), count)| FacetValue { id, label, count })
+            .take(MAX_FILTER_VALUES)
+            .collect(),
+        sensitivities: sensitivities
+            .into_iter()
+            .map(|(value, count)| FacetValue {
+                id: format!("{value:?}").to_lowercase(),
+                label: format!("{value:?}"),
+                count,
+            })
+            .collect(),
     }
 }
 
 fn point_query_fingerprint(request: &PointPageRequest) -> Result<String, GeoError> {
-    let serialized = serde_json::to_vec(&(request.bounds, &request.filter, &request.cluster_id, format!("{:?}", request.sort)))
-        .map_err(|_| GeoError::InvalidQuery("query cannot be serialized"))?;
+    let serialized = serde_json::to_vec(&(
+        request.bounds,
+        &request.filter,
+        &request.cluster_id,
+        format!("{:?}", request.sort),
+    ))
+    .map_err(|_| GeoError::InvalidQuery("query cannot be serialized"))?;
     Ok(blake3::hash(&serialized).to_hex().to_string())
 }
 
@@ -659,7 +833,9 @@ fn decode_cursor(cursor: &str) -> Result<CursorEnvelope, GeoError> {
     if cursor.len() > 2_048 {
         return Err(GeoError::InvalidCursor);
     }
-    let bytes = URL_SAFE_NO_PAD.decode(cursor).map_err(|_| GeoError::InvalidCursor)?;
+    let bytes = URL_SAFE_NO_PAD
+        .decode(cursor)
+        .map_err(|_| GeoError::InvalidCursor)?;
     serde_json::from_slice(&bytes).map_err(|_| GeoError::InvalidCursor)
 }
 
@@ -689,7 +865,10 @@ impl ExportRequest {
             bounds.validate()?;
         }
         if self.expected_watermark != current_watermark {
-            return Err(GeoError::SnapshotMismatch { expected: self.expected_watermark, actual: current_watermark });
+            return Err(GeoError::SnapshotMismatch {
+                expected: self.expected_watermark,
+                actual: current_watermark,
+            });
         }
         if self.maximum_records == 0 || self.maximum_records > MAX_EXPORT_RECORDS {
             return Err(GeoError::ExportLimit);
@@ -705,14 +884,22 @@ impl ExportRequest {
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum TilePolicy {
     Schematic,
-    Local { label: String, allowed_url_prefix: String, attribution: String },
+    Local {
+        label: String,
+        allowed_url_prefix: String,
+        attribution: String,
+    },
 }
 
 impl TilePolicy {
     pub fn validate(&self) -> Result<(), GeoError> {
         match self {
             Self::Schematic => Ok(()),
-            Self::Local { label, allowed_url_prefix, attribution } => {
+            Self::Local {
+                label,
+                allowed_url_prefix,
+                attribution,
+            } => {
                 if label.is_empty()
                     || attribution.is_empty()
                     || !allowed_url_prefix.starts_with('/')
@@ -763,8 +950,16 @@ mod tests {
         PointRecord {
             id: format!("point-{index:04}"),
             label: format!("Location {index}"),
-            coordinate: Coordinate { latitude, longitude, altitude_meters: Some(index as f64) },
-            motion: Motion { accuracy_meters: Some(3.0 + index as f64), speed_meters_per_second: None, heading_degrees: None },
+            coordinate: Coordinate {
+                latitude,
+                longitude,
+                altitude_meters: Some(index as f64),
+            },
+            motion: Motion {
+                accuracy_meters: Some(3.0 + index as f64),
+                speed_meters_per_second: None,
+                heading_degrees: None,
+            },
             timestamp: EvidenceTime {
                 normalized_micros: Some(1_700_000_000_000_000 + index as i64 * 1_000_000),
                 raw: Some(format!("raw-{index}")),
@@ -774,7 +969,12 @@ mod tests {
                 inferred: false,
             },
             source: SourceRef {
-                data_source_id: if index % 2 == 0 { "source-a" } else { "source-b" }.into(),
+                data_source_id: if index % 2 == 0 {
+                    "source-a"
+                } else {
+                    "source-b"
+                }
+                .into(),
                 data_source_name: "Phone".into(),
                 category_id: if index % 3 == 0 { "photo" } else { "mobile" }.into(),
                 category_label: "Location".into(),
@@ -793,7 +993,11 @@ mod tests {
                 json_pointer: None,
                 byte_offset: None,
             },
-            sensitivity: if index % 7 == 0 { Sensitivity::Restricted } else { Sensitivity::Internal },
+            sensitivity: if index % 7 == 0 {
+                Sensitivity::Restricted
+            } else {
+                Sensitivity::Internal
+            },
             attributes: BTreeMap::new(),
         }
     }
@@ -811,10 +1015,27 @@ mod tests {
 
     #[test]
     fn bounds_support_the_antimeridian() {
-        let bounds = Bounds { north: 20.0, south: -20.0, west: 170.0, east: -170.0 };
-        assert!(bounds.contains(Coordinate { latitude: 0.0, longitude: 179.0, altitude_meters: None }));
-        assert!(bounds.contains(Coordinate { latitude: 0.0, longitude: -179.0, altitude_meters: None }));
-        assert!(!bounds.contains(Coordinate { latitude: 0.0, longitude: 0.0, altitude_meters: None }));
+        let bounds = Bounds {
+            north: 20.0,
+            south: -20.0,
+            west: 170.0,
+            east: -170.0,
+        };
+        assert!(bounds.contains(Coordinate {
+            latitude: 0.0,
+            longitude: 179.0,
+            altitude_meters: None
+        }));
+        assert!(bounds.contains(Coordinate {
+            latitude: 0.0,
+            longitude: -179.0,
+            altitude_meters: None
+        }));
+        assert!(!bounds.contains(Coordinate {
+            latitude: 0.0,
+            longitude: 0.0,
+            altitude_meters: None
+        }));
         assert_eq!(bounds.longitude_span(), 20.0);
         let east = fixture_point(1, 0.0, 179.0);
         let west = fixture_point(2, 0.0, -179.0);
@@ -824,9 +1045,18 @@ mod tests {
     #[test]
     fn batch_upsert_is_atomic_and_advances_one_watermark() {
         let mut index = GeolocationIndex::new();
-        assert_eq!(index.upsert_points([fixture_point(0, -33.86, 151.2), fixture_point(1, -33.861, 151.201)]), Ok(1));
+        assert_eq!(
+            index.upsert_points([
+                fixture_point(0, -33.86, 151.2),
+                fixture_point(1, -33.861, 151.201)
+            ]),
+            Ok(1)
+        );
         let invalid = fixture_point(2, 200.0, 0.0);
-        assert_eq!(index.upsert_points([fixture_point(3, -33.862, 151.202), invalid]), Err(GeoError::InvalidCoordinate));
+        assert_eq!(
+            index.upsert_points([fixture_point(3, -33.862, 151.202), invalid]),
+            Err(GeoError::InvalidCoordinate)
+        );
         assert_eq!(index.point_count(), 2);
         assert_eq!(index.watermark(), 1);
     }
@@ -834,45 +1064,126 @@ mod tests {
     #[test]
     fn viewport_queries_cluster_and_bound_results() {
         let mut index = GeolocationIndex::new();
-        index.upsert_points((0..300).map(|value| fixture_point(value, -33.9 + value as f64 * 0.0001, 151.1 + value as f64 * 0.0001))).unwrap();
-        let page = index.query_viewport(ViewportRequest {
-            bounds: Bounds { north: -33.0, south: -34.5, west: 150.0, east: 152.0 },
-            zoom: 12,
-            filter: GeoFilter::default(),
-            max_clusters: 10,
-            expected_watermark: Some(1),
-        }).unwrap();
+        index
+            .upsert_points((0..300).map(|value| {
+                fixture_point(
+                    value,
+                    -33.9 + value as f64 * 0.0001,
+                    151.1 + value as f64 * 0.0001,
+                )
+            }))
+            .unwrap();
+        let page = index
+            .query_viewport(ViewportRequest {
+                bounds: Bounds {
+                    north: -33.0,
+                    south: -34.5,
+                    west: 150.0,
+                    east: 152.0,
+                },
+                zoom: 12,
+                filter: GeoFilter::default(),
+                max_clusters: 10,
+                expected_watermark: Some(1),
+            })
+            .unwrap();
         assert_eq!(page.total_matching_points, 300);
         assert_eq!(page.points_in_viewport, 300);
         assert!(page.clusters.len() <= 10);
         assert!(!page.facets.sources.is_empty());
         let cluster_id = page.clusters[0].id.clone();
-        let detail = index.list_points(PointPageRequest {
-            bounds: Bounds { north: -33.0, south: -34.5, west: 150.0, east: 152.0 },
-            filter: GeoFilter::default(),
-            cluster_id: Some(cluster_id),
-            sort: PointSort::TimeDescending,
-            cursor: None,
-            expected_watermark: 1,
-            limit: 500,
-        }).unwrap();
+        let detail = index
+            .list_points(PointPageRequest {
+                bounds: Bounds {
+                    north: -33.0,
+                    south: -34.5,
+                    west: 150.0,
+                    east: 152.0,
+                },
+                filter: GeoFilter::default(),
+                cluster_id: Some(cluster_id),
+                sort: PointSort::TimeDescending,
+                cursor: None,
+                expected_watermark: 1,
+                limit: 500,
+            })
+            .unwrap();
         assert_eq!(detail.items.len() as u64, page.clusters[0].point_count);
     }
 
     #[test]
     fn cursors_are_query_and_watermark_bound() {
         let mut index = GeolocationIndex::new();
-        index.upsert_points((0..20).map(|value| fixture_point(value, -33.9 + value as f64 * 0.001, 151.1))).unwrap();
-        let bounds = Bounds { north: -33.0, south: -34.5, west: 150.0, east: 152.0 };
-        let first = index.list_points(PointPageRequest { bounds, filter: GeoFilter::default(), cluster_id: None, sort: PointSort::Label, cursor: None, expected_watermark: 1, limit: 5 }).unwrap();
+        index
+            .upsert_points(
+                (0..20).map(|value| fixture_point(value, -33.9 + value as f64 * 0.001, 151.1)),
+            )
+            .unwrap();
+        let bounds = Bounds {
+            north: -33.0,
+            south: -34.5,
+            west: 150.0,
+            east: 152.0,
+        };
+        let first = index
+            .list_points(PointPageRequest {
+                bounds,
+                filter: GeoFilter::default(),
+                cluster_id: None,
+                sort: PointSort::Label,
+                cursor: None,
+                expected_watermark: 1,
+                limit: 5,
+            })
+            .unwrap();
         assert_eq!(first.items.len(), 5);
         let cursor = first.next_cursor.unwrap();
-        let second = index.list_points(PointPageRequest { bounds, filter: GeoFilter::default(), cluster_id: None, sort: PointSort::Label, cursor: Some(cursor.clone()), expected_watermark: 1, limit: 5 }).unwrap();
+        let second = index
+            .list_points(PointPageRequest {
+                bounds,
+                filter: GeoFilter::default(),
+                cluster_id: None,
+                sort: PointSort::Label,
+                cursor: Some(cursor.clone()),
+                expected_watermark: 1,
+                limit: 5,
+            })
+            .unwrap();
         assert_eq!(second.items.len(), 5);
         assert_ne!(first.items[0].id, second.items[0].id);
-        assert_eq!(index.list_points(PointPageRequest { bounds, filter: GeoFilter { query: "different".into(), ..GeoFilter::default() }, cluster_id: None, sort: PointSort::Label, cursor: Some(cursor), expected_watermark: 1, limit: 5 }), Err(GeoError::CursorQueryMismatch));
-        index.upsert_points([fixture_point(99, -33.8, 151.3)]).unwrap();
-        assert_eq!(index.list_points(PointPageRequest { bounds, filter: GeoFilter::default(), cluster_id: None, sort: PointSort::Label, cursor: None, expected_watermark: 1, limit: 5 }), Err(GeoError::SnapshotMismatch { expected: 1, actual: 2 }));
+        assert_eq!(
+            index.list_points(PointPageRequest {
+                bounds,
+                filter: GeoFilter {
+                    query: "different".into(),
+                    ..GeoFilter::default()
+                },
+                cluster_id: None,
+                sort: PointSort::Label,
+                cursor: Some(cursor),
+                expected_watermark: 1,
+                limit: 5
+            }),
+            Err(GeoError::CursorQueryMismatch)
+        );
+        index
+            .upsert_points([fixture_point(99, -33.8, 151.3)])
+            .unwrap();
+        assert_eq!(
+            index.list_points(PointPageRequest {
+                bounds,
+                filter: GeoFilter::default(),
+                cluster_id: None,
+                sort: PointSort::Label,
+                cursor: None,
+                expected_watermark: 1,
+                limit: 5
+            }),
+            Err(GeoError::SnapshotMismatch {
+                expected: 1,
+                actual: 2
+            })
+        );
     }
 
     #[test]
@@ -881,14 +1192,27 @@ mod tests {
         let mut unknown = fixture_point(0, -33.86, 151.2);
         unknown.timestamp.normalized_micros = None;
         unknown.motion.accuracy_meters = None;
-        index.upsert_points([unknown, fixture_point(1, -33.861, 151.201)]).unwrap();
-        let page = index.query_viewport(ViewportRequest {
-            bounds: Bounds { north: -33.0, south: -34.5, west: 150.0, east: 152.0 },
-            zoom: 10,
-            filter: GeoFilter { start_micros: Some(1), maximum_accuracy_meters: Some(10.0), ..GeoFilter::default() },
-            max_clusters: 100,
-            expected_watermark: Some(1),
-        }).unwrap();
+        index
+            .upsert_points([unknown, fixture_point(1, -33.861, 151.201)])
+            .unwrap();
+        let page = index
+            .query_viewport(ViewportRequest {
+                bounds: Bounds {
+                    north: -33.0,
+                    south: -34.5,
+                    west: 150.0,
+                    east: 152.0,
+                },
+                zoom: 10,
+                filter: GeoFilter {
+                    start_micros: Some(1),
+                    maximum_accuracy_meters: Some(10.0),
+                    ..GeoFilter::default()
+                },
+                max_clusters: 100,
+                expected_watermark: Some(1),
+            })
+            .unwrap();
         assert_eq!(page.total_matching_points, 1);
     }
 
@@ -897,20 +1221,83 @@ mod tests {
         let mut index = GeolocationIndex::new();
         let point = fixture_point(0, -33.86, 151.2);
         let path = PathRecord {
-            id: "track-1".into(), kind: PathKind::Track, label: "Flight".into(), source: point.source,
-            geometry: vec![Coordinate { latitude: -33.86, longitude: 151.2, altitude_meters: None }, Coordinate { latitude: -33.85, longitude: 151.21, altitude_meters: None }],
-            point_count: 200, geometry_truncated: true, start_micros: Some(1), end_micros: Some(2), distance_meters: Some(1_200.0), sensitivity: Sensitivity::Sensitive,
+            id: "track-1".into(),
+            kind: PathKind::Track,
+            label: "Flight".into(),
+            source: point.source,
+            geometry: vec![
+                Coordinate {
+                    latitude: -33.86,
+                    longitude: 151.2,
+                    altitude_meters: None,
+                },
+                Coordinate {
+                    latitude: -33.85,
+                    longitude: 151.21,
+                    altitude_meters: None,
+                },
+            ],
+            point_count: 200,
+            geometry_truncated: true,
+            start_micros: Some(1),
+            end_micros: Some(2),
+            distance_meters: Some(1_200.0),
+            sensitivity: Sensitivity::Sensitive,
         };
         assert_eq!(index.upsert_paths([path]), Ok(1));
-        assert_eq!(index.paths_in_viewport(Bounds { north: -33.0, south: -34.5, west: 150.0, east: 152.0 }, 10).unwrap().len(), 1);
+        assert_eq!(
+            index
+                .paths_in_viewport(
+                    Bounds {
+                        north: -33.0,
+                        south: -34.5,
+                        west: 150.0,
+                        east: 152.0
+                    },
+                    10
+                )
+                .unwrap()
+                .len(),
+            1
+        );
     }
 
     #[test]
     fn export_and_tile_policies_are_fail_closed() {
-        let request = ExportRequest { format: ExportFormat::GeoJson, filter: GeoFilter::default(), bounds: None, selected_point_ids: BTreeSet::new(), include_provenance: true, expected_watermark: 7, maximum_records: 100_000 };
+        let request = ExportRequest {
+            format: ExportFormat::GeoJson,
+            filter: GeoFilter::default(),
+            bounds: None,
+            selected_point_ids: BTreeSet::new(),
+            include_provenance: true,
+            expected_watermark: 7,
+            maximum_records: 100_000,
+        };
         assert_eq!(request.validate(7), Ok(()));
-        assert_eq!(request.validate(8), Err(GeoError::SnapshotMismatch { expected: 7, actual: 8 }));
-        assert_eq!(TilePolicy::Local { label: "Local".into(), allowed_url_prefix: "/api/map-tiles/".into(), attribution: "Natural Earth".into() }.validate(), Ok(()));
-        assert_eq!(TilePolicy::Local { label: "Remote".into(), allowed_url_prefix: "https://tiles.example/".into(), attribution: "Remote".into() }.validate(), Err(GeoError::UnsafeTilePolicy));
+        assert_eq!(
+            request.validate(8),
+            Err(GeoError::SnapshotMismatch {
+                expected: 7,
+                actual: 8
+            })
+        );
+        assert_eq!(
+            TilePolicy::Local {
+                label: "Local".into(),
+                allowed_url_prefix: "/api/map-tiles/".into(),
+                attribution: "Natural Earth".into()
+            }
+            .validate(),
+            Ok(())
+        );
+        assert_eq!(
+            TilePolicy::Local {
+                label: "Remote".into(),
+                allowed_url_prefix: "https://tiles.example/".into(),
+                attribution: "Remote".into()
+            }
+            .validate(),
+            Err(GeoError::UnsafeTilePolicy)
+        );
     }
 }

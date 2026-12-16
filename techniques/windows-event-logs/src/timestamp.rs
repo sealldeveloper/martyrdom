@@ -13,7 +13,11 @@ pub struct TimestampValue {
 }
 
 impl TimestampValue {
-    pub fn from_evtx(raw: impl Into<String>, source_field: impl Into<String>, utc_hint: bool) -> Self {
+    pub fn from_evtx(
+        raw: impl Into<String>,
+        source_field: impl Into<String>,
+        utc_hint: bool,
+    ) -> Self {
         let raw = raw.into();
         let source_field = source_field.into();
         let fraction_digits = fraction_digits(&raw);

@@ -118,7 +118,9 @@ fn wifi_xml_spans_cover_only_complete_network_elements() {
     let wifi = temp.path().join("WifiConfigStore.xml");
     let first = r#"<Network SSID="Café" Password="hidden-one"><string name="PreSharedKey">hidden-two</string></Network>"#;
     let second = r#"<w:Network ><string name="SSID">Lab</string><string name="WEPKey" value="hidden-three"/></w:Network>"#;
-    let xml = format!("\u{feff}<NetworkList xmlns:w='urn:test'><!-- α -->\r\n  {first}\n  {second}\n</NetworkList>");
+    let xml = format!(
+        "\u{feff}<NetworkList xmlns:w='urn:test'><!-- α -->\r\n  {first}\n  {second}\n</NetworkList>"
+    );
     fs::write(&wifi, &xml).unwrap();
     let sink = parse(&wifi, "data/misc/wifi/WifiConfigStore.xml");
     assert_eq!(sink.artifacts.len(), 2);

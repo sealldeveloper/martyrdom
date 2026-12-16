@@ -15,10 +15,26 @@ fn manifest_has_exact_identity_and_path_aware_zone_identifier_selectors() {
 
     let selectors = manifest["selectors"].as_array().unwrap();
     assert_eq!(selectors.len(), 3);
-    assert!(selectors.iter().all(|selector| selector["caseSensitive"] == false));
-    assert!(selectors.iter().all(|selector| selector["maximumBytes"] == 8_388_608));
-    assert!(selectors.iter().any(|selector| selector["pathSuffix"] == ":Zone.Identifier"));
-    assert!(selectors.iter().any(|selector| selector["pathSuffix"] == ".Zone.Identifier"));
+    assert!(
+        selectors
+            .iter()
+            .all(|selector| selector["caseSensitive"] == false)
+    );
+    assert!(
+        selectors
+            .iter()
+            .all(|selector| selector["maximumBytes"] == 8_388_608)
+    );
+    assert!(
+        selectors
+            .iter()
+            .any(|selector| selector["pathSuffix"] == ":Zone.Identifier")
+    );
+    assert!(
+        selectors
+            .iter()
+            .any(|selector| selector["pathSuffix"] == ".Zone.Identifier")
+    );
     assert!(selectors.iter().any(|selector| {
         selector["basename"] == "Zone.Identifier"
             && selector["sourceRootOnly"] == true

@@ -1,0 +1,32 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.group-policy",
+  "name": "Windows Group Policy",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-windows-group-policy"],
+  "mode": "file",
+  "selectors": [
+    {"basename":"GPT.INI","pathContains":"/Policies/","caseSensitive":false,"maximumBytes":16777216},
+    {"basename":"Registry.pol","pathContains":"/Policies/","caseSensitive":false,"maximumBytes":16777216},
+    {"basename":"GptTmpl.inf","pathContains":"/Policies/","caseSensitive":false,"maximumBytes":16777216},
+    {"basename":"Groups.xml","pathContains":"/Policies/","caseSensitive":false,"maximumBytes":16777216},
+    {"basename":"Scripts.ini","pathContains":"/Policies/","caseSensitive":false,"maximumBytes":16777216},
+    {"basename":"psscripts.ini","pathContains":"/Policies/","caseSensitive":false,"maximumBytes":16777216},
+    {"extension":"ps1","pathContains":"/Policies/","caseSensitive":false,"maximumBytes":16777216},
+    {"extension":"bat","pathContains":"/Policies/","caseSensitive":false,"maximumBytes":16777216},
+    {"extension":"cmd","pathContains":"/Policies/","caseSensitive":false,"maximumBytes":16777216},
+    {"extension":"vbs","pathContains":"/Policies/","caseSensitive":false,"maximumBytes":16777216},
+    {"extension":"js","pathContains":"/Policies/","caseSensitive":false,"maximumBytes":16777216}
+  ],
+  "outputs": [
+    "os.group_policy_policy",
+    "os.group_policy_registry_setting",
+    "os.group_policy_security_setting",
+    "os.group_policy_preference_account",
+    "os.group_policy_script",
+    "security.finding"
+  ],
+  "network": false,
+  "limits": {"memoryMb": 192, "timeoutSeconds": 180, "maxOutputMb": 32}
+}

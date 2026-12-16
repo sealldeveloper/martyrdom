@@ -96,7 +96,8 @@ impl ParseConfig {
             config.max_records = bounded(v, 1, HARD_MAX_RECORDS, "maxRecords")?;
         }
         if let Some(v) = value.get("maxTextBytes") {
-            config.max_text_bytes = bounded(v, 256, HARD_MAX_TEXT_BYTES as u64, "maxTextBytes")? as usize;
+            config.max_text_bytes =
+                bounded(v, 256, HARD_MAX_TEXT_BYTES as u64, "maxTextBytes")? as usize;
         }
         if let Some(v) = value.get("maxRelatedPerRecord") {
             config.max_related_per_record = bounded(v, 1, HARD_MAX_RELATED, "maxRelatedPerRecord")?;
@@ -105,19 +106,27 @@ impl ParseConfig {
             config.progress_interval = bounded(v, 1, 100_000, "progressInterval")?;
         }
         if let Some(v) = value.get("includeContactAddresses") {
-            config.include_contact_addresses = v.as_bool().ok_or_else(|| PluginError::InvalidConfig("includeContactAddresses must be boolean".into()))?;
+            config.include_contact_addresses = v.as_bool().ok_or_else(|| {
+                PluginError::InvalidConfig("includeContactAddresses must be boolean".into())
+            })?;
         }
         if let Some(v) = value.get("includeEventNotes") {
-            config.include_event_notes = v.as_bool().ok_or_else(|| PluginError::InvalidConfig("includeEventNotes must be boolean".into()))?;
+            config.include_event_notes = v.as_bool().ok_or_else(|| {
+                PluginError::InvalidConfig("includeEventNotes must be boolean".into())
+            })?;
         }
         Ok(config)
     }
 }
 
 fn bounded(value: &Value, min: u64, max: u64, name: &str) -> Result<u64, PluginError> {
-    let number = value.as_u64().ok_or_else(|| PluginError::InvalidConfig(format!("{name} must be an integer")))?;
+    let number = value
+        .as_u64()
+        .ok_or_else(|| PluginError::InvalidConfig(format!("{name} must be an integer")))?;
     if !(min..=max).contains(&number) {
-        return Err(PluginError::InvalidConfig(format!("{name} must be between {min} and {max}")));
+        return Err(PluginError::InvalidConfig(format!(
+            "{name} must be between {min} and {max}"
+        )));
     }
     Ok(number)
 }
@@ -134,7 +143,10 @@ pub struct ParseStats {
 impl ParseStats {
     pub fn record(&mut self, artifact_type: &str) {
         self.artifacts += 1;
-        *self.artifact_types.entry(artifact_type.to_owned()).or_default() += 1;
+        *self
+            .artifact_types
+            .entry(artifact_type.to_owned())
+            .or_default() += 1;
     }
 }
 
@@ -187,12 +199,22 @@ impl PluginError {
 }
 
 pub fn source_name(input: &InputMessage) -> String {
-    input.metadata.get("source_path").or_else(|| input.metadata.get("sourcePath")).and_then(Value::as_str).map(normalize_path).unwrap_or_else(|| input.staged_path.display().to_string())
+    input
+        .metadata
+        .get("source_path")
+        .or_else(|| input.metadata.get("sourcePath"))
+        .and_then(Value::as_str)
+        .map(normalize_path)
+        .unwrap_or_else(|| input.staged_path.display().to_string())
 }
 
 fn normalize_path(value: &str) -> String {
     let replaced = value.replace('\\', "/");
-    if replaced.starts_with('/') { replaced } else { format!("/{replaced}") }
+    if replaced.starts_with('/') {
+        replaced
+    } else {
+        format!("/{replaced}")
+    }
 }
 
 pub fn provenance(input: &InputMessage, format: &str, locator: impl Into<String>) -> Provenance {

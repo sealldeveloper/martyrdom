@@ -1,0 +1,27 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.notifications",
+  "name": "Windows Notifications",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": [
+    "martyrdom-windows-notifications"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "wpndatabase.db",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    }
+  ],
+  "outputs": [
+    "windows.notification"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 64
+  }
+}

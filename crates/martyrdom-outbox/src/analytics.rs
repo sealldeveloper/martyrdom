@@ -275,7 +275,9 @@ impl AnalyticsStore for SqliteAnalyticsReceiptStore {
             "SELECT {RECEIPT_COLUMNS} FROM analytics_batch_receipts \
              WHERE run_id=? ORDER BY batch_sequence DESC LIMIT 1"
         );
-        Ok(connection.query_row(&sql, [run_id], map_receipt).optional()?)
+        Ok(connection
+            .query_row(&sql, [run_id], map_receipt)
+            .optional()?)
     }
 
     fn current_watermark(&self) -> Result<u64> {

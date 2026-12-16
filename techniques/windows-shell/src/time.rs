@@ -19,4 +19,3 @@ pub fn unix_to_rfc3339(raw: i64) -> Option<String> {
         .single()
         .map(|value| value.to_rfc3339_opts(chrono::SecondsFormat::Secs, true))
 }
-

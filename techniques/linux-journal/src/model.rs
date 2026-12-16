@@ -84,19 +84,39 @@ impl Default for ParseConfig {
 impl ParseConfig {
     pub fn from_json(value: &Value) -> Result<Self, PluginError> {
         let mut config = Self::default();
-        if let Some(v) = value.get("maxInputBytes") { config.max_input_bytes = bounded(v, 1, HARD_MAX_INPUT_BYTES, "maxInputBytes")?; }
-        if let Some(v) = value.get("maxRecords") { config.max_records = bounded(v, 1, HARD_MAX_RECORDS, "maxRecords")?; }
-        if let Some(v) = value.get("maxArtifacts") { config.max_artifacts = bounded(v, 1, HARD_MAX_ARTIFACTS, "maxArtifacts")?; }
-        if let Some(v) = value.get("maxRecordBytes") { config.max_record_bytes = bounded(v, 1024, HARD_MAX_RECORD_BYTES as u64, "maxRecordBytes")? as usize; }
-        if let Some(v) = value.get("maxFieldBytes") { config.max_field_bytes = bounded(v, 64, HARD_MAX_FIELD_BYTES as u64, "maxFieldBytes")? as usize; }
-        if let Some(v) = value.get("progressInterval") { config.progress_interval = bounded(v, 1, 100_000, "progressInterval")?; }
+        if let Some(v) = value.get("maxInputBytes") {
+            config.max_input_bytes = bounded(v, 1, HARD_MAX_INPUT_BYTES, "maxInputBytes")?;
+        }
+        if let Some(v) = value.get("maxRecords") {
+            config.max_records = bounded(v, 1, HARD_MAX_RECORDS, "maxRecords")?;
+        }
+        if let Some(v) = value.get("maxArtifacts") {
+            config.max_artifacts = bounded(v, 1, HARD_MAX_ARTIFACTS, "maxArtifacts")?;
+        }
+        if let Some(v) = value.get("maxRecordBytes") {
+            config.max_record_bytes =
+                bounded(v, 1024, HARD_MAX_RECORD_BYTES as u64, "maxRecordBytes")? as usize;
+        }
+        if let Some(v) = value.get("maxFieldBytes") {
+            config.max_field_bytes =
+                bounded(v, 64, HARD_MAX_FIELD_BYTES as u64, "maxFieldBytes")? as usize;
+        }
+        if let Some(v) = value.get("progressInterval") {
+            config.progress_interval = bounded(v, 1, 100_000, "progressInterval")?;
+        }
         Ok(config)
     }
 }
 
 fn bounded(value: &Value, min: u64, max: u64, name: &str) -> Result<u64, PluginError> {
-    let value = value.as_u64().ok_or_else(|| PluginError::InvalidConfig(format!("{name} must be an integer")))?;
-    if !(min..=max).contains(&value) { return Err(PluginError::InvalidConfig(format!("{name} must be between {min} and {max}"))); }
+    let value = value
+        .as_u64()
+        .ok_or_else(|| PluginError::InvalidConfig(format!("{name} must be an integer")))?;
+    if !(min..=max).contains(&value) {
+        return Err(PluginError::InvalidConfig(format!(
+            "{name} must be between {min} and {max}"
+        )));
+    }
     Ok(value)
 }
 
@@ -112,7 +132,10 @@ pub struct ParseStats {
 impl ParseStats {
     pub fn record(&mut self, artifact_type: &str) {
         self.artifacts = self.artifacts.saturating_add(1);
-        *self.artifact_types.entry(artifact_type.to_owned()).or_default() += 1;
+        *self
+            .artifact_types
+            .entry(artifact_type.to_owned())
+            .or_default() += 1;
     }
 }
 
@@ -156,6 +179,9 @@ impl PluginError {
         }
     }
     pub fn recoverable(&self) -> bool {
-        matches!(self, Self::UnsupportedInput(_) | Self::InputTooLarge { .. } | Self::AdapterFailed(_))
+        matches!(
+            self,
+            Self::UnsupportedInput(_) | Self::InputTooLarge { .. } | Self::AdapterFailed(_)
+        )
     }
 }

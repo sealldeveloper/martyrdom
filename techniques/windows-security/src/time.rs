@@ -63,7 +63,8 @@ mod tests {
 
     #[test]
     fn canonical_filetime_preserves_exact_decimal() {
-        let value = registry_filetime_json(116_444_736_000_000_000, "SYSTEM", "ControlSet001\\Control");
+        let value =
+            registry_filetime_json(116_444_736_000_000_000, "SYSTEM", "ControlSet001\\Control");
         assert_eq!(value["raw"], "116444736000000000");
         assert_eq!(value["normalizedUtc"], "1970-01-01T00:00:00.000000000Z");
         assert_eq!(value["epoch"], "windows-filetime");

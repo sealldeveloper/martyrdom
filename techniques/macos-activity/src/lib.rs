@@ -1,11 +1,11 @@
 mod appledouble;
 mod ds_store;
+mod filesystem;
 mod model;
 mod plist_state;
 mod sqlite;
-mod web_storage;
-mod filesystem;
 mod usage;
+mod web_storage;
 
 use model::input_basename;
 pub use model::{
@@ -59,10 +59,13 @@ pub fn parse_finder_bytes(
 ) -> Result<ParseStats, PluginError> {
     check_cancelled(cancelled)?;
     let sidecar = name.starts_with("._") && name.len() > 2;
-    if name.len() > 1024 || name.contains(['/', '\\', '\0'])
+    if name.len() > 1024
+        || name.contains(['/', '\\', '\0'])
         || !(sidecar || name.eq_ignore_ascii_case(".DS_Store"))
     {
-        return Err(PluginError::UnsupportedInput("expected Finder basename".into()));
+        return Err(PluginError::UnsupportedInput(
+            "expected Finder basename".into(),
+        ));
     }
     let input = InputMessage {
         input_id: name.into(),
@@ -106,7 +109,11 @@ pub fn parse_input(
         web_storage::parse(input, config, &cancelled, sink)?
     } else if usage::matches(input) {
         usage::parse(input, config, &cancelled, sink)?
-    } else if name == "index.sqlite" || model::source_name(input).to_ascii_lowercase().contains(".fseventsd/") {
+    } else if name == "index.sqlite"
+        || model::source_name(input)
+            .to_ascii_lowercase()
+            .contains(".fseventsd/")
+    {
         filesystem::parse(input, config, &cancelled, sink)?
     } else if name == "windows.plist" {
         plist_state::parse(input, config, cancelled, sink)?

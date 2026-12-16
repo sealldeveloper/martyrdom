@@ -1,0 +1,92 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.leveldb.recovery",
+  "name": "LevelDB Historical Recovery",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": [
+    "martyrdom-leveldb-recovery"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "ldb",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "sst",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "log",
+      "basenamePrefix": "0",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "log",
+      "basenamePrefix": "1",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "log",
+      "basenamePrefix": "2",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "log",
+      "basenamePrefix": "3",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "log",
+      "basenamePrefix": "4",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "log",
+      "basenamePrefix": "5",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "log",
+      "basenamePrefix": "6",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "log",
+      "basenamePrefix": "7",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "log",
+      "basenamePrefix": "8",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "log",
+      "basenamePrefix": "9",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    }
+  ],
+  "outputs": [
+    "leveldb.version"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 600,
+    "maxOutputMb": 64
+  }
+}

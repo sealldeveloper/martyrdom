@@ -71,7 +71,9 @@ impl<'de> Visitor<'de> for OffsetVisitor {
         E: de::Error,
     {
         if value.is_empty() || (value.len() > 1 && value.starts_with('0')) {
-            return Err(E::custom("offset must use canonical unsigned decimal syntax"));
+            return Err(E::custom(
+                "offset must use canonical unsigned decimal syntax",
+            ));
         }
         value
             .parse::<u64>()

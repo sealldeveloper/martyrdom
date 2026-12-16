@@ -179,13 +179,19 @@ mod tests {
     fn preserves_exact_unix_raw_value() {
         let timestamp = timeline_timestamp(&json!(1_700_000_000), "LastModifiedTime").unwrap();
         assert_eq!(timestamp.raw, "1700000000");
-        assert_eq!(timestamp.normalized_utc.as_deref(), Some("2023-11-14T22:13:20Z"));
+        assert_eq!(
+            timestamp.normalized_utc.as_deref(),
+            Some("2023-11-14T22:13:20Z")
+        );
     }
 
     #[test]
     fn distinguishes_modern_unix_nanoseconds_from_filetime() {
         let timestamp = srum_timestamp(&json!(1_700_000_000_123_456_789_i64), "TimeStamp").unwrap();
-        assert_eq!(timestamp.normalized_utc.as_deref(), Some("2023-11-14T22:13:20.123456789Z"));
+        assert_eq!(
+            timestamp.normalized_utc.as_deref(),
+            Some("2023-11-14T22:13:20.123456789Z")
+        );
     }
 
     #[test]
@@ -193,6 +199,12 @@ mod tests {
         let timestamp = srum_timestamp(&json!(133444736001234567_i64), "TimeStamp").unwrap();
         assert_eq!(timestamp.raw, "133444736001234567");
         assert_eq!(timestamp.epoch, "windows_filetime");
-        assert!(timestamp.normalized_utc.as_deref().unwrap().contains("2023"));
+        assert!(
+            timestamp
+                .normalized_utc
+                .as_deref()
+                .unwrap()
+                .contains("2023")
+        );
     }
 }

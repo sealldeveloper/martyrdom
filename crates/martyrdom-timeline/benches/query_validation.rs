@@ -11,9 +11,14 @@ fn main() {
             source_ids: vec!["source-1".into(), "source-2".into()],
             notable_only: index % 2 == 0,
             query: "browser history".into(),
-        }.normalized().unwrap();
+        }
+        .normalized()
+        .unwrap();
         checksum ^= filter.category_ids.len() as u64;
     }
     black_box(checksum);
-    eprintln!("validated 500000 timeline queries in {:?}", started.elapsed());
+    eprintln!(
+        "validated 500000 timeline queries in {:?}",
+        started.elapsed()
+    );
 }

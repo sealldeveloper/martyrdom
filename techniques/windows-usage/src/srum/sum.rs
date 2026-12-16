@@ -1,4 +1,7 @@
-use super::{AdapterCapabilities, AdapterRow, Artifact, InputMessage, column, provenance, srum_timestamp, unwrap_value};
+use super::{
+    AdapterCapabilities, AdapterRow, Artifact, InputMessage, column, provenance, srum_timestamp,
+    unwrap_value,
+};
 use serde_json::{Map, Value, json};
 
 fn unsigned(value: &Value) -> Option<u64> {
@@ -44,7 +47,10 @@ pub(super) fn artifact(
     }
     let (row_id, locator) = match row.row.as_ref().and_then(unsigned) {
         Some(id) => (id.to_string(), format!("ese:table=CLIENTS;row={id}")),
-        None => (format!("export:{ordinal}"), format!("ese:table=CLIENTS;exportRecord={ordinal}")),
+        None => (
+            format!("export:{ordinal}"),
+            format!("ese:table=CLIENTS;exportRecord={ordinal}"),
+        ),
     };
     let kind = "os.user_access_logging";
     let mut attributes = Map::new();
@@ -62,7 +68,12 @@ pub(super) fn artifact(
         category: "data".into(),
         timestamp,
         attributes,
-        provenance: provenance(input, "ESE/SUM via libesedb adapter", locator, Some(&capabilities.backend_version)),
+        provenance: provenance(
+            input,
+            "ESE/SUM via libesedb adapter",
+            locator,
+            Some(&capabilities.backend_version),
+        ),
         sensitivity: "private".into(),
     })
 }

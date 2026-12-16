@@ -6,7 +6,9 @@ use quick_xml::{Reader, events::Event};
 use serde_json::{Map, Value};
 
 use crate::{
-    model::{Artifact, InputMessage, ParseConfig, ParseStats, PluginError, input_basename, source_name},
+    model::{
+        Artifact, InputMessage, ParseConfig, ParseStats, PluginError, input_basename, source_name,
+    },
     parser::{ArtifactSink, artifact, check_cancelled, emit_artifact, looks_secret, put_string},
 };
 
@@ -17,9 +19,14 @@ const VM: &str = "VMware Fusion";
 pub fn read(input: &InputMessage, config: ParseConfig, mib: u64) -> Result<Vec<u8>, PluginError> {
     let limit = config.max_input_bytes.min(mib << 20);
     let mut bytes = Vec::new();
-    File::open(&input.staged_path)?.take(limit + 1).read_to_end(&mut bytes)?;
+    File::open(&input.staged_path)?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)?;
     if bytes.len() as u64 > limit {
-        return Err(PluginError::InputTooLarge { actual: bytes.len() as u64, limit });
+        return Err(PluginError::InputTooLarge {
+            actual: bytes.len() as u64,
+            limit,
+        });
     }
     Ok(bytes)
 }
@@ -31,22 +38,49 @@ pub fn safe(value: &str, config: ParseConfig) -> bool {
         return false;
     }
     let lower = value.to_ascii_lowercase();
-    !looks_secret(value) && !value.contains("//")
-        && !["ghp_", "github_pat_", "bearer ", "password", "secret", "token", "akia", "sk-"]
-            .iter().any(|key| lower.contains(key))
-        && value.chars().all(|c| c.is_alphanumeric() || "/._-+ ~()@".contains(c))
+    !looks_secret(value)
+        && !value.contains("//")
+        && ![
+            "ghp_",
+            "github_pat_",
+            "bearer ",
+            "password",
+            "secret",
+            "token",
+            "akia",
+            "sk-",
+        ]
+        .iter()
+        .any(|key| lower.contains(key))
+        && value
+            .chars()
+            .all(|c| c.is_alphanumeric() || "/._-+ ~()@".contains(c))
 }
 
 pub fn trace(
-    input: &InputMessage, app: &str, kind: &str, item: &str,
-    timestamp: Option<String>, format: &str, locator: &str,
+    input: &InputMessage,
+    app: &str,
+    kind: &str,
+    item: &str,
+    timestamp: Option<String>,
+    format: &str,
+    locator: &str,
 ) -> Artifact {
     let mut attrs = Map::new();
     put_string(&mut attrs, "platform", "macos");
     put_string(&mut attrs, "application_name", app);
     put_string(&mut attrs, "evidence_kind", kind);
     put_string(&mut attrs, "item", item);
-    artifact(input, "os.developer_activity", timestamp, attrs, format, locator, "private", None)
+    artifact(
+        input,
+        "os.developer_activity",
+        timestamp,
+        attrs,
+        format,
+        locator,
+        "private",
+        None,
+    )
 }
 
 struct Writer<'a> {
@@ -67,31 +101,58 @@ impl Writer<'_> {
         Ok(())
     }
 
-    fn emit(&mut self, app: &str, kind: &str, item: &str, time: Option<String>,
-            format: &str, locator: &str) -> Result<(), PluginError> {
-        if app == CODE && !item.starts_with([ '/', '~' ]) && !item.starts_with("file:///")
-            && !(kind == "workspace_folder" && (item.starts_with("./") || item.starts_with("../")
-                || !item.contains(' '))) {
+    fn emit(
+        &mut self,
+        app: &str,
+        kind: &str,
+        item: &str,
+        time: Option<String>,
+        format: &str,
+        locator: &str,
+    ) -> Result<(), PluginError> {
+        if app == CODE
+            && !item.starts_with(['/', '~'])
+            && !item.starts_with("file:///")
+            && !(kind == "workspace_folder"
+                && (item.starts_with("./") || item.starts_with("../") || !item.contains(' ')))
+        {
             return Ok(());
         }
         if item.len() > self.config.max_text_bytes.min(4096) {
             return Ok(());
         }
-        let item = item.strip_prefix("file:///").map(|p| format!("/{p}"))
-            .unwrap_or_else(|| item.to_owned()).replace("%20", " ");
+        let item = item
+            .strip_prefix("file:///")
+            .map(|p| format!("/{p}"))
+            .unwrap_or_else(|| item.to_owned())
+            .replace("%20", " ");
         if !safe(&item, self.config) {
             return Ok(());
         }
-        emit_artifact(trace(self.input, app, kind, &item, time, format, locator),
-            self.config, &mut self.stats, self.sink)
+        emit_artifact(
+            trace(self.input, app, kind, &item, time, format, locator),
+            self.config,
+            &mut self.stats,
+            self.sink,
+        )
     }
 }
 
 pub fn parse(
-    input: &InputMessage, source: &str, file: &str, config: ParseConfig,
-    cancelled: &AtomicBool, sink: &mut dyn ArtifactSink,
+    input: &InputMessage,
+    source: &str,
+    file: &str,
+    config: ParseConfig,
+    cancelled: &AtomicBool,
+    sink: &mut dyn ArtifactSink,
 ) -> Result<Option<ParseStats>, PluginError> {
-    let mut out = Writer { input, config, cancelled, sink, stats: ParseStats::default() };
+    let mut out = Writer {
+        input,
+        config,
+        cancelled,
+        sink,
+        stats: ParseStats::default(),
+    };
     let pref = match file {
         "com.apple.terminal.plist" => Some("Terminal"),
         "com.googlecode.iterm2.plist" | "net.sourceforge.iterm.plist" => Some("iTerm2"),
@@ -111,8 +172,18 @@ pub fn parse(
     let projects = file == "recentprojects.xml" && source.contains("/jetbrains/");
     let vmx = file.ends_with(".vmx") && source.contains(".vmwarevm/");
     let preference = pref.filter(|_| source.contains("/library/preferences/"));
-    if !(git || log || vmware || workspace || history || repositories || context || container
-        || projects || vmx || preference.is_some()) {
+    if !(git
+        || log
+        || vmware
+        || workspace
+        || history
+        || repositories
+        || context
+        || container
+        || projects
+        || vmx
+        || preference.is_some())
+    {
         return Ok(None);
     }
     if !safe(&source_name(input), config) {
@@ -128,7 +199,14 @@ pub fn parse(
         out.emit(app, "preferences", file, None, "source-path", "source_path")?;
     } else if vmx {
         out.record()?;
-        out.emit(VM, "vm_configuration", &input_basename(input), None, "source-path", "source_path")?;
+        out.emit(
+            VM,
+            "vm_configuration",
+            &input_basename(input),
+            None,
+            "source-path",
+            "source_path",
+        )?;
     } else if git || vmware || log {
         let bytes = read(input, config, 16)?;
         for (n, raw) in bytes.split_inclusive(|b| *b == b'\n').enumerate() {
@@ -141,21 +219,33 @@ pub fn parse(
                 // Discard the message before decoding (it need not be UTF-8).
                 let head = raw.split(|b| *b == b'\t').next().unwrap_or_default();
                 if let Ok(header) = std::str::from_utf8(head)
-                    && let Some((oid, time)) = reflog(header) {
+                    && let Some((oid, time)) = reflog(header)
+                {
                     out.emit("Git", "reflog_target", oid, Some(time), "git-reflog", &loc)?;
                 }
             } else if let Ok(line) = std::str::from_utf8(raw) {
                 if vmware {
                     if let Some((key, value)) = line.split_once('=')
-                        && key.trim().strip_prefix("vmlist").and_then(|v| v.strip_suffix(".config"))
-                            .is_some_and(|id| id.parse::<u32>().is_ok()) {
+                        && key
+                            .trim()
+                            .strip_prefix("vmlist")
+                            .and_then(|v| v.strip_suffix(".config"))
+                            .is_some_and(|id| id.parse::<u32>().is_ok())
+                    {
                         let path = value.trim().trim_matches('"');
                         if path.starts_with('/') && path.ends_with(".vmx") {
                             out.emit(VM, "vm_inventory", path, None, "vmware-vmls", &loc)?;
                         }
                     }
                 } else if let Some(time) = line.split_whitespace().next().and_then(iso) {
-                    out.emit(DESKTOP, "log_timestamp", "application log", Some(time), "desktop-log", &loc)?;
+                    out.emit(
+                        DESKTOP,
+                        "log_timestamp",
+                        "application log",
+                        Some(time),
+                        "desktop-log",
+                        &loc,
+                    )?;
                 }
             }
         }
@@ -169,7 +259,14 @@ pub fn parse(
             for (i, entry) in root["entries"].as_array().into_iter().flatten().enumerate() {
                 out.record()?;
                 if let Some(time) = entry["timestamp"].as_i64().and_then(millis) {
-                    out.emit(CODE, "history_entry", resource, Some(time), "json", &format!("/entries/{i}"))?;
+                    out.emit(
+                        CODE,
+                        "history_entry",
+                        resource,
+                        Some(time),
+                        "json",
+                        &format!("/entries/{i}"),
+                    )?;
                 }
             }
         } else if workspace {
@@ -182,23 +279,48 @@ pub fn parse(
             for (i, folder) in root["folders"].as_array().into_iter().flatten().enumerate() {
                 out.record()?;
                 if let Some(path) = folder["path"].as_str() {
-                    out.emit(CODE, "workspace_folder", path, None, "json", &format!("/folders/{i}/path"))?;
+                    out.emit(
+                        CODE,
+                        "workspace_folder",
+                        path,
+                        None,
+                        "json",
+                        &format!("/folders/{i}/path"),
+                    )?;
                 }
             }
         } else if repositories {
-            let (list, prefix) = if root.is_array() { (&root, "") } else { (&root["repositories"], "/repositories") };
+            let (list, prefix) = if root.is_array() {
+                (&root, "")
+            } else {
+                (&root["repositories"], "/repositories")
+            };
             for (i, repo) in list.as_array().into_iter().flatten().enumerate() {
                 out.record()?;
                 if let Some(path) = repo["path"].as_str().filter(|p| p.starts_with('/')) {
-                    out.emit(DESKTOP, "repository", path, None, "json", &format!("{prefix}/{i}/path"))?;
+                    out.emit(
+                        DESKTOP,
+                        "repository",
+                        path,
+                        None,
+                        "json",
+                        &format!("{prefix}/{i}/path"),
+                    )?;
                 }
             }
         } else {
             out.record()?;
             if let Some(name) = root["Name"].as_str() {
                 let name = name.trim_start_matches('/');
-                if name.bytes().all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b)) {
-                    let kind = if context { "docker_context" } else { "docker_container" };
+                if name
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._-".contains(&b))
+                {
+                    let kind = if context {
+                        "docker_context"
+                    } else {
+                        "docker_container"
+                    };
                     let time = root["Created"].as_str().and_then(iso);
                     out.emit("Docker", kind, name, time, "json", "/Name")?;
                 }
@@ -209,7 +331,12 @@ pub fn parse(
 }
 
 fn iso(value: &str) -> Option<String> {
-    Some(DateTime::parse_from_rfc3339(value).ok()?.to_utc().to_rfc3339())
+    Some(
+        DateTime::parse_from_rfc3339(value)
+            .ok()?
+            .to_utc()
+            .to_rfc3339(),
+    )
 }
 
 fn millis(value: i64) -> Option<String> {
@@ -222,13 +349,23 @@ fn reflog(header: &str) -> Option<(&str, String)> {
     let new = fields.next()?;
     let zone = fields.next_back()?;
     let seconds = fields.next_back()?.parse().ok()?;
-    if !matches!(new.len(), 40 | 64) || old.len() != new.len()
-        || !old.bytes().chain(new.bytes()).all(|b| b.is_ascii_hexdigit())
-        || new.bytes().all(|b| b == b'0') || zone.len() != 5
-        || !zone.starts_with(['+', '-']) || !zone[1..].bytes().all(|b| b.is_ascii_digit()) {
+    if !matches!(new.len(), 40 | 64)
+        || old.len() != new.len()
+        || !old
+            .bytes()
+            .chain(new.bytes())
+            .all(|b| b.is_ascii_hexdigit())
+        || new.bytes().all(|b| b == b'0')
+        || zone.len() != 5
+        || !zone.starts_with(['+', '-'])
+        || !zone[1..].bytes().all(|b| b.is_ascii_digit())
+    {
         return None;
     }
-    Some((new, DateTime::<Utc>::from_timestamp(seconds, 0)?.to_rfc3339()))
+    Some((
+        new,
+        DateTime::<Utc>::from_timestamp(seconds, 0)?.to_rfc3339(),
+    ))
 }
 
 fn jetbrains(bytes: &[u8], out: &mut Writer<'_>) -> Result<(), PluginError> {
@@ -248,11 +385,17 @@ fn jetbrains(bytes: &[u8], out: &mut Writer<'_>) -> Result<(), PluginError> {
                 }
                 let max_text = out.config.max_text_bytes;
                 let attr = |key: &str| -> Result<Option<String>, PluginError> {
-                    let Some(a) = tag.try_get_attribute(key).map_err(|_| invalid())? else { return Ok(None) };
+                    let Some(a) = tag.try_get_attribute(key).map_err(|_| invalid())? else {
+                        return Ok(None);
+                    };
                     if a.value.len() > max_text {
                         return Err(PluginError::TextLimit(max_text));
                     }
-                    Ok(Some(a.normalized_value(quick_xml::XmlVersion::Implicit1_0).map_err(|_| invalid())?.into_owned()))
+                    Ok(Some(
+                        a.normalized_value(quick_xml::XmlVersion::Implicit1_0)
+                            .map_err(|_| invalid())?
+                            .into_owned(),
+                    ))
                 };
                 if tag.name().as_ref() == "entry" && entry.is_none() {
                     out.record()?;
@@ -275,7 +418,8 @@ fn jetbrains(bytes: &[u8], out: &mut Writer<'_>) -> Result<(), PluginError> {
             }
             Event::End(_) => {
                 if entry.as_ref().is_some_and(|e| e.0 == depth)
-                    && let Some((_, path, time, offset)) = entry.take() {
+                    && let Some((_, path, time, offset)) = entry.take()
+                {
                     project(out, &path, time, offset)?;
                 }
                 depth = depth.checked_sub(1).ok_or_else(invalid)?;
@@ -288,10 +432,22 @@ fn jetbrains(bytes: &[u8], out: &mut Writer<'_>) -> Result<(), PluginError> {
     }
 }
 
-fn project(out: &mut Writer<'_>, path: &str, time: Option<String>, offset: u64) -> Result<(), PluginError> {
+fn project(
+    out: &mut Writer<'_>,
+    path: &str,
+    time: Option<String>,
+    offset: u64,
+) -> Result<(), PluginError> {
     let path = path.replacen("$USER_HOME$/", "~/", 1);
     if path.starts_with('/') || path.starts_with("~/") {
-        out.emit("JetBrains", "recent_project", &path, time, "xml", &format!("byte:{offset}"))?;
+        out.emit(
+            "JetBrains",
+            "recent_project",
+            &path,
+            time,
+            "xml",
+            &format!("byte:{offset}"),
+        )?;
     }
     Ok(())
 }

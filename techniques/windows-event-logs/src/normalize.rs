@@ -41,7 +41,9 @@ pub fn normalize_record(
     let system = event
         .get("System")
         .and_then(Value::as_object)
-        .ok_or_else(|| PluginError::Malformed("rendered record has no Event.System object".into()))?;
+        .ok_or_else(|| {
+            PluginError::Malformed("rendered record has no Event.System object".into())
+        })?;
 
     let mut attributes = Map::new();
     let mut provenance_fields = BTreeMap::new();
@@ -52,8 +54,8 @@ pub fn normalize_record(
         Value::String("EVTX record header EventRecordID".into()),
     );
 
-    let provider = system_attribute(system, "Provider", "Name")
-        .or_else(|| system_scalar(system, "Provider"));
+    let provider =
+        system_attribute(system, "Provider", "Name").or_else(|| system_scalar(system, "Provider"));
     insert_system_field(
         &mut attributes,
         &mut provenance_fields,
@@ -181,10 +183,7 @@ pub fn normalize_record(
                 let utc_hint = last_segment(name).to_ascii_lowercase().contains("utc");
                 let parsed = TimestampValue::from_evtx(raw, source_field.clone(), utc_hint);
                 insert_unique_timestamp(&mut timestamps, &role, parsed.to_json());
-                provenance_fields.insert(
-                    format!("timestamps.{role}"),
-                    Value::String(source_field),
-                );
+                provenance_fields.insert(format!("timestamps.{role}"), Value::String(source_field));
             }
         }
     }
@@ -202,10 +201,7 @@ pub fn normalize_record(
         attributes.insert("event_data".into(), Value::Object(event_data));
         for (name, path) in &data.paths {
             if !is_timestamp_field(name) {
-                provenance_fields.insert(
-                    format!("event_data.{name}"),
-                    Value::String(path.clone()),
-                );
+                provenance_fields.insert(format!("event_data.{name}"), Value::String(path.clone()));
             }
         }
     }
@@ -272,7 +268,9 @@ pub fn normalize_record(
             ),
         });
     }
-    if let Some(xml_record_id) = attributes.get("xml_event_record_id").and_then(Value::as_str)
+    if let Some(xml_record_id) = attributes
+        .get("xml_event_record_id")
+        .and_then(Value::as_str)
         && xml_record_id != record_id
     {
         warnings.push(Warning {
@@ -345,7 +343,10 @@ fn canonical_aliases() -> &'static [(&'static str, &'static [&'static str])] {
         ("logon_type", &["LogonType"]),
         ("authentication_package", &["AuthenticationPackageName"]),
         ("workstation_name", &["WorkstationName"]),
-        ("source_ip", &["IpAddress", "SourceNetworkAddress", "Address"]),
+        (
+            "source_ip",
+            &["IpAddress", "SourceNetworkAddress", "Address"],
+        ),
         ("source_port", &["IpPort", "SourcePort"]),
         ("process_id", &["NewProcessId", "ProcessId", "ProcessID"]),
         ("process_path", &["NewProcessName", "Image", "ProcessName"]),
@@ -356,7 +357,10 @@ fn canonical_aliases() -> &'static [(&'static str, &'static [&'static str])] {
 fn specialized_aliases(artifact_type: &str) -> &'static [(&'static str, &'static [&'static str])] {
     match artifact_type {
         "os.program_execution" => &[
-            ("parent_process_id", &["ParentProcessId", "CreatorProcessId", "ProcessId"]),
+            (
+                "parent_process_id",
+                &["ParentProcessId", "CreatorProcessId", "ProcessId"],
+            ),
             ("parent_process_path", &["ParentProcessName", "ParentImage"]),
         ],
         "os.service" => &[
@@ -368,7 +372,10 @@ fn specialized_aliases(artifact_type: &str) -> &'static [(&'static str, &'static
         ],
         "os.rdp_session" => &[("session_id", &["SessionID", "SessionId"])],
         "os.device_connection" => &[
-            ("device_instance_id", &["DeviceInstanceId", "DeviceInstanceID", "InstanceId"]),
+            (
+                "device_instance_id",
+                &["DeviceInstanceId", "DeviceInstanceID", "InstanceId"],
+            ),
             ("device_id", &["DeviceId", "DeviceID"]),
             ("device_description", &["DeviceDescription", "DeviceName"]),
         ],
@@ -421,10 +428,11 @@ fn scalar_string(value: &Value) -> Option<String> {
 }
 
 fn parse_u32(value: &str) -> Option<u32> {
-    value
-        .parse::<u32>()
-        .ok()
-        .or_else(|| value.strip_prefix("0x").and_then(|value| u32::from_str_radix(value, 16).ok()))
+    value.parse::<u32>().ok().or_else(|| {
+        value
+            .strip_prefix("0x")
+            .and_then(|value| u32::from_str_radix(value, 16).ok())
+    })
 }
 
 fn collect_event_data(
@@ -438,7 +446,13 @@ fn collect_event_data(
         return;
     };
     if let Some(data) = object.get("Data") {
-        collect_named_data(data, &format!("{path}.Data"), output, max_fields, max_field_bytes);
+        collect_named_data(
+            data,
+            &format!("{path}.Data"),
+            output,
+            max_fields,
+            max_field_bytes,
+        );
     }
     for (name, value) in object {
         if name == "Data" || name == "#attributes" {
@@ -463,7 +477,10 @@ fn collect_named_data(
     max_fields: usize,
     max_field_bytes: usize,
 ) {
-    let values = value.as_array().map(Vec::as_slice).unwrap_or_else(|| std::slice::from_ref(value));
+    let values = value
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_else(|| std::slice::from_ref(value));
     for (index, value) in values.iter().enumerate() {
         let item_path = if values.len() == 1 {
             path.to_owned()
@@ -478,11 +495,25 @@ fn collect_named_data(
                 .and_then(scalar_string)
                 .unwrap_or_else(|| format!("Data[{index}]"));
             if let Some(text) = object.get("#text") {
-                insert_field(output, name, text.clone(), format!("{item_path}.#text"), max_fields, max_field_bytes);
+                insert_field(
+                    output,
+                    name,
+                    text.clone(),
+                    format!("{item_path}.#text"),
+                    max_fields,
+                    max_field_bytes,
+                );
                 continue;
             }
         }
-        insert_field(output, format!("Data[{index}]"), value.clone(), item_path, max_fields, max_field_bytes);
+        insert_field(
+            output,
+            format!("Data[{index}]"),
+            value.clone(),
+            item_path,
+            max_fields,
+            max_field_bytes,
+        );
     }
 }
 
@@ -504,7 +535,14 @@ fn collect_nested_fields(
         Value::Object(object) => {
             if let Some(text) = object.get("#text") {
                 let name = relative.join(".");
-                insert_field(output, name, text.clone(), format!("{path}.#text"), max_fields, max_field_bytes);
+                insert_field(
+                    output,
+                    name,
+                    text.clone(),
+                    format!("{path}.#text"),
+                    max_fields,
+                    max_field_bytes,
+                );
                 return;
             }
             for (name, value) in object {
@@ -672,29 +710,63 @@ fn copy_alias(
     }
 }
 
-fn classify(provider: Option<&str>, event_id: Option<u32>, data: &FieldIndex) -> Option<Specialization> {
+fn classify(
+    provider: Option<&str>,
+    event_id: Option<u32>,
+    data: &FieldIndex,
+) -> Option<Specialization> {
     let provider = provider?.trim().to_ascii_lowercase();
     let event_id = event_id?;
     if provider == "microsoft-windows-security-auditing" {
         return match event_id {
-            4624 => Some(Specialization { artifact_type: "os.logon_event", event_kind: "successful_logon" }),
-            4634 => Some(Specialization { artifact_type: "os.logon_event", event_kind: "logoff" }),
-            4647 => Some(Specialization { artifact_type: "os.logon_event", event_kind: "user_initiated_logoff" }),
-            4720 => Some(Specialization { artifact_type: "os.account", event_kind: "created" }),
-            4697 => Some(Specialization { artifact_type: "os.service", event_kind: "installed" }),
-            4688 => Some(Specialization { artifact_type: "os.program_execution", event_kind: "process_created" }),
-            4616 => Some(Specialization { artifact_type: "os.system_time_change", event_kind: "system_time_changed" }),
+            4624 => Some(Specialization {
+                artifact_type: "os.logon_event",
+                event_kind: "successful_logon",
+            }),
+            4634 => Some(Specialization {
+                artifact_type: "os.logon_event",
+                event_kind: "logoff",
+            }),
+            4647 => Some(Specialization {
+                artifact_type: "os.logon_event",
+                event_kind: "user_initiated_logoff",
+            }),
+            4720 => Some(Specialization {
+                artifact_type: "os.account",
+                event_kind: "created",
+            }),
+            4697 => Some(Specialization {
+                artifact_type: "os.service",
+                event_kind: "installed",
+            }),
+            4688 => Some(Specialization {
+                artifact_type: "os.program_execution",
+                event_kind: "process_created",
+            }),
+            4616 => Some(Specialization {
+                artifact_type: "os.system_time_change",
+                event_kind: "system_time_changed",
+            }),
             _ => None,
         };
     }
     if provider == "service control manager" && event_id == 7045 {
-        return Some(Specialization { artifact_type: "os.service", event_kind: "installed" });
+        return Some(Specialization {
+            artifact_type: "os.service",
+            event_kind: "installed",
+        });
     }
     if provider == "microsoft-windows-sysmon" && event_id == 1 {
-        return Some(Specialization { artifact_type: "os.program_execution", event_kind: "process_created" });
+        return Some(Specialization {
+            artifact_type: "os.program_execution",
+            event_kind: "process_created",
+        });
     }
     if provider == "microsoft-windows-kernel-general" && event_id == 1 {
-        return Some(Specialization { artifact_type: "os.system_time_change", event_kind: "system_time_changed" });
+        return Some(Specialization {
+            artifact_type: "os.system_time_change",
+            event_kind: "system_time_changed",
+        });
     }
     if provider == "microsoft-windows-terminalservices-localsessionmanager" {
         let event_kind = match event_id {
@@ -705,20 +777,35 @@ fn classify(provider: Option<&str>, event_id: Option<u32>, data: &FieldIndex) ->
             25 => "session_reconnected",
             _ => return None,
         };
-        return Some(Specialization { artifact_type: "os.rdp_session", event_kind });
+        return Some(Specialization {
+            artifact_type: "os.rdp_session",
+            event_kind,
+        });
     }
-    if provider == "microsoft-windows-terminalservices-remoteconnectionmanager" && event_id == 1149 {
-        return Some(Specialization { artifact_type: "os.rdp_session", event_kind: "user_authentication_succeeded" });
+    if provider == "microsoft-windows-terminalservices-remoteconnectionmanager" && event_id == 1149
+    {
+        return Some(Specialization {
+            artifact_type: "os.rdp_session",
+            event_kind: "user_authentication_succeeded",
+        });
     }
     let known_usb_provider_event = matches!(
         (provider.as_str(), event_id),
-        ("microsoft-windows-kernel-pnp", 400 | 410 | 420 | 430 | 440 | 442)
-            | ("microsoft-windows-userpnp", 20001 | 20003 | 20004)
-            | ("microsoft-windows-driverframeworks-usermode", 2003 | 2004 | 2006 | 2100 | 2102)
+        (
+            "microsoft-windows-kernel-pnp",
+            400 | 410 | 420 | 430 | 440 | 442
+        ) | ("microsoft-windows-userpnp", 20001 | 20003 | 20004)
+            | (
+                "microsoft-windows-driverframeworks-usermode",
+                2003 | 2004 | 2006 | 2100 | 2102
+            )
             | ("microsoft-windows-partition/diagnostic", 1006)
     );
     if known_usb_provider_event && contains_usb_indicator(data) {
-        return Some(Specialization { artifact_type: "os.device_connection", event_kind: "usb_device_event" });
+        return Some(Specialization {
+            artifact_type: "os.device_connection",
+            event_kind: "usb_device_event",
+        });
     }
     None
 }
@@ -773,25 +860,52 @@ mod tests {
                         7 => format!("H{number:04}.DeviceInstanceID"),
                         _ => format!("Z{number:04}.Unmatched{seed}"),
                     };
-                    fields.paths.insert(name.clone(), format!("$.Event.EventData['{name}']"));
+                    fields
+                        .paths
+                        .insert(name.clone(), format!("$.Event.EventData['{name}']"));
                     fields.values.insert(name, Value::from(number as u64));
                 }
                 let mut index = HashMap::with_capacity(fields.values.len());
                 for (name, value) in &fields.values {
-                    index.entry(last_segment(name).to_ascii_lowercase()).or_insert((name, value));
+                    index
+                        .entry(last_segment(name).to_ascii_lowercase())
+                        .or_insert((name, value));
                 }
                 for (canonical, aliases) in canonical_aliases().iter().chain(
-                    ["os.program_execution", "os.service", "os.rdp_session", "os.device_connection"]
-                        .into_iter().flat_map(specialized_aliases),
+                    [
+                        "os.program_execution",
+                        "os.service",
+                        "os.rdp_session",
+                        "os.device_connection",
+                    ]
+                    .into_iter()
+                    .flat_map(specialized_aliases),
                 ) {
                     let mut scanned = Map::new();
                     let mut scanned_provenance = BTreeMap::new();
-                    copy_alias(&mut scanned, &mut scanned_provenance, canonical, &fields, aliases, None);
+                    copy_alias(
+                        &mut scanned,
+                        &mut scanned_provenance,
+                        canonical,
+                        &fields,
+                        aliases,
+                        None,
+                    );
                     let mut indexed = Map::new();
                     let mut indexed_provenance = BTreeMap::new();
-                    copy_alias(&mut indexed, &mut indexed_provenance, canonical, &fields, aliases, Some(&index));
-                    assert_eq!((indexed, indexed_provenance), (scanned, scanned_provenance),
-                        "field_count={field_count}, seed={seed}, canonical={canonical}");
+                    copy_alias(
+                        &mut indexed,
+                        &mut indexed_provenance,
+                        canonical,
+                        &fields,
+                        aliases,
+                        Some(&index),
+                    );
+                    assert_eq!(
+                        (indexed, indexed_provenance),
+                        (scanned, scanned_provenance),
+                        "field_count={field_count}, seed={seed}, canonical={canonical}"
+                    );
                 }
             }
         }

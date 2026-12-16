@@ -77,7 +77,10 @@ pub fn parse_registry_hive(
         parsed.records_seen += 1;
         let snapshot = snapshot_key(&key);
         if hive == "system" && is_select_key(&snapshot.lower_path) {
-            selected_control_set = snapshot.value("Current").and_then(cell_u64).map(|value| value as u32);
+            selected_control_set = snapshot
+                .value("Current")
+                .and_then(cell_u64)
+                .map(|value| value as u32);
         }
         if relevant_key(hive, &snapshot.lower_path) {
             keys.push(snapshot);
@@ -85,7 +88,14 @@ pub fn parse_registry_hive(
     }
 
     match hive {
-        "system" => parse_system(input, keys, selected_control_set, config, cancelled, &mut parsed)?,
+        "system" => parse_system(
+            input,
+            keys,
+            selected_control_set,
+            config,
+            cancelled,
+            &mut parsed,
+        )?,
         "software" => parse_software(input, keys, config, cancelled, &mut parsed)?,
         "ntuser.dat" => parse_ntuser(input, keys, config, cancelled, &mut parsed)?,
         _ => return Err(PluginError::UnsupportedInput(hive.into())),
@@ -93,7 +103,9 @@ pub fn parse_registry_hive(
     if parsed.artifacts.is_empty() {
         parsed.warnings.push(crate::model::Warning {
             code: "NO_SUPPORTED_DEVICE_ARTIFACTS".into(),
-            message: format!("{hive} parsed successfully but contained no supported device or network records"),
+            message: format!(
+                "{hive} parsed successfully but contained no supported device or network records"
+            ),
         });
     }
     Ok(parsed)
@@ -143,16 +155,22 @@ fn parse_system(
             parse_bluetooth(input, key, config, parsed)?;
         }
         if let Some(guid) = connection_guid(&key.path, &key.lower_path) {
-            interfaces.entry(guid.clone()).or_insert_with(|| InterfaceCandidate {
-                guid,
-                ..InterfaceCandidate::default()
-            }).connection = Some(key.clone());
+            interfaces
+                .entry(guid.clone())
+                .or_insert_with(|| InterfaceCandidate {
+                    guid,
+                    ..InterfaceCandidate::default()
+                })
+                .connection = Some(key.clone());
         }
         if let Some(guid) = tcpip_interface_guid(&key.path, &key.lower_path) {
-            interfaces.entry(guid.clone()).or_insert_with(|| InterfaceCandidate {
-                guid,
-                ..InterfaceCandidate::default()
-            }).tcpip = Some(key.clone());
+            interfaces
+                .entry(guid.clone())
+                .or_insert_with(|| InterfaceCandidate {
+                    guid,
+                    ..InterfaceCandidate::default()
+                })
+                .tcpip = Some(key.clone());
         }
     }
     for candidate in interfaces.into_values() {
@@ -219,10 +237,15 @@ fn parse_mounted_devices(
         if value.name.is_empty() {
             continue;
         }
-        let CellValue::Binary(data) = &value.content else { continue };
+        let CellValue::Binary(data) = &value.content else {
+            continue;
+        };
         let mut attributes = Map::new();
         attributes.insert("platform".into(), Value::String("windows".into()));
-        attributes.insert("evidence_kind".into(), Value::String("mounted_devices_registry".into()));
+        attributes.insert(
+            "evidence_kind".into(),
+            Value::String("mounted_devices_registry".into()),
+        );
         attributes.insert("mount_name".into(), Value::String(value.name.clone()));
         attributes.insert("hive".into(), Value::String("SYSTEM".into()));
         attributes.insert("registry_key".into(), Value::String(key.path.clone()));
@@ -239,7 +262,10 @@ fn parse_mounted_devices(
                 "partition_offset_bytes".into(),
                 Value::String(u64::from_le_bytes(data[4..12].try_into().unwrap()).to_string()),
             );
-            attributes.insert("target_encoding".into(), Value::String("mbr-signature-and-offset".into()));
+            attributes.insert(
+                "target_encoding".into(),
+                Value::String("mbr-signature-and-offset".into()),
+            );
         } else if let Some(target) = decode_device_path_utf16(data, config.max_text_bytes) {
             attributes.insert("target_raw".into(), Value::String(target.clone()));
             attributes.insert("target_encoding".into(), Value::String("utf-16le".into()));
@@ -247,8 +273,14 @@ fn parse_mounted_devices(
                 attributes.insert("target_volume_guid".into(), Value::String(volume));
             }
         } else {
-            attributes.insert("target_encoding".into(), Value::String("opaque-binary".into()));
-            attributes.insert("target_length".into(), Value::String(data.len().to_string()));
+            attributes.insert(
+                "target_encoding".into(),
+                Value::String("opaque-binary".into()),
+            );
+            attributes.insert(
+                "target_length".into(),
+                Value::String(data.len().to_string()),
+            );
         }
         add_key_timestamp(&mut attributes, "registry_key_last_write", "SYSTEM", key);
         attributes.insert(
@@ -296,12 +328,21 @@ fn parse_usbstor(
     attributes.insert("id".into(), Value::String(device_id.clone()));
     attributes.insert("device_id".into(), Value::String(device_id.clone()));
     attributes.insert("platform".into(), Value::String("windows".into()));
-    attributes.insert("device_type".into(), Value::String("usb_mass_storage".into()));
-    attributes.insert("evidence_kind".into(), Value::String("usbstor_registry".into()));
+    attributes.insert(
+        "device_type".into(),
+        Value::String("usb_mass_storage".into()),
+    );
+    attributes.insert(
+        "evidence_kind".into(),
+        Value::String("usbstor_registry".into()),
+    );
     // Compatibility fields used by the existing recent-activity artifact.
     attributes.insert("device_class".into(), Value::String(device_class.clone()));
     attributes.insert("device_instance_id".into(), Value::String(instance.clone()));
-    attributes.insert("full_device_instance_id".into(), Value::String(full_instance.clone()));
+    attributes.insert(
+        "full_device_instance_id".into(),
+        Value::String(full_instance.clone()),
+    );
     attributes.insert("hive".into(), Value::String("SYSTEM".into()));
     attributes.insert("registry_key".into(), Value::String(key.path.clone()));
     let mut fields = Map::new();
@@ -324,7 +365,10 @@ fn parse_usbstor(
             }
         }
     }
-    for (source, role) in [("HardwareID", "hardware_ids"), ("CompatibleIDs", "compatible_ids")] {
+    for (source, role) in [
+        ("HardwareID", "hardware_ids"),
+        ("CompatibleIDs", "compatible_ids"),
+    ] {
         if let Some(value) = key.value(source) {
             if let Some(strings) = cell_strings(value, config.max_text_bytes) {
                 attributes.insert(role.into(), serde_json::to_value(strings)?);
@@ -343,9 +387,14 @@ fn parse_usbstor(
     add_key_timestamp(&mut attributes, "registry_key_last_write", "SYSTEM", key);
     attributes.insert(
         "timestamp_scope".into(),
-        Value::String("USBSTOR device-instance key last-write; connection time is not asserted".into()),
+        Value::String(
+            "USBSTOR device-instance key last-write; connection time is not asserted".into(),
+        ),
     );
-    fields.insert("registry_key_last_write".into(), reg_source("SYSTEM", key, None));
+    fields.insert(
+        "registry_key_last_write".into(),
+        reg_source("SYSTEM", key, None),
+    );
     attributes.insert("field_provenance".into(), Value::Object(fields));
     let mut prov = registry_provenance(input, "SYSTEM", key, None, "usbstor-device-instance/v1");
     prov.byte_length = None;
@@ -379,14 +428,23 @@ fn parse_device_interface(
     };
     let mut attributes = Map::new();
     attributes.insert("platform".into(), Value::String("windows".into()));
-    attributes.insert("connection_kind".into(), Value::String("device_interface_registration".into()));
-    attributes.insert("device_interface_path".into(), Value::String(interface_path));
+    attributes.insert(
+        "connection_kind".into(),
+        Value::String("device_interface_registration".into()),
+    );
+    attributes.insert(
+        "device_interface_path".into(),
+        Value::String(interface_path),
+    );
     attributes.insert("hive".into(), Value::String("SYSTEM".into()));
     attributes.insert("registry_key".into(), Value::String(key.path.clone()));
     add_key_timestamp(&mut attributes, "registry_key_last_write", "SYSTEM", key);
     attributes.insert(
         "timestamp_scope".into(),
-        Value::String("DeviceClasses interface key last-write; physical attachment time is not asserted".into()),
+        Value::String(
+            "DeviceClasses interface key last-write; physical attachment time is not asserted"
+                .into(),
+        ),
     );
     attributes.insert(
         "field_provenance".into(),
@@ -422,7 +480,10 @@ fn parse_bluetooth(
     attributes.insert("device_id".into(), Value::String(device_id.clone()));
     attributes.insert("platform".into(), Value::String("windows".into()));
     attributes.insert("device_type".into(), Value::String("bluetooth".into()));
-    attributes.insert("evidence_kind".into(), Value::String("bthport_paired_device".into()));
+    attributes.insert(
+        "evidence_kind".into(),
+        Value::String("bthport_paired_device".into()),
+    );
     attributes.insert("paired".into(), Value::Bool(true));
     attributes.insert("address".into(), Value::String(address));
     attributes.insert("address_raw".into(), Value::String(address_raw));
@@ -430,7 +491,7 @@ fn parse_bluetooth(
     attributes.insert("registry_key".into(), Value::String(key.path.clone()));
     let mut fields = Map::new();
     fields.insert("address".into(), reg_source("SYSTEM", key, None));
-    for (source, role) in [("Name", "name"), ("Class", "class_raw") ] {
+    for (source, role) in [("Name", "name"), ("Class", "class_raw")] {
         if let Some(value) = key.value(source) {
             if let Some(text) = cell_string_or_utf16(value, config.max_text_bytes) {
                 attributes.insert(role.into(), Value::String(text));
@@ -446,10 +507,16 @@ fn parse_bluetooth(
             filetime_json(raw, format!("SYSTEM\\{} value LastConnected", key.path)),
         );
         attributes.insert("timestamps".into(), Value::Object(timestamps));
-        fields.insert("last_connected".into(), reg_source("SYSTEM", key, key.value("LastConnected")));
+        fields.insert(
+            "last_connected".into(),
+            reg_source("SYSTEM", key, key.value("LastConnected")),
+        );
     }
     add_key_timestamp(&mut attributes, "registry_key_last_write", "SYSTEM", key);
-    fields.insert("registry_key_last_write".into(), reg_source("SYSTEM", key, None));
+    fields.insert(
+        "registry_key_last_write".into(),
+        reg_source("SYSTEM", key, None),
+    );
     attributes.insert("field_provenance".into(), Value::Object(fields));
     parsed.push(
         &input.input_id,
@@ -468,7 +535,10 @@ fn parse_bluetooth(
     if let Some(raw) = last_connected {
         let mut connection = Map::new();
         connection.insert("platform".into(), Value::String("windows".into()));
-        connection.insert("connection_kind".into(), Value::String("bluetooth_last_connected".into()));
+        connection.insert(
+            "connection_kind".into(),
+            Value::String("bluetooth_last_connected".into()),
+        );
         connection.insert("related_device_id".into(), Value::String(device_id));
         connection.insert(
             "timestamps".into(),
@@ -506,14 +576,31 @@ fn parse_network_interface(
     config: ParseConfig,
     parsed: &mut ParsedInput,
 ) -> Result<(), PluginError> {
-    let Some(primary) = candidate.connection.as_ref().or(candidate.tcpip.as_ref()).or(candidate.network_card.as_ref()) else {
+    let Some(primary) = candidate
+        .connection
+        .as_ref()
+        .or(candidate.tcpip.as_ref())
+        .or(candidate.network_card.as_ref())
+    else {
         return Ok(());
     };
     let mut attributes = Map::new();
-    attributes.insert("id".into(), Value::String(format!("windows:network-interface:{}", stable_token(&candidate.guid))));
+    attributes.insert(
+        "id".into(),
+        Value::String(format!(
+            "windows:network-interface:{}",
+            stable_token(&candidate.guid)
+        )),
+    );
     attributes.insert("platform".into(), Value::String("windows".into()));
-    attributes.insert("interface_guid".into(), Value::String(candidate.guid.clone()));
-    attributes.insert("interface_kind".into(), Value::String("windows_network_adapter".into()));
+    attributes.insert(
+        "interface_guid".into(),
+        Value::String(candidate.guid.clone()),
+    );
+    attributes.insert(
+        "interface_kind".into(),
+        Value::String("windows_network_adapter".into()),
+    );
     let mut fields = Map::new();
     if let Some(key) = &candidate.connection {
         for (source, role) in [
@@ -523,32 +610,54 @@ fn parse_network_interface(
         ] {
             add_reg_string(&mut attributes, &mut fields, "SYSTEM", key, source, role);
         }
-        for (source, role) in [("MediaSubType", "media_subtype_raw"), ("ShowIcon", "show_icon_raw")] {
+        for (source, role) in [
+            ("MediaSubType", "media_subtype_raw"),
+            ("ShowIcon", "show_icon_raw"),
+        ] {
             add_reg_u64(&mut attributes, &mut fields, "SYSTEM", key, source, role);
         }
         add_key_timestamp(&mut attributes, "connection_key_last_write", "SYSTEM", key);
-        fields.insert("connection_key_last_write".into(), reg_source("SYSTEM", key, None));
+        fields.insert(
+            "connection_key_last_write".into(),
+            reg_source("SYSTEM", key, None),
+        );
     }
     if let Some(key) = &candidate.tcpip {
         // Interpret only a real REG_DWORD, never a string/QWORD/binary coercion.
         // Unknown numeric states remain raw evidence, not a fabricated boolean.
         if let Some(value) = key.value("EnableDHCP") {
-            if let (4, 4, CellValue::U32(raw)) = (value.data_type_raw, value.length, &value.content) {
+            if let (4, 4, CellValue::U32(raw)) = (value.data_type_raw, value.length, &value.content)
+            {
                 attributes.insert("dhcp_enabled_raw".into(), Value::String(raw.to_string()));
-                fields.insert("dhcp_enabled_raw".into(), reg_source("SYSTEM", key, Some(value)));
+                fields.insert(
+                    "dhcp_enabled_raw".into(),
+                    reg_source("SYSTEM", key, Some(value)),
+                );
                 if *raw <= 1 {
                     attributes.insert("dhcp_enabled".into(), Value::Bool(*raw == 1));
-                    fields.insert("dhcp_enabled".into(), reg_source("SYSTEM", key, Some(value)));
+                    fields.insert(
+                        "dhcp_enabled".into(),
+                        reg_source("SYSTEM", key, Some(value)),
+                    );
                 }
             }
         }
         if let Some(value) = key.value("DhcpSubnetMask") {
             // Reuse the bounded string/list projection, but do not let its
             // general-purpose numeric/binary fallback invent a subnet mask.
-            if matches!((value.data_type_raw, &value.content),
-                (1, CellValue::String(_)) | (7, CellValue::MultiString(_))) {
-                add_reg_string_or_list(&mut attributes, &mut fields, "SYSTEM", key,
-                    "DhcpSubnetMask", "dhcp_subnet_mask", config.max_text_bytes);
+            if matches!(
+                (value.data_type_raw, &value.content),
+                (1, CellValue::String(_)) | (7, CellValue::MultiString(_))
+            ) {
+                add_reg_string_or_list(
+                    &mut attributes,
+                    &mut fields,
+                    "SYSTEM",
+                    key,
+                    "DhcpSubnetMask",
+                    "dhcp_subnet_mask",
+                    config.max_text_bytes,
+                );
             }
         }
         for (source, role) in [
@@ -559,38 +668,83 @@ fn parse_network_interface(
             ("Domain", "domain"),
             ("DhcpDomain", "dhcp_domain"),
         ] {
-            add_reg_string_or_list(&mut attributes, &mut fields, "SYSTEM", key, source, role, config.max_text_bytes);
+            add_reg_string_or_list(
+                &mut attributes,
+                &mut fields,
+                "SYSTEM",
+                key,
+                source,
+                role,
+                config.max_text_bytes,
+            );
         }
-        for (source, role) in [("IPAddress", "ip_addresses"), ("DefaultGateway", "default_gateways"), ("DhcpDefaultGateway", "dhcp_default_gateways")] {
-            add_reg_string_or_list(&mut attributes, &mut fields, "SYSTEM", key, source, role, config.max_text_bytes);
+        for (source, role) in [
+            ("IPAddress", "ip_addresses"),
+            ("DefaultGateway", "default_gateways"),
+            ("DhcpDefaultGateway", "dhcp_default_gateways"),
+        ] {
+            add_reg_string_or_list(
+                &mut attributes,
+                &mut fields,
+                "SYSTEM",
+                key,
+                source,
+                role,
+                config.max_text_bytes,
+            );
         }
         let mut timestamps = timestamp_map(&attributes);
-        for (source, role) in [("LeaseObtainedTime", "dhcp_lease_obtained"), ("LeaseTerminatesTime", "dhcp_lease_expires")] {
+        for (source, role) in [
+            ("LeaseObtainedTime", "dhcp_lease_obtained"),
+            ("LeaseTerminatesTime", "dhcp_lease_expires"),
+        ] {
             if let Some(value) = key.value(source) {
                 if let Some(raw) = cell_u64(value) {
-                    timestamps.insert(role.into(), unix_seconds_json(raw, format!("SYSTEM\\{} value {source}", key.path)));
+                    timestamps.insert(
+                        role.into(),
+                        unix_seconds_json(raw, format!("SYSTEM\\{} value {source}", key.path)),
+                    );
                     fields.insert(role.into(), reg_source("SYSTEM", key, Some(value)));
                 }
             }
         }
         timestamps.insert(
             "tcpip_key_last_write".into(),
-            filetime_json(key.last_write_raw, format!("SYSTEM\\{} key last-write", key.path)),
+            filetime_json(
+                key.last_write_raw,
+                format!("SYSTEM\\{} key last-write", key.path),
+            ),
         );
         attributes.insert("timestamps".into(), Value::Object(timestamps));
-        fields.insert("tcpip_key_last_write".into(), reg_source("SYSTEM", key, None));
+        fields.insert(
+            "tcpip_key_last_write".into(),
+            reg_source("SYSTEM", key, None),
+        );
     }
     if let Some(key) = &candidate.network_card {
-        for (source, role) in [("Description", "description"), ("ServiceName", "service_name")] {
+        for (source, role) in [
+            ("Description", "description"),
+            ("ServiceName", "service_name"),
+        ] {
             add_reg_string(&mut attributes, &mut fields, "SOFTWARE", key, source, role);
         }
-        add_key_timestamp(&mut attributes, "network_card_key_last_write", "SOFTWARE", key);
-        fields.insert("network_card_key_last_write".into(), reg_source("SOFTWARE", key, None));
+        add_key_timestamp(
+            &mut attributes,
+            "network_card_key_last_write",
+            "SOFTWARE",
+            key,
+        );
+        fields.insert(
+            "network_card_key_last_write".into(),
+            reg_source("SOFTWARE", key, None),
+        );
     }
     attributes.insert("field_provenance".into(), Value::Object(fields));
     attributes.insert(
         "timestamp_scope".into(),
-        Value::String("configuration and DHCP lease metadata; no packet-level activity is asserted".into()),
+        Value::String(
+            "configuration and DHCP lease metadata; no packet-level activity is asserted".into(),
+        ),
     );
     let top_raw = candidate
         .connection
@@ -608,7 +762,14 @@ fn parse_network_interface(
             attributes,
             provenance: registry_provenance(
                 input,
-                if candidate.network_card.is_some() && candidate.connection.is_none() && candidate.tcpip.is_none() { "SOFTWARE" } else { "SYSTEM" },
+                if candidate.network_card.is_some()
+                    && candidate.connection.is_none()
+                    && candidate.tcpip.is_none()
+                {
+                    "SOFTWARE"
+                } else {
+                    "SYSTEM"
+                },
                 primary,
                 None,
                 "windows-network-interface/v1",
@@ -630,28 +791,67 @@ fn parse_mapped_drive(
         return Ok(());
     };
     let mut attributes = Map::new();
-    attributes.insert("id".into(), Value::String(format!("windows:network-share:{}", stable_token(&format!("{drive}:{remote}")))));
+    attributes.insert(
+        "id".into(),
+        Value::String(format!(
+            "windows:network-share:{}",
+            stable_token(&format!("{drive}:{remote}"))
+        )),
+    );
     attributes.insert("platform".into(), Value::String("windows".into()));
-    attributes.insert("evidence_kind".into(), Value::String("mapped_drive_registry".into()));
+    attributes.insert(
+        "evidence_kind".into(),
+        Value::String("mapped_drive_registry".into()),
+    );
     attributes.insert("drive_letter".into(), Value::String(drive.into()));
     attributes.insert("remote_path".into(), Value::String(remote));
     attributes.insert("hive".into(), Value::String("NTUSER.DAT".into()));
     attributes.insert("registry_key".into(), Value::String(key.path.clone()));
     add_profile_context(input, &mut attributes);
     let mut fields = Map::new();
-    fields.insert("remote_path".into(), reg_source("NTUSER.DAT", key, key.value("RemotePath")));
+    fields.insert(
+        "remote_path".into(),
+        reg_source("NTUSER.DAT", key, key.value("RemotePath")),
+    );
     for (source, role) in [("UserName", "username"), ("ProviderName", "provider_name")] {
-        add_reg_string(&mut attributes, &mut fields, "NTUSER.DAT", key, source, role);
+        add_reg_string(
+            &mut attributes,
+            &mut fields,
+            "NTUSER.DAT",
+            key,
+            source,
+            role,
+        );
     }
-    for (source, role) in [("ConnectionType", "connection_type_raw"), ("DeferFlags", "defer_flags_raw")] {
-        add_reg_u64(&mut attributes, &mut fields, "NTUSER.DAT", key, source, role);
+    for (source, role) in [
+        ("ConnectionType", "connection_type_raw"),
+        ("DeferFlags", "defer_flags_raw"),
+    ] {
+        add_reg_u64(
+            &mut attributes,
+            &mut fields,
+            "NTUSER.DAT",
+            key,
+            source,
+            role,
+        );
     }
-    add_key_timestamp(&mut attributes, "registry_key_last_write", "NTUSER.DAT", key);
-    fields.insert("registry_key_last_write".into(), reg_source("NTUSER.DAT", key, None));
+    add_key_timestamp(
+        &mut attributes,
+        "registry_key_last_write",
+        "NTUSER.DAT",
+        key,
+    );
+    fields.insert(
+        "registry_key_last_write".into(),
+        reg_source("NTUSER.DAT", key, None),
+    );
     attributes.insert("field_provenance".into(), Value::Object(fields));
     attributes.insert(
         "timestamp_scope".into(),
-        Value::String("mapped-drive registry key last-write; connection time is not asserted".into()),
+        Value::String(
+            "mapped-drive registry key last-write; connection time is not asserted".into(),
+        ),
     );
     parsed.push(
         &input.input_id,
@@ -660,7 +860,13 @@ fn parse_mapped_drive(
             category: "data".into(),
             timestamp: filetime_to_rfc3339(key.last_write_raw),
             attributes,
-            provenance: registry_provenance(input, "NTUSER.DAT", key, key.value("RemotePath"), "mapped-drive/v1"),
+            provenance: registry_provenance(
+                input,
+                "NTUSER.DAT",
+                key,
+                key.value("RemotePath"),
+                "mapped-drive/v1",
+            ),
             sensitivity: "private".into(),
         },
         config,
@@ -675,14 +881,25 @@ fn parse_mountpoint_share(
     parsed: &mut ParsedInput,
 ) -> Result<(), PluginError> {
     let mut attributes = Map::new();
-    attributes.insert("id".into(), Value::String(format!("windows:network-share:{}", stable_token(remote))));
+    attributes.insert(
+        "id".into(),
+        Value::String(format!("windows:network-share:{}", stable_token(remote))),
+    );
     attributes.insert("platform".into(), Value::String("windows".into()));
-    attributes.insert("evidence_kind".into(), Value::String("explorer_mountpoints2".into()));
+    attributes.insert(
+        "evidence_kind".into(),
+        Value::String("explorer_mountpoints2".into()),
+    );
     attributes.insert("remote_path".into(), Value::String(remote.into()));
     attributes.insert("hive".into(), Value::String("NTUSER.DAT".into()));
     attributes.insert("registry_key".into(), Value::String(key.path.clone()));
     add_profile_context(input, &mut attributes);
-    add_key_timestamp(&mut attributes, "registry_key_last_write", "NTUSER.DAT", key);
+    add_key_timestamp(
+        &mut attributes,
+        "registry_key_last_write",
+        "NTUSER.DAT",
+        key,
+    );
     attributes.insert(
         "timestamp_scope".into(),
         Value::String("Explorer MountPoints2 key last-write; access time is not asserted".into()),
@@ -698,7 +915,13 @@ fn parse_mountpoint_share(
             category: "data".into(),
             timestamp: filetime_to_rfc3339(key.last_write_raw),
             attributes,
-            provenance: registry_provenance(input, "NTUSER.DAT", key, None, "mountpoints2-share/v1"),
+            provenance: registry_provenance(
+                input,
+                "NTUSER.DAT",
+                key,
+                None,
+                "mountpoints2-share/v1",
+            ),
             sensitivity: "private".into(),
         },
         config,
@@ -746,7 +969,8 @@ fn relevant_key(hive: &str, lower: &str) -> bool {
         "software" => lower.contains(r"microsoft\windows nt\currentversion\networkcards\"),
         "ntuser.dat" => {
             lower.contains(r"\network\")
-                || lower.contains(r"software\microsoft\windows\currentversion\explorer\mountpoints2\")
+                || lower
+                    .contains(r"software\microsoft\windows\currentversion\explorer\mountpoints2\")
         }
         _ => false,
     }
@@ -825,7 +1049,10 @@ fn mapped_drive_letter(path: &str, lower: &str) -> Option<String> {
         return None;
     }
     let path_stripped = path.strip_prefix("ROOT\\").unwrap_or(path);
-    path_stripped.rsplit('\\').next().map(str::to_ascii_uppercase)
+    path_stripped
+        .rsplit('\\')
+        .next()
+        .map(str::to_ascii_uppercase)
 }
 
 fn mountpoints_share(path: &str, lower: &str) -> Option<String> {
@@ -835,11 +1062,18 @@ fn mountpoints_share(path: &str, lower: &str) -> Option<String> {
     if tail.contains('\\') || !tail.starts_with("##") {
         return None;
     }
-    let components = tail[2..].split('#').filter(|value| !value.is_empty()).collect::<Vec<_>>();
+    let components = tail[2..]
+        .split('#')
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>();
     if components.len() < 2 {
         return None;
     }
-    Some(format!(r"\\{}\{}", components[0], components[1..].join("\\")))
+    Some(format!(
+        r"\\{}\{}",
+        components[0],
+        components[1..].join("\\")
+    ))
 }
 
 fn volume_guid(value: &str) -> Option<String> {
@@ -867,7 +1101,11 @@ fn device_class_fields(value: &str) -> Vec<(&'static str, String)> {
 
 fn format_bluetooth_address(value: &str) -> Option<String> {
     let compact = value.replace([':', '-', ' '], "");
-    if compact.len() != 12 || !compact.chars().all(|character| character.is_ascii_hexdigit()) {
+    if compact.len() != 12
+        || !compact
+            .chars()
+            .all(|character| character.is_ascii_hexdigit())
+    {
         return None;
     }
     Some(
@@ -880,11 +1118,19 @@ fn format_bluetooth_address(value: &str) -> Option<String> {
     )
 }
 
-fn add_key_timestamp(attributes: &mut Map<String, Value>, role: &str, hive: &str, key: &KeySnapshot) {
+fn add_key_timestamp(
+    attributes: &mut Map<String, Value>,
+    role: &str,
+    hive: &str,
+    key: &KeySnapshot,
+) {
     let mut timestamps = timestamp_map(attributes);
     timestamps.insert(
         role.into(),
-        filetime_json(key.last_write_raw, format!("{hive}\\{} key last-write", key.path)),
+        filetime_json(
+            key.last_write_raw,
+            format!("{hive}\\{} key last-write", key.path),
+        ),
     );
     attributes.insert("timestamps".into(), Value::Object(timestamps));
 }
@@ -1002,8 +1248,14 @@ fn reg_source(hive: &str, key: &KeySnapshot, value: Option<&RegValue>) -> Value 
     source.insert("keyOffset".into(), Value::String(key.offset.to_string()));
     if let Some(value) = value {
         source.insert("registryValue".into(), Value::String(value.name.clone()));
-        source.insert("valueOffset".into(), Value::String(value.offset.to_string()));
-        source.insert("valueLength".into(), Value::String(value.length.to_string()));
+        source.insert(
+            "valueOffset".into(),
+            Value::String(value.offset.to_string()),
+        );
+        source.insert(
+            "valueLength".into(),
+            Value::String(value.length.to_string()),
+        );
     }
     Value::Object(source)
 }
@@ -1012,10 +1264,24 @@ fn transaction_logs(input: &InputMessage) -> Vec<&std::path::PathBuf> {
     let mut log1 = None;
     let mut log2 = None;
     for path in &input.companions {
-        let Some(name) = path.file_name().and_then(|value| value.to_str()).map(str::to_ascii_lowercase) else { continue };
-        if std::fs::metadata(path).map(|meta| meta.len() == 0).unwrap_or(true) { continue; }
-        if name.ends_with(".log1") && log1.is_none() { log1 = Some(path); }
-        else if name.ends_with(".log2") && log2.is_none() { log2 = Some(path); }
+        let Some(name) = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .map(str::to_ascii_lowercase)
+        else {
+            continue;
+        };
+        if std::fs::metadata(path)
+            .map(|meta| meta.len() == 0)
+            .unwrap_or(true)
+        {
+            continue;
+        }
+        if name.ends_with(".log1") && log1.is_none() {
+            log1 = Some(path);
+        } else if name.ends_with(".log2") && log2.is_none() {
+            log2 = Some(path);
+        }
     }
     log1.into_iter().chain(log2).collect()
 }
@@ -1066,7 +1332,9 @@ fn cell_u64(value: &RegValue) -> Option<u64> {
 
 fn cell_u64_or_binary(value: &RegValue) -> Option<u64> {
     cell_u64(value).or_else(|| match &value.content {
-        CellValue::Binary(bytes) if bytes.len() >= 8 => Some(u64::from_le_bytes(bytes[..8].try_into().ok()?)),
+        CellValue::Binary(bytes) if bytes.len() >= 8 => {
+            Some(u64::from_le_bytes(bytes[..8].try_into().ok()?))
+        }
         _ => None,
     })
 }
@@ -1091,7 +1359,10 @@ fn decode_utf16(data: &[u8], max: usize) -> Option<String> {
         .take_while(|word| *word != 0)
         .collect::<Vec<_>>();
     let value = String::from_utf16(&words).ok()?;
-    let printable = value.chars().filter(|character| !character.is_control()).count();
+    let printable = value
+        .chars()
+        .filter(|character| !character.is_control())
+        .count();
     (printable * 10 >= value.chars().count().max(1) * 9).then_some(value)
 }
 
@@ -1100,7 +1371,10 @@ fn cell_length(value: &CellValue) -> u64 {
     match value {
         CellValue::Binary(value) => value.len() as u64,
         CellValue::String(value) => value.len().saturating_mul(2) as u64,
-        CellValue::MultiString(value) => value.iter().map(|part| part.len().saturating_mul(2) + 2).sum::<usize>() as u64,
+        CellValue::MultiString(value) => value
+            .iter()
+            .map(|part| part.len().saturating_mul(2) + 2)
+            .sum::<usize>() as u64,
         CellValue::U32(_) | CellValue::I32(_) => 4,
         CellValue::U64(_) | CellValue::I64(_) => 8,
         _ => 0,
@@ -1128,7 +1402,10 @@ fn nonempty(value: &str) -> Option<String> {
 
 fn is_secret_name(name: &str) -> bool {
     let lower = name.to_ascii_lowercase();
-    lower.contains("password") || lower.contains("keymaterial") || lower == "psk" || lower.contains("passphrase")
+    lower.contains("password")
+        || lower.contains("keymaterial")
+        || lower == "psk"
+        || lower.contains("passphrase")
 }
 
 #[cfg(test)]
@@ -1137,20 +1414,39 @@ mod tests {
 
     fn network_value(name: &str, data_type_raw: u32, content: CellValue) -> RegValue {
         RegValue {
-            name: name.into(), lower_name: name.to_ascii_lowercase(),
-            length: cell_length(&content), content, data_type_raw,
+            name: name.into(),
+            lower_name: name.to_ascii_lowercase(),
+            length: cell_length(&content),
+            content,
+            data_type_raw,
             offset: if name == "EnableDHCP" { 8192 } else { 8256 },
         }
     }
 
     fn network_fixture(guid: &str, values: Vec<RegValue>) -> Artifact {
         let path = format!(r"ROOT\ControlSet001\Services\Tcpip\Parameters\Interfaces\{guid}");
-        let key = KeySnapshot { lower_path: path.to_ascii_lowercase(), path, offset: 4096,
-            last_write_raw: 133485408000000000, values };
-        let input = InputMessage { input_id: "system".into(), object_id: Some(json!(42)),
-            staged_path: "synthetic-SYSTEM".into(), companions: vec![],
-            metadata: Map::from_iter([("source_path".into(), json!("Windows/System32/config/SYSTEM"))]) };
-        let candidate = InterfaceCandidate { guid: guid.into(), tcpip: Some(key), ..InterfaceCandidate::default() };
+        let key = KeySnapshot {
+            lower_path: path.to_ascii_lowercase(),
+            path,
+            offset: 4096,
+            last_write_raw: 133485408000000000,
+            values,
+        };
+        let input = InputMessage {
+            input_id: "system".into(),
+            object_id: Some(json!(42)),
+            staged_path: "synthetic-SYSTEM".into(),
+            companions: vec![],
+            metadata: Map::from_iter([(
+                "source_path".into(),
+                json!("Windows/System32/config/SYSTEM"),
+            )]),
+        };
+        let candidate = InterfaceCandidate {
+            guid: guid.into(),
+            tcpip: Some(key),
+            ..InterfaceCandidate::default()
+        };
         let mut parsed = ParsedInput::default();
         parse_network_interface(&input, &candidate, ParseConfig::default(), &mut parsed).unwrap();
         assert_eq!(parsed.artifacts.len(), 1);
@@ -1160,14 +1456,20 @@ mod tests {
     #[test]
     fn dhcp_dword_zero_and_one_are_explicit_booleans_with_exact_provenance() {
         for raw in [0, 1] {
-            let artifact = network_fixture("{SYNTHETIC-GUID}", vec![network_value("EnableDHCP", 4, CellValue::U32(raw))]);
+            let artifact = network_fixture(
+                "{SYNTHETIC-GUID}",
+                vec![network_value("EnableDHCP", 4, CellValue::U32(raw))],
+            );
             assert_eq!(artifact.attributes["dhcp_enabled"], json!(raw == 1));
             assert_eq!(artifact.attributes["dhcp_enabled_raw"], raw.to_string());
             for field in ["dhcp_enabled", "dhcp_enabled_raw"] {
-                assert_eq!(artifact.attributes["field_provenance"][field], json!({
-                    "hive":"SYSTEM", "registryKey":r"ROOT\ControlSet001\Services\Tcpip\Parameters\Interfaces\{SYNTHETIC-GUID}",
-                    "keyOffset":"4096", "registryValue":"EnableDHCP", "valueOffset":"8192", "valueLength":"4"
-                }));
+                assert_eq!(
+                    artifact.attributes["field_provenance"][field],
+                    json!({
+                        "hive":"SYSTEM", "registryKey":r"ROOT\ControlSet001\Services\Tcpip\Parameters\Interfaces\{SYNTHETIC-GUID}",
+                        "keyOffset":"4096", "registryValue":"EnableDHCP", "valueOffset":"8192", "valueLength":"4"
+                    })
+                );
             }
         }
     }
@@ -1175,11 +1477,21 @@ mod tests {
     #[test]
     fn dhcp_unknown_dword_is_raw_only_and_absence_is_not_false() {
         for raw in [2, u32::MAX] {
-            let artifact = network_fixture("fixture", vec![network_value("EnableDHCP", 4, CellValue::U32(raw))]);
+            let artifact = network_fixture(
+                "fixture",
+                vec![network_value("EnableDHCP", 4, CellValue::U32(raw))],
+            );
             assert_eq!(artifact.attributes["dhcp_enabled_raw"], raw.to_string());
             assert!(!artifact.attributes.contains_key("dhcp_enabled"));
-            assert!(artifact.attributes["field_provenance"].get("dhcp_enabled").is_none());
-            assert_eq!(artifact.attributes["field_provenance"]["dhcp_enabled_raw"]["registryValue"], "EnableDHCP");
+            assert!(
+                artifact.attributes["field_provenance"]
+                    .get("dhcp_enabled")
+                    .is_none()
+            );
+            assert_eq!(
+                artifact.attributes["field_provenance"]["dhcp_enabled_raw"]["registryValue"],
+                "EnableDHCP"
+            );
         }
         let absent = network_fixture("fixture", vec![]);
         for name in ["dhcp_enabled", "dhcp_enabled_raw", "dhcp_subnet_mask"] {
@@ -1209,8 +1521,16 @@ mod tests {
     #[test]
     fn dhcp_subnet_mask_string_and_list_use_bounded_value_provenance() {
         for (kind, content, expected) in [
-            (1, CellValue::String("255.255.255.0".into()), json!("255.255.255.0")),
-            (7, CellValue::MultiString(vec!["255.255.255.0".into(), "255.255.0.0".into()]), json!(["255.255.255.0", "255.255.0.0"])),
+            (
+                1,
+                CellValue::String("255.255.255.0".into()),
+                json!("255.255.255.0"),
+            ),
+            (
+                7,
+                CellValue::MultiString(vec!["255.255.255.0".into(), "255.255.0.0".into()]),
+                json!(["255.255.255.0", "255.255.0.0"]),
+            ),
         ] {
             let value = network_value("DhcpSubnetMask", kind, content);
             let length = value.length.to_string();
@@ -1227,21 +1547,40 @@ mod tests {
             network_value("DhcpSubnetMask", 3, CellValue::Binary(vec![b'1', 0])),
             network_value("DhcpSubnetMask", 1, CellValue::String(String::new())),
             network_value("DhcpSubnetMask", 7, CellValue::MultiString(vec![])),
-            network_value("DhcpSubnetMask", 1, CellValue::String("x".repeat(ParseConfig::default().max_text_bytes + 1))),
+            network_value(
+                "DhcpSubnetMask",
+                1,
+                CellValue::String("x".repeat(ParseConfig::default().max_text_bytes + 1)),
+            ),
         ] {
-            assert!(!network_fixture("fixture", vec![value]).attributes.contains_key("dhcp_subnet_mask"));
+            assert!(
+                !network_fixture("fixture", vec![value])
+                    .attributes
+                    .contains_key("dhcp_subnet_mask")
+            );
         }
     }
 
     #[test]
     fn dhcp_configuration_keeps_stable_guid_and_does_not_assert_traffic_or_association_time() {
-        let upper = network_fixture("{AABBCCDD-0000-1111-2222-334455667788}", vec![network_value("EnableDHCP", 4, CellValue::U32(1))]);
+        let upper = network_fixture(
+            "{AABBCCDD-0000-1111-2222-334455667788}",
+            vec![network_value("EnableDHCP", 4, CellValue::U32(1))],
+        );
         let lower = network_fixture("{aabbccdd-0000-1111-2222-334455667788}", vec![]);
         assert_eq!(upper.attributes["id"], lower.attributes["id"]);
         assert_eq!(upper.artifact_type, "network.interface");
         assert_eq!(upper.timestamp, filetime_to_rfc3339(133485408000000000));
-        assert!(upper.attributes["timestamp_scope"].as_str().unwrap().contains("no packet-level activity"));
-        assert_eq!(upper.attributes["timestamps"]["tcpip_key_last_write"]["raw"], "133485408000000000");
+        assert!(
+            upper.attributes["timestamp_scope"]
+                .as_str()
+                .unwrap()
+                .contains("no packet-level activity")
+        );
+        assert_eq!(
+            upper.attributes["timestamps"]["tcpip_key_last_write"]["raw"],
+            "133485408000000000"
+        );
         for field in ["connected_at", "associated_at", "last_traffic_at"] {
             assert!(!upper.attributes.contains_key(field));
         }
@@ -1252,10 +1591,17 @@ mod tests {
         let path = r"ROOT\ControlSet001\Enum\USBSTOR\Disk&Ven_Fixture&Prod_Disk&Rev_1.00\SERIAL&0";
         assert_eq!(
             usb_instance_parts(path, &path.to_ascii_lowercase()),
-            Some(("Disk&Ven_Fixture&Prod_Disk&Rev_1.00".into(), "SERIAL&0".into()))
+            Some((
+                "Disk&Ven_Fixture&Prod_Disk&Rev_1.00".into(),
+                "SERIAL&0".into()
+            ))
         );
-        let mount = r"ROOT\Software\Microsoft\Windows\CurrentVersion\Explorer\MountPoints2\##server#share";
-        assert_eq!(mountpoints_share(mount, &mount.to_ascii_lowercase()).as_deref(), Some(r"\\server\share"));
+        let mount =
+            r"ROOT\Software\Microsoft\Windows\CurrentVersion\Explorer\MountPoints2\##server#share";
+        assert_eq!(
+            mountpoints_share(mount, &mount.to_ascii_lowercase()).as_deref(),
+            Some(r"\\server\share")
+        );
     }
 
     #[test]
@@ -1275,7 +1621,10 @@ mod tests {
 
     #[test]
     fn bluetooth_address_requires_exact_hex() {
-        assert_eq!(format_bluetooth_address("001122aabbcc").as_deref(), Some("00:11:22:AA:BB:CC"));
+        assert_eq!(
+            format_bluetooth_address("001122aabbcc").as_deref(),
+            Some("00:11:22:AA:BB:CC")
+        );
         assert!(format_bluetooth_address("not-an-address").is_none());
     }
 }

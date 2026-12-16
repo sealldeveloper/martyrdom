@@ -11,36 +11,91 @@ const OVERVIEW: &str = "org.martyrdom.memory-overview";
 
 pub(crate) fn validated_config(kind: &str, config: Option<Value>) -> AppResult<Map<String, Value>> {
     if kind != "memory-dump" {
-        return if config.is_none() { Ok(Map::new()) } else {
-            Err(AppError::BadRequest("memory configuration requires a memory dump".into()))
+        return if config.is_none() {
+            Ok(Map::new())
+        } else {
+            Err(AppError::BadRequest(
+                "memory configuration requires a memory dump".into(),
+            ))
         };
     }
     let invalid = || AppError::BadRequest("invalid memory inventory configuration".into());
-    let Value::Object(mut options) = config.unwrap_or_else(|| json!({})) else { return Err(invalid()) };
-    if options.keys().any(|k| !matches!(k.as_str(), "volatilityVersion" | "plugins" | "profile" | "includeVolatility2" | "autoDetectOs" | "remoteIsf")) {
+    let Value::Object(mut options) = config.unwrap_or_else(|| json!({})) else {
+        return Err(invalid());
+    };
+    if options.keys().any(|k| {
+        !matches!(
+            k.as_str(),
+            "volatilityVersion"
+                | "plugins"
+                | "profile"
+                | "includeVolatility2"
+                | "autoDetectOs"
+                | "remoteIsf"
+                | "remoteIsfUrl"
+        )
+    }) {
         return Err(invalid());
     }
-    let version = options.entry("volatilityVersion").or_insert(json!(3)).as_u64();
+    let version = options
+        .entry("volatilityVersion")
+        .or_insert(json!(3))
+        .as_u64();
     for flag in ["includeVolatility2", "autoDetectOs", "remoteIsf"] {
-        if options.get(flag).is_some_and(|value| !value.is_boolean()) { return Err(invalid()); }
+        if options.get(flag).is_some_and(|value| !value.is_boolean()) {
+            return Err(invalid());
+        }
+    }
+    if options.get("remoteIsf") == Some(&Value::Bool(true)) {
+        // Older plans carried only the flag. Never let a case choose a network endpoint.
+        let url = options
+            .entry("remoteIsfUrl")
+            .or_insert(json!(crate::NativeCore::REMOTE_ISF_URL));
+        if url.as_str() != Some(crate::NativeCore::REMOTE_ISF_URL) {
+            return Err(AppError::BadRequest(
+                "Expected the configured remote ISF index URL".into(),
+            ));
+        }
+    } else if options.contains_key("remoteIsfUrl") {
+        return Err(invalid());
     }
     let both = options.get("includeVolatility2") == Some(&Value::Bool(true));
-    if version == Some(2) && (options.contains_key("includeVolatility2") || options.contains_key("remoteIsf")) { return Err(invalid()); }
+    if version == Some(2)
+        && (options.contains_key("includeVolatility2") || options.contains_key("remoteIsf"))
+    {
+        return Err(invalid());
+    }
     if both || version == Some(2) {
-        let p = options.get("profile").and_then(Value::as_str).ok_or_else(invalid)?;
-        if !p.starts_with("Win") || !(4..=64).contains(&p.len()) || !p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_') { return Err(invalid()); }
+        let p = options
+            .get("profile")
+            .and_then(Value::as_str)
+            .ok_or_else(invalid)?;
+        if !p.starts_with("Win")
+            || !(4..=64).contains(&p.len())
+            || !p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        {
+            return Err(invalid());
+        }
     }
     let allowed: &[&str] = match version {
         Some(2) => &["pslist", "modules", "netscan"],
         Some(3) if both || !options.contains_key("profile") => {
             // Select exactly one OS family. Missing plugins retain worker defaults.
-            match options.get("plugins").and_then(|v| v.get(0)).and_then(Value::as_str)
-                .and_then(|name| name.split_once('.')).map(|(os, _)| os) {
+            match options
+                .get("plugins")
+                .and_then(|v| v.get(0))
+                .and_then(Value::as_str)
+                .and_then(|name| name.split_once('.'))
+                .map(|(os, _)| os)
+            {
                 Some("linux") => &["linux.pslist.PsList", "linux.lsmod.Lsmod"],
                 Some("mac") => &["mac.pslist.PsList", "mac.lsmod.Lsmod"],
                 _ => &[
-                    "windows.pslist.PsList", "windows.modules.Modules", "windows.netscan.NetScan",
-                    "windows.svcscan.SvcScan", "windows.registry.hivelist.HiveList",
+                    "windows.pslist.PsList",
+                    "windows.modules.Modules",
+                    "windows.netscan.NetScan",
+                    "windows.svcscan.SvcScan",
+                    "windows.registry.hivelist.HiveList",
                 ],
             }
         }
@@ -49,8 +104,27 @@ pub(crate) fn validated_config(kind: &str, config: Option<Value>) -> AppResult<M
     if let Some(plugins) = options.get("plugins") {
         let plugins = plugins.as_array().ok_or_else(invalid)?;
         let mut seen = HashSet::new();
-        if both && !plugins.iter().any(|p| matches!(p.as_str(), Some("windows.pslist.PsList" | "windows.modules.Modules" | "windows.netscan.NetScan"))) { return Err(invalid()); }
-        if plugins.is_empty() || plugins.len() > allowed.len() || !plugins.iter().all(|v| v.as_str().is_some_and(|name| allowed.contains(&name) && seen.insert(name))) {
+        if both
+            && !plugins.iter().any(|p| {
+                matches!(
+                    p.as_str(),
+                    Some(
+                        "windows.pslist.PsList"
+                            | "windows.modules.Modules"
+                            | "windows.netscan.NetScan"
+                    )
+                )
+            })
+        {
+            return Err(invalid());
+        }
+        if plugins.is_empty()
+            || plugins.len() > allowed.len()
+            || !plugins.iter().all(|v| {
+                v.as_str()
+                    .is_some_and(|name| allowed.contains(&name) && seen.insert(name))
+            })
+        {
             return Err(invalid());
         }
     }
@@ -59,40 +133,80 @@ pub(crate) fn validated_config(kind: &str, config: Option<Value>) -> AppResult<M
 
 fn route(options: &mut Map<String, Value>, path: &Path) -> Result<&'static str, &'static str> {
     if options.remove("autoDetectOs") != Some(Value::Bool(true)) {
-        return Ok(match options.get("plugins").and_then(|v| v.get(0)).and_then(Value::as_str) {
-            Some(p) if p.starts_with("linux.") => "linux",
-            Some(p) if p.starts_with("mac.") => "mac",
-            _ => "windows",
-        });
+        return Ok(
+            match options
+                .get("plugins")
+                .and_then(|v| v.get(0))
+                .and_then(Value::as_str)
+            {
+                Some(p) if p.starts_with("linux.") => "linux",
+                Some(p) if p.starts_with("mac.") => "mac",
+                _ => "windows",
+            },
+        );
     }
-    let os = memory_detect::detect(path).ok().flatten().ok_or("OS not identified. Choose the platform manually and rerun Volatility.")?;
+    let os = memory_detect::detect(path)
+        .ok()
+        .flatten()
+        .ok_or("OS not identified. Choose the platform manually and rerun Volatility.")?;
     if os != "windows" {
-        if options["volatilityVersion"] == 2 { return Err("Detected non-Windows dump. Select Volatility 3."); }
+        if options["volatilityVersion"] == 2 {
+            return Err("Detected non-Windows dump. Select Volatility 3.");
+        }
         options.remove("profile");
         options.remove("includeVolatility2");
     }
     if options["volatilityVersion"] == 3 {
         let mut mapped = Vec::new();
-        for plugin in options.get("plugins").and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str) {
-            if plugin.ends_with(".PsList") { mapped.push(format!("{os}.pslist.PsList")); }
-            else if plugin.ends_with(".Modules") || plugin.ends_with(".Lsmod") {
-                mapped.push(if os == "windows" { "windows.modules.Modules".into() } else { format!("{os}.lsmod.Lsmod") });
-            } else if os == "windows" { mapped.push(plugin.into()); }
+        for plugin in options
+            .get("plugins")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(Value::as_str)
+        {
+            if plugin.ends_with(".PsList") {
+                mapped.push(format!("{os}.pslist.PsList"));
+            } else if plugin.ends_with(".Modules") || plugin.ends_with(".Lsmod") {
+                mapped.push(if os == "windows" {
+                    "windows.modules.Modules".into()
+                } else {
+                    format!("{os}.lsmod.Lsmod")
+                });
+            } else if os == "windows" {
+                mapped.push(plugin.into());
+            }
         }
-        if !options.contains_key("plugins") && os != "windows" { mapped = vec![format!("{os}.pslist.PsList"), format!("{os}.lsmod.Lsmod")]; }
-        if mapped.is_empty() && options.contains_key("plugins") { return Err("No selected inventories support the detected OS."); }
-        if !mapped.is_empty() { options.insert("plugins".into(), json!(mapped)); }
+        if !options.contains_key("plugins") && os != "windows" {
+            mapped = vec![format!("{os}.pslist.PsList"), format!("{os}.lsmod.Lsmod")];
+        }
+        if mapped.is_empty() && options.contains_key("plugins") {
+            return Err("No selected inventories support the detected OS.");
+        }
+        if !mapped.is_empty() {
+            options.insert("plugins".into(), json!(mapped));
+        }
     }
     Ok(os)
 }
 
 impl crate::NativeCore {
+    pub fn memory_platform(&self, case: &str, source: &str) -> AppResult<Option<&'static str>> {
+        let path = self.verified_memory_path(case, source)?;
+        Ok(memory_detect::detect(&path)?)
+    }
+
+    pub const REMOTE_ISF_URL: &'static str = "https://raw.githubusercontent.com/Abyss-W4tcher/volatility3-symbols/master/banners/banners.json";
+
     /// Fixed per-user ISF store, never selected by case data or a plugin request.
     pub fn memory_symbol_root() -> Option<PathBuf> {
         let home = std::env::home_dir()?;
         let text = home.to_str()?;
-        (home.is_absolute() && !text.starts_with(['\\']) && !text.starts_with("//") && !text.contains(';'))
-            .then(|| home.join(".martyrdom-symbols"))
+        (home.is_absolute()
+            && !text.starts_with(['\\'])
+            && !text.starts_with("//")
+            && !text.contains(';'))
+        .then(|| home.join(".martyrdom-symbols"))
     }
 }
 
@@ -106,43 +220,102 @@ impl TechniqueRunConfig {
                 && let Some(root) = crate::NativeCore::memory_symbol_root()
                 && root.symlink_metadata().is_ok_and(|m| m.is_dir())
             {
-                result.volatility.insert("symbolDirectories".into(), json!([root]));
+                result
+                    .volatility
+                    .insert("symbolDirectories".into(), json!([root]));
             }
         }
         result
     }
 }
 
-fn provision(path: &Path, root: &Path, os: &str, cancelled: impl Fn() -> bool) -> bool {
+fn provision(
+    path: &Path,
+    os: &str,
+    url: &str,
+    cancelled: impl Fn() -> bool,
+) -> Result<PathBuf, &'static str> {
     use std::process::{Command, Stdio};
-    let python = if cfg!(windows) { "python.exe" } else { "python3" };
-    let Ok(mut child) = Command::new(python).args(["-I", "-B", "-c", include_str!("remote_isf.py")])
-        .arg(path).arg(root).arg(os).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null())
-        .env_remove("MARTYRDOM_MCP_TOKEN").spawn() else { return false };
+    let root =
+        crate::NativeCore::memory_symbol_root().ok_or("No safe local symbol cache directory.")?;
+    let python = if cfg!(windows) {
+        "python.exe"
+    } else {
+        "python3"
+    };
+    let mut child = Command::new(python)
+        .args(["-I", "-B", "-c", include_str!("remote_isf.py")])
+        .arg(path)
+        .arg(&root)
+        .arg(os)
+        .arg(url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .env_remove("MARTYRDOM_MCP_TOKEN")
+        .spawn()
+        .map_err(|_| "Cannot start the ISF helper. Install Python 3 on PATH.")?;
     let start = std::time::Instant::now();
     loop {
-        match child.try_wait() {
-            Ok(Some(status)) => return status.success(),
-            Ok(None) if !cancelled() && start.elapsed().as_secs() < 60 => std::thread::sleep(std::time::Duration::from_millis(100)),
-            _ => { let _ = child.kill(); let _ = child.wait(); return false; }
-        }
+        let reason = match child.try_wait() {
+            Ok(Some(status)) => {
+                return match status.code() {
+                    Some(0) if root.symlink_metadata().is_ok_and(|m| m.is_dir()) => Ok(root),
+                    Some(0) => Err("ISF cache directory missing after lookup."),
+                    Some(1) => {
+                        Err("ISF helper failed. Check dump access and symbol cache permissions.")
+                    }
+                    Some(2) => Err(
+                        "No unique ISF match for the kernel banner. Import a matching ISF manually.",
+                    ),
+                    Some(3) => {
+                        Err("Could not download or validate the remote ISF index from GitHub.")
+                    }
+                    Some(4) => Err("Found a matching ISF but its download failed."),
+                    Some(5) => Err("The matching ISF failed validation."),
+                    Some(6) => Err("ISF lookup timed out."),
+                    _ => Err("ISF helper stopped unexpectedly."),
+                };
+            }
+            Ok(None) if cancelled() => "ISF lookup cancelled.",
+            Ok(None) if start.elapsed().as_secs() >= 60 => "ISF lookup timed out.",
+            Ok(None) => {
+                std::thread::sleep(std::time::Duration::from_millis(100));
+                continue;
+            }
+            Err(_) => "Could not monitor the ISF helper.",
+        };
+        let _ = child.kill();
+        let _ = child.wait();
+        return Err(reason);
     }
 }
 
 fn pin(path: &Path) -> AppResult<EvidenceFile> {
-    let invalid = || AppError::BadRequest("memory dump must be one non-empty regular file, not a link".into());
+    let invalid = || {
+        AppError::BadRequest("memory dump must be one non-empty regular file, not a link".into())
+    };
     let metadata = fs::symlink_metadata(path).map_err(|_| invalid())?;
-    if !metadata.is_file() || metadata.len() == 0 || path.to_str().is_none() { return Err(invalid()); }
+    if !metadata.is_file() || metadata.len() == 0 || path.to_str().is_none() {
+        return Err(invalid());
+    }
     let parent = path.parent().ok_or_else(invalid)?;
-    let root = EvidenceRoot::open(parent, RootOptions::default()).map_err(map_staging_evidence_error)?;
-    let file = root.open_file(Path::new(path.file_name().ok_or_else(invalid)?)).map_err(map_staging_evidence_error)?;
-    if file.len() != metadata.len() || path.canonicalize()? != path { return Err(invalid()); }
+    let root =
+        EvidenceRoot::open(parent, RootOptions::default()).map_err(map_staging_evidence_error)?;
+    let file = root
+        .open_file(Path::new(path.file_name().ok_or_else(invalid)?))
+        .map_err(map_staging_evidence_error)?;
+    if file.len() != metadata.len() || path.canonicalize()? != path {
+        return Err(invalid());
+    }
     Ok(file)
 }
 
 pub(crate) fn validate_path(path: &Path) -> AppResult<PathBuf> {
     if !fs::symlink_metadata(path).is_ok_and(|m| m.is_file()) {
-        return Err(AppError::BadRequest("expected a regular memory dump file".into()));
+        return Err(AppError::BadRequest(
+            "expected a regular memory dump file".into(),
+        ));
     }
     let path = path.canonicalize()?;
     pin(&path)?;
@@ -152,7 +325,9 @@ pub(crate) fn validate_path(path: &Path) -> AppResult<PathBuf> {
 fn row(source: &DataSourceRecord, pinned: &EvidenceFile) -> AppResult<FileRecord> {
     let path = Path::new(&source.canonical_path);
     let metadata = fs::symlink_metadata(path)?;
-    pinned.verify_geometry().map_err(map_staging_evidence_error)?;
+    pinned
+        .verify_geometry()
+        .map_err(map_staging_evidence_error)?;
     let current = pin(path)?;
     if current.metadata().identity != pinned.metadata().identity || metadata.len() != pinned.len() {
         return Err(AppError::Conflict("memory evidence changed".into()));
@@ -160,15 +335,32 @@ fn row(source: &DataSourceRecord, pinned: &EvidenceFile) -> AppResult<FileRecord
     // Bind the indexed object to its original file identity, including on re-analysis.
     let identity = serde_json::to_vec(&pinned.metadata().identity)?;
     let id = format!("{}:memory:{:x}", source.id, Sha256::digest(identity));
-    let relative = Path::new(path.file_name().ok_or_else(|| AppError::BadRequest("invalid dump path".into()))?);
-    let mut record = file_record(&source.case_id, &source.id, id, None, path, relative, &metadata, false);
+    let relative = Path::new(
+        path.file_name()
+            .ok_or_else(|| AppError::BadRequest("invalid dump path".into()))?,
+    );
+    let mut record = file_record(
+        &source.case_id,
+        &source.id,
+        id,
+        None,
+        path,
+        relative,
+        &metadata,
+        false,
+    );
     record.mime_type = "application/octet-stream".into();
     record.acquisition_mime_type = record.mime_type.clone();
     Ok(record)
 }
 
 impl IngestService {
-    pub(super) fn run_memory_dump(&self, mut source: DataSourceRecord, mut job: JobRecord, mut techniques: Vec<ScheduledTechnique>) -> AppResult<()> {
+    pub(super) fn run_memory_dump(
+        &self,
+        mut source: DataSourceRecord,
+        mut job: JobRecord,
+        mut techniques: Vec<ScheduledTechnique>,
+    ) -> AppResult<()> {
         let pinned = pin(Path::new(&source.canonical_path))?;
         let file = row(&source, &pinned)?;
         source.status = "ingesting".into();
@@ -187,7 +379,9 @@ impl IngestService {
         let outcome = self.run_memory_techniques(&source, &mut techniques)?;
         source.status = "ready".into();
         source.file_count = 1;
-        source.artifact_count = self.analytics.current_artifact_count(&source.case_id, &source.id)?;
+        source.artifact_count = self
+            .analytics
+            .current_artifact_count(&source.case_id, &source.id)?;
         source.updated_at = now();
         job.status = "complete".into();
         job.phase = "complete".into();
@@ -204,7 +398,9 @@ impl IngestService {
 
     pub(crate) fn verified_memory_path(&self, source: &DataSourceRecord) -> AppResult<PathBuf> {
         if source.kind != "memory-dump" || source.status != "ready" || source.file_count != 1 {
-            return Err(AppError::Conflict("expected a ready single-file memory dump".into()));
+            return Err(AppError::Conflict(
+                "expected a ready single-file memory dump".into(),
+            ));
         }
         let path = Path::new(&source.canonical_path);
         let pinned = pin(path)?;
@@ -212,44 +408,93 @@ impl IngestService {
         Ok(path.to_owned())
     }
 
-    fn verify_memory_record(&self, source: &DataSourceRecord, pinned: &EvidenceFile) -> AppResult<FileRecord> {
+    fn verify_memory_record(
+        &self,
+        source: &DataSourceRecord,
+        pinned: &EvidenceFile,
+    ) -> AppResult<FileRecord> {
         let file = row(source, pinned)?;
-        let indexed = self.analytics.get_file(&source.case_id, &file.id)?.ok_or_else(|| AppError::Conflict("memory evidence no longer matches the indexed file".into()))?;
-        if indexed.data_source_id != source.id || indexed.path != file.path || indexed.size != file.size || indexed.modified_at != file.modified_at {
-            return Err(AppError::Conflict("memory evidence changed since indexing".into()));
+        let indexed = self
+            .analytics
+            .get_file(&source.case_id, &file.id)?
+            .ok_or_else(|| {
+                AppError::Conflict("memory evidence no longer matches the indexed file".into())
+            })?;
+        if indexed.data_source_id != source.id
+            || indexed.path != file.path
+            || indexed.size != file.size
+            || indexed.modified_at != file.modified_at
+        {
+            return Err(AppError::Conflict(
+                "memory evidence changed since indexing".into(),
+            ));
         }
         let current = row(source, pinned)?;
         if current.modified_at != indexed.modified_at {
-            return Err(AppError::Conflict("memory evidence changed during verification".into()));
+            return Err(AppError::Conflict(
+                "memory evidence changed during verification".into(),
+            ));
         }
         Ok(file)
     }
 
-    pub(super) fn run_memory_techniques(&self, source: &DataSourceRecord, techniques: &mut [ScheduledTechnique]) -> AppResult<TechniqueOutcome> {
+    pub(super) fn run_memory_techniques(
+        &self,
+        source: &DataSourceRecord,
+        techniques: &mut [ScheduledTechnique],
+    ) -> AppResult<TechniqueOutcome> {
         let path = Path::new(&source.canonical_path);
         let pinned = pin(path)?;
         let file = self.verify_memory_record(source, &pinned)?;
         let mut aggregate = TechniqueOutcome::default();
         for technique in techniques {
             let manifest = &technique.definition.manifest;
-            if manifest.mode != TechniqueMode::DataSource || !matches!(manifest.id.as_str(), VOLATILITY | OVERVIEW | "org.martyrdom.memory-map") || !technique.definition.supports_source_kind("memory-dump") {
+            if manifest.mode != TechniqueMode::DataSource
+                || !matches!(
+                    manifest.id.as_str(),
+                    VOLATILITY | OVERVIEW | "org.martyrdom.memory-map"
+                )
+                || !technique.definition.supports_source_kind("memory-dump")
+            {
                 return Err(AppError::BadRequest("invalid memory inventory".into()));
             }
             if self.technique_cancelled(technique) {
-                self.finish_technique(technique, "cancelled", "cancelled", ANALYSIS_CANCELLED, None);
+                self.finish_technique(
+                    technique,
+                    "cancelled",
+                    "cancelled",
+                    ANALYSIS_CANCELLED,
+                    None,
+                );
                 continue;
             }
             let Some(executable) = self.resolve_technique_executable(&technique.definition) else {
-                self.finish_technique(technique, "skipped", "worker-unavailable", "Memory inventory worker not installed", None);
+                self.finish_technique(
+                    technique,
+                    "skipped",
+                    "worker-unavailable",
+                    "Memory inventory worker not installed",
+                    None,
+                );
                 aggregate.warnings += 1;
                 continue;
             };
             let run_id = technique.run.id.clone();
             let input = StagedInput {
-                input_id: Ulid::new().to_string(), worker_run_id: run_id.clone(), file_id: file.id.clone(),
-                source_path: file.path.clone(), staged_path: path.to_owned(), companions: Vec::new(),
-                metadata: Map::from_iter([("source_kind".into(), json!("memory-dump")), ("relative_path".into(), json!(file.path)), ("size".into(), json!(file.size))]),
-                derivation_depth: 0, content_sha256: None, ancestry_hashes: Vec::new(),
+                input_id: Ulid::new().to_string(),
+                worker_run_id: run_id.clone(),
+                file_id: file.id.clone(),
+                source_path: file.path.clone(),
+                staged_path: path.to_owned(),
+                companions: Vec::new(),
+                metadata: Map::from_iter([
+                    ("source_kind".into(), json!("memory-dump")),
+                    ("relative_path".into(), json!(file.path)),
+                    ("size".into(), json!(file.size)),
+                ]),
+                derivation_depth: 0,
+                content_sha256: None,
+                ancestry_hashes: Vec::new(),
             };
             technique.job.status = "running".into();
             technique.job.phase = "analyzing".into();
@@ -262,7 +507,9 @@ impl IngestService {
             let mut lookup_failed = false;
             if technique.definition.manifest.id == VOLATILITY {
                 let options = &mut technique.run_config.volatility;
+                // Consume coordinator-only settings before starting the offline worker.
                 let remote = options.remove("remoteIsf") == Some(Value::Bool(true));
+                let url = options.remove("remoteIsfUrl");
                 let auto = options.get("autoDetectOs") == Some(&Value::Bool(true));
                 let os = match route(options, path) {
                     Ok(os) => os,
@@ -272,41 +519,101 @@ impl IngestService {
                         continue;
                     }
                 };
-                if auto { note = format!("Detected {os}. "); }
+                if auto {
+                    note = format!("Detected {os}. ");
+                }
                 if remote && matches!(os, "linux" | "mac") {
-                    let root = crate::NativeCore::memory_symbol_root();
-                    if let Some(root) = root.filter(|dir| provision(path, dir, os, || self.technique_cancelled(technique))) {
-                        technique.run_config.volatility.insert("symbolDirectories".into(), json!([root]));
-                        note.push_str("Matching ISF cached. ");
-                    } else {
-                        lookup_failed = true;
-                        note.push_str("Remote ISF unavailable or unmatched. Using local symbols. ");
+                    let url = url
+                        .as_ref()
+                        .and_then(Value::as_str)
+                        .unwrap_or(crate::NativeCore::REMOTE_ISF_URL);
+                    technique.job.message =
+                        "Checking the remote ISF index for matching kernel symbols".into();
+                    self.persist_technique(technique);
+                    match provision(path, os, url, || self.technique_cancelled(technique)) {
+                        Ok(root) => {
+                            // A first download may have created the store after the plan was queued.
+                            technique
+                                .run_config
+                                .volatility
+                                .insert("symbolDirectories".into(), json!([root]));
+                            note.push_str("Matching ISF cached for offline Volatility 3. ");
+                        }
+                        Err(reason) => {
+                            lookup_failed = true;
+                            note.push_str(reason);
+                            note.push_str(" Continuing with local symbols. ");
+                        }
                     }
+                    if self.technique_cancelled(technique) {
+                        self.finish_technique(
+                            technique,
+                            "cancelled",
+                            "cancelled",
+                            ANALYSIS_CANCELLED,
+                            None,
+                        );
+                        continue;
+                    }
+                } else if remote {
+                    note.push_str("Windows uses local symbols only. The remote ISF index covers Linux and macOS. ");
                 }
             }
             let result = (|| {
                 self.verify_memory_record(source, &pinned)?;
-                let mut outcome = self.execute_technique(source, technique, &executable, &run_id, &[input], None)?;
+                let mut outcome = self.execute_technique(
+                    source,
+                    technique,
+                    &executable,
+                    &run_id,
+                    &[input],
+                    None,
+                )?;
                 self.verify_memory_record(source, &pinned)?;
                 outcome.message.insert_str(0, &note);
                 outcome.warnings += u64::from(lookup_failed);
                 Ok::<_, AppError>(outcome)
             })();
             match result {
-                _ if self.technique_cancelled(technique) => self.finish_technique(technique, "cancelled", "cancelled", ANALYSIS_CANCELLED, None),
+                _ if self.technique_cancelled(technique) => self.finish_technique(
+                    technique,
+                    "cancelled",
+                    "cancelled",
+                    ANALYSIS_CANCELLED,
+                    None,
+                ),
                 Ok(outcome) => {
                     technique.job.warning_count = outcome.warnings;
                     technique.run.warning_count = outcome.warnings;
                     if outcome.all_rejected() {
-                        self.finish_technique(technique, "skipped", "input-rejected", &outcome.message, None);
+                        self.finish_technique(
+                            technique,
+                            "skipped",
+                            "input-rejected",
+                            &outcome.message,
+                            None,
+                        );
                     } else {
-                        self.finish_technique(technique, "complete", "complete", &outcome.message, None);
+                        self.finish_technique(
+                            technique,
+                            "complete",
+                            "complete",
+                            &outcome.message,
+                            None,
+                        );
                     }
                     merge_outcome(&mut aggregate, outcome);
                 }
                 Err(error) => {
                     aggregate.warnings += 1;
-                    self.finish_technique(technique, "failed", "failed", "Memory inventory failed", Some(error.to_string()));
+                    note.push_str("Memory inventory failed");
+                    self.finish_technique(
+                        technique,
+                        "failed",
+                        "failed",
+                        &note,
+                        Some(error.to_string()),
+                    );
                 }
             }
         }
@@ -318,13 +625,52 @@ impl IngestService {
 mod tests {
     use super::*;
     #[test]
+    fn remote_isf_requires_the_pinned_index() {
+        let url = crate::NativeCore::REMOTE_ISF_URL;
+        assert!(include_str!("remote_isf.py").contains(url));
+        for config in [
+            json!({"remoteIsf":true}),
+            json!({"remoteIsf":true,"remoteIsfUrl":url}),
+        ] {
+            let options = validated_config("memory-dump", Some(config)).unwrap();
+            assert_eq!(options["remoteIsfUrl"], url);
+        }
+        for bad in [
+            json!({"remoteIsf":false,"remoteIsfUrl":url}),
+            json!({"remoteIsfUrl":url}),
+            json!({"remoteIsf":true,"remoteIsfUrl":null}),
+            json!({"remoteIsf":true,"remoteIsfUrl":format!("{url}?override")}),
+            json!({"volatilityVersion":2,"profile":"Win7SP1x64","remoteIsf":true,"remoteIsfUrl":url}),
+        ] {
+            assert!(validated_config("memory-dump", Some(bad)).is_err());
+        }
+    }
+
+    #[test]
     fn memory_config_is_version_bound_and_worker_local() {
         let defaults = validated_config("memory-dump", None).unwrap();
         assert_eq!(defaults["volatilityVersion"], json!(3));
-        let options = validated_config("memory-dump", Some(json!({"volatilityVersion":2,"profile":"Win7SP1x64","plugins":["pslist"]}))).unwrap();
-        assert_eq!(TechniqueRunConfig::for_source(VOLATILITY, &options).volatility, options);
-        assert!(TechniqueRunConfig::for_source(OVERVIEW, &options).volatility.is_empty());
-        for bad in [json!({"volatilityVersion":2}), json!({"profile":"Win7SP1x64"}), json!({"plugins":["pslist"]}), json!({"plugins":["unknown"]}), json!({"pythonPath":"/untrusted"})] {
+        let options = validated_config(
+            "memory-dump",
+            Some(json!({"volatilityVersion":2,"profile":"Win7SP1x64","plugins":["pslist"]})),
+        )
+        .unwrap();
+        assert_eq!(
+            TechniqueRunConfig::for_source(VOLATILITY, &options).volatility,
+            options
+        );
+        assert!(
+            TechniqueRunConfig::for_source(OVERVIEW, &options)
+                .volatility
+                .is_empty()
+        );
+        for bad in [
+            json!({"volatilityVersion":2}),
+            json!({"profile":"Win7SP1x64"}),
+            json!({"plugins":["pslist"]}),
+            json!({"plugins":["unknown"]}),
+            json!({"pythonPath":"/untrusted"}),
+        ] {
             assert!(validated_config("memory-dump", Some(bad)).is_err());
         }
     }
@@ -346,7 +692,11 @@ mod tests {
         assert!(!linux.contains_key("profile") && !linux.contains_key("includeVolatility2"));
         fs::write(&path, b"unknown").unwrap();
         assert!(route(&mut options.clone(), &path).is_err());
-        for bad in [json!({"remoteIsf":"url"}),json!({"includeVolatility2":true}),json!({"autoDetectOs":1})] {
+        for bad in [
+            json!({"remoteIsf":"url"}),
+            json!({"includeVolatility2":true}),
+            json!({"autoDetectOs":1}),
+        ] {
             assert!(validated_config("memory-dump", Some(bad)).is_err());
         }
     }
@@ -356,9 +706,13 @@ mod tests {
         for plugins in [
             ["linux.pslist.PsList", "linux.lsmod.Lsmod"],
             ["mac.lsmod.Lsmod", "mac.pslist.PsList"],
-            ["windows.svcscan.SvcScan", "windows.registry.hivelist.HiveList"],
+            [
+                "windows.svcscan.SvcScan",
+                "windows.registry.hivelist.HiveList",
+            ],
         ] {
-            let options = validated_config("memory-dump", Some(json!({"plugins":plugins}))).unwrap();
+            let options =
+                validated_config("memory-dump", Some(json!({"plugins":plugins}))).unwrap();
             assert_eq!(options["plugins"], json!(plugins));
         }
         for invalid in [
@@ -381,7 +735,8 @@ mod tests {
         assert!(validate_path(&dump).is_err());
         fs::write(&dump, b"fixture").unwrap();
         assert_eq!(validate_path(&dump).unwrap(), dump.canonicalize().unwrap());
-        #[cfg(unix)] {
+        #[cfg(unix)]
+        {
             let link = temp.path().join("link");
             std::os::unix::fs::symlink(&dump, &link).unwrap();
             assert!(validate_path(&link).is_err());

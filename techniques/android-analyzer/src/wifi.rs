@@ -80,7 +80,12 @@ pub fn parse_wifi_xml(
                     if let Some(attributes) = current.take() {
                         let end = bytes.len() - reader.get_ref().len();
                         emit_wifi(
-                            attributes, input, config, &mut stats, sink, "/Network",
+                            attributes,
+                            input,
+                            config,
+                            &mut stats,
+                            sink,
+                            "/Network",
                             Some(network_start..end),
                         )?;
                     }
@@ -130,7 +135,9 @@ pub fn parse_wpa_supplicant(
         }
         if line == "}" {
             if let Some(attributes) = current.take() {
-                emit_wifi(attributes, input, config, &mut stats, sink, "/network", None)?;
+                emit_wifi(
+                    attributes, input, config, &mut stats, sink, "/network", None,
+                )?;
             }
             continue;
         }
@@ -171,7 +178,13 @@ fn emit_wifi(
         .iter()
         .find_map(|key| attributes.get(*key).and_then(Value::as_i64));
     let timestamp = add_timestamp(&mut attributes, "last_connected", raw_time);
-    let mut source = provenance(input, Some("wifi_configuration"), None, None, Some(pointer.into()));
+    let mut source = provenance(
+        input,
+        Some("wifi_configuration"),
+        None,
+        None,
+        Some(pointer.into()),
+    );
     if let Some(span) = xml_span {
         source.byte_offset = Some(span.start as u64);
         source.byte_length = Some(span.len() as u64);

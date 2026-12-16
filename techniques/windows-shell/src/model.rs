@@ -93,12 +93,8 @@ impl ParseConfig {
             config.max_streams = bounded(value, 1, HARD_MAX_STREAMS, "maxStreams")?;
         }
         if let Some(value) = value.get("maxStringBytes") {
-            config.max_string_bytes = bounded(
-                value,
-                256,
-                HARD_MAX_STRING_BYTES as u64,
-                "maxStringBytes",
-            )? as usize;
+            config.max_string_bytes =
+                bounded(value, 256, HARD_MAX_STRING_BYTES as u64, "maxStringBytes")? as usize;
         }
         if let Some(value) = value.get("progressInterval") {
             config.progress_interval = bounded(value, 1, 100_000, "progressInterval")?;
@@ -131,7 +127,10 @@ pub struct ParseStats {
 impl ParseStats {
     pub fn record(&mut self, artifact_type: &str) {
         self.artifacts += 1;
-        *self.artifact_types.entry(artifact_type.to_owned()).or_default() += 1;
+        *self
+            .artifact_types
+            .entry(artifact_type.to_owned())
+            .or_default() += 1;
     }
 }
 

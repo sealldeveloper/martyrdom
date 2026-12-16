@@ -26,6 +26,7 @@ fn confinement_import_and_preview() {
                 path: std::env::var("MARTYRDOM_CONFINEMENT_AD1").unwrap(),
                 kind: "disk-image".into(),
                 technique_ids: Some(vec![]),
+                bitlocker_unlock: None,
             },
         )
         .unwrap();

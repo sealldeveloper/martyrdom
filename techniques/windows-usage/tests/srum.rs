@@ -15,7 +15,8 @@ fn fake_adapter(directory: &std::path::Path) -> std::path::PathBuf {
 fn fixture_adapter(directory: &std::path::Path, name: &str) -> std::path::PathBuf {
     let path = directory.join("fake-libesedb-adapter");
     let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("fixtures").join(name);
+        .join("fixtures")
+        .join(name);
     let script = format!(
         r#"#!/bin/sh
 set -eu
@@ -53,8 +54,11 @@ fn sum_filters_private_columns_and_enforces_limits() {
     let staged_path = dir.path().join("staged");
     std::fs::write(&staged_path, b"fixture").unwrap();
     let mut input = InputMessage {
-        input_id: "sum".into(), object_id: None, staged_path,
-        companions: vec![], metadata: Map::new(),
+        input_id: "sum".into(),
+        object_id: None,
+        staged_path,
+        companions: vec![],
+        metadata: Map::new(),
     };
     let config = ParseConfig {
         srum_adapter_path: Some(fixture_adapter(dir.path(), "sum-export.jsonl")),
@@ -62,22 +66,50 @@ fn sum_filters_private_columns_and_enforces_limits() {
     };
     let cancelled = Arc::new(AtomicBool::new(false));
     let mut sink = CollectingSink::default();
-    input.metadata.insert("source_path".into(), r"C:\Windows\System32\LogFiles\SUM\Current.MDB".into());
+    input.metadata.insert(
+        "source_path".into(),
+        r"C:\Windows\System32\LogFiles\SUM\Current.MDB".into(),
+    );
     let stats = parse_input(&input, config.clone(), cancelled.clone(), &mut sink).unwrap();
     assert_eq!((stats.records_seen, stats.artifacts), (4, 2));
     assert_eq!(stats.artifact_types["os.user_access_logging"], 2);
     let first = &sink.artifacts[0];
     assert_eq!(first.attributes["total_accesses"], u64::MAX.to_string());
-    assert_eq!(first.attributes["timestamps"]["inserted"]["epoch"], "windows_filetime");
+    assert_eq!(
+        first.attributes["timestamps"]["inserted"]["epoch"],
+        "windows_filetime"
+    );
     assert_eq!(first.timestamp.as_deref(), Some("2024-01-02T00:00:00Z"));
     assert_eq!(sink.artifacts[1].attributes["total_accesses"], "0");
     assert!(sink.artifacts[1].timestamp.is_none());
-    assert!(!serde_json::to_string(&sink.artifacts).unwrap().contains("PRIVATE"));
-    input.metadata.insert("source_path".into(), "Windows/System32/LogFiles/SUM/archive.mdb".into());
-    let bounded = ParseConfig { max_records: 1, ..config.clone() };
-    assert_eq!(parse_input(&input, bounded, cancelled.clone(), &mut sink).unwrap_err().code(), "RECORD_LIMIT");
-    input.metadata.insert("source_path".into(), "Documents/Current.mdb".into());
-    assert_eq!(parse_input(&input, config, cancelled, &mut sink).unwrap_err().code(), "UNSUPPORTED_INPUT");
+    assert!(
+        !serde_json::to_string(&sink.artifacts)
+            .unwrap()
+            .contains("PRIVATE")
+    );
+    input.metadata.insert(
+        "source_path".into(),
+        "Windows/System32/LogFiles/SUM/archive.mdb".into(),
+    );
+    let bounded = ParseConfig {
+        max_records: 1,
+        ..config.clone()
+    };
+    assert_eq!(
+        parse_input(&input, bounded, cancelled.clone(), &mut sink)
+            .unwrap_err()
+            .code(),
+        "RECORD_LIMIT"
+    );
+    input
+        .metadata
+        .insert("source_path".into(), "Documents/Current.mdb".into());
+    assert_eq!(
+        parse_input(&input, config, cancelled, &mut sink)
+            .unwrap_err()
+            .code(),
+        "UNSUPPORTED_INPUT"
+    );
 }
 
 fn sleeping_adapter(directory: &std::path::Path) -> std::path::PathBuf {
@@ -102,7 +134,11 @@ fn probes_adapter_resolves_ids_and_emits_all_usage_types() {
     let directory = tempfile::tempdir().unwrap();
     let adapter = fake_adapter(directory.path());
     let evidence = directory.path().join("SRUDB.dat");
-    std::fs::write(&evidence, b"fixture ESE bytes are consumed by the fake adapter").unwrap();
+    std::fs::write(
+        &evidence,
+        b"fixture ESE bytes are consumed by the fake adapter",
+    )
+    .unwrap();
     let input = InputMessage {
         input_id: "srum".into(),
         object_id: None,
@@ -132,10 +168,7 @@ fn probes_adapter_resolves_ids_and_emits_all_usage_types() {
         .iter()
         .find(|artifact| artifact.artifact_type == "os.resource_usage")
         .unwrap();
-    assert_eq!(
-        resource.attributes["source_row_id"],
-        "9223372036854775806"
-    );
+    assert_eq!(resource.attributes["source_row_id"], "9223372036854775806");
     assert_eq!(
         resource.attributes["foreground_cycle_time"],
         "9007199254740993"
@@ -144,10 +177,7 @@ fn probes_adapter_resolves_ids_and_emits_all_usage_types() {
         resource.attributes["application_id"],
         "C:\\Program Files\\Fixture\\fixture.exe"
     );
-    assert_eq!(
-        resource.attributes["user_sid"],
-        "S-1-5-21-111-222-333-1001"
-    );
+    assert_eq!(resource.attributes["user_sid"], "S-1-5-21-111-222-333-1001");
     assert_eq!(
         resource.attributes["timestamps"]["recorded"]["raw"],
         "133444736001234567"
@@ -162,7 +192,11 @@ fn probes_adapter_resolves_ids_and_emits_all_usage_types() {
         .unwrap();
     assert_eq!(network.attributes["bytes_sent"], "1234567890123456789");
     assert_eq!(network.attributes["bytes_received"], "9876543210");
-    assert!(sink.artifacts.iter().all(|artifact| artifact.category == "data"));
+    assert!(
+        sink.artifacts
+            .iter()
+            .all(|artifact| artifact.category == "data")
+    );
 }
 
 #[test]

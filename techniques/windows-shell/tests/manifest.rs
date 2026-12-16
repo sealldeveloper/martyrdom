@@ -13,9 +13,21 @@ fn manifest_is_path_aware_offline_and_bounded() {
         json!(["os.shortcut", "os.jump_list", "os.folder_access"])
     );
     let selectors = manifest["selectors"].as_array().unwrap();
-    assert!(selectors.iter().any(|selector| selector["extension"] == "lnk" && selector["pathContainsAny"].is_array()));
-    assert!(selectors.iter().any(|selector| selector["extension"] == "automaticDestinations-ms" && selector["pathContains"] == "/Recent/AutomaticDestinations/"));
-    assert!(selectors.iter().any(|selector| selector["basename"] == "UsrClass.dat" && selector["pathContainsAny"].is_array()));
+    assert!(
+        selectors.iter().any(
+            |selector| selector["extension"] == "lnk" && selector["pathContainsAny"].is_array()
+        )
+    );
+    assert!(selectors.iter().any(
+        |selector| selector["extension"] == "automaticDestinations-ms"
+            && selector["pathContains"] == "/Recent/AutomaticDestinations/"
+    ));
+    assert!(
+        selectors
+            .iter()
+            .any(|selector| selector["basename"] == "UsrClass.dat"
+                && selector["pathContainsAny"].is_array())
+    );
     assert!(manifest["limits"]["memoryMb"].as_u64().unwrap() <= 512);
     assert!(manifest["limits"]["maxOutputMb"].as_u64().unwrap() <= 256);
 }

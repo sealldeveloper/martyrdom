@@ -118,27 +118,18 @@ impl ParseConfig {
                 bounded(value, 256, HARD_MAX_TEXT_BYTES as u64, "maxTextBytes")? as usize;
         }
         if let Some(value) = value.get("maxRecordBytes") {
-            config.max_record_bytes = bounded(
-                value,
-                1024,
-                HARD_MAX_RECORD_BYTES as u64,
-                "maxRecordBytes",
-            )? as usize;
+            config.max_record_bytes =
+                bounded(value, 1024, HARD_MAX_RECORD_BYTES as u64, "maxRecordBytes")? as usize;
         }
         if let Some(value) = value.get("maxIdMapEntries") {
-            config.max_id_map_entries = bounded(
-                value,
-                1,
-                HARD_MAX_ID_MAP_ENTRIES,
-                "maxIdMapEntries",
-            )?;
+            config.max_id_map_entries =
+                bounded(value, 1, HARD_MAX_ID_MAP_ENTRIES, "maxIdMapEntries")?;
         }
         if let Some(value) = value.get("progressInterval") {
             config.progress_interval = bounded(value, 1, 100_000, "progressInterval")?;
         }
         if let Some(value) = value.get("adapterTimeoutSeconds") {
-            config.adapter_timeout_seconds =
-                bounded(value, 1, 3_600, "adapterTimeoutSeconds")?;
+            config.adapter_timeout_seconds = bounded(value, 1, 3_600, "adapterTimeoutSeconds")?;
         }
         if let Some(value) = value.get("srumAdapterPath") {
             let path = value.as_str().ok_or_else(|| {
@@ -179,7 +170,10 @@ pub struct ParseStats {
 impl ParseStats {
     pub fn record(&mut self, artifact_type: &str) {
         self.artifacts += 1;
-        *self.artifact_types.entry(artifact_type.to_owned()).or_default() += 1;
+        *self
+            .artifact_types
+            .entry(artifact_type.to_owned())
+            .or_default() += 1;
     }
 }
 

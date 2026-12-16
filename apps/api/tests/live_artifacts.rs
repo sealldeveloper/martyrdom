@@ -3,7 +3,11 @@
 
 use std::{collections::HashSet, fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
 
-use axum::{Router, body::Body, http::{Request, StatusCode}};
+use axum::{
+    Router,
+    body::Body,
+    http::{Request, StatusCode},
+};
 use http_body_util::BodyExt;
 use martyrdom_api::{AppState, Config, router};
 use serde_json::{Value, json};
@@ -19,14 +23,21 @@ fn coordinator(root: &Path) -> Router {
     let bin = root.join("bin");
     fs::create_dir_all(&package).unwrap();
     fs::create_dir(&bin).unwrap();
-    fs::write(package.join("technique.json"), json!({
-        "protocol":"martyrdom.plugin/v1", "id":TECHNIQUE, "name":"Live fixture",
-        "version":"0.1.0", "license":"Apache-2.0", "executable":["fixture-live"],
-        "mode":"file", "selectors":[{"basename":"seed.txt"}], "outputs":["test.live"],
-        "network":false, "limits":{"memoryMb":64,"timeoutSeconds":60,"maxOutputMb":16}
-    }).to_string()).unwrap();
+    fs::write(
+        package.join("technique.json"),
+        json!({
+            "protocol":"martyrdom.plugin/v1", "id":TECHNIQUE, "name":"Live fixture",
+            "version":"0.1.0", "license":"Apache-2.0", "executable":["fixture-live"],
+            "mode":"file", "selectors":[{"basename":"seed.txt"}], "outputs":["test.live"],
+            "network":false, "limits":{"memoryMb":64,"timeoutSeconds":60,"maxOutputMb":16}
+        })
+        .to_string(),
+    )
+    .unwrap();
     let worker = bin.join("fixture-live");
-    fs::write(&worker, r#"#!/usr/bin/python3
+    fs::write(
+        &worker,
+        r#"#!/usr/bin/python3
 import json, sys, time
 from pathlib import Path
 root = Path(__file__).resolve().parent.parent
@@ -53,7 +64,9 @@ for line in sys.stdin:
         emit(type='complete', input_id=message['input_id'], stats={})
     elif message['type'] == 'finish':
         break
-"#).unwrap();
+"#,
+    )
+    .unwrap();
     fs::set_permissions(&worker, fs::Permissions::from_mode(0o700)).unwrap();
     let mut config = Config::for_data_dir(root.join("state"));
     config.technique_dev_root = Some(techniques);
@@ -73,7 +86,12 @@ async fn request(app: &Router, uri: &str, body: Option<Value>, expected: StatusC
     let response = app.clone().oneshot(req).await.unwrap();
     let status = response.status();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
-    assert_eq!(status, expected, "{uri}: {}", String::from_utf8_lossy(&bytes));
+    assert_eq!(
+        status,
+        expected,
+        "{uri}: {}",
+        String::from_utf8_lossy(&bytes)
+    );
     serde_json::from_slice(&bytes).unwrap()
 }
 
@@ -90,13 +108,19 @@ fn check_results(page: &Value, facets: &Value, count: usize) -> HashSet<String> 
     let mut ordinals = Vec::new();
     for row in rows {
         assert_eq!(row["type"], "test.live");
-        assert!(ids.insert(row["id"].as_str().unwrap().to_owned()), "duplicate artifact ID");
+        assert!(
+            ids.insert(row["id"].as_str().unwrap().to_owned()),
+            "duplicate artifact ID"
+        );
         ordinals.push(row["details"]["attributes"]["ordinal"].as_u64().unwrap());
     }
     ordinals.sort_unstable();
     assert_eq!(ordinals, (0..count as u64).collect::<Vec<_>>());
     assert_eq!(facets["total"], count.to_string());
-    assert_eq!(facets["observed"], json!([{"type":"test.live", "count":count.to_string()}]));
+    assert_eq!(
+        facets["observed"],
+        json!([{"type":"test.live", "count":count.to_string()}])
+    );
     ids
 }
 
@@ -111,7 +135,13 @@ async fn committed_batches_are_visible_before_technique_completion_without_final
     let hold = root.join("hold");
     fs::write(&hold, b"").unwrap();
     let app = coordinator(&root);
-    let case = request(&app, "/cases", Some(json!({"name":"Synthetic live results"})), StatusCode::CREATED).await;
+    let case = request(
+        &app,
+        "/cases",
+        Some(json!({"name":"Synthetic live results"})),
+        StatusCode::CREATED,
+    )
+    .await;
     let base = format!("/cases/{}", case["id"].as_str().unwrap());
     let source = request(&app, &format!("{base}/data-sources"), Some(json!({
         "name":"Synthetic directory", "kind":"directory", "path":evidence, "techniqueIds":[TECHNIQUE]
@@ -139,7 +169,9 @@ async fn committed_batches_are_visible_before_technique_completion_without_final
             }
             sleep(Duration::from_millis(50)).await;
         }
-    }).await.expect("300 artifacts and matching facets must be visible while gated");
+    })
+    .await
+    .expect("300 artifacts and matching facets must be visible while gated");
 
     fs::remove_file(hold).unwrap();
     timeout(Duration::from_secs(30), async {
@@ -147,12 +179,20 @@ async fn committed_batches_are_visible_before_technique_completion_without_final
             let finished = get(&app, &runs).await;
             let jobs = get(&app, &format!("{base}/jobs")).await;
             let jobs = jobs.as_array().unwrap();
-            if finished[0]["status"] == "complete" && jobs.len() == 2 && jobs.iter().all(|job| job["status"] == "complete") {
+            if finished[0]["status"] == "complete"
+                && jobs.len() == 2
+                && jobs.iter().all(|job| job["status"] == "complete")
+            {
                 break;
             }
             sleep(Duration::from_millis(50)).await;
         }
-    }).await.expect("source and technique must complete after release");
+    })
+    .await
+    .expect("source and technique must complete after release");
     let final_ids = check_results(&get(&app, &listing).await, &get(&app, &facets).await, 417);
-    assert!(live_ids.is_subset(&final_ids), "completion replaced live artifact IDs");
+    assert!(
+        live_ids.is_subset(&final_ids),
+        "completion replaced live artifact IDs"
+    );
 }

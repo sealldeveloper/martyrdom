@@ -9,7 +9,8 @@ use std::{
 };
 
 use crossbeam_channel::{Receiver, Sender, select, unbounded};
-use serde_json::{Value, json};
+use serde_json::json;
+use zeroize::Zeroizing;
 
 use crate::{
     backend::{BackendError, OperationContext, ProgressSink, SourceBackend},
@@ -47,7 +48,7 @@ fn read_stdin(sender: Sender<InputEvent>) {
     let stdin = io::stdin();
     for line in stdin.lock().lines() {
         let line = match line {
-            Ok(line) => line,
+            Ok(line) => Zeroizing::new(line),
             Err(error) => {
                 let _ = sender.send(InputEvent::ParseError {
                     request_id: "invalid".into(),
@@ -59,30 +60,18 @@ fn read_stdin(sender: Sender<InputEvent>) {
         if line.trim().is_empty() {
             continue;
         }
-        let value: Value = match serde_json::from_str(&line) {
-            Ok(value) => value,
-            Err(error) => {
-                let _ = sender.send(InputEvent::ParseError {
-                    request_id: "invalid".into(),
-                    message: format!("invalid JSON command: {error}"),
-                });
-                continue;
-            }
-        };
-        let request_id = value
-            .get("request_id")
-            .and_then(Value::as_str)
-            .unwrap_or("invalid")
-            .to_owned();
-        match serde_json::from_value(value) {
+        match serde_json::from_str::<WorkerCommand>(&line) {
             Ok(command) => {
                 if sender.send(InputEvent::Command(command)).is_err() {
                     return;
                 }
             }
             Err(error) => {
+                // Do not deserialize a second generic JSON tree merely to recover
+                // request_id: that would create an ordinary, non-zeroizing copy of
+                // any credential embedded in an invalid command.
                 let _ = sender.send(InputEvent::ParseError {
-                    request_id,
+                    request_id: "invalid".into(),
                     message: format!("invalid command: {error}"),
                 });
             }

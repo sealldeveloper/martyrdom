@@ -1,0 +1,24 @@
+{
+  "files": {
+    "synthetic-efs.ntfs.img": {
+      "bytes": 4194304,
+      "sha256": "9c5f7dc1e4966313c187b999f8ef2fbdc9858787cd24f8d39186598e0a8de1ae"
+    }
+  },
+  "filesystem": "NTFS",
+  "sourcePath": "/document.txt",
+  "dataAttribute": {
+    "type": 128,
+    "name": null,
+    "bytes": 512,
+    "payloadFixture": "../windows-efs-payload/encrypted-data.bin"
+  },
+  "efsAttribute": {
+    "type": 256,
+    "name": "$EFS",
+    "bytes": 424,
+    "payloadFixture": "../windows-efs-payload/$EFS"
+  },
+  "logicalSize": 17,
+  "expectedPlaintextFixture": "../windows-efs-payload/expected-plaintext.bin"
+}

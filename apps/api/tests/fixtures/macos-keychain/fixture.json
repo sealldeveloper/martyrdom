@@ -1,0 +1,26 @@
+{
+  "expectedArtifacts": [
+    {
+      "account": "analyst",
+      "secret": "safe-storage-secret",
+      "service": "Chrome Safe Storage",
+      "type": "os.keychain_item"
+    },
+    {
+      "account": "analyst",
+      "port": "443",
+      "protocolCode": "htps",
+      "secret": "internet-secret",
+      "server": "example.test",
+      "type": "os.keychain_item"
+    }
+  ],
+  "files": {
+    "Users/Alice/Library/Keychains/login.keychain-db": {
+      "bytes": 912,
+      "sha256": "26d69b38a070778e7d85da63cad94808c517b704905c686b0b823c6ff344bb69"
+    }
+  },
+  "masterKeyHex": "b2f645a3e502e4d4bfdf09d0de820e8f99c0d6036211f55b",
+  "password": "fixture-password"
+}

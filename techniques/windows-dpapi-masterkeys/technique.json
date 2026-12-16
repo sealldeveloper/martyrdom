@@ -1,0 +1,19 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.dpapi-masterkeys",
+  "name": "Windows DPAPI master-key recovery",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-windows-dpapi-masterkeys"],
+  "mode": "file",
+  "selectors": [
+    {"pathContains": "/Microsoft/Protect/", "caseSensitive": false, "maximumBytes": 1048576}
+  ],
+  "outputs": ["os.dpapi_masterkey"],
+  "network": false,
+  "limits": {
+    "memoryMb": 64,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 16
+  }
+}

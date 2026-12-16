@@ -173,4 +173,3 @@ impl PluginError {
         !matches!(self, Self::Protocol(_))
     }
 }
-

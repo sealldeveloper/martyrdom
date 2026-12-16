@@ -19,7 +19,7 @@ pub use error::{OutboxError, Result};
 pub use model::{
     AnalyticsBatch, AnalyticsCommit, AnalyticsEngine, AnalyticsPosition, AnalyticsReceipt,
     BatchCommittedPayload, BatchId, Checkpoint, CommitResult, ControlApply, CrashPoint, DeadLetter,
-    EventEnvelope, EventPayload, FailureDisposition, LeasedEvent, OutboxEvent, OutboxStatus,
-    RunConsistency, RunRecoveryState, SinkAck, EVENT_SCHEMA_VERSION, MAX_EVENT_PAYLOAD_BYTES,
-    MAX_QUERY_LIMIT, MAX_SUMMARY_BYTES, RECEIPT_SCHEMA_VERSION,
+    EVENT_SCHEMA_VERSION, EventEnvelope, EventPayload, FailureDisposition, LeasedEvent,
+    MAX_EVENT_PAYLOAD_BYTES, MAX_QUERY_LIMIT, MAX_SUMMARY_BYTES, OutboxEvent, OutboxStatus,
+    RECEIPT_SCHEMA_VERSION, RunConsistency, RunRecoveryState, SinkAck,
 };

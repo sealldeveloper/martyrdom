@@ -40,6 +40,7 @@ fn stego_findings_link_back_to_carrier() {
                 path: input.display().to_string(),
                 kind: "directory".into(),
                 technique_ids: Some(vec!["org.martyrdom.steganography".into()]),
+                bitlocker_unlock: None,
             },
         )
         .unwrap();

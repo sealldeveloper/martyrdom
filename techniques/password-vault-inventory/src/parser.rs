@@ -5,8 +5,9 @@ use serde_json::{Map, Value};
 use crate::{
     classifier::classify,
     model::{
-        Artifact, Attributes, InputMessage, MAX_FILENAME_BYTES, MAX_LOCATOR_BYTES, PLUGIN_ID,
-        MAX_PREFIX_BYTES, PLUGIN_VERSION, ParseConfig, ParseStats, PluginError, Provenance,
+        Artifact, Attributes, InputMessage, MAX_FILENAME_BYTES, MAX_LOCATOR_BYTES,
+        MAX_PREFIX_BYTES, PLUGIN_ID, PLUGIN_VERSION, ParseConfig, ParseStats, PluginError,
+        Provenance,
     },
     reader::{check_cancelled, read_prefix},
 };
@@ -38,23 +39,43 @@ pub fn parse_input(
     if input.staged_path.as_os_str().len() > 16 * 1024 {
         return Err(PluginError::UnsupportedInput);
     }
-    let source = input.metadata.get("source_path")
+    let source = input
+        .metadata
+        .get("source_path")
         .or_else(|| input.metadata.get("sourcePath"))
         .and_then(Value::as_str)
-        .unwrap_or_else(|| input.staged_path.to_str().unwrap_or("<non-utf8-staged-path>"));
-    let file_name = input.metadata.get("basename").and_then(Value::as_str)
+        .unwrap_or_else(|| {
+            input
+                .staged_path
+                .to_str()
+                .unwrap_or("<non-utf8-staged-path>")
+        });
+    let file_name = input
+        .metadata
+        .get("basename")
+        .and_then(Value::as_str)
         .unwrap_or_else(|| source.rsplit(['/', '\\']).next().unwrap_or_default());
     if source.len() > 16 * 1024 || file_name.len() > 4096 {
         return Err(PluginError::InvalidMetadata);
     }
     let materialization = materialization(&input.metadata)?;
     let declared_size = declared_size(&input.metadata).map_err(|error| {
-        if materialization.is_some() { PluginError::Protocol } else { error }
+        if materialization.is_some() {
+            PluginError::Protocol
+        } else {
+            error
+        }
     })?;
-    if materialization.as_ref().is_some_and(|marker| declared_size.is_some_and(|size| size != marker.logical_size)) {
+    if materialization
+        .as_ref()
+        .is_some_and(|marker| declared_size.is_some_and(|size| size != marker.logical_size))
+    {
         return Err(PluginError::Protocol);
     }
-    let known_logical_size = materialization.as_ref().map(|marker| marker.logical_size).or(declared_size);
+    let known_logical_size = materialization
+        .as_ref()
+        .map(|marker| marker.logical_size)
+        .or(declared_size);
     if known_logical_size.is_some_and(|size| size > config.max_input_bytes) {
         return Err(PluginError::InputLimit);
     }
@@ -71,7 +92,10 @@ pub fn parse_input(
     }
     let bytes_read = prefix.bytes.len() as u64;
     let window_limited = prefix.bytes.len() == config.max_read_bytes && logical_size > bytes_read;
-    let mut stats = ParseStats { bytes_read, ..ParseStats::default() };
+    let mut stats = ParseStats {
+        bytes_read,
+        ..ParseStats::default()
+    };
     let detection = classify(&prefix.bytes, source, window_limited)
         .or_else(|| classify(&prefix.bytes, file_name, window_limited));
     let Some(detection) = detection else {
@@ -125,35 +149,54 @@ struct Materialization {
 }
 
 fn materialization(metadata: &Map<String, Value>) -> Result<Option<Materialization>, PluginError> {
-    let Some(value) = metadata.get("materialization") else { return Ok(None); };
+    let Some(value) = metadata.get("materialization") else {
+        return Ok(None);
+    };
     let marker = value.as_object().ok_or(PluginError::Protocol)?;
     if marker.len() != 4
-        || marker.keys().any(|key| !matches!(key.as_str(), "kind" | "offset" | "length" | "logical_size"))
+        || marker
+            .keys()
+            .any(|key| !matches!(key.as_str(), "kind" | "offset" | "length" | "logical_size"))
         || marker.get("kind").and_then(Value::as_str) != Some("prefix")
         || marker.get("offset").and_then(Value::as_u64) != Some(0)
     {
         return Err(PluginError::Protocol);
     }
-    let length = marker.get("length").and_then(Value::as_u64).ok_or(PluginError::Protocol)?;
-    let logical_size = marker.get("logical_size").and_then(Value::as_u64).ok_or(PluginError::Protocol)?;
+    let length = marker
+        .get("length")
+        .and_then(Value::as_u64)
+        .ok_or(PluginError::Protocol)?;
+    let logical_size = marker
+        .get("logical_size")
+        .and_then(Value::as_u64)
+        .ok_or(PluginError::Protocol)?;
     if length > MAX_PREFIX_BYTES as u64
         || length > logical_size
         || length < logical_size.min(MAX_PREFIX_BYTES as u64)
     {
         return Err(PluginError::Protocol);
     }
-    Ok(Some(Materialization { length, logical_size }))
+    Ok(Some(Materialization {
+        length,
+        logical_size,
+    }))
 }
 
 fn declared_size(metadata: &Map<String, Value>) -> Result<Option<u64>, PluginError> {
-    let Some(value) = metadata.get("size") else { return Ok(None); };
-    let number = value.as_u64().or_else(|| {
-        let text = value.as_str()?;
-        if text.len() > 20 || text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit()) {
-            return None;
-        }
-        text.parse().ok()
-    }).ok_or(PluginError::InvalidMetadata)?;
+    let Some(value) = metadata.get("size") else {
+        return Ok(None);
+    };
+    let number = value
+        .as_u64()
+        .or_else(|| {
+            let text = value.as_str()?;
+            if text.len() > 20 || text.is_empty() || !text.bytes().all(|byte| byte.is_ascii_digit())
+            {
+                return None;
+            }
+            text.parse().ok()
+        })
+        .ok_or(PluginError::InvalidMetadata)?;
     Ok(Some(number))
 }
 
@@ -163,7 +206,10 @@ fn bounded_string(value: &str, max_bytes: usize) -> (String, bool) {
         end -= 1;
     }
     // Keep locator text usable without emitting terminal-control characters.
-    let result = value[..end].chars().map(|ch| if ch.is_control() { '\u{fffd}' } else { ch }).collect::<String>();
+    let result = value[..end]
+        .chars()
+        .map(|ch| if ch.is_control() { '\u{fffd}' } else { ch })
+        .collect::<String>();
     // Replacing a one-byte control with U+FFFD can grow UTF-8; cap again.
     let mut final_end = result.len().min(max_bytes);
     while !result.is_char_boundary(final_end) {

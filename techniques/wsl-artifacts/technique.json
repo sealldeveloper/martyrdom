@@ -1,0 +1,44 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.wsl",
+  "name": "WSL Artifacts",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": [
+    "martyrdom-wsl-artifacts"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "NTUSER.DAT",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "wsl.conf",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": ".wslconfig",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "ext4.vhdx",
+      "caseSensitive": false,
+      "maximumBytes": 1099511627776
+    }
+  ],
+  "outputs": [
+    "wsl.config",
+    "wsl.distribution",
+    "wsl.disk"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 768,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 64
+  }
+}

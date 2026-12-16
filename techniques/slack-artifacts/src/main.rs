@@ -1,4 +1,6 @@
-use martyrdom_chat_forensics::{Artifact, Config, Error, Guard, Input, Service, Sink, Stats, VERSION};
+use martyrdom_chat_forensics::{
+    Artifact, Config, Error, Guard, Input, Service, Sink, Stats, VERSION,
+};
 use serde_json::json;
 use std::{fs, io::Read};
 
@@ -20,7 +22,13 @@ fn main() {
     }
 }
 
-fn parse_input(service: Service, input: &Input, config: Config, guard: Guard, sink: &mut dyn Sink) -> Result<Stats, Error> {
+fn parse_input(
+    service: Service,
+    input: &Input,
+    config: Config,
+    guard: Guard,
+    sink: &mut dyn Sink,
+) -> Result<Stats, Error> {
     let Some(kind) = installation::Kind::select(&input.source()) else {
         return martyrdom_chat_forensics::parse_input(service, input, config, guard, sink);
     };
@@ -30,20 +38,33 @@ fn parse_input(service: Service, input: &Input, config: Config, guard: Guard, si
     if !meta.is_file() || !input.companions.is_empty() {
         return Err(Error::Unsafe("expected single regular installation file"));
     }
-    if meta.len() > limit { return Err(Error::Limit("installation bytes")); }
+    if meta.len() > limit {
+        return Err(Error::Limit("installation bytes"));
+    }
     let mut bytes = Vec::new();
-    fs::File::open(&input.staged_path)?.take(limit+1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > limit { return Err(Error::Limit("installation bytes")); }
+    fs::File::open(&input.staged_path)?
+        .take(limit + 1)
+        .read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(Error::Limit("installation bytes"));
+    }
     let (platform, format, version) = kind.parse(&bytes)?;
     guard.check()?;
     let mut attributes = serde_json::Map::new();
     attributes.insert("platform".into(), json!(platform));
     attributes.insert("kind".into(), json!(format));
     attributes.insert("name".into(), json!("Slack"));
-    if let Some(version) = version { attributes.insert("version".into(), json!(version)); }
+    if let Some(version) = version {
+        attributes.insert("version".into(), json!(version));
+    }
     sink.artifact(Artifact {
         artifact_type: "app.slack_installation".into(), category: "applications", sensitivity: "private", timestamp: None, attributes,
         provenance: json!({"parser":service.id(),"parserVersion":VERSION,"format":format,"locator":"file","schemaVersion":"1"}),
     })?;
-    Ok(Stats { bytes_read: bytes.len() as u64, records_seen: 1, artifacts: 1, ..Stats::default() })
+    Ok(Stats {
+        bytes_read: bytes.len() as u64,
+        records_seen: 1,
+        artifacts: 1,
+        ..Stats::default()
+    })
 }

@@ -3,7 +3,10 @@ mod model;
 mod srum;
 mod time;
 
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 pub use model::{
     Artifact, InputMessage, PLUGIN_ID, PLUGIN_VERSION, ParseConfig, ParseStats, PluginError,
@@ -90,9 +93,11 @@ pub fn parse_input(
 }
 
 fn is_sum(input: &InputMessage, basename: &str) -> bool {
-    let source = model::source_name(input).replace('\\', "/").to_ascii_lowercase();
+    let source = model::source_name(input)
+        .replace('\\', "/")
+        .to_ascii_lowercase();
     basename.to_ascii_lowercase().ends_with(".mdb")
-        && source.rsplit_once('/').is_some_and(|(dir, _)| {
-            format!("/{dir}").ends_with("/windows/system32/logfiles/sum")
-        })
+        && source
+            .rsplit_once('/')
+            .is_some_and(|(dir, _)| format!("/{dir}").ends_with("/windows/system32/logfiles/sum"))
 }

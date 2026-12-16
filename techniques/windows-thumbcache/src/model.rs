@@ -94,28 +94,19 @@ impl ParseConfig {
             config.max_entries = bounded_u64(value, 1, HARD_MAX_ENTRIES, "maxEntries")?;
         }
         if let Some(value) = value.get("maxIdentifierBytes") {
-            config.max_identifier_bytes = bounded_u64(
-                value,
-                2,
-                HARD_MAX_IDENTIFIER_BYTES,
-                "maxIdentifierBytes",
-            )?;
+            config.max_identifier_bytes =
+                bounded_u64(value, 2, HARD_MAX_IDENTIFIER_BYTES, "maxIdentifierBytes")?;
         }
         if let Some(value) = value.get("maxThumbnailBytes") {
-            config.max_thumbnail_bytes = bounded_u64(
-                value,
-                64,
-                HARD_MAX_THUMBNAIL_BYTES,
-                "maxThumbnailBytes",
-            )?;
+            config.max_thumbnail_bytes =
+                bounded_u64(value, 64, HARD_MAX_THUMBNAIL_BYTES, "maxThumbnailBytes")?;
         }
         if let Some(value) = value.get("maxDimension") {
             config.max_dimension =
                 bounded_u64(value, 1, HARD_MAX_DIMENSION as u64, "maxDimension")? as u32;
         }
         if let Some(value) = value.get("progressInterval") {
-            config.progress_interval =
-                bounded_u64(value, 1, 100_000, "progressInterval")?;
+            config.progress_interval = bounded_u64(value, 1, 100_000, "progressInterval")?;
         }
         Ok(config)
     }

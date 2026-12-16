@@ -220,9 +220,8 @@ impl<'a, W> ProtocolSink<'a, W> {
 
 impl<W: Write> ArtifactSink for ProtocolSink<'_, W> {
     fn artifact(&mut self, artifact: Artifact) -> Result<(), PluginError> {
-        self.output.frame(
-            &json!({"type":"artifact","input_id":self.input_id,"artifact":artifact}),
-        )?;
+        self.output
+            .frame(&json!({"type":"artifact","input_id":self.input_id,"artifact":artifact}))?;
         self.artifacts += 1;
         Ok(())
     }

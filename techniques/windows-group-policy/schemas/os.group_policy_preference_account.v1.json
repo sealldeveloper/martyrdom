@@ -1,0 +1,12 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "$id":"https://martyrdom.local/schemas/os.group_policy_preference_account.v1.json",
+  "type":"object","additionalProperties":false,
+  "required":["type","category","attributes","provenance","sensitivity"],
+  "properties":{
+    "type":{"const":"os.group_policy_preference_account"},"category":{"const":"identity"},"sensitivity":{"enum":["private","secret"]},
+    "attributes":{"type":"object","required":["preference_kind","cpassword_present"],"properties":{"policy_guid":{"type":"string"},"scope":{"enum":["machine","user"]},"preference_kind":{"enum":["user","group"]},"item_name":{"type":"string"},"uid":{"type":"string"},"changed_raw":{"type":"string"},"action":{"type":"string"},"account_name":{"type":"string"},"new_name":{"type":"string"},"full_name":{"type":"string"},"description":{"type":"string"},"account_disabled":{"type":"string"},"password_never_expires":{"type":"string"},"user_cannot_change_password":{"type":"string"},"change_password_at_logon":{"type":"string"},"members":{"type":"array"},"cpassword_present":{"type":"boolean"},"cpassword_length":{"type":"integer","minimum":1},"cpassword_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"cpassword_valid":{"type":"boolean"},"recovered_password":{"type":"string"},"password_recovery_method":{"type":"string"}}},
+    "provenance":{"$ref":"#/$defs/provenance"}
+  },
+  "$defs":{"provenance":{"type":"object","required":["source","parser","parserVersion","format","locator","schemaVersion","byteOffset","byteLength"],"properties":{"source":{"type":"string"},"sourceObjectId":{},"parser":{"const":"org.martyrdom.windows.group-policy"},"parserVersion":{"type":"string"},"format":{"const":"group-policy-preferences-groups-xml"},"locator":{"type":"string"},"schemaVersion":{"const":"os.group_policy_preference_account/v1"},"byteOffset":{"type":"integer","minimum":0},"byteLength":{"type":"integer","minimum":1}}}}
+}

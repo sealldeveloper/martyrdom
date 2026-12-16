@@ -1,9 +1,6 @@
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::AtomicBool,
-    },
+    sync::{Arc, atomic::AtomicBool},
 };
 
 use martyrdom_windows_execution::{CollectingSink, InputMessage, ParseConfig, parse_input};
@@ -70,7 +67,10 @@ fn task_files(root: &Path) -> Vec<(PathBuf, String)> {
 fn optional_live_task_corpus_has_commands_and_schedules() {
     let root = corpus_root();
     if !root.is_dir() {
-        eprintln!("skipping: no staged Windows task corpus at {}", root.display());
+        eprintln!(
+            "skipping: no staged Windows task corpus at {}",
+            root.display()
+        );
         return;
     }
     let files = task_files(&root);
@@ -85,7 +85,13 @@ fn optional_live_task_corpus_has_commands_and_schedules() {
         let mut metadata = Map::new();
         metadata.insert(
             "basename".into(),
-            json!(source_path.replace('\\', "/").rsplit('/').next().unwrap_or_default()),
+            json!(
+                source_path
+                    .replace('\\', "/")
+                    .rsplit('/')
+                    .next()
+                    .unwrap_or_default()
+            ),
         );
         metadata.insert("source_path".into(), json!(source_path));
         let input = InputMessage {
@@ -110,12 +116,18 @@ fn optional_live_task_corpus_has_commands_and_schedules() {
             .expect("live task did not emit os.scheduled_task");
         assert_eq!(artifact.category, "data");
         assert!(artifact.attributes["task_path"].as_str().is_some());
-        assert!(artifact.attributes["actions"]
-            .as_array()
-            .is_some_and(|actions| actions.iter().any(|action| {
-                action["command"].as_str().is_some_and(|command| !command.is_empty())
-                    || action["class_id"].as_str().is_some_and(|class_id| !class_id.is_empty())
-            })));
+        assert!(
+            artifact.attributes["actions"]
+                .as_array()
+                .is_some_and(|actions| actions.iter().any(|action| {
+                    action["command"]
+                        .as_str()
+                        .is_some_and(|command| !command.is_empty())
+                        || action["class_id"]
+                            .as_str()
+                            .is_some_and(|class_id| !class_id.is_empty())
+                }))
+        );
         if artifact.attributes["task_path"]
             .as_str()
             .is_some_and(|path| path.contains("Microsoft Antimalware Scheduled Scan"))

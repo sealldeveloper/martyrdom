@@ -20,10 +20,11 @@ use crate::{
     image::validate_disk_image,
     ingest::{ScheduledTechnique, TechniqueRunConfig, validate_directory_root},
     models::{
-        AnalysisJobActionResponse, AnalysisPlanRecord, AnalysisRunResponse,
-        ArtifactDeclarationFacet, ArtifactFacetsResponse, ArtifactObservedFacet, CaseRecord,
-        CreateAnalysisRun, CreateDataSource, DataSourceRecord, JobRecord, ModuleRunRecord,
-        UpdateCase,
+        AnalysisJobActionResponse, AnalysisPlanRecord, AnalysisRunResponse, AnalysisSecretInput,
+        AnalysisSecretKind, ArtifactDeclarationFacet, ArtifactFacetsResponse,
+        ArtifactObservedFacet, BitlockerProbeResponse, CaseRecord, CreateAnalysisRun,
+        CreateDataSource, DataSourceRecord, EphemeralSecret, JobRecord, ModuleRunRecord,
+        ProbeBitlockerSource, UpdateCase,
     },
     portability::{
         MAX_PACKAGE_BYTES, PortableCasePackage, build_package, export_audit_details,
@@ -346,6 +347,25 @@ pub(crate) fn database_lock_path(database: &Path) -> PathBuf {
     database.with_file_name(format!(".{name}.martyrdom.lock"))
 }
 
+fn validate_bitlocker_recovery_password(value: &str) -> bool {
+    let mut groups = value.split('-');
+    for _ in 0..8 {
+        let Some(group) = groups.next() else {
+            return false;
+        };
+        if group.len() != 6 || !group.bytes().all(|byte| byte.is_ascii_digit()) {
+            return false;
+        }
+        let Ok(numeric) = group.parse::<u32>() else {
+            return false;
+        };
+        if numeric > 720_885 || numeric % 11 != 0 {
+            return false;
+        }
+    }
+    groups.next().is_none()
+}
+
 fn validate_source_workspace_separation(config: &Config, source: &Path) -> AppResult<()> {
     let data_dir = normalize_storage_path(&config.data_dir)?;
     if source.starts_with(&data_dir) || data_dir.starts_with(source) {
@@ -374,6 +394,15 @@ fn validate_source_workspace_separation(config: &Config, source: &Path) -> AppRe
 /// Identical validation, transactional plan, event publication, and ingest
 /// scheduling for native and HTTP source admission. No Axum request or socket is
 /// involved here. Caller holds the deletion admission mutex for the operation.
+pub(crate) fn probe_bitlocker_source_command(
+    state: &AppState,
+    input: ProbeBitlockerSource,
+) -> AppResult<BitlockerProbeResponse> {
+    let canonical = validate_disk_image(Path::new(&input.path))?.primary;
+    validate_source_workspace_separation(&state.config, &canonical)?;
+    crate::bitlocker::probe_path(&input.path)
+}
+
 pub(crate) fn create_source_command(
     state: &AppState,
     case_id: &str,
@@ -404,6 +433,27 @@ pub(crate) fn create_configured_source(
         ));
     }
     let kind = input.kind.trim().to_ascii_lowercase();
+    let bitlocker_unlock = input.bitlocker_unlock;
+    if bitlocker_unlock.is_some() && kind != "disk-image" {
+        return Err(AppError::BadRequest(
+            "bitlockerUnlock is accepted only for disk-image sources".into(),
+        ));
+    }
+    if let Some(unlock) = bitlocker_unlock.as_ref() {
+        if unlock.volume_object_id.is_empty()
+            || unlock.volume_object_id.len() > 512
+            || unlock.volume_object_id.chars().any(char::is_control)
+            || unlock.recovery_password.is_empty()
+            || unlock.recovery_password.expose().len() > 64
+            || unlock.recovery_password.expose().contains('\0')
+            || !validate_bitlocker_recovery_password(unlock.recovery_password.expose())
+        {
+            return Err(AppError::BadRequest(
+                "BitLocker volume selector or recovery password is invalid or exceeds its bound"
+                    .into(),
+            ));
+        }
+    }
     let selected_techniques = state
         .techniques
         .resolve_selection(input.technique_ids.as_deref(), &kind)?;
@@ -510,6 +560,12 @@ pub(crate) fn create_configured_source(
             run_config,
         });
     }
+    let has_bitlocker_unlock = bitlocker_unlock.is_some();
+    if let Some(unlock) = bitlocker_unlock {
+        let spec = validate_disk_image(Path::new(&source.canonical_path))?;
+        crate::bitlocker::unlock_and_register(&source.id, &spec, unlock)?;
+    }
+
     let stored_technique_jobs = scheduled
         .iter()
         .map(|technique| technique.job.clone())
@@ -518,9 +574,16 @@ pub(crate) fn create_configured_source(
         .iter()
         .map(|technique| technique.run.clone())
         .collect::<Vec<_>>();
-    state
-        .control
-        .create_source_with_plan(&source, &job, &stored_technique_jobs, &stored_runs)?;
+    if let Err(error) =
+        state
+            .control
+            .create_source_with_plan(&source, &job, &stored_technique_jobs, &stored_runs)
+    {
+        if has_bitlocker_unlock {
+            crate::bitlocker::remove_lease(&source.id);
+        }
+        return Err(error);
+    }
     if let Err(error) = state.events.publish(case_id, "source.updated", &source) {
         tracing::warn!(case_id, error = %error, "source was created but its live event could not be journaled");
     }
@@ -539,9 +602,20 @@ pub(crate) fn create_configured_source(
         }
     }
     match source.kind.as_str() {
-        "directory" | "memory-dump" => state
-            .ingest
-            .start_logical_source(source.clone(), job, scheduled)?,
+        "directory" | "memory-dump" => {
+            state
+                .ingest
+                .start_logical_source(source.clone(), job, scheduled)?
+        }
+        "disk-image" if has_bitlocker_unlock => {
+            if let Err(error) = state
+                .ingest
+                .start_bitlocker_image(source.clone(), job, scheduled)
+            {
+                crate::bitlocker::remove_lease(&source.id);
+                return Err(error);
+            }
+        }
         "disk-image" => state
             .ingest
             .start_disk_image(source.clone(), job, scheduled)?,
@@ -562,11 +636,271 @@ pub(crate) fn start_analysis_command(
     start_configured_analysis(state, case_id, source_id, input, None)
 }
 
+fn validate_analysis_secrets(
+    inputs: Vec<AnalysisSecretInput>,
+    selected: &[crate::plugins::TechniqueDefinition],
+) -> AppResult<BTreeMap<String, BTreeMap<String, EphemeralSecret>>> {
+    // Five full DPAPI consumers can each require five scoped values, plus
+    // Zoom's single recovery factor and other recovery slots. Keep a hard bound
+    // and the strict per-slot validation below.
+    if inputs.len() > 48 {
+        return Err(AppError::BadRequest(
+            "analysisSecrets accepts at most 48 entries".into(),
+        ));
+    }
+    let selected_ids = selected
+        .iter()
+        .map(|definition| definition.manifest.id.as_str())
+        .collect::<BTreeSet<_>>();
+    let mut grouped: BTreeMap<String, BTreeMap<String, EphemeralSecret>> = BTreeMap::new();
+    for input in inputs {
+        if !selected_ids.contains(input.technique_id.as_str()) {
+            return Err(AppError::BadRequest(format!(
+                "analysis secret targets unselected technique '{}'",
+                input.technique_id
+            )));
+        }
+        if input.technique_id.len() > 255
+            || input.slot.is_empty()
+            || input.slot.len() > 64
+            || input.slot.chars().any(char::is_control)
+            || input.value.is_empty()
+            || input.value.expose().contains('\0')
+        {
+            return Err(AppError::BadRequest(
+                "analysis secret identity or value is empty or exceeds its bound".into(),
+            ));
+        }
+        let (worker_key, expected_kind, hex_lengths): (
+            &str,
+            AnalysisSecretKind,
+            Option<&'static [usize]>,
+        ) = match (input.technique_id.as_str(), input.slot.as_str()) {
+            ("org.martyrdom.crypto.aes-recovery", "keyHex") => {
+                ("keyHex", AnalysisSecretKind::RawKeyHex, Some(&[16, 24, 32]))
+            }
+            ("org.martyrdom.crypto.aes-recovery", "ivHex") => {
+                ("ivHex", AnalysisSecretKind::RawKeyHex, Some(&[16]))
+            }
+            ("org.martyrdom.browser.chromium", "linuxKeyringPassword")
+            | ("org.martyrdom.chat.electron-secrets", "linuxKeyringPassword") => {
+                ("linuxKeyringPassword", AnalysisSecretKind::Password, None)
+            }
+            ("org.martyrdom.browser.chromium", "password")
+            | ("org.martyrdom.chat.electron-secrets", "password")
+            | ("org.martyrdom.chat.zoom-native-db", "password") => {
+                ("dpapiPassword", AnalysisSecretKind::Password, None)
+            }
+            ("org.martyrdom.browser.chromium", "ntHashHex")
+            | ("org.martyrdom.chat.electron-secrets", "ntHashHex") => {
+                ("dpapiNtHashHex", AnalysisSecretKind::RawKeyHex, Some(&[16]))
+            }
+            ("org.martyrdom.browser.chromium", "prekeyHex")
+            | ("org.martyrdom.chat.electron-secrets", "prekeyHex")
+            | ("org.martyrdom.chat.zoom-native-db", "prekeyHex") => {
+                ("dpapiPrekeyHex", AnalysisSecretKind::RawKeyHex, Some(&[20]))
+            }
+            ("org.martyrdom.browser.chromium", "systemMachineKeyHex")
+            | ("org.martyrdom.chat.electron-secrets", "systemMachineKeyHex") => (
+                "dpapiSystemMachineKeyHex",
+                AnalysisSecretKind::RawKeyHex,
+                Some(&[20]),
+            ),
+            ("org.martyrdom.browser.chromium", "systemUserKeyHex")
+            | ("org.martyrdom.chat.electron-secrets", "systemUserKeyHex") => (
+                "dpapiSystemUserKeyHex",
+                AnalysisSecretKind::RawKeyHex,
+                Some(&[20]),
+            ),
+            ("org.martyrdom.chat.zoom-native-db", "passphrase") => {
+                ("zoomPassphrase", AnalysisSecretKind::Password, None)
+            }
+            ("org.martyrdom.windows.dpapi-masterkeys", "password") => {
+                ("dpapiPassword", AnalysisSecretKind::Password, None)
+            }
+            ("org.martyrdom.windows.dpapi-masterkeys", "ntHashHex") => {
+                ("dpapiNtHashHex", AnalysisSecretKind::RawKeyHex, Some(&[16]))
+            }
+            ("org.martyrdom.windows.dpapi-masterkeys", "prekeyHex") => {
+                ("dpapiPrekeyHex", AnalysisSecretKind::RawKeyHex, Some(&[20]))
+            }
+            ("org.martyrdom.windows.dpapi-masterkeys", "systemMachineKeyHex") => (
+                "dpapiSystemMachineKeyHex",
+                AnalysisSecretKind::RawKeyHex,
+                Some(&[20]),
+            ),
+            ("org.martyrdom.windows.dpapi-masterkeys", "systemUserKeyHex")
+            | ("org.martyrdom.windows.wifi-recovery", "systemUserKeyHex") => (
+                "dpapiSystemUserKeyHex",
+                AnalysisSecretKind::RawKeyHex,
+                Some(&[20]),
+            ),
+            ("org.martyrdom.windows.wifi-recovery", "password") => {
+                ("dpapiPassword", AnalysisSecretKind::Password, None)
+            }
+            ("org.martyrdom.windows.wifi-recovery", "ntHashHex") => {
+                ("dpapiNtHashHex", AnalysisSecretKind::RawKeyHex, Some(&[16]))
+            }
+            ("org.martyrdom.windows.wifi-recovery", "prekeyHex") => {
+                ("dpapiPrekeyHex", AnalysisSecretKind::RawKeyHex, Some(&[20]))
+            }
+            ("org.martyrdom.windows.wifi-recovery", "systemMachineKeyHex") => (
+                "dpapiSystemMachineKeyHex",
+                AnalysisSecretKind::RawKeyHex,
+                Some(&[20]),
+            ),
+            ("org.martyrdom.windows.credential-recovery", "password") => {
+                ("dpapiPassword", AnalysisSecretKind::Password, None)
+            }
+            ("org.martyrdom.windows.credential-recovery", "ntHashHex") => {
+                ("dpapiNtHashHex", AnalysisSecretKind::RawKeyHex, Some(&[16]))
+            }
+            ("org.martyrdom.windows.credential-recovery", "prekeyHex") => {
+                ("dpapiPrekeyHex", AnalysisSecretKind::RawKeyHex, Some(&[20]))
+            }
+            ("org.martyrdom.windows.credential-recovery", "systemMachineKeyHex") => (
+                "dpapiSystemMachineKeyHex",
+                AnalysisSecretKind::RawKeyHex,
+                Some(&[20]),
+            ),
+            ("org.martyrdom.windows.credential-recovery", "systemUserKeyHex") => (
+                "dpapiSystemUserKeyHex",
+                AnalysisSecretKind::RawKeyHex,
+                Some(&[20]),
+            ),
+            ("org.martyrdom.password.keepass-recovery", "password") => {
+                ("password", AnalysisSecretKind::Password, None)
+            }
+            ("org.martyrdom.macos.keychain", "password") => {
+                ("keychainPassword", AnalysisSecretKind::Password, None)
+            }
+            ("org.martyrdom.macos.keychain", "masterKeyHex") => (
+                "keychainMasterKeyHex",
+                AnalysisSecretKind::RawKeyHex,
+                Some(&[24]),
+            ),
+            ("org.martyrdom.android.adb-backup-recovery", "password") => {
+                ("password", AnalysisSecretKind::Password, None)
+            }
+            ("org.martyrdom.ios.backup-recovery", "password") => {
+                ("password", AnalysisSecretKind::Password, None)
+            }
+            ("org.martyrdom.windows.efs-recovery", "privateKeyPkcs8Pem") => {
+                ("privateKeyPkcs8Pem", AnalysisSecretKind::Text, None)
+            }
+            _ => {
+                return Err(AppError::BadRequest(format!(
+                    "technique '{}' does not declare analysis secret slot '{}'",
+                    input.technique_id, input.slot
+                )));
+            }
+        };
+        if input.kind != expected_kind {
+            return Err(AppError::BadRequest(format!(
+                "analysis secret slot '{}' has the wrong kind",
+                input.slot
+            )));
+        }
+        let value = input.value.expose();
+        if input.technique_id == "org.martyrdom.chat.zoom-native-db"
+            && input.slot == "passphrase"
+            && (value.len() != 44
+                || !value.as_bytes()[..43]
+                    .iter()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(*byte, b'+' | b'/'))
+                || !b"AEIMQUYcgkosw048".contains(&value.as_bytes()[42])
+                || value.as_bytes()[43] != b'=')
+        {
+            return Err(AppError::BadRequest(
+                "Zoom passphrase must be exactly 44 ASCII Base64 characters encoding 32 bytes".into(),
+            ));
+        }
+        if let Some(lengths) = hex_lengths {
+            let maximum_bytes = lengths.iter().copied().max().unwrap_or(0);
+            if value.len() > maximum_bytes.saturating_mul(2) {
+                return Err(AppError::BadRequest(format!(
+                    "analysis secret slot '{}' exceeds its maximum byte length",
+                    input.slot
+                )));
+            }
+            if !value.bytes().all(|byte| byte.is_ascii_hexdigit()) || value.len() % 2 != 0 {
+                return Err(AppError::BadRequest(format!(
+                    "analysis secret slot '{}' must contain hexadecimal bytes",
+                    input.slot
+                )));
+            }
+            let bytes = value.len() / 2;
+            if !lengths.contains(&bytes) {
+                return Err(AppError::BadRequest(format!(
+                    "analysis secret slot '{}' has an unsupported byte length",
+                    input.slot
+                )));
+            }
+        } else {
+            let maximum = if input.technique_id == "org.martyrdom.windows.efs-recovery"
+                && input.slot == "privateKeyPkcs8Pem"
+            {
+                65_536
+            } else {
+                1_024
+            };
+            if value.len() > maximum {
+                return Err(AppError::BadRequest(format!(
+                    "analysis secret slot '{}' exceeds {maximum} bytes",
+                    input.slot
+                )));
+            }
+        }
+        let slots = grouped.entry(input.technique_id).or_default();
+        if slots.insert(worker_key.into(), input.value).is_some() {
+            return Err(AppError::BadRequest(format!(
+                "analysis secret slot '{}' was supplied more than once",
+                input.slot
+            )));
+        }
+    }
+
+    if selected_ids.contains("org.martyrdom.crypto.aes-recovery") {
+        let aes = grouped.get("org.martyrdom.crypto.aes-recovery");
+        if !aes.is_some_and(|slots| {
+            slots.len() == 2 && slots.contains_key("keyHex") && slots.contains_key("ivHex")
+        }) {
+            return Err(AppError::BadRequest(
+                "AES recovery requires exactly keyHex and ivHex analysis secrets".into(),
+            ));
+        }
+    }
+    for technique_id in [
+        "org.martyrdom.windows.dpapi-masterkeys",
+        "org.martyrdom.windows.wifi-recovery",
+        "org.martyrdom.windows.credential-recovery",
+        "org.martyrdom.ios.backup-recovery",
+        "org.martyrdom.windows.efs-recovery",
+    ] {
+        if selected_ids.contains(technique_id)
+            && grouped.get(technique_id).is_none_or(BTreeMap::is_empty)
+        {
+            return Err(AppError::BadRequest(format!(
+                "technique '{technique_id}' requires at least one analysis secret"
+            )));
+        }
+    }
+    if grouped
+        .get("org.martyrdom.macos.keychain")
+        .is_some_and(|slots| slots.len() > 1)
+    {
+        return Err(AppError::BadRequest(
+            "macOS Keychain accepts at most one password or masterKeyHex analysis secret".into(),
+        ));
+    }
+    Ok(grouped)
+}
+
 pub(crate) fn start_configured_analysis(
     state: &AppState,
     case_id: &str,
     source_id: &str,
-    input: CreateAnalysisRun,
+    mut input: CreateAnalysisRun,
     config: Option<serde_json::Value>,
 ) -> AppResult<AnalysisRunResponse> {
     ensure_analysis_scope(state, case_id, source_id, true)?;
@@ -588,6 +922,11 @@ pub(crate) fn start_configured_analysis(
             "analysis run must select at least one compatible technique".into(),
         ));
     }
+    let analysis_secret_references = std::mem::take(&mut input.analysis_secret_references);
+    let mut analysis_secrets_by_technique = validate_analysis_secrets(
+        std::mem::take(&mut input.analysis_secrets),
+        &selected_techniques,
+    )?;
     let volatility = crate::ingest::memory::validated_config(&source.kind, config)?;
     let firefox_selected = selected_techniques
         .iter()
@@ -598,6 +937,134 @@ pub(crate) fn start_configured_analysis(
     let electron_selected = selected_techniques
         .iter()
         .any(|definition| definition.manifest.id == "org.martyrdom.chat.electron-secrets");
+    let zoom_selected = selected_techniques
+        .iter()
+        .any(|definition| definition.manifest.id == "org.martyrdom.chat.zoom-native-db");
+    let zoom_decrypt = input.zoom_decrypt.unwrap_or(false);
+    if input.zoom_decrypt.is_some() && !zoom_selected {
+        return Err(AppError::BadRequest(
+            "zoomDecrypt requires the Zoom native database technique to be selected".into(),
+        ));
+    }
+    let zoom_secrets = analysis_secrets_by_technique.get("org.martyrdom.chat.zoom-native-db");
+    if zoom_decrypt && zoom_secrets.is_none_or(BTreeMap::is_empty) {
+        return Err(AppError::BadRequest(
+            "zoomDecrypt requires exactly one Zoom passphrase, password, or prekeyHex analysis secret".into(),
+        ));
+    }
+    if let Some(secrets) = zoom_secrets {
+        if !zoom_decrypt {
+            return Err(AppError::BadRequest(
+                "Zoom analysis secrets require zoomDecrypt to be explicitly enabled".into(),
+            ));
+        }
+        // The Zoom worker supports one recovery factor per run. Do not quietly
+        // discard extra material or offer unsupported DPAPI slots.
+        if secrets.len() != 1 {
+            return Err(AppError::BadRequest(
+                "Zoom accepts exactly one of passphrase, password, or prekeyHex".into(),
+            ));
+        }
+    }
+    let keychain_selected = selected_techniques
+        .iter()
+        .any(|definition| definition.manifest.id == "org.martyrdom.macos.keychain");
+    let chromium_use_recovered_keychain_secret = input.chromium_use_recovered_keychain_secret;
+    let electron_use_recovered_keychain_secret = input.electron_use_recovered_keychain_secret;
+    let chromium_linux_keyring = analysis_secrets_by_technique
+        .get("org.martyrdom.browser.chromium")
+        .is_some_and(|slots| slots.contains_key("linuxKeyringPassword"));
+    let electron_linux_keyring = analysis_secrets_by_technique
+        .get("org.martyrdom.chat.electron-secrets")
+        .is_some_and(|slots| slots.contains_key("linuxKeyringPassword"));
+    let chromium_dpapi = analysis_secrets_by_technique
+        .get("org.martyrdom.browser.chromium")
+        .is_some_and(|slots| slots.keys().any(|key| key.starts_with("dpapi")));
+    let electron_dpapi = analysis_secrets_by_technique
+        .get("org.martyrdom.chat.electron-secrets")
+        .is_some_and(|slots| slots.keys().any(|key| key.starts_with("dpapi")));
+    if analysis_secret_references.len() > 2 {
+        return Err(AppError::BadRequest(
+            "analysisSecretReferences accepts at most 2 entries".into(),
+        ));
+    }
+    let mut referenced_targets = BTreeSet::new();
+    let mut referenced_chromium_secret = None;
+    let mut referenced_electron_secret = None;
+    for reference in &analysis_secret_references {
+        let (selected, platform, direct_password, direct_key, linux_keyring) =
+            match reference.technique_id.as_str() {
+                "org.martyrdom.browser.chromium" => (
+                    chromium_selected,
+                    input.chromium_platform.as_deref(),
+                    input.chromium_safe_storage_password.is_some(),
+                    input.chromium_master_key_hex.is_some(),
+                    chromium_linux_keyring,
+                ),
+                "org.martyrdom.chat.electron-secrets" => (
+                    electron_selected,
+                    input.electron_platform.as_deref(),
+                    input.electron_safe_storage_password.is_some(),
+                    input.electron_master_key_hex.is_some(),
+                    electron_linux_keyring,
+                ),
+                _ => {
+                    return Err(AppError::BadRequest(format!(
+                        "technique '{}' does not support analysis secret references",
+                        reference.technique_id
+                    )));
+                }
+            };
+        if reference.slot != "safeStoragePassword" || reference.field_path != "/attributes/secret" {
+            return Err(AppError::BadRequest(
+                "analysis secret references must target safeStoragePassword at /attributes/secret"
+                    .into(),
+            ));
+        }
+        if !selected {
+            return Err(AppError::BadRequest(format!(
+                "analysis secret reference targets unselected technique '{}'",
+                reference.technique_id
+            )));
+        }
+        if !referenced_targets.insert(reference.technique_id.as_str()) {
+            return Err(AppError::BadRequest(format!(
+                "analysis secret reference targets technique '{}' more than once",
+                reference.technique_id
+            )));
+        }
+        if platform != Some("macos") {
+            return Err(AppError::BadRequest(format!(
+                "analysis secret reference for '{}' requires its platform to be explicitly macos",
+                reference.technique_id
+            )));
+        }
+        let same_run_handoff = match reference.technique_id.as_str() {
+            "org.martyrdom.browser.chromium" => chromium_use_recovered_keychain_secret,
+            "org.martyrdom.chat.electron-secrets" => electron_use_recovered_keychain_secret,
+            _ => false,
+        };
+        if direct_password || direct_key || linux_keyring || same_run_handoff {
+            return Err(AppError::BadRequest(format!(
+                "analysis secret reference for '{}' conflicts with directly supplied decryption material",
+                reference.technique_id
+            )));
+        }
+        let secret = state
+            .analytics
+            .resolve_analysis_secret_reference(case_id, source_id, reference)?
+            .ok_or_else(|| {
+                AppError::BadRequest(
+                    "analysis secret reference is unavailable or not eligible for this recovery"
+                        .into(),
+                )
+            })?;
+        if reference.technique_id == "org.martyrdom.browser.chromium" {
+            referenced_chromium_secret = Some(secret);
+        } else {
+            referenced_electron_secret = Some(secret);
+        }
+    }
     // Recovered plaintext is persisted as secret case evidence. Keep recovery
     // explicitly opt-in for API clients that omit both the flag and a secret;
     // supplying a decryption secret is itself an explicit recovery request.
@@ -605,11 +1072,21 @@ pub(crate) fn start_configured_analysis(
         .firefox_decrypt_logins
         .unwrap_or(input.firefox_primary_password.is_some());
     let chromium_decrypt_secrets = input.chromium_decrypt_secrets.unwrap_or(
-        input.chromium_safe_storage_password.is_some() || input.chromium_master_key_hex.is_some(),
+        input.chromium_safe_storage_password.is_some()
+            || input.chromium_master_key_hex.is_some()
+            || chromium_linux_keyring
+            || chromium_dpapi
+            || referenced_chromium_secret.is_some()
+            || chromium_use_recovered_keychain_secret,
     );
     let electron_decrypt_supplied = input.electron_decrypt_secrets.is_some();
     let electron_decrypt_secrets = input.electron_decrypt_secrets.unwrap_or(
-        input.electron_safe_storage_password.is_some() || input.electron_master_key_hex.is_some(),
+        input.electron_safe_storage_password.is_some()
+            || input.electron_master_key_hex.is_some()
+            || electron_linux_keyring
+            || electron_dpapi
+            || referenced_electron_secret.is_some()
+            || electron_use_recovered_keychain_secret,
     );
     if firefox_decrypt_logins && !firefox_selected {
         return Err(AppError::BadRequest(
@@ -667,10 +1144,81 @@ pub(crate) fn start_configured_analysis(
             "electronPlatform cannot be supplied when Electron decryption is disabled".into(),
         ));
     }
+    for (
+        target,
+        enabled,
+        selected,
+        decrypt_enabled,
+        platform,
+        direct_password,
+        direct_key,
+        linux_keyring,
+        referenced,
+    ) in [
+        (
+            "org.martyrdom.browser.chromium",
+            chromium_use_recovered_keychain_secret,
+            chromium_selected,
+            chromium_decrypt_secrets,
+            chromium_platform.as_str(),
+            input.chromium_safe_storage_password.is_some(),
+            input.chromium_master_key_hex.is_some(),
+            chromium_linux_keyring,
+            referenced_chromium_secret.is_some(),
+        ),
+        (
+            "org.martyrdom.chat.electron-secrets",
+            electron_use_recovered_keychain_secret,
+            electron_selected,
+            electron_decrypt_secrets,
+            electron_platform.as_str(),
+            input.electron_safe_storage_password.is_some(),
+            input.electron_master_key_hex.is_some(),
+            electron_linux_keyring,
+            referenced_electron_secret.is_some(),
+        ),
+    ] {
+        if !enabled {
+            continue;
+        }
+        if !selected || !keychain_selected {
+            return Err(AppError::BadRequest(format!(
+                "same-run Keychain recovery for '{target}' requires both it and the macOS Keychain technique to be selected"
+            )));
+        }
+        if !decrypt_enabled {
+            return Err(AppError::BadRequest(format!(
+                "same-run Keychain recovery for '{target}' requires protected-value recovery to be enabled"
+            )));
+        }
+        if platform != "macos" {
+            return Err(AppError::BadRequest(format!(
+                "same-run Keychain recovery for '{target}' requires its platform to be explicitly macos"
+            )));
+        }
+        if direct_password || direct_key || linux_keyring || referenced {
+            return Err(AppError::BadRequest(format!(
+                "same-run Keychain recovery for '{target}' conflicts with directly supplied or referenced decryption material"
+            )));
+        }
+        if analysis_secrets_by_technique
+            .get("org.martyrdom.macos.keychain")
+            .map_or(0, BTreeMap::len)
+            != 1
+        {
+            return Err(AppError::BadRequest(
+                "same-run Keychain recovery requires exactly one Keychain password or masterKeyHex analysis secret".into(),
+            ));
+        }
+    }
     let mut firefox_primary_password = input.firefox_primary_password;
-    let mut chromium_safe_storage_password = input.chromium_safe_storage_password;
+    let mut chromium_safe_storage_password = input
+        .chromium_safe_storage_password
+        .or(referenced_chromium_secret);
     let mut chromium_master_key_hex = input.chromium_master_key_hex;
-    let mut electron_safe_storage_password = input.electron_safe_storage_password;
+    let mut electron_safe_storage_password = input
+        .electron_safe_storage_password
+        .or(referenced_electron_secret);
     let mut electron_master_key_hex = input.electron_master_key_hex;
     if let Some(secret) = firefox_primary_password.as_ref() {
         if !firefox_selected {
@@ -704,7 +1252,8 @@ pub(crate) fn start_configured_analysis(
         }
         if secret.len() > 1_024 || secret.expose().contains('\0') {
             return Err(AppError::BadRequest(
-                "chromiumSafeStoragePassword must contain at most 1024 bytes and no NUL characters".into(),
+                "chromiumSafeStoragePassword must contain at most 1024 bytes and no NUL characters"
+                    .into(),
             ));
         }
         if secret.is_empty() {
@@ -719,12 +1268,12 @@ pub(crate) fn start_configured_analysis(
         }
         if !chromium_decrypt_secrets {
             return Err(AppError::BadRequest(
-                "chromiumMasterKeyHex cannot be supplied when Chromium decryption is disabled".into(),
+                "chromiumMasterKeyHex cannot be supplied when Chromium decryption is disabled"
+                    .into(),
             ));
         }
         let key = secret.expose();
-        if !key.is_empty()
-            && (key.len() != 64 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        if !key.is_empty() && (key.len() != 64 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()))
         {
             return Err(AppError::BadRequest(
                 "chromiumMasterKeyHex must be exactly 64 hexadecimal characters".into(),
@@ -734,13 +1283,39 @@ pub(crate) fn start_configured_analysis(
             chromium_master_key_hex = None;
         }
     }
+    if chromium_linux_keyring && chromium_safe_storage_password.is_some() {
+        return Err(AppError::BadRequest(
+            "supply either chromiumSafeStoragePassword or linuxKeyringPassword, not both".into(),
+        ));
+    }
+    if chromium_dpapi
+        && (chromium_safe_storage_password.is_some()
+            || chromium_master_key_hex.is_some()
+            || chromium_linux_keyring)
+    {
+        return Err(AppError::BadRequest(
+            "Chromium DPAPI recovery conflicts with directly supplied profile-key, Safe Storage, or Linux keyring material".into(),
+        ));
+    }
+    if chromium_dpapi
+        && (!chromium_decrypt_secrets || !matches!(chromium_platform.as_str(), "auto" | "windows"))
+    {
+        return Err(AppError::BadRequest(
+            "Chromium DPAPI recovery requires protected-value recovery and platform auto or windows"
+                .into(),
+        ));
+    }
+    if chromium_linux_keyring && !matches!(chromium_platform.as_str(), "auto" | "linux") {
+        return Err(AppError::BadRequest(
+            "Chromium linuxKeyringPassword requires platform auto or linux".into(),
+        ));
+    }
     if chromium_safe_storage_password.is_some() && chromium_platform == "windows" {
         return Err(AppError::BadRequest(
             "chromiumSafeStoragePassword is not valid for the Windows Chromium platform".into(),
         ));
     }
-    if chromium_master_key_hex.is_some()
-        && matches!(chromium_platform.as_str(), "linux" | "macos")
+    if chromium_master_key_hex.is_some() && matches!(chromium_platform.as_str(), "linux" | "macos")
     {
         return Err(AppError::BadRequest(
             "chromiumMasterKeyHex is only valid for the Windows Chromium platform or auto detection"
@@ -760,7 +1335,8 @@ pub(crate) fn start_configured_analysis(
         }
         if secret.len() > 1_024 || secret.expose().contains('\0') {
             return Err(AppError::BadRequest(
-                "electronSafeStoragePassword must contain at most 1024 bytes and no NUL characters".into(),
+                "electronSafeStoragePassword must contain at most 1024 bytes and no NUL characters"
+                    .into(),
             ));
         }
         if secret.is_empty() {
@@ -770,17 +1346,18 @@ pub(crate) fn start_configured_analysis(
     if let Some(secret) = electron_master_key_hex.as_ref() {
         if !electron_selected {
             return Err(AppError::BadRequest(
-                "electronMasterKeyHex requires the Electron chat secrets technique to be selected".into(),
+                "electronMasterKeyHex requires the Electron chat secrets technique to be selected"
+                    .into(),
             ));
         }
         if !electron_decrypt_secrets {
             return Err(AppError::BadRequest(
-                "electronMasterKeyHex cannot be supplied when Electron decryption is disabled".into(),
+                "electronMasterKeyHex cannot be supplied when Electron decryption is disabled"
+                    .into(),
             ));
         }
         let key = secret.expose();
-        if !key.is_empty()
-            && (key.len() != 64 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()))
+        if !key.is_empty() && (key.len() != 64 || !key.bytes().all(|byte| byte.is_ascii_hexdigit()))
         {
             return Err(AppError::BadRequest(
                 "electronMasterKeyHex must be exactly 64 hexadecimal characters".into(),
@@ -790,13 +1367,39 @@ pub(crate) fn start_configured_analysis(
             electron_master_key_hex = None;
         }
     }
+    if electron_linux_keyring && electron_safe_storage_password.is_some() {
+        return Err(AppError::BadRequest(
+            "supply either electronSafeStoragePassword or linuxKeyringPassword, not both".into(),
+        ));
+    }
+    if electron_dpapi
+        && (electron_safe_storage_password.is_some()
+            || electron_master_key_hex.is_some()
+            || electron_linux_keyring)
+    {
+        return Err(AppError::BadRequest(
+            "Electron DPAPI recovery conflicts with directly supplied profile-key, Safe Storage, or Linux keyring material".into(),
+        ));
+    }
+    if electron_dpapi
+        && (!electron_decrypt_secrets || !matches!(electron_platform.as_str(), "auto" | "windows"))
+    {
+        return Err(AppError::BadRequest(
+            "Electron DPAPI recovery requires protected-value recovery and platform auto or windows"
+                .into(),
+        ));
+    }
+    if electron_linux_keyring && !matches!(electron_platform.as_str(), "auto" | "linux") {
+        return Err(AppError::BadRequest(
+            "Electron linuxKeyringPassword requires platform auto or linux".into(),
+        ));
+    }
     if electron_safe_storage_password.is_some() && electron_platform == "windows" {
         return Err(AppError::BadRequest(
             "electronSafeStoragePassword is not valid for the Windows Electron platform".into(),
         ));
     }
-    if electron_master_key_hex.is_some()
-        && matches!(electron_platform.as_str(), "linux" | "macos")
+    if electron_master_key_hex.is_some() && matches!(electron_platform.as_str(), "linux" | "macos")
     {
         return Err(AppError::BadRequest(
             "electronMasterKeyHex is only valid for the Windows Electron platform or auto detection"
@@ -804,11 +1407,15 @@ pub(crate) fn start_configured_analysis(
         ));
     }
     let custom_memory = volatility.contains_key("plugins") || volatility.contains_key("profile");
-    let replayable = !custom_memory && firefox_primary_password.is_none()
+    let replayable = !custom_memory
+        && analysis_secrets_by_technique.is_empty()
+        && firefox_primary_password.is_none()
         && chromium_safe_storage_password.is_none()
         && chromium_master_key_hex.is_none()
         && electron_safe_storage_password.is_none()
-        && electron_master_key_hex.is_none();
+        && electron_master_key_hex.is_none()
+        && !chromium_use_recovered_keychain_secret
+        && !electron_use_recovered_keychain_secret;
     let replay_block_reason = (!replayable).then(|| {
         if custom_memory {
             return "Memory inventory settings were not persisted; start a new analysis with the original settings".into();
@@ -848,6 +1455,14 @@ pub(crate) fn start_configured_analysis(
         started_at: None,
         completed_at: None,
     };
+    // Windows Chromium/Electron consumers may privately unwrap their own
+    // Local State key when the explicitly selected DPAPI master-key technique
+    // received recovery material. Duplicate only into zeroizing run memory;
+    // none of these values enter the persisted plan or event journal.
+    let dpapi_consumer_secrets = analysis_secrets_by_technique
+        .get("org.martyrdom.windows.dpapi-masterkeys")
+        .cloned()
+        .unwrap_or_default();
     let mut scheduled = Vec::with_capacity(selected_techniques.len());
     for definition in selected_techniques {
         let technique_job = JobRecord {
@@ -888,19 +1503,41 @@ pub(crate) fn start_configured_analysis(
         let run_config = if definition.manifest.id == "org.martyrdom.browser.firefox" {
             TechniqueRunConfig::firefox(firefox_primary_password.take(), firefox_decrypt_logins)
         } else if definition.manifest.id == "org.martyrdom.browser.chromium" {
+            let mut consumer_secrets = dpapi_consumer_secrets.clone();
+            if let Some(own) = analysis_secrets_by_technique.remove(&definition.manifest.id) {
+                consumer_secrets.extend(own);
+            }
             TechniqueRunConfig::chromium(
                 chromium_safe_storage_password.take(),
                 chromium_master_key_hex.take(),
                 chromium_decrypt_secrets,
                 chromium_platform.clone(),
+                consumer_secrets,
+                chromium_use_recovered_keychain_secret,
             )
         } else if definition.manifest.id == "org.martyrdom.chat.electron-secrets" {
+            let mut consumer_secrets = dpapi_consumer_secrets.clone();
+            if let Some(own) = analysis_secrets_by_technique.remove(&definition.manifest.id) {
+                consumer_secrets.extend(own);
+            }
             TechniqueRunConfig::electron(
                 electron_safe_storage_password.take(),
                 electron_master_key_hex.take(),
                 electron_decrypt_secrets,
                 electron_platform.clone(),
+                consumer_secrets,
+                electron_use_recovered_keychain_secret,
             )
+        } else if definition.manifest.id == "org.martyrdom.chat.zoom-native-db" {
+            TechniqueRunConfig::zoom(
+                zoom_decrypt,
+                analysis_secrets_by_technique
+                    .remove(&definition.manifest.id)
+                    .unwrap_or_default(),
+            )
+        } else if let Some(secrets) = analysis_secrets_by_technique.remove(&definition.manifest.id)
+        {
+            TechniqueRunConfig::analysis_secrets(secrets)
         } else {
             TechniqueRunConfig::for_source(&definition.manifest.id, &volatility)
         };
@@ -930,6 +1567,7 @@ pub(crate) fn start_configured_analysis(
         chromium_platform,
         electron_decrypt_secrets,
         electron_platform,
+        zoom_decrypt,
         replayable,
         replay_block_reason,
         created_at: timestamp,
@@ -1089,12 +1727,17 @@ pub(crate) fn retry_analysis_job_command(
     let electron_selected = technique_ids
         .iter()
         .any(|id| id == "org.martyrdom.chat.electron-secrets");
+    let zoom_selected = technique_ids
+        .iter()
+        .any(|id| id == "org.martyrdom.chat.zoom-native-db");
     start_analysis_command(
         state,
         case_id,
         source_id,
         CreateAnalysisRun {
             technique_ids: Some(technique_ids),
+            analysis_secrets: Vec::new(),
+            analysis_secret_references: Vec::new(),
             firefox_primary_password: None,
             firefox_decrypt_logins: firefox_selected.then_some(plan.firefox_decrypt_logins),
             chromium_safe_storage_password: None,
@@ -1102,11 +1745,14 @@ pub(crate) fn retry_analysis_job_command(
             chromium_decrypt_secrets: chromium_selected.then_some(plan.chromium_decrypt_secrets),
             chromium_platform: (chromium_selected && plan.chromium_decrypt_secrets)
                 .then(|| plan.chromium_platform.clone()),
+            chromium_use_recovered_keychain_secret: false,
             electron_safe_storage_password: None,
             electron_master_key_hex: None,
             electron_decrypt_secrets: electron_selected.then_some(plan.electron_decrypt_secrets),
             electron_platform: (electron_selected && plan.electron_decrypt_secrets)
                 .then(|| plan.electron_platform.clone()),
+            electron_use_recovered_keychain_secret: false,
+            zoom_decrypt: zoom_selected.then_some(plan.zoom_decrypt),
         },
     )
 }

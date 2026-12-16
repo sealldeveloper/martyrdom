@@ -73,6 +73,8 @@ impl BoundaryBackend {
             supports_deleted_entries: false,
             supports_unallocated_ranges: false,
             supports_device_sources: false,
+            supports_bitlocker_recovery_password: false,
+            bitlocker_random_access_only: true,
             max_read_bytes: MAX_READ_BYTES,
             max_enumerate_rows: MAX_ENUMERATE_LIMIT,
             read_only: ReadOnlyGuarantees {
@@ -81,6 +83,7 @@ impl BoundaryBackend {
                 source_identity_rechecked_on_open: true,
                 source_identity_rechecked_on_read: true,
                 native_bridge_must_open_read_only: true,
+                decrypted_volume_is_never_materialized: true,
             },
             notes,
         }
@@ -110,10 +113,11 @@ impl BoundaryBackend {
         operation: BackendOperation,
         context: &OperationContext,
     ) -> Result<BackendResult, BackendError> {
-        self.native
-            .as_mut()
-            .ok_or_else(native_unavailable)?
-            .execute(operation, context)
+        let native = self.native.as_mut().ok_or_else(native_unavailable)?;
+        if !native.source_available() {
+            return Err(native_unavailable());
+        }
+        native.execute(operation, context)
     }
 
     #[cfg(not(feature = "native-tsk"))]
@@ -142,7 +146,11 @@ impl SourceBackend for BoundaryBackend {
         match &mut operation {
             BackendOperation::Capabilities => {
                 #[cfg(feature = "native-tsk")]
-                if self.native.is_some() {
+                if self
+                    .native
+                    .as_ref()
+                    .is_some_and(NativeBridge::source_available)
+                {
                     return self.execute_native(operation, context);
                 }
                 Ok(BackendResult::Capabilities(self.fallback_capabilities()))
@@ -155,7 +163,11 @@ impl SourceBackend for BoundaryBackend {
             }
             BackendOperation::Probe { source } => {
                 #[cfg(feature = "native-tsk")]
-                if self.native.is_some() {
+                if self
+                    .native
+                    .as_ref()
+                    .is_some_and(NativeBridge::source_available)
+                {
                     return self.execute_native(operation, context);
                 }
                 let (identity, format, confidence, mut warnings) = inspect_source(source)?;
@@ -187,6 +199,27 @@ impl SourceBackend for BoundaryBackend {
                     other => Err(BackendError::new(
                         "NATIVE_BRIDGE_INVALID_RESPONSE",
                         format!("native open returned unexpected result {other:?}"),
+                    )),
+                }
+            }
+            BackendOperation::UnlockBitlocker { handle, .. } => {
+                let Some(native_handle) = handle.strip_prefix("native:") else {
+                    return Err(BackendError::new(
+                        "UNKNOWN_HANDLE",
+                        format!("unknown source handle {handle}"),
+                    )
+                    .recoverable(true));
+                };
+                *handle = native_handle.to_owned();
+                let result = self.execute_native(operation, context)?;
+                match result {
+                    BackendResult::Unlocked(mut unlocked) => {
+                        unlocked.handle = format!("native:{}", unlocked.handle);
+                        Ok(BackendResult::Unlocked(unlocked))
+                    }
+                    other => Err(BackendError::new(
+                        "NATIVE_BRIDGE_INVALID_RESPONSE",
+                        format!("native BitLocker unlock returned unexpected result {other:?}"),
                     )),
                 }
             }

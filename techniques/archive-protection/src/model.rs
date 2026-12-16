@@ -40,21 +40,63 @@ pub struct ParseConfig {
 impl ParseConfig {
     pub fn from_json(value: &Value) -> Result<Self, PluginError> {
         if !value.is_object() && !value.is_null() {
-            return Err(PluginError::InvalidConfig("start config must be an object".into()));
+            return Err(PluginError::InvalidConfig(
+                "start config must be an object".into(),
+            ));
         }
         Ok(Self {
-            max_input_bytes: bounded_u64(value, "maxInputBytes", DEFAULT_MAX_INPUT_BYTES, 1, HARD_MAX_INPUT_BYTES)?,
-            max_header_bytes: bounded_u64(value, "maxHeaderBytes", DEFAULT_MAX_HEADER_BYTES, 32, HARD_MAX_HEADER_BYTES)?,
-            max_entries: bounded_u64(value, "maxEntries", DEFAULT_MAX_ENTRIES, 1, HARD_MAX_ENTRIES)?,
-            max_evidence_ranges: bounded_u64(value, "maxEvidenceRanges", DEFAULT_MAX_EVIDENCE_RANGES as u64, 1, HARD_MAX_EVIDENCE_RANGES as u64)? as usize,
+            max_input_bytes: bounded_u64(
+                value,
+                "maxInputBytes",
+                DEFAULT_MAX_INPUT_BYTES,
+                1,
+                HARD_MAX_INPUT_BYTES,
+            )?,
+            max_header_bytes: bounded_u64(
+                value,
+                "maxHeaderBytes",
+                DEFAULT_MAX_HEADER_BYTES,
+                32,
+                HARD_MAX_HEADER_BYTES,
+            )?,
+            max_entries: bounded_u64(
+                value,
+                "maxEntries",
+                DEFAULT_MAX_ENTRIES,
+                1,
+                HARD_MAX_ENTRIES,
+            )?,
+            max_evidence_ranges: bounded_u64(
+                value,
+                "maxEvidenceRanges",
+                DEFAULT_MAX_EVIDENCE_RANGES as u64,
+                1,
+                HARD_MAX_EVIDENCE_RANGES as u64,
+            )? as usize,
         })
     }
 }
 
-fn bounded_u64(value: &Value, key: &str, default: u64, minimum: u64, maximum: u64) -> Result<u64, PluginError> {
-    let result = value.get(key).map(|item| item.as_u64().ok_or_else(|| PluginError::InvalidConfig(format!("{key} must be an unsigned integer")))).transpose()?.unwrap_or(default);
+fn bounded_u64(
+    value: &Value,
+    key: &str,
+    default: u64,
+    minimum: u64,
+    maximum: u64,
+) -> Result<u64, PluginError> {
+    let result = value
+        .get(key)
+        .map(|item| {
+            item.as_u64().ok_or_else(|| {
+                PluginError::InvalidConfig(format!("{key} must be an unsigned integer"))
+            })
+        })
+        .transpose()?
+        .unwrap_or(default);
     if !(minimum..=maximum).contains(&result) {
-        return Err(PluginError::InvalidConfig(format!("{key} must be between {minimum} and {maximum}")));
+        return Err(PluginError::InvalidConfig(format!(
+            "{key} must be between {minimum} and {maximum}"
+        )));
     }
     Ok(result)
 }
@@ -150,7 +192,11 @@ impl Analysis {
     pub fn evidence(&mut self, offset: u64, length: u64, config: &ParseConfig) {
         if self.evidence.len() < config.max_evidence_ranges {
             self.evidence.push(ByteRange { offset, length });
-        } else if !self.partial_reasons.iter().any(|v| v == "evidence_range_limit") {
+        } else if !self
+            .partial_reasons
+            .iter()
+            .any(|v| v == "evidence_range_limit")
+        {
             self.partial_reasons.push("evidence_range_limit".into());
         }
     }
@@ -202,6 +248,9 @@ impl PluginError {
     }
 
     pub fn recoverable(&self) -> bool {
-        matches!(self, Self::Cancelled | Self::UnsupportedInput(_) | Self::Io(_))
+        matches!(
+            self,
+            Self::Cancelled | Self::UnsupportedInput(_) | Self::Io(_)
+        )
     }
 }

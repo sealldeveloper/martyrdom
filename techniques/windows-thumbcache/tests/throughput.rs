@@ -1,6 +1,11 @@
-use std::{sync::{Arc, atomic::AtomicBool}, time::Instant};
+use std::{
+    sync::{Arc, atomic::AtomicBool},
+    time::Instant,
+};
 
-use martyrdom_windows_thumbcache::{Artifact, ArtifactSink, InputMessage, ParseConfig, PluginError, Warning, parse_input};
+use martyrdom_windows_thumbcache::{
+    Artifact, ArtifactSink, InputMessage, ParseConfig, PluginError, Warning, parse_input,
+};
 use serde_json::Map;
 use sha2::{Digest, Sha256};
 
@@ -14,8 +19,14 @@ struct DigestSink {
 impl ArtifactSink for DigestSink {
     fn artifact(&mut self, artifact: Artifact) -> Result<(), PluginError> {
         self.artifacts += 1;
-        self.digest.update(artifact.provenance.byte_offset.to_le_bytes());
-        self.digest.update(artifact.attributes["data_sha256"].as_str().unwrap().as_bytes());
+        self.digest
+            .update(artifact.provenance.byte_offset.to_le_bytes());
+        self.digest.update(
+            artifact.attributes["data_sha256"]
+                .as_str()
+                .unwrap()
+                .as_bytes(),
+        );
         Ok(())
     }
 
@@ -31,7 +42,11 @@ impl ArtifactSink for DigestSink {
 #[ignore = "manual release-build ingestion benchmark"]
 fn repeated_raster_entry_throughput() {
     const COUNT: u32 = 20_000;
-    let fixture = std::fs::read(format!("{}/fixtures/synthetic-v21.db", env!("CARGO_MANIFEST_DIR"))).unwrap();
+    let fixture = std::fs::read(format!(
+        "{}/fixtures/synthetic-v21.db",
+        env!("CARGO_MANIFEST_DIR")
+    ))
+    .unwrap();
     let entry_size = u32::from_le_bytes(fixture[28..32].try_into().unwrap()) as usize;
     let mut bytes = Vec::with_capacity(24 + COUNT as usize * entry_size);
     bytes.extend_from_slice(&fixture[..24]);
@@ -54,11 +69,21 @@ fn repeated_raster_entry_throughput() {
     for iteration in 0..4 {
         let mut sink = DigestSink::default();
         let start = Instant::now();
-        let stats = parse_input(&input, ParseConfig::default(), Arc::new(AtomicBool::new(false)), &mut sink).unwrap();
+        let stats = parse_input(
+            &input,
+            ParseConfig::default(),
+            Arc::new(AtomicBool::new(false)),
+            &mut sink,
+        )
+        .unwrap();
         assert_eq!(stats.artifacts, COUNT as u64);
         assert_eq!(stats.valid_rasters, COUNT as u64);
         assert_eq!(sink.artifacts, COUNT as u64);
         assert_eq!(sink.warnings, 0);
-        eprintln!("thumbcache run={iteration} elapsed_ms={:.3} digest={:x}", start.elapsed().as_secs_f64() * 1000.0, sink.digest.finalize());
+        eprintln!(
+            "thumbcache run={iteration} elapsed_ms={:.3} digest={:x}",
+            start.elapsed().as_secs_f64() * 1000.0,
+            sink.digest.finalize()
+        );
     }
 }

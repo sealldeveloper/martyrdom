@@ -138,19 +138,11 @@ pub fn analyze_input(
         stats.skipped_ambiguous = 1;
         return Ok(stats);
     }
-    evidence.sort_by(|left, right| {
-        right
-            .confidence_score
-            .cmp(&left.confidence_score)
-            .then_with(|| {
-                evidence_source_rank(&right.source).cmp(&evidence_source_rank(&left.source))
-            })
-            .then_with(|| left.mime_type.cmp(&right.mime_type))
-    });
+    // Filtering preserves the priority order established by deduplicate_evidence.
     let selected = &evidence[0];
     stats.record_type(&selected.mime_type);
 
-    let Some(rule) = config.catalog.rule_for(&selected.mime_type) else {
+    let Some(rule) = config.catalog.rule_for_normalized(&selected.mime_type) else {
         stats.skipped_unsupported_mime = 1;
         return Ok(stats);
     };
@@ -344,12 +336,21 @@ fn deduplicate_evidence(
     evidence: Vec<MimeEvidence>,
     catalog: &ExtensionCatalog,
 ) -> Vec<MimeEvidence> {
+    if evidence.len() <= 1 {
+        let mut single = evidence;
+        if let Some(item) = single.first_mut() {
+            let Some(canonical) = catalog.canonical_mime(&item.mime_type) else {
+                return Vec::new();
+            };
+            item.mime_type = canonical;
+        }
+        return single;
+    }
     let mut deduplicated: BTreeMap<String, MimeEvidence> = BTreeMap::new();
-    for mut item in evidence {
+    for item in evidence {
         let Some(canonical) = catalog.canonical_mime(&item.mime_type) else {
             continue;
         };
-        item.mime_type = canonical.clone();
         let replace = deduplicated.get(&canonical).is_none_or(|existing| {
             (item.confidence_score, evidence_source_rank(&item.source))
                 > (
@@ -361,7 +362,11 @@ fn deduplicate_evidence(
             deduplicated.insert(canonical, item);
         }
     }
-    let mut evidence: Vec<_> = deduplicated.into_values().collect();
+    // Move each canonical key into its winner instead of cloning it for every candidate.
+    let mut evidence: Vec<_> = deduplicated.into_iter().map(|(canonical, mut item)| {
+        item.mime_type = canonical;
+        item
+    }).collect();
     evidence.sort_by(|left, right| {
         right
             .confidence_score
@@ -407,7 +412,8 @@ fn mismatch_artifact(
     };
 
     let mut attributes = Map::new();
-    attributes.insert("source_path".into(), Value::String(source_name(input)));
+    let source = source_name(input);
+    attributes.insert("source_path".into(), Value::String(source.clone()));
     if let Some(object_id) = &input.object_id {
         attributes.insert("source_object_id".into(), object_id.clone());
     }
@@ -462,7 +468,7 @@ fn mismatch_artifact(
         timestamp: None,
         attributes,
         provenance: Provenance {
-            source: source_name(input),
+            source,
             parser: PLUGIN_ID.into(),
             parser_version: PLUGIN_VERSION.into(),
             mapping_database: catalog.name().into(),
@@ -511,13 +517,13 @@ fn file_name(input: &InputMessage) -> String {
 
 fn extension_candidates(file_name: &str, metadata: &Map<String, Value>) -> Vec<String> {
     let mut extensions = Vec::new();
-    let parts: Vec<&str> = file_name.split('.').collect();
-    let is_dotfile_without_suffix = file_name.starts_with('.') && parts.len() == 2;
-    if parts.len() > 1 && !is_dotfile_without_suffix && !file_name.ends_with('.') {
-        for width in 1..=parts.len().saturating_sub(1).min(3) {
-            let start = parts.len() - width;
-            let candidate = parts[start..].join(".");
-            if let Some(candidate) = normalize_extension(&candidate) {
+    if !file_name.ends_with('.') {
+        // Borrow up to three suffixes, shortest first. A lone leading dot is not a suffix.
+        for (width, (dot, _)) in file_name.rmatch_indices('.').take(3).enumerate() {
+            if dot == 0 && width == 0 {
+                break;
+            }
+            if let Some(candidate) = normalize_extension(&file_name[dot + 1..]) {
                 if !extensions.contains(&candidate) {
                     extensions.push(candidate);
                 }
@@ -619,7 +625,7 @@ fn metadata_ranges(metadata: &Map<String, Value>) -> Vec<ByteRange> {
     };
     values
         .iter()
-        .filter_map(|value| serde_json::from_value::<ByteRange>(value.clone()).ok())
+        .filter_map(|value| <ByteRange as serde::Deserialize>::deserialize(value).ok())
         .filter(|range| range.length > 0)
         .take(32)
         .collect()
@@ -649,11 +655,19 @@ fn source_name(input: &InputMessage) -> String {
 }
 
 fn sanitize_text(value: &str, max_bytes: usize) -> String {
-    let mut output = String::with_capacity(value.len().min(max_bytes));
-    for character in value.chars() {
-        if output.len() >= max_bytes {
-            break;
-        }
+    // Replacing a control character never shortens its UTF-8 encoding.
+    // Truncate before trimming, just as in the per-character loop.
+    let mut end = value.len().min(max_bytes);
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    let prefix = &value[..end];
+    let Some(first) = prefix.find(char::is_control) else {
+        return prefix.trim().to_owned();
+    };
+    let mut output = String::with_capacity(end);
+    output.push_str(&prefix[..first]);
+    for character in prefix[first..].chars() {
         let replacement = if character.is_control() {
             '�'
         } else {
@@ -664,7 +678,8 @@ fn sanitize_text(value: &str, max_bytes: usize) -> String {
         }
         output.push(replacement);
     }
-    output.trim().to_owned()
+    let trimmed = output.trim();
+    if trimmed.len() == output.len() { output } else { trimmed.to_owned() }
 }
 
 fn evidence_source_rank(source: &str) -> u8 {
@@ -704,6 +719,33 @@ mod tests {
 
     use super::*;
 
+    #[test]
+    fn metadata_text_truncates_before_trim_and_control_expansion() {
+        assert_eq!(sanitize_text("  abc", 3), "a");
+        assert_eq!(sanitize_text("月", 0), "");
+        assert_eq!(sanitize_text("a月", 3), "a");
+        assert_eq!(sanitize_text("a\nb", 3), "a");
+        assert_eq!(sanitize_text("a\nb", 4), "a�");
+        assert_eq!(sanitize_text("\u{85}月", 6), "�月");
+        assert_eq!(sanitize_text(" a\n ", 6), "a�");
+    }
+
+    #[test]
+    fn borrowed_ranges_filter_before_limiting_and_preserve_order() {
+        let mut ranges = vec![json!(null), json!([0, 0]), json!([-1, 1]), json!([7, 2])];
+        ranges.extend((0..40).map(|i| json!({"offset": i, "length": 1, "extra": [true]})));
+        let expected: Vec<_> = ranges.iter().cloned()
+            .filter_map(|v| serde_json::from_value::<ByteRange>(v).ok())
+            .filter(|r| r.length > 0).take(32).collect();
+        for key in ["byte_ranges", "byteRanges"] {
+            let mut metadata = Map::new();
+            metadata.insert(key.into(), Value::Array(ranges.clone()));
+            assert_eq!(metadata_ranges(&metadata), expected);
+        }
+        assert_eq!(expected.len(), 32);
+        assert_eq!(expected[31].offset, 30);
+    }
+
     fn input(contents: &[u8], name: &str, metadata: Value) -> (NamedTempFile, InputMessage) {
         let file = NamedTempFile::new().unwrap();
         std::fs::write(file.path(), contents).unwrap();
@@ -732,6 +774,16 @@ mod tests {
         let stats =
             analyze_input(&input, &config, Arc::new(AtomicBool::new(false)), &mut sink).unwrap();
         (stats, sink)
+    }
+
+    #[test]
+    fn mismatch_source_and_provenance_share_the_normalized_path() {
+        let name = format!("a\n{}/invoice.jpg", "山".repeat(1500));
+        let (stats, sink) = run(b"%PDF-1.7\n", &name, json!({"basename":"invoice.jpg"}));
+        assert_eq!(stats.mismatched, 1);
+        let expected = format!("/evidence/a�{}", "山".repeat((4096 - 14) / 3));
+        assert_eq!(sink.artifacts[0].attributes["source_path"], expected);
+        assert_eq!(sink.artifacts[0].provenance.source, expected);
     }
 
     #[test]
@@ -931,6 +983,50 @@ mod tests {
             sink.artifacts[0].provenance.mime_evidence_source,
             "file.type-artifact"
         );
+    }
+
+    #[test]
+    fn single_and_ranked_evidence_preserve_canonical_mime_and_priority() {
+        let catalog = ExtensionCatalog::built_in().unwrap();
+        let item = |mime: &str, score, source: &str| MimeEvidence {
+            mime_type: mime.into(), confidence_score: score, source: source.into(),
+            signature_id: None, byte_ranges: Vec::new(), bytes_examined: 0, generic_metadata: false,
+        };
+        let alias = || item("Application/X-GZip; charset=binary", 90, "file.type-metadata");
+        assert!(deduplicate_evidence(vec![item("invalid", 100, "other")], &catalog).is_empty());
+        assert_eq!(deduplicate_evidence(vec![alias()], &catalog)[0].mime_type, "application/gzip");
+        let ranked = deduplicate_evidence(vec![
+            item("application/gzip", 90, "other"), item("image/png", 90, "file.type-metadata"),
+            alias(), item("application/pdf", 95, "other"), item("application/zip", 90, "local-signature"),
+        ], &catalog);
+        assert_eq!(ranked.iter().map(|e| e.mime_type.as_str()).collect::<Vec<_>>(),
+                   ["application/pdf", "application/zip", "application/gzip", "image/png"]);
+        assert_eq!(ranked[2].source, "file.type-metadata");
+
+        let mut candidates: Vec<_> = (0..40).rev()
+            .map(|i| item(&format!("text/example-{i:02}"), 90, "other"))
+            .collect();
+        candidates.push(item("TEXT/EXAMPLE-39; charset=utf-8", 99, "other"));
+        let capped = deduplicate_evidence(candidates, &catalog);
+        assert_eq!(capped.len(), 32);
+        assert_eq!(capped[0].mime_type, "text/example-39");
+        assert_eq!(capped[0].confidence_score, 99);
+        assert_eq!(capped[31].mime_type, "text/example-30");
+    }
+
+    #[test]
+    fn suffixes_preserve_order_deduplication_and_metadata_fallback() {
+        let metadata = Map::from_iter([("fileExtension".into(), json!(".TXT"))]);
+        for name in [".profile", "plain", "file.jpg.", "a.文"] {
+            assert_eq!(extension_candidates(name, &metadata), ["txt"], "{name}");
+        }
+        for (name, expected) in [
+            (".Profile.JSON", vec!["json", "profile.json"]),
+            ("山..JPG", vec!["jpg"]),
+            ("a.b.c.d.E", vec!["e", "d.e", "c.d.e"]),
+        ] {
+            assert_eq!(extension_candidates(name, &metadata), expected, "{name}");
+        }
     }
 
     #[test]

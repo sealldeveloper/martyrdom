@@ -81,6 +81,8 @@ impl RecoveryConfig {
             "padding",
             "key",
             "iv",
+            "keyHex",
+            "ivHex",
             "outputDirectory",
             "outputName",
             "maxInputBytes",
@@ -93,9 +95,9 @@ impl RecoveryConfig {
             ));
         }
         if let Some(value) = object.get("mode") {
-            let mode = value.as_str().ok_or_else(|| {
-                PluginError::InvalidConfig("mode must be the string CBC".into())
-            })?;
+            let mode = value
+                .as_str()
+                .ok_or_else(|| PluginError::InvalidConfig("mode must be the string CBC".into()))?;
             if !mode.eq_ignore_ascii_case("CBC") {
                 return Err(PluginError::InvalidConfig(
                     "only AES CBC mode is supported".into(),
@@ -113,14 +115,30 @@ impl RecoveryConfig {
             }
         }
 
-        let key = decode_secret(object.get("key"), "key")?;
+        if object.contains_key("key") && object.contains_key("keyHex") {
+            return Err(PluginError::InvalidConfig(
+                "supply key or keyHex, not both".into(),
+            ));
+        }
+        if object.contains_key("iv") && object.contains_key("ivHex") {
+            return Err(PluginError::InvalidConfig(
+                "supply iv or ivHex, not both".into(),
+            ));
+        }
+        let key = match object.get("keyHex") {
+            Some(value) => decode_hex_secret(value, "keyHex")?,
+            None => decode_secret(object.get("key"), "key")?,
+        };
         if !matches!(key.len(), 16 | 24 | 32) {
             return Err(PluginError::InvalidConfig(format!(
                 "decoded AES key must be 16, 24, or 32 bytes (got {})",
                 key.len()
             )));
         }
-        let iv_bytes = decode_secret(object.get("iv"), "iv")?;
+        let iv_bytes = match object.get("ivHex") {
+            Some(value) => decode_hex_secret(value, "ivHex")?,
+            None => decode_secret(object.get("iv"), "iv")?,
+        };
         let iv: [u8; 16] = iv_bytes.try_into().map_err(|bytes: Vec<u8>| {
             PluginError::InvalidConfig(format!(
                 "decoded AES CBC IV must be 16 bytes (got {})",
@@ -140,12 +158,16 @@ impl RecoveryConfig {
         let output_name = object
             .get("outputName")
             .map(|value| {
-                value.as_str().map(str::to_owned).ok_or_else(|| {
-                    PluginError::InvalidConfig("outputName must be a string".into())
-                })
+                value
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or_else(|| PluginError::InvalidConfig("outputName must be a string".into()))
             })
             .transpose()?;
-        if output_name.as_ref().is_some_and(|name| name.is_empty() || name.len() > 255) {
+        if output_name
+            .as_ref()
+            .is_some_and(|name| name.is_empty() || name.len() > 255)
+        {
             return Err(PluginError::InvalidConfig(
                 "outputName must contain 1 to 255 bytes".into(),
             ));
@@ -224,6 +246,15 @@ fn numeric_limit(
         )));
     }
     Ok(number)
+}
+
+fn decode_hex_secret(value: &Value, field: &str) -> Result<Vec<u8>, PluginError> {
+    let encoded = value
+        .as_str()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| PluginError::InvalidConfig(format!("{field} must be a non-empty string")))?;
+    hex::decode(encoded)
+        .map_err(|_| PluginError::InvalidConfig(format!("{field} is not valid hexadecimal")))
 }
 
 fn decode_secret(value: Option<&Value>, field: &str) -> Result<Vec<u8>, PluginError> {

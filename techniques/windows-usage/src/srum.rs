@@ -19,8 +19,7 @@ use serde_json::{Map, Value, json};
 
 use crate::{
     Artifact, ArtifactSink, InputMessage, ParseConfig, ParseStats, PluginError, Warning,
-    model::provenance,
-    time::srum_timestamp,
+    model::provenance, time::srum_timestamp,
 };
 
 mod sum;
@@ -86,7 +85,10 @@ pub fn parse(
         cancelled.clone(),
     )?;
     let metadata = std::fs::symlink_metadata(&output_path).map_err(|error| {
-        PluginError::EseAdapter(format!("adapter did not create {}: {error}", output_path.display()))
+        PluginError::EseAdapter(format!(
+            "adapter did not create {}: {error}",
+            output_path.display()
+        ))
     })?;
     if metadata.file_type().is_symlink() || !metadata.is_file() {
         return Err(PluginError::EseAdapter(
@@ -176,7 +178,11 @@ fn probe_adapter(
 ) -> Result<AdapterCapabilities, PluginError> {
     let output = run_adapter(
         adapter,
-        [OsStr::new("probe"), OsStr::new("--protocol"), OsStr::new(ADAPTER_PROTOCOL)],
+        [
+            OsStr::new("probe"),
+            OsStr::new("--protocol"),
+            OsStr::new(ADAPTER_PROTOCOL),
+        ],
         None,
         config.adapter_timeout_seconds,
         cancelled,
@@ -192,9 +198,10 @@ fn probe_adapter(
             "adapter capability response exceeded 64 KiB".into(),
         ));
     }
-    let capabilities: AdapterCapabilities = serde_json::from_slice(&output.stdout).map_err(|error| {
-        PluginError::EseBackendUnavailable(format!("invalid capability response: {error}"))
-    })?;
+    let capabilities: AdapterCapabilities =
+        serde_json::from_slice(&output.stdout).map_err(|error| {
+            PluginError::EseBackendUnavailable(format!("invalid capability response: {error}"))
+        })?;
     if capabilities.protocol != ADAPTER_PROTOCOL
         || !capabilities.backend.eq_ignore_ascii_case("libesedb")
         || capabilities.backend_version.trim().is_empty()
@@ -282,14 +289,19 @@ where
         command.process_group(0);
     }
     let mut child = command.spawn().map_err(|error| {
-        PluginError::EseBackendUnavailable(format!("could not start {}: {error}", adapter.display()))
+        PluginError::EseBackendUnavailable(format!(
+            "could not start {}: {error}",
+            adapter.display()
+        ))
     })?;
-    let stdout = child.stdout.take().ok_or_else(|| {
-        PluginError::EseAdapter("adapter stdout pipe was unavailable".into())
-    })?;
-    let stderr = child.stderr.take().ok_or_else(|| {
-        PluginError::EseAdapter("adapter stderr pipe was unavailable".into())
-    })?;
+    let stdout = child
+        .stdout
+        .take()
+        .ok_or_else(|| PluginError::EseAdapter("adapter stdout pipe was unavailable".into()))?;
+    let stderr = child
+        .stderr
+        .take()
+        .ok_or_else(|| PluginError::EseAdapter("adapter stderr pipe was unavailable".into()))?;
     let stdout_reader = thread::spawn(move || read_limited(stdout, ADAPTER_STDIO_LIMIT));
     let stderr_reader = thread::spawn(move || read_limited(stderr, ADAPTER_STDIO_LIMIT));
     let start = Instant::now();
@@ -613,7 +625,12 @@ fn build_artifact(
     if let Some(value) = context.user_index {
         attributes.insert("user_id_index".into(), json!(value));
     }
-    copy_column(&mut attributes, &context.row.columns, "AutoIncId", "artifact_id");
+    copy_column(
+        &mut attributes,
+        &context.row.columns,
+        "AutoIncId",
+        "artifact_id",
+    );
 
     if include_resource_metrics {
         for (source, target) in [
@@ -625,12 +642,18 @@ fn build_artifact(
             ("ForegroundBytesRead", "foreground_bytes_read"),
             ("ForegroundBytesWritten", "foreground_bytes_written"),
             ("ForegroundNumReadOperations", "foreground_read_operations"),
-            ("ForegroundNumWriteOperations", "foreground_write_operations"),
+            (
+                "ForegroundNumWriteOperations",
+                "foreground_write_operations",
+            ),
             ("ForegroundNumberOfFlushes", "foreground_flushes"),
             ("BackgroundBytesRead", "background_bytes_read"),
             ("BackgroundBytesWritten", "background_bytes_written"),
             ("BackgroundNumReadOperations", "background_read_operations"),
-            ("BackgroundNumWriteOperations", "background_write_operations"),
+            (
+                "BackgroundNumWriteOperations",
+                "background_write_operations",
+            ),
             ("BackgroundNumberOfFlushes", "background_flushes"),
             ("Energy", "energy"),
             ("EnergyUsage", "energy_usage"),
@@ -686,7 +709,10 @@ fn build_artifact(
         if top_timestamp.is_none() {
             top_timestamp = evidence.normalized_utc.clone();
         }
-        timestamps.insert(role.into(), serde_json::to_value(evidence).unwrap_or(Value::Null));
+        timestamps.insert(
+            role.into(),
+            serde_json::to_value(evidence).unwrap_or(Value::Null),
+        );
     }
     attributes.insert("timestamps".into(), Value::Object(timestamps));
     let locator = format!("ese:table={};row={row_id}", context.row.table);
@@ -707,8 +733,7 @@ fn build_artifact(
 
 fn is_id_map_row(row: &AdapterRow) -> bool {
     normalize_name(&row.table).contains("idmap")
-        || (column(&row.columns, "IdIndex").is_some()
-            && column(&row.columns, "IdBlob").is_some())
+        || (column(&row.columns, "IdIndex").is_some() && column(&row.columns, "IdBlob").is_some())
 }
 
 fn column<'a>(columns: &'a BTreeMap<String, Value>, wanted: &str) -> Option<&'a Value> {
@@ -771,7 +796,9 @@ fn resolve_id_blob(value: &Value, max_text_bytes: usize) -> Option<ResolvedId> {
     let data = object.get("data")?.as_str()?;
     let bytes = match encoding {
         "hex" => hex_decode(data)?,
-        "base64" => base64::engine::general_purpose::STANDARD.decode(data).ok()?,
+        "base64" => base64::engine::general_purpose::STANDARD
+            .decode(data)
+            .ok()?,
         _ => return None,
     };
     if bytes.len() > max_text_bytes {

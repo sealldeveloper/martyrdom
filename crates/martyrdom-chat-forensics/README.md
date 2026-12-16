@@ -23,7 +23,7 @@ commands below before claiming any result. Nothing edits existing source/workspa
 | Telegram `tdata/.../{map0,map1,maps}` beginning `TDF$` | `unsupported` inventory with `header_only_not_decoded` reason | A prefix, even followed by 24 or more bytes, does not validate an envelope or prove encryption. Integrity, payload type and encryption remain unknown; no key files selected or payload/session/message parsing |
 | Discord account data package `channel.json`, `messages.json` (`ID`, `Timestamp`, `Contents`, `Attachments`) | Per-channel metadata, recipient ID/display fields if structured, owner-sent messages and sanitized attachment links | **Only account-owner-sent messages**, not other-party/full-conversation data; no Discord cache/LevelDB/token-store parsing |
 | Discord historical `messages.csv` | Exact four-column header `ID,Timestamp,Contents,Attachments`, real CSV quoting/embedded newlines; raw IDs/timestamps | No arbitrary CSV column guessing; attachment strings split on whitespace, so space-containing unencoded references are not supported |
-| Signal already-readable SQLite main DB (`db.sqlite` or `signal.sqlite`) | Exact ordinary `messages` and `conversations` tables; messages require `id,conversationId,sent_at,received_at,type,body,json`; conversations require `id,json`; allowlisted conversation/contact, message body and attachment-path metadata | **No SQLCipher decryption or key/config extraction.** No WAL/SHM or implicit/declared companions. Snapshot may omit uncheckpointed rows; no claims of completeness |
+| Signal already-readable SQLite main DB (`db.sqlite` or `signal.sqlite`) | Exact ordinary `messages` and `conversations` tables; allowlisted current aliases include `conversationId`/`conversation_id`, `sent_at`/`sentAt`/`timestamp`, `received_at`/`receivedAt`/`received_at_ms`, and `type`/`messageType`; conversations require `id,json` | **No SQLCipher decryption or key/config extraction.** No WAL/SHM or implicit/declared companions. Immutable main-file view may omit uncheckpointed rows; no claims of completeness |
 | Signal non-SQLite/opaque named store | `unsupported` with reason `opaque_not_decrypted`, no message count | Does not infer encryption merely from filename or opaque bytes; does not call zero messages a successful extraction |
 | Teams Graph `chatMessage` `{value:[...]}` JSON | Requires Graph metadata-context proof or nonempty strong `chatMessage` shape with `chatId`/`@odata.type`; required `id,createdDateTime,from,body.content,body.contentType`; sender, conversation, edited/deleted/reply metadata and attachment URLs | No generic-JSON-as-Teams heuristic, pagination fetches, personal `conversation.messageList`, HTML renderer, native Teams cache/IndexedDB/LevelDB parsing |
 
@@ -131,17 +131,21 @@ Unix walks pinned directory handles with `openat(O_NOFOLLOW)`; Windows pins
 non-reparse ancestors without write/delete sharing before opening the leaf with
 `OPEN_REPARSE_POINT`. Platform behavior still requires parent CI verification.
 
-Readable Signal input is bounded-copy snapshotted from the already-open file
-into a private temporary file, then opened by SQLite `mode=ro&immutable=1` with
-`query_only`, `trusted_schema=OFF`, integrity/page checks (signed SQLite integer
-values are checked for positive page count, valid power-of-two page size and
-checked multiplication against the byte budget), SQLite expression/
-column/length limits, and a VM progress-handler cancellation/deadline. Immutable
-mode deliberately ignores journals. Original evidence is never opened writable.
+Readable Signal input is parsed directly from a pinned, no-follow regular-file
+handle. Unix gives SQLite the pinned `/proc/self/fd` or `/dev/fd` identity;
+Windows retains a handle that denies write/delete sharing. SQLite opens it with
+`mode=ro&immutable=1`, `query_only`, `trusted_schema=OFF`, integrity/page checks
+(signed values require positive page count, a valid power-of-two page size and
+checked multiplication against the byte budget), expression/column/length
+limits, and a VM progress-handler cancellation/deadline. Immutable mode ignores
+journals, so undeclared WAL/SHM files are never opened. Geometry/identity is
+checked again after parsing. Original evidence is never opened writable.
 
 Defaults and hard maxima (config may only **lower**, except deadline up to 120s):
 
-- 32 MiB per input **and aggregate per invocation**; 128 inputs per invocation.
+- Path-backed Signal SQLite: 8 GiB per input and aggregate invocation. Buffered
+  JSON, CSV, log, opaque-store and metadata inputs remain capped at 32 MiB;
+  128 inputs per invocation.
 - 100,000 aggregate semantic records (includes messages, conversations, contacts,
   reactions, text segments and attachment references); 300,000 artifacts/input.
 - 64 levels JSON nesting (lexically checked before JSON allocation); 2,000,000

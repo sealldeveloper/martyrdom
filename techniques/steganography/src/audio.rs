@@ -19,7 +19,10 @@ fn pcm_width(fmt: &[u8]) -> Option<usize> {
     } else if tag != 1 {
         return None;
     }
-    if channels == 0 || !matches!(bits, 8 | 16 | 24 | 32) || channels.checked_mul(bits / 8)? != align {
+    if channels == 0
+        || !matches!(bits, 8 | 16 | 24 | 32)
+        || channels.checked_mul(bits / 8)? != align
+    {
         return None;
     }
     Some(usize::from(bits / 8))
@@ -116,8 +119,8 @@ mod tests {
     }
 
     const HEADER: [u8; 24] = [
-        0xa4, 9, 0xb4, 9, 0xc5, 9, 0xd3, 9, 0xe4, 9, 0xf3, 9,
-        0x13, 9, 0x22, 9, 0x30, 9, 0x44, 9, 0x50, 9, 0x61, 9,
+        0xa4, 9, 0xb4, 9, 0xc5, 9, 0xd3, 9, 0xe4, 9, 0xf3, 9, 0x13, 9, 0x22, 9, 0x30, 9, 0x44, 9,
+        0x50, 9, 0x61, 9,
     ];
 
     #[test]

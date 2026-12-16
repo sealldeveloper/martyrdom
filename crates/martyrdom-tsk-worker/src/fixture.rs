@@ -396,6 +396,11 @@ impl SourceBackend for FixtureBackend {
             BackendOperation::Open { source } => {
                 Ok(BackendResult::Open(self.open(&source, context)?))
             }
+            BackendOperation::UnlockBitlocker { .. } => Err(BackendError::new(
+                "BITLOCKER_UNAVAILABLE",
+                "fixture sources do not emulate BitLocker decryption",
+            )
+            .recoverable(true)),
             BackendOperation::Enumerate {
                 handle,
                 parent_id,
@@ -457,6 +462,8 @@ pub fn fixture_capabilities() -> WorkerCapabilities {
         supports_deleted_entries: true,
         supports_unallocated_ranges: true,
         supports_device_sources: false,
+        supports_bitlocker_recovery_password: false,
+        bitlocker_random_access_only: true,
         max_read_bytes: MAX_READ_BYTES,
         max_enumerate_rows: MAX_ENUMERATE_LIMIT,
         read_only: ReadOnlyGuarantees {
@@ -465,6 +472,7 @@ pub fn fixture_capabilities() -> WorkerCapabilities {
             source_identity_rechecked_on_open: true,
             source_identity_rechecked_on_read: true,
             native_bridge_must_open_read_only: true,
+            decrypted_volume_is_never_materialized: true,
         },
         notes: vec!["fixture capability is for deterministic tests only".into()],
     }

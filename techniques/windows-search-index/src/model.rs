@@ -15,17 +15,22 @@ pub const HARD_MAX_TEXT_BYTES: usize = 1024 * 1024;
 #[derive(Debug, Clone, Deserialize)]
 pub struct InputMessage {
     pub input_id: String,
-    #[serde(default)] pub object_id: Option<Value>,
+    #[serde(default)]
+    pub object_id: Option<Value>,
     pub staged_path: PathBuf,
-    #[serde(default)] pub companions: Vec<PathBuf>,
-    #[serde(default)] pub metadata: Map<String, Value>,
+    #[serde(default)]
+    pub companions: Vec<PathBuf>,
+    #[serde(default)]
+    pub metadata: Map<String, Value>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct Artifact {
-    #[serde(rename = "type")] pub artifact_type: String,
+    #[serde(rename = "type")]
+    pub artifact_type: String,
     pub category: String,
-    #[serde(skip_serializing_if = "Option::is_none")] pub timestamp: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub timestamp: Option<String>,
     pub attributes: Map<String, Value>,
     pub provenance: Provenance,
     pub sensitivity: String,
@@ -35,7 +40,8 @@ pub struct Artifact {
 #[serde(rename_all = "camelCase")]
 pub struct Provenance {
     pub source: String,
-    #[serde(skip_serializing_if = "Option::is_none")] pub source_object_id: Option<Value>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub source_object_id: Option<Value>,
     pub parser: String,
     pub parser_version: String,
     pub format: String,
@@ -44,7 +50,10 @@ pub struct Provenance {
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq, Eq)]
-pub struct Warning { pub code: String, pub message: String }
+pub struct Warning {
+    pub code: String,
+    pub message: String,
+}
 
 #[derive(Debug, Clone, Copy)]
 pub struct ParseConfig {
@@ -55,43 +64,132 @@ pub struct ParseConfig {
     pub progress_interval: u64,
 }
 impl Default for ParseConfig {
-    fn default() -> Self { Self { max_input_bytes: 1024 * 1024 * 1024, max_artifacts: 500_000, max_records: 2_000_000, max_text_bytes: 256 * 1024, progress_interval: 1000 } }
+    fn default() -> Self {
+        Self {
+            max_input_bytes: 1024 * 1024 * 1024,
+            max_artifacts: 500_000,
+            max_records: 2_000_000,
+            max_text_bytes: 256 * 1024,
+            progress_interval: 1000,
+        }
+    }
 }
 impl ParseConfig {
     pub fn from_json(value: &Value) -> Result<Self, PluginError> {
         let mut c = Self::default();
-        if let Some(v)=value.get("maxInputBytes") { c.max_input_bytes=bounded(v,1,HARD_MAX_INPUT_BYTES,"maxInputBytes")?; }
-        if let Some(v)=value.get("maxArtifacts") { c.max_artifacts=bounded(v,1,HARD_MAX_ARTIFACTS,"maxArtifacts")?; }
-        if let Some(v)=value.get("maxRecords") { c.max_records=bounded(v,1,HARD_MAX_RECORDS,"maxRecords")?; }
-        if let Some(v)=value.get("maxTextBytes") { c.max_text_bytes=bounded(v,64,HARD_MAX_TEXT_BYTES as u64,"maxTextBytes")? as usize; }
-        if let Some(v)=value.get("progressInterval") { c.progress_interval=bounded(v,1,100_000,"progressInterval")?; }
-        if value.get("includePrivateContent").and_then(Value::as_bool)==Some(true) { return Err(PluginError::InvalidConfig("private indexed content extraction is not supported".into())); }
+        if let Some(v) = value.get("maxInputBytes") {
+            c.max_input_bytes = bounded(v, 1, HARD_MAX_INPUT_BYTES, "maxInputBytes")?;
+        }
+        if let Some(v) = value.get("maxArtifacts") {
+            c.max_artifacts = bounded(v, 1, HARD_MAX_ARTIFACTS, "maxArtifacts")?;
+        }
+        if let Some(v) = value.get("maxRecords") {
+            c.max_records = bounded(v, 1, HARD_MAX_RECORDS, "maxRecords")?;
+        }
+        if let Some(v) = value.get("maxTextBytes") {
+            c.max_text_bytes = bounded(v, 64, HARD_MAX_TEXT_BYTES as u64, "maxTextBytes")? as usize;
+        }
+        if let Some(v) = value.get("progressInterval") {
+            c.progress_interval = bounded(v, 1, 100_000, "progressInterval")?;
+        }
+        if value.get("includePrivateContent").and_then(Value::as_bool) == Some(true) {
+            return Err(PluginError::InvalidConfig(
+                "private indexed content extraction is not supported".into(),
+            ));
+        }
         Ok(c)
     }
 }
-fn bounded(v:&Value,min:u64,max:u64,name:&str)->Result<u64,PluginError>{ let n=v.as_u64().ok_or_else(||PluginError::InvalidConfig(format!("{name} must be an integer")))?; if !(min..=max).contains(&n){Err(PluginError::InvalidConfig(format!("{name} must be between {min} and {max}")))}else{Ok(n)}}
+fn bounded(v: &Value, min: u64, max: u64, name: &str) -> Result<u64, PluginError> {
+    let n = v
+        .as_u64()
+        .ok_or_else(|| PluginError::InvalidConfig(format!("{name} must be an integer")))?;
+    if !(min..=max).contains(&n) {
+        Err(PluginError::InvalidConfig(format!(
+            "{name} must be between {min} and {max}"
+        )))
+    } else {
+        Ok(n)
+    }
+}
 
-#[derive(Debug,Default,Clone,Serialize,PartialEq,Eq)]
-pub struct ParseStats { pub artifacts:u64,pub warnings:u64,pub records_seen:u64,pub bytes_read:u64,pub artifact_types:BTreeMap<String,u64> }
-impl ParseStats { pub fn record(&mut self,t:&str){self.artifacts+=1;*self.artifact_types.entry(t.into()).or_default()+=1;} }
+#[derive(Debug, Default, Clone, Serialize, PartialEq, Eq)]
+pub struct ParseStats {
+    pub artifacts: u64,
+    pub warnings: u64,
+    pub records_seen: u64,
+    pub bytes_read: u64,
+    pub artifact_types: BTreeMap<String, u64>,
+}
+impl ParseStats {
+    pub fn record(&mut self, t: &str) {
+        self.artifacts += 1;
+        *self.artifact_types.entry(t.into()).or_default() += 1;
+    }
+}
 
-#[derive(Debug,Error)]
+#[derive(Debug, Error)]
 pub enum PluginError {
- #[error("input was cancelled")] Cancelled,
- #[error("unsupported staged input: {0}")] UnsupportedInput(String),
- #[error("input exceeds configured byte limit ({actual} > {limit})")] InputTooLarge{actual:u64,limit:u64},
- #[error("record limit reached ({0})")] RecordLimit(u64),
- #[error("artifact limit reached ({0})")] ArtifactLimit(u64),
- #[error("invalid technique configuration: {0}")] InvalidConfig(String),
- #[error("malformed evidence: {0}")] Malformed(String),
- #[error("output byte limit reached ({0})")] OutputLimit(u64),
- #[error("I/O error: {0}")] Io(#[from]std::io::Error),
- #[error("JSON error: {0}")] Json(#[from]serde_json::Error),
- #[error("SQLite error: {0}")] Sqlite(#[from]rusqlite::Error),
+    #[error("input was cancelled")]
+    Cancelled,
+    #[error("unsupported staged input: {0}")]
+    UnsupportedInput(String),
+    #[error("input exceeds configured byte limit ({actual} > {limit})")]
+    InputTooLarge { actual: u64, limit: u64 },
+    #[error("record limit reached ({0})")]
+    RecordLimit(u64),
+    #[error("artifact limit reached ({0})")]
+    ArtifactLimit(u64),
+    #[error("invalid technique configuration: {0}")]
+    InvalidConfig(String),
+    #[error("malformed evidence: {0}")]
+    Malformed(String),
+    #[error("output byte limit reached ({0})")]
+    OutputLimit(u64),
+    #[error("I/O error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("JSON error: {0}")]
+    Json(#[from] serde_json::Error),
+    #[error("SQLite error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
 }
 impl PluginError {
- pub fn code(&self)->&'static str { match self { Self::Cancelled=>"CANCELLED",Self::UnsupportedInput(_)=>"UNSUPPORTED_INPUT",Self::InputTooLarge{..}=>"INPUT_TOO_LARGE",Self::RecordLimit(_)=>"RECORD_LIMIT",Self::ArtifactLimit(_)=>"ARTIFACT_LIMIT",Self::InvalidConfig(_)=>"INVALID_CONFIG",Self::Malformed(_)=>"MALFORMED_EVIDENCE",Self::OutputLimit(_)=>"OUTPUT_LIMIT",Self::Io(_)=>"IO_ERROR",Self::Json(_)=>"JSON_ERROR",Self::Sqlite(_)=>"SQLITE_ERROR" } }
- pub fn recoverable(&self)->bool{!matches!(self,Self::InvalidConfig(_))}
+    pub fn code(&self) -> &'static str {
+        match self {
+            Self::Cancelled => "CANCELLED",
+            Self::UnsupportedInput(_) => "UNSUPPORTED_INPUT",
+            Self::InputTooLarge { .. } => "INPUT_TOO_LARGE",
+            Self::RecordLimit(_) => "RECORD_LIMIT",
+            Self::ArtifactLimit(_) => "ARTIFACT_LIMIT",
+            Self::InvalidConfig(_) => "INVALID_CONFIG",
+            Self::Malformed(_) => "MALFORMED_EVIDENCE",
+            Self::OutputLimit(_) => "OUTPUT_LIMIT",
+            Self::Io(_) => "IO_ERROR",
+            Self::Json(_) => "JSON_ERROR",
+            Self::Sqlite(_) => "SQLITE_ERROR",
+        }
+    }
+    pub fn recoverable(&self) -> bool {
+        !matches!(self, Self::InvalidConfig(_))
+    }
 }
-pub fn source_name(input:&InputMessage)->String{input.metadata.get("source_path").or_else(||input.metadata.get("sourcePath")).and_then(Value::as_str).map(|v|v.replace('\\',"/")).unwrap_or_else(||input.staged_path.display().to_string())}
-pub fn provenance(input:&InputMessage,format:&str,locator:impl Into<String>)->Provenance{Provenance{source:source_name(input),source_object_id:input.object_id.clone(),parser:PLUGIN_ID.into(),parser_version:PLUGIN_VERSION.into(),format:format.into(),locator:locator.into(),schema_version:SCHEMA_VERSION.into()}}
+pub fn source_name(input: &InputMessage) -> String {
+    input
+        .metadata
+        .get("source_path")
+        .or_else(|| input.metadata.get("sourcePath"))
+        .and_then(Value::as_str)
+        .map(|v| v.replace('\\', "/"))
+        .unwrap_or_else(|| input.staged_path.display().to_string())
+}
+pub fn provenance(input: &InputMessage, format: &str, locator: impl Into<String>) -> Provenance {
+    Provenance {
+        source: source_name(input),
+        source_object_id: input.object_id.clone(),
+        parser: PLUGIN_ID.into(),
+        parser_version: PLUGIN_VERSION.into(),
+        format: format.into(),
+        locator: locator.into(),
+        schema_version: SCHEMA_VERSION.into(),
+    }
+}

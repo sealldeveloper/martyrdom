@@ -63,7 +63,9 @@ fn full_bootstrap_scales_with_file_batch_history() {
                     .prepare("INSERT INTO jobs(id,case_id,data_source_id,status,phase,created_at) VALUES(?,'case','source','completed','completed',?)")
                     .unwrap();
                 for i in 0..count {
-                    insert.execute(params![format!("job-{i:06}"), TIME]).unwrap();
+                    insert
+                        .execute(params![format!("job-{i:06}"), TIME])
+                        .unwrap();
                 }
             }
             transaction.commit().unwrap();
@@ -73,19 +75,37 @@ fn full_bootstrap_scales_with_file_batch_history() {
             let state = AppState::bootstrap(config.clone()).unwrap();
             let elapsed = started.elapsed();
             assert_eq!(state.control.list_cases().unwrap().len(), 1);
-            assert_eq!(state.control.list_jobs("case").unwrap().len(), count.min(500));
-            println!("bootstrap_baseline jobs={count} iteration={iteration} elapsed_ms={:.3}", elapsed.as_secs_f64() * 1_000.0);
+            assert_eq!(
+                state.control.list_jobs("case").unwrap().len(),
+                count.min(500)
+            );
+            println!(
+                "bootstrap_baseline jobs={count} iteration={iteration} elapsed_ms={:.3}",
+                elapsed.as_secs_f64() * 1_000.0
+            );
             if count == 500 && iteration == 1 {
                 let jobs = state.control.list_jobs("case").unwrap();
                 let started = Instant::now();
                 for job in &jobs {
-                    assert!(state.analytics.outbox_latest_receipt(&job.id).unwrap().is_none());
+                    assert!(
+                        state
+                            .analytics
+                            .outbox_latest_receipt(&job.id)
+                            .unwrap()
+                            .is_none()
+                    );
                 }
-                println!("startup_component latest_duckdb_ms={:.3}", started.elapsed().as_secs_f64() * 1_000.0);
+                println!(
+                    "startup_component latest_duckdb_ms={:.3}",
+                    started.elapsed().as_secs_f64() * 1_000.0
+                );
                 let ids: Vec<_> = jobs.iter().map(|job| job.id.as_str()).collect();
                 let started = Instant::now();
                 let latest = state.analytics.outbox_latest_receipts(&ids).unwrap();
-                println!("startup_component reused_latest_duckdb_ms={:.3}", started.elapsed().as_secs_f64() * 1_000.0);
+                println!(
+                    "startup_component reused_latest_duckdb_ms={:.3}",
+                    started.elapsed().as_secs_f64() * 1_000.0
+                );
                 assert_eq!(latest.len(), jobs.len());
                 assert!(latest.iter().all(Option::is_none));
                 let outbox_control = martyrdom_outbox::ControlStore::new(&config.control_db);
@@ -93,26 +113,46 @@ fn full_bootstrap_scales_with_file_batch_history() {
                 for job in &jobs {
                     assert!(outbox_control.checkpoint(&job.id).unwrap().is_none());
                 }
-                println!("startup_component checkpoint_sqlite_ms={:.3}", started.elapsed().as_secs_f64() * 1_000.0);
+                println!(
+                    "startup_component checkpoint_sqlite_ms={:.3}",
+                    started.elapsed().as_secs_f64() * 1_000.0
+                );
                 let coordinator = CommitCoordinator::new(
                     Arc::new(OutboxAnalyticsAdapter::new(state.analytics.clone())),
                     outbox_control,
                 );
                 let started = Instant::now();
                 for job in &jobs {
-                    assert_eq!(coordinator.inspect_run(&job.id).unwrap().consistency, RunConsistency::Empty);
+                    assert_eq!(
+                        coordinator.inspect_run(&job.id).unwrap().consistency,
+                        RunConsistency::Empty
+                    );
                 }
-                println!("startup_component inspect_runs_ms={:.3}", started.elapsed().as_secs_f64() * 1_000.0);
+                println!(
+                    "startup_component inspect_runs_ms={:.3}",
+                    started.elapsed().as_secs_f64() * 1_000.0
+                );
                 let started = Instant::now();
                 for (job, receipt) in jobs.iter().zip(latest) {
-                    assert_eq!(coordinator.inspect_run_with_latest(&job.id, receipt).unwrap().consistency, RunConsistency::Empty);
+                    assert_eq!(
+                        coordinator
+                            .inspect_run_with_latest(&job.id, receipt)
+                            .unwrap()
+                            .consistency,
+                        RunConsistency::Empty
+                    );
                 }
-                println!("startup_component inspect_with_reused_latest_ms={:.3}", started.elapsed().as_secs_f64() * 1_000.0);
+                println!(
+                    "startup_component inspect_with_reused_latest_ms={:.3}",
+                    started.elapsed().as_secs_f64() * 1_000.0
+                );
             }
             drop(state);
         }
         let connection = rusqlite::Connection::open(&config.control_db).unwrap();
-        let persisted: i64 = connection.query_row("SELECT COUNT(*) FROM jobs", [], |row| row.get(0)).unwrap();
+        let persisted: i64 = connection
+            .query_row("SELECT COUNT(*) FROM jobs", [], |row| row.get(0))
+            .unwrap();
         assert_eq!(persisted, count as i64);
     }
 }

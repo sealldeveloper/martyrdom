@@ -89,8 +89,8 @@ pub fn parse_input(
     check_cancelled(&cancelled)?;
 
     let declared_size = metadata_u64(&input.metadata, &["size", "declared_size", "declaredSize"]);
-    let partial_input = materialized_size.is_none()
-        && declared_size.is_some_and(|size| size > staged_size);
+    let partial_input =
+        materialized_size.is_none() && declared_size.is_some_and(|size| size > staged_size);
     let mut stats = ParseStats {
         bytes_read,
         ..ParseStats::default()
@@ -127,10 +127,19 @@ pub fn parse_input(
         Value::Number(Number::from(detection.confidence_score)),
     );
     attributes.insert("method".into(), Value::String(detection.method.into()));
-    attributes.insert("file_size".into(), Value::Number(Number::from(logical_size)));
+    attributes.insert(
+        "file_size".into(),
+        Value::Number(Number::from(logical_size)),
+    );
     if materialized_size.is_some() {
-        attributes.insert("materialization_kind".into(), Value::String("prefix".into()));
-        attributes.insert("staged_size".into(), Value::Number(Number::from(staged_size)));
+        attributes.insert(
+            "materialization_kind".into(),
+            Value::String("prefix".into()),
+        );
+        attributes.insert(
+            "staged_size".into(),
+            Value::Number(Number::from(staged_size)),
+        );
     }
     attributes.insert(
         "bytes_examined".into(),
@@ -192,7 +201,7 @@ pub fn parse_input(
         sensitivity: "normal".into(),
     };
     sink.artifact(artifact)?;
-    stats.record_type(&detection.mime_type);
+    stats.record_type(detection.mime_type);
     sink.progress(
         bytes_read,
         Some(staged_size.min(config.max_read_bytes as u64)),
@@ -212,45 +221,65 @@ fn read_prefix(
     let limit = config
         .max_read_bytes
         .min(usize::try_from(staged_size).unwrap_or(usize::MAX));
-    let mut output = Vec::with_capacity(limit);
+    let mut output = vec![0_u8; limit];
+    let mut used = 0;
     let mut file = File::open(path)?;
     if intentional_prefix && file.metadata()?.len() != staged_size {
         return Err(PluginError::Protocol(
             "materialized prefix changed size before reading".into(),
         ));
     }
-    let mut buffer = vec![0_u8; config.read_chunk_bytes.min(limit.max(1))];
     let mut next_progress = config.progress_interval_bytes;
-    while output.len() < limit {
+    while used < limit {
         check_cancelled(cancelled)?;
-        let remaining = limit - output.len();
-        let read_size = remaining.min(buffer.len());
-        let count = match file.read(&mut buffer[..read_size]) {
+        let remaining = limit - used;
+        let read_size = remaining.min(config.read_chunk_bytes);
+        let count = match file.read(&mut output[used..used + read_size]) {
             Ok(0) => break,
             Ok(count) => count,
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
             Err(error) => return Err(PluginError::Io(error)),
         };
-        output.extend_from_slice(&buffer[..count]);
+        used += count;
         // A marked input is silent until its staged bytes have been checked.
-        if !intentional_prefix && output.len() >= next_progress {
+        if !intentional_prefix && used >= next_progress {
             sink.progress(
-                output.len() as u64,
+                used as u64,
                 Some(staged_size.min(config.max_read_bytes as u64)),
                 "Reading bounded signature window",
             )?;
             next_progress = next_progress.saturating_add(config.progress_interval_bytes);
         }
     }
-    let bytes_read = output.len() as u64;
-    if intentional_prefix
-        && (bytes_read != limit as u64 || file.metadata()?.len() != staged_size)
-    {
+    output.truncate(used);
+    let bytes_read = used as u64;
+    if intentional_prefix && (bytes_read != limit as u64 || file.metadata()?.len() != staged_size) {
         return Err(PluginError::Protocol(
             "materialized prefix changed size while reading".into(),
         ));
     }
     Ok((output, bytes_read))
+}
+
+#[test]
+fn short_read_excludes_unfilled_prefix_bytes() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("short.bin");
+    let config = ParseConfig::from_json(&serde_json::json!({
+        "readChunkBytes": 512, "progressIntervalBytes": 512
+    })).unwrap();
+    for len in [0, 1, 511, 512, 513, 1023, 1024] {
+        let bytes = vec![0x53; len];
+        std::fs::write(&path, &bytes).unwrap();
+        let mut sink = CollectingSink::default();
+        // Simulate a file shortened after the initial metadata lookup.
+        let (prefix, count) = read_prefix(
+            &path, 2048, &config, &AtomicBool::new(false), &mut sink, false,
+        ).unwrap();
+        assert_eq!(prefix, bytes);
+        assert_eq!(count, len as u64);
+        assert_eq!(sink.progress_messages.len(), len / 512);
+    }
 }
 
 fn materialized_logical_size(
@@ -261,9 +290,8 @@ fn materialized_logical_size(
     let Some(marker) = metadata.get("materialization") else {
         return Ok(None);
     };
-    let invalid = |message: &str| {
-        PluginError::Protocol(format!("metadata.materialization: {message}"))
-    };
+    let invalid =
+        |message: &str| PluginError::Protocol(format!("metadata.materialization: {message}"));
     let marker = marker
         .as_object()
         .ok_or_else(|| invalid("must be an object"))?;
@@ -272,7 +300,9 @@ fn materialized_logical_size(
             .keys()
             .any(|key| !matches!(key.as_str(), "kind" | "offset" | "length" | "logical_size"))
     {
-        return Err(invalid("requires exactly kind, offset, length, and logical_size"));
+        return Err(invalid(
+            "requires exactly kind, offset, length, and logical_size",
+        ));
     }
     if marker.get("kind").and_then(Value::as_str) != Some("prefix") {
         return Err(invalid("kind must be prefix"));
@@ -298,14 +328,14 @@ fn materialized_logical_size(
         return Err(invalid("length must not exceed logical_size"));
     }
     if length < logical_size.min(config.max_read_bytes as u64) {
-        return Err(invalid("prefix does not fill the configured identification window"));
+        return Err(invalid(
+            "prefix does not fill the configured identification window",
+        ));
     }
     // Preserve legacy numeric-string size metadata, but never accept a
     // contradictory or malformed declared size on an intentional prefix.
     for key in ["size", "declared_size", "declaredSize"] {
-        if metadata.contains_key(key)
-            && metadata_u64(metadata, &[key]) != Some(logical_size)
-        {
+        if metadata.contains_key(key) && metadata_u64(metadata, &[key]) != Some(logical_size) {
             return Err(invalid("declared size must equal logical_size"));
         }
     }

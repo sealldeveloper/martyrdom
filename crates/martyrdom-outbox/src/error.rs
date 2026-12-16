@@ -17,9 +17,17 @@ pub enum OutboxError {
     #[error("receipt digest mismatch for run {run_id} sequence {sequence}")]
     ReceiptDigestMismatch { run_id: String, sequence: u64 },
     #[error("{name} exceeds the maximum encoded size of {maximum} bytes (received {actual})")]
-    PayloadTooLarge { name: String, maximum: usize, actual: usize },
+    PayloadTooLarge {
+        name: String,
+        maximum: usize,
+        actual: usize,
+    },
     #[error("{name} exceeds the maximum limit of {maximum} (received {actual})")]
-    LimitExceeded { name: &'static str, maximum: usize, actual: usize },
+    LimitExceeded {
+        name: &'static str,
+        maximum: usize,
+        actual: usize,
+    },
     #[error("batch sequence gap: expected {expected}, received {actual}")]
     SequenceGap { expected: u64, actual: u64 },
     #[error(

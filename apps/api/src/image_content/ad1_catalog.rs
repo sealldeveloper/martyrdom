@@ -40,10 +40,11 @@ fn identity(path: &Path) -> AppResult<String> {
 // Only tolerate that field changing between indexing and opening. The
 // in-flight read still checks the full stamp, including the current device.
 fn matches_source(saved: &str, current: &str) -> bool {
-    if saved == current { return true; }
+    if saved == current {
+        return true;
+    }
     #[cfg(unix)]
-    if let (Some((device, old)), Some((_, new))) =
-        (saved.split_once(':'), current.split_once(':'))
+    if let (Some((device, old)), Some((_, new))) = (saved.split_once(':'), current.split_once(':'))
     {
         return device.parse::<u64>().is_ok() && old == new;
     }
@@ -153,14 +154,22 @@ impl Member {
             WHERE obj_id=? AND size=? AND type=0 AND meta_type=1 AND dir_type=5
             AND meta_flags=1 AND dir_flags=1 AND case_id=? AND source_id=?",
                 params![id, sql_int(size)?, source.case_id, source.id],
-                |r| Ok((r.get::<_, i64>(0)?, r.get::<_, String>(1)?, r.get::<_, String>(2)?)),
+                |r| {
+                    Ok((
+                        r.get::<_, i64>(0)?,
+                        r.get::<_, String>(1)?,
+                        r.get::<_, String>(2)?,
+                    ))
+                },
             )
             .optional()?
             .ok_or_else(|| AppError::Conflict("AD1 source or catalog entry mismatch".into()))?;
         let entry_offset = u64::try_from(entry_offset)
             .map_err(|_| AppError::Conflict("Negative AD1 entry offset".into()))?;
         if !matches_source(&saved, &stamp) {
-            return Err(AppError::Conflict("AD1 source changed since indexing".into()));
+            return Err(AppError::Conflict(
+                "AD1 source changed since indexing".into(),
+            ));
         }
         let entry = crate::ad1::entry_at(&image, entry_offset).map_err(AppError::Unavailable)?;
         if entry.directory || entry.size != size || entry.path != name {

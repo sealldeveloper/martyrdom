@@ -153,12 +153,9 @@ pub fn parse_legacy_group(
         if stats.artifacts >= config.max_artifacts {
             return Err(PluginError::ArtifactLimit(config.max_artifacts));
         }
-        let Some(entry) = read_entry_bytes(
-            &record,
-            &group,
-            &mut blocks,
-            config.max_metadata_bytes,
-        )? else {
+        let Some(entry) =
+            read_entry_bytes(&record, &group, &mut blocks, config.max_metadata_bytes)?
+        else {
             skipped += 1;
             continue;
         };
@@ -172,7 +169,8 @@ pub fn parse_legacy_group(
             &group,
             &mut blocks,
             sink,
-        )? else {
+        )?
+        else {
             skipped += 1;
             continue;
         };
@@ -310,7 +308,9 @@ fn parse_entry(
     );
     attributes.insert(
         "entry_metadata_location_copy_matches".into(),
-        Value::Bool(metadata_location_copy == 0 || metadata_location_copy == record.metadata_location),
+        Value::Bool(
+            metadata_location_copy == 0 || metadata_location_copy == record.metadata_location,
+        ),
     );
     attributes.insert("fetch_count".into(), json!(fetch_count));
     attributes.insert(
@@ -327,7 +327,10 @@ fn parse_entry(
     );
     attributes.insert("response_body_size".into(), json!(data_size));
     attributes.insert("metadata_size".into(), json!(metadata_size));
-    attributes.insert("metadata_storage".into(), Value::String(entry.storage.into()));
+    attributes.insert(
+        "metadata_storage".into(),
+        Value::String(entry.storage.into()),
+    );
     attributes.insert("payload_bytes_emitted".into(), Value::Bool(false));
     add_safe_key_attributes(&mut attributes, key);
 
@@ -466,8 +469,14 @@ fn parse_entry(
         });
     }
     attributes.insert("cache_map_data_size".into(), json!(map_header.data_size));
-    attributes.insert("cache_map_record_count".into(), json!(map_header.record_count));
-    attributes.insert("metadata_allocated_length".into(), json!(entry.allocated_length));
+    attributes.insert(
+        "cache_map_record_count".into(),
+        json!(map_header.record_count),
+    );
+    attributes.insert(
+        "metadata_allocated_length".into(),
+        json!(entry.allocated_length),
+    );
     let timestamp = normalized_last_fetched
         .or(normalized_last_modified)
         .or(http_timestamp);
@@ -676,11 +685,7 @@ fn read_entry_bytes(
     }))
 }
 
-fn block_range_valid(
-    block: &mut OpenBlock,
-    start: u32,
-    count: u8,
-) -> Result<bool, PluginError> {
+fn block_range_valid(block: &mut OpenBlock, start: u32, count: u8) -> Result<bool, PluginError> {
     if count == 0 || count > 4 || start >= BLOCK_BITMAP_SIZE as u32 * 8 {
         return Ok(false);
     }
@@ -774,7 +779,10 @@ fn parse_map(
     ))
 }
 
-fn validate_group(input: &InputMessage, config: ParseConfig) -> Result<ValidatedGroup, PluginError> {
+fn validate_group(
+    input: &InputMessage,
+    config: ParseConfig,
+) -> Result<ValidatedGroup, PluginError> {
     let value = input
         .metadata
         .get("cacheGroup")
@@ -818,7 +826,8 @@ fn validate_group(input: &InputMessage, config: ParseConfig) -> Result<Validated
         if member.staged_path != staged_root.join(&member.relative_path) {
             return Err(PluginError::Protocol(format!(
                 "legacy cache member {} does not match controlled relative path {}",
-                member.staged_path.display(), member.relative_path
+                member.staged_path.display(),
+                member.relative_path
             )));
         }
         if !declared.insert(member.staged_path.clone()) {
@@ -834,12 +843,13 @@ fn validate_group(input: &InputMessage, config: ParseConfig) -> Result<Validated
                 member.staged_path.display()
             )));
         }
-        total_bytes = total_bytes
-            .checked_add(member.size)
-            .ok_or_else(|| PluginError::InputTooLarge {
-                actual: u64::MAX,
-                limit: config.max_input_bytes,
-            })?;
+        total_bytes =
+            total_bytes
+                .checked_add(member.size)
+                .ok_or_else(|| PluginError::InputTooLarge {
+                    actual: u64::MAX,
+                    limit: config.max_input_bytes,
+                })?;
         if total_bytes > config.max_input_bytes {
             return Err(PluginError::InputTooLarge {
                 actual: total_bytes,
@@ -903,8 +913,7 @@ fn validate_group(input: &InputMessage, config: ParseConfig) -> Result<Validated
     let map = map.ok_or_else(|| PluginError::Protocol("legacy cache map is absent".into()))?;
     if blocks.len() != 3 || !(1..=3).all(|index| blocks.contains_key(&index)) {
         return Err(PluginError::Protocol(
-            "legacy cache group requires exactly _CACHE_001_, _CACHE_002_, and _CACHE_003_"
-                .into(),
+            "legacy cache group requires exactly _CACHE_001_, _CACHE_002_, and _CACHE_003_".into(),
         ));
     }
     Ok(ValidatedGroup {

@@ -12,18 +12,27 @@ fn manifest_is_exact_and_does_not_select_max_or_generic_j_streams() {
 
     let selectors = manifest["selectors"].as_array().unwrap();
     assert_eq!(selectors.len(), 3);
-    assert!(selectors.iter().all(|selector| selector["caseSensitive"] == false));
-    assert!(selectors.iter().all(|selector| selector["sourceRootOnly"].is_null()));
+    assert!(
+        selectors
+            .iter()
+            .all(|selector| selector["caseSensitive"] == false)
+    );
+    assert!(
+        selectors
+            .iter()
+            .all(|selector| selector["sourceRootOnly"].is_null())
+    );
     assert!(selectors.iter().all(|selector| {
         let encoded = selector.to_string();
         encoded.contains("$J") && !encoded.contains("$Max") && !encoded.contains("slack")
     }));
+    assert!(
+        selectors
+            .iter()
+            .any(|selector| { selector["pathSuffix"] == "/$Extend/$UsnJrnl:$J" })
+    );
     assert!(selectors.iter().any(|selector| {
-        selector["pathSuffix"] == "/$Extend/$UsnJrnl:$J"
-    }));
-    assert!(selectors.iter().any(|selector| {
-        selector["basename"] == "$J"
-            && selector["pathContains"] == "/$Extend/$UsnJrnl/"
+        selector["basename"] == "$J" && selector["pathContains"] == "/$Extend/$UsnJrnl/"
     }));
 }
 

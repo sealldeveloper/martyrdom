@@ -1,7 +1,10 @@
 use std::{
     fs::File,
     io::Read,
-    sync::{Arc, atomic::{AtomicBool, Ordering}},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use serde::Serialize;
@@ -143,12 +146,13 @@ pub fn parse_input(
         if read == 0 {
             break;
         }
-        let next_size = (bytes.len() as u64)
-            .checked_add(read as u64)
-            .ok_or(PluginError::InputTooLarge {
-                actual: u64::MAX,
-                limit: config.max_input_bytes,
-            })?;
+        let next_size =
+            (bytes.len() as u64)
+                .checked_add(read as u64)
+                .ok_or(PluginError::InputTooLarge {
+                    actual: u64::MAX,
+                    limit: config.max_input_bytes,
+                })?;
         if next_size > config.max_input_bytes {
             return Err(PluginError::InputTooLarge {
                 actual: next_size,
@@ -352,9 +356,8 @@ fn decode_container(
 
     check_cancelled(cancelled)?;
     let payload = &bytes[payload_offset..];
-    let decoded = xpress_huffman::decompress(payload, decompressed_size as usize).map_err(|error| {
-        PluginError::Compression(error.to_string())
-    });
+    let decoded = xpress_huffman::decompress(payload, decompressed_size as usize)
+        .map_err(|error| PluginError::Compression(error.to_string()));
     let decoded = match decoded {
         Ok(decoded) => decoded,
         Err(error) => {
@@ -517,7 +520,10 @@ fn parse_scca(
         let raw = u64_at(data, offset, "last run time")?;
         let utc = filetime_to_rfc3339(raw);
         if let Some(candidate) = utc.as_ref() {
-            if most_recent_timestamp.as_ref().is_none_or(|current| candidate > current) {
+            if most_recent_timestamp
+                .as_ref()
+                .is_none_or(|current| candidate > current)
+            {
                 most_recent_timestamp = Some(candidate.clone());
             }
         } else if raw != 0 {
@@ -531,7 +537,10 @@ fn parse_scca(
         let timestamp_provenance = coordinates.location(offset, 8);
         let mut canonical = Map::new();
         canonical.insert("raw".into(), Value::String(raw.to_string()));
-        canonical.insert("sourceField".into(), Value::String(format!("file_information.last_run_times[{slot}]")));
+        canonical.insert(
+            "sourceField".into(),
+            Value::String(format!("file_information.last_run_times[{slot}]")),
+        );
         canonical.insert("epoch".into(), Value::String("windows-filetime".into()));
         canonical.insert("unit".into(), Value::String("100ns".into()));
         canonical.insert("precision".into(), Value::String("100ns".into()));
@@ -606,13 +615,18 @@ fn parse_scca(
     for index in 0..volume_count {
         check_cancelled(cancelled)?;
         let record_offset = volume_information_offset + index * volume_record_size;
-        let relative_device_offset = u32_at(data, record_offset, "volume device path offset")? as usize;
-        let device_characters = u32_at(data, record_offset + 4, "volume device path characters")? as usize;
+        let relative_device_offset =
+            u32_at(data, record_offset, "volume device path offset")? as usize;
+        let device_characters =
+            u32_at(data, record_offset + 4, "volume device path characters")? as usize;
         let creation_raw = u64_at(data, record_offset + 8, "volume creation time")?;
         let serial = u32_at(data, record_offset + 16, "volume serial number")?;
-        let file_references_offset = u32_at(data, record_offset + 20, "file references offset")? as usize;
-        let file_references_size = u32_at(data, record_offset + 24, "file references size")? as usize;
-        let relative_directory_offset = u32_at(data, record_offset + 28, "directory strings offset")? as usize;
+        let file_references_offset =
+            u32_at(data, record_offset + 20, "file references offset")? as usize;
+        let file_references_size =
+            u32_at(data, record_offset + 24, "file references size")? as usize;
+        let relative_directory_offset =
+            u32_at(data, record_offset + 28, "directory strings offset")? as usize;
         let directory_count = u32_at(data, record_offset + 32, "directory strings count")? as usize;
 
         let device_bytes = device_characters
@@ -688,7 +702,10 @@ fn parse_scca(
         }
         let mut canonical_creation = Map::new();
         canonical_creation.insert("raw".into(), Value::String(creation_raw.to_string()));
-        canonical_creation.insert("sourceField".into(), Value::String(format!("volumes[{index}].creation_time")));
+        canonical_creation.insert(
+            "sourceField".into(),
+            Value::String(format!("volumes[{index}].creation_time")),
+        );
         canonical_creation.insert("epoch".into(), Value::String("windows-filetime".into()));
         canonical_creation.insert("unit".into(), Value::String("100ns".into()));
         canonical_creation.insert("precision".into(), Value::String("100ns".into()));
@@ -696,8 +713,14 @@ fn parse_scca(
         if let Some(normalized) = creation_utc.as_ref() {
             canonical_creation.insert("normalizedUtc".into(), Value::String(normalized.clone()));
         }
-        canonical_creation.insert("provenance".into(), json!(coordinates.location(record_offset + 8, 8)));
-        timestamps.insert(format!("volume_{index}_creation"), Value::Object(canonical_creation));
+        canonical_creation.insert(
+            "provenance".into(),
+            json!(coordinates.location(record_offset + 8, 8)),
+        );
+        timestamps.insert(
+            format!("volume_{index}_creation"),
+            Value::Object(canonical_creation),
+        );
         volumes.push(json!({
             "index":index,
             "devicePath":device_path,
@@ -733,10 +756,16 @@ fn parse_scca(
     let mut field_provenance = Map::new();
     field_provenance.insert("formatVersion".into(), json!(coordinates.location(0, 4)));
     field_provenance.insert("signature".into(), json!(coordinates.location(4, 4)));
-    field_provenance.insert("declaredFileSize".into(), json!(coordinates.location(12, 4)));
+    field_provenance.insert(
+        "declaredFileSize".into(),
+        json!(coordinates.location(12, 4)),
+    );
     field_provenance.insert("executableName".into(), json!(coordinates.location(16, 60)));
     field_provenance.insert("prefetchHash".into(), json!(coordinates.location(76, 4)));
-    field_provenance.insert("runCount".into(), json!(coordinates.location(run_count_offset, 4)));
+    field_provenance.insert(
+        "runCount".into(),
+        json!(coordinates.location(run_count_offset, 4)),
+    );
     field_provenance.insert(
         "filenameStringsSection".into(),
         json!(coordinates.location(filename_strings_offset, filename_strings_size)),
@@ -931,12 +960,16 @@ fn checked_subrange<'a>(
 
 fn u32_at(data: &[u8], offset: usize, label: &str) -> Result<u32, PluginError> {
     let bytes = checked_range(data, offset, 4, label)?;
-    Ok(u32::from_le_bytes(bytes.try_into().expect("checked four-byte range")))
+    Ok(u32::from_le_bytes(
+        bytes.try_into().expect("checked four-byte range"),
+    ))
 }
 
 fn u64_at(data: &[u8], offset: usize, label: &str) -> Result<u64, PluginError> {
     let bytes = checked_range(data, offset, 8, label)?;
-    Ok(u64::from_le_bytes(bytes.try_into().expect("checked eight-byte range")))
+    Ok(u64::from_le_bytes(
+        bytes.try_into().expect("checked eight-byte range"),
+    ))
 }
 
 fn check_cancelled(cancelled: &AtomicBool) -> Result<(), PluginError> {

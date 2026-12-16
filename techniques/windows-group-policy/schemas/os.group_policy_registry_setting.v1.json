@@ -1,0 +1,12 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "$id":"https://martyrdom.local/schemas/os.group_policy_registry_setting.v1.json",
+  "type":"object","additionalProperties":false,
+  "required":["type","category","attributes","provenance","sensitivity"],
+  "properties":{
+    "type":{"const":"os.group_policy_registry_setting"},"category":{"const":"system"},"sensitivity":{"const":"private"},
+    "attributes":{"type":"object","required":["key","value_name","operation","registry_type","registry_type_code","data_size_bytes","data","data_sha256"],"properties":{"policy_guid":{"type":"string"},"scope":{"enum":["machine","user"]},"key":{"type":"string"},"value_name":{"type":"string"},"operation":{"enum":["set","delete_value","delete_all_values","delete_keys","secure_key"]},"registry_type":{"type":"string"},"registry_type_code":{"type":"integer","minimum":0},"data_size_bytes":{"type":"integer","minimum":0},"data":{},"data_sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"}}},
+    "provenance":{"$ref":"#/$defs/provenance"}
+  },
+  "$defs":{"provenance":{"type":"object","required":["source","parser","parserVersion","format","locator","schemaVersion","byteOffset","byteLength"],"properties":{"source":{"type":"string"},"sourceObjectId":{},"parser":{"const":"org.martyrdom.windows.group-policy"},"parserVersion":{"type":"string"},"format":{"const":"group-policy-registry-pol-v1"},"locator":{"type":"string"},"schemaVersion":{"const":"os.group_policy_registry_setting/v1"},"byteOffset":{"type":"integer","minimum":0},"byteLength":{"type":"integer","minimum":1}}}}
+}

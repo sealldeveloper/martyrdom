@@ -13,12 +13,13 @@ use sha1::{Digest, Sha1};
 use crate::{
     ArtifactSink,
     model::{
-        HARD_MAX_ARTIFACTS, HARD_MAX_ELEMENT_PAIRS, HARD_MAX_KEY_BYTES, Artifact, InputMessage,
+        Artifact, HARD_MAX_ARTIFACTS, HARD_MAX_ELEMENT_PAIRS, HARD_MAX_KEY_BYTES, InputMessage,
         ParseConfig, ParseStats, PluginError, RelatedProvenance,
     },
     util::{
         add_safe_key_attributes, add_timestamp, cache_artifact, check_cancelled,
-        parse_http_metadata, provenance, source_basename, source_name, unix_seconds_to_utc, warning,
+        parse_http_metadata, provenance, source_basename, source_name, unix_seconds_to_utc,
+        warning,
     },
 };
 
@@ -513,7 +514,10 @@ fn parse_cache2_member(
         attributes.insert("index_dirty".into(), json!(index_header.dirty != 0));
         attributes.insert("index_kib_written".into(), json!(index_header.kib_written));
         attributes.insert("index_encrypted".into(), json!(index_header.encrypted != 0));
-        attributes.insert("index_hash".into(), Value::String(index_record.hash.clone()));
+        attributes.insert(
+            "index_hash".into(),
+            Value::String(index_record.hash.clone()),
+        );
         attributes.insert("index_fetch_count".into(), json!(index_record.fetch_count));
         attributes.insert("fetch_count".into(), json!(index_record.fetch_count));
         attributes.insert("index_frecency".into(), json!(index_record.frecency));
@@ -522,7 +526,10 @@ fn parse_cache2_member(
             "index_origin_attributes_hash".into(),
             Value::String(index_record.origin_attributes_hash.to_string()),
         );
-        attributes.insert("index_content_type".into(), json!(index_record.content_type));
+        attributes.insert(
+            "index_content_type".into(),
+            json!(index_record.content_type),
+        );
         attributes.insert("index_flags".into(), json!(index_record.flags));
         attributes.insert(
             "index_file_size_kib".into(),
@@ -623,7 +630,10 @@ fn parse_cache2_member(
     })
 }
 
-fn validate_group(input: &InputMessage, config: ParseConfig) -> Result<ValidatedGroup, PluginError> {
+fn validate_group(
+    input: &InputMessage,
+    config: ParseConfig,
+) -> Result<ValidatedGroup, PluginError> {
     let value = input
         .metadata
         .get("cacheGroup")
@@ -690,12 +700,13 @@ fn validate_group(input: &InputMessage, config: ParseConfig) -> Result<Validated
                 metadata.len()
             )));
         }
-        total_bytes = total_bytes
-            .checked_add(member.size)
-            .ok_or_else(|| PluginError::InputTooLarge {
-                actual: u64::MAX,
-                limit: config.max_input_bytes,
-            })?;
+        total_bytes =
+            total_bytes
+                .checked_add(member.size)
+                .ok_or_else(|| PluginError::InputTooLarge {
+                    actual: u64::MAX,
+                    limit: config.max_input_bytes,
+                })?;
         if total_bytes > config.max_input_bytes {
             return Err(PluginError::InputTooLarge {
                 actual: total_bytes,
@@ -736,8 +747,7 @@ fn validate_group(input: &InputMessage, config: ParseConfig) -> Result<Validated
                     .unwrap_or_default();
                 if !is_cache2_entry_name(basename)
                     || member.staged_path.parent() != Some(staged_entries.as_path())
-                    || normalized_source
-                        != format!("{source_root}/entries/{}", basename)
+                    || normalized_source != format!("{source_root}/entries/{}", basename)
                 {
                     return Err(PluginError::Protocol(format!(
                         "cacheGroup entry {} does not match the controlled cache2/entries/<40hex> layout",
@@ -942,7 +952,10 @@ fn read_tail(file: &mut File, size: u64, amount: usize) -> Result<Vec<u8>, Plugi
 }
 
 fn check_safe_staged_path(path: &Path) -> Result<(), PluginError> {
-    if path.components().any(|component| matches!(component, std::path::Component::ParentDir)) {
+    if path
+        .components()
+        .any(|component| matches!(component, std::path::Component::ParentDir))
+    {
         return Err(PluginError::Protocol(format!(
             "cacheGroup staged path {} contains parent traversal",
             path.display()

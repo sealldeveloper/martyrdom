@@ -69,13 +69,13 @@ pub fn parse_input(
     }
     let source = source_name(input).to_ascii_lowercase();
     let basename = input_basename(input).to_ascii_lowercase();
-    let mut stats = if let Some(stats) = crate::mac_library::parse(
-        input, &source, &basename, config, cancelled, sink,
-    )? {
+    let mut stats = if let Some(stats) =
+        crate::mac_library::parse(input, &source, &basename, config, cancelled, sink)?
+    {
         stats
-    } else if let Some(stats) = crate::developer::parse(
-        input, &source, &basename, config, cancelled, sink,
-    )? {
+    } else if let Some(stats) =
+        crate::developer::parse(input, &source, &basename, config, cancelled, sink)?
+    {
         stats
     } else if basename == "registry.db"
         && (source.contains("/macports/") || source.trim_start_matches('/').split('/').count() <= 2)

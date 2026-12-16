@@ -1,0 +1,48 @@
+{
+  "analysisRequest": {
+    "techniqueIds": [
+      "org.martyrdom.browser.chromium",
+      "org.martyrdom.macos.keychain"
+    ],
+    "chromiumDecryptSecrets": true,
+    "chromiumPlatform": "macos",
+    "chromiumUseRecoveredKeychainSecret": true,
+    "analysisSecrets": [
+      {
+        "techniqueId": "org.martyrdom.macos.keychain",
+        "slot": "password",
+        "kind": "password",
+        "value": "fixture-password"
+      }
+    ]
+  },
+  "files": {
+    "Users/Alice/Library/Application Support/Google/Chrome/Default/Login Data": {
+      "bytes": 8192,
+      "sha256": "a10e541b5943032cf468f39ff8c9d75c907ee0fd643e58395a69882509fad2fc"
+    },
+    "Users/Alice/Library/Keychains/login.keychain-db": {
+      "bytes": 912,
+      "sha256": "26d69b38a070778e7d85da63cad94808c517b704905c686b0b823c6ff344bb69"
+    }
+  },
+  "keychainUnlockPassword": "fixture-password",
+  "recoveredSafeStorageSecret": "safe-storage-secret",
+  "expectedArtifacts": [
+    {
+      "type": "os.keychain_item",
+      "account": "analyst",
+      "service": "Chrome Safe Storage",
+      "secret": "safe-storage-secret",
+      "decryptionState": "decrypted"
+    },
+    {
+      "type": "web.login",
+      "originUrl": "https://handoff.example.invalid",
+      "username": "alice-handoff",
+      "password": "MACOS-KEYCHAIN-HANDOFF-CANARY",
+      "decryptionMethod": "macos_safe_storage_aes128_cbc",
+      "decryptionAuthenticated": false
+    }
+  ]
+}

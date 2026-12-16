@@ -9,6 +9,7 @@ mod implementation {
     use libloading::Library;
     use serde::{Deserialize, Serialize};
     use serde_json::Value;
+    use zeroize::Zeroizing;
 
     use crate::{
         backend::{BackendError, OperationContext, SourceBackend},
@@ -36,12 +37,28 @@ mod implementation {
     ) -> c_int;
     type FreeFn = unsafe extern "C" fn(buffer: BridgeBuffer);
     type VersionFn = unsafe extern "C" fn() -> *const c_char;
+    type CapabilitiesFn = unsafe extern "C" fn() -> u64;
+    type ExecuteSecretFn = unsafe extern "C" fn(
+        request: *const u8,
+        request_len: usize,
+        secret: *const u8,
+        secret_len: usize,
+        is_canceled: unsafe extern "C" fn(*mut c_void) -> c_int,
+        progress: unsafe extern "C" fn(*const u8, usize, *mut c_void),
+        context: *mut c_void,
+        output: *mut BridgeBuffer,
+    ) -> c_int;
+
+    const CAPABILITY_TSK_READ_ONLY: u64 = 1 << 0;
+    const CAPABILITY_BITLOCKER_RECOVERY_PASSWORD: u64 = 1 << 1;
 
     pub struct NativeBridge {
         _library: Library,
         execute_fn: ExecuteFn,
         free_fn: FreeFn,
         tsk_version_fn: VersionFn,
+        capabilities: u64,
+        execute_secret_fn: Option<ExecuteSecretFn>,
     }
 
     #[derive(Serialize)]
@@ -108,6 +125,18 @@ mod implementation {
                     .get(b"pm_tsk_version\0")
                     .map_err(|error| missing_symbol("pm_tsk_version", error))?
             };
+            let capabilities_fn = unsafe {
+                library
+                    .get::<CapabilitiesFn>(b"pm_tsk_bridge_capabilities\0")
+                    .ok()
+                    .map(|symbol| *symbol)
+            };
+            let execute_secret_fn = unsafe {
+                library
+                    .get::<ExecuteSecretFn>(b"pm_tsk_execute_json_with_secret\0")
+                    .ok()
+                    .map(|symbol| *symbol)
+            };
             let observed = unsafe { abi_version_fn() };
             if observed != NATIVE_BRIDGE_ABI_VERSION {
                 return Err(BackendError::new(
@@ -122,7 +151,20 @@ mod implementation {
                 execute_fn,
                 free_fn,
                 tsk_version_fn,
+                capabilities: capabilities_fn
+                    .map(|function| unsafe { function() })
+                    .unwrap_or(CAPABILITY_TSK_READ_ONLY),
+                execute_secret_fn,
             })
+        }
+
+        pub fn source_available(&self) -> bool {
+            self.capabilities & CAPABILITY_TSK_READ_ONLY != 0
+        }
+
+        pub fn bitlocker_available(&self) -> bool {
+            self.capabilities & CAPABILITY_BITLOCKER_RECOVERY_PASSWORD != 0
+                && self.execute_secret_fn.is_some()
         }
 
         pub fn tsk_version(&self) -> Option<String> {
@@ -153,25 +195,62 @@ mod implementation {
                     format!("could not serialize native bridge request: {error}"),
                 )
             })?;
+            let secret = match &operation {
+                BackendOperation::UnlockBitlocker {
+                    recovery_password, ..
+                } => Some(recovery_password.expose().as_bytes()),
+                _ => None,
+            };
             let mut output = BridgeBuffer::default();
             let mut callback_context = CallbackContext { context };
-            let status = unsafe {
-                (self.execute_fn)(
-                    request.as_ptr(),
-                    request.len(),
-                    is_canceled_callback,
-                    progress_callback,
-                    (&mut callback_context as *mut CallbackContext<'_>).cast(),
-                    &mut output,
-                )
+            let status = if let Some(secret) = secret {
+                if !self.bitlocker_available() {
+                    return Err(BackendError::new(
+                        "BITLOCKER_UNAVAILABLE",
+                        "native bridge was not built with libbde recovery-password support",
+                    )
+                    .recoverable(true));
+                }
+                let execute = self.execute_secret_fn.expect("capability checked");
+                unsafe {
+                    execute(
+                        request.as_ptr(),
+                        request.len(),
+                        secret.as_ptr(),
+                        secret.len(),
+                        is_canceled_callback,
+                        progress_callback,
+                        (&mut callback_context as *mut CallbackContext<'_>).cast(),
+                        &mut output,
+                    )
+                }
+            } else {
+                unsafe {
+                    (self.execute_fn)(
+                        request.as_ptr(),
+                        request.len(),
+                        is_canceled_callback,
+                        progress_callback,
+                        (&mut callback_context as *mut CallbackContext<'_>).cast(),
+                        &mut output,
+                    )
+                }
             };
-            let bytes = if output.data.is_null() || output.len == 0 {
+            let bytes = Zeroizing::new(if output.data.is_null() || output.len == 0 {
                 Vec::new()
             } else {
                 unsafe { slice::from_raw_parts(output.data, output.len).to_vec() }
-            };
+            });
             if !output.data.is_null() {
                 unsafe { (self.free_fn)(output) };
+            }
+            if let Some(secret) = secret {
+                if bytes.windows(secret.len()).any(|window| window == secret) {
+                    return Err(BackendError::new(
+                        "NATIVE_BRIDGE_SECRET_REFLECTION",
+                        "native bridge response reflected BitLocker recovery material",
+                    ));
+                }
             }
             if bytes.is_empty() {
                 return Err(BackendError::new(
@@ -199,12 +278,20 @@ mod implementation {
                     format!("native bridge returned status {status}"),
                 ));
             }
-            response.result.ok_or_else(|| {
+            let mut result = response.result.ok_or_else(|| {
                 BackendError::new(
                     "NATIVE_BRIDGE_INVALID_RESPONSE",
                     "native bridge response contained neither result nor error",
                 )
-            })
+            })?;
+            if let BackendResult::Capabilities(capabilities) = &mut result {
+                capabilities.supports_bitlocker_recovery_password = self.bitlocker_available();
+                capabilities.bitlocker_random_access_only = true;
+                capabilities
+                    .read_only
+                    .decrypted_volume_is_never_materialized = true;
+            }
+            Ok(result)
         }
     }
 

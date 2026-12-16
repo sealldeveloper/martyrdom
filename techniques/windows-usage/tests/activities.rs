@@ -23,7 +23,9 @@ fn parses_activity_and_operation_with_exact_time_and_row_provenance() {
         companions: Vec::new(),
         metadata: Map::from_iter([(
             "source_path".into(),
-            json!("C:/Users/alice/AppData/Local/ConnectedDevicesPlatform/S-1-5-21-111-222-333-1001/ActivitiesCache.db"),
+            json!(
+                "C:/Users/alice/AppData/Local/ConnectedDevicesPlatform/S-1-5-21-111-222-333-1001/ActivitiesCache.db"
+            ),
         )]),
     };
     let mut sink = CollectingSink::default();
@@ -40,7 +42,11 @@ fn parses_activity_and_operation_with_exact_time_and_row_provenance() {
 
     assert_eq!(stats.artifacts, 2);
     assert_eq!(stats.artifact_types["os.timeline_activity"], 2);
-    assert!(sink.artifacts.iter().all(|artifact| artifact.category == "data"));
+    assert!(
+        sink.artifacts
+            .iter()
+            .all(|artifact| artifact.category == "data")
+    );
     let activity = sink
         .artifacts
         .iter()
@@ -60,10 +66,7 @@ fn parses_activity_and_operation_with_exact_time_and_row_provenance() {
         activity.attributes["application_id"],
         "microsoft.windowscalculator_8wekyb3d8bbwe!App"
     );
-    assert_eq!(
-        activity.attributes["user_sid"],
-        "S-1-5-21-111-222-333-1001"
-    );
+    assert_eq!(activity.attributes["user_sid"], "S-1-5-21-111-222-333-1001");
     assert_eq!(activity.attributes["payload_bytes"], "14");
     assert!(activity.attributes.get("payload").is_none());
     assert_eq!(activity.provenance.locator, "sqlite:table=Activity;rowid=1");
@@ -73,7 +76,10 @@ fn parses_activity_and_operation_with_exact_time_and_row_provenance() {
         .iter()
         .find(|artifact| artifact.attributes["source_table"] == "ActivityOperation")
         .unwrap();
-    assert_eq!(operation.attributes["operation_order"], "9223372036854775806");
+    assert_eq!(
+        operation.attributes["operation_order"],
+        "9223372036854775806"
+    );
     assert!(operation.attributes["source_row_id"].is_string());
     assert!(!sink.progress.is_empty());
 }

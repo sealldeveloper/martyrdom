@@ -78,7 +78,11 @@ fn inspect_bmp(bytes: &[u8], max_dimension: u32) -> RasterInspection {
     let width = width_raw as u32;
     let height = height_raw.unsigned_abs();
     if width > max_dimension || height > max_dimension {
-        return RasterInspection::invalid(MIME, FORMAT, "BMP dimensions exceed the configured bound");
+        return RasterInspection::invalid(
+            MIME,
+            FORMAT,
+            "BMP dimensions exceed the configured bound",
+        );
     }
     let planes = le_u16(bytes, 26).unwrap_or_default();
     let bits_per_pixel = le_u16(bytes, 28).unwrap_or_default();
@@ -123,7 +127,9 @@ fn inspect_png(bytes: &[u8], max_dimension: u32) -> RasterInspection {
         };
         let chunk_end = match data_end.checked_add(4) {
             Some(value) if value <= bytes.len() => value,
-            _ => return RasterInspection::invalid(MIME, FORMAT, "PNG chunk extends beyond payload"),
+            _ => {
+                return RasterInspection::invalid(MIME, FORMAT, "PNG chunk extends beyond payload");
+            }
         };
         let chunk_type = &bytes[offset + 4..offset + 8];
         let stored_crc = be_u32(bytes, data_end).unwrap_or_default();
@@ -135,7 +141,11 @@ fn inspect_png(bytes: &[u8], max_dimension: u32) -> RasterInspection {
         }
         if width.is_none() {
             if chunk_type != b"IHDR" || length != 13 {
-                return RasterInspection::invalid(MIME, FORMAT, "PNG does not begin with a valid IHDR");
+                return RasterInspection::invalid(
+                    MIME,
+                    FORMAT,
+                    "PNG does not begin with a valid IHDR",
+                );
             }
             let parsed_width = be_u32(bytes, data_start).unwrap_or_default();
             let parsed_height = be_u32(bytes, data_start + 4).unwrap_or_default();
@@ -144,10 +154,21 @@ fn inspect_png(bytes: &[u8], max_dimension: u32) -> RasterInspection {
                 || parsed_width > max_dimension
                 || parsed_height > max_dimension
             {
-                return RasterInspection::invalid(MIME, FORMAT, "PNG dimensions are invalid or exceed bounds");
+                return RasterInspection::invalid(
+                    MIME,
+                    FORMAT,
+                    "PNG dimensions are invalid or exceed bounds",
+                );
             }
-            if bytes[data_start + 10] != 0 || bytes[data_start + 11] != 0 || bytes[data_start + 12] > 1 {
-                return RasterInspection::invalid(MIME, FORMAT, "PNG uses unsupported compression, filter, or interlace values");
+            if bytes[data_start + 10] != 0
+                || bytes[data_start + 11] != 0
+                || bytes[data_start + 12] > 1
+            {
+                return RasterInspection::invalid(
+                    MIME,
+                    FORMAT,
+                    "PNG uses unsupported compression, filter, or interlace values",
+                );
             }
             width = Some(parsed_width);
             height = Some(parsed_height);
@@ -155,7 +176,11 @@ fn inspect_png(bytes: &[u8], max_dimension: u32) -> RasterInspection {
             saw_idat = true;
         } else if chunk_type == b"IEND" {
             if length != 0 || chunk_end != bytes.len() {
-                return RasterInspection::invalid(MIME, FORMAT, "PNG IEND is malformed or followed by trailing data");
+                return RasterInspection::invalid(
+                    MIME,
+                    FORMAT,
+                    "PNG IEND is malformed or followed by trailing data",
+                );
             }
             saw_iend = true;
             break;
@@ -196,8 +221,16 @@ fn inspect_jpeg(bytes: &[u8], max_dimension: u32) -> RasterInspection {
                 return RasterInspection::invalid(MIME, FORMAT, "truncated JPEG scan header");
             }
             let length = be_u16(bytes, offset).unwrap_or_default() as usize;
-            if length < 2 || offset.checked_add(length).is_none_or(|end| end > bytes.len() - 2) {
-                return RasterInspection::invalid(MIME, FORMAT, "JPEG scan header is out of bounds");
+            if length < 2
+                || offset
+                    .checked_add(length)
+                    .is_none_or(|end| end > bytes.len() - 2)
+            {
+                return RasterInspection::invalid(
+                    MIME,
+                    FORMAT,
+                    "JPEG scan header is out of bounds",
+                );
             }
             break;
         }
@@ -213,7 +246,13 @@ fn inspect_jpeg(bytes: &[u8], max_dimension: u32) -> RasterInspection {
         }
         let end = match offset.checked_add(length) {
             Some(value) if value <= bytes.len() => value,
-            _ => return RasterInspection::invalid(MIME, FORMAT, "JPEG segment extends beyond payload"),
+            _ => {
+                return RasterInspection::invalid(
+                    MIME,
+                    FORMAT,
+                    "JPEG segment extends beyond payload",
+                );
+            }
         };
         if is_sof(marker) {
             if length < 8 {
@@ -222,7 +261,11 @@ fn inspect_jpeg(bytes: &[u8], max_dimension: u32) -> RasterInspection {
             let height = be_u16(bytes, offset + 3).unwrap_or_default() as u32;
             let width = be_u16(bytes, offset + 5).unwrap_or_default() as u32;
             if width == 0 || height == 0 || width > max_dimension || height > max_dimension {
-                return RasterInspection::invalid(MIME, FORMAT, "JPEG dimensions are invalid or exceed bounds");
+                return RasterInspection::invalid(
+                    MIME,
+                    FORMAT,
+                    "JPEG dimensions are invalid or exceed bounds",
+                );
             }
             dimensions = Some((width, height));
         }
@@ -242,23 +285,33 @@ fn is_sof(marker: u8) -> bool {
 }
 
 fn le_u16(bytes: &[u8], offset: usize) -> Option<u16> {
-    Some(u16::from_le_bytes(bytes.get(offset..offset + 2)?.try_into().ok()?))
+    Some(u16::from_le_bytes(
+        bytes.get(offset..offset + 2)?.try_into().ok()?,
+    ))
 }
 
 fn le_u32(bytes: &[u8], offset: usize) -> Option<u32> {
-    Some(u32::from_le_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?))
+    Some(u32::from_le_bytes(
+        bytes.get(offset..offset + 4)?.try_into().ok()?,
+    ))
 }
 
 fn le_i32(bytes: &[u8], offset: usize) -> Option<i32> {
-    Some(i32::from_le_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?))
+    Some(i32::from_le_bytes(
+        bytes.get(offset..offset + 4)?.try_into().ok()?,
+    ))
 }
 
 fn be_u16(bytes: &[u8], offset: usize) -> Option<u16> {
-    Some(u16::from_be_bytes(bytes.get(offset..offset + 2)?.try_into().ok()?))
+    Some(u16::from_be_bytes(
+        bytes.get(offset..offset + 2)?.try_into().ok()?,
+    ))
 }
 
 fn be_u32(bytes: &[u8], offset: usize) -> Option<u32> {
-    Some(u32::from_be_bytes(bytes.get(offset..offset + 4)?.try_into().ok()?))
+    Some(u32::from_be_bytes(
+        bytes.get(offset..offset + 4)?.try_into().ok()?,
+    ))
 }
 
 #[cfg(test)]

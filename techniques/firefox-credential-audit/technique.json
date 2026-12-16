@@ -1,0 +1,20 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.firefox.credential-audit",
+  "name": "Firefox credential recovery audit",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-firefox-credential-audit"],
+  "mode": "file",
+  "selectors": [
+    {"basename":"key4.db","pathContainsAny":["/AppData/Roaming/Mozilla/Firefox/Profiles/","/AppData/Local/Mozilla/Firefox/Profiles/","/.mozilla/firefox/","/Library/Application Support/Firefox/Profiles/"],"caseSensitive":false,"maximumBytes":536870912},
+    {"basename":"key3.db","pathContainsAny":["/AppData/Roaming/Mozilla/Firefox/Profiles/","/AppData/Local/Mozilla/Firefox/Profiles/","/.mozilla/firefox/","/Library/Application Support/Firefox/Profiles/"],"caseSensitive":false,"maximumBytes":536870912},
+    {"basename":"logins.json","pathContainsAny":["/AppData/Roaming/Mozilla/Firefox/Profiles/","/AppData/Local/Mozilla/Firefox/Profiles/","/.mozilla/firefox/","/Library/Application Support/Firefox/Profiles/"],"caseSensitive":false,"maximumBytes":67108864},
+    {"basename":"key4.db","sourceRootOnly":true,"sourceRootMaxDepth":3,"caseSensitive":false,"maximumBytes":536870912},
+    {"basename":"key3.db","sourceRootOnly":true,"sourceRootMaxDepth":3,"caseSensitive":false,"maximumBytes":536870912},
+    {"basename":"logins.json","sourceRootOnly":true,"sourceRootMaxDepth":3,"caseSensitive":false,"maximumBytes":67108864}
+  ],
+  "outputs": ["analysis.firefox_credential_recovery"],
+  "network": false,
+  "limits": {"memoryMb":256,"timeoutSeconds":900,"maxOutputMb":16}
+}

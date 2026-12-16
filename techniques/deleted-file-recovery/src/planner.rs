@@ -11,8 +11,7 @@ use sha2::{Digest, Sha256};
 use crate::model::{
     AllocationState, Artifact, DeletedRecord, DeletedStream, DerivedFileClaim, EntryKind,
     Provenance, RECOVERY_METHOD, RELATIONSHIP, RecoveryError, RecoveryOutcome, RecoveryPlan,
-    SelectionPolicy, SelectionRequest, StreamIdentity, StreamKind, TECHNIQUE_ID,
-    TECHNIQUE_VERSION,
+    SelectionPolicy, SelectionRequest, StreamIdentity, StreamKind, TECHNIQUE_ID, TECHNIQUE_VERSION,
 };
 
 pub fn plan_recovery(
@@ -136,12 +135,13 @@ pub fn verify_materialized_recovery(
         if count == 0 {
             break;
         }
-        bytes_read = bytes_read
-            .checked_add(count as u64)
-            .ok_or(RecoveryError::OutputSizeMismatch {
-                actual: u64::MAX,
-                expected: plan.expected_size,
-            })?;
+        bytes_read =
+            bytes_read
+                .checked_add(count as u64)
+                .ok_or(RecoveryError::OutputSizeMismatch {
+                    actual: u64::MAX,
+                    expected: plan.expected_size,
+                })?;
         if bytes_read > plan.expected_size {
             return Err(RecoveryError::OutputSizeMismatch {
                 actual: bytes_read,
@@ -289,7 +289,10 @@ fn validate_logical_path(path: &str, name: &str, limit: usize) -> Result<(), Rec
             "path byte length must be between 1 and {limit}"
         )));
     }
-    if path.chars().any(|value| value == '\0' || value.is_control()) {
+    if path
+        .chars()
+        .any(|value| value == '\0' || value.is_control())
+    {
         return Err(RecoveryError::InvalidPath(
             "path contains a NUL or control character".into(),
         ));

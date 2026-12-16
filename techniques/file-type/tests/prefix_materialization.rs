@@ -74,7 +74,8 @@ fn assert_ranges_within_read(artifact: &Value) {
 fn assert_rejected(bytes: &[u8], metadata: Value, config: &ParseConfig) {
     let (_staged, input) = staged_input(bytes, metadata);
     let mut sink = CollectingSink::default();
-    let error = parse_input(&input, config, Arc::new(AtomicBool::new(false)), &mut sink).unwrap_err();
+    let error =
+        parse_input(&input, config, Arc::new(AtomicBool::new(false)), &mut sink).unwrap_err();
     assert!(matches!(error, PluginError::Protocol(_)), "{error}");
     assert_eq!(error.code(), "PROTOCOL_ERROR");
     assert!(!error.recoverable());
@@ -147,7 +148,10 @@ fn represents_empty_marked_files_without_inventing_missing_source_bytes() {
     assert_eq!(artifact["attributes"]["file_size"], 0);
     assert_eq!(artifact["attributes"]["staged_size"], 0);
     assert_eq!(artifact["attributes"]["bytes_examined"], 0);
-    assert_eq!(artifact["attributes"]["identification_window_complete"], true);
+    assert_eq!(
+        artifact["attributes"]["identification_window_complete"],
+        true
+    );
     assert_eq!(artifact["attributes"]["partial_input"], false);
     assert!(artifact["provenance"].get("byteRanges").is_none());
     assert_eq!(stats.bytes_read, 0);
@@ -169,10 +173,22 @@ fn default_window_preserves_exact_logical_sizes_above_javascript_integer_precisi
         let (encoded, artifact, stats, sink) = parse_serialized(&input, &config);
         assert!(encoded.contains(&format!("\"file_size\":{logical_size}")));
         assert!(encoded.contains(&format!("\"declared_size\":{logical_size}")));
-        assert_eq!(artifact["attributes"]["file_size"].as_u64(), Some(logical_size));
-        assert_eq!(artifact["attributes"]["declared_size"].as_u64(), Some(logical_size));
-        assert_eq!(artifact["attributes"]["staged_size"], DEFAULT_MAX_READ_BYTES);
-        assert_eq!(artifact["attributes"]["identification_window_complete"], false);
+        assert_eq!(
+            artifact["attributes"]["file_size"].as_u64(),
+            Some(logical_size)
+        );
+        assert_eq!(
+            artifact["attributes"]["declared_size"].as_u64(),
+            Some(logical_size)
+        );
+        assert_eq!(
+            artifact["attributes"]["staged_size"],
+            DEFAULT_MAX_READ_BYTES
+        );
+        assert_eq!(
+            artifact["attributes"]["identification_window_complete"],
+            false
+        );
         assert_eq!(artifact["attributes"]["partial_input"], false);
         assert_eq!(stats.bytes_read, DEFAULT_MAX_READ_BYTES as u64);
         assert!(sink.warnings.is_empty());
@@ -220,7 +236,11 @@ fn text_completeness_uses_logical_size_not_staged_size() {
         assert_eq!(artifact["attributes"]["mime_type"], "application/json");
         assert_eq!(
             artifact["provenance"]["signatureId"],
-            if logical_size == 512 { "text.json" } else { "text.json-prefix" }
+            if logical_size == 512 {
+                "text.json"
+            } else {
+                "text.json-prefix"
+            }
         );
         assert_eq!(artifact["attributes"]["partial_input"], false);
         assert!(sink.warnings.is_empty());
@@ -284,37 +304,85 @@ fn validates_the_materialization_ceiling_without_capping_unmarked_file_size() {
 fn rejects_missing_unknown_or_mistyped_marker_fields_before_any_output() {
     let config = config(512);
     let bytes = vec![0; 512];
-    for bad_marker in [json!(null), json!(false), json!("prefix"), json!([]), json!(512)] {
-        assert_rejected(&bytes, json!({"size":4096,"materialization":bad_marker}), &config);
+    for bad_marker in [
+        json!(null),
+        json!(false),
+        json!("prefix"),
+        json!([]),
+        json!(512),
+    ] {
+        assert_rejected(
+            &bytes,
+            json!({"size":4096,"materialization":bad_marker}),
+            &config,
+        );
     }
     for field in ["kind", "offset", "length", "logical_size"] {
         let mut malformed = marker(512, 4096);
         malformed.as_object_mut().unwrap().remove(field);
-        assert_rejected(&bytes, json!({"size":4096,"materialization":malformed}), &config);
+        assert_rejected(
+            &bytes,
+            json!({"size":4096,"materialization":malformed}),
+            &config,
+        );
     }
     let mut extra = marker(512, 4096);
     extra["unexpected"] = json!(0);
-    assert_rejected(&bytes, json!({"size":4096,"materialization":extra}), &config);
-    for kind in [json!("Prefix"), json!("full"), json!(null), json!(0), json!(true), json!({})] {
+    assert_rejected(
+        &bytes,
+        json!({"size":4096,"materialization":extra}),
+        &config,
+    );
+    for kind in [
+        json!("Prefix"),
+        json!("full"),
+        json!(null),
+        json!(0),
+        json!(true),
+        json!({}),
+    ] {
         let mut malformed = marker(512, 4096);
         malformed["kind"] = kind;
-        assert_rejected(&bytes, json!({"size":4096,"materialization":malformed}), &config);
+        assert_rejected(
+            &bytes,
+            json!({"size":4096,"materialization":malformed}),
+            &config,
+        );
     }
     let overflow: Value = serde_json::from_str("18446744073709551616").unwrap();
     for field in ["offset", "length", "logical_size"] {
         for value in [
-            json!(null), json!(false), json!("0"), json!("512"), json!("4096"),
-            json!(-1), json!(-0.0), json!(0.0), json!(0.5), json!(512.0),
-            json!(4096.0), json!([]), json!({}), overflow.clone(),
+            json!(null),
+            json!(false),
+            json!("0"),
+            json!("512"),
+            json!("4096"),
+            json!(-1),
+            json!(-0.0),
+            json!(0.0),
+            json!(0.5),
+            json!(512.0),
+            json!(4096.0),
+            json!([]),
+            json!({}),
+            overflow.clone(),
         ] {
             let mut malformed = marker(512, 4096);
             malformed[field] = value;
-            assert_rejected(&bytes, json!({"size":4096,"materialization":malformed}), &config);
+            assert_rejected(
+                &bytes,
+                json!({"size":4096,"materialization":malformed}),
+                &config,
+            );
         }
     }
     let mut nonzero_offset = marker(512, 4096);
     nonzero_offset["offset"] = json!(1);
-    assert_rejected(&bytes, json!({"size":4096,"materialization":nonzero_offset}), &config);
+    assert_rejected(
+        &bytes,
+        json!({"size":4096,"materialization":nonzero_offset}),
+        &config,
+    );
 }
 
 #[test]
@@ -327,7 +395,11 @@ fn rejects_mismatched_lengths_logical_sizes_and_underfilled_windows() {
     assert_rejected(&bytes, metadata(512, 511), &config);
     assert_rejected(&bytes, metadata(512, 4096), &self::config(1024));
     assert_rejected(&bytes[..511], metadata(511, 4096), &config);
-    assert_rejected(&bytes, json!({"size":4097,"materialization":marker(512, 4096)}), &config);
+    assert_rejected(
+        &bytes,
+        json!({"size":4097,"materialization":marker(512, 4096)}),
+        &config,
+    );
 }
 
 #[test]
@@ -340,10 +412,18 @@ fn preserves_optional_and_legacy_declared_sizes_only_when_unambiguous() {
         meta[key] = json!(logical_size.to_string());
         let (_staged, input) = staged_input(&bytes, meta);
         let (_, artifact, _, _) = parse_serialized(&input, &config);
-        assert_eq!(artifact["attributes"]["declared_size"].as_u64(), Some(logical_size));
+        assert_eq!(
+            artifact["attributes"]["declared_size"].as_u64(),
+            Some(logical_size)
+        );
         for bad_size in [
-            json!(0), json!(null), json!(false), json!(-1), json!(512.5),
-            json!("invalid"), json!("18446744073709551616"),
+            json!(0),
+            json!(null),
+            json!(false),
+            json!(-1),
+            json!(512.5),
+            json!("invalid"),
+            json!("18446744073709551616"),
             serde_json::from_str::<Value>("18446744073709551616").unwrap(),
         ] {
             let mut malformed = metadata(512, logical_size);
@@ -351,9 +431,13 @@ fn preserves_optional_and_legacy_declared_sizes_only_when_unambiguous() {
             assert_rejected(&bytes, malformed, &config);
         }
     }
-    let (_staged, input) = staged_input(&bytes, json!({"materialization":marker(512, logical_size)}));
+    let (_staged, input) =
+        staged_input(&bytes, json!({"materialization":marker(512, logical_size)}));
     let (_, artifact, _, _) = parse_serialized(&input, &config);
-    assert_eq!(artifact["attributes"]["file_size"].as_u64(), Some(logical_size));
+    assert_eq!(
+        artifact["attributes"]["file_size"].as_u64(),
+        Some(logical_size)
+    );
     assert!(artifact["attributes"].get("declared_size").is_none());
 }
 
@@ -362,40 +446,46 @@ fn preserves_the_unmarked_full_input_serialization_golden() {
     let config = config(512);
     let (_staged, input) = staged_input(b"%PDF-1.7\n", json!({"size":9}));
     let (_, artifact, stats, sink) = parse_serialized(&input, &config);
-    assert_eq!(artifact, json!({
-        "type":"file.type",
-        "category":"data",
-        "attributes":{
-            "mime_type":"application/pdf",
-            "media_type":"application",
-            "media_subtype":"pdf",
-            "description":"Portable Document Format",
-            "confidence":"certain",
-            "confidence_score":100,
-            "method":"signature",
-            "file_size":9,
-            "bytes_examined":9,
-            "identification_window_complete":true,
-            "partial_input":false,
-            "declared_size":9,
-            "file_name":"sample.dat",
-            "reported_extension":"dat",
-            "signature_rule_count":config.signatures.rule_count()
-        },
-        "provenance":{
-            "source":"/source/sample.dat",
-            "parser":PLUGIN_ID,
-            "parserVersion":PLUGIN_VERSION,
-            "signatureDatabase":BUILTIN_DATABASE_NAME,
-            "signatureDatabaseVersion":BUILTIN_DATABASE_VERSION,
-            "signatureId":"document.pdf",
-            "byteRanges":[{"offset":0,"length":5}]
-        },
-        "sensitivity":"normal"
-    }));
+    assert_eq!(
+        artifact,
+        json!({
+            "type":"file.type",
+            "category":"data",
+            "attributes":{
+                "mime_type":"application/pdf",
+                "media_type":"application",
+                "media_subtype":"pdf",
+                "description":"Portable Document Format",
+                "confidence":"certain",
+                "confidence_score":100,
+                "method":"signature",
+                "file_size":9,
+                "bytes_examined":9,
+                "identification_window_complete":true,
+                "partial_input":false,
+                "declared_size":9,
+                "file_name":"sample.dat",
+                "reported_extension":"dat",
+                "signature_rule_count":config.signatures.rule_count()
+            },
+            "provenance":{
+                "source":"/source/sample.dat",
+                "parser":PLUGIN_ID,
+                "parserVersion":PLUGIN_VERSION,
+                "signatureDatabase":BUILTIN_DATABASE_NAME,
+                "signatureDatabaseVersion":BUILTIN_DATABASE_VERSION,
+                "signatureId":"document.pdf",
+                "byteRanges":[{"offset":0,"length":5}]
+            },
+            "sensitivity":"normal"
+        })
+    );
     assert_eq!(stats.bytes_read, 9);
     assert!(sink.warnings.is_empty());
-    assert_eq!(sink.progress_messages, vec![(9, Some(9), "File type identified".into())]);
+    assert_eq!(
+        sink.progress_messages,
+        vec![(9, Some(9), "File type identified".into())]
+    );
 }
 
 #[test]
@@ -407,14 +497,21 @@ fn preserves_unmarked_unexpected_short_input_warning_and_shape() {
     assert_eq!(artifact["attributes"]["file_size"], 8);
     assert_eq!(artifact["attributes"]["declared_size"], 4096);
     assert_eq!(artifact["attributes"]["partial_input"], true);
-    assert_eq!(artifact["attributes"]["identification_window_complete"], true);
+    assert_eq!(
+        artifact["attributes"]["identification_window_complete"],
+        true
+    );
     assert!(artifact["attributes"].get("materialization_kind").is_none());
     assert!(artifact["attributes"].get("staged_size").is_none());
     assert_eq!(stats.warnings, 1);
-    assert_eq!(sink.warnings, vec![Warning {
-        code: "PARTIAL_INPUT".into(),
-        message: "staged input contains 8 bytes but coordinator metadata declares 4096 bytes".into(),
-    }]);
+    assert_eq!(
+        sink.warnings,
+        vec![Warning {
+            code: "PARTIAL_INPUT".into(),
+            message: "staged input contains 8 bytes but coordinator metadata declares 4096 bytes"
+                .into(),
+        }]
+    );
     assert_ranges_within_read(&artifact);
 }
 
@@ -459,20 +556,37 @@ fn marked_inputs_preserve_cancellation_and_output_errors() {
     let config = config(512);
     let (_staged, input) = staged_input(&[0; 512], metadata(512, 4096));
     let mut sink = CollectingSink::default();
-    let error = parse_input(&input, &config, Arc::new(AtomicBool::new(true)), &mut sink).unwrap_err();
+    let error =
+        parse_input(&input, &config, Arc::new(AtomicBool::new(true)), &mut sink).unwrap_err();
     assert!(matches!(error, PluginError::Cancelled));
     assert!(sink.artifacts.is_empty());
     assert!(sink.warnings.is_empty());
     assert!(sink.progress_messages.is_empty());
     for fail_on in [FailOn::Artifact, FailOn::Progress] {
-        let mut sink = FailingSink { fail_on, artifacts: 0 };
-        let error = parse_input(&input, &config, Arc::new(AtomicBool::new(false)), &mut sink).unwrap_err();
+        let mut sink = FailingSink {
+            fail_on,
+            artifacts: 0,
+        };
+        let error =
+            parse_input(&input, &config, Arc::new(AtomicBool::new(false)), &mut sink).unwrap_err();
         assert!(matches!(error, PluginError::OutputLimit(0)));
-        assert_eq!(sink.artifacts, usize::from(matches!(fail_on, FailOn::Progress)));
+        assert_eq!(
+            sink.artifacts,
+            usize::from(matches!(fail_on, FailOn::Progress))
+        );
     }
     let (_staged, unmarked) = staged_input(b"%PDF-", json!({"size":4096}));
-    let mut sink = FailingSink { fail_on: FailOn::Warning, artifacts: 0 };
-    let error = parse_input(&unmarked, &config, Arc::new(AtomicBool::new(false)), &mut sink).unwrap_err();
+    let mut sink = FailingSink {
+        fail_on: FailOn::Warning,
+        artifacts: 0,
+    };
+    let error = parse_input(
+        &unmarked,
+        &config,
+        Arc::new(AtomicBool::new(false)),
+        &mut sink,
+    )
+    .unwrap_err();
     assert!(matches!(error, PluginError::OutputLimit(0)));
     assert_eq!(sink.artifacts, 0);
 }
@@ -501,18 +615,30 @@ fn unmarked_reads_still_check_cancellation_between_chunks() {
     let config = config(1024);
     let (_staged, input) = staged_input(&[0; 1024], json!({}));
     let cancelled = Arc::new(AtomicBool::new(false));
-    let mut sink = CancelOnProgress { cancelled: cancelled.clone() };
+    let mut sink = CancelOnProgress {
+        cancelled: cancelled.clone(),
+    };
     let error = parse_input(&input, &config, cancelled, &mut sink).unwrap_err();
     assert!(matches!(error, PluginError::Cancelled));
 }
 
 #[test]
 fn published_marker_schema_matches_the_runtime_contract_bounds() {
-    let schema: Value = serde_json::from_str(include_str!("../schemas/materialization.schema.json")).unwrap();
+    let schema: Value =
+        serde_json::from_str(include_str!("../schemas/materialization.schema.json")).unwrap();
     assert_eq!(schema["additionalProperties"], false);
-    assert_eq!(schema["required"], json!(["kind", "offset", "length", "logical_size"]));
+    assert_eq!(
+        schema["required"],
+        json!(["kind", "offset", "length", "logical_size"])
+    );
     assert_eq!(schema["properties"]["kind"]["const"], "prefix");
     assert_eq!(schema["properties"]["offset"]["const"], 0);
-    assert_eq!(schema["properties"]["length"]["maximum"], HARD_MAX_READ_BYTES);
-    assert_eq!(schema["properties"]["logical_size"]["maximum"].as_u64(), Some(u64::MAX));
+    assert_eq!(
+        schema["properties"]["length"]["maximum"],
+        HARD_MAX_READ_BYTES
+    );
+    assert_eq!(
+        schema["properties"]["logical_size"]["maximum"].as_u64(),
+        Some(u64::MAX)
+    );
 }

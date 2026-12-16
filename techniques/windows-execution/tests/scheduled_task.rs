@@ -1,7 +1,4 @@
-use std::sync::{
-    Arc,
-    atomic::AtomicBool,
-};
+use std::sync::{Arc, atomic::AtomicBool};
 
 use martyrdom_windows_execution::{
     CollectingSink, InputMessage, ParseConfig, PluginError, parse_input,
@@ -10,8 +7,8 @@ use serde_json::{Map, json};
 
 #[test]
 fn parses_task_with_semantic_taxonomy_and_exact_utf8_provenance() {
-    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/scheduled-task.xml");
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/scheduled-task.xml");
     let mut metadata = Map::new();
     metadata.insert(
         "source_path".into(),
@@ -61,11 +58,13 @@ fn parses_task_with_semantic_taxonomy_and_exact_utf8_provenance() {
         "PT1H"
     );
     assert_eq!(artifact.provenance.source_object_id, Some(json!(77)));
-    assert!(artifact.attributes["field_provenance"]["actions[0].command"]["byte_offset"]
-        .as_str()
-        .unwrap()
-        .parse::<u64>()
-        .is_ok());
+    assert!(
+        artifact.attributes["field_provenance"]["actions[0].command"]["byte_offset"]
+            .as_str()
+            .unwrap()
+            .parse::<u64>()
+            .is_ok()
+    );
     let serialized = serde_json::to_string(artifact).unwrap();
     assert!(!serialized.contains("NEVER-EMIT"));
     assert_eq!(

@@ -14,7 +14,10 @@ fn manifest_declares_exact_semantic_outputs_and_bounded_selectors() {
         "os.scheduled_task",
         "os.application_mru",
     ] {
-        assert!(outputs.iter().any(|value| value == expected), "missing {expected}");
+        assert!(
+            outputs.iter().any(|value| value == expected),
+            "missing {expected}"
+        );
     }
     assert!(!outputs.iter().any(|value| value == "os.persistence"));
     let selectors = manifest["selectors"].as_array().unwrap();
@@ -26,8 +29,13 @@ fn manifest_declares_exact_semantic_outputs_and_bounded_selectors() {
     }));
     for root in [true, false] {
         assert!(selectors.iter().any(|s| {
-            s["basename"] == "RecentFileCache.bcf" && s["caseSensitive"] == false
-                && if root { s["sourceRootOnly"] == true } else { s["pathContains"] == "Windows/AppCompat/Programs/" }
+            s["basename"] == "RecentFileCache.bcf"
+                && s["caseSensitive"] == false
+                && if root {
+                    s["sourceRootOnly"] == true
+                } else {
+                    s["pathContains"] == "Windows/AppCompat/Programs/"
+                }
         }));
     }
     let tasks = selectors

@@ -85,9 +85,21 @@ impl ParseConfig {
             };
         }
         bounded_u64!("maxInputBytes", max_input_bytes, HARD_MAX_INPUT_BYTES);
-        bounded_u64!("maxUncompressedBytes", max_uncompressed_bytes, HARD_MAX_UNCOMPRESSED_BYTES);
-        bounded_u64!("maxMetadataMemberBytes", max_metadata_member_bytes, HARD_MAX_METADATA_MEMBER_BYTES);
-        bounded_u64!("maxParsedMetadataBytes", max_parsed_metadata_bytes, HARD_MAX_PARSED_METADATA_BYTES);
+        bounded_u64!(
+            "maxUncompressedBytes",
+            max_uncompressed_bytes,
+            HARD_MAX_UNCOMPRESSED_BYTES
+        );
+        bounded_u64!(
+            "maxMetadataMemberBytes",
+            max_metadata_member_bytes,
+            HARD_MAX_METADATA_MEMBER_BYTES
+        );
+        bounded_u64!(
+            "maxParsedMetadataBytes",
+            max_parsed_metadata_bytes,
+            HARD_MAX_PARSED_METADATA_BYTES
+        );
         bounded_u64!("maxZipRatio", max_zip_ratio, HARD_MAX_ZIP_RATIO);
         if let Some(v) = value.get("maxArchiveEntries").and_then(Value::as_u64) {
             config.max_archive_entries = v.clamp(1, HARD_MAX_ARCHIVE_ENTRIES as u64) as usize;
@@ -96,7 +108,8 @@ impl ParseConfig {
             config.max_string_chars = v.clamp(1, HARD_MAX_STRING_CHARS as u64) as usize;
         }
         if let Some(v) = value.get("maxExternalReferences").and_then(Value::as_u64) {
-            config.max_external_references = v.clamp(1, HARD_MAX_EXTERNAL_REFERENCES as u64) as usize;
+            config.max_external_references =
+                v.clamp(1, HARD_MAX_EXTERNAL_REFERENCES as u64) as usize;
         }
         if let Some(v) = value.get("maxArtifacts").and_then(Value::as_u64) {
             config.max_artifacts = v.clamp(1, HARD_MAX_ARTIFACTS as u64) as usize;
@@ -129,7 +142,11 @@ pub enum PluginError {
     #[error("archive declared uncompressed byte limit exceeded ({actual} > {limit})")]
     UncompressedLimit { actual: u64, limit: u64 },
     #[error("archive member {member:?} exceeds metadata byte limit ({actual} > {limit})")]
-    MetadataMemberLimit { member: String, actual: u64, limit: u64 },
+    MetadataMemberLimit {
+        member: String,
+        actual: u64,
+        limit: u64,
+    },
     #[error("archive member {member:?} exceeds compression-ratio limit")]
     CompressionRatio { member: String },
     #[error("parsed metadata byte limit exceeded ({actual} > {limit})")]
@@ -168,5 +185,7 @@ impl PluginError {
         }
     }
 
-    pub fn recoverable(&self) -> bool { true }
+    pub fn recoverable(&self) -> bool {
+        true
+    }
 }

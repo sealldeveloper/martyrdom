@@ -19,17 +19,40 @@ fn native_handle_relative_open_enumerate_and_positioned_read() {
     fs::write(temp.path().join("nested/evidence.bin"), b"0123456789").unwrap();
     let root = root(temp.path());
     let nested = root.open_dir("nested").unwrap();
-    let names: BTreeMap<_, _> = nested.entries(DirectoryEnumerationOptions::default()).unwrap()
-        .into_iter().map(|entry| (entry.name().to_owned(), entry.type_hint())).collect();
-    assert_eq!(names.get(std::ffi::OsStr::new("evidence.bin")), Some(&DirectoryEntryTypeHint::RegularFile));
-    assert_eq!(nested.open_file("evidence.bin").unwrap().read_at(3, 4).unwrap(), b"3456");
+    let names: BTreeMap<_, _> = nested
+        .entries(DirectoryEnumerationOptions::default())
+        .unwrap()
+        .into_iter()
+        .map(|entry| (entry.name().to_owned(), entry.type_hint()))
+        .collect();
+    assert_eq!(
+        names.get(std::ffi::OsStr::new("evidence.bin")),
+        Some(&DirectoryEntryTypeHint::RegularFile)
+    );
+    assert_eq!(
+        nested
+            .open_file("evidence.bin")
+            .unwrap()
+            .read_at(3, 4)
+            .unwrap(),
+        b"3456"
+    );
     let file = root.open_file("nested/evidence.bin").unwrap();
     assert_eq!(file.len(), 10);
     assert_eq!(file.read_at(10, 0).unwrap(), b"");
-    assert!(matches!(file.read_at(0, 9), Err(EvidenceError::ReadTooLarge { .. })));
-    assert!(matches!(file.read_at(9, 2), Err(EvidenceError::RangeOutOfBounds { .. })));
+    assert!(matches!(
+        file.read_at(0, 9),
+        Err(EvidenceError::ReadTooLarge { .. })
+    ));
+    assert!(matches!(
+        file.read_at(9, 2),
+        Err(EvidenceError::RangeOutOfBounds { .. })
+    ));
     assert!(!file.metadata().identity.object.is_empty());
-    assert_eq!(file.metadata().identity.scheme, "windows-volume-file-id-128");
+    assert_eq!(
+        file.metadata().identity.scheme,
+        "windows-volume-file-id-128"
+    );
 }
 
 #[test]
@@ -38,25 +61,49 @@ fn enumeration_limits_and_capabilities_are_honest() {
     fs::write(temp.path().join("alpha"), b"x").unwrap();
     fs::write(temp.path().join("bravo"), b"x").unwrap();
     let root = root(temp.path());
-    assert!(matches!(root.entries(DirectoryEnumerationOptions::default().with_max_entries(1)),
-        Err(EvidenceError::DirectoryEntryLimitExceeded { maximum: 1 })));
-    assert!(matches!(root.entries(DirectoryEnumerationOptions::default().with_max_name_bytes(4)),
-        Err(EvidenceError::DirectoryEntryNameTooLong { maximum: 4, .. })));
-    assert!(matches!(root.entries(DirectoryEnumerationOptions::default().with_max_total_name_bytes(18)),
-        Err(EvidenceError::DirectoryNameBytesExceeded { maximum: 18 })));
-    assert_eq!(platform_capabilities().handle_relative_traversal, CapabilitySupport::Enforced);
-    assert_eq!(platform_capabilities().no_atime, CapabilitySupport::Unavailable);
+    assert!(matches!(
+        root.entries(DirectoryEnumerationOptions::default().with_max_entries(1)),
+        Err(EvidenceError::DirectoryEntryLimitExceeded { maximum: 1 })
+    ));
+    assert!(matches!(
+        root.entries(DirectoryEnumerationOptions::default().with_max_name_bytes(4)),
+        Err(EvidenceError::DirectoryEntryNameTooLong { maximum: 4, .. })
+    ));
+    assert!(matches!(
+        root.entries(DirectoryEnumerationOptions::default().with_max_total_name_bytes(18)),
+        Err(EvidenceError::DirectoryNameBytesExceeded { maximum: 18 })
+    ));
+    assert_eq!(
+        platform_capabilities().handle_relative_traversal,
+        CapabilitySupport::Enforced
+    );
+    assert_eq!(
+        platform_capabilities().no_atime,
+        CapabilitySupport::Unavailable
+    );
 }
 
 #[test]
 fn no_atime_required_fails_closed_and_best_effort_does_not_claim_applied() {
     let temp = tempdir().unwrap();
     fs::write(temp.path().join("file"), b"1").unwrap();
-    assert!(matches!(EvidenceRoot::open(temp.path(), RootOptions::default().with_no_atime(NoAtimePolicy::Required)),
-        Err(EvidenceError::CapabilityUnavailable(_))));
-    let best_effort = EvidenceRoot::open(temp.path(), RootOptions::default().with_no_atime(NoAtimePolicy::BestEffort)).unwrap();
+    assert!(matches!(
+        EvidenceRoot::open(
+            temp.path(),
+            RootOptions::default().with_no_atime(NoAtimePolicy::Required)
+        ),
+        Err(EvidenceError::CapabilityUnavailable(_))
+    ));
+    let best_effort = EvidenceRoot::open(
+        temp.path(),
+        RootOptions::default().with_no_atime(NoAtimePolicy::BestEffort),
+    )
+    .unwrap();
     assert_eq!(best_effort.metadata().no_atime, NoAtimeState::FellBack);
-    assert_eq!(best_effort.open_file("file").unwrap().metadata().no_atime, NoAtimeState::FellBack);
+    assert_eq!(
+        best_effort.open_file("file").unwrap().metadata().no_atime,
+        NoAtimeState::FellBack
+    );
 }
 
 #[test]
@@ -64,7 +111,13 @@ fn traversal_rejects_parent_absolute_stream_and_empty_names() {
     let temp = tempdir().unwrap();
     let root = root(temp.path());
     for name in ["../escape", "C:\\Windows", "file:stream", ""] {
-        assert!(matches!(root.open_file(name), Err(EvidenceError::InvalidRelativePath)), "{name}");
+        assert!(
+            matches!(
+                root.open_file(name),
+                Err(EvidenceError::InvalidRelativePath)
+            ),
+            "{name}"
+        );
     }
 }
 
@@ -80,13 +133,27 @@ fn root_replacement_and_pinned_descendant_identity() {
     fs::rename(evidence.join("nested"), evidence.join("moved")).unwrap();
     fs::create_dir(evidence.join("nested")).unwrap();
     fs::write(evidence.join("nested/replacement"), b"new").unwrap();
-    assert_eq!(nested.open_file("original").unwrap().read_at(0, 3).unwrap(), b"old");
-    assert_eq!(root.open_file("nested/replacement").unwrap().read_at(0, 3).unwrap(), b"new");
+    assert_eq!(
+        nested.open_file("original").unwrap().read_at(0, 3).unwrap(),
+        b"old"
+    );
+    assert_eq!(
+        root.open_file("nested/replacement")
+            .unwrap()
+            .read_at(0, 3)
+            .unwrap(),
+        b"new"
+    );
     fs::rename(&evidence, temp.path().join("detached")).unwrap();
     fs::create_dir(&evidence).unwrap();
-    assert!(matches!(root.verify_root(), Err(EvidenceError::RootSubstituted { .. })));
-    assert!(matches!(nested.entries(DirectoryEnumerationOptions::default()),
-        Err(EvidenceError::RootSubstituted { .. })));
+    assert!(matches!(
+        root.verify_root(),
+        Err(EvidenceError::RootSubstituted { .. })
+    ));
+    assert!(matches!(
+        nested.entries(DirectoryEnumerationOptions::default()),
+        Err(EvidenceError::RootSubstituted { .. })
+    ));
 }
 
 #[test]
@@ -105,8 +172,16 @@ fn rejects_reparse_points_when_symlink_creation_is_permitted() {
     }
     symlink_dir(&outside, evidence.join("dir-link")).unwrap();
     let root = root(&evidence);
-    assert!(matches!(root.open_file("file-link"), Err(EvidenceError::LinkRejected { .. })));
-    assert!(matches!(root.open_file("dir-link/secret"), Err(EvidenceError::LinkRejected { .. })));
-    assert!(matches!(EvidenceRoot::open(evidence.join("dir-link"), RootOptions::default()),
-        Err(EvidenceError::LinkRejected { .. })));
+    assert!(matches!(
+        root.open_file("file-link"),
+        Err(EvidenceError::LinkRejected { .. })
+    ));
+    assert!(matches!(
+        root.open_file("dir-link/secret"),
+        Err(EvidenceError::LinkRejected { .. })
+    ));
+    assert!(matches!(
+        EvidenceRoot::open(evidence.join("dir-link"), RootOptions::default()),
+        Err(EvidenceError::LinkRejected { .. })
+    ));
 }

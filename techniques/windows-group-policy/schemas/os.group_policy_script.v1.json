@@ -1,0 +1,12 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "$id":"https://martyrdom.local/schemas/os.group_policy_script.v1.json",
+  "type":"object","additionalProperties":false,
+  "required":["type","category","attributes","provenance","sensitivity"],
+  "properties":{
+    "type":{"const":"os.group_policy_script"},"category":{"const":"execution"},"sensitivity":{"const":"private"},
+    "attributes":{"type":"object","properties":{"policy_guid":{"type":"string"},"scope":{"enum":["machine","user"]},"phase":{"type":"string"},"order":{"type":"integer","minimum":0},"command":{"type":"string"},"parameters":{"type":"string"},"remote_path":{"type":"boolean"},"script_name":{"type":"string"},"extension":{"type":"string"},"size_bytes":{"type":"integer","minimum":0},"sha256":{"type":"string","pattern":"^[0-9a-f]{64}$"},"line_count":{"type":"integer","minimum":0},"contains_signature_block":{"type":"boolean"}},"anyOf":[{"required":["phase","order","command","remote_path"]},{"required":["script_name","extension","size_bytes","sha256"]}]},
+    "provenance":{"$ref":"#/$defs/provenance"}
+  },
+  "$defs":{"provenance":{"type":"object","required":["source","parser","parserVersion","format","locator","schemaVersion","byteOffset","byteLength"],"properties":{"source":{"type":"string"},"sourceObjectId":{},"parser":{"const":"org.martyrdom.windows.group-policy"},"parserVersion":{"type":"string"},"format":{"enum":["group-policy-scripts-ini","group-policy-script-file"]},"locator":{"type":"string"},"schemaVersion":{"const":"os.group_policy_script/v1"},"byteOffset":{"type":"integer","minimum":0},"byteLength":{"type":"integer","minimum":1}}}}
+}

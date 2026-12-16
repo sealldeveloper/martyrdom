@@ -39,7 +39,12 @@ impl Detection {
     fn header(mut self, state: HeaderState, reason: HeaderReason) -> Self {
         self.header_state = state;
         self.header_reason = reason;
-        if !matches!(state, HeaderState::FramingValid | HeaderState::FixedHeaderPlausible | HeaderState::SignatureOnly) {
+        if !matches!(
+            state,
+            HeaderState::FramingValid
+                | HeaderState::FixedHeaderPlausible
+                | HeaderState::SignatureOnly
+        ) {
             self.encryption = EncryptionAssessment::Unknown;
         }
         self
@@ -62,7 +67,10 @@ pub fn classify(prefix: &[u8], locator: &str, window_limited: bool) -> Option<De
         let mut result = Detection::signature(Family::PasswordSafe, StoreFormat::Pws3);
         result.version = Some("3".into());
         return Some(if prefix.len() < PWS3_FIXED_HEADER_BYTES {
-            result.header(exhausted(window_limited), HeaderReason::FixedHeaderIncomplete)
+            result.header(
+                exhausted(window_limited),
+                HeaderReason::FixedHeaderIncomplete,
+            )
         } else {
             // Only a lower bound on fixed-header length; not a password-verifier,
             // HMAC, EOF marker, encrypted-record or database-integrity check.
@@ -81,7 +89,11 @@ pub fn classify(prefix: &[u8], locator: &str, window_limited: bool) -> Option<De
 }
 
 fn exhausted(window_limited: bool) -> HeaderState {
-    if window_limited { HeaderState::PrefixLimitReached } else { HeaderState::Truncated }
+    if window_limited {
+        HeaderState::PrefixLimitReached
+    } else {
+        HeaderState::Truncated
+    }
 }
 
 fn kdbx(prefix: &[u8], window_limited: bool) -> Detection {
@@ -93,8 +105,14 @@ fn kdbx(prefix: &[u8], window_limited: bool) -> Detection {
     let major = version >> 16;
     let minor = version & 0xffff;
     result.version = Some(format!("{major}.{minor}"));
-    if !matches!(version, 0x0003_0000 | 0x0003_0001 | 0x0004_0000 | 0x0004_0001) {
-        return result.header(HeaderState::UnsupportedVersion, HeaderReason::UnsupportedVersion);
+    if !matches!(
+        version,
+        0x0003_0000 | 0x0003_0001 | 0x0004_0000 | 0x0004_0001
+    ) {
+        return result.header(
+            HeaderState::UnsupportedVersion,
+            HeaderReason::UnsupportedVersion,
+        );
     }
     let mut cursor = 12_usize;
     let mut seen = [false; 256];
@@ -107,7 +125,10 @@ fn kdbx(prefix: &[u8], window_limited: bool) -> Detection {
             return result.header(HeaderState::Malformed, HeaderReason::LengthExceedsLimit);
         };
         let Some(header) = prefix.get(cursor..field_header_end) else {
-            return result.header(exhausted(window_limited), HeaderReason::FieldHeaderTruncated);
+            return result.header(
+                exhausted(window_limited),
+                HeaderReason::FieldHeaderTruncated,
+            );
         };
         let id = header[0];
         if seen[usize::from(id)] {
@@ -135,10 +156,16 @@ fn kdbx(prefix: &[u8], window_limited: bool) -> Detection {
         if end > MAX_PREFIX_BYTES {
             // A long comment/custom dictionary can be legitimate. This is a
             // bounded-parser limit, not proof that the source is malformed.
-            return result.header(HeaderState::PrefixLimitReached, HeaderReason::LengthExceedsLimit);
+            return result.header(
+                HeaderState::PrefixLimitReached,
+                HeaderReason::LengthExceedsLimit,
+            );
         }
         let Some(payload) = prefix.get(field_header_end..end) else {
-            return result.header(exhausted(window_limited), HeaderReason::FieldPayloadTruncated);
+            return result.header(
+                exhausted(window_limited),
+                HeaderReason::FieldPayloadTruncated,
+            );
         };
         if id == 0 {
             if payload != END_MARKER {
@@ -164,7 +191,11 @@ fn kdbx(prefix: &[u8], window_limited: bool) -> Detection {
 }
 
 fn allowed_field(major: u32, id: u8) -> bool {
-    if major == 3 { id <= 10 } else { matches!(id, 0..=4 | 7 | 11 | 12) }
+    if major == 3 {
+        id <= 10
+    } else {
+        matches!(id, 0..=4 | 7 | 11 | 12)
+    }
 }
 
 fn plausible_length(major: u32, id: u8, length: usize) -> bool {
@@ -189,24 +220,57 @@ fn candidate(locator: &str) -> Option<Detection> {
     }
     let normalized = locator.replace('\\', "/").to_ascii_lowercase();
     let name = normalized.rsplit('/').next().unwrap_or_default();
-    let extension = name.rsplit_once('.').map(|(_, ext)| ext).unwrap_or_default();
+    let extension = name
+        .rsplit_once('.')
+        .map(|(_, ext)| ext)
+        .unwrap_or_default();
     let (family, format, basis) = match extension {
-        "kdbx" => (Family::Keepass, StoreFormat::Kdbx, CandidateBasis::Extension),
+        "kdbx" => (
+            Family::Keepass,
+            StoreFormat::Kdbx,
+            CandidateBasis::Extension,
+        ),
         "kdb" => (Family::Keepass, StoreFormat::Kdb, CandidateBasis::Extension),
-        "psafe3" => (Family::PasswordSafe, StoreFormat::Pws3, CandidateBasis::Extension),
-        "opvault" => (Family::Onepassword, StoreFormat::Opvault, CandidateBasis::Extension),
-        "1password" => (Family::Onepassword, StoreFormat::Onepassword, CandidateBasis::Extension),
-        "1pux" => (Family::Onepassword, StoreFormat::Onepux, CandidateBasis::Extension),
-        "agilekeychain" => (Family::Onepassword, StoreFormat::Agilekeychain, CandidateBasis::Extension),
+        "psafe3" => (
+            Family::PasswordSafe,
+            StoreFormat::Pws3,
+            CandidateBasis::Extension,
+        ),
+        "opvault" => (
+            Family::Onepassword,
+            StoreFormat::Opvault,
+            CandidateBasis::Extension,
+        ),
+        "1password" => (
+            Family::Onepassword,
+            StoreFormat::Onepassword,
+            CandidateBasis::Extension,
+        ),
+        "1pux" => (
+            Family::Onepassword,
+            StoreFormat::Onepux,
+            CandidateBasis::Extension,
+        ),
+        "agilekeychain" => (
+            Family::Onepassword,
+            StoreFormat::Agilekeychain,
+            CandidateBasis::Extension,
+        ),
         _ if normalized.contains(".opvault/")
             && (matches!(name, "profile.js" | "folders.js")
                 || (name.starts_with("band_") && name.ends_with(".js"))) =>
         {
-            (Family::Onepassword, StoreFormat::Opvault, CandidateBasis::ContainerPath)
+            (
+                Family::Onepassword,
+                StoreFormat::Opvault,
+                CandidateBasis::ContainerPath,
+            )
         }
-        _ if normalized.contains(".agilekeychain/") && name == "contents.js" => {
-            (Family::Onepassword, StoreFormat::Agilekeychain, CandidateBasis::ContainerPath)
-        }
+        _ if normalized.contains(".agilekeychain/") && name == "contents.js" => (
+            Family::Onepassword,
+            StoreFormat::Agilekeychain,
+            CandidateBasis::ContainerPath,
+        ),
         _ => return None,
     };
     Some(Detection {

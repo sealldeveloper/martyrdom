@@ -1,0 +1,15 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.wifi-recovery",
+  "name": "Windows Wi-Fi secret recovery",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-windows-wifi-recovery"],
+  "mode": "file",
+  "selectors": [
+    {"extension":"xml", "pathContains":"/Microsoft/Wlansvc/Profiles/Interfaces/", "caseSensitive":false, "maximumBytes":1048576}
+  ],
+  "outputs": ["network.wifi_secret"],
+  "network": false,
+  "limits": {"memoryMb":128, "timeoutSeconds":300, "maxOutputMb":8}
+}

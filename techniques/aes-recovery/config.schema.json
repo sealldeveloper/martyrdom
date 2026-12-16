@@ -4,12 +4,18 @@
   "title": "AES recovery worker configuration",
   "type": "object",
   "additionalProperties": false,
-  "required": ["key", "iv", "outputDirectory"],
+  "required": ["outputDirectory"],
+  "allOf": [
+    {"oneOf": [{"required": ["key"]}, {"required": ["keyHex"]}]},
+    {"oneOf": [{"required": ["iv"]}, {"required": ["ivHex"]}]}
+  ],
   "properties": {
     "mode": {"const": "CBC", "default": "CBC"},
     "padding": {"const": "PKCS7", "default": "PKCS7"},
     "key": {"$ref": "#/$defs/secretBytes"},
     "iv": {"$ref": "#/$defs/secretBytes"},
+    "keyHex": {"type": "string", "pattern": "^(?:[0-9A-Fa-f]{32}|[0-9A-Fa-f]{48}|[0-9A-Fa-f]{64})$"},
+    "ivHex": {"type": "string", "pattern": "^[0-9A-Fa-f]{32}$"},
     "outputDirectory": {"type": "string", "minLength": 1},
     "outputName": {"type": "string", "minLength": 1, "maxLength": 255},
     "maxInputBytes": {"type": "integer", "minimum": 16, "maximum": 2147483648, "default": 536870912},

@@ -79,7 +79,16 @@ fn emits_likely_notable_mismatch_from_file_type_metadata() {
         "martyrdom-extension-map"
     );
     assert_eq!(frames.last().unwrap()["type"], "complete");
-    assert_eq!(frames.last().unwrap()["stats"]["mismatched"], 1);
+    assert_eq!(frames.last().unwrap(), &json!({
+        "input_id": "invoice", "type": "complete",
+        "stats": {
+            "artifacts": 1, "bytes_read": 0, "checked": 1,
+            "detected_types": {"application/pdf": 1}, "matched": 0, "mismatched": 1,
+            "skipped_ambiguous": 0, "skipped_deleted": 0, "skipped_extensionless": 0,
+            "skipped_known": 0, "skipped_low_confidence": 0, "skipped_scope": 0,
+            "skipped_unsupported_mime": 0, "warnings": 0
+        }
+    }));
 
     let serialized = serde_json::to_string(&frames).unwrap();
     assert!(!serialized.contains("/Type /Catalog"));

@@ -20,6 +20,9 @@ use crate::{
 };
 
 const MAX_CASES: i64 = 200;
+// Count from the covering source index without grouping the joined case rows.
+const CASE_BY_ID: &str = "SELECT c.id,c.name,c.number,c.examiner,c.description,c.created_at,c.updated_at,c.status,\
+    (SELECT COUNT(s.id) FROM data_sources s WHERE s.case_id=c.id) FROM cases c WHERE c.id=?";
 const MAX_SOURCES_PER_CASE: i64 = 500;
 const MAX_JOBS_PER_CASE: i64 = 500;
 const MAX_AUDIT_EVENTS_PER_CASE: usize = 200;
@@ -93,6 +96,7 @@ CREATE TABLE IF NOT EXISTS analysis_plans (
     chromium_platform TEXT NOT NULL DEFAULT 'auto',
     electron_decrypt_secrets INTEGER NOT NULL DEFAULT 0,
     electron_platform TEXT NOT NULL DEFAULT 'auto',
+    zoom_decrypt INTEGER NOT NULL DEFAULT 0,
     replayable INTEGER NOT NULL DEFAULT 1,
     replay_block_reason TEXT,
     created_at TEXT NOT NULL
@@ -355,7 +359,8 @@ impl SqliteControlStore {
         let mut db = self.connect()?;
         let tx = db.transaction()?;
         let at = now();
-        let reason = "Interrupted: the previous application session ended before this job finished.";
+        let reason =
+            "Interrupted: the previous application session ended before this job finished.";
         tx.execute(
             "UPDATE data_sources SET status=CASE WHEN status='analyzing' THEN 'ready' ELSE 'failed' END,
                 updated_at=? WHERE status IN ('analyzing','ingesting','indexing') AND EXISTS (
@@ -442,8 +447,16 @@ impl SqliteControlStore {
             "electron_platform",
             "TEXT NOT NULL DEFAULT 'auto'",
         )?;
+        ensure_column(
+            connection,
+            "analysis_plans",
+            "zoom_decrypt",
+            "INTEGER NOT NULL DEFAULT 0",
+        )?;
         connection.execute_batch(
             "CREATE INDEX IF NOT EXISTS idx_jobs_source ON jobs(data_source_id,created_at,id);\
+             CREATE INDEX IF NOT EXISTS idx_jobs_activity ON jobs(case_id,\
+                 CASE WHEN parent_job_id IS NULL THEN 0 ELSE 1 END,created_at DESC,id);\
              CREATE INDEX IF NOT EXISTS idx_module_runs_source ON module_runs(case_id,data_source_id,created_at,id);\
              CREATE TABLE IF NOT EXISTS analysis_plans (\
                  job_id TEXT PRIMARY KEY REFERENCES jobs(id) ON DELETE CASCADE,\
@@ -456,6 +469,7 @@ impl SqliteControlStore {
                  chromium_platform TEXT NOT NULL DEFAULT 'auto',\
                  electron_decrypt_secrets INTEGER NOT NULL DEFAULT 0,\
                  electron_platform TEXT NOT NULL DEFAULT 'auto',\
+                 zoom_decrypt INTEGER NOT NULL DEFAULT 0,\
                  replayable INTEGER NOT NULL DEFAULT 1,\
                  replay_block_reason TEXT,\
                  created_at TEXT NOT NULL\
@@ -517,9 +531,9 @@ impl ControlStore for SqliteControlStore {
     fn list_cases(&self) -> AppResult<Vec<CaseRecord>> {
         let connection = self.connect()?;
         let mut statement = connection.prepare(
-            "SELECT c.id,c.name,c.number,c.examiner,c.description,c.created_at,c.updated_at,c.status,COUNT(s.id) \
-             FROM cases c LEFT JOIN data_sources s ON s.case_id=c.id \
-             GROUP BY c.id ORDER BY c.updated_at DESC,c.id LIMIT ?",
+            "SELECT c.id,c.name,c.number,c.examiner,c.description,c.created_at,c.updated_at,c.status,\
+             (SELECT COUNT(s.id) FROM data_sources s WHERE s.case_id=c.id) \
+             FROM cases c ORDER BY c.updated_at DESC,c.id LIMIT ?",
         )?;
         let records = statement
             .query_map([MAX_CASES], map_case)?
@@ -529,12 +543,7 @@ impl ControlStore for SqliteControlStore {
 
     fn get_case(&self, id: &str) -> AppResult<Option<CaseRecord>> {
         let connection = self.connect()?;
-        let record = connection.query_row(
-            "SELECT c.id,c.name,c.number,c.examiner,c.description,c.created_at,c.updated_at,c.status,COUNT(s.id) \
-             FROM cases c LEFT JOIN data_sources s ON s.case_id=c.id WHERE c.id=? GROUP BY c.id",
-            [id],
-            map_case,
-        ).optional()?;
+        let record = connection.query_row(CASE_BY_ID, [id], map_case).optional()?;
         Ok(record)
     }
 
@@ -542,12 +551,7 @@ impl ControlStore for SqliteControlStore {
         let mut connection = self.connect()?;
         let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = transaction
-            .query_row(
-                "SELECT c.id,c.name,c.number,c.examiner,c.description,c.created_at,c.updated_at,c.status,COUNT(s.id) \
-                 FROM cases c LEFT JOIN data_sources s ON s.case_id=c.id WHERE c.id=? GROUP BY c.id",
-                [id],
-                map_case,
-            )
+            .query_row(CASE_BY_ID, [id], map_case)
             .optional()?
             .ok_or_else(|| AppError::NotFound("case".into()))?;
         if current.updated_at != update.updated_at {
@@ -657,12 +661,7 @@ impl ControlStore for SqliteControlStore {
     fn portable_control_snapshot(&self, case_id: &str) -> AppResult<PortableControlSnapshot> {
         let connection = self.connect()?;
         let case = connection
-            .query_row(
-                "SELECT c.id,c.name,c.number,c.examiner,c.description,c.created_at,c.updated_at,c.status,COUNT(s.id) \
-                 FROM cases c LEFT JOIN data_sources s ON s.case_id=c.id WHERE c.id=? GROUP BY c.id",
-                [case_id],
-                map_case,
-            )
+            .query_row(CASE_BY_ID, [case_id], map_case)
             .optional()?
             .ok_or_else(|| AppError::NotFound("case".into()))?;
         let mut source_statement = connection.prepare(
@@ -983,8 +982,8 @@ impl ControlStore for SqliteControlStore {
             )?;
         }
         transaction.execute(
-            "INSERT INTO analysis_plans(job_id,case_id,data_source_id,technique_ids_json,technique_versions_json,firefox_decrypt_logins,chromium_decrypt_secrets,chromium_platform,electron_decrypt_secrets,electron_platform,replayable,replay_block_reason,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            params![replay.job_id, replay.case_id, replay.data_source_id, serde_json::to_string(&replay.technique_ids)?, serde_json::to_string(&replay.technique_versions)?, i64::from(replay.firefox_decrypt_logins), i64::from(replay.chromium_decrypt_secrets), replay.chromium_platform, i64::from(replay.electron_decrypt_secrets), replay.electron_platform, i64::from(replay.replayable), replay.replay_block_reason, replay.created_at],
+            "INSERT INTO analysis_plans(job_id,case_id,data_source_id,technique_ids_json,technique_versions_json,firefox_decrypt_logins,chromium_decrypt_secrets,chromium_platform,electron_decrypt_secrets,electron_platform,zoom_decrypt,replayable,replay_block_reason,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+            params![replay.job_id, replay.case_id, replay.data_source_id, serde_json::to_string(&replay.technique_ids)?, serde_json::to_string(&replay.technique_versions)?, i64::from(replay.firefox_decrypt_logins), i64::from(replay.chromium_decrypt_secrets), replay.chromium_platform, i64::from(replay.electron_decrypt_secrets), replay.electron_platform, i64::from(replay.zoom_decrypt), i64::from(replay.replayable), replay.replay_block_reason, replay.created_at],
         )?;
         transaction.commit()?;
         Ok(())
@@ -1105,10 +1104,12 @@ impl ControlStore for SqliteControlStore {
     fn technique_coverage(&self, case_id: &str) -> AppResult<Vec<JobRecord>> {
         // The activity feed is capped and parent-first. Rank the full case history
         // before projecting one child per source, technique and installed version.
+        // Carry only the integer locator through the sort. Like the original ID
+        // join, exclude NULL IDs after ranking, not before choosing the winner.
         let connection = self.connect()?;
         let mut statement = connection.prepare(
             "WITH ranked AS (
-                SELECT id, ROW_NUMBER() OVER (
+                SELECT rowid AS job_row, ROW_NUMBER() OVER (
                     PARTITION BY data_source_id, technique_id, technique_version
                     ORDER BY created_at DESC, rowid DESC
                 ) AS position FROM jobs
@@ -1116,9 +1117,12 @@ impl ControlStore for SqliteControlStore {
              ) SELECT j.id,j.case_id,j.data_source_id,j.technique_id,j.technique_version,
                 j.parent_job_id,j.status,j.phase,j.processed,j.total,j.warning_count,
                 '',NULL,j.created_at,j.started_at,j.completed_at
-             FROM ranked r JOIN jobs j ON j.id=r.id WHERE r.position=1",
+             FROM ranked r JOIN jobs j ON j.rowid=r.job_row
+             WHERE r.position=1 AND j.id IS NOT NULL",
         )?;
-        Ok(statement.query_map([case_id], map_job)?.collect::<Result<Vec<_>, _>>()?)
+        Ok(statement
+            .query_map([case_id], map_job)?
+            .collect::<Result<Vec<_>, _>>()?)
     }
 
     fn list_jobs(&self, case_id: &str) -> AppResult<Vec<JobRecord>> {
@@ -1139,7 +1143,7 @@ impl ControlStore for SqliteControlStore {
     ) -> AppResult<Option<AnalysisPlanRecord>> {
         let connection = self.connect()?;
         let row = connection.query_row(
-            "SELECT job_id,case_id,data_source_id,technique_ids_json,technique_versions_json,firefox_decrypt_logins,chromium_decrypt_secrets,chromium_platform,electron_decrypt_secrets,electron_platform,replayable,replay_block_reason,created_at FROM analysis_plans WHERE case_id=? AND data_source_id=? AND job_id=?",
+            "SELECT job_id,case_id,data_source_id,technique_ids_json,technique_versions_json,firefox_decrypt_logins,chromium_decrypt_secrets,chromium_platform,electron_decrypt_secrets,electron_platform,replayable,replay_block_reason,created_at,zoom_decrypt FROM analysis_plans WHERE case_id=? AND data_source_id=? AND job_id=?",
             params![case_id, data_source_id, job_id],
             map_analysis_plan,
         ).optional()?;
@@ -1153,9 +1157,9 @@ impl ControlStore for SqliteControlStore {
     ) -> AppResult<Vec<AnalysisPlanRecord>> {
         let connection = self.connect()?;
         let sql = if data_source_id.is_some() {
-            "SELECT job_id,case_id,data_source_id,technique_ids_json,technique_versions_json,firefox_decrypt_logins,chromium_decrypt_secrets,chromium_platform,electron_decrypt_secrets,electron_platform,replayable,replay_block_reason,created_at FROM analysis_plans WHERE case_id=? AND data_source_id=? ORDER BY created_at,job_id"
+            "SELECT job_id,case_id,data_source_id,technique_ids_json,technique_versions_json,firefox_decrypt_logins,chromium_decrypt_secrets,chromium_platform,electron_decrypt_secrets,electron_platform,replayable,replay_block_reason,created_at,zoom_decrypt FROM analysis_plans WHERE case_id=? AND data_source_id=? ORDER BY created_at,job_id"
         } else {
-            "SELECT job_id,case_id,data_source_id,technique_ids_json,technique_versions_json,firefox_decrypt_logins,chromium_decrypt_secrets,chromium_platform,electron_decrypt_secrets,electron_platform,replayable,replay_block_reason,created_at FROM analysis_plans WHERE case_id=? ORDER BY created_at,job_id"
+            "SELECT job_id,case_id,data_source_id,technique_ids_json,technique_versions_json,firefox_decrypt_logins,chromium_decrypt_secrets,chromium_platform,electron_decrypt_secrets,electron_platform,replayable,replay_block_reason,created_at,zoom_decrypt FROM analysis_plans WHERE case_id=? ORDER BY created_at,job_id"
         };
         let mut statement = connection.prepare(sql)?;
         let mapped = match data_source_id {
@@ -1428,9 +1432,24 @@ impl ControlStore for SqliteControlStore {
 }
 
 fn update_job_in_connection(connection: &Connection, record: &JobRecord) -> AppResult<()> {
+    let values = params![record.technique_id, record.technique_version, record.parent_job_id,
+        record.status, record.phase, to_i64(record.processed), record.total.map(to_i64),
+        to_i64(record.warning_count), record.message, record.error, record.started_at,
+        record.completed_at, record.id, record.case_id];
+    // Progress writes already hold a transaction. Avoid rebuilding the activity
+    // index when the parent is unchanged, including NULL for top-level jobs.
+    // Standalone updates stay atomic in one statement.
+    if !connection.is_autocommit() && connection.execute(
+        "UPDATE jobs SET technique_id=?1,technique_version=?2,status=?4,phase=?5,processed=?6,\
+         total=?7,warning_count=?8,message=?9,error=?10,started_at=?11,completed_at=?12 \
+         WHERE id=?13 AND case_id=?14 AND parent_job_id IS ?3",
+        values,
+    )? != 0 {
+        return Ok(());
+    }
     let changed = connection.execute(
         "UPDATE jobs SET technique_id=?,technique_version=?,parent_job_id=?,status=?,phase=?,processed=?,total=?,warning_count=?,message=?,error=?,started_at=?,completed_at=? WHERE id=? AND case_id=?",
-        params![record.technique_id, record.technique_version, record.parent_job_id, record.status, record.phase, to_i64(record.processed), record.total.map(to_i64), to_i64(record.warning_count), record.message, record.error, record.started_at, record.completed_at, record.id, record.case_id],
+        values,
     )?;
     if changed == 0 {
         return Err(AppError::NotFound(format!("job {}", record.id)));
@@ -1553,6 +1572,7 @@ fn map_analysis_plan(
             chromium_platform: row.get(7)?,
             electron_decrypt_secrets: row.get::<_, i64>(8)? != 0,
             electron_platform: row.get(9)?,
+            zoom_decrypt: row.get::<_, i64>(13)? != 0,
             replayable: row.get::<_, i64>(10)? != 0,
             replay_block_reason: row.get(11)?,
             created_at: row.get(12)?,
@@ -2011,6 +2031,59 @@ mod tests {
     use tempfile::tempdir;
 
     #[test]
+    fn legacy_activity_index_keeps_parent_first_order_and_limit() {
+        let temp = tempdir().unwrap();
+        let path = temp.path().join("control.sqlite");
+        Connection::open(&path).unwrap().execute_batch(
+            "CREATE TABLE jobs (id TEXT PRIMARY KEY, case_id TEXT, data_source_id TEXT,
+                status TEXT, phase TEXT, processed INTEGER, total INTEGER, warning_count INTEGER,
+                message TEXT, error TEXT, created_at TEXT, started_at TEXT, completed_at TEXT);
+             INSERT INTO jobs VALUES ('parent','case','source','complete','done',0,0,0,'',NULL,'1',NULL,NULL);",
+        ).unwrap();
+        let store = SqliteControlStore::new(&path);
+        store.initialize().unwrap();
+        store.initialize().unwrap();
+        let db = store.connect().unwrap();
+        db.execute_batch(
+            "WITH RECURSIVE ids(i) AS (VALUES(1) UNION ALL SELECT i+1 FROM ids WHERE i<510)
+             INSERT INTO jobs(id,case_id,data_source_id,parent_job_id,status,phase,processed,
+                 total,warning_count,message,created_at)
+             SELECT printf('child-%03d',i),'case','source','parent','complete','done',0,0,0,'','2'
+             FROM ids;",
+        ).unwrap();
+        let jobs = store.list_jobs("case").unwrap();
+        assert_eq!(jobs.len(), 500);
+        assert_eq!(jobs[0].id, "parent");
+        assert_eq!(jobs[1].id, "child-001");
+        assert_eq!(jobs[499].id, "child-499");
+        db.execute_batch("DROP INDEX idx_jobs_activity").unwrap();
+        let unindexed = store.list_jobs("case").unwrap();
+        assert!(jobs.iter().map(|j| &j.id).eq(unindexed.iter().map(|j| &j.id)));
+    }
+
+    #[test]
+    fn coverage_ranks_before_excluding_null_ids_and_breaks_ties_by_insertion() {
+        let temp = tempdir().unwrap();
+        let store = SqliteControlStore::new(temp.path().join("control.sqlite"));
+        store.initialize().unwrap();
+        let db = store.connect().unwrap();
+        db.execute_batch(
+            "PRAGMA foreign_keys=OFF;
+             INSERT INTO jobs(id,case_id,data_source_id,technique_id,technique_version,
+                 parent_job_id,status,phase,created_at) VALUES
+             ('z','c','s','example',NULL,'p','complete','done','2'),
+             ('a','c','s','example',NULL,'p','complete','done','2'),
+             ('late','c','s','example',NULL,'p','complete','done','1'),
+             ('other','d','s','example',NULL,'p','complete','done','3'),
+             ('old','c','s','example','1','p','complete','done','1'),
+             (NULL,'c','s','example','1','p','complete','done','2');",
+        ).unwrap();
+        let jobs = store.technique_coverage("c").unwrap();
+        assert_eq!(jobs.len(), 1);
+        assert_eq!(jobs[0].id, "a");
+    }
+
+    #[test]
     fn migrates_legacy_module_runs_before_creating_its_index() {
         let temp = tempdir().unwrap();
         let path = temp.path().join("control.sqlite");
@@ -2099,6 +2172,9 @@ mod tests {
         }));
         assert!(columns.iter().any(|(name, default)| {
             name == "electron_platform" && default.as_deref() == Some("'auto'")
+        }));
+        assert!(columns.iter().any(|(name, default)| {
+            name == "zoom_decrypt" && default.as_deref() == Some("0")
         }));
         let version: String = connection
             .query_row(
@@ -2416,6 +2492,14 @@ mod tests {
             store.list_module_runs("case", "source").unwrap()[0].artifact_count,
             3
         );
+        let parent = job.parent_job_id.clone();
+        for (step, id) in [parent.clone(), None, None, parent].into_iter().enumerate() {
+            job.parent_job_id = id;
+            job.message = format!("step {step}");
+            store.persist_technique_progress(&job, &run).unwrap();
+            let saved = store.get_job("case", "source", &job.id).unwrap().unwrap();
+            assert_eq!(serde_json::to_value(saved).unwrap(), serde_json::to_value(&job).unwrap());
+        }
     }
 
     #[test]
@@ -2493,6 +2577,30 @@ mod tests {
             .complete_derived_imports(std::slice::from_ref(&record.id))
             .unwrap();
         assert!(store.pending_derived_imports().unwrap().is_empty());
+    }
+
+    #[test]
+    fn case_list_keeps_order_limit_and_scoped_source_counts() {
+        let temp = tempdir().unwrap();
+        let store = SqliteControlStore::new(temp.path().join("control.sqlite"));
+        store.initialize().unwrap();
+        store.connect().unwrap().execute_batch(
+            "WITH RECURSIVE ids(n) AS (SELECT 0 UNION ALL SELECT n+1 FROM ids WHERE n<201)
+             INSERT INTO cases(id,name,created_at,updated_at)
+             SELECT printf('%03d',n),'fixture','a',CASE WHEN n=201 THEN 'b' ELSE 'a' END FROM ids;
+             INSERT INTO data_sources(id,case_id,name,path,canonical_path,kind,status,created_at,updated_at)
+             SELECT id,id,'fixture','p','p','directory','ready','a','a' FROM cases WHERE id!='000';"
+        ).unwrap();
+        let cases = store.list_cases().unwrap();
+        assert_eq!(cases.len(), 200);
+        assert_eq!(cases[0].id, "201");
+        assert_eq!(cases[1].id, "000");
+        assert_eq!(cases[199].id, "198");
+        for case in &cases {
+            assert_eq!(case.data_source_count, u64::from(case.id != "000"));
+        }
+        assert_eq!(store.get_case("199").unwrap().unwrap().data_source_count, 1);
+        assert!(store.get_case("missing").unwrap().is_none());
     }
 
     #[test]
@@ -2716,7 +2824,10 @@ mod analysis_source_summary_tests {
         let merged = source(&store, "source");
         assert_eq!(merged.file_count, 20);
         assert_eq!(
-            results.iter().filter(|record| record.file_count == 20).count(),
+            results
+                .iter()
+                .filter(|record| record.file_count == 20)
+                .count(),
             1
         );
         assert!(
@@ -2730,7 +2841,13 @@ mod analysis_source_summary_tests {
         let selected: BTreeSet<_> = merged.technique_ids.iter().map(String::as_str).collect();
         assert_eq!(
             selected,
-            BTreeSet::from(["historical-b", "historical-a", "worker-a", "worker-b", "shared"])
+            BTreeSet::from([
+                "historical-b",
+                "historical-a",
+                "worker-a",
+                "worker-b",
+                "shared"
+            ])
         );
         assert_eq!(merged.technique_ids.len(), 5);
         assert_eq!(
@@ -2777,7 +2894,12 @@ mod analysis_source_summary_tests {
             assert_eq!(snapshot(&store), before);
         }
         assert!(store.get_case("missing-case").unwrap().is_none());
-        assert!(store.get_source("case", "missing-source").unwrap().is_none());
+        assert!(
+            store
+                .get_source("case", "missing-source")
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[test]
@@ -2953,6 +3075,7 @@ mod duplicate_analysis_tests {
             chromium_platform: "auto".into(),
             electron_decrypt_secrets: true,
             electron_platform: "auto".into(),
+            zoom_decrypt: false,
             replayable: true,
             replay_block_reason: None,
             created_at: timestamp,
@@ -2983,7 +3106,12 @@ mod duplicate_analysis_tests {
         let runs: Vec<_> = plan
             .runs
             .iter()
-            .map(|run| stored_runs.iter().find(|stored| stored.id == run.id).unwrap())
+            .map(|run| {
+                stored_runs
+                    .iter()
+                    .find(|stored| stored.id == run.id)
+                    .unwrap()
+            })
             .collect();
         serde_json::json!({
             "parent": store.get_job(&parent.case_id, &parent.data_source_id, &parent.id).unwrap().unwrap(),
@@ -3037,7 +3165,9 @@ mod duplicate_analysis_tests {
     #[test]
     fn concurrent_selected71_creation_commits_exactly_one_complete_plan() {
         let (_temp, store) = fixture();
-        let selection: Vec<_> = (0..71).map(|index| format!("technique-{index:02}")).collect();
+        let selection: Vec<_> = (0..71)
+            .map(|index| format!("technique-{index:02}"))
+            .collect();
         let sources_before = serde_json::to_value(store.list_sources("case").unwrap()).unwrap();
         let barrier = Arc::new(Barrier::new(3));
         let handles: Vec<_> = ["first", "second"]
@@ -3093,7 +3223,12 @@ mod duplicate_analysis_tests {
     #[test]
     fn reordered_and_repeated_ids_are_duplicates_without_mutating_existing_work() {
         let (_temp, store) = fixture();
-        let mut original = plan("original", "case", "source", &["alpha".into(), "beta".into()]);
+        let mut original = plan(
+            "original",
+            "case",
+            "source",
+            &["alpha".into(), "beta".into()],
+        );
         original.parent.status = "running".into();
         original.create(&store).unwrap();
         let before = snapshot(&store);
@@ -3186,18 +3321,34 @@ mod duplicate_analysis_tests {
         work.runs[1].processed = 17;
         work.create(&store).unwrap();
         let db = store.connect().unwrap();
-        db.execute("UPDATE data_sources SET status='analyzing' WHERE id='source'", []).unwrap();
+        db.execute(
+            "UPDATE data_sources SET status='analyzing' WHERE id='source'",
+            [],
+        )
+        .unwrap();
         store.interrupt_orphaned_jobs().unwrap();
         let after = persisted_plan(&store, &work);
         let jobs = store.list_jobs("case").unwrap();
-        assert_eq!(jobs.iter().filter(|j| j.status == "failed" && j.phase == "interrupted" && j.completed_at.is_some()).count(), 2);
+        assert_eq!(
+            jobs.iter()
+                .filter(|j| j.status == "failed"
+                    && j.phase == "interrupted"
+                    && j.completed_at.is_some())
+                .count(),
+            2
+        );
         assert_eq!(jobs.iter().filter(|j| j.status == "complete").count(), 1);
-        assert_eq!(store.get_source("case", "source").unwrap().unwrap().status, "ready");
+        assert_eq!(
+            store.get_source("case", "source").unwrap().unwrap().status,
+            "ready"
+        );
         let count: i64 = db.query_row("SELECT count(*) FROM module_runs WHERE status='failed' AND processed=17 AND completed_at IS NOT NULL", [], |r| r.get(0)).unwrap();
         assert_eq!(count, 1);
         store.interrupt_orphaned_jobs().unwrap();
         assert_eq!(persisted_plan(&store, &work), after);
-        plan("retry", "case", "source", &selection).create(&store).unwrap();
+        plan("retry", "case", "source", &selection)
+            .create(&store)
+            .unwrap();
     }
 
     #[test]
@@ -3238,7 +3389,12 @@ mod duplicate_analysis_tests {
         let plans = [
             plan("original", "case", "source", &selection),
             plan("different-source", "case", "other-source", &selection),
-            plan("different-case", "other-case", "other-case-source", &selection),
+            plan(
+                "different-case",
+                "other-case",
+                "other-case-source",
+                &selection,
+            ),
             plan("subset", "case", "source", &["alpha".into()]),
             plan(
                 "superset",

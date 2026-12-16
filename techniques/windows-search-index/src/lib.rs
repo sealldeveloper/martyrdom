@@ -9,5 +9,8 @@ mod model;
 mod parser;
 mod sqlite;
 
-pub use model::{Artifact,InputMessage,PLUGIN_ID,PLUGIN_VERSION,ParseConfig,ParseStats,PluginError,Provenance,Warning};
-pub use parser::{ArtifactSink,CollectingSink,parse_input};
+pub use model::{
+    Artifact, InputMessage, PLUGIN_ID, PLUGIN_VERSION, ParseConfig, ParseStats, PluginError,
+    Provenance, Warning,
+};
+pub use parser::{ArtifactSink, CollectingSink, parse_input};

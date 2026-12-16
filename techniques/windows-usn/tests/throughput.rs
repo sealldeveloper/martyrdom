@@ -27,7 +27,8 @@ struct CountingSink {
 
 impl ArtifactSink for CountingSink {
     fn artifact(&mut self, artifact: Artifact) -> Result<(), PluginError> {
-        self.first_offset.get_or_insert(artifact.provenance.byte_offset);
+        self.first_offset
+            .get_or_insert(artifact.provenance.byte_offset);
         self.last_offset = Some(artifact.provenance.byte_offset);
         self.count += 1;
         Ok(())
@@ -42,11 +43,14 @@ impl ArtifactSink for CountingSink {
 #[test]
 #[ignore = "run explicitly for a parser-only synthetic USN throughput baseline"]
 fn repeated_v2_records_parser_baseline() {
-    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("fixtures/synthetic-v2-v3.j");
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/synthetic-v2-v3.j");
     let fixture = std::fs::read(fixture).unwrap();
     let record = &fixture[4096..4096 + RECORD_BYTES];
-    assert_eq!(u32::from_le_bytes(record[..4].try_into().unwrap()) as usize, RECORD_BYTES);
+    assert_eq!(
+        u32::from_le_bytes(record[..4].try_into().unwrap()) as usize,
+        RECORD_BYTES
+    );
     assert_eq!(u16::from_le_bytes(record[4..6].try_into().unwrap()), 2);
 
     let dir = tempdir().unwrap();
@@ -91,5 +95,8 @@ fn repeated_v2_records_parser_baseline() {
         samples.push(elapsed);
     }
     samples.sort_unstable();
-    println!("usn_parser median_ms={:.3}", samples[1].as_secs_f64() * 1000.0);
+    println!(
+        "usn_parser median_ms={:.3}",
+        samples[1].as_secs_f64() * 1000.0
+    );
 }

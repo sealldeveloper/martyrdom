@@ -622,7 +622,10 @@ impl Context<'_> {
                 "SELECT {} FROM main.{table} LIMIT ?1",
                 projection.join(",")
             ))?;
-            let remaining = self.config.max_records.saturating_sub(self.stats.records_seen);
+            let remaining = self
+                .config
+                .max_records
+                .saturating_sub(self.stats.records_seen);
             // Read one extra row so the record-limit check can report truncation.
             let limit = i64::try_from(remaining.saturating_add(1)).unwrap_or(i64::MAX);
             let mut rows = stmt.query([limit])?;

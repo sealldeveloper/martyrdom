@@ -24,6 +24,7 @@ pub struct PublishedEvent {
 pub struct EventBus {
     control: DynControlStore,
     sender: broadcast::Sender<PublishedEvent>,
+    parent_completions: broadcast::Sender<(String, String)>,
     // Keep broadcast order consistent with committed journal sequence across
     // concurrent publishers, including the two-event technique transaction.
     publish_lock: Arc<Mutex<()>>,
@@ -45,6 +46,7 @@ impl EventBus {
         let bus = Self {
             control,
             sender,
+            parent_completions: broadcast::channel(32).0,
             publish_lock: Arc::new(Mutex::new(())),
             outbox,
             dispatch_lock: Arc::new(Mutex::new(())),
@@ -72,7 +74,20 @@ impl EventBus {
             case_id: case_id.to_owned(),
             event: event.clone(),
         });
+        // A native wakeup needs only committed parent IDs. Avoid cloning every
+        // progress payload into a second consumer just to discard it there.
+        if event_type == "job.updated"
+            && event.payload.get("status").and_then(Value::as_str) == Some("complete")
+            && event.payload.get("parentJobId").is_some_and(Value::is_null)
+            && let Some(id) = event.payload.get("id").and_then(Value::as_str)
+        {
+            let _ = self.parent_completions.send((case_id.to_owned(), id.to_owned()));
+        }
         Ok(event)
+    }
+
+    pub(crate) fn parent_completions(&self) -> broadcast::Receiver<(String, String)> {
+        self.parent_completions.subscribe()
     }
 
     pub fn persist_technique_progress(
@@ -296,6 +311,7 @@ mod tests {
             .unwrap();
         let bus = EventBus::new(store.clone(), temp.path().join("control.sqlite"), 16).unwrap();
         let mut subscriber = bus.subscribe();
+        let mut completions = bus.parent_completions();
         let mut missing_run = run.clone();
         missing_run.id = "missing".into();
         assert!(bus.persist_technique_progress(&job, &missing_run).is_err());
@@ -327,6 +343,16 @@ mod tests {
             serde_json::to_value(&second.event).unwrap(),
             serde_json::to_value(&durable[1]).unwrap()
         );
+        job.status = "complete".into();
+        bus.publish("case", "job.updated", &job).unwrap();
+        let mut running = parent.clone();
+        running.status = "running".into();
+        running.phase = "running".into();
+        bus.publish("case", "job.updated", &running).unwrap();
+        assert!(matches!(completions.try_recv(), Err(broadcast::error::TryRecvError::Empty)));
+        bus.publish("case", "job.updated", &parent).unwrap();
+        assert_eq!(completions.try_recv().unwrap(), ("case".into(), parent.id));
+        assert!(completions.try_recv().is_err());
     }
 
     #[test]

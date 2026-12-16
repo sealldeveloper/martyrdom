@@ -1,4 +1,6 @@
-use martyrdom_windows_execution::{CollectingSink, InputMessage, ParseConfig, PluginError, parse_input};
+use martyrdom_windows_execution::{
+    CollectingSink, InputMessage, ParseConfig, PluginError, parse_input,
+};
 use serde_json::json;
 
 fn cache(paths: &[&str]) -> Vec<u8> {
@@ -18,7 +20,8 @@ fn run(raw: &[u8], cfg: ParseConfig) -> Result<CollectingSink, PluginError> {
     let input: InputMessage = serde_json::from_value(json!({
         "input_id":"fixture", "object_id":42, "staged_path":file.path(),
         "metadata":{"source_path":r"C:\Windows\AppCompat\Programs\RecentFileCache.BCF"}
-    })).unwrap();
+    }))
+    .unwrap();
     let mut sink = CollectingSink::default();
     parse_input(&input, cfg, Default::default(), &mut sink)?;
     assert_eq!(std::fs::read(file.path()).unwrap(), raw);
@@ -37,7 +40,10 @@ fn cache_preserves_unicode_and_record_ranges_without_time_or_execution() {
     assert_eq!(row.attributes["execution_claim"], false);
     assert_eq!(row.attributes["confidence"], "context_only");
     assert_eq!(row.attributes["path"], path);
-    assert_eq!(row.attributes["field_provenance"]["path"]["byte_offset"], 32);
+    assert_eq!(
+        row.attributes["field_provenance"]["path"]["byte_offset"],
+        32
+    );
     assert_eq!(row.provenance.source_object_id, Some(json!(42)));
     assert_eq!(row.provenance.byte_offset, Some(28));
     assert_eq!(row.provenance.byte_length, Some(raw.len() as u64 - 28));
@@ -45,8 +51,16 @@ fn cache_preserves_unicode_and_record_ranges_without_time_or_execution() {
 
 #[test]
 fn rejects_bad_header_and_stops_at_first_invalid_record() {
-    assert!(matches!(run(&[0; 20], Default::default()), Err(PluginError::Malformed(_))));
-    for tail in [vec![0xff; 8], vec![1], vec![1,0,0,0,0,216,0,0], vec![1,0,0,0,65,0,1,0]] {
+    assert!(matches!(
+        run(&[0; 20], Default::default()),
+        Err(PluginError::Malformed(_))
+    ));
+    for tail in [
+        vec![0xff; 8],
+        vec![1],
+        vec![1, 0, 0, 0, 0, 216, 0, 0],
+        vec![1, 0, 0, 0, 65, 0, 1, 0],
+    ] {
         let mut raw = cache(&["ok"]);
         raw.extend(tail);
         let sink = run(&raw, Default::default()).unwrap();
@@ -58,7 +72,36 @@ fn rejects_bad_header_and_stops_at_first_invalid_record() {
 fn bounds_records_artifacts_and_text() {
     let raw = cache(&["one", "two"]);
     let cfg = ParseConfig::default();
-    assert!(matches!(run(&raw, ParseConfig { max_records: 1, ..cfg }), Err(PluginError::RecordLimit(1))));
-    assert!(matches!(run(&raw, ParseConfig { max_artifacts: 1, ..cfg }), Err(PluginError::ArtifactLimit(1))));
-    assert!(run(&raw, ParseConfig { max_text_bytes: 4, ..cfg }).unwrap().artifacts.is_empty());
+    assert!(matches!(
+        run(
+            &raw,
+            ParseConfig {
+                max_records: 1,
+                ..cfg
+            }
+        ),
+        Err(PluginError::RecordLimit(1))
+    ));
+    assert!(matches!(
+        run(
+            &raw,
+            ParseConfig {
+                max_artifacts: 1,
+                ..cfg
+            }
+        ),
+        Err(PluginError::ArtifactLimit(1))
+    ));
+    assert!(
+        run(
+            &raw,
+            ParseConfig {
+                max_text_bytes: 4,
+                ..cfg
+            }
+        )
+        .unwrap()
+        .artifacts
+        .is_empty()
+    );
 }

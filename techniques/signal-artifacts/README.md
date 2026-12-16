@@ -43,7 +43,12 @@ metadata-only analysis. Opaque Signal stores remain unsupported inventory.
 See [shared parser contract](../../crates/martyrdom-chat-forensics/README.md).
 The worker compiles the shared protocol, model, input guard and Signal modules
 from this checkout to reuse v1 limits and cancellation with a local dispatcher.
-Default run limits include 32 MiB aggregate input, 100,000 records (including
-skipped log lines), and 30 seconds per input. WAL-only changes are not visible.
+Readable Signal SQLite is opened path-backed through a pinned no-follow handle,
+not copied into memory, and is bounded to 8 GiB per input/invocation. Buffered
+logs and metadata stores remain capped at 32 MiB. The parser allows only ordinary
+`messages`/`conversations` tables and a small set of current column aliases;
+views cannot substitute. The 100,000-record and 30-second per-input defaults,
+SQLite progress cancellation, and page/field/output limits still apply.
+Immutable mode never opens undeclared WAL/SHM files, so WAL-only changes are not visible.
 
 Synthetic fixtures only: `cargo test --offline --locked` and `cargo build --offline --locked`.

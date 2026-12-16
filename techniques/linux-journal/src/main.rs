@@ -1,12 +1,16 @@
 use std::{
     io::{self, BufRead, BufReader, BufWriter, Write},
-    sync::{Arc, atomic::{AtomicBool, Ordering}, mpsc},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+        mpsc,
+    },
     thread,
 };
 
 use martyrdom_linux_journal::{
-    Artifact, ArtifactSink, InputMessage, ParseConfig, ParseStats, PluginError, Warning,
-    PLUGIN_VERSION, parse_input, probe_adapter,
+    Artifact, ArtifactSink, InputMessage, PLUGIN_VERSION, ParseConfig, ParseStats, PluginError,
+    Warning, parse_input, probe_adapter,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -17,19 +21,32 @@ const MAX_OUTPUT_BYTES: u64 = 512 * 1024 * 1024;
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 enum Command {
-    Start { protocol: String, #[allow(dead_code)] run_id: String, #[serde(default)] config: Value },
+    Start {
+        protocol: String,
+        #[allow(dead_code)]
+        run_id: String,
+        #[serde(default)]
+        config: Value,
+    },
     Input {
         input_id: String,
-        #[serde(default)] object_id: Option<Value>,
+        #[serde(default)]
+        object_id: Option<Value>,
         staged_path: std::path::PathBuf,
-        #[serde(default)] companions: Vec<std::path::PathBuf>,
-        #[serde(default)] metadata: serde_json::Map<String, Value>,
+        #[serde(default)]
+        companions: Vec<std::path::PathBuf>,
+        #[serde(default)]
+        metadata: serde_json::Map<String, Value>,
     },
     Cancel,
     Finish,
 }
 
-enum Inbound { Command(Command), Invalid(String), End }
+enum Inbound {
+    Command(Command),
+    Invalid(String),
+    End,
+}
 
 fn main() {
     if let Err(error) = run() {
@@ -42,8 +59,10 @@ fn run() -> Result<(), PluginError> {
     let cancelled = Arc::new(AtomicBool::new(false));
     let (sender, receiver) = mpsc::channel();
     let reader_cancelled = cancelled.clone();
-    thread::Builder::new().name("protocol-reader".into())
-        .spawn(move || read_commands(sender, reader_cancelled)).map_err(PluginError::Io)?;
+    thread::Builder::new()
+        .name("protocol-reader".into())
+        .spawn(move || read_commands(sender, reader_cancelled))
+        .map_err(PluginError::Io)?;
     let stdout = io::stdout();
     let mut output = ProtocolOutput::new(BufWriter::new(stdout.lock()), MAX_OUTPUT_BYTES);
     let mut state: Option<(ParseConfig, String)> = None;
@@ -86,38 +105,87 @@ fn run() -> Result<(), PluginError> {
 
 fn read_commands(sender: mpsc::Sender<Inbound>, cancelled: Arc<AtomicBool>) {
     for line in BufReader::new(io::stdin().lock()).lines() {
-        let line = match line { Ok(line) => line, Err(error) => { let _ = sender.send(Inbound::Invalid(format!("stdin read failed: {error}"))); return; } };
-        if line.trim().is_empty() { continue; }
+        let line = match line {
+            Ok(line) => line,
+            Err(error) => {
+                let _ = sender.send(Inbound::Invalid(format!("stdin read failed: {error}")));
+                return;
+            }
+        };
+        if line.trim().is_empty() {
+            continue;
+        }
         match serde_json::from_str::<Command>(&line) {
-            Ok(Command::Cancel) => { cancelled.store(true, Ordering::Relaxed); let _ = sender.send(Inbound::Command(Command::Cancel)); }
-            Ok(command) => if sender.send(Inbound::Command(command)).is_err() { return; },
-            Err(error) => if sender.send(Inbound::Invalid(error.to_string())).is_err() { return; },
+            Ok(Command::Cancel) => {
+                cancelled.store(true, Ordering::Relaxed);
+                let _ = sender.send(Inbound::Command(Command::Cancel));
+            }
+            Ok(command) => {
+                if sender.send(Inbound::Command(command)).is_err() {
+                    return;
+                }
+            }
+            Err(error) => {
+                if sender.send(Inbound::Invalid(error.to_string())).is_err() {
+                    return;
+                }
+            }
         }
     }
     let _ = sender.send(Inbound::End);
 }
 
-struct ProtocolOutput<W> { writer: W, written: u64, limit: u64 }
+struct ProtocolOutput<W> {
+    writer: W,
+    written: u64,
+    limit: u64,
+}
 impl<W: Write> ProtocolOutput<W> {
-    fn new(writer: W, limit: u64) -> Self { Self { writer, written: 0, limit } }
-    fn frame(&mut self, value: &Value) -> Result<(), PluginError> {
-        let mut encoded = serde_json::to_vec(value)?; encoded.push(b'\n');
-        let next = self.written.checked_add(encoded.len() as u64).ok_or(PluginError::OutputLimit(self.limit))?;
-        if next > self.limit { return Err(PluginError::OutputLimit(self.limit)); }
-        self.writer.write_all(&encoded)?; self.writer.flush()?; self.written = next; Ok(())
+    fn new(writer: W, limit: u64) -> Self {
+        Self {
+            writer,
+            written: 0,
+            limit,
+        }
     }
-    fn flush(&mut self) -> Result<(), PluginError> { self.writer.flush().map_err(PluginError::Io) }
+    fn frame(&mut self, value: &Value) -> Result<(), PluginError> {
+        let mut encoded = serde_json::to_vec(value)?;
+        encoded.push(b'\n');
+        let next = self
+            .written
+            .checked_add(encoded.len() as u64)
+            .ok_or(PluginError::OutputLimit(self.limit))?;
+        if next > self.limit {
+            return Err(PluginError::OutputLimit(self.limit));
+        }
+        self.writer.write_all(&encoded)?;
+        self.writer.flush()?;
+        self.written = next;
+        Ok(())
+    }
+    fn flush(&mut self) -> Result<(), PluginError> {
+        self.writer.flush().map_err(PluginError::Io)
+    }
 }
 
-struct ProtocolSink<'a, W> { output: &'a mut ProtocolOutput<W> }
+struct ProtocolSink<'a, W> {
+    output: &'a mut ProtocolOutput<W>,
+}
 impl<W: Write> ArtifactSink for ProtocolSink<'_, W> {
     fn artifact(&mut self, input_id: &str, artifact: Artifact) -> Result<(), PluginError> {
-        self.output.frame(&json!({"type":"artifact","input_id":input_id,"artifact":artifact}))
+        self.output
+            .frame(&json!({"type":"artifact","input_id":input_id,"artifact":artifact}))
     }
     fn warning(&mut self, input_id: &str, warning: Warning) -> Result<(), PluginError> {
         self.output.frame(&json!({"type":"warning","input_id":input_id,"code":warning.code,"message":warning.message}))
     }
-    fn progress(&mut self, input_id: &str, completed: u64, total: Option<u64>, message: &str) -> Result<(), PluginError> {
+    fn progress(
+        &mut self,
+        input_id: &str,
+        completed: u64,
+        total: Option<u64>,
+        message: &str,
+    ) -> Result<(), PluginError> {
         self.output.frame(&json!({"type":"progress","input_id":input_id,"completed":completed,"total":total,"message":message}))
     }
 }

@@ -53,22 +53,37 @@ pub fn parse_shellbags(
 ) -> Result<ParseStats, PluginError> {
     let mut total_bytes = std::fs::metadata(&input.staged_path)?.len();
     let mut builder = ParserBuilder::from_path(input.staged_path.clone());
-    for companion in input.companions.iter().filter(|path| {
-        path.file_name().and_then(|value| value.to_str()).is_some_and(|name| {
-            let name = name.to_ascii_lowercase();
-            name.ends_with(".log1") || name.ends_with(".log2")
+    for companion in input
+        .companions
+        .iter()
+        .filter(|path| {
+            path.file_name()
+                .and_then(|value| value.to_str())
+                .is_some_and(|name| {
+                    let name = name.to_ascii_lowercase();
+                    name.ends_with(".log1") || name.ends_with(".log2")
+                })
         })
-    }).take(2) {
-        total_bytes = total_bytes.checked_add(std::fs::metadata(companion)?.len()).ok_or(
-            PluginError::InputTooLarge { actual: u64::MAX, limit: config.max_input_bytes },
-        )?;
+        .take(2)
+    {
+        total_bytes = total_bytes
+            .checked_add(std::fs::metadata(companion)?.len())
+            .ok_or(PluginError::InputTooLarge {
+                actual: u64::MAX,
+                limit: config.max_input_bytes,
+            })?;
         if total_bytes > config.max_input_bytes {
-            return Err(PluginError::InputTooLarge { actual: total_bytes, limit: config.max_input_bytes });
+            return Err(PluginError::InputTooLarge {
+                actual: total_bytes,
+                limit: config.max_input_bytes,
+            });
         }
         builder.with_transaction_log(companion.clone());
     }
     builder.recover_deleted(false);
-    let registry = builder.build().map_err(|error| PluginError::Registry(error.to_string()))?;
+    let registry = builder
+        .build()
+        .map_err(|error| PluginError::Registry(error.to_string()))?;
     let mut keys = Vec::new();
     let mut stats = ParseStats::default();
     for key in ParserIterator::new(&registry) {
@@ -84,13 +99,19 @@ pub fn parse_shellbags(
         for value in key.value_iter() {
             let name = value.detail.value_name();
             let (content, _) = value.get_content();
-            let CellValue::Binary(data) = content else { continue; };
+            let CellValue::Binary(data) = content else {
+                continue;
+            };
             if name.eq_ignore_ascii_case("MRUListEx") {
                 for (rank, index) in parse_mru_list_ex(&data).into_iter().enumerate() {
                     mru.insert(index, rank);
                 }
             } else if name.bytes().all(|byte| byte.is_ascii_digit()) {
-                values.push(BagValue { name, data, offset: value.file_offset_absolute });
+                values.push(BagValue {
+                    name,
+                    data,
+                    offset: value.file_offset_absolute,
+                });
             }
         }
         keys.push(BagKey {
@@ -99,7 +120,8 @@ pub fn parse_shellbags(
             key_offset: key.file_offset_absolute,
             last_write: {
                 let time = key.last_key_written_date_and_time();
-                (time.year() > 1601).then(|| time.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
+                (time.year() > 1601)
+                    .then(|| time.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
             },
             mru,
             values,
@@ -137,9 +159,21 @@ pub fn parse_shellbags(
             attributes.insert("evidence_kind".into(), Value::String("shellbag".into()));
             attributes.insert("registry_value".into(), Value::String(value.name.clone()));
             attributes.insert("shell_item_type_raw".into(), json!(item.item_type));
-            attributes.insert("shell_item_kind".into(), Value::String(item.item_kind.into()));
-            attributes.insert("key_last_write_time".into(), key.last_write.clone().map(Value::String).unwrap_or(Value::Null));
-            attributes.insert("timestamp_scope".into(), Value::String("BagMRU_key_not_entry_specific".into()));
+            attributes.insert(
+                "shell_item_kind".into(),
+                Value::String(item.item_kind.into()),
+            );
+            attributes.insert(
+                "key_last_write_time".into(),
+                key.last_write
+                    .clone()
+                    .map(Value::String)
+                    .unwrap_or(Value::Null),
+            );
+            attributes.insert(
+                "timestamp_scope".into(),
+                Value::String("BagMRU_key_not_entry_specific".into()),
+            );
             if let Ok(index) = value.name.parse::<u32>() {
                 if let Some(rank) = key.mru.get(&index) {
                     attributes.insert("mru_rank".into(), json!(rank));
@@ -245,7 +279,9 @@ fn is_bagmru_key(path: &str) -> bool {
 }
 
 fn logical_parent_path(key: &BagKey, components: &HashMap<String, String>) -> String {
-    let Some(marker) = key.lower_path.find("\\bagmru") else { return String::new(); };
+    let Some(marker) = key.lower_path.find("\\bagmru") else {
+        return String::new();
+    };
     let prefix_end = marker + "\\bagmru".len();
     let root = &key.lower_path[..prefix_end];
     let suffix = key.lower_path[prefix_end..].trim_start_matches('\\');
@@ -274,7 +310,10 @@ fn parse_mru_list_ex(data: &[u8]) -> Vec<u32> {
 }
 
 fn parse_shell_item_list(data: &[u8], max_string_bytes: usize) -> Option<ShellItem> {
-    let item = shellitem::parse_idlist(data).into_iter().take(4096).last()?;
+    let item = shellitem::parse_idlist(data)
+        .into_iter()
+        .take(4096)
+        .last()?;
     let component = item
         .display_name()
         .filter(|value| value.len() <= max_string_bytes)
@@ -286,15 +325,18 @@ fn parse_shell_item_list(data: &[u8], max_string_bytes: usize) -> Option<ShellIt
     let extraction_method = if item.long_name.is_some() {
         Some("file-entry-extension-long-name".into())
     } else if component.is_some() {
-        Some(match item.kind {
-            shellitem::ShellItemKind::Root => "root-folder-guid",
-            shellitem::ShellItemKind::Volume => "volume-shell-item",
-            shellitem::ShellItemKind::FileEntry => "file-entry-primary-name",
-            shellitem::ShellItemKind::Network => "network-location-shell-item",
-            shellitem::ShellItemKind::Uri => "uri-shell-item",
-            shellitem::ShellItemKind::ControlPanel => "control-panel-shell-item",
-            _ => "typed-shell-item",
-        }.into())
+        Some(
+            match item.kind {
+                shellitem::ShellItemKind::Root => "root-folder-guid",
+                shellitem::ShellItemKind::Volume => "volume-shell-item",
+                shellitem::ShellItemKind::FileEntry => "file-entry-primary-name",
+                shellitem::ShellItemKind::Network => "network-location-shell-item",
+                shellitem::ShellItemKind::Uri => "uri-shell-item",
+                shellitem::ShellItemKind::ControlPanel => "control-panel-shell-item",
+                _ => "typed-shell-item",
+            }
+            .into(),
+        )
     } else {
         None
     };

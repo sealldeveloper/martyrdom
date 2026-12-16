@@ -27,8 +27,11 @@ case authorization boundary.
 
 ## Start configuration
 
-The start configuration must conform to `config.schema.json`. Example values
-below are illustrative only:
+The start configuration must conform to `config.schema.json`. Through the
+native coordinator, examiner-owned material arrives ephemerally as flat
+`keyHex` and `ivHex` fields. Direct protocol users may instead use the nested
+encoding form; supplying both forms is rejected. Example nested values below
+are illustrative only:
 
 ```json
 {
@@ -64,28 +67,19 @@ claim. Where a known digest is unavailable, an investigator must validate the
 result with an independent file-format or semantic technique rather than treat
 padding as authenticity.
 
-## Current coordinator integration seam
+## Coordinator integration
 
-The package is deliberately **not production-runnable through the current API
-coordinator yet**:
+The native coordinator supports this worker as an opt-in, catalog-disabled
+technique. The analysis dialog accepts a hexadecimal AES key and IV only when
+the technique is explicitly selected. Those values are carried in run memory
+to the worker start frame, omitted from plans and events, zeroized when the
+dialog/run releases them, and make the run non-replayable.
 
-1. `apps/api/src/ingest.rs` currently accepts only `archive_member` and
-   `carved_from_unallocated` derived relationships. After security review, the
-   exact allowlist integration at the derived-claim validator is the one-line
-   pattern addition:
-
-   ```rust
-   "archive_member" | "carved_from_unallocated" | "decrypted_copy"
-   ```
-
-   No existing relationship should be reused for decrypted output.
-2. The coordinator's technique start configuration currently does not provide
-   analyst-owned AES key/IV configuration to this package. A case-scoped secret
-   input boundary is required; secrets must remain out of analysis-plan JSON,
-   logs, artifacts, receipts, and replayable event payloads.
-3. The technique is not in the trusted catalog policy and therefore remains
-   disabled by default and requires explicit selection even after that seam is
-   implemented.
+The derived-claim validator admits `decrypted_copy` only for this technique.
+Successful outputs are tagged as derived, decrypted and restricted. This is a
+handling signal rather than encryption at rest or a complete authorization
+boundary: protect the case workspace and backups, and independently validate
+unauthenticated CBC plaintext when no expected digest was supplied.
 
 Do not work around these controls by changing the relationship to
 `archive_member`, embedding keys in manifests, or placing keys in filenames or

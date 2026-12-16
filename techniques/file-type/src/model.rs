@@ -140,9 +140,9 @@ pub struct ParseStats {
 }
 
 impl ParseStats {
-    pub(crate) fn record_type(&mut self, mime_type: &str) {
+    pub(crate) fn record_type(&mut self, mime_type: String) {
         self.artifacts += 1;
-        *self.detected_types.entry(mime_type.to_owned()).or_insert(0) += 1;
+        *self.detected_types.entry(mime_type).or_insert(0) += 1;
     }
 }
 

@@ -717,7 +717,8 @@ fn sanitize_artifact(mut artifact: ArtifactRecord) -> (PortableArtifact, bool) {
         || sensitivity.contains("secret")
         || sensitivity.contains("sensitive")
         || sensitivity.contains("restricted");
-    let secret_fields_redacted = crate::artifact_secrets::redact_artifact_for_generic_read(&mut artifact);
+    let secret_fields_redacted =
+        crate::artifact_secrets::redact_artifact_for_generic_read(&mut artifact);
     let mut details = artifact.details;
     let mut provenance = artifact.provenance;
     sanitize_operational_paths(&mut details);

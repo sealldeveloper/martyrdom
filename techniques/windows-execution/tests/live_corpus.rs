@@ -1,9 +1,6 @@
 use std::{
     path::{Path, PathBuf},
-    sync::{
-        Arc,
-        atomic::AtomicBool,
-    },
+    sync::{Arc, atomic::AtomicBool},
 };
 
 use martyrdom_windows_execution::{CollectingSink, InputMessage, ParseConfig, parse_input};
@@ -36,7 +33,10 @@ fn optional_read_only_corpus_preserves_execution_boundary() {
     let root = corpus_root();
     let system = root.join("SYSTEM");
     if !system.is_file() {
-        eprintln!("skipping: no read-only Windows registry corpus at {}", root.display());
+        eprintln!(
+            "skipping: no read-only Windows registry corpus at {}",
+            root.display()
+        );
         return;
     }
     let mut config = ParseConfig::default();
@@ -49,7 +49,11 @@ fn optional_read_only_corpus_preserves_execution_boundary() {
         &mut sink,
     )
     .unwrap();
-    assert!(sink.artifacts.iter().any(|artifact| artifact.artifact_type == "os.service"));
+    assert!(
+        sink.artifacts
+            .iter()
+            .any(|artifact| artifact.artifact_type == "os.service")
+    );
     for artifact in sink
         .artifacts
         .iter()

@@ -254,7 +254,9 @@ pub fn resolve(data_dir: &Path, source: &DataSourceRecord) -> AppResult<DiskImag
     let raw_info = private_file(&raw, VIRTUAL_MAX)?;
     let source_info = fs::symlink_metadata(&source.canonical_path)?;
     if source_info.len() > INPUT_MAX || !matches_metadata(&source_info, &manifest["source"], true) {
-        return Err(refused("Original VMDK metadata differs from the conversion record. Verify the original image before retrying."));
+        return Err(refused(
+            "Original VMDK metadata differs from the conversion record. Verify the original image before retrying.",
+        ));
     }
     if !matches_metadata(&raw_info, &manifest["raw"], false) {
         // Never silently accept a different file. An explicit offline verification
@@ -262,13 +264,16 @@ pub fn resolve(data_dir: &Path, source: &DataSourceRecord) -> AppResult<DiskImag
         let receipt = read_manifest(&root.join("verified-copy.json")).map_err(|_| refused(
             "Derived disk.raw identity or timestamps changed. Verify its SHA-256 against the conversion manifest before recovery. The original VMDK metadata still matches."
         ))?;
-        if receipt["schemaVersion"] != 1 || receipt["manifestSha256"] != manifest_digest
+        if receipt["schemaVersion"] != 1
+            || receipt["manifestSha256"] != manifest_digest
             || receipt["sourceSha256"] != manifest["sourceSha256"]
             || receipt["rawSha256"] != manifest["rawSha256"]
             || receipt["raw"]["bytes"] != manifest["raw"]["bytes"]
             || !matches_metadata(&raw_info, &receipt["raw"], false)
         {
-            return Err(refused("Verified copy no longer matches the conversion record or disk.raw"));
+            return Err(refused(
+                "Verified copy no longer matches the conversion record or disk.raw",
+            ));
         }
     }
     if raw_info.len() == 0
@@ -608,10 +613,14 @@ mod tests {
         fs::set_permissions(&path, fs::Permissions::from_mode(0o600)).unwrap();
         assert_eq!(resolve(&data, &source).unwrap().primary, raw);
         let original = fs::read(root.join("manifest.json")).unwrap();
-        fs::write(root.join("manifest.json"), [original.as_slice(), b" "].concat()).unwrap();
+        fs::write(
+            root.join("manifest.json"),
+            [original.as_slice(), b" "].concat(),
+        )
+        .unwrap();
         assert!(resolve(&data, &source).is_err());
         fs::write(root.join("manifest.json"), original).unwrap();
-        fs::write(&raw, vec![1; 1024*1024]).unwrap();
+        fs::write(&raw, vec![1; 1024 * 1024]).unwrap();
         assert!(resolve(&data, &source).is_err());
     }
     #[test]

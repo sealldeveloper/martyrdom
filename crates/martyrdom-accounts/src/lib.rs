@@ -536,7 +536,11 @@ impl AccountCredentialSummary {
         require_id("credential.sensitivity", &self.sensitivity)?;
         self.data_source.validate()?;
         self.provenance.validate()?;
-        if self.secret_fields.iter().any(|secret| secret.name.is_empty()) {
+        if self
+            .secret_fields
+            .iter()
+            .any(|secret| secret.name.is_empty())
+        {
             return Err(ValidationError::EmptyField("credential.secretFields.name"));
         }
         Ok(())
@@ -849,7 +853,10 @@ mod tests {
     fn credential_secret_debug_is_redacted_but_serialization_is_lossless() {
         let value = CredentialSecretValue::new(serde_json::json!("SECRET-SENTINEL"));
         assert!(!format!("{value:?}").contains("SECRET-SENTINEL"));
-        assert_eq!(serde_json::to_value(&value).unwrap(), serde_json::json!("SECRET-SENTINEL"));
+        assert_eq!(
+            serde_json::to_value(&value).unwrap(),
+            serde_json::json!("SECRET-SENTINEL")
+        );
         let field = CredentialSecretField {
             name: "nt_hash".into(),
             kind: CredentialSecretKind::NtHash,
@@ -873,6 +880,8 @@ mod tests {
             provenance: provenance(),
         };
         assert!(!format!("{credential:?}").contains("SECRET-SENTINEL"));
-        assert!(serde_json::to_string(&credential).unwrap().contains("SECRET-SENTINEL"));
+        assert!(serde_json::to_string(&credential)
+            .unwrap()
+            .contains("SECRET-SENTINEL"));
     }
 }

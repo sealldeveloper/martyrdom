@@ -17,8 +17,7 @@ use sha2::{Digest, Sha256};
 
 use crate::{
     Artifact, DerivedFile, InputMessage, PluginError, Provenance, RecoveryConfig, RecoveryStats,
-    Warning,
-    safety::OutputTarget,
+    Warning, safety::OutputTarget,
 };
 
 pub trait ArtifactSink {
@@ -267,12 +266,12 @@ fn decrypt_to_target(
         } else {
             16
         };
-        let next_size = plaintext_bytes
-            .checked_add(write_length as u64)
-            .ok_or(PluginError::OutputTooLarge {
+        let next_size = plaintext_bytes.checked_add(write_length as u64).ok_or(
+            PluginError::OutputTooLarge {
                 actual: u64::MAX,
                 limit: config.max_output_bytes,
-            })?;
+            },
+        )?;
         if next_size > config.max_output_bytes {
             return Err(PluginError::OutputTooLarge {
                 actual: next_size,

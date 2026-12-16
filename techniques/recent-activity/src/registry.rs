@@ -29,9 +29,7 @@ pub fn parse_registry_hive(
     let hive = basename.to_ascii_lowercase();
     let mut stats = ParseStats::default();
     let source_path = source_name(input);
-    if matches!(hive.as_str(), "software" | "system")
-        && is_regback_hive(&source_path, &hive)
-    {
+    if matches!(hive.as_str(), "software" | "system") && is_regback_hive(&source_path, &hive) {
         emit_warning(
             "BACKUP_REGISTRY_HIVE_SKIPPED",
             format!(
@@ -466,10 +464,7 @@ fn registry_cell<'a>(
         .find_map(|(candidate, (value, _))| candidate.eq_ignore_ascii_case(name).then_some(value))
 }
 
-fn registry_string(
-    values: &HashMap<String, (CellValue, usize)>,
-    name: &str,
-) -> Option<String> {
+fn registry_string(values: &HashMap<String, (CellValue, usize)>, name: &str) -> Option<String> {
     registry_cell(values, name)
         .and_then(cell_string)
         .filter(|value| !value.is_empty())
@@ -496,8 +491,11 @@ fn attribute_string<'a>(attributes: &'a Map<String, Value>, name: &str) -> Optio
 
 fn windows_version_summary(attributes: &Map<String, Value>) -> String {
     let product_name = attribute_string(attributes, "product_name").unwrap_or("Microsoft Windows");
-    let service_pack = attribute_string(attributes, "service_pack")
-        .filter(|value| !product_name.to_ascii_lowercase().contains(&value.to_ascii_lowercase()));
+    let service_pack = attribute_string(attributes, "service_pack").filter(|value| {
+        !product_name
+            .to_ascii_lowercase()
+            .contains(&value.to_ascii_lowercase())
+    });
     let display_version = attribute_string(attributes, "display_version")
         .or_else(|| attribute_string(attributes, "release_id"))
         .or_else(|| attribute_string(attributes, "version"));
@@ -654,8 +652,8 @@ impl WindowsSystemIdentity {
     fn observe(&mut self, key: &CellKeyNode, lower_path: &str) {
         let values = key_values(key);
         if lower_path == "select" || lower_path.ends_with(r"\select") {
-            self.current_control_set = registry_u64(&values, "Current")
-                .and_then(|value| u32::try_from(value).ok());
+            self.current_control_set =
+                registry_u64(&values, "Current").and_then(|value| u32::try_from(value).ok());
             return;
         }
         let Some(control_set) = control_set_number(lower_path) else {
@@ -760,10 +758,9 @@ impl WindowsSystemIdentity {
         identity
             .attributes
             .insert("platform".into(), Value::String("windows".into()));
-        identity.attributes.insert(
-            "os_family".into(),
-            Value::String("Windows NT".into()),
-        );
+        identity
+            .attributes
+            .insert("os_family".into(), Value::String("Windows NT".into()));
         identity.attributes.insert(
             "record_kind".into(),
             Value::String("windows_system_configuration".into()),
@@ -1016,7 +1013,10 @@ mod tests {
     #[test]
     fn builds_complete_lossless_windows_version_identity_without_product_id() {
         let values = registry_values([
-            ("ProductName", CellValue::String("Windows 7 Ultimate".into())),
+            (
+                "ProductName",
+                CellValue::String("Windows 7 Ultimate".into()),
+            ),
             ("EditionID", CellValue::String("Ultimate".into())),
             ("CSDVersion", CellValue::String("Service Pack 1".into())),
             ("CurrentVersion", CellValue::String("6.1".into())),
@@ -1034,7 +1034,10 @@ mod tests {
             ("SystemRoot", CellValue::String(r"C:\Windows".into())),
             ("PathName", CellValue::String(r"C:\Windows".into())),
             ("InstallDate", CellValue::U32(0x52e31312)),
-            ("ProductId", CellValue::String("sensitive-product-id".into())),
+            (
+                "ProductId",
+                CellValue::String("sensitive-product-id".into()),
+            ),
             (
                 "DigitalProductId",
                 CellValue::Binary(b"sensitive-product-key-material".to_vec()),
@@ -1061,9 +1064,11 @@ mod tests {
             "Windows 7 Ultimate Service Pack 1 · Version 6.1 · Build 7601"
         );
         assert!(!attributes.contains_key("product_id"));
-        assert!(!serde_json::to_string(&attributes)
-            .unwrap()
-            .contains("sensitive-product"));
+        assert!(
+            !serde_json::to_string(&attributes)
+                .unwrap()
+                .contains("sensitive-product")
+        );
     }
 
     #[test]
@@ -1074,10 +1079,7 @@ mod tests {
                 CellValue::String("Windows 10 Enterprise".into()),
             ),
             ("DisplayVersion", CellValue::String("23H2".into())),
-            (
-                "CurrentBuildNumber",
-                CellValue::String("22631".into()),
-            ),
+            ("CurrentBuildNumber", CellValue::String("22631".into())),
             ("CurrentMajorVersionNumber", CellValue::U32(10)),
             ("CurrentMinorVersionNumber", CellValue::U32(0)),
             ("UBR", CellValue::U32(4602)),

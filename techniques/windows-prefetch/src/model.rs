@@ -116,12 +116,8 @@ impl ParseConfig {
             )? as usize;
         }
         if let Some(value) = value.get("maxStringBytes") {
-            config.max_string_bytes = bounded_u64(
-                value,
-                2,
-                HARD_MAX_STRING_BYTES as u64,
-                "maxStringBytes",
-            )? as usize;
+            config.max_string_bytes =
+                bounded_u64(value, 2, HARD_MAX_STRING_BYTES as u64, "maxStringBytes")? as usize;
         }
         Ok(config)
     }

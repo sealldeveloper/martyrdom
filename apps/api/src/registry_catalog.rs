@@ -18,9 +18,22 @@ pub(crate) fn is_registry_hive_basename(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     matches!(
         name.as_str(),
-        "system" | "software" | "sam" | "security" | "default" | "components"
-            | "drivers" | "elam" | "bbi" | "bcd" | "bcd-template" | "userdiff"
-            | "ntuser.dat" | "ntuser.man" | "usrclass.dat" | "syscache.hve"
+        "system"
+            | "software"
+            | "sam"
+            | "security"
+            | "default"
+            | "components"
+            | "drivers"
+            | "elam"
+            | "bbi"
+            | "bcd"
+            | "bcd-template"
+            | "userdiff"
+            | "ntuser.dat"
+            | "ntuser.man"
+            | "usrclass.dat"
+            | "syscache.hve"
     ) || [".hiv", ".hive", ".regf", ".hve"]
         .iter()
         .any(|suffix| name.ends_with(suffix))

@@ -32,9 +32,7 @@ async fn request_json(
 #[tokio::test]
 async fn case_metadata_close_reopen_and_audit_are_optimistic_and_bounded() {
     let temp = tempdir().unwrap();
-    let app = router(
-        AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap(),
-    );
+    let app = router(AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap());
 
     let (status, created) = request_json(
         app.clone(),
@@ -127,9 +125,7 @@ async fn case_metadata_close_reopen_and_audit_are_optimistic_and_bounded() {
 #[tokio::test]
 async fn closed_cases_reject_new_work_but_not_cancel_lookup_and_host_checks_still_apply() {
     let temp = tempdir().unwrap();
-    let app = router(
-        AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap(),
-    );
+    let app = router(AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap());
     let (status, created) = request_json(
         app.clone(),
         Method::POST,
@@ -183,7 +179,11 @@ async fn closed_cases_reject_new_work_but_not_cancel_lookup_and_host_checks_stil
         None,
     )
     .await;
-    assert_eq!(status, StatusCode::NOT_FOUND, "cancel remains available on closed cases");
+    assert_eq!(
+        status,
+        StatusCode::NOT_FOUND,
+        "cancel remains available on closed cases"
+    );
 
     let forbidden = app
         .clone()

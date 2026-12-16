@@ -1,0 +1,54 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.chat.whatsapp",
+  "name": "WhatsApp Artifacts",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": [
+    "martyrdom-whatsapp-artifacts"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "msgstore.db",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "wa.db",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "ChatStorage.sqlite",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "ContactsV2.sqlite",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "messages.db",
+      "pathContains": "WhatsApp",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    }
+  ],
+  "outputs": [
+    "chat.message",
+    "chat.contact",
+    "chat.conversation",
+    "chat.attachment",
+    "chat.call",
+    "chat.reaction",
+    "chat.location"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 64
+  }
+}

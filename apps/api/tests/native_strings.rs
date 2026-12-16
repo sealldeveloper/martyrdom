@@ -49,6 +49,7 @@ fn fixture(
                 name: Some("Outside workspace".into()),
                 kind: "directory".into(),
                 technique_ids: Some(vec![]),
+                bitlocker_unlock: None,
             },
         )
         .unwrap();

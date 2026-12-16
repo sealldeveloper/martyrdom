@@ -1,7 +1,4 @@
-use std::sync::{
-    Arc,
-    atomic::AtomicBool,
-};
+use std::sync::{Arc, atomic::AtomicBool};
 
 use martyrdom_windows_event_logs::{
     Artifact, ArtifactSink, InputMessage, ParseConfig, PluginError, Warning, parse_input,
@@ -47,8 +44,8 @@ fn input(path: std::path::PathBuf) -> InputMessage {
 
 #[test]
 fn zero_byte_evtx_is_an_honest_skip() {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/empty.evtx");
+    let path =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/empty.evtx");
     let mut sink = Sink::default();
     let stats = parse_input(
         &input(path),

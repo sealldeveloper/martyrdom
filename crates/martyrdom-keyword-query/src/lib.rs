@@ -8,8 +8,8 @@
 use std::collections::BTreeSet;
 
 use martyrdom_search::{
-    DocumentKind, KeywordMode, SearchExpression, SearchField, SearchRequest, MAX_QUERY_CHARS,
-    MAX_REGEX_CHARS,
+    DocumentKind, KeywordMode, MAX_QUERY_CHARS, MAX_REGEX_CHARS, SearchExpression, SearchField,
+    SearchRequest,
 };
 use regex_syntax::ParserBuilder;
 use serde::{Deserialize, Serialize};
@@ -153,7 +153,10 @@ pub fn plan(input: PlanInput) -> Result<KeywordQueryPlan> {
     let query = normalize_query(input.query)?;
     let fields = fields_for_scopes(&query.scopes);
     let kinds = kinds_for_scopes(&query.scopes);
-    let page_size = input.page_size.unwrap_or(DEFAULT_PAGE_SIZE).clamp(1, MAX_PAGE_SIZE);
+    let page_size = input
+        .page_size
+        .unwrap_or(DEFAULT_PAGE_SIZE)
+        .clamp(1, MAX_PAGE_SIZE);
     let snippet_chars = input.snippet_chars.map(|value| value.clamp(64, 320));
     let mut warnings = Vec::new();
 
@@ -162,7 +165,9 @@ pub fn plan(input: PlanInput) -> Result<KeywordQueryPlan> {
             let expressions = query
                 .terms
                 .iter()
-                .map(|term| SearchExpression::Exact { phrase: term.clone() })
+                .map(|term| SearchExpression::Exact {
+                    phrase: term.clone(),
+                })
                 .collect::<Vec<_>>();
             (expressions, query.case_sensitive || query.whole_word, false)
         }
@@ -170,7 +175,9 @@ pub fn plan(input: PlanInput) -> Result<KeywordQueryPlan> {
             let expressions = query
                 .terms
                 .iter()
-                .map(|term| SearchExpression::Exact { phrase: term.clone() })
+                .map(|term| SearchExpression::Exact {
+                    phrase: term.clone(),
+                })
                 .collect::<Vec<_>>();
             warnings.push("Exact matching uses Tantivy phrase candidates followed by authoritative literal verification.".into());
             (expressions, true, true)
@@ -191,7 +198,9 @@ pub fn plan(input: PlanInput) -> Result<KeywordQueryPlan> {
             let expressions = query
                 .terms
                 .iter()
-                .map(|pattern| SearchExpression::Regex { pattern: pattern.clone() })
+                .map(|pattern| SearchExpression::Regex {
+                    pattern: pattern.clone(),
+                })
                 .collect::<Vec<_>>();
             warnings.push("Safe regex is evaluated over indexed Tantivy terms, not arbitrary binary bytes or cross-token text.".into());
             (expressions, query.case_sensitive || query.whole_word, false)
@@ -310,7 +319,10 @@ pub fn normalize_query(mut query: KeywordQuery) -> Result<KeywordQuery> {
 
 fn validate_regex(index: usize, pattern: &str) -> Result<()> {
     if pattern.contains('\n') || pattern.contains('\r') {
-        return Err(PlanError::InvalidRegex { index, message: "line breaks are not allowed".into() });
+        return Err(PlanError::InvalidRegex {
+            index,
+            message: "line breaks are not allowed".into(),
+        });
     }
     ParserBuilder::new()
         .unicode(true)
@@ -318,7 +330,10 @@ fn validate_regex(index: usize, pattern: &str) -> Result<()> {
         .build()
         .parse(pattern)
         .map(|_| ())
-        .map_err(|error| PlanError::InvalidRegex { index, message: error.to_string() })
+        .map_err(|error| PlanError::InvalidRegex {
+            index,
+            message: error.to_string(),
+        })
 }
 
 fn normalize_filter(values: Vec<String>) -> Result<Vec<String>> {
@@ -346,7 +361,9 @@ fn normalize_date(value: Option<String>) -> Result<Option<String>> {
     }
     let valid = value.len() >= 20
         && value.contains('T')
-        && (value.ends_with('Z') || value.as_bytes().get(value.len().saturating_sub(6)) == Some(&b'+') || value.as_bytes().get(value.len().saturating_sub(6)) == Some(&b'-'));
+        && (value.ends_with('Z')
+            || value.as_bytes().get(value.len().saturating_sub(6)) == Some(&b'+')
+            || value.as_bytes().get(value.len().saturating_sub(6)) == Some(&b'-'));
     if !valid {
         return Err(PlanError::InvalidDateRange);
     }
@@ -356,7 +373,11 @@ fn normalize_date(value: Option<String>) -> Result<Option<String>> {
 fn fields_for_scopes(scopes: &BTreeSet<TextScope>) -> Vec<SearchField> {
     let mut fields = Vec::new();
     if scopes.contains(&TextScope::FileText) {
-        fields.extend([SearchField::Filename, SearchField::Path, SearchField::ExtractedText]);
+        fields.extend([
+            SearchField::Filename,
+            SearchField::Path,
+            SearchField::ExtractedText,
+        ]);
     }
     if scopes.contains(&TextScope::ResultText) {
         fields.extend([
@@ -385,7 +406,9 @@ fn kinds_for_scopes(scopes: &BTreeSet<TextScope>) -> Vec<DocumentKind> {
 
 fn longest_token(value: &str) -> Option<String> {
     value
-        .split(|character: char| !character.is_alphanumeric() && character != '_' && character != '-')
+        .split(|character: char| {
+            !character.is_alphanumeric() && character != '_' && character != '-'
+        })
         .filter(|token| token.chars().count() >= 2)
         .max_by_key(|token| token.chars().count())
         .map(ToOwned::to_owned)
@@ -402,22 +425,39 @@ mod tests {
             combine: CombineMode::Any,
             case_sensitive: false,
             whole_word: false,
-            scopes: [TextScope::FileText, TextScope::ResultText].into_iter().collect(),
+            scopes: [TextScope::FileText, TextScope::ResultText]
+                .into_iter()
+                .collect(),
             data_source_ids: vec!["source-b".into(), "source-a".into()],
             type_filters: vec!["browser.history".into()],
-            date: KeywordDateRange { from: Some("2025-01-01T00:00:00Z".into()), to: None },
+            date: KeywordDateRange {
+                from: Some("2025-01-01T00:00:00Z".into()),
+                to: None,
+            },
         }
     }
 
     #[test]
     fn phrase_plan_maps_scopes_and_backend_filters() {
-        let plan = plan(PlanInput { case_id: "case-1".into(), query: query(MatchMode::Phrase), page_size: Some(900), snippet_chars: Some(12) }).unwrap();
+        let plan = plan(PlanInput {
+            case_id: "case-1".into(),
+            query: query(MatchMode::Phrase),
+            page_size: Some(900),
+            snippet_chars: Some(12),
+        })
+        .unwrap();
         assert_eq!(plan.candidate_requests.len(), 2);
         assert_eq!(plan.candidate_requests[0].page_size, Some(MAX_PAGE_SIZE));
         assert_eq!(plan.candidate_requests[0].snippet_chars, Some(64));
-        assert_eq!(plan.candidate_requests[0].data_source_ids, vec!["source-a", "source-b"]);
+        assert_eq!(
+            plan.candidate_requests[0].data_source_ids,
+            vec!["source-a", "source-b"]
+        );
         assert_eq!(plan.candidate_requests[0].kinds.len(), 4);
-        assert_eq!(plan.authoritative_filters.type_filters, vec!["browser.history"]);
+        assert_eq!(
+            plan.authoritative_filters.type_filters,
+            vec!["browser.history"]
+        );
         assert!(!plan.verification.required);
         assert_eq!(plan.fingerprint.len(), 64);
     }
@@ -427,36 +467,78 @@ mod tests {
         let mut value = query(MatchMode::Exact);
         value.case_sensitive = true;
         value.whole_word = true;
-        let plan = plan(PlanInput { case_id: "case-1".into(), query: value, page_size: None, snippet_chars: None }).unwrap();
+        let plan = plan(PlanInput {
+            case_id: "case-1".into(),
+            query: value,
+            page_size: None,
+            snippet_chars: None,
+        })
+        .unwrap();
         assert!(plan.verification.required);
         assert!(plan.verification.literal_substring);
         assert!(plan.verification.case_sensitive);
         assert!(plan.verification.whole_word);
-        assert!(plan.warnings.iter().any(|warning| warning.contains("case-folded")));
+        assert!(
+            plan.warnings
+                .iter()
+                .any(|warning| warning.contains("case-folded"))
+        );
     }
 
     #[test]
     fn substring_requires_a_selective_token_anchor() {
         let mut value = query(MatchMode::Substring);
         value.terms = vec!["***".into()];
-        assert_eq!(plan(PlanInput { case_id: "case-1".into(), query: value, page_size: None, snippet_chars: None }).unwrap_err(), PlanError::UnanchoredSubstring { index: 0 });
+        assert_eq!(
+            plan(PlanInput {
+                case_id: "case-1".into(),
+                query: value,
+                page_size: None,
+                snippet_chars: None
+            })
+            .unwrap_err(),
+            PlanError::UnanchoredSubstring { index: 0 }
+        );
     }
 
     #[test]
     fn safe_regex_is_parsed_and_bounded() {
         let mut value = query(MatchMode::SafeRegex);
         value.terms = vec![r"cred(?:ential|s)".into()];
-        let planned = plan(PlanInput { case_id: "case-1".into(), query: value.clone(), page_size: None, snippet_chars: None }).unwrap();
-        assert!(matches!(planned.candidate_requests[0].expression, SearchExpression::Regex { .. }));
+        let planned = plan(PlanInput {
+            case_id: "case-1".into(),
+            query: value.clone(),
+            page_size: None,
+            snippet_chars: None,
+        })
+        .unwrap();
+        assert!(matches!(
+            planned.candidate_requests[0].expression,
+            SearchExpression::Regex { .. }
+        ));
         value.terms = vec!["(".into()];
-        assert!(matches!(plan(PlanInput { case_id: "case-1".into(), query: value, page_size: None, snippet_chars: None }), Err(PlanError::InvalidRegex { .. })));
+        assert!(matches!(
+            plan(PlanInput {
+                case_id: "case-1".into(),
+                query: value,
+                page_size: None,
+                snippet_chars: None
+            }),
+            Err(PlanError::InvalidRegex { .. })
+        ));
     }
 
     #[test]
     fn normalization_deduplicates_terms_and_rejects_bad_ranges() {
         let mut value = query(MatchMode::Phrase);
         value.terms = vec![" alpha ".into(), "alpha".into(), "".into()];
-        value.date = KeywordDateRange { from: Some("2026-02-01T00:00:00Z".into()), to: Some("2026-01-01T00:00:00Z".into()) };
-        assert_eq!(normalize_query(value).unwrap_err(), PlanError::InvalidDateRange);
+        value.date = KeywordDateRange {
+            from: Some("2026-02-01T00:00:00Z".into()),
+            to: Some("2026-01-01T00:00:00Z".into()),
+        };
+        assert_eq!(
+            normalize_query(value).unwrap_err(),
+            PlanError::InvalidDateRange
+        );
     }
 }

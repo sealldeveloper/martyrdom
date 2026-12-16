@@ -4,7 +4,10 @@ use std::{
     process::{Command, Stdio},
 };
 
-use aes::{Aes128, cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray}};
+use aes::{
+    Aes128,
+    cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray},
+};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::tempdir;
@@ -87,13 +90,19 @@ fn protocol_emits_restricted_artifact_and_decrypted_copy_claim_without_secrets()
         .unwrap();
     assert_eq!(artifact["artifact"]["type"], "file.decrypted");
     assert_eq!(artifact["artifact"]["sensitivity"], "restricted");
-    assert_eq!(artifact["artifact"]["provenance"]["source"], "/evidence/evidence.enc");
+    assert_eq!(
+        artifact["artifact"]["provenance"]["source"],
+        "/evidence/evidence.enc"
+    );
     let derived = frames
         .iter()
         .find(|frame| frame["type"] == "derived_file")
         .unwrap();
     assert_eq!(derived["relationship"], "decrypted_copy");
-    assert_eq!(fs::read(derived["path"].as_str().unwrap()).unwrap(), plaintext);
+    assert_eq!(
+        fs::read(derived["path"].as_str().unwrap()).unwrap(),
+        plaintext
+    );
     assert_eq!(frames.last().unwrap()["stats"]["derived_files"], 1);
     assert!(!stdout.contains("0123456789abcdef"));
     assert!(!stdout.contains("fedcba9876543210"));
@@ -155,7 +164,13 @@ fn manifest_is_bounded_file_mode_and_explicitly_selected() {
     assert_eq!(manifest["mode"], "file");
     assert_eq!(manifest["outputs"], json!(["file.decrypted"]));
     assert_eq!(manifest["network"], false);
-    assert!(manifest["selectors"].as_array().unwrap().iter().all(|selector| {
-        selector["caseSensitive"] == false && selector["maximumBytes"].as_u64().is_some()
-    }));
+    assert!(
+        manifest["selectors"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|selector| {
+                selector["caseSensitive"] == false && selector["maximumBytes"].as_u64().is_some()
+            })
+    );
 }

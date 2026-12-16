@@ -97,25 +97,34 @@ impl ParseConfig {
             config.max_records = bounded(v, 1, HARD_MAX_RECORDS, "maxRecords")?;
         }
         if let Some(v) = value.get("maxTextBytes") {
-            config.max_text_bytes = bounded(v, 256, HARD_MAX_TEXT_BYTES as u64, "maxTextBytes")? as usize;
+            config.max_text_bytes =
+                bounded(v, 256, HARD_MAX_TEXT_BYTES as u64, "maxTextBytes")? as usize;
         }
         if let Some(v) = value.get("progressInterval") {
             config.progress_interval = bounded(v, 1, 100_000, "progressInterval")?;
         }
         if let Some(v) = value.get("includeBackupHives") {
-            config.include_backup_hives = v.as_bool().ok_or_else(|| PluginError::InvalidConfig("includeBackupHives must be boolean".into()))?;
+            config.include_backup_hives = v.as_bool().ok_or_else(|| {
+                PluginError::InvalidConfig("includeBackupHives must be boolean".into())
+            })?;
         }
         if let Some(v) = value.get("emitSecurityFindings") {
-            config.emit_security_findings = v.as_bool().ok_or_else(|| PluginError::InvalidConfig("emitSecurityFindings must be boolean".into()))?;
+            config.emit_security_findings = v.as_bool().ok_or_else(|| {
+                PluginError::InvalidConfig("emitSecurityFindings must be boolean".into())
+            })?;
         }
         Ok(config)
     }
 }
 
 fn bounded(value: &Value, min: u64, max: u64, name: &str) -> Result<u64, PluginError> {
-    let number = value.as_u64().ok_or_else(|| PluginError::InvalidConfig(format!("{name} must be an integer")))?;
+    let number = value
+        .as_u64()
+        .ok_or_else(|| PluginError::InvalidConfig(format!("{name} must be an integer")))?;
     if !(min..=max).contains(&number) {
-        return Err(PluginError::InvalidConfig(format!("{name} must be between {min} and {max}")));
+        return Err(PluginError::InvalidConfig(format!(
+            "{name} must be between {min} and {max}"
+        )));
     }
     Ok(number)
 }
@@ -188,7 +197,9 @@ impl PluginError {
 }
 
 pub fn source_name(input: &InputMessage) -> String {
-    input.metadata.get("source_path")
+    input
+        .metadata
+        .get("source_path")
         .or_else(|| input.metadata.get("sourcePath"))
         .and_then(Value::as_str)
         .map(str::to_owned)
@@ -196,14 +207,28 @@ pub fn source_name(input: &InputMessage) -> String {
 }
 
 pub fn basename(input: &InputMessage) -> String {
-    input.metadata.get("basename")
+    input
+        .metadata
+        .get("basename")
         .and_then(Value::as_str)
-        .or_else(|| input.staged_path.file_name().and_then(|value| value.to_str()))
+        .or_else(|| {
+            input
+                .staged_path
+                .file_name()
+                .and_then(|value| value.to_str())
+        })
         .unwrap_or_default()
         .to_ascii_lowercase()
 }
 
-pub fn provenance(input: &InputMessage, format: &str, locator: String, schema: &str, offset: Option<u64>, length: Option<u64>) -> Provenance {
+pub fn provenance(
+    input: &InputMessage,
+    format: &str,
+    locator: String,
+    schema: &str,
+    offset: Option<u64>,
+    length: Option<u64>,
+) -> Provenance {
     Provenance {
         source: source_name(input),
         source_object_id: input.object_id.clone(),

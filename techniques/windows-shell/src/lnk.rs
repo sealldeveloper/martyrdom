@@ -10,8 +10,7 @@ use crate::{
 };
 
 const LNK_CLSID: [u8; 16] = [
-    0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00,
-    0x00, 0x46,
+    0x01, 0x14, 0x02, 0x00, 0x00, 0x00, 0x00, 0x00, 0xc0, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x46,
 ];
 
 #[derive(Debug, Clone)]
@@ -27,13 +26,19 @@ pub fn is_lnk(data: &[u8], offset: usize) -> bool {
         && data.get(offset + 4..offset + 20) == Some(LNK_CLSID.as_slice())
 }
 
-pub fn parse_lnk(data: &[u8], base: usize, max_string_bytes: usize) -> Result<ParsedLnk, PluginError> {
+pub fn parse_lnk(
+    data: &[u8],
+    base: usize,
+    max_string_bytes: usize,
+) -> Result<ParsedLnk, PluginError> {
     if !is_lnk(data, base) {
         return Err(PluginError::Malformed(format!(
             "Shell Link header or CLSID is invalid at byte {base}"
         )));
     }
-    let header_end = base.checked_add(0x4c).ok_or_else(|| PluginError::Malformed("Shell Link offset overflow".into()))?;
+    let header_end = base
+        .checked_add(0x4c)
+        .ok_or_else(|| PluginError::Malformed("Shell Link offset overflow".into()))?;
     if header_end > data.len() {
         return Err(PluginError::Malformed("truncated Shell Link header".into()));
     }
@@ -60,19 +65,43 @@ pub fn parse_lnk(data: &[u8], base: usize, max_string_bytes: usize) -> Result<Pa
     attributes.insert("hot_key_raw".into(), json!(hot_key));
     insert_offset(&mut fields, "link_flags_raw", base + 20, 4);
     insert_offset(&mut fields, "file_attributes_raw", base + 24, 4);
-    insert_timestamp(&mut attributes, &mut fields, "target_creation_time", creation_raw, base + 28);
-    insert_timestamp(&mut attributes, &mut fields, "target_access_time", access_raw, base + 36);
-    insert_timestamp(&mut attributes, &mut fields, "target_write_time", write_raw, base + 44);
+    insert_timestamp(
+        &mut attributes,
+        &mut fields,
+        "target_creation_time",
+        creation_raw,
+        base + 28,
+    );
+    insert_timestamp(
+        &mut attributes,
+        &mut fields,
+        "target_access_time",
+        access_raw,
+        base + 36,
+    );
+    insert_timestamp(
+        &mut attributes,
+        &mut fields,
+        "target_write_time",
+        write_raw,
+        base + 44,
+    );
 
     let mut cursor = header_end;
     let mut id_list_paths = Vec::new();
     if flags & 1 != 0 {
-        let size = usize::from(read_u16(data, cursor).ok_or_else(|| PluginError::Malformed("truncated LinkTargetIDList size".into()))?);
+        let size = usize::from(
+            read_u16(data, cursor)
+                .ok_or_else(|| PluginError::Malformed("truncated LinkTargetIDList size".into()))?,
+        );
         let start = cursor + 2;
-        let end = start.checked_add(size).ok_or_else(|| PluginError::Malformed("LinkTargetIDList overflow".into()))?;
-        let id_list = data.get(start..end).ok_or_else(|| PluginError::Malformed("truncated LinkTargetIDList".into()))?;
-        let (paths, item_metadata) =
-            parse_id_list(id_list, start, max_string_bytes, &mut fields);
+        let end = start
+            .checked_add(size)
+            .ok_or_else(|| PluginError::Malformed("LinkTargetIDList overflow".into()))?;
+        let id_list = data
+            .get(start..end)
+            .ok_or_else(|| PluginError::Malformed("truncated LinkTargetIDList".into()))?;
+        let (paths, item_metadata) = parse_id_list(id_list, start, max_string_bytes, &mut fields);
         id_list_paths = paths;
         if !id_list_paths.is_empty() {
             attributes.insert("shell_item_path_components".into(), json!(id_list_paths));
@@ -89,11 +118,17 @@ pub fn parse_lnk(data: &[u8], base: usize, max_string_bytes: usize) -> Result<Pa
     let mut common_suffix = None;
     let mut network_name = None;
     if flags & (1 << 1) != 0 {
-        let size = read_u32(data, cursor).ok_or_else(|| PluginError::Malformed("truncated LinkInfo size".into()))? as usize;
+        let size = read_u32(data, cursor)
+            .ok_or_else(|| PluginError::Malformed("truncated LinkInfo size".into()))?
+            as usize;
         if size < 0x1c {
-            return Err(PluginError::Malformed(format!("invalid LinkInfo size {size}")));
+            return Err(PluginError::Malformed(format!(
+                "invalid LinkInfo size {size}"
+            )));
         }
-        let end = cursor.checked_add(size).ok_or_else(|| PluginError::Malformed("LinkInfo overflow".into()))?;
+        let end = cursor
+            .checked_add(size)
+            .ok_or_else(|| PluginError::Malformed("LinkInfo overflow".into()))?;
         if end > data.len() {
             return Err(PluginError::Malformed("truncated LinkInfo".into()));
         }
@@ -121,7 +156,9 @@ pub fn parse_lnk(data: &[u8], base: usize, max_string_bytes: usize) -> Result<Pa
         if flags & flag != 0 {
             let start = cursor;
             let (value, next) = counted_string(data, cursor, unicode, max_string_bytes)
-                .ok_or_else(|| PluginError::Malformed(format!("truncated or oversized {key} StringData")))?;
+                .ok_or_else(|| {
+                    PluginError::Malformed(format!("truncated or oversized {key} StringData"))
+                })?;
             if !value.is_empty() {
                 attributes.insert(key.into(), Value::String(value));
             }
@@ -142,7 +179,9 @@ pub fn parse_lnk(data: &[u8], base: usize, max_string_bytes: usize) -> Result<Pa
         }
         let block_size = block_size as usize;
         if block_size < 8 {
-            warnings.push(format!("invalid ExtraData block size {block_size} at byte {cursor}"));
+            warnings.push(format!(
+                "invalid ExtraData block size {block_size} at byte {cursor}"
+            ));
             break;
         }
         let end = match cursor.checked_add(block_size) {
@@ -165,8 +204,17 @@ pub fn parse_lnk(data: &[u8], base: usize, max_string_bytes: usize) -> Result<Pa
     }
 
     let target_path = join_windows_path(local_base_path.as_deref(), common_suffix.as_deref())
-        .or_else(|| network_name.as_deref().and_then(|network| join_windows_path(Some(network), common_suffix.as_deref())))
-        .or_else(|| attributes.get("relative_path").and_then(Value::as_str).map(ToOwned::to_owned))
+        .or_else(|| {
+            network_name
+                .as_deref()
+                .and_then(|network| join_windows_path(Some(network), common_suffix.as_deref()))
+        })
+        .or_else(|| {
+            attributes
+                .get("relative_path")
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+        })
         .or_else(|| (!id_list_paths.is_empty()).then(|| id_list_paths.join("\\")));
     if let Some(target_path) = target_path {
         attributes.insert("target_path".into(), Value::String(target_path));
@@ -231,8 +279,16 @@ fn parse_link_info(
             let serial = read_u32(volume, 8).unwrap_or_default();
             let label_offset = read_u32(volume, 12).unwrap_or_default() as usize;
             attributes.insert("volume_drive_type_raw".into(), json!(drive_type));
-            attributes.insert("volume_serial_number".into(), format!("{serial:08X}").into());
-            insert_offset(fields, "volume_serial_number", absolute + volume_offset + 8, 4);
+            attributes.insert(
+                "volume_serial_number".into(),
+                format!("{serial:08X}").into(),
+            );
+            insert_offset(
+                fields,
+                "volume_serial_number",
+                absolute + volume_offset + 8,
+                4,
+            );
             let label = if label_offset == 0x14 && volume_size >= 20 {
                 let unicode_offset = read_u32(volume, 16).unwrap_or_default() as usize;
                 utf16_nul(volume, unicode_offset, max_string_bytes)
@@ -241,7 +297,12 @@ fn parse_link_info(
             };
             if let Some(label) = label {
                 attributes.insert("volume_label".into(), Value::String(label));
-                insert_offset(fields, "volume_label", absolute + volume_offset + label_offset, volume_size.saturating_sub(label_offset));
+                insert_offset(
+                    fields,
+                    "volume_label",
+                    absolute + volume_offset + label_offset,
+                    volume_size.saturating_sub(label_offset),
+                );
             }
         }
     }
@@ -255,8 +316,17 @@ fn parse_link_info(
     };
     if let Some(path) = local_base_path.as_ref() {
         attributes.insert("local_base_path".into(), Value::String(path.clone()));
-        let offset = if unicode_local_offset > 0 { unicode_local_offset } else { local_offset };
-        insert_offset(fields, "local_base_path", absolute + offset, info.len().saturating_sub(offset));
+        let offset = if unicode_local_offset > 0 {
+            unicode_local_offset
+        } else {
+            local_offset
+        };
+        insert_offset(
+            fields,
+            "local_base_path",
+            absolute + offset,
+            info.len().saturating_sub(offset),
+        );
     }
 
     *common_suffix = if unicode_suffix_offset > 0 {
@@ -278,7 +348,8 @@ fn parse_link_info(
             let net_name_offset = read_u32(network, 8).unwrap_or_default() as usize;
             let device_offset = read_u32(network, 12).unwrap_or_default() as usize;
             let provider_type = read_u32(network, 16).unwrap_or_default();
-            let (net_name_unicode, device_unicode) = if net_name_offset > 0x14 && network_size >= 28 {
+            let (net_name_unicode, device_unicode) = if net_name_offset > 0x14 && network_size >= 28
+            {
                 (
                     read_u32(network, 20).unwrap_or_default() as usize,
                     read_u32(network, 24).unwrap_or_default() as usize,
@@ -318,7 +389,11 @@ fn parse_extra_data(
 ) {
     match signature {
         0xa0000001 | 0xa0000007 => {
-            let name = if signature == 0xa0000001 { "environment_target" } else { "icon_environment_target" };
+            let name = if signature == 0xa0000001 {
+                "environment_target"
+            } else {
+                "icon_environment_target"
+            };
             let value = utf16_nul(block, 276, max_string_bytes).or_else(|| c_string(block, 8, 260));
             if let Some(value) = value {
                 attributes.insert(name.into(), Value::String(value));
@@ -388,7 +463,10 @@ fn parse_id_list(
         let mut detail = Map::new();
         detail.insert("index".into(), json!(index));
         detail.insert("class_raw".into(), json!(item.class));
-        detail.insert("kind".into(), Value::String(shell_item_kind(item.kind).into()));
+        detail.insert(
+            "kind".into(),
+            Value::String(shell_item_kind(item.kind).into()),
+        );
         detail.insert("byte_offset".into(), json!(absolute + cursor));
         detail.insert("byte_length".into(), json!(size));
         if let Some(name) = name {
@@ -447,8 +525,14 @@ mod tests {
         let data = minimal_lnk(r"..\Documents\report.docx");
         assert!(is_lnk(&data, 0));
         let parsed = parse_lnk(&data, 0, 64 * 1024).unwrap();
-        assert_eq!(parsed.attributes["relative_path"], r"..\Documents\report.docx");
-        assert_eq!(parsed.attributes["target_path"], r"..\Documents\report.docx");
+        assert_eq!(
+            parsed.attributes["relative_path"],
+            r"..\Documents\report.docx"
+        );
+        assert_eq!(
+            parsed.attributes["target_path"],
+            r"..\Documents\report.docx"
+        );
         assert_eq!(parsed.consumed, data.len());
     }
 }

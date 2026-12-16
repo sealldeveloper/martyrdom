@@ -10,6 +10,7 @@ mod parser;
 mod signing;
 
 pub use model::{
-    Artifact, InputMessage, PLUGIN_VERSION, ParseConfig, ParseStats, PluginError, Provenance, Warning,
+    Artifact, InputMessage, PLUGIN_VERSION, ParseConfig, ParseStats, PluginError, Provenance,
+    Warning,
 };
 pub use parser::{ArtifactSink, CollectingSink, parse_input};

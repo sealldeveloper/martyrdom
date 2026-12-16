@@ -74,6 +74,56 @@ pub struct CreateDataSource {
     /// empty array indexes the source without scheduling parser techniques.
     #[serde(default)]
     pub technique_ids: Option<Vec<String>>,
+    /// Optional one-shot BitLocker unlock. The recovery password is accepted only
+    /// for disk-image admission and is never serializable into a source record,
+    /// job, event, plan, or restart state.
+    #[serde(default)]
+    pub bitlocker_unlock: Option<BitlockerSourceUnlock>,
+}
+
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct BitlockerSourceUnlock {
+    pub volume_object_id: String,
+    pub recovery_password: EphemeralSecret,
+}
+
+impl fmt::Debug for BitlockerSourceUnlock {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("BitlockerSourceUnlock")
+            .field("volume_object_id", &self.volume_object_id)
+            .field("recovery_password", &"[REDACTED]")
+            .finish()
+    }
+}
+
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct ProbeBitlockerSource {
+    pub path: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BitlockerProbeResponse {
+    pub available: bool,
+    pub random_access_only: bool,
+    pub detected_format: String,
+    pub source_id: String,
+    pub volumes: Vec<BitlockerVolume>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BitlockerVolume {
+    pub object_id: String,
+    pub name: String,
+    pub path: String,
+    pub offset: u64,
+    pub length: u64,
+    pub description: String,
+    pub allocated: bool,
 }
 
 fn default_source_kind() -> String {
@@ -82,6 +132,39 @@ fn default_source_kind() -> String {
 
 #[derive(Clone)]
 pub struct EphemeralSecret(Zeroizing<String>);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum AnalysisSecretKind {
+    Password,
+    RecoveryPassword,
+    RawKeyHex,
+    Text,
+}
+
+/// One named secret supplied to one selected technique for the current run.
+/// The value is deliberately non-serializable and must be projected only into
+/// that worker's start frame after coordinator validation.
+#[derive(Clone, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AnalysisSecretInput {
+    pub technique_id: String,
+    pub slot: String,
+    pub kind: AnalysisSecretKind,
+    pub value: EphemeralSecret,
+}
+
+impl fmt::Debug for AnalysisSecretInput {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("AnalysisSecretInput")
+            .field("technique_id", &self.technique_id)
+            .field("slot", &self.slot)
+            .field("kind", &self.kind)
+            .field("value", &"[REDACTED]")
+            .finish()
+    }
+}
 
 impl<'de> Deserialize<'de> for EphemeralSecret {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
@@ -119,6 +202,18 @@ impl fmt::Debug for EphemeralSecret {
     }
 }
 
+/// A request to use one exact sensitive artifact field as transient worker
+/// input. The reference contains identity only; plaintext is resolved inside
+/// the coordinator and is never added to a durable analysis plan or event.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct AnalysisSecretReference {
+    pub technique_id: String,
+    pub slot: String,
+    pub artifact_id: String,
+    pub field_path: String,
+}
+
 #[derive(Debug, Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CreateAnalysisRun {
@@ -126,6 +221,15 @@ pub struct CreateAnalysisRun {
     /// empty array is rejected because an analysis run must schedule work.
     #[serde(default)]
     pub technique_ids: Option<Vec<String>>,
+    /// Generic, technique-scoped per-run secrets. Values remain in zeroizing
+    /// request/run memory, are never persisted, and make the plan non-replayable.
+    #[serde(default)]
+    pub analysis_secrets: Vec<AnalysisSecretInput>,
+    /// References to reveal-gated artifact fields that are resolved directly
+    /// into transient, zeroizing worker input. References and resolved values
+    /// are intentionally omitted from persistent plans and events.
+    #[serde(default)]
+    pub analysis_secret_references: Vec<AnalysisSecretReference>,
     /// Optional Firefox primary password. This value exists only in request/run
     /// memory and is never persisted, logged, placed in URLs, or passed in argv.
     #[serde(default)]
@@ -152,6 +256,10 @@ pub struct CreateAnalysisRun {
     /// from the evidence path rather than guessing encryption schemes.
     #[serde(default)]
     pub chromium_platform: Option<String>,
+    /// Resolve one exact newly recovered legacy Keychain Safe Storage item
+    /// after the selected Keychain technique completes in this same run.
+    #[serde(default)]
+    pub chromium_use_recovered_keychain_secret: bool,
     /// Optional Electron Safe Storage/keyring secret. This value exists only in
     /// request/run memory and is never persisted, logged, or passed in argv.
     #[serde(default)]
@@ -168,6 +276,14 @@ pub struct CreateAnalysisRun {
     /// requests use `auto`, which requires trusted path/config evidence.
     #[serde(default)]
     pub electron_platform: Option<String>,
+    /// Resolve one exact newly recovered app Safe Storage item after the
+    /// selected Keychain technique completes in this same run.
+    #[serde(default)]
+    pub electron_use_recovered_keychain_secret: bool,
+    /// Opt in to offline Zoom native database decryption. Inventory remains
+    /// available without recovery; recovered plaintext is restricted evidence.
+    #[serde(default)]
+    pub zoom_decrypt: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -196,6 +312,8 @@ pub struct AnalysisPlanRecord {
     pub electron_decrypt_secrets: bool,
     #[serde(default = "default_secret_platform")]
     pub electron_platform: String,
+    #[serde(default)]
+    pub zoom_decrypt: bool,
     pub replayable: bool,
     pub replay_block_reason: Option<String>,
     pub created_at: String,
@@ -433,6 +551,11 @@ impl ArtifactSecretValue {
 
     pub fn expose(&self) -> &Value {
         &self.0
+    }
+
+    /// Consume an exact reveal value without cloning the secret-bearing JSON.
+    pub fn into_value(self) -> Value {
+        self.0
     }
 }
 
@@ -833,6 +956,7 @@ mod tests {
         assert_eq!(source.name.as_deref(), Some("Evidence"));
         assert_eq!(source.kind, "directory");
         assert!(source.technique_ids.is_none());
+        assert!(source.bitlocker_unlock.is_none());
 
         let query: FileQuery = serde_json::from_value(json!({
             "dataSourceId": "source",
@@ -858,12 +982,28 @@ mod tests {
 
         let analysis: CreateAnalysisRun = serde_json::from_value(json!({
             "techniqueIds": ["org.martyrdom.browser.chromium", "org.martyrdom.chat.electron-secrets"],
+            "analysisSecretReferences": [{
+                "techniqueId": "org.martyrdom.browser.chromium",
+                "slot": "safeStoragePassword",
+                "artifactId": "keychain-item",
+                "fieldPath": "/attributes/secret"
+            }],
             "chromiumPlatform": "linux",
-            "electronPlatform": "macos"
+            "chromiumUseRecoveredKeychainSecret": true,
+            "electronPlatform": "macos",
+            "electronUseRecoveredKeychainSecret": true,
+            "zoomDecrypt": true
         }))
         .unwrap();
         assert_eq!(analysis.chromium_platform.as_deref(), Some("linux"));
         assert_eq!(analysis.electron_platform.as_deref(), Some("macos"));
+        assert!(analysis.chromium_use_recovered_keychain_secret);
+        assert!(analysis.electron_use_recovered_keychain_secret);
+        assert_eq!(analysis.zoom_decrypt, Some(true));
+        assert_eq!(
+            analysis.analysis_secret_references[0].artifact_id,
+            "keychain-item"
+        );
         let secret = ArtifactSecretValue::new(json!("DEBUG-MUST-NOT-CONTAIN-SECRET"));
         assert!(!format!("{secret:?}").contains("DEBUG-MUST-NOT-CONTAIN-SECRET"));
         let reveal = ArtifactSecretReveal {
@@ -890,6 +1030,36 @@ mod tests {
         assert_eq!(legacy_plan.chromium_platform, "auto");
         assert!(!legacy_plan.electron_decrypt_secrets);
         assert_eq!(legacy_plan.electron_platform, "auto");
+        assert!(!legacy_plan.zoom_decrypt);
+        let mut zoom_plan = legacy_plan;
+        zoom_plan.zoom_decrypt = true;
+        assert_eq!(serde_json::to_value(&zoom_plan).unwrap()["zoomDecrypt"], true);
+    }
+
+    #[test]
+    fn bitlocker_source_unlock_is_camel_case_and_redacted() {
+        let source: CreateDataSource = serde_json::from_value(json!({
+            "path": "/evidence/image.raw",
+            "kind": "disk-image",
+            "bitlockerUnlock": {
+                "volumeObjectId": "volume:0:1:2048",
+                "recoveryPassword": "000000-000000-000000-000000-000000-000000-000000-000000"
+            }
+        }))
+        .unwrap();
+        let unlock = source.bitlocker_unlock.unwrap();
+        let rendered = format!("{unlock:?}");
+        assert_eq!(unlock.volume_object_id, "volume:0:1:2048");
+        assert!(rendered.contains("[REDACTED]"));
+        assert!(!rendered.contains("000000-"));
+        assert!(
+            serde_json::from_value::<BitlockerSourceUnlock>(json!({
+                "volumeObjectId": "volume:0:1:2048",
+                "recoveryPassword": "secret",
+                "unexpected": true
+            }))
+            .is_err()
+        );
     }
 
     #[test]
@@ -897,6 +1067,38 @@ mod tests {
         let secret: EphemeralSecret = serde_json::from_value(json!("private fixture")).unwrap();
         assert_eq!(secret.expose(), "private fixture");
         assert_eq!(format!("{secret:?}"), "EphemeralSecret([REDACTED])");
+        let input: AnalysisSecretInput = serde_json::from_value(json!({
+            "techniqueId":"org.martyrdom.fixture",
+            "slot":"password",
+            "kind":"password",
+            "value":"SECOND-PRIVATE-FIXTURE"
+        }))
+        .unwrap();
+        let debug = format!("{input:?}");
+        assert!(!debug.contains("SECOND-PRIVATE-FIXTURE"));
+        assert!(debug.contains("[REDACTED]"));
+
+        let request: CreateAnalysisRun = serde_json::from_value(json!({
+            "analysisSecretReferences": [{
+                "techniqueId": "org.martyrdom.browser.chromium",
+                "slot": "safeStoragePassword",
+                "artifactId": "artifact",
+                "fieldPath": "/attributes/secret"
+            }],
+            "chromiumSafeStoragePassword": "REFERENCE-DEBUG-FIXTURE"
+        }))
+        .unwrap();
+        assert!(!format!("{request:?}").contains("REFERENCE-DEBUG-FIXTURE"));
+        assert!(
+            serde_json::from_value::<AnalysisSecretReference>(json!({
+                "techniqueId": "org.martyrdom.browser.chromium",
+                "slot": "safeStoragePassword",
+                "artifactId": "artifact",
+                "fieldPath": "/attributes/secret",
+                "value": "MUST-NOT-BE-ACCEPTED"
+            }))
+            .is_err()
+        );
         // Zeroizing<String> clears owned bytes on drop; it is never serialized.
     }
 }

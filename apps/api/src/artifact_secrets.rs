@@ -1,5 +1,6 @@
 use martyrdom_core::models::{
-    ArtifactRecord, ArtifactSecretReveal, ArtifactSecretValue,
+    AnalysisSecretReference, ArtifactRecord, ArtifactSecretReveal, ArtifactSecretValue,
+    EphemeralSecret,
 };
 use serde_json::Value;
 
@@ -9,6 +10,39 @@ const REDACTED_VALUE: &str = "[REDACTED]";
 const MAX_FIELD_PATH_BYTES: usize = 4 * 1024;
 const MAX_FIELD_PATH_SEGMENTS: usize = 64;
 const MAX_REVEALED_VALUE_BYTES: usize = 1024 * 1024;
+const KEYCHAIN_PARSER_ID: &str = "org.martyrdom.macos.keychain";
+const SAFE_STORAGE_FIELD_PATH: &str = "/attributes/secret";
+const MAX_SAFE_STORAGE_SECRET_BYTES: usize = 1024;
+
+pub(crate) const CHROMIUM_SAFE_STORAGE_SERVICES: &[&str] = &[
+    "Chrome Safe Storage",
+    "Chromium Safe Storage",
+    "Microsoft Edge Safe Storage",
+    "Brave Safe Storage",
+    "Vivaldi Safe Storage",
+    "Opera Safe Storage",
+];
+pub(crate) const ELECTRON_SAFE_STORAGE_SERVICES: &[&str] = &[
+    "discord Safe Storage",
+    "Discord Safe Storage",
+    "discordcanary Safe Storage",
+    "DiscordCanary Safe Storage",
+    "discordptb Safe Storage",
+    "DiscordPTB Safe Storage",
+    "Signal Safe Storage",
+    "Slack Safe Storage",
+    "Microsoft Teams Safe Storage",
+    "Teams Safe Storage",
+    "zoom Safe Storage",
+    "Zoom Safe Storage",
+];
+
+#[derive(Debug, Clone)]
+pub struct SameRunSafeStorageScope {
+    pub technique_id: String,
+    pub services: Vec<String>,
+    pub macos_user: String,
+}
 
 #[derive(Clone)]
 struct SecretContext {
@@ -104,9 +138,7 @@ pub(crate) fn reveal_artifact_secret(
     let value = resolve_path(record, &path)
         .filter(|value| !value.is_null())
         .ok_or_else(|| AppError::NotFound("artifact secret field".into()))?;
-    if !sensitive_path(&context, &path)
-        && !duplicates_classified_secret(record, &value)
-    {
+    if !sensitive_path(&context, &path) && !duplicates_classified_secret(record, &value) {
         return Err(AppError::BadRequest(
             "the requested artifact field is not classified as sensitive".into(),
         ));
@@ -123,6 +155,143 @@ pub(crate) fn reveal_artifact_secret(
         field_path: encode_pointer(&path),
         value: ArtifactSecretValue::new(value),
     })
+}
+
+/// Resolve one strictly scoped legacy macOS Keychain Safe Storage artifact.
+/// This returns only zeroizing plaintext; no title, account, provenance, raw
+/// record, or sibling field crosses this boundary.
+pub(crate) fn resolve_safe_storage_reference(
+    record: &ArtifactRecord,
+    reference: &AnalysisSecretReference,
+) -> AppResult<EphemeralSecret> {
+    let services = match (reference.technique_id.as_str(), reference.slot.as_str()) {
+        ("org.martyrdom.browser.chromium", "safeStoragePassword") => CHROMIUM_SAFE_STORAGE_SERVICES,
+        ("org.martyrdom.chat.electron-secrets", "safeStoragePassword") => {
+            ELECTRON_SAFE_STORAGE_SERVICES
+        }
+        _ => {
+            return Err(AppError::BadRequest(
+                "artifact secret references support only Chromium or Electron Safe Storage".into(),
+            ));
+        }
+    };
+    if reference.field_path != SAFE_STORAGE_FIELD_PATH {
+        return Err(AppError::BadRequest(
+            "Safe Storage artifact references require fieldPath '/attributes/secret'".into(),
+        ));
+    }
+    if record.id != reference.artifact_id {
+        return Err(AppError::NotFound("artifact secret reference".into()));
+    }
+    resolve_safe_storage_record(record, services, None)
+}
+
+pub(crate) fn resolve_same_run_safe_storage(
+    record: &ArtifactRecord,
+    scope: &SameRunSafeStorageScope,
+) -> AppResult<EphemeralSecret> {
+    let allowed = match scope.technique_id.as_str() {
+        "org.martyrdom.browser.chromium" => CHROMIUM_SAFE_STORAGE_SERVICES,
+        "org.martyrdom.chat.electron-secrets" => ELECTRON_SAFE_STORAGE_SERVICES,
+        _ => {
+            return Err(AppError::BadRequest(
+                "unsupported same-run Safe Storage consumer".into(),
+            ));
+        }
+    };
+    if scope.services.is_empty()
+        || scope
+            .services
+            .iter()
+            .any(|service| !allowed.contains(&service.as_str()))
+    {
+        return Err(AppError::BadRequest(
+            "same-run Safe Storage service scope is invalid".into(),
+        ));
+    }
+    let services = scope
+        .services
+        .iter()
+        .map(String::as_str)
+        .collect::<Vec<_>>();
+    resolve_safe_storage_record(record, &services, Some(scope.macos_user.as_str()))
+}
+
+fn resolve_safe_storage_record(
+    record: &ArtifactRecord,
+    services: &[&str],
+    required_user: Option<&str>,
+) -> AppResult<EphemeralSecret> {
+    let attributes = record
+        .details
+        .get("attributes")
+        .and_then(Value::as_object)
+        .ok_or_else(|| AppError::BadRequest("Keychain artifact attributes are missing".into()))?;
+    let eligible = record.artifact_type == "os.keychain_item"
+        && record.parser_id == KEYCHAIN_PARSER_ID
+        && record.provenance.get("parser").and_then(Value::as_str) == Some(KEYCHAIN_PARSER_ID)
+        && record
+            .provenance
+            .get("locator")
+            .and_then(Value::as_str)
+            .is_some_and(|locator| locator.starts_with("table=legacy-genp;"))
+        && attributes.get("itemClass").and_then(Value::as_str) == Some("generic-password")
+        && attributes.get("decryption_state").and_then(Value::as_str) == Some("decrypted")
+        && attributes.get("decryption_method").and_then(Value::as_str)
+            == Some("legacy_keychain_3des_cbc")
+        && attributes
+            .get("decryption_authenticated")
+            .and_then(Value::as_bool)
+            == Some(false)
+        && attributes.get("secretEncoding").and_then(Value::as_str) == Some("utf8")
+        && attributes.get("secret_fields")
+            == Some(&Value::Array(vec![Value::String("secret".into())]))
+        && attributes
+            .get("service")
+            .and_then(Value::as_str)
+            .is_some_and(|service| services.contains(&service))
+        && required_user.is_none_or(|user| canonical_macos_user(&record.source) == Some(user));
+    if !eligible {
+        return Err(AppError::BadRequest(
+            "artifact is not an eligible legacy Keychain Safe Storage item".into(),
+        ));
+    }
+
+    // Use the canonical classifier/reveal and immediately consume exactly its
+    // JSON string into zeroizing memory. Do not expose or retain the envelope.
+    let plaintext = match reveal_artifact_secret(record, SAFE_STORAGE_FIELD_PATH)?
+        .value
+        .into_value()
+    {
+        Value::String(value)
+            if !value.is_empty()
+                && value.len() <= MAX_SAFE_STORAGE_SECRET_BYTES
+                && !value.as_bytes().contains(&0) =>
+        {
+            value
+        }
+        Value::String(_) => {
+            return Err(AppError::BadRequest(
+                "Keychain Safe Storage secret is empty, oversized, or contains NUL".into(),
+            ));
+        }
+        _ => {
+            return Err(AppError::BadRequest(
+                "Keychain Safe Storage secret must be a string".into(),
+            ));
+        }
+    };
+    Ok(EphemeralSecret::new(plaintext))
+}
+
+pub(crate) fn canonical_macos_user(path: &str) -> Option<&str> {
+    let normalized = path.trim_start_matches('/');
+    let mut components = normalized.split('/');
+    if components.next()? != "Users" {
+        return None;
+    }
+    let user = components.next()?;
+    (!user.is_empty() && user != "." && user != "..").then_some(user)
 }
 
 fn redact_tree(
@@ -228,8 +397,7 @@ fn sensitive_path(context: &SecretContext, path: &[String]) -> bool {
     {
         return true;
     }
-    if (context.artifact_type == "web.autofill"
-        || context.artifact_type.contains("payment"))
+    if (context.artifact_type == "web.autofill" || context.artifact_type.contains("payment"))
         && sensitive_record_kind(&context.record_kind)
         && matches!(key, "value" | "decryptedvalue" | "secret" | "data")
     {
@@ -332,7 +500,9 @@ fn credential_metadata_key(key: &str) -> bool {
     secret_metadata_key(key)
         || matches!(
             key,
-            "id"
+            "id" | "type"
+                | "category"
+                | "sensitivity"
                 | "accountid"
                 | "sid"
                 | "accountsid"
@@ -382,6 +552,13 @@ fn credential_metadata_key(key: &str) -> bool {
                 | "parserversion"
                 | "realmid"
                 | "hostid"
+                | "target"
+                | "masterkeyguid"
+                | "unlockmethods"
+                | "lastwrittenfiletime"
+                | "source"
+                | "operation"
+                | "parser"
                 | "sourcekind"
                 | "servicename"
                 | "secretname"
@@ -484,7 +661,9 @@ fn parse_declared_path(field: &str) -> Option<Vec<String>> {
 fn parse_requested_path(field: &str) -> AppResult<Vec<String>> {
     let field = field.trim();
     if field.is_empty() || field.len() > MAX_FIELD_PATH_BYTES || field.contains('\0') {
-        return Err(AppError::BadRequest("invalid artifact secret field path".into()));
+        return Err(AppError::BadRequest(
+            "invalid artifact secret field path".into(),
+        ));
     }
     let mut path = if field.starts_with('/') {
         parse_pointer(field)?
@@ -501,7 +680,9 @@ fn parse_requested_path(field: &str) -> AppResult<Vec<String>> {
         || !root_allowed(path.first().map(String::as_str).unwrap_or_default())
         || path.iter().any(String::is_empty)
     {
-        return Err(AppError::BadRequest("invalid artifact secret field path".into()));
+        return Err(AppError::BadRequest(
+            "invalid artifact secret field path".into(),
+        ));
     }
     Ok(path)
 }
@@ -549,7 +730,10 @@ fn encode_pointer(path: &[String]) -> String {
 }
 
 fn root_allowed(root: &str) -> bool {
-    matches!(root, "attributes" | "details" | "provenance" | "title" | "value")
+    matches!(
+        root,
+        "attributes" | "details" | "provenance" | "title" | "value"
+    )
 }
 
 fn resolve_path(record: &ArtifactRecord, path: &[String]) -> Option<Value> {
@@ -726,6 +910,122 @@ mod tests {
         }
     }
 
+    fn keychain_artifact(service: &str, secret: &str) -> ArtifactRecord {
+        let mut row = artifact(
+            "os.keychain_item",
+            json!({"attributes": {
+                "itemClass": "generic-password",
+                "account": "display-only-account",
+                "service": service,
+                "decryption_state": "decrypted",
+                "decryption_method": "legacy_keychain_3des_cbc",
+                "decryption_authenticated": false,
+                "secretEncoding": "utf8",
+                "secret_fields": ["secret"],
+                "secret": secret
+            }}),
+        );
+        row.parser_id = KEYCHAIN_PARSER_ID.into();
+        row.provenance = json!({
+            "parser": KEYCHAIN_PARSER_ID,
+            "locator": "table=legacy-genp;rowid=7"
+        });
+        row
+    }
+
+    fn reference(technique_id: &str) -> AnalysisSecretReference {
+        AnalysisSecretReference {
+            technique_id: technique_id.into(),
+            slot: "safeStoragePassword".into(),
+            artifact_id: "artifact".into(),
+            field_path: SAFE_STORAGE_FIELD_PATH.into(),
+        }
+    }
+
+    #[test]
+    fn safe_storage_reference_accepts_exact_legacy_target_services() {
+        let chrome = resolve_safe_storage_reference(
+            &keychain_artifact("Chrome Safe Storage", "CHROME-SECRET"),
+            &reference("org.martyrdom.browser.chromium"),
+        )
+        .unwrap();
+        assert_eq!(chrome.expose(), "CHROME-SECRET");
+        let slack = resolve_safe_storage_reference(
+            &keychain_artifact("Slack Safe Storage", "SLACK-SECRET"),
+            &reference("org.martyrdom.chat.electron-secrets"),
+        )
+        .unwrap();
+        assert_eq!(slack.expose(), "SLACK-SECRET");
+        assert!(
+            resolve_safe_storage_reference(
+                &keychain_artifact("Slack Safe Storage", "secret"),
+                &reference("org.martyrdom.browser.chromium"),
+            )
+            .is_err()
+        );
+        assert!(
+            resolve_safe_storage_reference(
+                &keychain_artifact("Chrome Safe Storage", "secret"),
+                &reference("org.martyrdom.chat.electron-secrets"),
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn safe_storage_reference_fails_closed_on_ineligible_artifacts_and_values() {
+        let chromium = reference("org.martyrdom.browser.chromium");
+        let mut variants = Vec::new();
+        let mut wrong = keychain_artifact("Chrome Safe Storage", "secret");
+        wrong.artifact_type = "os.system_secret".into();
+        variants.push(wrong);
+        let mut wrong = keychain_artifact("Chrome Safe Storage", "secret");
+        wrong.parser_id = "other".into();
+        variants.push(wrong);
+        let mut wrong = keychain_artifact("Chrome Safe Storage", "secret");
+        wrong.provenance["parser"] = json!("other");
+        variants.push(wrong);
+        let mut wrong = keychain_artifact("Chrome Safe Storage", "secret");
+        wrong.provenance["locator"] = json!("table=genp;rowid=7");
+        variants.push(wrong);
+        let mut wrong = keychain_artifact("Chrome Safe Storage", "secret");
+        wrong.provenance["locator"] = json!("table=legacy-inet;rowid=7");
+        variants.push(wrong);
+        for (field, value) in [
+            ("itemClass", json!("internet-password")),
+            ("decryption_state", json!("requires_secret")),
+            ("decryption_method", json!("modern-aes-gcm")),
+            ("decryption_authenticated", json!(true)),
+            ("secretEncoding", json!("base64")),
+            ("secret_fields", json!(["secret", "sibling"])),
+        ] {
+            let mut wrong = keychain_artifact("Chrome Safe Storage", "secret");
+            wrong.details["attributes"][field] = value;
+            variants.push(wrong);
+        }
+        for row in variants {
+            assert!(resolve_safe_storage_reference(&row, &chromium).is_err());
+        }
+        for value in [String::new(), "nul\0value".into(), "x".repeat(1025)] {
+            assert!(
+                resolve_safe_storage_reference(
+                    &keychain_artifact("Chrome Safe Storage", &value),
+                    &chromium,
+                )
+                .is_err()
+            );
+        }
+        let mut wrong_path = chromium.clone();
+        wrong_path.field_path = "secret".into();
+        assert!(
+            resolve_safe_storage_reference(
+                &keychain_artifact("Chrome Safe Storage", "secret"),
+                &wrong_path,
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn recursively_redacts_declared_known_compact_and_provenance_fields() {
         let mut row = artifact(
@@ -795,13 +1095,26 @@ mod tests {
     fn generic_exact_reveal_supports_orphan_account_credentials() {
         let mut row = artifact(
             "os.account_credential",
-            json!({"attributes": {
-                "account_id": "",
-                "credential_kind": "cached-domain-credential",
-                "dcc2_hash": "HASH-SENTINEL",
-                "future_private_material": "FUTURE-SENTINEL"
-            }}),
+            json!({
+                "category": "credential-access",
+                "sensitivity": "restricted",
+                "attributes": {
+                    "account_id": "",
+                    "credential_kind": "cached-domain-credential",
+                    "dcc2_hash": "HASH-SENTINEL",
+                    "target": "https://portal.example.com",
+                    "masterkey_guid": "5e9ff133-40e3-4abe-8a2e-2b4e62bd0cc6",
+                    "unlock_methods": ["supplied_prekey"],
+                    "last_written_filetime": 42,
+                    "future_private_material": "FUTURE-SENTINEL"
+                }
+            }),
         );
+        row.provenance = json!({
+            "source": "Policy.vpol",
+            "operation": "authenticated recovery",
+            "parser": "org.martyrdom.windows.credential-recovery"
+        });
         assert_eq!(
             reveal_artifact_secret(&row, "dcc2_hash")
                 .unwrap()
@@ -821,6 +1134,34 @@ mod tests {
         assert!(!serialized.contains("HASH-SENTINEL"));
         assert!(!serialized.contains("FUTURE-SENTINEL"));
         assert!(serialized.contains("cached-domain-credential"));
+        assert!(serialized.contains("credential-access"));
+        assert!(serialized.contains("restricted"));
+        assert_eq!(
+            row.details["attributes"]["target"],
+            "https://portal.example.com"
+        );
+        assert_eq!(
+            row.details["attributes"]["masterkey_guid"],
+            "5e9ff133-40e3-4abe-8a2e-2b4e62bd0cc6"
+        );
+        assert_eq!(
+            row.details["attributes"]["unlock_methods"],
+            json!(["supplied_prekey"])
+        );
+        assert_eq!(row.details["category"], "credential-access");
+        assert_eq!(row.details["sensitivity"], "restricted");
+        assert_eq!(row.provenance["source"], "Policy.vpol");
+        assert_eq!(row.provenance["operation"], "authenticated recovery");
+        assert_eq!(
+            row.provenance["parser"],
+            "org.martyrdom.windows.credential-recovery"
+        );
+        assert!(serialized.contains("https://portal.example.com"));
+        assert!(serialized.contains("5e9ff133-40e3-4abe-8a2e-2b4e62bd0cc6"));
+        assert!(serialized.contains("supplied_prekey"));
+        assert!(serialized.contains("Policy.vpol"));
+        assert!(serialized.contains("authenticated recovery"));
+        assert!(serialized.contains("org.martyrdom.windows.credential-recovery"));
     }
 
     #[test]
@@ -935,10 +1276,13 @@ mod tests {
         assert!(serialized.contains("machine-secret"));
         assert!(serialized.contains("AES"));
         assert_eq!(
-            reveal_artifact_secret(&artifact(
-                "os.system_secret",
-                json!({"attributes": {"future_material": "FUTURE-SENTINEL"}})
-            ), "future_material")
+            reveal_artifact_secret(
+                &artifact(
+                    "os.system_secret",
+                    json!({"attributes": {"future_material": "FUTURE-SENTINEL"}})
+                ),
+                "future_material"
+            )
             .unwrap()
             .value
             .expose(),

@@ -105,13 +105,28 @@ pub(crate) fn read_content(
             if offset >= total {
                 return Ok(ContentOutcome::Unsatisfiable { total });
             }
-            let length = requested_length.min(max).min(total - offset);
+            // Live BitLocker objects are served through a worker whose protocol
+            // advertises and enforces a 4 MiB maximum read. Keep the public
+            // content path within that boundary even when an installation raises
+            // MARTYRDOM_MAX_CONTENT_BYTES for ordinary image formats.
+            let length = bounded_image_read_length(
+                &source.id,
+                file_id,
+                requested_length,
+                max,
+                total - offset,
+            );
             let length_usize = usize::try_from(length).map_err(|_| {
                 AppError::RangeNotSatisfiable("requested content range is too large".into())
             })?;
             let bytes = if deleted {
                 image_content.read_deleted_preview(
-                    case_id, &source, file_id, total, offset, length_usize,
+                    case_id,
+                    &source,
+                    file_id,
+                    total,
+                    offset,
+                    length_usize,
                 )?
             } else {
                 image_content.read_range(case_id, &source, file_id, total, offset, length_usize)?
@@ -313,6 +328,24 @@ fn read_derived_content(
     content_slice(file, total, offset, length, partial, bytes)
 }
 
+fn bounded_image_read_length(
+    source_id: &str,
+    file_id: &str,
+    requested_length: u64,
+    configured_max: u64,
+    available: u64,
+) -> u64 {
+    let worker_limit = if crate::bitlocker::is_encoded_file_id(source_id, file_id) {
+        crate::bitlocker::max_read_bytes()
+    } else {
+        u64::MAX
+    };
+    requested_length
+        .min(configured_max)
+        .min(worker_limit)
+        .min(available)
+}
+
 fn content_slice(
     file: &FileRecord,
     total: u64,
@@ -409,4 +442,35 @@ fn parse_range(request: ContentRequest<'_>, total: u64) -> AppResult<(u64, u64, 
         requested_length,
         request.offset.is_some() || request.length.is_some(),
     ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bitlocker_image_reads_are_capped_to_worker_protocol_bound() {
+        let source_id = "source";
+        let bitlocker_id = crate::bitlocker::encoded_file_id(source_id, "file:1:2");
+        assert_eq!(
+            bounded_image_read_length(
+                source_id,
+                &bitlocker_id,
+                16 * 1024 * 1024,
+                64 * 1024 * 1024,
+                32 * 1024 * 1024,
+            ),
+            crate::bitlocker::max_read_bytes()
+        );
+        assert_eq!(
+            bounded_image_read_length(
+                source_id,
+                "ordinary-image-file",
+                16 * 1024 * 1024,
+                64 * 1024 * 1024,
+                32 * 1024 * 1024,
+            ),
+            16 * 1024 * 1024
+        );
+    }
 }

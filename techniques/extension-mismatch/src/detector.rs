@@ -321,7 +321,9 @@ pub(crate) fn detect(bytes: &[u8]) -> LocalDetection {
         .iter()
         .any(|candidate| candidate.mime_type == "application/zip")
     {
-        if let Some(offset) = find_bytes(bytes, b"PK\x03\x04") {
+        static ZIP_HEADER: std::sync::LazyLock<memchr::memmem::Finder<'static>> =
+            std::sync::LazyLock::new(|| memchr::memmem::Finder::new(b"PK\x03\x04"));
+        if let Some(offset) = ZIP_HEADER.find(bytes) {
             if offset > 0 {
                 push(
                     &mut candidates,
@@ -384,10 +386,14 @@ fn refine_zip(bytes: &[u8]) -> DetectedType {
     ];
     for (marker, mime_type, signature_id) in candidates {
         if let Some(offset) = find_bytes(bytes, marker) {
-            let ooxml = signature_id.contains("ooxml");
-            if ooxml && find_bytes(bytes, b"[Content_Types].xml").is_none() {
-                continue;
-            }
+            let content_types = if signature_id.contains("ooxml") {
+                let Some(position) = find_bytes(bytes, b"[Content_Types].xml") else {
+                    continue;
+                };
+                Some(position)
+            } else {
+                None
+            };
             let mut ranges = vec![
                 ByteRange {
                     offset: 0,
@@ -398,8 +404,7 @@ fn refine_zip(bytes: &[u8]) -> DetectedType {
                     length: marker.len() as u64,
                 },
             ];
-            if ooxml {
-                let content_types = find_bytes(bytes, b"[Content_Types].xml").unwrap();
+            if let Some(content_types) = content_types {
                 ranges.push(ByteRange {
                     offset: content_types as u64,
                     length: b"[Content_Types].xml".len() as u64,
@@ -485,17 +490,26 @@ fn starts(bytes: &[u8], signature: &[u8]) -> bool {
 }
 
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    if needle.is_empty() {
-        return Some(0);
-    }
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
+    memchr::memmem::find(haystack, needle)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn marker_search_preserves_first_byte_offset() {
+        for marker in [b"PK\x03\x04".as_slice(), b"[Content_Types].xml", b"", b"aaa"] {
+            for prefix in [0, 1, 15, 32, 63, 127, 128, 129, 4095, 65535] {
+                let mut bytes = vec![0xff; prefix];
+                assert_eq!(find_bytes(&bytes, marker), marker.is_empty().then_some(0));
+                bytes.extend_from_slice(marker);
+                bytes.extend_from_slice(marker);
+                let expected = if marker.is_empty() { 0 } else { prefix };
+                assert_eq!(find_bytes(&bytes, marker), Some(expected));
+            }
+        }
+    }
 
     #[test]
     fn identifies_pdf_without_consulting_a_filename() {

@@ -12,7 +12,11 @@ fn main() {
     let iterations = 1_000_000u64;
     let started = Instant::now();
     for _ in 0..iterations {
-        black_box(black_box(&facet).validate_shape(black_box("benchmark")).unwrap());
+        black_box(
+            black_box(&facet)
+                .validate_shape(black_box("benchmark"))
+                .unwrap(),
+        );
     }
     let elapsed = started.elapsed();
     println!(

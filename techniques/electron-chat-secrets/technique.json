@@ -1,0 +1,71 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.chat.electron-secrets",
+  "name": "Electron Chat Secrets",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-electron-chat-secrets"],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "Cookies",
+      "pathContainsAny": [
+        "/AppData/Roaming/discord/", "/AppData/Roaming/discordcanary/", "/AppData/Roaming/discordptb/",
+        "/AppData/Roaming/Slack/", "/AppData/Roaming/Signal/", "/AppData/Roaming/Microsoft/Teams/", "/AppData/Roaming/Zoom/",
+        "/.config/discord/", "/.config/discordcanary/", "/.config/discordptb/", "/.config/Slack/", "/.config/slack/",
+        "/.config/Signal/", "/.config/signal/", "/.config/Microsoft/Microsoft Teams/", "/.config/zoom/",
+        "/Library/Application Support/discord/", "/Library/Application Support/discordcanary/", "/Library/Application Support/discordptb/",
+        "/Library/Application Support/Slack/", "/Library/Application Support/Signal/", "/Library/Application Support/Microsoft/Teams/",
+        "/Library/Application Support/zoom.us/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "Network Cookies",
+      "pathContainsAny": [
+        "/discord/", "/discordcanary/", "/discordptb/", "/Slack/", "/Signal/", "/Microsoft/Teams/", "/Zoom/", "/zoom.us/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "Login Data",
+      "pathContainsAny": [
+        "/AppData/Roaming/discord/", "/AppData/Roaming/discordcanary/", "/AppData/Roaming/discordptb/",
+        "/AppData/Roaming/Slack/", "/AppData/Roaming/Signal/", "/AppData/Roaming/Microsoft/Teams/", "/AppData/Roaming/Zoom/",
+        "/.config/discord/", "/.config/discordcanary/", "/.config/discordptb/", "/.config/Slack/", "/.config/slack/",
+        "/.config/Signal/", "/.config/signal/", "/.config/Microsoft/Microsoft Teams/", "/.config/zoom/",
+        "/Library/Application Support/discord/", "/Library/Application Support/discordcanary/", "/Library/Application Support/discordptb/",
+        "/Library/Application Support/Slack/", "/Library/Application Support/Signal/", "/Library/Application Support/Microsoft/Teams/",
+        "/Library/Application Support/zoom.us/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "CURRENT",
+      "pathContains": "/Local Storage/leveldb/",
+      "pathContainsAny": [
+        "/discord/", "/discordcanary/", "/discordptb/", "/Slack/", "/Signal/", "/Microsoft/Teams/", "/Zoom/", "/zoom.us/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 4096
+    },
+    {
+      "basename": "config.json",
+      "pathContainsAny": [
+        "/AppData/Roaming/Signal/", "/.config/Signal/", "/.config/signal/", "/Library/Application Support/Signal/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    }
+  ],
+  "outputs": ["web.cookie", "web.login", "app.credential", "file.decrypted"],
+  "network": false,
+  "limits": {
+    "memoryMb": 768,
+    "timeoutSeconds": 900,
+    "maxOutputMb": 128
+  }
+}

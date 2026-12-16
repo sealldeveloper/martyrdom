@@ -16,9 +16,8 @@ use martyrdom_accounts::{
     AccountIdentifier, AccountInstance, AccountStatus, AccountSummary as AccountRecordSummary,
     AccountType, AssociatedObject, AssociationKind, AttributeValue, CredentialSecretDescriptor,
     CredentialSecretField, CredentialSecretKind, CredentialSecretValue, CursorPage, DataSourceRef,
-    ExactProvenance, HostRef, IdentifierKind,
-    InstanceType, OpaqueCursor, ProvenanceSourceKind, Realm, RealmScope, ScopeConfidence,
-    SourceLocator,
+    ExactProvenance, HostRef, IdentifierKind, InstanceType, OpaqueCursor, ProvenanceSourceKind,
+    Realm, RealmScope, ScopeConfidence, SourceLocator,
 };
 use martyrdom_source_summary::{
     AccountBucket, AccountSummary, BoundedFacet, BrowserCategoryBucket, BrowserFamilySummary,
@@ -77,19 +76,18 @@ COALESCE(artifacts.is_current,TRUE)=TRUE AND NOT (
 ) AND NOT (
     artifacts.artifact_type='os.usb_device'
     AND COALESCE(artifacts.technique_id,artifacts.parser_id)='org.martyrdom.recent-activity'
-    AND COALESCE(json_extract_string(artifacts.details_json,'$.attributes.device_class'),'')<>''
-    AND COALESCE(json_extract_string(artifacts.details_json,'$.attributes.device_instance_id'),'')<>''
-    AND EXISTS (
-        SELECT 1 FROM artifacts dedicated
-        WHERE dedicated.case_id=artifacts.case_id
-          AND dedicated.data_source_id=artifacts.data_source_id
-          AND COALESCE(dedicated.is_current,TRUE)=TRUE
+    AND COALESCE(json_extract_string(CASE WHEN artifacts.artifact_type='os.usb_device' THEN artifacts.details_json END,'$.attributes.device_class'),'')<>''
+    AND COALESCE(json_extract_string(CASE WHEN artifacts.artifact_type='os.usb_device' THEN artifacts.details_json END,'$.attributes.device_instance_id'),'')<>''
+    AND (artifacts.case_id, artifacts.data_source_id,
+         upper(trim(COALESCE(json_extract_string(CASE WHEN artifacts.artifact_type='os.usb_device' THEN artifacts.details_json END,'$.attributes.device_class'),''))),
+         upper(trim(COALESCE(json_extract_string(CASE WHEN artifacts.artifact_type='os.usb_device' THEN artifacts.details_json END,'$.attributes.device_instance_id'),'')))) IN (
+        SELECT (dedicated.case_id, dedicated.data_source_id,
+                upper(trim(COALESCE(json_extract_string(dedicated.details_json,'$.attributes.device_class'),''))),
+                upper(trim(COALESCE(json_extract_string(dedicated.details_json,'$.attributes.device_instance_id'),''))))
+        FROM artifacts dedicated
+        WHERE COALESCE(dedicated.is_current,TRUE)=TRUE
           AND dedicated.artifact_type='os.usb_device'
           AND COALESCE(dedicated.technique_id,dedicated.parser_id)='org.martyrdom.windows.devices'
-          AND upper(trim(COALESCE(json_extract_string(dedicated.details_json,'$.attributes.device_class'),'')))=
-              upper(trim(COALESCE(json_extract_string(artifacts.details_json,'$.attributes.device_class'),'')))
-          AND upper(trim(COALESCE(json_extract_string(dedicated.details_json,'$.attributes.device_instance_id'),'')))=
-              upper(trim(COALESCE(json_extract_string(artifacts.details_json,'$.attributes.device_instance_id'),'')))
     )
 )"#;
 
@@ -773,8 +771,7 @@ pub fn get_account_credential(
         Some(credential_id),
     )?
     .into_iter()
-    .next()
-    else {
+    .next() else {
         return Ok(None);
     };
     let attrs = artifact.attributes();
@@ -1430,37 +1427,46 @@ fn credential_secret_kind(name: &str) -> Option<CredentialSecretKind> {
     let key = name.to_ascii_lowercase().replace(['-', '.'], "_");
     let compact = key.replace('_', "");
     let kind = match key.as_str() {
-        "password" | "password_value" | "decrypted_password" | "service_password"
-        | "machine_password" | "machine_account_password_hex" => {
-            CredentialSecretKind::Password
-        }
-        "password_hint" | "password_hints" | "hint" | "hints" => {
-            CredentialSecretKind::PasswordHint
-        }
+        "password"
+        | "password_value"
+        | "decrypted_password"
+        | "service_password"
+        | "machine_password"
+        | "machine_account_password_hex" => CredentialSecretKind::Password,
+        "password_hint" | "password_hints" | "hint" | "hints" => CredentialSecretKind::PasswordHint,
         "nt_hash" | "nthash" | "current_nt_hash" => CredentialSecretKind::NtHash,
         "lm_hash" | "lmhash" | "current_lm_hash" => CredentialSecretKind::LmHash,
         "nt_history" | "lm_history" | "nt_hash_history" | "lm_hash_history"
         | "password_history" => CredentialSecretKind::Secret,
-        "dcc_hash" | "dcc2_hash" | "dcc_verifier" | "dcc2_verifier" | "mscache"
-        | "mscache_v2" | "cached_domain_credential" | "cached_domain_verifier"
-        | "cached_credential" => {
-            CredentialSecretKind::CachedCredential
-        }
-        "security_answer" | "security_answers" | "security_answer_verifier"
-        | "security_question_answer" | "security_question_answers"
-        | "security_question_verifier" | "answer" | "answers" => {
-            CredentialSecretKind::SecurityAnswer
-        }
-        "dpapi_machine_key" | "dpapi_user_key" | "dpapi_unlock_value"
-        | "dpapi_machine_unlock" | "dpapi_user_unlock" => CredentialSecretKind::DpapiKey,
+        "dcc_hash"
+        | "dcc2_hash"
+        | "dcc_verifier"
+        | "dcc2_verifier"
+        | "mscache"
+        | "mscache_v2"
+        | "cached_domain_credential"
+        | "cached_domain_verifier"
+        | "cached_credential" => CredentialSecretKind::CachedCredential,
+        "security_answer"
+        | "security_answers"
+        | "security_answer_verifier"
+        | "security_question_answer"
+        | "security_question_answers"
+        | "security_question_verifier"
+        | "answer"
+        | "answers" => CredentialSecretKind::SecurityAnswer,
+        "dpapi_machine_key"
+        | "dpapi_user_key"
+        | "dpapi_unlock_value"
+        | "dpapi_machine_unlock"
+        | "dpapi_user_unlock" => CredentialSecretKind::DpapiKey,
         "nlkm_key" | "credential_value" | "credential_blob" | "service_secret"
         | "machine_secret" => CredentialSecretKind::Secret,
         "credhist" | "credhist_value" | "credhist_key" => CredentialSecretKind::Secret,
         "vault_secret" | "vault_value" | "vault_password" | "vault_credential" => {
             CredentialSecretKind::Secret
         }
-        "value" | "data" | "secret" | "secret_value" | "secret_sha256" | "hash"
-        | "hash_value" => {
+        "value" | "data" | "secret" | "secret_value" | "secret_sha256" | "hash" | "hash_value" => {
             CredentialSecretKind::Secret
         }
         _ if compact == "securityanswer" || compact == "securityanswers" => {
@@ -1477,11 +1483,10 @@ fn credential_secret_kind(name: &str) -> Option<CredentialSecretKind> {
         _ if key.starts_with("credhist_") || key.starts_with("vault_") => {
             CredentialSecretKind::Secret
         }
-        _ if key.contains("dcc") && key.contains("hash") => {
-            CredentialSecretKind::CachedCredential
+        _ if key.contains("dcc") && key.contains("hash") => CredentialSecretKind::CachedCredential,
+        _ if key.contains("history") && (key.contains("hash") || key.contains("password")) => {
+            CredentialSecretKind::Secret
         }
-        _ if key.contains("history")
-            && (key.contains("hash") || key.contains("password")) => CredentialSecretKind::Secret,
         _ if key.ends_with("_password") => CredentialSecretKind::Password,
         _ if key.ends_with("_answer") || key.ends_with("_answers") => {
             CredentialSecretKind::SecurityAnswer
@@ -2517,15 +2522,24 @@ mod tests {
             ("service_password", CredentialSecretKind::Password),
             ("dpapi_machine_key", CredentialSecretKind::DpapiKey),
             ("dpapi_user_key", CredentialSecretKind::DpapiKey),
-            ("machine_account_password_hex", CredentialSecretKind::Password),
+            (
+                "machine_account_password_hex",
+                CredentialSecretKind::Password,
+            ),
             ("nlkm_key", CredentialSecretKind::Secret),
             ("password", CredentialSecretKind::Password),
             ("nt_hash_history", CredentialSecretKind::Secret),
             ("dcc2_hash", CredentialSecretKind::CachedCredential),
             ("password_hint", CredentialSecretKind::PasswordHint),
-            ("security_answer_verifier", CredentialSecretKind::SecurityAnswer),
+            (
+                "security_answer_verifier",
+                CredentialSecretKind::SecurityAnswer,
+            ),
             ("dpapi_unlock_value", CredentialSecretKind::DpapiKey),
-            ("cached_domain_verifier", CredentialSecretKind::CachedCredential),
+            (
+                "cached_domain_verifier",
+                CredentialSecretKind::CachedCredential,
+            ),
             ("credential_value", CredentialSecretKind::Secret),
             ("secret_sha256", CredentialSecretKind::Secret),
             ("service_secret", CredentialSecretKind::Secret),
@@ -2536,7 +2550,11 @@ mod tests {
             assert_eq!(credential_secret_kind(field), Some(kind), "{field}");
             assert!(!credential_metadata_field(field), "{field}");
         }
-        for future in ["nt_hash_sha256", "future_private_bytes", "future_private_sha256"] {
+        for future in [
+            "nt_hash_sha256",
+            "future_private_bytes",
+            "future_private_sha256",
+        ] {
             assert!(!credential_metadata_field(future), "{future}");
         }
         for identity in [
@@ -2556,7 +2574,15 @@ mod tests {
             assert!(credential_identity_field(identity), "{identity}");
             assert!(!credential_metadata_field(identity), "{identity}");
         }
-        for metadata in ["kind", "state", "method", "version", "algorithm", "length", "count"] {
+        for metadata in [
+            "kind",
+            "state",
+            "method",
+            "version",
+            "algorithm",
+            "length",
+            "count",
+        ] {
             assert!(credential_metadata_field(metadata), "{metadata}");
         }
         assert_eq!(credential_secret_kind("future_private_blob"), None);
@@ -2659,11 +2685,16 @@ mod tests {
         .unwrap()
         .unwrap();
         assert!(page.items.iter().any(|item| item.label == "Nt Hash"));
-        assert!(page.items.iter().any(|item| item.label == "Security Answers"));
-        assert!(page
-            .items
-            .iter()
-            .all(|item| !item.label.contains("ASSOCIATION-TITLE-SECRET")));
+        assert!(
+            page.items
+                .iter()
+                .any(|item| item.label == "Security Answers")
+        );
+        assert!(
+            page.items
+                .iter()
+                .all(|item| !item.label.contains("ASSOCIATION-TITLE-SECRET"))
+        );
         for rejected in [
             "credential-conflicting-identities",
             "credential-conflicting-account-id-aliases",
@@ -2671,7 +2702,10 @@ mod tests {
             "credential-identifierless-dcc",
             "system-secret-conflicting-sid-aliases",
         ] {
-            assert!(page.items.iter().all(|item| item.id != rejected), "{rejected}");
+            assert!(
+                page.items.iter().all(|item| item.id != rejected),
+                "{rejected}"
+            );
         }
     }
 
@@ -2993,12 +3027,18 @@ mod tests {
             .iter()
             .find(|credential| credential.id == "credential-b")
             .unwrap();
-        assert!(declared_summary
-            .secret_fields
-            .iter()
-            .any(|field| field.name == "secret_sha256"));
+        assert!(
+            declared_summary
+                .secret_fields
+                .iter()
+                .any(|field| field.name == "secret_sha256")
+        );
         assert!(!declared_summary.metadata.contains_key("secret_sha256"));
-        assert!(!declared_summary.metadata.contains_key("future_private_bytes"));
+        assert!(
+            !declared_summary
+                .metadata
+                .contains_key("future_private_bytes")
+        );
         assert!(!declared_summary.metadata.contains_key("secret_fields"));
         assert!(!first.items.iter().any(|row| {
             row.metadata
@@ -3019,7 +3059,14 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        assert_eq!(second.items.iter().map(|row| row.id.as_str()).collect::<Vec<_>>(), vec!["credential-c"]);
+        assert_eq!(
+            second
+                .items
+                .iter()
+                .map(|row| row.id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["credential-c"]
+        );
         assert!(second.next_cursor.is_none());
         let ids = first
             .items
@@ -3053,14 +3100,18 @@ mod tests {
         )
         .unwrap()
         .unwrap();
-        assert!(whole_case
-            .items
-            .iter()
-            .any(|row| row.id == "credential-other-source"));
-        assert!(!whole_case
-            .items
-            .iter()
-            .any(|row| row.id == "credential-stale-source"));
+        assert!(
+            whole_case
+                .items
+                .iter()
+                .any(|row| row.id == "credential-other-source")
+        );
+        assert!(
+            !whole_case
+                .items
+                .iter()
+                .any(|row| row.id == "credential-stale-source")
+        );
 
         let revealed = get_account_credential(
             &connection,
@@ -3078,9 +3129,11 @@ mod tests {
             &json!("NT-SECRET-SENTINEL")
         );
         assert!(!format!("{revealed:?}").contains("NT-SECRET-SENTINEL"));
-        assert!(serde_json::to_string(&revealed)
-            .unwrap()
-            .contains("NT-SECRET-SENTINEL"));
+        assert!(
+            serde_json::to_string(&revealed)
+                .unwrap()
+                .contains("NT-SECRET-SENTINEL")
+        );
         let declared_reveal = get_account_credential(
             &connection,
             "case-a",
@@ -3180,7 +3233,10 @@ mod tests {
         let serialized = serde_json::to_string(&attributes).unwrap();
         assert!(!serialized.contains("SECRET-SENTINEL"));
         assert!(!attributes.items.iter().any(|attribute| {
-            matches!(attribute.name.as_str(), "nt_hash" | "security_answers" | "service_password")
+            matches!(
+                attribute.name.as_str(),
+                "nt_hash" | "security_answers" | "service_password"
+            )
         }));
     }
 

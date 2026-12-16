@@ -6,5 +6,8 @@ fn main() {
         eprintln!("usage: martyrdom-chat-forensics <slack|signal|telegram|discord|teams>");
         std::process::exit(2);
     }
-    if let Err(error) = run(service.expect("validated service")) { eprintln!("chat-forensics: {}",error.code()); std::process::exit(1); }
+    if let Err(error) = run(service.expect("validated service")) {
+        eprintln!("chat-forensics: {}", error.code());
+        std::process::exit(1);
+    }
 }

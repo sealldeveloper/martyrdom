@@ -18,10 +18,8 @@ fn input() -> InputMessage {
 
 #[test]
 fn classifies_only_exact_known_provider_event_pairs() {
-    let fixtures: Value = serde_json::from_str(include_str!(
-        "fixtures/representative-events.json"
-    ))
-    .unwrap();
+    let fixtures: Value =
+        serde_json::from_str(include_str!("fixtures/representative-events.json")).unwrap();
     for fixture in fixtures.as_array().unwrap() {
         let record_id = fixture["record_id"].as_u64().unwrap();
         let normalized = normalize_record(
@@ -52,10 +50,8 @@ fn classifies_only_exact_known_provider_event_pairs() {
 
 #[test]
 fn timestamp_contract_preserves_raw_source_and_valid_projection() {
-    let fixtures: Value = serde_json::from_str(include_str!(
-        "fixtures/representative-events.json"
-    ))
-    .unwrap();
+    let fixtures: Value =
+        serde_json::from_str(include_str!("fixtures/representative-events.json")).unwrap();
     let record = &fixtures[0]["event"];
     let artifact = normalize_record(&input(), 42, false, record, ParseConfig::default())
         .unwrap()
@@ -71,10 +67,7 @@ fn timestamp_contract_preserves_raw_source_and_valid_projection() {
     assert_eq!(timestamp["unit"], "string");
     assert_eq!(timestamp["precision"], "100-nanosecond");
     assert_eq!(timestamp["timezone"], "UTC");
-    assert_eq!(
-        timestamp["normalizedUtc"],
-        "2024-05-01T10:20:30.1234567Z"
-    );
+    assert_eq!(timestamp["normalizedUtc"], "2024-05-01T10:20:30.1234567Z");
     assert_eq!(
         artifact.timestamp.as_deref(),
         Some("2024-05-01T10:20:30.1234567Z")
@@ -83,10 +76,8 @@ fn timestamp_contract_preserves_raw_source_and_valid_projection() {
 
 #[test]
 fn invalid_source_time_remains_raw_without_normalized_projection() {
-    let fixtures: Value = serde_json::from_str(include_str!(
-        "fixtures/representative-events.json"
-    ))
-    .unwrap();
+    let fixtures: Value =
+        serde_json::from_str(include_str!("fixtures/representative-events.json")).unwrap();
     let record = fixtures.as_array().unwrap().last().unwrap();
     let artifact = normalize_record(
         &input(),
@@ -106,10 +97,8 @@ fn invalid_source_time_remains_raw_without_normalized_projection() {
 
 #[test]
 fn event_specific_times_are_canonical_and_not_duplicated_in_event_data() {
-    let fixtures: Value = serde_json::from_str(include_str!(
-        "fixtures/representative-events.json"
-    ))
-    .unwrap();
+    let fixtures: Value =
+        serde_json::from_str(include_str!("fixtures/representative-events.json")).unwrap();
     let fixture = &fixtures[5];
     let artifact = normalize_record(
         &input(),
@@ -129,16 +118,18 @@ fn event_specific_times_are_canonical_and_not_duplicated_in_event_data() {
         artifact.attributes["timestamps"]["new_time"]["raw"],
         "2024-05-01T10:25:30.0000000Z"
     );
-    assert!(artifact.attributes["event_data"].get("PreviousTime").is_none());
+    assert!(
+        artifact.attributes["event_data"]
+            .get("PreviousTime")
+            .is_none()
+    );
     assert!(artifact.attributes["event_data"].get("NewTime").is_none());
 }
 
 #[test]
 fn process_and_logon_aliases_follow_semantic_priority() {
-    let fixtures: Value = serde_json::from_str(include_str!(
-        "fixtures/representative-events.json"
-    ))
-    .unwrap();
+    let fixtures: Value =
+        serde_json::from_str(include_str!("fixtures/representative-events.json")).unwrap();
     let logon = normalize_record(
         &input(),
         42,
@@ -171,10 +162,8 @@ fn process_and_logon_aliases_follow_semantic_priority() {
 
 #[test]
 fn duplicate_base_artifact_is_opt_in() {
-    let fixtures: Value = serde_json::from_str(include_str!(
-        "fixtures/representative-events.json"
-    ))
-    .unwrap();
+    let fixtures: Value =
+        serde_json::from_str(include_str!("fixtures/representative-events.json")).unwrap();
     let config = ParseConfig {
         include_base_event_for_specialized: true,
         ..ParseConfig::default()
@@ -187,10 +176,8 @@ fn duplicate_base_artifact_is_opt_in() {
 
 #[test]
 fn exact_field_provenance_is_recorded() {
-    let fixtures: Value = serde_json::from_str(include_str!(
-        "fixtures/representative-events.json"
-    ))
-    .unwrap();
+    let fixtures: Value =
+        serde_json::from_str(include_str!("fixtures/representative-events.json")).unwrap();
     let artifact = normalize_record(
         &input(),
         43,

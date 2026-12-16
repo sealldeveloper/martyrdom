@@ -20,6 +20,9 @@ mod tests {
 
     #[test]
     fn converts_filetime_without_losing_subseconds() {
-        assert_eq!(filetime_to_rfc3339(116_444_736_001_234_567).as_deref(), Some("1970-01-01T00:00:00.123456700Z"));
+        assert_eq!(
+            filetime_to_rfc3339(116_444_736_001_234_567).as_deref(),
+            Some("1970-01-01T00:00:00.123456700Z")
+        );
     }
 }

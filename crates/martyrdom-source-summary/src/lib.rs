@@ -494,7 +494,9 @@ pub struct DataSourceSummarySnapshot {
 impl DataSourceSummarySnapshot {
     pub fn validate(&self) -> Result<(), ValidationError> {
         if self.schema_version != "1" {
-            return Err(ValidationError::UnsupportedSchema(self.schema_version.clone()));
+            return Err(ValidationError::UnsupportedSchema(
+                self.schema_version.clone(),
+            ));
         }
         self.watermark.validate()?;
         self.identity.validate()?;
@@ -502,7 +504,9 @@ impl DataSourceSummarySnapshot {
         self.file_systems.validate_shape("fileSystems")?;
         self.file_types.validate_shape("fileTypes")?;
         self.operating_systems.validate_shape("operatingSystems")?;
-        self.accounts.top_accounts.validate_shape("accounts.topAccounts")?;
+        self.accounts
+            .top_accounts
+            .validate_shape("accounts.topAccounts")?;
         self.recent_activity.validate_shape("recentActivity")?;
         self.browsers.validate_shape("browsers")?;
         self.ingest_modules.validate_shape("ingestModules")?;
@@ -510,11 +514,11 @@ impl DataSourceSummarySnapshot {
         for browser in &self.browsers.items {
             browser.categories.validate_shape("browsers.categories")?;
         }
-        if self
-            .hashes
-            .iter()
-            .any(|hash| hash.warning.as_ref().is_some_and(|value| value.len() > MAX_REASON_BYTES))
-        {
+        if self.hashes.iter().any(|hash| {
+            hash.warning
+                .as_ref()
+                .is_some_and(|value| value.len() > MAX_REASON_BYTES)
+        }) {
             return Err(ValidationError::TooLong("hashes.warning"));
         }
         Ok(())
@@ -594,11 +598,7 @@ where
         return Ok(SnapshotResponse::NotModified(watermark));
     }
     let snapshot = store
-        .load_snapshot(
-            &request.data_source_id,
-            &watermark,
-            request.facet_limit,
-        )
+        .load_snapshot(&request.data_source_id, &watermark, request.facet_limit)
         .map_err(ReadError::Store)?
         .ok_or(ReadError::NotFound)?;
     snapshot.validate()?;
@@ -665,16 +665,54 @@ mod tests {
                 incomplete_reasons: vec![],
             },
             identity: SourceIdentity {
-                id: "source-1".into(), case_id: "case-1".into(), name: "Disk image".into(), display_path: "/evidence/disk.E01".into(),
-                kind: SourceKind::DiskImage, state: SourceState::Ready, acquisition_tool: None, acquired_at: None,
-                added_at: "2026-12-10T00:00:00Z".into(), examiner: None, host_name: None, time_zone: None,
+                id: "source-1".into(),
+                case_id: "case-1".into(),
+                name: "Disk image".into(),
+                display_path: "/evidence/disk.E01".into(),
+                kind: SourceKind::DiskImage,
+                state: SourceState::Ready,
+                acquisition_tool: None,
+                acquired_at: None,
+                added_at: "2026-12-10T00:00:00Z".into(),
+                examiner: None,
+                host_name: None,
+                time_zone: None,
             },
-            geometry: SourceGeometry { size_bytes: Some(DecimalCount(1_000)), sector_size_bytes: Some(DecimalCount(512)), sector_count: None, image_type: Some("EWF".into()), device_model: None, device_serial: None, partition_table: None },
-            hashes: vec![], counts: FileCounts::default(), volumes: facet(vec![]), file_systems: facet(vec![]), file_types: facet(vec![]),
+            geometry: SourceGeometry {
+                size_bytes: Some(DecimalCount(1_000)),
+                sector_size_bytes: Some(DecimalCount(512)),
+                sector_count: None,
+                image_type: Some("EWF".into()),
+                device_model: None,
+                device_serial: None,
+                partition_table: None,
+            },
+            hashes: vec![],
+            counts: FileCounts::default(),
+            volumes: facet(vec![]),
+            file_systems: facet(vec![]),
+            file_types: facet(vec![]),
             operating_systems: facet(vec![]),
-            accounts: AccountSummary { total: DecimalCount(0), users: DecimalCount(0), groups: DecimalCount(0), service_accounts: DecimalCount(0), disabled: DecimalCount(0), top_accounts: facet(vec![]), navigation: None },
-            recent_activity: facet(vec![]), browsers: facet(vec![]), ingest_modules: facet(vec![]),
-            timeline: TimelineSummary { earliest: None, latest: None, event_count: DecimalCount(0), undated_count: DecimalCount(0), precision: TimelinePrecision::Unknown, navigation: None },
+            accounts: AccountSummary {
+                total: DecimalCount(0),
+                users: DecimalCount(0),
+                groups: DecimalCount(0),
+                service_accounts: DecimalCount(0),
+                disabled: DecimalCount(0),
+                top_accounts: facet(vec![]),
+                navigation: None,
+            },
+            recent_activity: facet(vec![]),
+            browsers: facet(vec![]),
+            ingest_modules: facet(vec![]),
+            timeline: TimelineSummary {
+                earliest: None,
+                latest: None,
+                event_count: DecimalCount(0),
+                undated_count: DecimalCount(0),
+                precision: TimelinePrecision::Unknown,
+                navigation: None,
+            },
             notable_results: facet(vec![]),
         }
     }
@@ -691,7 +729,12 @@ mod tests {
             self.watermark_calls.set(self.watermark_calls.get() + 1);
             Ok(Some(self.snapshot.watermark.clone()))
         }
-        fn load_snapshot(&self, _: &str, _: &SnapshotWatermark, _: u16) -> Result<Option<DataSourceSummarySnapshot>, Self::Error> {
+        fn load_snapshot(
+            &self,
+            _: &str,
+            _: &SnapshotWatermark,
+            _: u16,
+        ) -> Result<Option<DataSourceSummarySnapshot>, Self::Error> {
             self.snapshot_calls.set(self.snapshot_calls.get() + 1);
             Ok(Some(self.snapshot.clone()))
         }
@@ -701,14 +744,32 @@ mod tests {
     fn decimal_counts_round_trip_as_strings() {
         let encoded = serde_json::to_string(&DecimalCount(u64::MAX)).unwrap();
         assert_eq!(encoded, format!("\"{}\"", u64::MAX));
-        assert_eq!(serde_json::from_str::<DecimalCount>(&encoded).unwrap(), DecimalCount(u64::MAX));
-        assert_eq!(serde_json::from_str::<DecimalCount>("42").unwrap(), DecimalCount(42));
+        assert_eq!(
+            serde_json::from_str::<DecimalCount>(&encoded).unwrap(),
+            DecimalCount(u64::MAX)
+        );
+        assert_eq!(
+            serde_json::from_str::<DecimalCount>("42").unwrap(),
+            DecimalCount(42)
+        );
     }
 
     #[test]
     fn conditional_read_uses_only_the_watermark_call() {
-        let store = Store { snapshot: snapshot(), watermark_calls: Cell::new(0), snapshot_calls: Cell::new(0) };
-        let response = read_snapshot(&store, SnapshotRequest { data_source_id: "source-1".into(), if_none_match: Some("summary:source-1:42".into()), facet_limit: 400 }).unwrap();
+        let store = Store {
+            snapshot: snapshot(),
+            watermark_calls: Cell::new(0),
+            snapshot_calls: Cell::new(0),
+        };
+        let response = read_snapshot(
+            &store,
+            SnapshotRequest {
+                data_source_id: "source-1".into(),
+                if_none_match: Some("summary:source-1:42".into()),
+                facet_limit: 400,
+            },
+        )
+        .unwrap();
         assert!(matches!(response, SnapshotResponse::NotModified(_)));
         assert_eq!(store.watermark_calls.get(), 1);
         assert_eq!(store.snapshot_calls.get(), 0);
@@ -716,8 +777,20 @@ mod tests {
 
     #[test]
     fn full_read_is_pinned_and_bounded() {
-        let store = Store { snapshot: snapshot(), watermark_calls: Cell::new(0), snapshot_calls: Cell::new(0) };
-        let response = read_snapshot(&store, SnapshotRequest { data_source_id: "source-1".into(), if_none_match: None, facet_limit: 400 }).unwrap();
+        let store = Store {
+            snapshot: snapshot(),
+            watermark_calls: Cell::new(0),
+            snapshot_calls: Cell::new(0),
+        };
+        let response = read_snapshot(
+            &store,
+            SnapshotRequest {
+                data_source_id: "source-1".into(),
+                if_none_match: None,
+                facet_limit: 400,
+            },
+        )
+        .unwrap();
         assert!(matches!(response, SnapshotResponse::Snapshot(_)));
         assert_eq!(store.watermark_calls.get(), 1);
         assert_eq!(store.snapshot_calls.get(), 1);
@@ -727,20 +800,40 @@ mod tests {
     fn facets_reject_unbounded_or_inconsistent_results() {
         let mut value = snapshot();
         value.file_types.limit = 4;
-        value.file_types.items = (0..5).map(|index| FileTypeBucket { mime_type: format!("type/{index}"), label: format!("Type {index}"), count: DecimalCount(1), size_bytes: None, navigation: None }).collect();
+        value.file_types.items = (0..5)
+            .map(|index| FileTypeBucket {
+                mime_type: format!("type/{index}"),
+                label: format!("Type {index}"),
+                count: DecimalCount(1),
+                size_bytes: None,
+                navigation: None,
+            })
+            .collect();
         value.file_types.total_items = DecimalCount(5);
-        assert!(matches!(value.validate(), Err(ValidationError::TooManyItems("fileTypes"))));
+        assert!(matches!(
+            value.validate(),
+            Err(ValidationError::TooManyItems("fileTypes"))
+        ));
 
         value.file_types.items.truncate(4);
         value.file_types.truncated = false;
-        assert!(matches!(value.validate(), Err(ValidationError::Inconsistent(_))));
+        assert!(matches!(
+            value.validate(),
+            Err(ValidationError::Inconsistent(_))
+        ));
     }
 
     #[test]
     fn complete_watermark_cannot_claim_incomplete_reasons() {
         let mut value = snapshot();
-        value.watermark.incomplete_reasons.push("still running".into());
-        assert!(matches!(value.validate(), Err(ValidationError::Inconsistent(_))));
+        value
+            .watermark
+            .incomplete_reasons
+            .push("still running".into());
+        assert!(matches!(
+            value.validate(),
+            Err(ValidationError::Inconsistent(_))
+        ));
     }
 
     #[test]
@@ -748,14 +841,38 @@ mod tests {
         struct Stale(Store);
         impl MaterializedSummaryStore for Stale {
             type Error = Infallible;
-            fn current_watermark(&self, id: &str) -> Result<Option<SnapshotWatermark>, Self::Error> { self.0.current_watermark(id) }
-            fn load_snapshot(&self, id: &str, watermark: &SnapshotWatermark, limit: u16) -> Result<Option<DataSourceSummarySnapshot>, Self::Error> {
+            fn current_watermark(
+                &self,
+                id: &str,
+            ) -> Result<Option<SnapshotWatermark>, Self::Error> {
+                self.0.current_watermark(id)
+            }
+            fn load_snapshot(
+                &self,
+                id: &str,
+                watermark: &SnapshotWatermark,
+                limit: u16,
+            ) -> Result<Option<DataSourceSummarySnapshot>, Self::Error> {
                 let mut snapshot = self.0.load_snapshot(id, watermark, limit)?.unwrap();
                 snapshot.watermark.token = "summary:source-1:41".into();
                 Ok(Some(snapshot))
             }
         }
-        let store = Stale(Store { snapshot: snapshot(), watermark_calls: Cell::new(0), snapshot_calls: Cell::new(0) });
-        assert!(matches!(read_snapshot(&store, SnapshotRequest { data_source_id: "source-1".into(), if_none_match: None, facet_limit: 12 }), Err(ReadError::WatermarkChanged)));
+        let store = Stale(Store {
+            snapshot: snapshot(),
+            watermark_calls: Cell::new(0),
+            snapshot_calls: Cell::new(0),
+        });
+        assert!(matches!(
+            read_snapshot(
+                &store,
+                SnapshotRequest {
+                    data_source_id: "source-1".into(),
+                    if_none_match: None,
+                    facet_limit: 12
+                }
+            ),
+            Err(ReadError::WatermarkChanged)
+        ));
     }
 }

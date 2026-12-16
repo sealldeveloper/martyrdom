@@ -1,0 +1,16 @@
+[package]
+name = "martyrdom-windows-efs"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Bounded offline Windows EFS metadata and AES-256 recovery primitives"
+publish = false
+
+[dependencies]
+aes = "0.8"
+rsa = { version = "0.9", features = ["pem"] }
+thiserror = "2"
+zeroize = "1"
+
+[dev-dependencies]
+rand = "0.8"

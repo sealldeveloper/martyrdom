@@ -1,0 +1,26 @@
+{
+  "artifactTypes": {
+    "analysis.scan_event": 4,
+    "os.security_product_event": 87
+  },
+  "available": true,
+  "malwareFindingCount": 0,
+  "networkAccessedValues": [
+    false
+  ],
+  "sample": "/home/n/Documents/CTFs/25-l3ak/wifight/KAPEOUT/C/ProgramData/Microsoft/Windows Defender/Support/MPLog-20250513-172834.log",
+  "sourceBytes": 99378,
+  "sourceSha256After": "1a2c3a73e0df207e16c60535142e3514ae2952f2859c44408499c2cdeeb19bc2",
+  "sourceSha256Before": "1a2c3a73e0df207e16c60535142e3514ae2952f2859c44408499c2cdeeb19bc2",
+  "stats": {
+    "artifact_types": {
+      "analysis.scan_event": 4,
+      "os.security_product_event": 87
+    },
+    "artifacts": 91,
+    "bytes_read": 99378,
+    "cancelled": false,
+    "records_seen": 779,
+    "warnings": 0
+  }
+}

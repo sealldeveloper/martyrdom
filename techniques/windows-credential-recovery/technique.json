@@ -1,0 +1,16 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.credential-recovery",
+  "name": "Windows Credential Manager recovery",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-windows-credential-recovery"],
+  "mode": "file",
+  "selectors": [
+    {"pathContains":"/Microsoft/Credentials/", "caseSensitive":false, "maximumBytes":16777216},
+    {"pathContains":"/Microsoft/Vault/", "basename":"Policy.vpol", "caseSensitive":false, "maximumBytes":16777216}
+  ],
+  "outputs": ["os.account_credential"],
+  "network": false,
+  "limits": {"memoryMb":192, "timeoutSeconds":300, "maxOutputMb":8}
+}

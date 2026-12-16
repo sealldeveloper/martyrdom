@@ -89,21 +89,69 @@ impl ParseConfig {
     pub fn from_json(value: &Value) -> Result<Self, PluginError> {
         let defaults = Self::default();
         Ok(Self {
-            max_input_bytes: bounded_u64(value, "maxInputBytes", defaults.max_input_bytes, 1, HARD_MAX_INPUT_BYTES)?,
-            max_scan_bytes: bounded_u64(value, "maxScanBytes", defaults.max_scan_bytes, 4096, HARD_MAX_SCAN_BYTES)?,
-            scan_chunk_bytes: bounded_u64(value, "scanChunkBytes", defaults.scan_chunk_bytes as u64, 4096, HARD_MAX_SCAN_CHUNK_BYTES as u64)? as usize,
-            max_artifacts: bounded_u64(value, "maxArtifacts", defaults.max_artifacts as u64, 1, HARD_MAX_ARTIFACTS as u64)? as usize,
-            max_matches_per_format: bounded_u64(value, "maxMatchesPerFormat", defaults.max_matches_per_format as u64, 1, HARD_MAX_MATCHES_PER_FORMAT as u64)? as usize,
-            progress_interval_bytes: bounded_u64(value, "progressIntervalBytes", defaults.progress_interval_bytes, 4096, HARD_MAX_SCAN_BYTES)?,
+            max_input_bytes: bounded_u64(
+                value,
+                "maxInputBytes",
+                defaults.max_input_bytes,
+                1,
+                HARD_MAX_INPUT_BYTES,
+            )?,
+            max_scan_bytes: bounded_u64(
+                value,
+                "maxScanBytes",
+                defaults.max_scan_bytes,
+                4096,
+                HARD_MAX_SCAN_BYTES,
+            )?,
+            scan_chunk_bytes: bounded_u64(
+                value,
+                "scanChunkBytes",
+                defaults.scan_chunk_bytes as u64,
+                4096,
+                HARD_MAX_SCAN_CHUNK_BYTES as u64,
+            )? as usize,
+            max_artifacts: bounded_u64(
+                value,
+                "maxArtifacts",
+                defaults.max_artifacts as u64,
+                1,
+                HARD_MAX_ARTIFACTS as u64,
+            )? as usize,
+            max_matches_per_format: bounded_u64(
+                value,
+                "maxMatchesPerFormat",
+                defaults.max_matches_per_format as u64,
+                1,
+                HARD_MAX_MATCHES_PER_FORMAT as u64,
+            )? as usize,
+            progress_interval_bytes: bounded_u64(
+                value,
+                "progressIntervalBytes",
+                defaults.progress_interval_bytes,
+                4096,
+                HARD_MAX_SCAN_BYTES,
+            )?,
         })
     }
 }
 
-fn bounded_u64(value: &Value, name: &str, default: u64, min: u64, max: u64) -> Result<u64, PluginError> {
-    let Some(candidate) = value.get(name) else { return Ok(default); };
-    let number = candidate.as_u64().ok_or_else(|| PluginError::InvalidConfig(format!("{name} must be an integer")))?;
+fn bounded_u64(
+    value: &Value,
+    name: &str,
+    default: u64,
+    min: u64,
+    max: u64,
+) -> Result<u64, PluginError> {
+    let Some(candidate) = value.get(name) else {
+        return Ok(default);
+    };
+    let number = candidate
+        .as_u64()
+        .ok_or_else(|| PluginError::InvalidConfig(format!("{name} must be an integer")))?;
     if !(min..=max).contains(&number) {
-        return Err(PluginError::InvalidConfig(format!("{name} must be between {min} and {max}")));
+        return Err(PluginError::InvalidConfig(format!(
+            "{name} must be between {min} and {max}"
+        )));
     }
     Ok(number)
 }

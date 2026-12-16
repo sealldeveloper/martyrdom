@@ -47,7 +47,63 @@ class RemoteIsf(unittest.TestCase):
             self.assertEqual(len(list((self.root / system).glob('*.json'))), 1)
             self.fixture(system)
             self.assertEqual(r.provision(self.dump, self.root, system), 0)
-            self.assertEqual(self.fetch.call_count, 3)
+            self.assertEqual(self.fetch.call_count, 2)
+
+    def test_multiple_linux_banners(self):
+        self.fixture()
+        _, blob = self.fetch.side_effect
+        table = json.loads(lzma.decompress(blob))
+        banners = [f'Linux version {n}.0 test\n\0'.encode() for n in range(4)]
+        entries, assets = {}, {}
+        for n, banner in enumerate(banners):
+            key = base64.b64encode(banner).decode()
+            url = URL.replace('Test_', f'Test_{n}_')
+            entries[key] = [url]
+            table['symbols']['linux_banner']['constant_data'] = key
+            assets[url] = lzma.compress(json.dumps(table).encode())
+        assets[r.INDEX] = json.dumps({'version': 1, 'linux': entries})
+        self.fetch.side_effect = lambda url, *_: assets[url]
+        self.dump.write_bytes(b''.join(banners))
+        self.assertEqual(r.provision(self.dump, self.root, 'linux'), 2)
+        self.assertEqual(self.fetch.call_count, 1)
+        self.dump.write_bytes(b''.join(banners[:3] * 2))
+        self.assertEqual(r.provision(self.dump, self.root, 'linux'), 0)
+        self.assertEqual(len(list(self.root.rglob('*.json'))), 3)
+        self.assertEqual(r.provision(self.dump, self.root, 'linux'), 0)
+        self.assertEqual(self.fetch.call_count, 5)
+
+    def test_late_banner(self):
+        self.assertEqual(r.SCAN_LIMIT, 16 * 1024**3)
+        self.fixture()
+        with self.dump.open('wb') as stream:
+            stream.seek(1024**3 + 1)
+            stream.write(b'Linux version 1.0 test\n\0')
+        self.assertEqual(r.provision(self.dump, self.root, 'linux'), 0)
+
+    def test_mac_banner_without_linefeed(self):
+        self.fixture('mac')
+        raw = b'Darwin Kernel Version 1.0 test\0'
+        self.dump.write_bytes(raw)
+        self.assertEqual(r.provision(self.dump, self.root, 'mac', r.INDEX), 0)
+        key = base64.b64encode(raw).decode()
+        self.assertTrue(r.cached(self.root / 'mac', 'mac', key))
+
+    def test_stage_errors(self):
+        for code, failure in [(3, OSError()), (4, OSError()), (5, b'bad')]:
+            self.fixture()
+            first = next(self.fetch.side_effect)
+            self.fetch.side_effect = [failure] if code == 3 else [first, failure]
+            with self.assertRaises(r.LookupFailure) as caught:
+                r.provision(self.dump, self.root, 'linux')
+            self.assertEqual(caught.exception.code, code)
+            self.assertFalse(self.root.exists())
+
+    def test_cache_revalidated(self):
+        self.fixture()
+        self.assertEqual(r.provision(self.dump, self.root, 'linux'), 0)
+        next(self.root.rglob('*.json')).write_bytes(b'broken')
+        with self.assertRaises(ValueError):
+            r.provision(self.dump, self.root, 'linux')
 
     def test_unknown_and_ambiguous(self):
         self.fixture(urls=[URL, URL])
@@ -83,8 +139,9 @@ class RemoteIsf(unittest.TestCase):
 
     def test_embedded_exit_codes(self):
         self.dump.write_bytes(b'not a banner')
-        for system, code in [('windows', 1), ('linux', 2)]:
-            p = subprocess.run([sys.executable, '-I', '-c', SOURCE.read_text(), self.dump, self.root, system],
+        for args, code in [(['windows'], 1), (['linux'], 2), (['linux', r.INDEX], 2),
+                           (['linux', r.INDEX + '?other'], 1)]:
+            p = subprocess.run([sys.executable, '-I', '-c', SOURCE.read_text(), self.dump, self.root, *args],
                                timeout=5, capture_output=True)
             self.assertEqual((p.returncode, p.stdout, p.stderr), (code, b'', b''))
 
@@ -98,6 +155,13 @@ class Network(unittest.TestCase):
         with self.assertRaises(ValueError):
             r.fetch(URL, 12, time.monotonic() + 10)
         self.assertEqual(conn.call_count, 1)
+        response.getheader.return_value = 'https://release-assets.githubusercontent.com/file?query'
+        with self.assertRaises(ValueError):
+            r.fetch(URL, 12, time.monotonic() + 10)
+        self.assertEqual(conn.call_count, 4)
+        with self.assertRaises(ValueError):
+            r.fetch(r.INDEX, 12, time.monotonic() + 10)
+        self.assertEqual(conn.call_count, 5)
         response.status = 200
         response.length = None
         response.read1.return_value = b'x' * 13
@@ -105,5 +169,24 @@ class Network(unittest.TestCase):
             r.fetch(r.INDEX, 12, time.monotonic() + 10)
 
 
+@unittest.skipUnless('--live' in sys.argv, 'pass --live to fetch public ISF files')
+class LiveNavi(unittest.TestCase):
+    def test_public_assets(self):
+        index = json.loads(r.fetch(r.INDEX, 16 * r.MIB, time.monotonic() + 30))
+        for system in ('linux', 'mac'):
+            with self.subTest(system=system), tempfile.TemporaryDirectory() as tmp:
+                key = next(k for k, urls in index[system].items() if len(urls) == 1)
+                dump = Path(tmp) / 'synthetic.bin'
+                root = Path(tmp) / 'symbols'
+                dump.write_bytes(bytes(1024) + base64.b64decode(key))
+                subprocess.run([sys.executable, '-I', '-B', '-c', SOURCE.read_text(),
+                                dump, root, system, r.INDEX], check=True, timeout=55)
+                self.assertTrue(r.cached(root / system, system, key))
+                with patch.object(r, 'fetch', side_effect=AssertionError('network on cache hit')):
+                    self.assertEqual(r.provision(dump, root, system), 0)
+
+
 if __name__ == '__main__':
+    if '--live' in sys.argv:
+        sys.argv.remove('--live')
     unittest.main()

@@ -5,12 +5,20 @@ use std::io::Cursor;
 
 const PREFIX: usize = 512 * 1024;
 const ORDERS: &[(&str, &[usize])] = &[
-    ("RGBA", &[0, 1, 2, 3]), ("RGB", &[0, 1, 2]), ("BGR", &[2, 1, 0]),
-    ("BGRA", &[2, 1, 0, 3]), ("R", &[0]), ("G", &[1]), ("B", &[2]), ("A", &[3]),
+    ("RGBA", &[0, 1, 2, 3]),
+    ("RGB", &[0, 1, 2]),
+    ("BGR", &[2, 1, 0]),
+    ("BGRA", &[2, 1, 0, 3]),
+    ("R", &[0]),
+    ("G", &[1]),
+    ("B", &[2]),
+    ("A", &[3]),
 ];
 
 pub fn scan(bytes: &[u8], out: &mut Vec<Finding>) {
-    let Some((pixels, width, alpha, gray)) = decode(bytes) else { return };
+    let Some((pixels, width, alpha, gray)) = decode(bytes) else {
+        return;
+    };
     let mut signature = None;
     let mut encoded = None;
     let mut visual = None;
@@ -28,13 +36,23 @@ pub fn scan(bytes: &[u8], out: &mut Vec<Finding>) {
                     for &channel in order {
                         byte = (byte << 1) | ((pixel[channel] >> plane) & 1);
                         count += 1;
-                        if count != 8 { continue; }
+                        if count != 8 {
+                            continue;
+                        }
                         count = 0;
                         for (i, check) in checks.iter_mut().enumerate() {
-                            let (value, bits) = if i == 0 { (byte, "MSB-first") } else { (byte.reverse_bits(), "LSB-first") };
+                            let (value, bits) = if i == 0 {
+                                (byte, "MSB-first")
+                            } else {
+                                (byte.reverse_bits(), "LSB-first")
+                            };
                             let (kind, run) = check.observe(value);
                             if let Some(kind) = kind {
-                                signature.get_or_insert_with(|| format!("{kind} file signature in {label} LSB plane {plane}, {bits}"));
+                                signature.get_or_insert_with(|| {
+                                    format!(
+                                        "{kind} file signature in {label} LSB plane {plane}, {bits}"
+                                    )
+                                });
                             }
                             if run {
                                 encoded.get_or_insert_with(|| format!("Diverse Base64-like run in {label} LSB plane {plane}, {bits}"));
@@ -44,7 +62,9 @@ pub fn scan(bytes: &[u8], out: &mut Vec<Finding>) {
                 }
             }
             if order.len() == 1 && visual.is_none() && structured(&pixels, width, order[0], plane) {
-                visual = Some(format!("Coherent two-dimensional pattern isolated in {label} LSB plane {plane}"));
+                visual = Some(format!(
+                    "Coherent two-dimensional pattern isolated in {label} LSB plane {plane}"
+                ));
             }
         }
     }
@@ -54,7 +74,12 @@ pub fn scan(bytes: &[u8], out: &mut Vec<Finding>) {
         ("pixel-low-plane", "low", visual),
     ] {
         if let Some(reason) = reason {
-            out.push(Finding { method: method.into(), confidence, reason, offset: None });
+            out.push(Finding {
+                method: method.into(),
+                confidence,
+                reason,
+                offset: None,
+            });
         }
     }
 }
@@ -62,10 +87,14 @@ pub fn scan(bytes: &[u8], out: &mut Vec<Finding>) {
 type Raster = (Vec<[u8; 4]>, usize, bool, bool);
 
 fn decode(bytes: &[u8]) -> Option<Raster> {
-    if bytes.len() > 32 * 1024 * 1024 { return None; }
+    if bytes.len() > 32 * 1024 * 1024 {
+        return None;
+    }
     let format = image::guess_format(bytes).ok()?;
     use ImageFormat::{Bmp, Gif, Jpeg, Png, Tiff, WebP};
-    if !matches!(format, Png | Bmp | Tiff | Gif | WebP | Jpeg) { return None; }
+    if !matches!(format, Png | Bmp | Tiff | Gif | WebP | Jpeg) {
+        return None;
+    }
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = Limits::default();
     limits.max_image_width = Some(8192);
@@ -74,7 +103,11 @@ fn decode(bytes: &[u8]) -> Option<Raster> {
     reader.limits(limits);
     let decoder = reader.into_decoder().ok()?;
     let (w, h) = decoder.dimensions();
-    if w == 0 || h == 0 || u64::from(w) * u64::from(h) > 12_000_000 || decoder.total_bytes() > 64 * 1024 * 1024 {
+    if w == 0
+        || h == 0
+        || u64::from(w) * u64::from(h) > 12_000_000
+        || decoder.total_bytes() > 64 * 1024 * 1024
+    {
         return None;
     }
     let color = decoder.color_type();
@@ -86,14 +119,30 @@ fn decode(bytes: &[u8]) -> Option<Raster> {
     let mut raw = vec![0; decoder.total_bytes() as usize];
     decoder.read_image(&mut raw).ok()?;
     // The decoder returns native-endian samples; downscaling would lose 16-bit LSBs.
-    let low = if cfg!(target_endian = "big") { step - 1 } else { 0 };
+    let low = if cfg!(target_endian = "big") {
+        step - 1
+    } else {
+        0
+    };
     let gray = color.channel_count() <= 2;
     let alpha = color.has_alpha();
-    let pixels = raw.chunks_exact(color.bytes_per_pixel() as usize).take(PREFIX).map(|p| {
-        let at = |i: usize| p[i * step + low];
-        let a = if alpha { at(color.channel_count() as usize - 1) } else { 255 };
-        if gray { [at(0), at(0), at(0), a] } else { [at(0), at(1), at(2), a] }
-    }).collect();
+    let pixels = raw
+        .chunks_exact(color.bytes_per_pixel() as usize)
+        .take(PREFIX)
+        .map(|p| {
+            let at = |i: usize| p[i * step + low];
+            let a = if alpha {
+                at(color.channel_count() as usize - 1)
+            } else {
+                255
+            };
+            if gray {
+                [at(0), at(0), at(0), a]
+            } else {
+                [at(0), at(1), at(2), a]
+            }
+        })
+        .collect();
     Some((pixels, w as usize, alpha, gray))
 }
 
@@ -137,7 +186,10 @@ impl Check {
             self.symbols |= 1u128 << b;
             self.classes |= class;
         }
-        (kind, self.run >= 32 && self.classes & 3 == 3 && self.symbols.count_ones() >= 16)
+        (
+            kind,
+            self.run >= 32 && self.classes & 3 == 3 && self.symbols.count_ones() >= 16,
+        )
     }
 }
 
@@ -145,7 +197,9 @@ impl Check {
 // corresponding changes in other bits. Balance or entropy alone is not evidence.
 fn structured(pixels: &[[u8; 4]], w: usize, c: usize, plane: u8) -> bool {
     let h = pixels.len() / w;
-    if w < 32 || h < 32 { return false; }
+    if w < 32 || h < 32 {
+        return false;
+    }
     let mask = 1 << plane;
     let mut ones = 0;
     let mut edges = [0usize; 2];
@@ -166,7 +220,8 @@ fn structured(pixels: &[[u8; 4]], w: usize, c: usize, plane: u8) -> bool {
     }
     let n = (w - 1) * (h - 1);
     let minority = ones.min(n - ones);
-    minority * 25 >= n && edges.iter().all(|&e| e >= 24 && e * 4 < minority * 3)
+    minority * 25 >= n
+        && edges.iter().all(|&e| e >= 24 && e * 4 < minority * 3)
         && isolated * 100 >= 98 * (edges[0] + edges[1])
 }
 
@@ -187,11 +242,19 @@ mod tests {
     fn rgba_base64_without_content() {
         let mut img = RgbaImage::new(32, 32);
         for (i, b) in b"QUJDREVGR0hJSktMTU5PUFFSU1RVVldYWVo=".iter().enumerate() {
-            for j in 0..8 { img.as_mut()[i * 8 + j] = (b >> (7 - j)) & 1; }
+            for j in 0..8 {
+                img.as_mut()[i * 8 + j] = (b >> (7 - j)) & 1;
+            }
         }
         let out = check(img);
-        assert!(out.iter().any(|f| f.reason.contains("Base64") && f.reason.contains("RGBA")));
-        assert!(out.iter().all(|f| !f.reason.contains("QUJD") && f.offset.is_none()));
+        assert!(
+            out.iter()
+                .any(|f| f.reason.contains("Base64") && f.reason.contains("RGBA"))
+        );
+        assert!(
+            out.iter()
+                .all(|f| !f.reason.contains("QUJD") && f.offset.is_none())
+        );
     }
 
     #[test]
@@ -205,7 +268,11 @@ mod tests {
                     img.as_mut()[4 * (bit / 3) + bit % 3] = (b >> shift) & 1;
                 }
             }
-            assert!(check(img).iter().any(|f| f.reason.contains("OPENSTEGO") && f.reason.contains(label)));
+            assert!(
+                check(img)
+                    .iter()
+                    .any(|f| f.reason.contains("OPENSTEGO") && f.reason.contains(label))
+            );
         }
     }
 
@@ -219,19 +286,31 @@ mod tests {
                     img.as_mut()[4 * (bit / 3) + order[bit % 3]] = ((b >> j) & 1) << 1;
                 }
             }
-            assert!(check(img).iter().any(|f| f.confidence == "high" && f.reason.contains(name) && f.reason.contains("LSB-first")));
+            assert!(check(img).iter().any(|f| f.confidence == "high"
+                && f.reason.contains(name)
+                && f.reason.contains("LSB-first")));
         }
     }
 
     #[test]
     fn isolated_structure_not_visible_edges_or_gradients() {
-        let blocks = |contrast: u8| RgbaImage::from_fn(96, 96, |x, y| {
-            let v = ((x / 8 + y / 8) % 2) as u8 * contrast;
-            Rgba([v, 0, 0, 255])
-        });
+        let blocks = |contrast: u8| {
+            RgbaImage::from_fn(96, 96, |x, y| {
+                let v = ((x / 8 + y / 8) % 2) as u8 * contrast;
+                Rgba([v, 0, 0, 255])
+            })
+        };
         assert!(check(blocks(1)).iter().any(|f| f.confidence == "low"));
         assert!(check(blocks(255)).is_empty());
-        assert!(check(RgbaImage::from_fn(128, 128, |x, y| Rgba([x as u8, y as u8, (x + y) as u8, 255]))).is_empty());
+        assert!(
+            check(RgbaImage::from_fn(128, 128, |x, y| Rgba([
+                x as u8,
+                y as u8,
+                (x + y) as u8,
+                255
+            ])))
+            .is_empty()
+        );
         let mut out = Vec::new();
         scan(b"\x89PNG\r\n\x1a\n", &mut out);
         assert!(out.is_empty());

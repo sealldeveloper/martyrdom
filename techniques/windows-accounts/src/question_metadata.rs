@@ -43,16 +43,23 @@ pub(crate) struct QuestionMetadata {
 // Derived serde visitors skip unknown values using IgnoredAny. In particular,
 // no answer field exists in these types and no generic JSON Value is built.
 #[derive(Deserialize)]
-struct QuestionDocument { questions: Vec<QuestionText> }
+struct QuestionDocument {
+    questions: Vec<QuestionText>,
+}
 #[derive(Deserialize)]
 struct QuestionText(#[serde(deserialize_with = "object_only")] QuestionFields);
 #[derive(Deserialize)]
-struct QuestionFields { question: String }
+struct QuestionFields {
+    question: String,
+}
 
 // serde structs normally also accept positional JSON sequences. Require actual
 // objects at both levels so arrays cannot masquerade as question records.
 fn object_only<'de, D, T>(deserializer: D) -> Result<T, D::Error>
-where D: serde::Deserializer<'de>, T: Deserialize<'de> {
+where
+    D: serde::Deserializer<'de>,
+    T: Deserialize<'de>,
+{
     struct ObjectVisitor<T>(std::marker::PhantomData<T>);
     impl<'de, T: Deserialize<'de>> serde::de::Visitor<'de> for ObjectVisitor<T> {
         type Value = T;
@@ -68,12 +75,20 @@ where D: serde::Deserializer<'de>, T: Deserialize<'de> {
 
 impl QuestionMetadata {
     pub(crate) fn parse(value: Option<&CellValue>, config: ParseConfig) -> Self {
-        let Some(value) = value else { return Self::default() };
-        let mut result = Self { present: true, ..Self::default() };
+        let Some(value) = value else {
+            return Self::default();
+        };
+        let mut result = Self {
+            present: true,
+            ..Self::default()
+        };
         let bytes = match value {
             CellValue::Binary(bytes) => bytes.as_slice(),
             CellValue::String(text) => text.as_bytes(),
-            _ => { result.state = QuestionState::UnsupportedValueType; return result; }
+            _ => {
+                result.state = QuestionState::UnsupportedValueType;
+                return result;
+            }
         };
         if bytes.len() > config.max_text_bytes {
             result.state = QuestionState::LimitExceeded;
@@ -102,25 +117,45 @@ impl QuestionMetadata {
             result.state = QuestionState::LimitExceeded;
             return result;
         }
-        if document.questions.iter().any(|entry| entry.0.question.trim().is_empty()) {
+        if document
+            .questions
+            .iter()
+            .any(|entry| entry.0.question.trim().is_empty())
+        {
             result.state = QuestionState::InvalidSchema;
             return result;
         }
         result.state = QuestionState::Parsed;
         result.count = Some(document.questions.len());
-        result.questions = document.questions.into_iter().map(|entry| entry.0.question).collect();
+        result.questions = document
+            .questions
+            .into_iter()
+            .map(|entry| entry.0.question)
+            .collect();
         result
     }
 
     pub(crate) fn add_attributes(&self, attributes: &mut Map<String, Value>) {
         attributes.insert("reset_data_present".into(), Value::Bool(self.present));
-        attributes.insert("security_question_processing_state".into(), Value::String(self.state.as_str().into()));
-        attributes.insert("security_question_count_known".into(), Value::Bool(self.count.is_some()));
+        attributes.insert(
+            "security_question_processing_state".into(),
+            Value::String(self.state.as_str().into()),
+        );
+        attributes.insert(
+            "security_question_count_known".into(),
+            Value::Bool(self.count.is_some()),
+        );
         if let Some(count) = self.count {
-            attributes.insert("security_question_count".into(), Value::String(count.to_string()));
+            attributes.insert(
+                "security_question_count".into(),
+                Value::String(count.to_string()),
+            );
         }
         if !self.questions.is_empty() {
-            attributes.insert("security_questions".into(), serde_json::json!(&self.questions));
+            attributes.insert(
+                "security_questions".into(),
+                serde_json::json!(&self.questions),
+            );
         }
     }
 }
@@ -129,14 +164,25 @@ fn bounded_json_depth(bytes: &[u8]) -> bool {
     let (mut depth, mut quoted, mut escaped) = (0_usize, false, false);
     for &byte in bytes {
         if quoted {
-            if escaped { escaped = false; }
-            else if byte == b'\\' { escaped = true; }
-            else if byte == b'"' { quoted = false; }
+            if escaped {
+                escaped = false;
+            } else if byte == b'\\' {
+                escaped = true;
+            } else if byte == b'"' {
+                quoted = false;
+            }
         } else {
             match byte {
                 b'"' => quoted = true,
-                b'{' | b'[' => { depth += 1; if depth > MAX_JSON_DEPTH { return false; } }
-                b'}' | b']' => { depth = depth.saturating_sub(1); }
+                b'{' | b'[' => {
+                    depth += 1;
+                    if depth > MAX_JSON_DEPTH {
+                        return false;
+                    }
+                }
+                b'}' | b']' => {
+                    depth = depth.saturating_sub(1);
+                }
                 _ => {}
             }
         }

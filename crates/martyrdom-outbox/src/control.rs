@@ -1,12 +1,11 @@
 use std::path::{Path, PathBuf};
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use crate::{
     AnalyticsEngine, AnalyticsPosition, AnalyticsReceipt, BatchCommittedPayload, BatchId,
     Checkpoint, ControlApply, DeadLetter, EventPayload, FailureDisposition, LeasedEvent,
-    OutboxError, OutboxEvent, OutboxStatus, Result, analytics::to_i64,
-    model::validate_limit,
+    OutboxError, OutboxEvent, OutboxStatus, Result, analytics::to_i64, model::validate_limit,
 };
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 pub const BATCH_COMMITTED_EVENT: &str = "ingest.batch_committed";
 
@@ -608,7 +607,8 @@ fn map_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<OutboxEvent> {
         batch_sequence: nonnegative_u64(row.get(3)?, 3)?,
         dedupe_key: row.get(4)?,
         event_type: row.get(5)?,
-        payload: serde_json::from_str::<EventPayload>(&payload_json).map_err(|error| conversion_error(6, error))?,
+        payload: serde_json::from_str::<EventPayload>(&payload_json)
+            .map_err(|error| conversion_error(6, error))?,
         status: OutboxStatus::parse(&status).map_err(|error| conversion_error(7, error))?,
         attempts: u32::try_from(attempts).map_err(|error| conversion_error(8, error))?,
         available_at_ms: row.get(9)?,

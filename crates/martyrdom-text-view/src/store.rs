@@ -79,10 +79,7 @@ impl MemoryIndexedTextStore {
             }
         }
         highlights.sort_by_key(|highlight| {
-            (
-                highlight.range.start_offset.0,
-                highlight.range.end_offset.0,
-            )
+            (highlight.range.start_offset.0, highlight.range.end_offset.0)
         });
         let metadata = TextMetadata {
             locator: locator.clone(),

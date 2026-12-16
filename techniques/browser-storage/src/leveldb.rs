@@ -25,7 +25,7 @@ const MAX_KEY_BYTES: usize = 64 * 1024;
 const MAX_WARNINGS: usize = 128;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(crate) enum LevelDbContainer {
+pub enum LevelDbContainer {
     Log,
     Table,
 }
@@ -47,7 +47,7 @@ impl LevelDbContainer {
 }
 
 #[derive(Debug, Clone)]
-pub(crate) struct RawEntry {
+pub struct RawEntry {
     pub key: Vec<u8>,
     pub value: Vec<u8>,
     pub value_bytes: usize,
@@ -61,7 +61,7 @@ pub(crate) struct RawEntry {
 }
 
 #[derive(Debug, Default)]
-pub(crate) struct LevelDbResult {
+pub struct LevelDbResult {
     pub entries: Vec<RawEntry>,
     pub warnings: Vec<Warning>,
     pub records_scanned: u64,
@@ -74,6 +74,7 @@ struct Collector {
     maximum_bytes: usize,
     maximum_entries: usize,
     limit_warned: bool,
+    history: Option<Vec<RawEntry>>,
 }
 
 impl Collector {
@@ -84,6 +85,7 @@ impl Collector {
             maximum_bytes: config.max_collected_bytes,
             maximum_entries: config.max_artifacts as usize,
             limit_warned: false,
+            history: None,
         }
     }
 
@@ -100,6 +102,17 @@ impl Collector {
             return;
         }
         let new_cost = entry_cost(&entry);
+        if let Some(history) = &mut self.history {
+            if history.len() >= self.maximum_entries
+                || self.memory_bytes.saturating_add(new_cost) > self.maximum_bytes
+            {
+                self.warn_limit(warnings);
+            } else {
+                self.memory_bytes += new_cost;
+                history.push(entry);
+            }
+            return;
+        }
         if let Some(existing) = self.entries.get(&entry.key) {
             if (entry.sequence, entry.container.priority())
                 <= (existing.sequence, existing.container.priority())
@@ -145,7 +158,9 @@ impl Collector {
     }
 
     fn finish(self) -> Vec<RawEntry> {
-        let mut entries = self.entries.into_values().collect::<Vec<_>>();
+        let mut entries = self
+            .history
+            .unwrap_or_else(|| self.entries.into_values().collect());
         entries.sort_by(|left, right| {
             left.key
                 .cmp(&right.key)
@@ -170,6 +185,24 @@ pub(crate) fn parse_leveldb(
     config: ParseConfig,
     cancelled: &AtomicBool,
 ) -> Result<LevelDbResult, PluginError> {
+    parse_members(input, config, cancelled, false)
+}
+
+/// Preserve physical versions and tombstones rather than selecting the latest value.
+pub fn parse_history(
+    input: &InputMessage,
+    config: ParseConfig,
+    cancelled: &AtomicBool,
+) -> Result<LevelDbResult, PluginError> {
+    parse_members(input, config, cancelled, true)
+}
+
+fn parse_members(
+    input: &InputMessage,
+    config: ParseConfig,
+    cancelled: &AtomicBool,
+    history: bool,
+) -> Result<LevelDbResult, PluginError> {
     check_cancelled(cancelled)?;
     let mut result = LevelDbResult::default();
     let files = discover_files(input, config, &mut result.warnings)?;
@@ -180,6 +213,9 @@ pub(crate) fn parse_leveldb(
         )));
     }
     let mut collector = Collector::new(config);
+    if history {
+        collector.history = Some(Vec::new());
+    }
     for path in files {
         check_cancelled(cancelled)?;
         result.inputs += 1;

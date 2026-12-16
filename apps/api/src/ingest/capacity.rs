@@ -20,7 +20,10 @@ struct Sample {
 fn utilization(old: &Resources, new: &Resources) -> Option<u64> {
     let elapsed = new.total.checked_sub(old.total)?;
     let idle = new.idle.checked_sub(old.idle)?;
-    elapsed.checked_sub(idle)?.checked_mul(100)?.checked_div(elapsed)
+    elapsed
+        .checked_sub(idle)?
+        .checked_mul(100)?
+        .checked_div(elapsed)
 }
 
 fn target(cpus: usize, available: u64, busy: Option<u64>, previous: usize) -> usize {
@@ -41,22 +44,40 @@ fn target(cpus: usize, available: u64, busy: Option<u64>, previous: usize) -> us
 
 pub(super) fn slots() -> usize {
     static CACHE: Mutex<Option<Sample>> = Mutex::new(None);
-    let Ok(mut cache) = CACHE.lock() else { return 1 };
+    let Ok(mut cache) = CACHE.lock() else {
+        return 1;
+    };
     let now = Instant::now();
-    if let Some(last) = cache.as_ref().filter(|s| now.duration_since(s.at) < Duration::from_secs(1)) {
+    if let Some(last) = cache
+        .as_ref()
+        .filter(|s| now.duration_since(s.at) < Duration::from_secs(1))
+    {
         return last.limit;
     }
     let cpus = std::thread::available_parallelism().map_or(1, |n| n.get());
     let resources = sample();
-    let previous = cache.as_ref().filter(|s| now.duration_since(s.at) < Duration::from_secs(5));
+    let previous = cache
+        .as_ref()
+        .filter(|s| now.duration_since(s.at) < Duration::from_secs(5));
     let limit = match &resources {
         Some(current) => {
-            let busy = previous.and_then(|s| s.resources.as_ref()).and_then(|old| utilization(old, current));
-            target(cpus, current.available, busy, previous.map_or(2, |s| s.limit))
+            let busy = previous
+                .and_then(|s| s.resources.as_ref())
+                .and_then(|old| utilization(old, current));
+            target(
+                cpus,
+                current.available,
+                busy,
+                previous.map_or(2, |s| s.limit),
+            )
         }
         None => cpus.min(2),
     };
-    *cache = Some(Sample { at: now, resources, limit });
+    *cache = Some(Sample {
+        at: now,
+        resources,
+        limit,
+    });
     limit
 }
 
@@ -64,8 +85,13 @@ pub(super) fn slots() -> usize {
 fn sample() -> Option<Resources> {
     use std::fs::read_to_string;
     let memory = read_to_string("/proc/meminfo").ok()?;
-    let kb = memory.lines().find_map(|line| line.strip_prefix("MemAvailable:"))?
-        .split_whitespace().next()?.parse::<u64>().ok()?;
+    let kb = memory
+        .lines()
+        .find_map(|line| line.strip_prefix("MemAvailable:"))?
+        .split_whitespace()
+        .next()?
+        .parse::<u64>()
+        .ok()?;
     let mut available = kb.checked_mul(1024)?;
     // A cgroup may have much less memory than /proc/meminfo reports.
     if let Ok(groups) = read_to_string("/proc/self/cgroup") {
@@ -73,9 +99,17 @@ fn sample() -> Option<Resources> {
             let root = std::path::Path::new("/sys/fs/cgroup");
             let mut dir = root.to_owned();
             for part in std::iter::once("").chain(path.split('/')) {
-                if matches!(part, ".." | ".") { break; }
+                if matches!(part, ".." | ".") {
+                    break;
+                }
                 dir.push(part);
-                let bytes = |name: &str| read_to_string(dir.join(name)).ok()?.trim().parse::<u64>().ok();
+                let bytes = |name: &str| {
+                    read_to_string(dir.join(name))
+                        .ok()?
+                        .trim()
+                        .parse::<u64>()
+                        .ok()
+                };
                 if let (Some(max), Some(used)) = (bytes("memory.max"), bytes("memory.current")) {
                     available = available.min(max.saturating_sub(used));
                 }
@@ -83,12 +117,22 @@ fn sample() -> Option<Resources> {
         }
     }
     let stat = read_to_string("/proc/stat").ok()?;
-    let mut fields = stat.lines().next()?.strip_prefix("cpu ")?.split_whitespace();
+    let mut fields = stat
+        .lines()
+        .next()?
+        .strip_prefix("cpu ")?
+        .split_whitespace();
     // Guest time is already included in user/nice. Count I/O wait as busy so
     // saturated storage doesn't trigger more concurrent readers.
     let mut ticks = [0u64; 8];
-    for tick in &mut ticks { *tick = fields.next()?.parse().ok()?; }
-    Some(Resources { available, idle: ticks[3], total: ticks.iter().sum() })
+    for tick in &mut ticks {
+        *tick = fields.next()?.parse().ok()?;
+    }
+    Some(Resources {
+        available,
+        idle: ticks[3],
+        total: ticks.iter().sum(),
+    })
 }
 
 #[cfg(target_os = "macos")]
@@ -104,7 +148,12 @@ fn sample() -> Option<Resources> {
         let mut nv = libc::HOST_VM_INFO64_COUNT;
         let mut nc = libc::HOST_CPU_LOAD_INFO_COUNT;
         if libc::host_statistics64(host, libc::HOST_VM_INFO64, (&raw mut vm).cast(), &mut nv) != 0
-            || libc::host_statistics(host, libc::HOST_CPU_LOAD_INFO, (&raw mut cpu).cast(), &mut nc) != 0
+            || libc::host_statistics(
+                host,
+                libc::HOST_CPU_LOAD_INFO,
+                (&raw mut cpu).cast(),
+                &mut nc,
+            ) != 0
         {
             return None;
         }
@@ -136,9 +185,14 @@ fn sample() -> Option<Resources> {
     }
     #[repr(C)]
     #[derive(Default)]
-    struct FileTime { low: u32, high: u32 }
+    struct FileTime {
+        low: u32,
+        high: u32,
+    }
     impl FileTime {
-        fn ticks(self) -> u64 { (u64::from(self.high) << 32) | u64::from(self.low) }
+        fn ticks(self) -> u64 {
+            (u64::from(self.high) << 32) | u64::from(self.low)
+        }
     }
     #[link(name = "kernel32")]
     unsafe extern "system" {
@@ -149,7 +203,11 @@ fn sample() -> Option<Resources> {
         length: std::mem::size_of::<MemoryStatus>() as u32,
         ..Default::default()
     };
-    let (mut idle, mut kernel, mut user) = (FileTime::default(), FileTime::default(), FileTime::default());
+    let (mut idle, mut kernel, mut user) = (
+        FileTime::default(),
+        FileTime::default(),
+        FileTime::default(),
+    );
     // SAFETY: ABI-compatible, writable output structs live through both calls.
     let ok = unsafe {
         GlobalMemoryStatusEx(&mut memory) != 0
@@ -163,13 +221,17 @@ fn sample() -> Option<Resources> {
 }
 
 #[cfg(not(any(windows, target_os = "macos", target_os = "linux")))]
-fn sample() -> Option<Resources> { None }
+fn sample() -> Option<Resources> {
+    None
+}
 
 #[test]
 fn adaptive_admission_ramps_up_and_backs_off() {
     let mut limit = target(20, 32 * GIB, None, 12);
     assert_eq!(limit, 2);
-    for _ in 0..16 { limit = target(20, 32 * GIB, Some(25), limit); }
+    for _ in 0..16 {
+        limit = target(20, 32 * GIB, Some(25), limit);
+    }
     assert_eq!(limit, MAX_SLOTS);
     assert_eq!(target(20, 32 * GIB, Some(76), 8), 8);
     assert_eq!(target(20, 32 * GIB, Some(90), 8), 7);
@@ -181,7 +243,11 @@ fn adaptive_admission_ramps_up_and_backs_off() {
 
 #[test]
 fn ignores_reset_or_stale_counters() {
-    let r = |idle, total| Resources { idle, total, available: 0 };
+    let r = |idle, total| Resources {
+        idle,
+        total,
+        available: 0,
+    };
     assert_eq!(utilization(&r(10, 20), &r(35, 120)), Some(75));
     assert_eq!(utilization(&r(10, 20), &r(10, 20)), None);
     assert_eq!(utilization(&r(10, 20), &r(1, 2)), None);

@@ -1,13 +1,90 @@
 use std::{collections::BTreeMap, path::PathBuf};
 
-use serde::{Deserialize, Serialize};
+use serde::{Deserialize, Deserializer, Serialize, Serializer, de};
 use serde_json::Value;
+use zeroize::Zeroizing;
 
 pub const PROTOCOL_VERSION: &str = "martyrdom.tsk-worker/v1";
 pub const NATIVE_BRIDGE_ABI_VERSION: u32 = 1;
 pub const DEFAULT_ENUMERATE_LIMIT: u32 = 1_000;
 pub const MAX_ENUMERATE_LIMIT: u32 = 10_000;
 pub const MAX_READ_BYTES: u64 = 4 * 1024 * 1024;
+
+/// An ephemeral BitLocker numerical recovery password.
+///
+/// Serialization is deliberately redacted so logs, diagnostics, bridge JSON,
+/// and protocol-frame snapshots cannot reproduce the credential. The native
+/// boundary passes the bytes through a separate ABI argument and zeroizes every
+/// owned copy on drop.
+#[derive(Clone)]
+pub struct BitlockerRecoveryPassword(Zeroizing<String>);
+
+impl BitlockerRecoveryPassword {
+    pub fn parse(value: String) -> Result<Self, String> {
+        validate_bitlocker_recovery_password(&value)?;
+        Ok(Self(Zeroizing::new(value)))
+    }
+
+    #[cfg(feature = "native-tsk")]
+    pub(crate) fn expose(&self) -> &str {
+        self.0.as_str()
+    }
+}
+
+impl std::fmt::Debug for BitlockerRecoveryPassword {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str("BitlockerRecoveryPassword([REDACTED])")
+    }
+}
+
+impl PartialEq for BitlockerRecoveryPassword {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.as_str() == other.0.as_str()
+    }
+}
+
+impl Eq for BitlockerRecoveryPassword {}
+
+impl Serialize for BitlockerRecoveryPassword {
+    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
+    where
+        S: Serializer,
+    {
+        serializer.serialize_str("[REDACTED]")
+    }
+}
+
+impl<'de> Deserialize<'de> for BitlockerRecoveryPassword {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = String::deserialize(deserializer)?;
+        Self::parse(value).map_err(de::Error::custom)
+    }
+}
+
+fn validate_bitlocker_recovery_password(value: &str) -> Result<(), String> {
+    let groups = value.split('-').collect::<Vec<_>>();
+    if groups.len() != 8 {
+        return Err("BitLocker recovery password must contain eight groups".into());
+    }
+    for group in groups {
+        if group.len() != 6 || !group.bytes().all(|byte| byte.is_ascii_digit()) {
+            return Err("each BitLocker recovery-password group must contain six digits".into());
+        }
+        let numeric = group
+            .parse::<u32>()
+            .map_err(|_| "BitLocker recovery-password group is invalid")?;
+        if numeric > 720_885 || numeric % 11 != 0 {
+            return Err(
+                "each BitLocker recovery-password group must encode a valid 16-bit multiple of 11"
+                    .into(),
+            );
+        }
+    }
+    Ok(())
+}
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -28,6 +105,12 @@ pub enum WorkerCommand {
     Open {
         request_id: String,
         source: SourceSpec,
+    },
+    UnlockBitlocker {
+        request_id: String,
+        handle: String,
+        volume_object_id: String,
+        recovery_password: BitlockerRecoveryPassword,
     },
     Enumerate {
         request_id: String,
@@ -70,6 +153,7 @@ impl WorkerCommand {
             | Self::Capabilities { request_id }
             | Self::Probe { request_id, .. }
             | Self::Open { request_id, .. }
+            | Self::UnlockBitlocker { request_id, .. }
             | Self::Enumerate { request_id, .. }
             | Self::Read { request_id, .. }
             | Self::Close { request_id, .. }
@@ -83,6 +167,16 @@ impl WorkerCommand {
             Self::Capabilities { .. } => Some(BackendOperation::Capabilities),
             Self::Probe { source, .. } => Some(BackendOperation::Probe { source }),
             Self::Open { source, .. } => Some(BackendOperation::Open { source }),
+            Self::UnlockBitlocker {
+                handle,
+                volume_object_id,
+                recovery_password,
+                ..
+            } => Some(BackendOperation::UnlockBitlocker {
+                handle,
+                volume_object_id,
+                recovery_password,
+            }),
             Self::Enumerate {
                 handle,
                 parent_id,
@@ -134,6 +228,11 @@ pub enum BackendOperation {
     },
     Open {
         source: SourceSpec,
+    },
+    UnlockBitlocker {
+        handle: String,
+        volume_object_id: String,
+        recovery_password: BitlockerRecoveryPassword,
     },
     Enumerate {
         handle: String,
@@ -250,6 +349,10 @@ pub struct WorkerCapabilities {
     pub supports_deleted_entries: bool,
     pub supports_unallocated_ranges: bool,
     pub supports_device_sources: bool,
+    #[serde(default)]
+    pub supports_bitlocker_recovery_password: bool,
+    #[serde(default)]
+    pub bitlocker_random_access_only: bool,
     pub max_read_bytes: u64,
     pub max_enumerate_rows: u32,
     pub read_only: ReadOnlyGuarantees,
@@ -275,6 +378,8 @@ pub struct ReadOnlyGuarantees {
     pub source_identity_rechecked_on_open: bool,
     pub source_identity_rechecked_on_read: bool,
     pub native_bridge_must_open_read_only: bool,
+    #[serde(default)]
+    pub decrypted_volume_is_never_materialized: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -303,6 +408,15 @@ pub enum ProbeConfidence {
 pub struct OpenResult {
     pub handle: String,
     pub identity: SourceIdentity,
+    pub root_objects: Vec<ObjectRecord>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+pub struct UnlockResult {
+    pub handle: String,
+    pub scheme: String,
+    pub read_only: bool,
+    pub random_access: bool,
     pub root_objects: Vec<ObjectRecord>,
 }
 
@@ -476,6 +590,7 @@ pub enum BackendResult {
     Capabilities(WorkerCapabilities),
     Probe(ProbeResult),
     Open(OpenResult),
+    Unlocked(UnlockResult),
     Enumerate(EnumerateResult),
     Read(ReadResult),
     Closed { handle: String },
@@ -500,6 +615,10 @@ pub enum WorkerFrame {
     Opened {
         request_id: String,
         opened: OpenResult,
+    },
+    Unlocked {
+        request_id: String,
+        unlocked: UnlockResult,
     },
     Objects {
         request_id: String,
@@ -555,6 +674,10 @@ pub fn frame_for_result(request_id: String, result: BackendResult) -> WorkerFram
         },
         BackendResult::Probe(probe) => WorkerFrame::ProbeResult { request_id, probe },
         BackendResult::Open(opened) => WorkerFrame::Opened { request_id, opened },
+        BackendResult::Unlocked(unlocked) => WorkerFrame::Unlocked {
+            request_id,
+            unlocked,
+        },
         BackendResult::Enumerate(page) => WorkerFrame::Objects { request_id, page },
         BackendResult::Read(read) => WorkerFrame::Bytes { request_id, read },
         BackendResult::Closed { handle } => WorkerFrame::Closed { request_id, handle },

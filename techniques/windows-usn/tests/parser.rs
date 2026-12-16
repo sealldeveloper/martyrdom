@@ -1,11 +1,6 @@
-use std::sync::{
-    Arc,
-    atomic::AtomicBool,
-};
+use std::sync::{Arc, atomic::AtomicBool};
 
-use martyrdom_windows_usn::{
-    CollectingSink, InputMessage, ParseConfig, PluginError, parse_input,
-};
+use martyrdom_windows_usn::{CollectingSink, InputMessage, ParseConfig, PluginError, parse_input};
 use serde_json::{Map, Value};
 
 fn fixture() -> std::path::PathBuf {
@@ -45,7 +40,10 @@ fn parses_v2_and_v3_with_lossless_identifiers_and_timestamps() {
     let v2 = &sink.artifacts[0];
     assert_eq!(v2.artifact_type, "fs.usn_record");
     assert_eq!(v2.category, "file-system");
-    assert_eq!(v2.timestamp.as_deref(), Some("2024-01-01T00:00:00.000000000Z"));
+    assert_eq!(
+        v2.timestamp.as_deref(),
+        Some("2024-01-01T00:00:00.000000000Z")
+    );
     assert_eq!(v2.attributes["recordVersion"]["major"], 2);
     assert_eq!(v2.attributes["recordIndex"], "0");
     assert_eq!(v2.attributes["recordLength"], "80");
@@ -73,14 +71,8 @@ fn parses_v2_and_v3_with_lossless_identifiers_and_timestamps() {
         v2.attributes["timestamps"]["journal_recorded"]["normalizedUtc"],
         "2024-01-01T00:00:00.000000000Z"
     );
-    assert_eq!(
-        v2.attributes["lifecycle"]["fileCreateReasonPresent"],
-        true
-    );
-    assert_eq!(
-        v2.attributes["lifecycle"]["fileDeleteReasonPresent"],
-        false
-    );
+    assert_eq!(v2.attributes["lifecycle"]["fileCreateReasonPresent"], true);
+    assert_eq!(v2.attributes["lifecycle"]["fileDeleteReasonPresent"], false);
     assert_eq!(
         v2.attributes["lifecycle"]["basis"],
         "USN reason bitmask only; not current file state"
@@ -146,8 +138,20 @@ fn consecutive_growing_and_shrinking_envelopes_keep_record_boundaries() {
     assert!(!stats.partial);
     assert!(sink.warnings.is_empty());
     assert_eq!(
-        sink.artifacts.iter().map(|artifact| (artifact.provenance.byte_offset, artifact.provenance.byte_length, artifact.attributes["filename"].as_str().unwrap())).collect::<Vec<_>>(),
-        vec![(0, 80, "report.txt"), (80, 104, "old-name.docx"), (184, 80, "report.txt"), (264, 104, "old-name.docx")],
+        sink.artifacts
+            .iter()
+            .map(|artifact| (
+                artifact.provenance.byte_offset,
+                artifact.provenance.byte_length,
+                artifact.attributes["filename"].as_str().unwrap()
+            ))
+            .collect::<Vec<_>>(),
+        vec![
+            (0, 80, "report.txt"),
+            (80, 104, "old-name.docx"),
+            (184, 80, "report.txt"),
+            (264, 104, "old-name.docx")
+        ],
     );
 }
 
@@ -233,10 +237,6 @@ fn honors_cancellation_before_reading() {
 #[test]
 fn validates_configuration_bounds() {
     assert!(ParseConfig::from_json(&serde_json::json!({"maxRecords":0})).is_err());
-    assert!(
-        ParseConfig::from_json(&serde_json::json!({"maxRecordBytes":1048577})).is_err()
-    );
-    assert!(
-        ParseConfig::from_json(&serde_json::json!({"maxFilenameBytes":"large"})).is_err()
-    );
+    assert!(ParseConfig::from_json(&serde_json::json!({"maxRecordBytes":1048577})).is_err());
+    assert!(ParseConfig::from_json(&serde_json::json!({"maxFilenameBytes":"large"})).is_err());
 }

@@ -111,10 +111,13 @@ fn fixture(rows: Vec<FileRecord>) -> Fixture {
     }
 }
 
-async fn preview(app: &axum::Router, file_id: &str, range: Option<&str>) -> axum::response::Response {
-    let mut builder = Request::builder().uri(format!(
-        "/cases/case-evidence/files/{file_id}/content"
-    ));
+async fn preview(
+    app: &axum::Router,
+    file_id: &str,
+    range: Option<&str>,
+) -> axum::response::Response {
+    let mut builder =
+        Request::builder().uri(format!("/cases/case-evidence/files/{file_id}/content"));
     if let Some(value) = range {
         builder = builder.header(header::RANGE, value);
     }
@@ -150,8 +153,11 @@ async fn traversal_links_and_root_substitution_fail_without_host_path_leakage() 
         file("linked", "linked.bin", 7),
         file("sample", "sample.bin", 10),
     ]);
-    symlink(fixture.root.parent().unwrap().join("outside-secret.txt"), fixture.root.join("linked.bin"))
-        .unwrap();
+    symlink(
+        fixture.root.parent().unwrap().join("outside-secret.txt"),
+        fixture.root.join("linked.bin"),
+    )
+    .unwrap();
 
     for id in ["traversal", "linked"] {
         let response = preview(&fixture.app, id, Some("bytes=0-3")).await;

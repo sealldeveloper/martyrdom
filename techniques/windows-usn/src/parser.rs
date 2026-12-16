@@ -208,13 +208,7 @@ pub fn parse_input(
                         .into(),
                 );
             }
-            cursor = skip_zero_padding(
-                &mut reader,
-                cursor,
-                file_length,
-                &cancelled,
-                &mut stats,
-            )?;
+            cursor = skip_zero_padding(&mut reader, cursor, file_length, &cancelled, &mut stats)?;
             stats.bytes_scanned = cursor;
             emit_progress_if_needed(
                 sink,
@@ -323,37 +317,47 @@ fn parse_record(
     let record_length = record.len();
     let major = u16_at(record, 4, "major version")?;
     let minor = u16_at(record, 6, "minor version")?;
-    let (minimum, file_reference, parent_reference, usn_offset, timestamp_offset, reason_offset,
-        source_offset, security_offset, attributes_offset, name_length_offset, name_offset_offset) =
-        match major {
-            2 => (
-                V2_MINIMUM_BYTES,
-                reference_v2(record, 8, record_offset)?,
-                reference_v2(record, 16, record_offset)?,
-                24usize,
-                32usize,
-                40usize,
-                44usize,
-                48usize,
-                52usize,
-                56usize,
-                58usize,
-            ),
-            3 => (
-                V3_MINIMUM_BYTES,
-                reference_v3(record, 8, record_offset)?,
-                reference_v3(record, 24, record_offset)?,
-                40usize,
-                48usize,
-                56usize,
-                60usize,
-                64usize,
-                68usize,
-                72usize,
-                74usize,
-            ),
-            _ => return Err(format!("unsupported record major version {major}")),
-        };
+    let (
+        minimum,
+        file_reference,
+        parent_reference,
+        usn_offset,
+        timestamp_offset,
+        reason_offset,
+        source_offset,
+        security_offset,
+        attributes_offset,
+        name_length_offset,
+        name_offset_offset,
+    ) = match major {
+        2 => (
+            V2_MINIMUM_BYTES,
+            reference_v2(record, 8, record_offset)?,
+            reference_v2(record, 16, record_offset)?,
+            24usize,
+            32usize,
+            40usize,
+            44usize,
+            48usize,
+            52usize,
+            56usize,
+            58usize,
+        ),
+        3 => (
+            V3_MINIMUM_BYTES,
+            reference_v3(record, 8, record_offset)?,
+            reference_v3(record, 24, record_offset)?,
+            40usize,
+            48usize,
+            56usize,
+            60usize,
+            64usize,
+            68usize,
+            72usize,
+            74usize,
+        ),
+        _ => return Err(format!("unsupported record major version {major}")),
+    };
     if record_length < minimum {
         return Err(format!(
             "USN_RECORD_V{major} requires at least {minimum} bytes, record has {record_length}"
@@ -371,7 +375,9 @@ fn parse_record(
     let filename_offset = usize::from(u16_at(record, name_offset_offset, "filename offset")?);
 
     if filename_length % 2 != 0 {
-        return Err(format!("filename length {filename_length} is not valid UTF-16LE"));
+        return Err(format!(
+            "filename length {filename_length} is not valid UTF-16LE"
+        ));
     }
     if filename_length as u64 > config.max_filename_bytes {
         return Err(format!(
@@ -439,11 +445,18 @@ fn parse_record(
     );
 
     let mut field_provenance = Map::new();
-    field_provenance.insert("recordLength".into(), json!(byte_location(record_offset, 0, 4)));
+    field_provenance.insert(
+        "recordLength".into(),
+        json!(byte_location(record_offset, 0, 4)),
+    );
     field_provenance.insert("version".into(), json!(byte_location(record_offset, 4, 4)));
     field_provenance.insert(
         "fileReference".into(),
-        json!(byte_location(record_offset, 8, if major == 2 { 8 } else { 16 })),
+        json!(byte_location(
+            record_offset,
+            8,
+            if major == 2 { 8 } else { 16 }
+        )),
     );
     field_provenance.insert(
         "parentFileReference".into(),
@@ -453,9 +466,15 @@ fn parse_record(
             if major == 2 { 8 } else { 16 }
         )),
     );
-    field_provenance.insert("usn".into(), json!(byte_location(record_offset, usn_offset, 8)));
+    field_provenance.insert(
+        "usn".into(),
+        json!(byte_location(record_offset, usn_offset, 8)),
+    );
     field_provenance.insert("timestamp".into(), json!(timestamp_location));
-    field_provenance.insert("reason".into(), json!(byte_location(record_offset, reason_offset, 4)));
+    field_provenance.insert(
+        "reason".into(),
+        json!(byte_location(record_offset, reason_offset, 4)),
+    );
     field_provenance.insert(
         "sourceInfo".into(),
         json!(byte_location(record_offset, source_offset, 4)),
@@ -470,19 +489,26 @@ fn parse_record(
     );
     field_provenance.insert(
         "filename".into(),
-        json!(byte_location(record_offset, filename_offset, filename_length)),
+        json!(byte_location(
+            record_offset,
+            filename_offset,
+            filename_length
+        )),
     );
 
     let mut attributes = Map::new();
     attributes.insert("semantic_type".into(), json!("fs.usn_record"));
     attributes.insert("evidenceKind".into(), json!("ntfs-usn-journal"));
     attributes.insert("platform".into(), json!("windows"));
+    attributes.insert("recordVersion".into(), json!({"major":major,"minor":minor}));
     attributes.insert(
-        "recordVersion".into(),
-        json!({"major":major,"minor":minor}),
+        "recordIndex".into(),
+        Value::String(record_index.to_string()),
     );
-    attributes.insert("recordIndex".into(), Value::String(record_index.to_string()));
-    attributes.insert("recordLength".into(), Value::String(record_length.to_string()));
+    attributes.insert(
+        "recordLength".into(),
+        Value::String(record_length.to_string()),
+    );
     attributes.insert("usn".into(), Value::String(usn.to_string()));
     attributes.insert(
         "usnRawUnsigned".into(),
@@ -584,12 +610,8 @@ fn bitmask_value(raw: u32, definitions: &[(u32, &str)]) -> Value {
 }
 
 fn lifecycle_value(reason: u32) -> Value {
-    let content_mask = 0x0000_0001
-        | 0x0000_0002
-        | 0x0000_0004
-        | 0x0000_0010
-        | 0x0000_0020
-        | 0x0000_0040;
+    let content_mask =
+        0x0000_0001 | 0x0000_0002 | 0x0000_0004 | 0x0000_0010 | 0x0000_0020 | 0x0000_0040;
     let metadata_mask = 0x0000_0400
         | 0x0000_0800
         | 0x0000_4000
@@ -677,7 +699,9 @@ fn stop_on_malformed(
         sink,
         &mut stats,
         "MALFORMED_USN_RECORD",
-        format!("stopped at source byte offset {offset}: {detail}; no resynchronization into possible slack was attempted"),
+        format!(
+            "stopped at source byte offset {offset}: {detail}; no resynchronization into possible slack was attempted"
+        ),
     )?;
     if stats.artifacts == 0 {
         Err(PluginError::Malformed(format!(
@@ -737,22 +761,30 @@ fn checked_range<'a>(
 
 fn u16_at(data: &[u8], offset: usize, label: &str) -> Result<u16, String> {
     let bytes = checked_range(data, offset, 2, label)?;
-    Ok(u16::from_le_bytes(bytes.try_into().expect("two-byte range")))
+    Ok(u16::from_le_bytes(
+        bytes.try_into().expect("two-byte range"),
+    ))
 }
 
 fn u32_at(data: &[u8], offset: usize, label: &str) -> Result<u32, String> {
     let bytes = checked_range(data, offset, 4, label)?;
-    Ok(u32::from_le_bytes(bytes.try_into().expect("four-byte range")))
+    Ok(u32::from_le_bytes(
+        bytes.try_into().expect("four-byte range"),
+    ))
 }
 
 fn u64_at(data: &[u8], offset: usize, label: &str) -> Result<u64, String> {
     let bytes = checked_range(data, offset, 8, label)?;
-    Ok(u64::from_le_bytes(bytes.try_into().expect("eight-byte range")))
+    Ok(u64::from_le_bytes(
+        bytes.try_into().expect("eight-byte range"),
+    ))
 }
 
 fn i64_at(data: &[u8], offset: usize, label: &str) -> Result<i64, String> {
     let bytes = checked_range(data, offset, 8, label)?;
-    Ok(i64::from_le_bytes(bytes.try_into().expect("eight-byte range")))
+    Ok(i64::from_le_bytes(
+        bytes.try_into().expect("eight-byte range"),
+    ))
 }
 
 fn hex_bytes(bytes: &[u8]) -> String {

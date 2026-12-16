@@ -202,9 +202,7 @@ fn search_reports_when_the_scan_bound_stops_before_end() {
 #[test]
 fn cancellation_is_checked_before_store_work() {
     let store = Arc::new(MemoryIndexedTextStore::new());
-    let locator = store
-        .insert_file("case", "file", "body", "doc")
-        .unwrap();
+    let locator = store.insert_file("case", "file", "body", "doc").unwrap();
     let service = TextViewService::new(store);
     let cancel = CancellationToken::new();
     cancel.cancel();

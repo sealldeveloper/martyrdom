@@ -117,9 +117,7 @@ impl Default for SelectionPolicy {
 
 impl SelectionPolicy {
     pub fn bounded(mut self) -> Self {
-        self.max_candidate_bytes = self
-            .max_candidate_bytes
-            .clamp(1, HARD_MAX_CANDIDATE_BYTES);
+        self.max_candidate_bytes = self.max_candidate_bytes.clamp(1, HARD_MAX_CANDIDATE_BYTES);
         self.max_candidates = self.max_candidates.clamp(1, HARD_MAX_CANDIDATES);
         self.max_total_bytes = self.max_total_bytes.clamp(1, HARD_MAX_TOTAL_BYTES);
         self.max_path_bytes = self.max_path_bytes.clamp(1, HARD_MAX_PATH_BYTES);
@@ -201,7 +199,10 @@ pub enum RecoveryError {
     #[error("candidate name is invalid: {0}")]
     InvalidName(String),
     #[error("candidate field {field} is invalid: {details}")]
-    InvalidField { field: &'static str, details: String },
+    InvalidField {
+        field: &'static str,
+        details: String,
+    },
     #[error("candidate declares {0} streams; the hard limit is {HARD_MAX_STREAMS}")]
     TooManyStreams(usize),
     #[error("candidate has no recoverable data stream")]

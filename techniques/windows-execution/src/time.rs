@@ -33,9 +33,11 @@ pub fn filetime_json(raw: u64, source: Value) -> Value {
 }
 
 pub fn xml_time_json(raw: &str, source: Value) -> Value {
-    let normalized = DateTime::parse_from_rfc3339(raw)
-        .ok()
-        .map(|value| value.with_timezone(&Utc).to_rfc3339_opts(SecondsFormat::Nanos, true));
+    let normalized = DateTime::parse_from_rfc3339(raw).ok().map(|value| {
+        value
+            .with_timezone(&Utc)
+            .to_rfc3339_opts(SecondsFormat::Nanos, true)
+    });
     json!({
         "raw": raw,
         "encoding": "xml-dateTime",

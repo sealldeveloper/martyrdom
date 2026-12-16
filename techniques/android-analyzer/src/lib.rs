@@ -21,11 +21,11 @@ mod sqlite;
 mod time;
 mod wifi;
 
+pub use dispatch::{AndroidDispatch, parse_dispatch_input};
 pub use model::{
     Artifact, HARD_MAX_ARTIFACTS, HARD_MAX_DIRECTORY_FILES, HARD_MAX_INPUT_BYTES,
     HARD_MAX_TEXT_BYTES, InputMessage, PLUGIN_VERSION, ParseConfig, ParseStats, PluginError,
     Provenance, Warning, base_context, extend_context, metadata_string, provenance, source_name,
 };
 pub use parser::{ArtifactSink, CollectingSink, is_supported_name, parse_input};
-pub use dispatch::{AndroidDispatch, parse_dispatch_input};
-pub use protocol::{run_core_protocol, run_packages_protocol, run_notification_policy_protocol};
+pub use protocol::{run_core_protocol, run_notification_policy_protocol, run_packages_protocol};

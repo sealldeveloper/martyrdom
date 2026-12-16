@@ -3,7 +3,10 @@ use std::{
     fs::{File, Metadata},
     io,
     os::fd::AsFd,
-    os::unix::{ffi::OsStringExt, fs::{FileExt, MetadataExt}},
+    os::unix::{
+        ffi::OsStringExt,
+        fs::{FileExt, MetadataExt},
+    },
     path::{Component, Path, PathBuf},
 };
 
@@ -80,10 +83,7 @@ pub(crate) struct OpenedFile {
     pub metadata: SourceMetadata,
 }
 
-pub(crate) fn open_root(
-    path: &Path,
-    no_atime: NoAtimePolicy,
-) -> Result<OpenedRoot, EvidenceError> {
+pub(crate) fn open_root(path: &Path, no_atime: NoAtimePolicy) -> Result<OpenedRoot, EvidenceError> {
     let absolute = absolute_root_path(path)?;
     let names = absolute_components(&absolute)?;
 
@@ -96,12 +96,8 @@ pub(crate) fn open_root(
     let mut directory = DirectoryHandle(File::from(slash));
 
     if names.is_empty() {
-        let (file, state) = open_component(
-            &directory,
-            OsStr::new("."),
-            OpenKind::Directory,
-            no_atime,
-        )?;
+        let (file, state) =
+            open_component(&directory, OsStr::new("."), OpenKind::Directory, no_atime)?;
         let metadata = metadata_from_file(&file, SourceKind::Directory, state)?;
         return Ok(OpenedRoot {
             path: absolute,
@@ -159,12 +155,7 @@ pub(crate) fn open_file(
         Some(traverse_directory(base, parents, NoAtimePolicy::Disabled)?.0)
     };
     let parent_ref = parent.as_ref().unwrap_or(base);
-    let (file, state) = open_component(
-        parent_ref,
-        final_name[0],
-        OpenKind::RegularFile,
-        no_atime,
-    )?;
+    let (file, state) = open_component(parent_ref, final_name[0], OpenKind::RegularFile, no_atime)?;
     let raw_metadata = file
         .metadata()
         .map_err(|error| EvidenceError::io("inspect opened evidence file", error))?;
@@ -180,11 +171,7 @@ pub(crate) fn open_file(
     })
 }
 
-pub(crate) fn read_at(
-    file: &FileHandle,
-    buffer: &mut [u8],
-    offset: u64,
-) -> io::Result<usize> {
+pub(crate) fn read_at(file: &FileHandle, buffer: &mut [u8], offset: u64) -> io::Result<usize> {
     file.0.read_at(buffer, offset)
 }
 
@@ -221,11 +208,11 @@ pub(crate) fn enumerate_directory(
                 maximum: options.max_entries,
             });
         }
-        total_name_bytes = total_name_bytes
-            .checked_add(bytes.len())
-            .ok_or(EvidenceError::DirectoryNameBytesExceeded {
+        total_name_bytes = total_name_bytes.checked_add(bytes.len()).ok_or(
+            EvidenceError::DirectoryNameBytesExceeded {
                 maximum: options.max_total_name_bytes,
-            })?;
+            },
+        )?;
         if total_name_bytes > options.max_total_name_bytes {
             return Err(EvidenceError::DirectoryNameBytesExceeded {
                 maximum: options.max_total_name_bytes,
@@ -291,9 +278,7 @@ fn open_component(
     kind: OpenKind,
     no_atime: NoAtimePolicy,
 ) -> Result<(File, NoAtimeState), EvidenceError> {
-    if no_atime == NoAtimePolicy::Required
-        && NO_ATIME_SUPPORT != CapabilitySupport::Enforced
-    {
+    if no_atime == NoAtimePolicy::Required && NO_ATIME_SUPPORT != CapabilitySupport::Enforced {
         return Err(EvidenceError::CapabilityUnavailable(
             crate::UnavailableCapability::NoAtime,
         ));
@@ -321,7 +306,10 @@ fn open_component(
                     path: PathBuf::from(name),
                 })
             } else {
-                Err(EvidenceError::io("open child without following links", error))
+                Err(EvidenceError::io(
+                    "open child without following links",
+                    error,
+                ))
             }
         }
     }
@@ -334,15 +322,17 @@ fn open_with_no_atime(
     policy: NoAtimePolicy,
 ) -> io::Result<(File, NoAtimeState)> {
     match policy {
-        NoAtimePolicy::Disabled => open_at(directory, name, flags)
-            .map(|file| (file, NoAtimeState::Disabled)),
+        NoAtimePolicy::Disabled => {
+            open_at(directory, name, flags).map(|file| (file, NoAtimeState::Disabled))
+        }
         NoAtimePolicy::BestEffort => {
             #[cfg(any(target_os = "linux", target_os = "android"))]
             {
                 match open_at(directory, name, flags | OFlags::NOATIME) {
                     Ok(file) => Ok((file, NoAtimeState::Applied)),
-                    Err(_) => open_at(directory, name, flags)
-                        .map(|file| (file, NoAtimeState::FellBack)),
+                    Err(_) => {
+                        open_at(directory, name, flags).map(|file| (file, NoAtimeState::FellBack))
+                    }
                 }
             }
             #[cfg(not(any(target_os = "linux", target_os = "android")))]

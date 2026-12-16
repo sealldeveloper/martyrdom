@@ -4,7 +4,9 @@ use roxmltree::{Document, Node};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    model::{Artifact, InputMessage, ParseConfig, ParseStats, PluginError, provenance, source_name},
+    model::{
+        Artifact, InputMessage, ParseConfig, ParseStats, PluginError, provenance, source_name,
+    },
     parser::{ArtifactSink, check_cancelled, emit_artifact, emit_warning},
     time::{primary_timestamp, xml_time_json},
 };
@@ -33,7 +35,8 @@ pub fn parse_scheduled_task(
     }
     let data = std::fs::read(&input.staged_path)?;
     let buffer = decode_xml(&data)?;
-    let document = Document::parse(&buffer.text).map_err(|error| PluginError::Xml(error.to_string()))?;
+    let document =
+        Document::parse(&buffer.text).map_err(|error| PluginError::Xml(error.to_string()))?;
     let root = document.root_element();
     if root.tag_name().name() != "Task" {
         return Err(PluginError::UnsupportedInput(
@@ -53,23 +56,37 @@ pub fn parse_scheduled_task(
     };
     let mut attributes = Map::new();
     attributes.insert("platform".into(), Value::String("windows".into()));
-    attributes.insert("semantic_type".into(), Value::String("os.scheduled_task".into()));
-    attributes.insert("evidence_kind".into(), Value::String("scheduled_task_xml".into()));
+    attributes.insert(
+        "semantic_type".into(),
+        Value::String("os.scheduled_task".into()),
+    );
+    attributes.insert(
+        "evidence_kind".into(),
+        Value::String("scheduled_task_xml".into()),
+    );
     attributes.insert("confidence".into(), Value::String("high".into()));
     attributes.insert("execution_claim".into(), Value::Bool(false));
-    attributes.insert("configuration_kind".into(), Value::String("persistence".into()));
-    attributes.insert("xml_encoding".into(), Value::String(if buffer.exact_utf8_offsets { "utf-8" } else { "utf-16le" }.into()));
+    attributes.insert(
+        "configuration_kind".into(),
+        Value::String("persistence".into()),
+    );
+    attributes.insert(
+        "xml_encoding".into(),
+        Value::String(
+            if buffer.exact_utf8_offsets {
+                "utf-8"
+            } else {
+                "utf-16le"
+            }
+            .into(),
+        ),
+    );
 
     let source = source_name(input).replace('\\', "/");
-    if let Some(position) = source
-        .to_ascii_lowercase()
-        .find("windows/system32/tasks/")
-    {
+    if let Some(position) = source.to_ascii_lowercase().find("windows/system32/tasks/") {
         attributes.insert(
             "task_path".into(),
-            Value::String(
-                source[position + "windows/system32/tasks".len()..].replace('/', "\\"),
-            ),
+            Value::String(source[position + "windows/system32/tasks".len()..].replace('/', "\\")),
         );
     }
 
@@ -83,16 +100,40 @@ pub fn parse_scheduled_task(
         ("version", &["RegistrationInfo", "Version"][..]),
         ("enabled", &["Settings", "Enabled"][..]),
         ("hidden", &["Settings", "Hidden"][..]),
-        ("multiple_instances_policy", &["Settings", "MultipleInstancesPolicy"][..]),
-        ("execution_time_limit", &["Settings", "ExecutionTimeLimit"][..]),
-        ("start_when_available", &["Settings", "StartWhenAvailable"][..]),
+        (
+            "multiple_instances_policy",
+            &["Settings", "MultipleInstancesPolicy"][..],
+        ),
+        (
+            "execution_time_limit",
+            &["Settings", "ExecutionTimeLimit"][..],
+        ),
+        (
+            "start_when_available",
+            &["Settings", "StartWhenAvailable"][..],
+        ),
         ("run_only_if_idle", &["Settings", "RunOnlyIfIdle"][..]),
         ("wake_to_run", &["Settings", "WakeToRun"][..]),
-        ("allow_start_on_demand", &["Settings", "AllowStartOnDemand"][..]),
-        ("disallow_start_if_on_batteries", &["Settings", "DisallowStartIfOnBatteries"][..]),
-        ("stop_if_going_on_batteries", &["Settings", "StopIfGoingOnBatteries"][..]),
-        ("run_only_if_network_available", &["Settings", "RunOnlyIfNetworkAvailable"][..]),
-        ("use_unified_scheduling_engine", &["Settings", "UseUnifiedSchedulingEngine"][..]),
+        (
+            "allow_start_on_demand",
+            &["Settings", "AllowStartOnDemand"][..],
+        ),
+        (
+            "disallow_start_if_on_batteries",
+            &["Settings", "DisallowStartIfOnBatteries"][..],
+        ),
+        (
+            "stop_if_going_on_batteries",
+            &["Settings", "StopIfGoingOnBatteries"][..],
+        ),
+        (
+            "run_only_if_network_available",
+            &["Settings", "RunOnlyIfNetworkAvailable"][..],
+        ),
+        (
+            "use_unified_scheduling_engine",
+            &["Settings", "UseUnifiedSchedulingEngine"][..],
+        ),
         ("priority", &["Settings", "Priority"][..]),
     ] {
         if let Some(node) = find_path(root, path) {
@@ -200,10 +241,8 @@ pub fn parse_scheduled_task(
                                     ),
                                 );
                                 let canonical = xml_time_json(&raw, source);
-                                timestamps.insert(
-                                    format!("trigger_{index}_{role}"),
-                                    canonical.clone(),
-                                );
+                                timestamps
+                                    .insert(format!("trigger_{index}_{role}"), canonical.clone());
                                 item.insert(role.into(), canonical);
                             }
                         }

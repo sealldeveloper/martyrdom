@@ -1,4 +1,7 @@
-use std::{path::{Path, PathBuf}, sync::{Arc, atomic::AtomicBool}};
+use std::{
+    path::{Path, PathBuf},
+    sync::{Arc, atomic::AtomicBool},
+};
 
 use martyrdom_windows_usage::{CollectingSink, InputMessage, ParseConfig, parse_input};
 use serde_json::{Map, json};
@@ -14,11 +17,17 @@ fn optional_live_corpus_reports_match_count_honestly() {
     eprintln!("Windows usage live matches={}", matches.len());
     let mut parsed = 0_u64;
     for path in matches {
-        let basename = path.file_name().and_then(|value| value.to_str()).unwrap_or_default();
+        let basename = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default();
         if !basename.eq_ignore_ascii_case("ActivitiesCache.db")
             && std::env::var_os("MARTYRDOM_LIBESEDB_ADAPTER").is_none()
         {
-            eprintln!("skipping {}: no libesedb adapter configured", path.display());
+            eprintln!(
+                "skipping {}: no libesedb adapter configured",
+                path.display()
+            );
             continue;
         }
         let input = InputMessage {
@@ -59,12 +68,19 @@ fn collect(path: &Path, matches: &mut Vec<PathBuf>, depth: usize) {
         return;
     }
     if metadata.is_file() {
-        let basename = path.file_name().and_then(|value| value.to_str()).unwrap_or_default();
+        let basename = path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default();
         if basename.eq_ignore_ascii_case("SRUDB.dat")
             || basename.eq_ignore_ascii_case("ActivitiesCache.db")
             || (basename.to_ascii_lowercase().ends_with(".mdb")
-                && path.parent().is_some_and(|p| p.to_string_lossy().replace('\\', "/")
-                    .to_ascii_lowercase().ends_with("windows/system32/logfiles/sum")))
+                && path.parent().is_some_and(|p| {
+                    p.to_string_lossy()
+                        .replace('\\', "/")
+                        .to_ascii_lowercase()
+                        .ends_with("windows/system32/logfiles/sum")
+                }))
         {
             matches.push(path.to_owned());
         }

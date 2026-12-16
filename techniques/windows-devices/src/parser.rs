@@ -1,6 +1,9 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, atomic::{AtomicBool, Ordering}},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use serde_json::Value;
@@ -69,7 +72,12 @@ pub(crate) struct ParsedInput {
 }
 
 impl ParsedInput {
-    pub fn push(&mut self, input_id: &str, artifact: Artifact, config: ParseConfig) -> Result<(), PluginError> {
+    pub fn push(
+        &mut self,
+        input_id: &str,
+        artifact: Artifact,
+        config: ParseConfig,
+    ) -> Result<(), PluginError> {
         if self.artifacts.len() as u64 >= config.max_artifacts {
             return Err(PluginError::ArtifactLimit(config.max_artifacts));
         }
@@ -219,12 +227,9 @@ impl DeviceRun {
         }
 
         let mut parsed = match input_kind.as_str() {
-            "system" | "software" | "ntuser.dat" => parse_registry_hive(
-                &input,
-                &input_kind,
-                self.config,
-                &self.cancelled,
-            )?,
+            "system" | "software" | "ntuser.dat" => {
+                parse_registry_hive(&input, &input_kind, self.config, &self.cancelled)?
+            }
             "wlan-xml" => parse_wlan_profile(&input, self.config, &self.cancelled)?,
             "setupapi" => parse_setupapi(&input, self.config, &self.cancelled)?,
             _ => return Err(PluginError::UnsupportedInput(input_kind)),
@@ -272,9 +277,15 @@ impl DeviceRun {
         for pending in std::mem::take(&mut self.pending) {
             check_cancelled(&self.cancelled)?;
             sink.artifact(&pending.input_id, pending.artifact.clone())?;
-            let stats = self.stats_by_input.entry(pending.input_id.clone()).or_default();
+            let stats = self
+                .stats_by_input
+                .entry(pending.input_id.clone())
+                .or_default();
             stats.record(&pending.artifact.artifact_type);
-            if stats.artifacts.is_multiple_of(self.config.progress_interval) {
+            if stats
+                .artifacts
+                .is_multiple_of(self.config.progress_interval)
+            {
                 sink.progress(
                     &pending.input_id,
                     stats.artifacts,
@@ -317,11 +328,16 @@ fn merge_network_interfaces(pending: &mut Vec<PendingArtifact>) {
                     .or_insert_with(|| Value::Object(Default::default()));
                 if let (Some(target), Some(source)) = (target.as_object_mut(), value.as_object()) {
                     for (field, source_value) in source {
-                        target.entry(field.clone()).or_insert_with(|| source_value.clone());
+                        target
+                            .entry(field.clone())
+                            .or_insert_with(|| source_value.clone());
                     }
                 }
             } else {
-                primary.attributes.entry(key.clone()).or_insert_with(|| value.clone());
+                primary
+                    .attributes
+                    .entry(key.clone())
+                    .or_insert_with(|| value.clone());
             }
         }
         let provenance = serde_json::to_value(&secondary.provenance).unwrap_or(Value::Null);
@@ -410,7 +426,10 @@ fn transaction_logs(input: &InputMessage) -> Vec<&std::path::PathBuf> {
         else {
             continue;
         };
-        if std::fs::metadata(path).map(|meta| meta.len() == 0).unwrap_or(true) {
+        if std::fs::metadata(path)
+            .map(|meta| meta.len() == 0)
+            .unwrap_or(true)
+        {
             continue;
         }
         if name.ends_with(".log1") && log1.is_none() {
@@ -438,9 +457,15 @@ mod tests {
     #[test]
     fn dhcp_configuration_survives_guid_merge_without_duplicate_interfaces() {
         let provenance = |hive: &str| crate::model::Provenance {
-            source: format!("Windows/System32/config/{hive}"), source_object_id: None,
-            parser: "fixture".into(), parser_version: "1".into(), format: "windows-registry-hive".into(),
-            locator: format!("registry:{hive}"), schema_version: None, byte_offset: Some(4096), byte_length: None,
+            source: format!("Windows/System32/config/{hive}"),
+            source_object_id: None,
+            parser: "fixture".into(),
+            parser_version: "1".into(),
+            format: "windows-registry-hive".into(),
+            locator: format!("registry:{hive}"),
+            schema_version: None,
+            byte_offset: Some(4096),
+            byte_length: None,
         };
         let system = Artifact {
             artifact_type: "network.interface".into(), category: "data".into(), timestamp: None,
@@ -461,19 +486,39 @@ mod tests {
                 "field_provenance":{"description":{"hive":"SOFTWARE","registryValue":"Description"}}
             })).unwrap(), provenance: provenance("SOFTWARE"), sensitivity: "private".into(),
         };
-        for artifacts in [[system.clone(), software.clone()], [software.clone(), system.clone()]] {
-            let mut pending: Vec<_> = artifacts.into_iter().enumerate().map(|(index, artifact)| PendingArtifact {
-                input_id: index.to_string(), artifact,
-            }).collect();
+        for artifacts in [
+            [system.clone(), software.clone()],
+            [software.clone(), system.clone()],
+        ] {
+            let mut pending: Vec<_> = artifacts
+                .into_iter()
+                .enumerate()
+                .map(|(index, artifact)| PendingArtifact {
+                    input_id: index.to_string(),
+                    artifact,
+                })
+                .collect();
             merge_network_interfaces(&mut pending);
             assert_eq!(pending.len(), 1);
             let attributes = &pending[0].artifact.attributes;
             assert_eq!(attributes["dhcp_enabled"], true);
             assert_eq!(attributes["dhcp_enabled_raw"], "1");
             assert_eq!(attributes["dhcp_subnet_mask"], "255.255.255.0");
-            assert_eq!(attributes["field_provenance"]["dhcp_enabled"]["hive"], "SYSTEM");
-            assert_eq!(attributes["field_provenance"]["description"]["hive"], "SOFTWARE");
-            assert_eq!(attributes["corroborating_provenance"].as_array().unwrap().len(), 1);
+            assert_eq!(
+                attributes["field_provenance"]["dhcp_enabled"]["hive"],
+                "SYSTEM"
+            );
+            assert_eq!(
+                attributes["field_provenance"]["description"]["hive"],
+                "SOFTWARE"
+            );
+            assert_eq!(
+                attributes["corroborating_provenance"]
+                    .as_array()
+                    .unwrap()
+                    .len(),
+                1
+            );
         }
     }
 
@@ -511,6 +556,9 @@ mod tests {
                 device_id: "fixture-id".into(),
             }],
         );
-        assert_eq!(pending[0].artifact.attributes["related_device_id"], "fixture-id");
+        assert_eq!(
+            pending[0].artifact.attributes["related_device_id"],
+            "fixture-id"
+        );
     }
 }

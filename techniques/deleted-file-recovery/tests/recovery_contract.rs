@@ -139,7 +139,10 @@ fn ambiguous_streams_require_an_exact_identity() {
     let plan = plan_recovery(&candidate, &SelectionPolicy::default()).unwrap();
     assert_eq!(plan.stream, identity(None, 1));
 
-    candidate.record.streams.push(candidate.record.streams[0].clone());
+    candidate
+        .record
+        .streams
+        .push(candidate.record.streams[0].clone());
     assert!(matches!(
         plan_recovery(&candidate, &SelectionPolicy::default()),
         Err(RecoveryError::StreamNotUnique)
@@ -200,8 +203,8 @@ fn validates_materialized_bytes_and_emits_bound_claims() {
     let output = temp.path().join(&plan.output_relative_path);
     fs::write(&output, bytes).unwrap();
 
-    let outcome = verify_materialized_recovery(&request, &plan, temp.path(), &output, &policy)
-        .unwrap();
+    let outcome =
+        verify_materialized_recovery(&request, &plan, temp.path(), &output, &policy).unwrap();
     assert_eq!(outcome.artifact.artifact_type, "file.deleted_recovery");
     assert_eq!(outcome.artifact.attributes["allocation_status"], "deleted");
     assert_eq!(outcome.artifact.attributes["recovered_size"], 15);
@@ -271,5 +274,8 @@ fn rejects_symlink_outputs() {
 #[test]
 fn output_path_is_one_normal_component() {
     let plan = plan_recovery(&request(b"abc"), &SelectionPolicy::default()).unwrap();
-    assert_eq!(Path::new(&plan.output_relative_path).components().count(), 1);
+    assert_eq!(
+        Path::new(&plan.output_relative_path).components().count(),
+        1
+    );
 }

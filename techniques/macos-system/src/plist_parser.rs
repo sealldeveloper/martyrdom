@@ -32,7 +32,9 @@ pub fn parse_plist(
         .to_ascii_lowercase();
     if basename == "com.apple.dock.plist" {
         if !lower.ends_with("/library/preferences/com.apple.dock.plist") {
-            return Err(PluginError::UnsupportedInput("Dock plist requires its Library/Preferences source path".into()));
+            return Err(PluginError::UnsupportedInput(
+                "Dock plist requires its Library/Preferences source path".into(),
+            ));
         }
         crate::dock::parse(input, &root, config, cancelled, sink)
     } else if basename == "systemversion.plist" && lower.contains("/system/library/coreservices/") {

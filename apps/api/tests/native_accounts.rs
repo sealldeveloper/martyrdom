@@ -152,7 +152,11 @@ fn native_account_projection_is_scoped_paged_lossless_and_deletion_fenced() {
         })
         .unwrap();
     for (case_id, source_id, names) in [
-        ("case-a", "source-a", vec![("alice", "alice"), ("alex", "alex")]),
+        (
+            "case-a",
+            "source-a",
+            vec![("alice", "alice"), ("alex", "alex")],
+        ),
         ("case-a", "source-b", vec![("bob", "bob")]),
         ("case-b", "source-c", vec![("secret", "secret")]),
     ] {
@@ -304,11 +308,18 @@ fn native_account_projection_is_scoped_paged_lossless_and_deletion_fenced() {
         .list_account_attributes("case-a", Some("source-a"), attrs("account-alice", 250))
         .unwrap();
     assert!(attributes.total.unwrap() >= 4);
-    assert!(attributes.items.iter().all(|item| item.provenance.validate().is_ok()));
-    assert!(attributes
-        .items
-        .iter()
-        .all(|item| item.data_source.as_ref().unwrap().id == "source-a"));
+    assert!(
+        attributes
+            .items
+            .iter()
+            .all(|item| item.provenance.validate().is_ok())
+    );
+    assert!(
+        attributes
+            .items
+            .iter()
+            .all(|item| item.data_source.as_ref().unwrap().id == "source-a")
+    );
     assert!(attributes.items.iter().any(|item| {
         item.name == "rid" && item.value == AttributeValue::Signed(9_007_199_254_740_993)
     }));
@@ -325,18 +336,42 @@ fn native_account_projection_is_scoped_paged_lossless_and_deletion_fenced() {
     ));
 
     let artifacts = native
-        .list_account_associations("case-a", Some("source-a"), associations("account-alice", 250))
+        .list_account_associations(
+            "case-a",
+            Some("source-a"),
+            associations("account-alice", 250),
+        )
         .unwrap();
-    assert!(artifacts.items.iter().any(|item| item.kind == AssociationKind::Artifact));
-    assert!(artifacts.items.iter().any(|item| item.kind == AssociationKind::File));
-    assert!(artifacts.items.iter().all(|item| item.provenance.validate().is_ok()));
+    assert!(
+        artifacts
+            .items
+            .iter()
+            .any(|item| item.kind == AssociationKind::Artifact)
+    );
+    assert!(
+        artifacts
+            .items
+            .iter()
+            .any(|item| item.kind == AssociationKind::File)
+    );
+    assert!(
+        artifacts
+            .items
+            .iter()
+            .all(|item| item.provenance.validate().is_ok())
+    );
     let mut files = associations("account-alice", 1);
     files.kind = Some(AssociationKind::File);
     let file_page = native
         .list_account_associations("case-a", Some("source-a"), files)
         .unwrap();
     assert_eq!(file_page.items.len(), 1);
-    assert!(file_page.items.iter().all(|item| item.kind == AssociationKind::File));
+    assert!(
+        file_page
+            .items
+            .iter()
+            .all(|item| item.kind == AssociationKind::File)
+    );
 
     for case_id in ["missing-case"] {
         assert!(matches!(
@@ -370,7 +405,12 @@ fn native_account_projection_is_scoped_paged_lossless_and_deletion_fenced() {
         ),
         Err(AppError::NotFound(_))
     ));
-    assert!(native.get_account("case-a", None, "absent").unwrap().is_none());
+    assert!(
+        native
+            .get_account("case-a", None, "absent")
+            .unwrap()
+            .is_none()
+    );
     assert!(matches!(
         native.list_account_attributes("case-a", None, attrs("absent", 50)),
         Err(AppError::NotFound(_))
@@ -458,16 +498,22 @@ fn native_account_projection_is_scoped_paged_lossless_and_deletion_fenced() {
             .total,
         Some(1)
     );
-    assert!(native
-        .get_account("case-a", Some("source-b"), "account-bob")
-        .unwrap()
-        .is_some());
-    assert!(native
-        .list_account_attributes("case-a", Some("source-b"), attrs("account-bob", 1))
-        .is_ok());
-    assert!(native
-        .list_account_associations("case-a", Some("source-b"), associations("account-bob", 1))
-        .is_ok());
+    assert!(
+        native
+            .get_account("case-a", Some("source-b"), "account-bob")
+            .unwrap()
+            .is_some()
+    );
+    assert!(
+        native
+            .list_account_attributes("case-a", Some("source-b"), attrs("account-bob", 1))
+            .is_ok()
+    );
+    assert!(
+        native
+            .list_account_associations("case-a", Some("source-b"), associations("account-bob", 1))
+            .is_ok()
+    );
     assert_eq!(
         native
             .search_accounts("case-b", None, AccountQuery::default())

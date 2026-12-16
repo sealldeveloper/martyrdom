@@ -105,20 +105,12 @@ impl ParseConfig {
             config.max_artifacts = bounded_u64(value, 1, HARD_MAX_ARTIFACTS, "maxArtifacts")?;
         }
         if let Some(value) = value.get("maxEventFields") {
-            config.max_event_fields = bounded_u64(
-                value,
-                1,
-                HARD_MAX_EVENT_FIELDS as u64,
-                "maxEventFields",
-            )? as usize;
+            config.max_event_fields =
+                bounded_u64(value, 1, HARD_MAX_EVENT_FIELDS as u64, "maxEventFields")? as usize;
         }
         if let Some(value) = value.get("maxFieldBytes") {
-            config.max_field_bytes = bounded_u64(
-                value,
-                1,
-                HARD_MAX_FIELD_BYTES as u64,
-                "maxFieldBytes",
-            )? as usize;
+            config.max_field_bytes =
+                bounded_u64(value, 1, HARD_MAX_FIELD_BYTES as u64, "maxFieldBytes")? as usize;
         }
         if let Some(value) = value.get("maxParseErrors") {
             config.max_parse_errors =
@@ -132,7 +124,8 @@ impl ParseConfig {
                 bounded_u64(value, 1024, HARD_MAX_OUTPUT_BYTES, "maxOutputBytes")?;
         }
         if let Some(value) = value.get("includeBaseEventForSpecialized") {
-            config.include_base_event_for_specialized = bool_value(value, "includeBaseEventForSpecialized")?;
+            config.include_base_event_for_specialized =
+                bool_value(value, "includeBaseEventForSpecialized")?;
         }
         if let Some(value) = value.get("recoverRecords") {
             config.recover_records = bool_value(value, "recoverRecords")?;

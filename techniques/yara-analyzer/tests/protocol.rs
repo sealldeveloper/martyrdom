@@ -91,10 +91,7 @@ fn compiles_once_isolates_bad_rules_and_emits_offsets() {
         .unwrap();
     assert_eq!(artifact["input_id"], "sample-1");
     assert_eq!(artifact["artifact"]["type"], "analysis.yara_match");
-    assert_eq!(
-        artifact["artifact"]["attributes"]["rule"],
-        "Martyrdom_Demo"
-    );
+    assert_eq!(artifact["artifact"]["attributes"]["rule"], "Martyrdom_Demo");
     assert_eq!(artifact["artifact"]["attributes"]["disposition"], "notable");
     assert_eq!(
         artifact["artifact"]["attributes"]["rule_set"],

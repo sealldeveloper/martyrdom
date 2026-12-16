@@ -1,0 +1,22 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.memory-filesystem",
+  "name": "Memory filesystem metadata",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-memory-filesystem"],
+  "mode": "file",
+  "selectors": [
+    {"basename":"name.txt","pathContains":"pid/","caseSensitive":true,"maximumBytes":17},
+    {"basename":"pid.txt","pathContains":"pid/","caseSensitive":true,"maximumBytes":12},
+    {"basename":"ppid.txt","pathContains":"pid/","caseSensitive":true,"maximumBytes":12},
+    {"basename":"version.txt","pathContains":"sys/","caseSensitive":true,"maximumBytes":34},
+    {"basename":"status","pathContains":"proc/","caseSensitive":true,"maximumBytes":96},
+    {"basename":"modules","pathContains":"proc/","caseSensitive":true,"maximumBytes":300000},
+    {"basename":"coresize","pathContains":"sys/module/","caseSensitive":true,"maximumBytes":12},
+    {"basename":"osrelease","pathContains":"proc/sys/kernel/","caseSensitive":true,"maximumBytes":19}
+  ],
+  "outputs": ["memory.filesystem_entry"],
+  "network": false,
+  "limits": {"memoryMb":128,"timeoutSeconds":120,"maxOutputMb":32}
+}

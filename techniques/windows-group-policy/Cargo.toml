@@ -1,0 +1,28 @@
+[package]
+name = "martyrdom-windows-group-policy"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Bounded Windows Group Policy parser for Martyrdom"
+publish = false
+
+[lib]
+name = "martyrdom_windows_group_policy"
+path = "src/lib.rs"
+
+[[bin]]
+name = "martyrdom-windows-group-policy"
+path = "src/main.rs"
+
+[dependencies]
+aes = "0.8"
+base64 = "0.22"
+cbc = { version = "0.1", features = ["alloc", "block-padding"] }
+roxmltree = "0.20"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"

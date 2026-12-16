@@ -65,7 +65,11 @@ pub fn analyze_input(
     sink: &mut dyn ArtifactSink,
 ) -> Result<ParseStats, PluginError> {
     check_cancelled(cancelled)?;
-    if input.metadata.get("source_kind").and_then(serde_json::Value::as_str) != Some("memory-dump")
+    if input
+        .metadata
+        .get("source_kind")
+        .and_then(serde_json::Value::as_str)
+        != Some("memory-dump")
         || !input.staged_path.is_absolute()
         || !input.companions.is_empty()
     {
@@ -90,16 +94,20 @@ pub fn analyze_input(
     let temp_root = canonical_directory(&config.temp_directory, "tempDirectory")?;
     let mut runtime_config = config.clone();
     let (primary, secondary) = match (backend, config.legacy.as_deref()) {
-        (Backend::Combined(a,b), Some(second)) => (a.as_ref(), Some((b.as_ref(), second))),
-        (Backend::Combined(..), None) | (_, Some(_)) => return Err(PluginError::InvalidConfig("engine configuration mismatch".into())),
+        (Backend::Combined(a, b), Some(second)) => (a.as_ref(), Some((b.as_ref(), second))),
+        (Backend::Combined(..), None) | (_, Some(_)) => {
+            return Err(PluginError::InvalidConfig(
+                "engine configuration mismatch".into(),
+            ));
+        }
         _ => (backend, None),
     };
     if !matches!(primary, Backend::Unavailable(_)) {
-    runtime_config.symbol_directories = config
-        .symbol_directories
-        .iter()
-        .map(|path| canonical_directory(path, "symbolDirectories entry"))
-        .collect::<Result<Vec<_>, _>>()?;
+        runtime_config.symbol_directories = config
+            .symbol_directories
+            .iter()
+            .map(|path| canonical_directory(path, "symbolDirectories entry"))
+            .collect::<Result<Vec<_>, _>>()?;
     }
     let work = tempfile::Builder::new()
         .prefix("martyrdom-volatility-")
@@ -111,14 +119,16 @@ pub fn analyze_input(
         Backend::Unavailable(_) => "unavailable",
     };
     let mut stats = ParseStats {
-        plugins_requested: (config.plugins.len() + secondary.map_or(0, |(_, cfg)| cfg.plugins.len())) as u64,
+        plugins_requested: (config.plugins.len()
+            + secondary.map_or(0, |(_, cfg)| cfg.plugins.len())) as u64,
         backend: backend_name.into(),
         ..ParseStats::default()
     };
     let mut total_rows = 0_u64;
 
     let engines = std::iter::once((primary, &runtime_config)).chain(secondary);
-    let jobs = engines.flat_map(|(engine, cfg)| cfg.plugins.iter().map(move |plugin| (engine, cfg, plugin)));
+    let jobs = engines
+        .flat_map(|(engine, cfg)| cfg.plugins.iter().map(move |plugin| (engine, cfg, plugin)));
     for (index, (backend, runtime_config, plugin)) in jobs.enumerate() {
         check_cancelled(cancelled)?;
         sink.progress(
@@ -136,16 +146,33 @@ pub fn analyze_input(
             deadline,
             cancelled,
         );
-        let result = export.and_then(|(path, version)| normalize::stream_export(
-            &path, input, runtime_config, plugin, &version, backend_name,
-            deadline, cancelled, &mut total_rows, sink,
-        ));
+        let result = export.and_then(|(path, version)| {
+            normalize::stream_export(
+                &path,
+                input,
+                runtime_config,
+                plugin,
+                &version,
+                backend_name,
+                deadline,
+                cancelled,
+                &mut total_rows,
+                sink,
+            )
+        });
         let plugin_stats = match result {
             Ok(stats) => stats,
-            Err(error @ (PluginError::DependencyUnavailable(_) | PluginError::RowTooLarge(_) | PluginError::ExportLimit(_))) if secondary.is_some() => {
+            Err(
+                error @ (PluginError::DependencyUnavailable(_)
+                | PluginError::RowTooLarge(_)
+                | PluginError::ExportLimit(_)),
+            ) if secondary.is_some() => {
                 stats.plugins_failed += 1;
                 stats.warnings += 1;
-                sink.warning(Warning { code: error.code().into(), message: format!("{}: {error}", plugin.name) })?;
+                sink.warning(Warning {
+                    code: error.code().into(),
+                    message: format!("{}: {error}", plugin.name),
+                })?;
                 continue;
             }
             Err(error @ (PluginError::ExternalProcess(_) | PluginError::SymbolsUnavailable(_))) => {

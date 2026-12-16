@@ -2,9 +2,9 @@ use std::sync::{Arc, Mutex};
 
 use martyrdom_outbox::{
     AnalyticsBatch, AnalyticsEngine, AnalyticsReceipt, AnalyticsStore, BatchId, CommitCoordinator,
-    ControlStore, CrashPoint, DispatchOutcome, Dispatcher, DispatcherConfig, EventSink,
-    EventPayload, OutboxError, OutboxStatus, RunConsistency, SqliteAnalyticsReceiptStore,
-    MAX_QUERY_LIMIT,
+    ControlStore, CrashPoint, DispatchOutcome, Dispatcher, DispatcherConfig, EventPayload,
+    EventSink, MAX_QUERY_LIMIT, OutboxError, OutboxStatus, RunConsistency,
+    SqliteAnalyticsReceiptStore,
 };
 use serde_json::json;
 use tempfile::TempDir;
@@ -80,15 +80,34 @@ fn supplied_latest_receipt_preserves_inspection_states() {
         let latest = harness.analytics.latest_receipt(run).unwrap();
         assert_eq!(
             harness.coordinator.inspect_run(run).unwrap(),
-            harness.coordinator.inspect_run_with_latest(run, latest).unwrap()
+            harness
+                .coordinator
+                .inspect_run_with_latest(run, latest)
+                .unwrap()
         );
     };
     compare("run-states"); // empty
-    harness.analytics.commit_batch(&batch("run-states", 1, "one", 1)).unwrap();
+    harness
+        .analytics
+        .commit_batch(&batch("run-states", 1, "one", 1))
+        .unwrap();
     compare("run-states"); // analytics ahead with no checkpoint
-    harness.control.apply_receipt(&harness.analytics.latest_receipt("run-states").unwrap().unwrap(), 1).unwrap();
+    harness
+        .control
+        .apply_receipt(
+            &harness
+                .analytics
+                .latest_receipt("run-states")
+                .unwrap()
+                .unwrap(),
+            1,
+        )
+        .unwrap();
     compare("run-states"); // in sync
-    harness.analytics.commit_batch(&batch("run-states", 2, "two", 1)).unwrap();
+    harness
+        .analytics
+        .commit_batch(&batch("run-states", 2, "two", 1))
+        .unwrap();
     compare("run-states"); // analytics ahead after a checkpoint (boundary read)
 }
 
@@ -424,11 +443,17 @@ fn typed_envelopes_are_bounded_and_recovery_state_is_explicit() {
             if payload.processed == 2 && payload.analytics.generation == committed.receipt.analytics_generation
     ));
     assert_eq!(
-        harness.coordinator.inspect_run("run-state").unwrap().consistency,
+        harness
+            .coordinator
+            .inspect_run("run-state")
+            .unwrap()
+            .consistency,
         RunConsistency::InSync
     );
     assert!(matches!(
-        harness.control.replay_committed("case-1", 0, MAX_QUERY_LIMIT + 1),
+        harness
+            .control
+            .replay_committed("case-1", 0, MAX_QUERY_LIMIT + 1),
         Err(OutboxError::LimitExceeded { .. })
     ));
 
@@ -454,11 +479,20 @@ fn bounded_multi_page_reconciliation_catches_up() {
     for sequence in 1..=5 {
         harness
             .analytics
-            .commit_batch(&batch("run-pages", sequence, &format!("batch-{sequence}"), 1))
+            .commit_batch(&batch(
+                "run-pages",
+                sequence,
+                &format!("batch-{sequence}"),
+                1,
+            ))
             .unwrap();
     }
     assert_eq!(
-        harness.coordinator.inspect_run("run-pages").unwrap().consistency,
+        harness
+            .coordinator
+            .inspect_run("run-pages")
+            .unwrap()
+            .consistency,
         RunConsistency::AnalyticsAhead
     );
     let partial = harness
@@ -514,9 +548,21 @@ fn embedding_callback_rolls_back_receipt_checkpoint_and_event_together() {
         })
         .unwrap_err();
     assert!(matches!(error, OutboxError::Conflict(_)));
-    assert!(harness.control.checkpoint("run-callback").unwrap().is_none());
+    assert!(
+        harness
+            .control
+            .checkpoint("run-callback")
+            .unwrap()
+            .is_none()
+    );
     assert_eq!(harness.control.outbox_count().unwrap(), 0);
-    assert!(harness.control.receipt("run-callback", 1).unwrap().is_none());
+    assert!(
+        harness
+            .control
+            .receipt("run-callback", 1)
+            .unwrap()
+            .is_none()
+    );
 }
 
 #[test]

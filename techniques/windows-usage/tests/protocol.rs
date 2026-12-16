@@ -57,7 +57,10 @@ fn protocol_emits_declared_timeline_type() {
         .unwrap();
     assert_eq!(artifact["artifact"]["type"], "os.timeline_activity");
     assert_eq!(artifact["artifact"]["category"], "data");
-    assert_eq!(artifact["artifact"]["provenance"]["sourceObjectId"], "object-7");
+    assert_eq!(
+        artifact["artifact"]["provenance"]["sourceObjectId"],
+        "object-7"
+    );
     assert!(artifact["artifact"]["attributes"]["source_row_id"].is_string());
     assert!(frames.iter().any(|frame| frame["type"] == "progress"));
     assert_eq!(frames.last().unwrap()["type"], "complete");
@@ -80,7 +83,9 @@ fn invalid_config_and_pre_cancel_are_structured() {
         json!({"type":"input","input_id":"activity","staged_path":path,"metadata":{"basename":"ActivitiesCache.db"}}),
         json!({"type":"finish"}),
     ]);
-    assert!(cancelled.iter().any(|frame| {
-        frame["type"] == "error" && frame["code"] == "CANCELLED"
-    }));
+    assert!(
+        cancelled
+            .iter()
+            .any(|frame| { frame["type"] == "error" && frame["code"] == "CANCELLED" })
+    );
 }

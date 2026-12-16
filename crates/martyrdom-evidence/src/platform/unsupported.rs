@@ -86,11 +86,7 @@ pub(crate) fn current_file_metadata(
     unsupported()
 }
 
-pub(crate) fn read_at(
-    _file: &FileHandle,
-    _buffer: &mut [u8],
-    _offset: u64,
-) -> io::Result<usize> {
+pub(crate) fn read_at(_file: &FileHandle, _buffer: &mut [u8], _offset: u64) -> io::Result<usize> {
     Err(io::Error::new(
         io::ErrorKind::Unsupported,
         "evidence backend is unavailable on this platform",

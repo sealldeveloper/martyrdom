@@ -1,15 +1,18 @@
-use std::sync::atomic::AtomicBool;
 use martyrdom_macos_pim::{CollectingSink, InputMessage, ParseConfig, PluginError, parse_input};
 use rusqlite::Connection;
 use serde_json::{Map, json};
+use std::sync::atomic::AtomicBool;
 
 fn run(sql: &str, config: ParseConfig) -> Result<CollectingSink, PluginError> {
     let temp = tempfile::tempdir()?;
     let staged_path = temp.path().join("opaque");
     Connection::open(&staged_path)?.execute_batch(sql)?;
     let input = InputMessage {
-        input_id: "synthetic".into(), object_id: Some(json!(42)), staged_path,
-        companions: vec![], metadata: Map::from_iter([("source_path".into(), json!("/example/db"))]),
+        input_id: "synthetic".into(),
+        object_id: Some(json!(42)),
+        staged_path,
+        companions: vec![],
+        metadata: Map::from_iter([("source_path".into(), json!("/example/db"))]),
     };
     let mut sink = CollectingSink::default();
     parse_input(&input, config, &AtomicBool::new(false), &mut sink)?;
@@ -68,18 +71,52 @@ fn mixed_stores_filter_non_targets_and_omit_payloads() {
 #[test]
 fn photos_variants_text_bounds_and_blobs() {
     for table in ["ZASSET", "ZGENERICASSET"] {
-        let sql = format!("CREATE TABLE {table}(Z_PK,ZDATECREATED,ZFILENAME,ZUUID,ZWIDTH);
-            INSERT INTO {table} VALUES(32,10,hex(zeroblob(200)),X'1122',1200);");
-        let rows = run(&sql, ParseConfig {max_text_bytes: 256, ..Default::default()}).unwrap().artifacts;
+        let sql = format!(
+            "CREATE TABLE {table}(Z_PK,ZDATECREATED,ZFILENAME,ZUUID,ZWIDTH);
+            INSERT INTO {table} VALUES(32,10,hex(zeroblob(200)),X'1122',1200);"
+        );
+        let rows = run(
+            &sql,
+            ParseConfig {
+                max_text_bytes: 256,
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .artifacts;
         assert_eq!(rows[0].artifact_type, "macos.photo_asset");
         assert_eq!(rows[0].provenance.locator, format!("{table}.Z_PK=32"));
-        assert_eq!(rows[0].attributes["fields"], json!({"Z_PK":32,"ZDATECREATED":10,"ZWIDTH":1200}));
+        assert_eq!(
+            rows[0].attributes["fields"],
+            json!({"Z_PK":32,"ZDATECREATED":10,"ZWIDTH":1200})
+        );
     }
 }
 
 #[test]
 fn rejects_lookalikes_and_enforces_limits() {
-    assert!(matches!(run("CREATE TABLE message(date,guid,text)", Default::default()), Err(PluginError::UnsupportedInput(_))));
-    assert!(matches!(run(CHAT, ParseConfig {max_artifacts: 1, ..Default::default()}), Err(PluginError::ArtifactLimit(1))));
-    assert!(matches!(run(CHAT, ParseConfig {max_records: 1, ..Default::default()}), Err(PluginError::RecordLimit(1))));
+    assert!(matches!(
+        run("CREATE TABLE message(date,guid,text)", Default::default()),
+        Err(PluginError::UnsupportedInput(_))
+    ));
+    assert!(matches!(
+        run(
+            CHAT,
+            ParseConfig {
+                max_artifacts: 1,
+                ..Default::default()
+            }
+        ),
+        Err(PluginError::ArtifactLimit(1))
+    ));
+    assert!(matches!(
+        run(
+            CHAT,
+            ParseConfig {
+                max_records: 1,
+                ..Default::default()
+            }
+        ),
+        Err(PluginError::RecordLimit(1))
+    ));
 }

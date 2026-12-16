@@ -195,7 +195,11 @@ struct ProtocolOutput<W> {
 
 impl<W: Write> ProtocolOutput<W> {
     fn new(writer: W, limit: u64) -> Self {
-        Self { writer, written: 0, limit }
+        Self {
+            writer,
+            written: 0,
+            limit,
+        }
     }
 
     fn frame(&mut self, value: &Value) -> Result<(), PluginError> {
@@ -228,7 +232,12 @@ struct ProtocolSink<'a, W> {
 
 impl<'a, W: Write> ProtocolSink<'a, W> {
     fn new(input_id: &'a str, output: &'a mut ProtocolOutput<W>) -> Self {
-        Self { input_id, output, artifacts: 0, warnings: 0 }
+        Self {
+            input_id,
+            output,
+            artifacts: 0,
+            warnings: 0,
+        }
     }
 }
 

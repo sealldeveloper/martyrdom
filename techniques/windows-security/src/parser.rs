@@ -1,11 +1,28 @@
-use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
-use crate::{audit, credential, model::{Artifact, InputMessage, ParseConfig, ParseStats, PluginError, Warning, basename, source_name}, registry};
+use crate::{
+    audit, credential,
+    model::{
+        Artifact, InputMessage, ParseConfig, ParseStats, PluginError, Warning, basename,
+        source_name,
+    },
+    registry,
+};
 
 pub trait ArtifactSink {
     fn artifact(&mut self, artifact: Artifact) -> Result<(), PluginError>;
     fn warning(&mut self, warning: Warning) -> Result<(), PluginError>;
-    fn progress(&mut self, _completed: u64, _total: Option<u64>, _message: &str) -> Result<(), PluginError> { Ok(()) }
+    fn progress(
+        &mut self,
+        _completed: u64,
+        _total: Option<u64>,
+        _message: &str,
+    ) -> Result<(), PluginError> {
+        Ok(())
+    }
 }
 
 #[derive(Default)]
@@ -34,10 +51,16 @@ pub fn parse_input(
     check_cancelled(&cancelled)?;
     let metadata = std::fs::metadata(&input.staged_path)?;
     if !metadata.is_file() {
-        return Err(PluginError::UnsupportedInput(format!("{} is not a regular file", input.staged_path.display())));
+        return Err(PluginError::UnsupportedInput(format!(
+            "{} is not a regular file",
+            input.staged_path.display()
+        )));
     }
     if metadata.len() > config.max_input_bytes {
-        return Err(PluginError::InputTooLarge { actual: metadata.len(), limit: config.max_input_bytes });
+        return Err(PluginError::InputTooLarge {
+            actual: metadata.len(),
+            limit: config.max_input_bytes,
+        });
     }
 
     let name = basename(input);
@@ -58,7 +81,8 @@ pub fn parse_input(
     if stats.artifacts == 0 {
         emit_warning(
             "NO_SUPPORTED_SECURITY_RECORDS",
-            "input parsed successfully but contained no supported security configuration records".into(),
+            "input parsed successfully but contained no supported security configuration records"
+                .into(),
             &mut stats,
             sink,
         )?;
@@ -67,7 +91,11 @@ pub fn parse_input(
 }
 
 pub fn check_cancelled(cancelled: &AtomicBool) -> Result<(), PluginError> {
-    if cancelled.load(Ordering::Relaxed) { Err(PluginError::Cancelled) } else { Ok(()) }
+    if cancelled.load(Ordering::Relaxed) {
+        Err(PluginError::Cancelled)
+    } else {
+        Ok(())
+    }
 }
 
 pub fn emit_artifact(
@@ -83,7 +111,11 @@ pub fn emit_artifact(
     sink.artifact(artifact)?;
     stats.record_artifact(&kind);
     if stats.artifacts.is_multiple_of(config.progress_interval) {
-        sink.progress(stats.artifacts, None, "Parsing Windows security configuration")?;
+        sink.progress(
+            stats.artifacts,
+            None,
+            "Parsing Windows security configuration",
+        )?;
     }
     Ok(())
 }
@@ -94,7 +126,10 @@ pub fn emit_warning(
     stats: &mut ParseStats,
     sink: &mut dyn ArtifactSink,
 ) -> Result<(), PluginError> {
-    sink.warning(Warning { code: code.into(), message })?;
+    sink.warning(Warning {
+        code: code.into(),
+        message,
+    })?;
     stats.warnings += 1;
     Ok(())
 }

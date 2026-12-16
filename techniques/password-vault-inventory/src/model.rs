@@ -55,8 +55,8 @@ impl Default for ParseConfig {
 
 impl ParseConfig {
     pub fn from_json(value: &Value) -> Result<Self, PluginError> {
-        let parsed: Self = serde_json::from_value(value.clone())
-            .map_err(|_| PluginError::InvalidConfig)?;
+        let parsed: Self =
+            serde_json::from_value(value.clone()).map_err(|_| PluginError::InvalidConfig)?;
         parsed.validate()?;
         Ok(parsed)
     }
@@ -212,7 +212,9 @@ pub enum PluginError {
     InputChanged,
     #[error("invalid or contradictory input size metadata")]
     InvalidMetadata,
-    #[error("invalid configuration; maxReadBytes must be 152..=65536 and maxInputBytes must be 1..=17179869184")]
+    #[error(
+        "invalid configuration; maxReadBytes must be 152..=65536 and maxInputBytes must be 1..=17179869184"
+    )]
     InvalidConfig,
     #[error("logical input size exceeds the configured source limit")]
     InputLimit,

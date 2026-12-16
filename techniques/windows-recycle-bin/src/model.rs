@@ -83,16 +83,21 @@ impl ParseConfig {
             config.max_path_units = bounded_u64(value, 1, HARD_MAX_PATH_UNITS, "maxPathUnits")?;
         }
         if let Some(value) = value.get("maxOutputBytes") {
-            config.max_output_bytes = bounded_u64(value, 1024, HARD_MAX_OUTPUT_BYTES, "maxOutputBytes")?;
+            config.max_output_bytes =
+                bounded_u64(value, 1024, HARD_MAX_OUTPUT_BYTES, "maxOutputBytes")?;
         }
         Ok(config)
     }
 }
 
 fn bounded_u64(value: &Value, minimum: u64, maximum: u64, name: &str) -> Result<u64, PluginError> {
-    let value = value.as_u64().ok_or_else(|| PluginError::InvalidConfig(format!("{name} must be an integer")))?;
+    let value = value
+        .as_u64()
+        .ok_or_else(|| PluginError::InvalidConfig(format!("{name} must be an integer")))?;
     if !(minimum..=maximum).contains(&value) {
-        return Err(PluginError::InvalidConfig(format!("{name} must be between {minimum} and {maximum}")));
+        return Err(PluginError::InvalidConfig(format!(
+            "{name} must be between {minimum} and {maximum}"
+        )));
     }
     Ok(value)
 }
@@ -115,7 +120,10 @@ pub struct ParseStats {
 impl ParseStats {
     pub fn record(&mut self, artifact_type: &str) {
         self.artifacts += 1;
-        *self.artifact_types.entry(artifact_type.to_owned()).or_default() += 1;
+        *self
+            .artifact_types
+            .entry(artifact_type.to_owned())
+            .or_default() += 1;
     }
 }
 
@@ -162,7 +170,9 @@ impl PluginError {
 }
 
 pub fn source_name(input: &InputMessage) -> String {
-    input.metadata.get("source_path")
+    input
+        .metadata
+        .get("source_path")
         .or_else(|| input.metadata.get("sourcePath"))
         .and_then(Value::as_str)
         .map(ToOwned::to_owned)

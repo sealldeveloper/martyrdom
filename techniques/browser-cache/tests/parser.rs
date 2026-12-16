@@ -29,7 +29,8 @@ fn grouped_firefox_input() -> (tempfile::TempDir, InputMessage) {
     .unwrap();
     std::fs::copy(fixture("firefox-cache2-group/index"), &index_path).unwrap();
 
-    let source_root = "/Users/alice/AppData/Local/Mozilla/Firefox/Profiles/abc.default-release/cache2";
+    let source_root =
+        "/Users/alice/AppData/Local/Mozilla/Firefox/Profiles/abc.default-release/cache2";
     let index_size = std::fs::metadata(&index_path).unwrap().len();
     let entry_size = std::fs::metadata(&entry_path).unwrap().len();
     let mut metadata = Map::new();
@@ -39,7 +40,10 @@ fn grouped_firefox_input() -> (tempfile::TempDir, InputMessage) {
         Value::String(format!("{source_root}/index")),
     );
     metadata.insert("browser".into(), Value::String("Mozilla Firefox".into()));
-    metadata.insert("profile".into(), Value::String("abc.default-release".into()));
+    metadata.insert(
+        "profile".into(),
+        Value::String("abc.default-release".into()),
+    );
     metadata.insert(
         "profile_path".into(),
         Value::String(
@@ -68,7 +72,8 @@ fn grouped_firefox_input() -> (tempfile::TempDir, InputMessage) {
 }
 
 fn legacy_firefox_input_for_root(root: std::path::PathBuf) -> InputMessage {
-    let source_root = "/Users/Jimmy Wilson/AppData/Local/Mozilla/Firefox/Profiles/8pp14cbi.default/Cache";
+    let source_root =
+        "/Users/Jimmy Wilson/AppData/Local/Mozilla/Firefox/Profiles/8pp14cbi.default/Cache";
     let specifications = [
         ("map", "_CACHE_MAP_"),
         ("block", "_CACHE_001_"),
@@ -337,7 +342,12 @@ fn parses_grouped_firefox_cache2_index_and_entry_with_exact_provenance() {
     assert_eq!(artifact.provenance.related.len(), 2);
     assert_eq!(artifact.provenance.related[0].offset, Some(0));
     assert_eq!(artifact.provenance.related[1].offset, Some(20));
-    assert!(artifact.provenance.source.ends_with("/cache2/entries/120569FC2388153964098C0D9D0D8D8395E0C1E0"));
+    assert!(
+        artifact
+            .provenance
+            .source
+            .ends_with("/cache2/entries/120569FC2388153964098C0D9D0D8D8395E0C1E0")
+    );
     let output = serde_json::to_string(artifact).unwrap();
     assert!(!output.contains("FIREFOX_BODY_SECRET_SHOULD_NOT_LEAK"));
     assert!(!output.contains("COOKIE_SECRET_SHOULD_NOT_LEAK"));
@@ -388,7 +398,10 @@ fn timestamp_contract_preserves_raw_strings_and_conversion_semantics() {
         "response_date",
     ] {
         assert!(timestamps[semantic]["raw"].is_string(), "{semantic}");
-        assert!(timestamps[semantic]["sourceField"].is_string(), "{semantic}");
+        assert!(
+            timestamps[semantic]["sourceField"].is_string(),
+            "{semantic}"
+        );
         assert!(timestamps[semantic]["epoch"].is_string(), "{semantic}");
         assert!(timestamps[semantic]["unit"].is_string(), "{semantic}");
         assert!(timestamps[semantic]["precision"].is_string(), "{semantic}");
@@ -566,7 +579,12 @@ fn parses_grouped_legacy_firefox_cache_without_body_or_header_secrets() {
         artifact.attributes["timestamps"]["last_fetched"]["sourceField"],
         "nsDiskCacheEntry.mLastFetched"
     );
-    for semantic in ["last_fetched", "last_modified", "expiration", "response_date"] {
+    for semantic in [
+        "last_fetched",
+        "last_modified",
+        "expiration",
+        "response_date",
+    ] {
         assert!(
             artifact.attributes["timestamps"][semantic]["raw"].is_string(),
             "{semantic}"
@@ -613,11 +631,7 @@ fn legacy_firefox_group_rejects_undeclared_or_missing_members() {
 #[test]
 fn legacy_firefox_group_skips_unallocated_and_corrupt_entry_locations() {
     let (_temporary, input) = copied_legacy_firefox_input();
-    let block_path = input
-        .staged_path
-        .parent()
-        .unwrap()
-        .join("_CACHE_001_");
+    let block_path = input.staged_path.parent().unwrap().join("_CACHE_001_");
     let mut block = std::fs::read(&block_path).unwrap();
     block[0] = 0;
     std::fs::write(&block_path, block).unwrap();
@@ -630,7 +644,10 @@ fn legacy_firefox_group_skips_unallocated_and_corrupt_entry_locations() {
     )
     .unwrap();
     assert_eq!(stats.artifacts, 0);
-    assert_eq!(sink.warnings.last().unwrap().code, "PARTIAL_LEGACY_FIREFOX_CACHE");
+    assert_eq!(
+        sink.warnings.last().unwrap().code,
+        "PARTIAL_LEGACY_FIREFOX_CACHE"
+    );
 
     let (_temporary, input) = copied_legacy_firefox_input();
     let map_path = input.staged_path.clone();
@@ -649,11 +666,7 @@ fn legacy_firefox_group_skips_unallocated_and_corrupt_entry_locations() {
     assert!(sink.artifacts.is_empty());
 
     let (_temporary, input) = copied_legacy_firefox_input();
-    let block_path = input
-        .staged_path
-        .parent()
-        .unwrap()
-        .join("_CACHE_001_");
+    let block_path = input.staged_path.parent().unwrap().join("_CACHE_001_");
     let mut block = std::fs::read(&block_path).unwrap();
     block[4096 + 28..4096 + 32].copy_from_slice(&0x0001_0000_u32.to_be_bytes());
     std::fs::write(&block_path, block).unwrap();
@@ -672,11 +685,7 @@ fn legacy_firefox_group_skips_unallocated_and_corrupt_entry_locations() {
 #[test]
 fn legacy_firefox_group_marks_invalid_payload_relationship_without_reading_body() {
     let (_temporary, input) = copied_legacy_firefox_input();
-    let block_path = input
-        .staged_path
-        .parent()
-        .unwrap()
-        .join("_CACHE_001_");
+    let block_path = input.staged_path.parent().unwrap().join("_CACHE_001_");
     let mut block = std::fs::read(&block_path).unwrap();
     block[4096 + 24..4096 + 28].copy_from_slice(&43_u32.to_be_bytes());
     std::fs::write(&block_path, block).unwrap();
@@ -689,7 +698,10 @@ fn legacy_firefox_group_marks_invalid_payload_relationship_without_reading_body(
     )
     .unwrap();
     assert_eq!(stats.artifacts, 1);
-    assert_eq!(sink.artifacts[0].attributes["data_relationship_valid"], false);
+    assert_eq!(
+        sink.artifacts[0].attributes["data_relationship_valid"],
+        false
+    );
     assert_eq!(sink.artifacts[0].attributes["response_body_present"], false);
     assert!(
         sink.warnings
@@ -703,11 +715,7 @@ fn legacy_firefox_group_marks_invalid_payload_relationship_without_reading_body(
 #[test]
 fn legacy_firefox_group_marks_advisory_metadata_location_copy_mismatch() {
     let (_temporary, input) = copied_legacy_firefox_input();
-    let block_path = input
-        .staged_path
-        .parent()
-        .unwrap()
-        .join("_CACHE_001_");
+    let block_path = input.staged_path.parent().unwrap().join("_CACHE_001_");
     let mut block = std::fs::read(&block_path).unwrap();
     block[4096 + 4..4096 + 8].copy_from_slice(&0x9100_0030_u32.to_be_bytes());
     std::fs::write(&block_path, block).unwrap();

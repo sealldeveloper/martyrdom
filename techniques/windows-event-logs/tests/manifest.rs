@@ -9,11 +9,21 @@ fn manifest_has_stable_protocol_identity_selectors_and_outputs() {
     assert_eq!(manifest["mode"], "file");
 
     let selectors = manifest["selectors"].as_array().unwrap();
-    assert!(selectors.iter().all(|selector| selector["extension"] == "evtx"));
-    assert!(selectors.iter().all(|selector| selector["caseSensitive"] == false));
-    assert!(selectors.iter().any(|selector| {
-        selector["pathContains"] == "/Windows/System32/winevt/Logs/"
-    }));
+    assert!(
+        selectors
+            .iter()
+            .all(|selector| selector["extension"] == "evtx")
+    );
+    assert!(
+        selectors
+            .iter()
+            .all(|selector| selector["caseSensitive"] == false)
+    );
+    assert!(
+        selectors
+            .iter()
+            .any(|selector| { selector["pathContains"] == "/Windows/System32/winevt/Logs/" })
+    );
     assert!(selectors.iter().any(|selector| {
         selector["sourceRootOnly"] == true && selector["sourceRootMaxDepth"] == 2
     }));

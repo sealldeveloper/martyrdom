@@ -3,7 +3,9 @@ use std::sync::atomic::AtomicBool;
 use serde_json::{Map, Value};
 
 use crate::{
-    model::{Artifact, InputMessage, ParseConfig, ParseStats, PluginError, provenance, source_name},
+    model::{
+        Artifact, InputMessage, ParseConfig, ParseStats, PluginError, provenance, source_name,
+    },
     parser::{ArtifactSink, check_cancelled, emit_artifact},
 };
 
@@ -51,8 +53,14 @@ pub fn parse_credential_metadata_file(
 
     let mut attributes = Map::new();
     attributes.insert("protection_kind".into(), Value::String(kind.into()));
-    attributes.insert(identifier_kind.into(), Value::String(truncate(file_name, config.max_text_bytes)));
-    attributes.insert("source_path".into(), Value::String(truncate(&source, config.max_text_bytes)));
+    attributes.insert(
+        identifier_kind.into(),
+        Value::String(truncate(file_name, config.max_text_bytes)),
+    );
+    attributes.insert(
+        "source_path".into(),
+        Value::String(truncate(&source, config.max_text_bytes)),
+    );
     attributes.insert("file_size_raw".into(), Value::String(size.to_string()));
     attributes.insert("content_read".into(), Value::Bool(false));
     attributes.insert("secret_material_emitted".into(), Value::Bool(false));
@@ -86,15 +94,24 @@ pub fn parse_credential_metadata_file(
 
 fn sid_from_protect_path(path: &str) -> Option<String> {
     let components = path.split('/').collect::<Vec<_>>();
-    let protect = components.iter().position(|part| part.eq_ignore_ascii_case("Protect"))?;
+    let protect = components
+        .iter()
+        .position(|part| part.eq_ignore_ascii_case("Protect"))?;
     let candidate = *components.get(protect + 1)?;
-    candidate.to_ascii_uppercase().starts_with("S-1-").then(|| candidate.to_owned())
+    candidate
+        .to_ascii_uppercase()
+        .starts_with("S-1-")
+        .then(|| candidate.to_owned())
 }
 
 fn truncate(value: &str, max: usize) -> String {
-    if value.len() <= max { return value.to_owned(); }
+    if value.len() <= max {
+        return value.to_owned();
+    }
     let mut end = max;
-    while !value.is_char_boundary(end) { end -= 1; }
+    while !value.is_char_boundary(end) {
+        end -= 1;
+    }
     value[..end].to_owned()
 }
 

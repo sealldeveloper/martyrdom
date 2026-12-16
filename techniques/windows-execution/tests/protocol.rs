@@ -51,8 +51,14 @@ fn protocol_emits_declared_scheduled_task_type() {
         .find(|frame| frame["type"] == "artifact")
         .unwrap();
     assert_eq!(artifact["artifact"]["type"], "os.scheduled_task");
-    assert_eq!(artifact["artifact"]["attributes"]["semantic_type"], "os.scheduled_task");
-    assert_eq!(artifact["artifact"]["provenance"]["sourceObjectId"], "object-7");
+    assert_eq!(
+        artifact["artifact"]["attributes"]["semantic_type"],
+        "os.scheduled_task"
+    );
+    assert_eq!(
+        artifact["artifact"]["provenance"]["sourceObjectId"],
+        "object-7"
+    );
     assert!(frames.iter().any(|frame| frame["type"] == "progress"));
     assert_eq!(frames.last().unwrap()["type"], "complete");
 }
@@ -71,7 +77,9 @@ fn invalid_config_and_cancel_are_structured() {
         json!({"type":"input","input_id":"task","staged_path":fixture("scheduled-task.xml"),"metadata":{"basename":"Updater","source_path":"C:/Windows/System32/Tasks/Updater"}}),
         json!({"type":"finish"}),
     ]);
-    assert!(cancelled.iter().any(|frame| {
-        frame["type"] == "error" && frame["code"] == "CANCELLED"
-    }));
+    assert!(
+        cancelled
+            .iter()
+            .any(|frame| { frame["type"] == "error" && frame["code"] == "CANCELLED" })
+    );
 }

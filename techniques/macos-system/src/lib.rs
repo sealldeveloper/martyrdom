@@ -7,8 +7,8 @@
 
 mod application_trace;
 mod developer;
-mod mac_library;
 mod dock;
+mod mac_library;
 mod model;
 mod parser;
 mod plist_parser;

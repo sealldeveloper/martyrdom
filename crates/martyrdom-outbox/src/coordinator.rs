@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use crate::{
-    AnalyticsBatch, AnalyticsReceipt, AnalyticsStore, Checkpoint, CommitResult, ControlStore, CrashPoint,
-    OutboxError, Result, RunConsistency, RunRecoveryState,
+    AnalyticsBatch, AnalyticsReceipt, AnalyticsStore, Checkpoint, CommitResult, ControlStore,
+    CrashPoint, OutboxError, Result, RunConsistency, RunRecoveryState,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -80,8 +80,16 @@ impl CommitCoordinator {
                 applied: 0,
                 duplicates: 0,
                 checkpoint: self.control.checkpoint(run_id)?,
-                caught_up: self.analytics.latest_receipt(run_id)?.map(|receipt| receipt.id.sequence).unwrap_or(0)
-                    <= self.control.checkpoint(run_id)?.map(|checkpoint| checkpoint.last_sequence).unwrap_or(0),
+                caught_up: self
+                    .analytics
+                    .latest_receipt(run_id)?
+                    .map(|receipt| receipt.id.sequence)
+                    .unwrap_or(0)
+                    <= self
+                        .control
+                        .checkpoint(run_id)?
+                        .map(|checkpoint| checkpoint.last_sequence)
+                        .unwrap_or(0),
             });
         }
         let before = self.control.checkpoint(run_id)?;
@@ -110,9 +118,15 @@ impl CommitCoordinator {
             expected = expected.saturating_add(1);
         }
         let checkpoint = self.control.checkpoint(run_id)?;
-        let control_sequence = checkpoint.as_ref().map(|item| item.last_sequence).unwrap_or(0);
-        let analytics_sequence = self.analytics.latest_receipt(run_id)?
-            .map(|item| item.id.sequence).unwrap_or(0);
+        let control_sequence = checkpoint
+            .as_ref()
+            .map(|item| item.last_sequence)
+            .unwrap_or(0);
+        let analytics_sequence = self
+            .analytics
+            .latest_receipt(run_id)?
+            .map(|item| item.id.sequence)
+            .unwrap_or(0);
         Ok(ReconcileReport {
             inspected: receipts.len(),
             applied,

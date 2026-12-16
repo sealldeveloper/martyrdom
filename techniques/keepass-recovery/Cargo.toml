@@ -1,0 +1,28 @@
+[package]
+name = "martyrdom-keepass-recovery"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Bounded authenticated offline KeePass KDBX recovery"
+publish = false
+
+[lib]
+name = "martyrdom_keepass_recovery"
+path = "src/lib.rs"
+
+[[bin]]
+name = "martyrdom-keepass-recovery"
+path = "src/main.rs"
+
+[dependencies]
+keepass = "=0.18.7"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+zeroize = { version = "1", features = ["serde"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

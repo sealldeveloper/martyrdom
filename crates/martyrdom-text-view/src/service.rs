@@ -3,9 +3,9 @@ use std::sync::Arc;
 use regex::RegexBuilder;
 
 use crate::{
-    CancellationToken, IndexedTextStore, MAX_SNIPPET_BYTES, Result, SEARCH_CHUNK_BYTES,
-    TextChunk, TextHighlight, TextHighlightKind, TextMetadata, TextOffset, TextPage,
-    TextPageRequest, TextRange, TextSearchRequest, TextSearchResult, TextSnippet, TextViewError,
+    CancellationToken, IndexedTextStore, MAX_SNIPPET_BYTES, Result, SEARCH_CHUNK_BYTES, TextChunk,
+    TextHighlight, TextHighlightKind, TextMetadata, TextOffset, TextPage, TextPageRequest,
+    TextRange, TextSearchRequest, TextSearchResult, TextSnippet, TextViewError,
 };
 
 pub struct TextViewService<S: IndexedTextStore + ?Sized> {
@@ -42,11 +42,9 @@ impl<S: IndexedTextStore + ?Sized> TextViewService<S> {
             .ok_or(TextViewError::NotFound)?;
         cancel.check()?;
         validate_chunk(&chunk, &metadata, limit)?;
-        let highlights = self.store.highlights(
-            &request.locator,
-            chunk.start_offset.0,
-            chunk.end_offset.0,
-        )?;
+        let highlights =
+            self.store
+                .highlights(&request.locator, chunk.start_offset.0, chunk.end_offset.0)?;
         for highlight in &highlights {
             highlight.range.validate()?;
             if !highlight
@@ -101,12 +99,13 @@ impl<S: IndexedTextStore + ?Sized> TextViewService<S> {
             .case_insensitive(!request.case_sensitive)
             .unicode(true)
             .build()
-            .map_err(|error| TextViewError::InvalidInput(format!("invalid search query: {error}")))?;
+            .map_err(|error| {
+                TextViewError::InvalidInput(format!("invalid search query: {error}"))
+            })?;
 
         let start = request.after_offset.0;
-        let scan_end = total.min(
-            start.saturating_add(u64::try_from(scan_limit).unwrap_or(u64::MAX)),
-        );
+        let scan_end =
+            total.min(start.saturating_add(u64::try_from(scan_limit).unwrap_or(u64::MAX)));
         let mut cursor = start;
         let mut carry = String::new();
 
@@ -138,8 +137,8 @@ impl<S: IndexedTextStore + ?Sized> TextViewService<S> {
                 cancel.check()?;
                 let absolute_start = combined_start
                     .saturating_add(u64::try_from(matched.start()).unwrap_or(u64::MAX));
-                let absolute_end = combined_start
-                    .saturating_add(u64::try_from(matched.end()).unwrap_or(u64::MAX));
+                let absolute_end =
+                    combined_start.saturating_add(u64::try_from(matched.end()).unwrap_or(u64::MAX));
                 if absolute_start < start || absolute_end > scan_end {
                     continue;
                 }
@@ -166,7 +165,11 @@ impl<S: IndexedTextStore + ?Sized> TextViewService<S> {
             }
 
             cursor = chunk.end_offset.0;
-            let overlap = request.query.len().saturating_mul(4).clamp(16, SEARCH_CHUNK_BYTES);
+            let overlap = request
+                .query
+                .len()
+                .saturating_mul(4)
+                .clamp(16, SEARCH_CHUNK_BYTES);
             carry = utf8_tail(&combined, overlap).to_owned();
         }
 
@@ -180,7 +183,10 @@ impl<S: IndexedTextStore + ?Sized> TextViewService<S> {
     }
 
     fn metadata(&self, locator: &crate::TextLocator) -> Result<TextMetadata> {
-        let metadata = self.store.metadata(locator)?.ok_or(TextViewError::NotFound)?;
+        let metadata = self
+            .store
+            .metadata(locator)?
+            .ok_or(TextViewError::NotFound)?;
         if &metadata.locator != locator {
             return Err(TextViewError::Invariant(
                 "store returned metadata for a different locator".into(),

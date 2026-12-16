@@ -252,7 +252,13 @@ async fn export(app: axum::Router, case_id: &str) -> (axum::http::HeaderMap, Vec
             .ends_with(".martyrdom-case\"")
     );
     let headers = response.headers().clone();
-    let bytes = response.into_body().collect().await.unwrap().to_bytes().to_vec();
+    let bytes = response
+        .into_body()
+        .collect()
+        .await
+        .unwrap()
+        .to_bytes()
+        .to_vec();
     (headers, bytes)
 }
 
@@ -298,7 +304,10 @@ async fn portable_case_round_trips_twice_without_host_paths_and_keeps_artifact_e
         "ELECTRON-APP-SENTINEL",
         "ELECTRON-FUTURE-SENTINEL",
     ] {
-        assert!(!encoded.contains(sentinel), "portable export leaked {sentinel}");
+        assert!(
+            !encoded.contains(sentinel),
+            "portable export leaked {sentinel}"
+        );
     }
     assert!(encoded.contains("[REDACTED]"));
 
@@ -307,11 +316,13 @@ async fn portable_case_round_trips_twice_without_host_paths_and_keeps_artifact_e
     assert_eq!(package.payload.summary.file_count, 1);
     assert_eq!(package.payload.summary.artifact_count, 5);
     assert_eq!(package.payload.provenance.secret_artifact_count, 5);
-    assert!(package
-        .payload
-        .artifacts
-        .iter()
-        .all(|artifact| artifact.secret_fields_redacted));
+    assert!(
+        package
+            .payload
+            .artifacts
+            .iter()
+            .all(|artifact| artifact.secret_fields_redacted)
+    );
 
     let (status, first) = import(app.clone(), bytes.clone()).await;
     assert_eq!(status, StatusCode::CREATED, "{first}");
@@ -366,10 +377,7 @@ async fn portable_case_round_trips_twice_without_host_paths_and_keeps_artifact_e
         .find(|artifact| artifact.artifact_type == "web.cookie")
         .unwrap();
     assert_eq!(imported_cookie.value, "[REDACTED]");
-    assert_eq!(
-        imported_cookie.details["attributes"]["value"],
-        "[REDACTED]"
-    );
+    assert_eq!(imported_cookie.details["attributes"]["value"], "[REDACTED]");
     assert!(imported_artifacts.items.iter().all(|artifact| {
         artifact.file_id.as_deref() == Some(imported_files.items[0].id.as_str())
     }));
@@ -486,16 +494,39 @@ async fn portable_import_preserves_ordered_per_source_receipts_and_watermarks() 
     assert_eq!(
         receipts,
         vec![
-            (before as i64 + 1, source_id("Browser evidence"), "files".into(), 0, 1),
-            (before as i64 + 2, source_id("Browser evidence"), "artifacts".into(), 0, 4),
-            (before as i64 + 3, source_id("Second evidence"), "files".into(), 0, 2),
+            (
+                before as i64 + 1,
+                source_id("Browser evidence"),
+                "files".into(),
+                0,
+                1
+            ),
+            (
+                before as i64 + 2,
+                source_id("Browser evidence"),
+                "artifacts".into(),
+                0,
+                4
+            ),
+            (
+                before as i64 + 3,
+                source_id("Second evidence"),
+                "files".into(),
+                0,
+                2
+            ),
         ]
     );
-    assert!(imported_sources.iter().any(|source| source.name == "Empty evidence"));
+    assert!(
+        imported_sources
+            .iter()
+            .any(|source| source.name == "Empty evidence")
+    );
 }
 
 #[tokio::test]
-async fn portable_import_validates_deep_parent_chains_and_rejects_cycles_and_cross_source_parents() {
+async fn portable_import_validates_deep_parent_chains_and_rejects_cycles_and_cross_source_parents()
+{
     let (_temp, state, case_id) = fixture_state();
     let app = router(state.clone());
     let (_, bytes) = export(app.clone(), &case_id).await;
@@ -532,7 +563,12 @@ async fn portable_import_validates_deep_parent_chains_and_rejects_cycles_and_cro
     cycle.integrity.payload_sha256 = payload_digest(&cycle.payload).unwrap();
     let (status, body) = import(app.clone(), serde_json::to_vec(&cycle).unwrap()).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert!(body["error"].as_str().unwrap().contains("hierarchy contains a cycle"));
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("hierarchy contains a cycle")
+    );
 
     let mut crossing = package;
     let mut extra_source = crossing.payload.sources[0].clone();
@@ -547,7 +583,12 @@ async fn portable_import_validates_deep_parent_chains_and_rejects_cycles_and_cro
     crossing.integrity.payload_sha256 = payload_digest(&crossing.payload).unwrap();
     let (status, body) = import(app, serde_json::to_vec(&crossing).unwrap()).await;
     assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{body}");
-    assert!(body["error"].as_str().unwrap().contains("parent crosses sources"));
+    assert!(
+        body["error"]
+            .as_str()
+            .unwrap()
+            .contains("parent crosses sources")
+    );
 }
 
 #[tokio::test]

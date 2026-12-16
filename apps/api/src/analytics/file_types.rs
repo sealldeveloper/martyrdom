@@ -4,14 +4,29 @@ use crate::native::FileTypeGroup;
 
 // Ordered, full-match RE2 patterns on normalized detected MIME, not filenames.
 const CATEGORIES: &[(&str, &str)] = &[
-    ("Documents", r"text/.*|application/(pdf|rtf|postscript|epub\+zip|msword|vnd\.(ms-(word|excel|powerpoint).*|openxmlformats-officedocument\..*|oasis\.opendocument\..*))"),
+    (
+        "Documents",
+        r"text/.*|application/(pdf|rtf|postscript|epub\+zip|msword|vnd\.(ms-(word|excel|powerpoint).*|openxmlformats-officedocument\..*|oasis\.opendocument\..*))",
+    ),
     ("Videos", "video/.*"),
     ("Images", "image/.*"),
     ("Audio", "audio/.*"),
-    ("Archives", r"application/(x-)?(zip|zip-compressed|gzip|tar|compressed-tar|bzip2?|xz|zstd|7z-compressed|rar|rar-compressed|vnd\.rar|lzma|lz4|compress|cpio|java-archive|archive|cab|vnd\.ms-cab-compressed)"),
-    ("Executables", r"application/(x-(dosexec|executable|elf|pie-executable|sharedlib|mach-binary|msdownload)|vnd\.microsoft\.portable-executable|wasm)"),
-    ("Databases", r"application/(x-sqlite3?|vnd\.sqlite3|sqlite3?|x-msaccess)"),
-    ("Fonts", r"font/.*|application/(x-font-.*|font-.*|vnd\.ms-fontobject)"),
+    (
+        "Archives",
+        r"application/(x-)?(zip|zip-compressed|gzip|tar|compressed-tar|bzip2?|xz|zstd|7z-compressed|rar|rar-compressed|vnd\.rar|lzma|lz4|compress|cpio|java-archive|archive|cab|vnd\.ms-cab-compressed)",
+    ),
+    (
+        "Executables",
+        r"application/(x-(dosexec|executable|elf|pie-executable|sharedlib|mach-binary|msdownload)|vnd\.microsoft\.portable-executable|wasm)",
+    ),
+    (
+        "Databases",
+        r"application/(x-sqlite3?|vnd\.sqlite3|sqlite3?|x-msaccess)",
+    ),
+    (
+        "Fonts",
+        r"font/.*|application/(x-font-.*|font-.*|vnd\.ms-fontobject)",
+    ),
     ("Models", "model/.*"),
     ("Messages", "message/.*|application/(mbox|vnd.ms-outlook)"),
 ];
@@ -38,7 +53,9 @@ pub(super) fn classification(mime: &str) -> String {
         "CASE WHEN {mime} IS NULL OR length({mime}) > 255 OR NOT regexp_full_match({mime}, '[a-z0-9!#$&^_.+-]+/[a-z0-9!#$&^_.+-]+') THEN NULL "
     );
     for (name, pattern) in CATEGORIES {
-        sql.push_str(&format!("WHEN regexp_full_match({mime}, '{pattern}') THEN '{name}' "));
+        sql.push_str(&format!(
+            "WHEN regexp_full_match({mime}, '{pattern}') THEN '{name}' "
+        ));
     }
     format!("{sql}ELSE '{OTHER}' END")
 }
@@ -59,15 +76,19 @@ pub(super) fn load(
          ) AS observed ORDER BY mime",
         classification("mime")
     ))?;
-    let mut groups: Vec<_> = categories().map(|label| FileTypeGroup {
-        label,
-        filter: format!("type:{label}"),
-        count: 0,
-        types: Vec::new(),
-    }).collect();
+    let mut groups: Vec<_> = categories()
+        .map(|label| FileTypeGroup {
+            label,
+            filter: format!("type:{label}"),
+            count: 0,
+            types: Vec::new(),
+        })
+        .collect();
     let mut rows = stmt.query(params![case, source, source])?;
     while let Some(row) = rows.next()? {
-        let Some(label) = row.get::<_, Option<String>>(0)? else { continue };
+        let Some(label) = row.get::<_, Option<String>>(0)? else {
+            continue;
+        };
         if let Some(group) = groups.iter_mut().find(|g| g.label == label) {
             let count = row.get::<_, i64>(2)? as u64;
             group.count += count;

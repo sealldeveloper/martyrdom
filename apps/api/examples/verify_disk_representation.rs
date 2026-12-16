@@ -14,7 +14,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("expected DATA_DIR CASE_ID SOURCE_ID".into());
     };
     let data = Path::new(data);
-    let db = Connection::open_with_flags(data.join("control.sqlite"), OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+    let db = Connection::open_with_flags(
+        data.join("control.sqlite"),
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
     let record = db.query_row(
         "SELECT id,case_id,name,path,canonical_path,kind,status,file_count,artifact_count,technique_ids_json,error,created_at,updated_at
          FROM data_sources WHERE case_id=? AND id=? AND kind='disk-image' AND status='ready'",
@@ -30,6 +33,10 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }),
     )?;
     let spec = image_representation::resolve(data, &record)?;
-    println!("Resolved {} ({} bytes in primary image)", spec.format, spec.primary.metadata()?.len());
+    println!(
+        "Resolved {} ({} bytes in primary image)",
+        spec.format,
+        spec.primary.metadata()?.len()
+    );
     Ok(())
 }

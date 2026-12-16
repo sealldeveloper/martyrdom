@@ -1,0 +1,19 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "$id":"https://martyrdom.local/schemas/firefox-credential-audit-config.v1.json",
+  "title":"Firefox credential audit start config",
+  "type":"object",
+  "additionalProperties":false,
+  "properties":{
+    "maxInputBytes":{"type":"integer","minimum":1,"maximum":536870912},
+    "maxJsonBytes":{"type":"integer","minimum":1,"maximum":67108864},
+    "maxLoginEntries":{"type":"integer","minimum":1,"maximum":1000000},
+    "maxEncryptedFieldBytes":{"type":"integer","minimum":1,"maximum":1048576},
+    "maxKdfIterations":{"type":"integer","minimum":1,"maximum":10000000},
+    "maxKdfWork":{"type":"integer","minimum":1,"maximum":100000000},
+    "candidatePrimaryPasswords":{
+      "type":"array","maxItems":4096,
+      "items":{"type":"string","maxLength":1024,"pattern":"^[^\\u0000]*$"}
+    }
+  }
+}

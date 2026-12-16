@@ -6,7 +6,9 @@ use martyrdom_windows_defender::{
 use serde_json::{Map, json};
 
 fn fixture(name: &str) -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures").join(name)
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("fixtures")
+        .join(name)
 }
 
 fn input(name: &str) -> InputMessage {
@@ -80,15 +82,24 @@ fn parses_detection_block_without_decrypting_or_inventing_fields() {
         .unwrap();
     assert_eq!(finding.attributes["threatName"], "Trojan:Win32/Fixture.A");
     assert_eq!(finding.attributes["fields"]["action"], "Quarantine");
-    assert_eq!(finding.attributes["fields"]["resource"], "file:_C:\\Users\\Fixture\\Downloads\\sample.exe");
-    assert_eq!(finding.timestamp.as_deref(), Some("2025-01-02T03:08:00.000Z"));
+    assert_eq!(
+        finding.attributes["fields"]["resource"],
+        "file:_C:\\Users\\Fixture\\Downloads\\sample.exe"
+    );
+    assert_eq!(
+        finding.timestamp.as_deref(),
+        Some("2025-01-02T03:08:00.000Z")
+    );
     assert_eq!(finding.attributes["networkAccessed"], false);
 }
 
 #[test]
 fn rejects_generic_or_wrong_path_logs_and_honors_bounds_and_cancellation() {
     let mut wrong = input("MPLog-20250102-030405.log");
-    wrong.metadata.insert("source_path".into(), json!("C:/Temp/MPLog-20250102-030405.log"));
+    wrong.metadata.insert(
+        "source_path".into(),
+        json!("C:/Temp/MPLog-20250102-030405.log"),
+    );
     let mut sink = CollectingSink::default();
     assert!(matches!(
         parse_input(
@@ -145,7 +156,12 @@ fn real_sample_is_supported_read_only_and_has_no_false_threat_stats() {
     assert!(stats.artifacts > 0);
     assert!(!sink.artifacts.iter().any(|artifact| {
         artifact.artifact_type == "analysis.malware_finding"
-            && artifact.attributes["message"].as_str().is_some_and(|message| message.contains("Threat:0,0,0"))
+            && artifact.attributes["message"]
+                .as_str()
+                .is_some_and(|message| message.contains("Threat:0,0,0"))
     }));
-    assert_eq!(before, std::fs::metadata(&path).unwrap().modified().unwrap());
+    assert_eq!(
+        before,
+        std::fs::metadata(&path).unwrap().modified().unwrap()
+    );
 }

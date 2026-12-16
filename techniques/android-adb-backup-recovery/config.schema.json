@@ -1,0 +1,16 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "$id":"https://martyrdom.invalid/schemas/android-adb-backup-recovery-config.json",
+  "title":"Android ADB backup recovery configuration",
+  "type":"object",
+  "additionalProperties":false,
+  "required":["outputDirectory"],
+  "properties":{
+    "password":{"type":"string","minLength":1,"maxLength":1024},
+    "outputDirectory":{"type":"string","minLength":1},
+    "outputName":{"type":"string","minLength":1,"maxLength":255},
+    "maxInputBytes":{"type":"integer","minimum":8,"maximum":68719476736,"default":4294967296},
+    "maxOutputBytes":{"type":"integer","minimum":512,"maximum":68719476736,"default":8589934592},
+    "maxPbkdfRounds":{"type":"integer","minimum":1,"maximum":10000000,"default":1000000}
+  }
+}

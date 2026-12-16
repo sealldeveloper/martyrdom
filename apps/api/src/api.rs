@@ -37,7 +37,8 @@ use crate::{
     commands::{
         PortableImportResult, artifact_facets_command, cancel_analysis_job_command,
         create_source_command, export_portable_case_command, import_portable_case_command,
-        retry_analysis_job_command, start_analysis_command, update_case_command,
+        probe_bitlocker_source_command, retry_analysis_job_command, start_analysis_command,
+        update_case_command,
     },
     content::{ContentOutcome, ContentRequest, ContentSlice, read_content},
     control::now,
@@ -47,11 +48,12 @@ use crate::{
     models::{
         AnalysisJobActionResponse, AnalysisPlanRecord, AnalysisProgressAggregate,
         AnalysisProgressItem, AnalysisProgressSnapshot, AnalysisRunResponse,
-        ArtifactFacetsResponse, ArtifactQuery, ArtifactSecretReveal, AuditEventRecord, BrowseEntry, BrowseQuery,
-        BrowseResponse, CaseRecord, CreateAnalysisRun, CreateCase, CreateDataSource,
-        DataSourceRecord, FileHierarchyQuery, FileQuery, FileTypeFacetItem, FileTypeFacetsResponse,
-        FileTypeQueryLink, HealthResponse, JobRecord, ModuleRunRecord, ProgressCounts,
-        ProgressValue, TechniquesResponse, UpdateCase, WebArtifactTree,
+        ArtifactFacetsResponse, ArtifactQuery, ArtifactSecretReveal, AuditEventRecord,
+        BitlockerProbeResponse, BrowseEntry, BrowseQuery, BrowseResponse, CaseRecord,
+        CreateAnalysisRun, CreateCase, CreateDataSource, DataSourceRecord, FileHierarchyQuery,
+        FileQuery, FileTypeFacetItem, FileTypeFacetsResponse, FileTypeQueryLink, HealthResponse,
+        JobRecord, ModuleRunRecord, ProbeBitlockerSource, ProgressCounts, ProgressValue,
+        TechniquesResponse, UpdateCase, WebArtifactTree,
     },
     portability::{MAX_PACKAGE_BYTES, PACKAGE_MEDIA_TYPE},
     registry::map_registry_error,
@@ -132,6 +134,10 @@ pub fn router(state: AppState) -> Router {
         .route("/health", get(health))
         .route("/filesystem/browse", get(browse_filesystem))
         .route("/techniques", get(list_techniques))
+        .route(
+            "/data-sources/bitlocker/probe",
+            post(probe_bitlocker_source),
+        )
         .route("/cases", get(list_cases).post(create_case))
         .route(
             "/cases/import",
@@ -337,6 +343,15 @@ async fn delete_case(
             "deletion accepts no request body".into(),
         ));
     }
+    let source_ids = {
+        let control = state.control.clone();
+        let case_id = case.clone();
+        blocking(move || control.list_sources(&case_id))
+            .await?
+            .into_iter()
+            .map(|source| source.id)
+            .collect::<Vec<_>>()
+    };
     state
         .deletion
         .clone()
@@ -345,6 +360,9 @@ async fn delete_case(
             state.events.clone(),
         )
         .await?;
+    for source_id in source_ids {
+        crate::bitlocker::remove_lease(&source_id);
+    }
     Ok(StatusCode::NO_CONTENT)
 }
 async fn delete_source(
@@ -361,10 +379,11 @@ async fn delete_source(
         .deletion
         .clone()
         .delete(
-            crate::deletion::DeleteScope::source(case, source),
+            crate::deletion::DeleteScope::source(case, source.clone()),
             state.events.clone(),
         )
         .await?;
+    crate::bitlocker::remove_lease(&source);
     Ok(StatusCode::NO_CONTENT)
 }
 
@@ -511,6 +530,15 @@ async fn create_case(
         tracing::warn!(case_id = %record.id, error = %error, "case was created but its live notice could not be journaled");
     }
     Ok((StatusCode::CREATED, Json(record)))
+}
+
+async fn probe_bitlocker_source(
+    State(state): State<AppState>,
+    Json(input): Json<ProbeBitlockerSource>,
+) -> AppResult<Json<BitlockerProbeResponse>> {
+    Ok(Json(
+        blocking(move || probe_bitlocker_source_command(&state, input)).await?,
+    ))
 }
 
 async fn list_sources(
@@ -1599,12 +1627,7 @@ async fn reveal_artifact_secret(
     validate_source_filter(&state, &case_id, Some(&source_id)).await?;
     let analytics = state.analytics.clone();
     let reveal: ArtifactSecretReveal = blocking(move || {
-        analytics.reveal_artifact_secret(
-            &case_id,
-            &source_id,
-            &artifact_id,
-            &request.field_path,
-        )
+        analytics.reveal_artifact_secret(&case_id, &source_id, &artifact_id, &request.field_path)
     })
     .await?
     .ok_or_else(|| AppError::NotFound("artifact".into()))?;

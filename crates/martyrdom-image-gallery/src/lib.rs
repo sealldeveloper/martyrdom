@@ -130,11 +130,17 @@ pub struct ImageRecord {
 
 impl ImageRecord {
     pub fn validate(&self) -> Result<(), GalleryError> {
-        if self.id.is_empty() || self.case_id.is_empty() || self.data_source_id.is_empty() || self.file_id.is_empty() {
+        if self.id.is_empty()
+            || self.case_id.is_empty()
+            || self.data_source_id.is_empty()
+            || self.file_id.is_empty()
+        {
             return Err(GalleryError::InvalidRecord("IDs must not be empty"));
         }
         if self.name.len() > 4_096 || self.path.len() > 16_384 || self.mime_type.len() > 255 {
-            return Err(GalleryError::InvalidRecord("text field exceeds index bounds"));
+            return Err(GalleryError::InvalidRecord(
+                "text field exceeds index bounds",
+            ));
         }
         if let Some(gps) = &self.gps
             && (!gps.latitude.is_finite()
@@ -147,9 +153,16 @@ impl ImageRecord {
         if let Some(digest) = &self.sha256
             && (digest.len() != 64 || !digest.bytes().all(|byte| byte.is_ascii_hexdigit()))
         {
-            return Err(GalleryError::InvalidRecord("SHA-256 must be 64 hexadecimal characters"));
+            return Err(GalleryError::InvalidRecord(
+                "SHA-256 must be 64 hexadecimal characters",
+            ));
         }
-        if self.tags.len() > 128 || self.tags.iter().any(|tag| tag.is_empty() || tag.len() > MAX_TAG_BYTES) {
+        if self.tags.len() > 128
+            || self
+                .tags
+                .iter()
+                .any(|tag| tag.is_empty() || tag.len() > MAX_TAG_BYTES)
+        {
             return Err(GalleryError::InvalidRecord("tag bounds exceeded"));
         }
         Ok(())
@@ -356,7 +369,8 @@ impl ImageGalleryIndex {
             .values()
             .filter(|record| matches_filter(record, &request.query.filter, &duplicate_counts))
             .collect();
-        matches.sort_by(|left, right| compare_records(left, right, &request.query, &duplicate_counts));
+        matches
+            .sort_by(|left, right| compare_records(left, right, &request.query, &duplicate_counts));
         let total = matches.len();
         let items = matches
             .iter()
@@ -366,11 +380,13 @@ impl ImageGalleryIndex {
             .collect();
         let next_offset = offset.saturating_add(limit);
         let next_cursor = (next_offset < total)
-            .then(|| encode_cursor(&CursorEnvelope {
-                watermark: self.watermark,
-                query_fingerprint: fingerprint,
-                offset: next_offset,
-            }))
+            .then(|| {
+                encode_cursor(&CursorEnvelope {
+                    watermark: self.watermark,
+                    query_fingerprint: fingerprint,
+                    offset: next_offset,
+                })
+            })
             .transpose()?;
         Ok(GalleryPage {
             items,
@@ -429,13 +445,18 @@ pub struct ThumbnailSpec<'a> {
 }
 
 /// Returns a content-addressed cache identity without exposing an evidence path.
-pub fn thumbnail_cache_key(record: &ImageRecord, spec: &ThumbnailSpec<'_>) -> Result<String, GalleryError> {
+pub fn thumbnail_cache_key(
+    record: &ImageRecord,
+    spec: &ThumbnailSpec<'_>,
+) -> Result<String, GalleryError> {
     if !(64..=2_048).contains(&spec.target_pixels)
         || spec.fit != "contain"
         || spec.renderer_version.is_empty()
         || spec.policy_revision.is_empty()
     {
-        return Err(GalleryError::InvalidQuery("invalid thumbnail specification"));
+        return Err(GalleryError::InvalidQuery(
+            "invalid thumbnail specification",
+        ));
     }
     let mut hasher = blake3::Hasher::new();
     for value in [
@@ -456,7 +477,8 @@ pub fn thumbnail_cache_key(record: &ImageRecord, spec: &ThumbnailSpec<'_>) -> Re
 }
 
 fn query_fingerprint(query: &GalleryQuery) -> Result<String, GalleryError> {
-    let serialized = serde_json::to_vec(query).map_err(|_| GalleryError::InvalidQuery("query cannot be serialized"))?;
+    let serialized = serde_json::to_vec(query)
+        .map_err(|_| GalleryError::InvalidQuery("query cannot be serialized"))?;
     Ok(blake3::hash(&serialized).to_hex().to_string())
 }
 
@@ -469,7 +491,9 @@ fn decode_cursor(cursor: &str) -> Result<CursorEnvelope, GalleryError> {
     if cursor.len() > 2_048 {
         return Err(GalleryError::InvalidCursor);
     }
-    let bytes = URL_SAFE_NO_PAD.decode(cursor).map_err(|_| GalleryError::InvalidCursor)?;
+    let bytes = URL_SAFE_NO_PAD
+        .decode(cursor)
+        .map_err(|_| GalleryError::InvalidCursor)?;
     serde_json::from_slice(&bytes).map_err(|_| GalleryError::InvalidCursor)
 }
 
@@ -488,7 +512,12 @@ fn duplicate_key(record: &ImageRecord) -> Option<String> {
         .duplicate_group_id
         .as_ref()
         .map(|value| format!("group:{value}"))
-        .or_else(|| record.sha256.as_ref().map(|value| format!("sha256:{}", value.to_ascii_lowercase())))
+        .or_else(|| {
+            record
+                .sha256
+                .as_ref()
+                .map(|value| format!("sha256:{}", value.to_ascii_lowercase()))
+        })
 }
 
 fn duplicate_count(record: &ImageRecord, counts: &BTreeMap<String, usize>) -> usize {
@@ -510,14 +539,23 @@ fn media_family(mime: &str) -> &'static str {
     }
 }
 
-fn matches_filter(record: &ImageRecord, filter: &GalleryFilter, counts: &BTreeMap<String, usize>) -> bool {
+fn matches_filter(
+    record: &ImageRecord,
+    filter: &GalleryFilter,
+    counts: &BTreeMap<String, usize>,
+) -> bool {
     if !filter.source_ids.is_empty() && !filter.source_ids.contains(&record.data_source_id) {
         return false;
     }
-    if !filter.media_families.is_empty() && !filter.media_families.contains(media_family(&record.mime_type)) {
+    if !filter.media_families.is_empty()
+        && !filter
+            .media_families
+            .contains(media_family(&record.mime_type))
+    {
         return false;
     }
-    if !filter.review_statuses.is_empty() && !filter.review_statuses.contains(&record.review_status) {
+    if !filter.review_statuses.is_empty() && !filter.review_statuses.contains(&record.review_status)
+    {
         return false;
     }
     if !filter.tags.is_empty() && !filter.tags.iter().all(|tag| record.tags.contains(tag)) {
@@ -542,7 +580,10 @@ fn matches_filter(record: &ImageRecord, filter: &GalleryFilter, counts: &BTreeMa
     if query.is_empty() {
         return true;
     }
-    let in_tags = record.tags.iter().any(|tag| tag.to_lowercase().contains(&query));
+    let in_tags = record
+        .tags
+        .iter()
+        .any(|tag| tag.to_lowercase().contains(&query));
     let in_exif = record.exif.as_ref().is_some_and(|exif| {
         [&exif.make, &exif.model, &exif.lens]
             .into_iter()
@@ -565,7 +606,11 @@ fn group_key(record: &ImageRecord, group_by: GroupBy, counts: &BTreeMap<String, 
     match group_by {
         GroupBy::None => String::new(),
         GroupBy::Source => format!("source:{}", record.data_source_id),
-        GroupBy::Path => format!("path:{}:{}", record.data_source_id, parent_path(&record.path)),
+        GroupBy::Path => format!(
+            "path:{}:{}",
+            record.data_source_id,
+            parent_path(&record.path)
+        ),
         GroupBy::Month => record
             .capture_time_micros
             .or(record.modified_time_micros)
@@ -593,12 +638,16 @@ fn compare_records(
     query: &GalleryQuery,
     counts: &BTreeMap<String, usize>,
 ) -> Ordering {
-    let group = group_key(left, query.group_by, counts).cmp(&group_key(right, query.group_by, counts));
+    let group =
+        group_key(left, query.group_by, counts).cmp(&group_key(right, query.group_by, counts));
     if group != Ordering::Equal {
         return group;
     }
     let order = match query.sort.field {
-        SortField::CaptureTime => left.capture_time_micros.or(left.modified_time_micros).cmp(&right.capture_time_micros.or(right.modified_time_micros)),
+        SortField::CaptureTime => left
+            .capture_time_micros
+            .or(left.modified_time_micros)
+            .cmp(&right.capture_time_micros.or(right.modified_time_micros)),
         SortField::Path => left.path.to_lowercase().cmp(&right.path.to_lowercase()),
         SortField::Name => left.name.to_lowercase().cmp(&right.name.to_lowercase()),
         SortField::Score => left.score.cmp(&right.score),
@@ -622,31 +671,56 @@ fn aggregate_facets<'a>(records: impl Iterator<Item = &'a ImageRecord>) -> Galle
             .entry(record.data_source_id.clone())
             .or_insert_with(|| (record.data_source_name.clone(), 0));
         source.1 += 1;
-        *media.entry(media_family(&record.mime_type).to_owned()).or_default() += 1;
-        *reviews.entry(format!("{:?}", record.review_status).to_lowercase()).or_default() += 1;
+        *media
+            .entry(media_family(&record.mime_type).to_owned())
+            .or_default() += 1;
+        *reviews
+            .entry(format!("{:?}", record.review_status).to_lowercase())
+            .or_default() += 1;
         for tag in &record.tags {
             *tags.entry(tag.clone()).or_default() += 1;
         }
     }
     let source_values = sources
         .into_iter()
-        .map(|(value, (label, count))| FacetValue { value, label, count })
+        .map(|(value, (label, count))| FacetValue {
+            value,
+            label,
+            count,
+        })
         .collect::<Vec<_>>();
     let media_values = media
         .into_iter()
-        .map(|(value, count)| FacetValue { label: value.to_ascii_uppercase(), value, count })
+        .map(|(value, count)| FacetValue {
+            label: value.to_ascii_uppercase(),
+            value,
+            count,
+        })
         .collect::<Vec<_>>();
     let review_values = reviews
         .into_iter()
-        .map(|(value, count)| FacetValue { label: value.clone(), value, count })
+        .map(|(value, count)| FacetValue {
+            label: value.clone(),
+            value,
+            count,
+        })
         .collect::<Vec<_>>();
     let tag_values = tags
         .into_iter()
-        .map(|(value, count)| FacetValue { label: value.clone(), value, count })
+        .map(|(value, count)| FacetValue {
+            label: value.clone(),
+            value,
+            count,
+        })
         .collect::<Vec<_>>();
-    let truncated = [source_values.len(), media_values.len(), review_values.len(), tag_values.len()]
-        .into_iter()
-        .any(|length| length > MAX_FACET_VALUES);
+    let truncated = [
+        source_values.len(),
+        media_values.len(),
+        review_values.len(),
+        tag_values.len(),
+    ]
+    .into_iter()
+    .any(|length| length > MAX_FACET_VALUES);
     GalleryFacets {
         sources: bounded_facets(source_values),
         media_families: bounded_facets(media_values),
@@ -657,7 +731,12 @@ fn aggregate_facets<'a>(records: impl Iterator<Item = &'a ImageRecord>) -> Galle
 }
 
 fn bounded_facets(mut values: Vec<FacetValue>) -> Vec<FacetValue> {
-    values.sort_by(|left, right| right.count.cmp(&left.count).then_with(|| left.label.cmp(&right.label)));
+    values.sort_by(|left, right| {
+        right
+            .count
+            .cmp(&left.count)
+            .then_with(|| left.label.cmp(&right.label))
+    });
     values.truncate(MAX_FACET_VALUES);
     values
 }
@@ -675,17 +754,34 @@ mod tests {
             file_id: format!("file-{index}"),
             name: format!("IMG_{index:04}.jpg"),
             path: format!("/Photos/{}/IMG_{index:04}.jpg", index % 3),
-            mime_type: if index % 3 == 0 { "image/png" } else { "image/jpeg" }.into(),
+            mime_type: if index % 3 == 0 {
+                "image/png"
+            } else {
+                "image/jpeg"
+            }
+            .into(),
             size_bytes: Some(1_000_000 + index as u64),
             capture_time_micros: Some(1_700_000_000_000_000 + index as i64 * 1_000_000),
             capture_time_raw: None,
             modified_time_micros: None,
             width: Some(4_032),
             height: Some(3_024),
-            exif: Some(ExifSummary { make: Some("Canon".into()), model: Some("R5".into()), ..Default::default() }),
-            gps: (index % 4 == 0).then_some(GpsPoint { latitude: -33.8, longitude: 151.2, altitude_meters: None }),
+            exif: Some(ExifSummary {
+                make: Some("Canon".into()),
+                model: Some("R5".into()),
+                ..Default::default()
+            }),
+            gps: (index % 4 == 0).then_some(GpsPoint {
+                latitude: -33.8,
+                longitude: 151.2,
+                altitude_meters: None,
+            }),
             score: Some((index % 100) as u8),
-            tags: if index % 5 == 0 { BTreeSet::from(["incident".into()]) } else { BTreeSet::new() },
+            tags: if index % 5 == 0 {
+                BTreeSet::from(["incident".into()])
+            } else {
+                BTreeSet::new()
+            },
             review_status: ReviewStatus::Unreviewed,
             sensitivity: "internal".into(),
             sha256: Some(format!("{:064x}", index / 3)),
@@ -700,24 +796,68 @@ mod tests {
         let mut index = ImageGalleryIndex::new();
         index.upsert_batch((0..12).map(record)).unwrap();
         let query = GalleryQuery::default();
-        let first = index.query(PageRequest { cursor: None, expected_watermark: None, limit: 5, query: query.clone() }).unwrap();
+        let first = index
+            .query(PageRequest {
+                cursor: None,
+                expected_watermark: None,
+                limit: 5,
+                query: query.clone(),
+            })
+            .unwrap();
         assert_eq!(first.items.len(), 5);
-        let second = index.query(PageRequest { cursor: first.next_cursor.clone(), expected_watermark: Some(first.watermark), limit: 5, query: query.clone() }).unwrap();
+        let second = index
+            .query(PageRequest {
+                cursor: first.next_cursor.clone(),
+                expected_watermark: Some(first.watermark),
+                limit: 5,
+                query: query.clone(),
+            })
+            .unwrap();
         assert_eq!(second.items.len(), 5);
-        assert!(first.items.iter().all(|item| !second.items.iter().any(|next| next.id == item.id)));
+        assert!(
+            first
+                .items
+                .iter()
+                .all(|item| !second.items.iter().any(|next| next.id == item.id))
+        );
 
         let mut changed = query;
         changed.group_by = GroupBy::Source;
-        assert_eq!(index.query(PageRequest { cursor: first.next_cursor, expected_watermark: Some(first.watermark), limit: 5, query: changed }).unwrap_err(), GalleryError::CursorQueryMismatch);
+        assert_eq!(
+            index
+                .query(PageRequest {
+                    cursor: first.next_cursor,
+                    expected_watermark: Some(first.watermark),
+                    limit: 5,
+                    query: changed
+                })
+                .unwrap_err(),
+            GalleryError::CursorQueryMismatch
+        );
     }
 
     #[test]
     fn updates_invalidate_old_watermarks_and_cursors() {
         let mut index = ImageGalleryIndex::new();
         index.upsert_batch((0..4).map(record)).unwrap();
-        let page = index.query(PageRequest { cursor: None, expected_watermark: None, limit: 2, query: GalleryQuery::default() }).unwrap();
+        let page = index
+            .query(PageRequest {
+                cursor: None,
+                expected_watermark: None,
+                limit: 2,
+                query: GalleryQuery::default(),
+            })
+            .unwrap();
         index.upsert(record(99)).unwrap();
-        assert!(matches!(index.query(PageRequest { cursor: page.next_cursor, expected_watermark: Some(page.watermark), limit: 2, query: GalleryQuery::default() }), Err(GalleryError::SnapshotMismatch { .. })));
+        assert!(matches!(
+            index.query(PageRequest {
+                cursor: page.next_cursor,
+                expected_watermark: Some(page.watermark),
+                limit: 2,
+                query: GalleryQuery::default()
+            }),
+            Err(GalleryError::SnapshotMismatch { .. })
+        ));
     }
 
     #[test]
@@ -728,9 +868,20 @@ mod tests {
         query.filter.query = "canon".into();
         query.filter.gps = Some(true);
         query.filter.tags.insert("incident".into());
-        let page = index.query(PageRequest { cursor: None, expected_watermark: None, limit: 500, query }).unwrap();
+        let page = index
+            .query(PageRequest {
+                cursor: None,
+                expected_watermark: None,
+                limit: 500,
+                query,
+            })
+            .unwrap();
         assert!(!page.items.is_empty());
-        assert!(page.items.iter().all(|item| item.gps.is_some() && item.tags.contains("incident")));
+        assert!(
+            page.items
+                .iter()
+                .all(|item| item.gps.is_some() && item.tags.contains("incident"))
+        );
         assert!(!page.facets.sources.is_empty());
         assert!(page.facets.tags.len() <= MAX_FACET_VALUES);
     }
@@ -742,7 +893,14 @@ mod tests {
         let mut query = GalleryQuery::default();
         query.group_by = GroupBy::Duplicates;
         query.filter.duplicates = Some(true);
-        let page = index.query(PageRequest { cursor: None, expected_watermark: None, limit: 100, query }).unwrap();
+        let page = index
+            .query(PageRequest {
+                cursor: None,
+                expected_watermark: None,
+                limit: 100,
+                query,
+            })
+            .unwrap();
         assert!(page.items.len() >= 6);
         assert!(page.items.iter().all(|item| item.sha256.is_some()));
     }
@@ -751,17 +909,44 @@ mod tests {
     fn bulk_review_is_conflict_checked_and_advances_watermark_once() {
         let mut index = ImageGalleryIndex::new();
         let watermark = index.upsert_batch((0..4).map(record)).unwrap();
-        let result = index.apply_review(["image-0001".into(), "image-0002".into(), "missing".into()], ReviewStatus::Flagged, watermark).unwrap();
+        let result = index
+            .apply_review(
+                ["image-0001".into(), "image-0002".into(), "missing".into()],
+                ReviewStatus::Flagged,
+                watermark,
+            )
+            .unwrap();
         assert_eq!(result.updated_ids, ["image-0001", "image-0002"]);
         assert_eq!(result.watermark, watermark + 1);
-        assert!(matches!(index.apply_review(["image-0003".into()], ReviewStatus::Reviewed, watermark), Err(GalleryError::SnapshotMismatch { .. })));
+        assert!(matches!(
+            index.apply_review(["image-0003".into()], ReviewStatus::Reviewed, watermark),
+            Err(GalleryError::SnapshotMismatch { .. })
+        ));
     }
 
     #[test]
     fn thumbnail_key_is_policy_and_size_specific_without_path_disclosure() {
         let record = record(1);
-        let key = thumbnail_cache_key(&record, &ThumbnailSpec { target_pixels: 384, fit: "contain", renderer_version: "2", policy_revision: "redaction-4" }).unwrap();
-        let other = thumbnail_cache_key(&record, &ThumbnailSpec { target_pixels: 512, fit: "contain", renderer_version: "2", policy_revision: "redaction-4" }).unwrap();
+        let key = thumbnail_cache_key(
+            &record,
+            &ThumbnailSpec {
+                target_pixels: 384,
+                fit: "contain",
+                renderer_version: "2",
+                policy_revision: "redaction-4",
+            },
+        )
+        .unwrap();
+        let other = thumbnail_cache_key(
+            &record,
+            &ThumbnailSpec {
+                target_pixels: 512,
+                fit: "contain",
+                renderer_version: "2",
+                policy_revision: "redaction-4",
+            },
+        )
+        .unwrap();
         assert_ne!(key, other);
         assert!(!key.contains("Photos"));
         assert!(key.starts_with("thumb-v1-"));
@@ -770,7 +955,11 @@ mod tests {
     #[test]
     fn rejects_invalid_gps_digest_and_unbounded_queries() {
         let mut invalid = record(1);
-        invalid.gps = Some(GpsPoint { latitude: 100.0, longitude: 0.0, altitude_meters: None });
+        invalid.gps = Some(GpsPoint {
+            latitude: 100.0,
+            longitude: 0.0,
+            altitude_meters: None,
+        });
         assert!(invalid.validate().is_err());
         invalid = record(1);
         invalid.sha256 = Some("not-a-digest".into());
@@ -778,6 +967,14 @@ mod tests {
         let index = ImageGalleryIndex::new();
         let mut query = GalleryQuery::default();
         query.filter.query = "x".repeat(MAX_QUERY_BYTES + 1);
-        assert!(matches!(index.query(PageRequest { cursor: None, expected_watermark: None, limit: 10, query }), Err(GalleryError::InvalidQuery(_))));
+        assert!(matches!(
+            index.query(PageRequest {
+                cursor: None,
+                expected_watermark: None,
+                limit: 10,
+                query
+            }),
+            Err(GalleryError::InvalidQuery(_))
+        ));
     }
 }

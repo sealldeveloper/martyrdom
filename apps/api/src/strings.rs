@@ -511,13 +511,21 @@ mod tests {
 
     #[test]
     fn changed_total_invalidates_cursor_before_returning_any_records() {
-        let query = StringsQuery { encodings: vec![StringEncoding::Latin1], ..Default::default() };
+        let query = StringsQuery {
+            encodings: vec![StringEncoding::Latin1],
+            ..Default::default()
+        };
         let digest = fingerprint("case", "file", &query.clone().normalized());
         let cursor = cursor(0, 0, 10, &digest);
         let result = read_strings_page("case", "file", query, Some(&cursor), |offset, length| {
             assert_eq!(offset, 0);
-            Ok(ContentSlice { bytes: vec![0; 11.min(length as usize)], total: 11,
-                offset, mime_type: "application/octet-stream".into(), partial: true })
+            Ok(ContentSlice {
+                bytes: vec![0; 11.min(length as usize)],
+                total: 11,
+                offset,
+                mime_type: "application/octet-stream".into(),
+                partial: true,
+            })
         });
         assert!(matches!(result, Err(AppError::Conflict(_))));
     }

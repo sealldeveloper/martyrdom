@@ -3,7 +3,10 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
-use aes::{Aes128, cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray}};
+use aes::{
+    Aes128,
+    cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray},
+};
 use martyrdom_aes_recovery::{
     CollectingSink, InputMessage, PluginError, RecoveryConfig, recover_input,
 };
@@ -100,6 +103,11 @@ fn accepts_hex_base64_and_utf8_key_material_with_valid_lengths() {
             "iv":{"encoding":"hex","value":"000102030405060708090a0b0c0d0e0f"},
             "outputDirectory":output.path()
         }),
+        json!({
+            "keyHex":"000102030405060708090a0b0c0d0e0f",
+            "ivHex":"000102030405060708090a0b0c0d0e0f",
+            "outputDirectory":output.path()
+        }),
     ] {
         assert!(RecoveryConfig::from_json(&config).is_ok());
     }
@@ -135,7 +143,10 @@ fn wrong_key_or_digest_fails_closed_and_removes_partial_output() {
         &mut sink,
     )
     .unwrap_err();
-    assert!(matches!(error, PluginError::InvalidPadding | PluginError::DigestMismatch));
+    assert!(matches!(
+        error,
+        PluginError::InvalidPadding | PluginError::DigestMismatch
+    ));
     assert!(sink.artifacts.is_empty());
     assert!(sink.derived_files.is_empty());
     let files = walk_files(&output);
@@ -203,7 +214,11 @@ fn padding_only_recovery_is_explicitly_marked_unauthenticated() {
     let encrypted = temp.path().join("data.aes");
     fs::write(
         &encrypted,
-        encrypt_aes128_cbc(b"valid but unauthenticated", b"0123456789abcdef", b"fedcba9876543210"),
+        encrypt_aes128_cbc(
+            b"valid but unauthenticated",
+            b"0123456789abcdef",
+            b"fedcba9876543210",
+        ),
     )
     .unwrap();
     let config = RecoveryConfig::from_json(&json!({

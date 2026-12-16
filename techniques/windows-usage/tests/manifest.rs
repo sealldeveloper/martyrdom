@@ -8,7 +8,8 @@ fn manifest_contract_is_exact_and_path_aware() {
     assert_eq!(manifest["executable"][0], "martyrdom-windows-usage");
     assert_eq!(manifest["network"], false);
     let outputs = manifest["outputs"].as_array().unwrap();
-    let contract: Value = serde_json::from_str(include_str!("../expected/artifact-contract.json")).unwrap();
+    let contract: Value =
+        serde_json::from_str(include_str!("../expected/artifact-contract.json")).unwrap();
     assert_eq!(manifest["outputs"], contract["types"]);
     for expected in [
         "os.user_access_logging",
@@ -21,8 +22,7 @@ fn manifest_contract_is_exact_and_path_aware() {
     }
     let selectors = manifest["selectors"].as_array().unwrap();
     assert!(selectors.iter().any(|selector| {
-        selector["basename"] == "SRUDB.dat"
-            && selector["pathContains"] == "Windows/System32/sru/"
+        selector["basename"] == "SRUDB.dat" && selector["pathContains"] == "Windows/System32/sru/"
     }));
     assert!(selectors.iter().any(|selector| {
         selector["basename"] == "ActivitiesCache.db"

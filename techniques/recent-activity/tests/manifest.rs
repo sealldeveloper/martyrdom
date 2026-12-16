@@ -8,10 +8,7 @@ fn manifest_is_offline_bounded_and_excludes_browser_databases() {
     assert_eq!(manifest["id"], "org.martyrdom.recent-activity");
     assert_eq!(manifest["mode"], "file");
     assert_eq!(manifest["network"], false);
-    assert_eq!(
-        manifest["executable"],
-        json!(["martyrdom-recent-activity"])
-    );
+    assert_eq!(manifest["executable"], json!(["martyrdom-recent-activity"]));
     let outputs = manifest["outputs"].as_array().unwrap();
     for expected in [
         "os.program_execution",

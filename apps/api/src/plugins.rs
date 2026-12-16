@@ -723,11 +723,23 @@ fn discovered_definition(
 ) -> TechniqueDefinition {
     let (description, category, enabled_by_default) =
         trusted_catalog_policy(&manifest, &package_directory);
-    let memory = matches!(manifest.id.as_str(), "org.martyrdom.volatility" | "org.martyrdom.memory-overview" | "org.martyrdom.memory-map");
-    let enabled_by_default = enabled_by_default && (!memory || manifest.mode == TechniqueMode::DataSource);
+    let memory = matches!(
+        manifest.id.as_str(),
+        "org.martyrdom.volatility" | "org.martyrdom.memory-overview" | "org.martyrdom.memory-map"
+    );
+    let enabled_by_default =
+        enabled_by_default && (!memory || manifest.mode == TechniqueMode::DataSource);
     let supported_source_kinds = match manifest.mode {
         _ if memory && enabled_by_default => vec!["memory-dump".into()],
         _ if memory => Vec::new(),
+        TechniqueMode::File
+            if matches!(
+                manifest.id.as_str(),
+                "org.martyrdom.memprocfs" | "org.martyrdom.memory-filesystem"
+            ) =>
+        {
+            vec!["directory".into()]
+        }
         TechniqueMode::File => vec!["directory".into(), "disk-image".into()],
         TechniqueMode::DataSource => data_source_supported_kinds(&manifest.id),
         // Artifact-mode scheduling needs an artifact query and dependency plan,
@@ -769,17 +781,35 @@ fn trusted_catalog_policy(
         .map(String::as_str)
         .unwrap_or_default();
     let (description, enabled, expected_package, expected_program) = match manifest.id.as_str() {
+        "org.martyrdom.memory-filesystem" => (
+            "Indexes process, module and version files in MemProcFS and Linux memory snapshots.",
+            true,
+            "memory-filesystem",
+            "martyrdom-memory-filesystem",
+        ),
+        "org.martyrdom.memprocfs" => (
+            "Indexes system, process, module and service metadata in a Martyrdom MemProcFS snapshot.",
+            true,
+            "memprocfs",
+            "martyrdom-memprocfs",
+        ),
         "org.martyrdom.volatility" => (
             "Inventories process, module and network metadata from a memory dump.",
-            true, "volatility", "martyrdom-volatility",
+            true,
+            "volatility",
+            "martyrdom-volatility",
         ),
         "org.martyrdom.memory-map" => (
             "Samples a raw dump through the offline memflow reader.",
-            false, "memory-map", "martyrdom-memory-map",
+            false,
+            "memory-map",
+            "martyrdom-memory-map",
         ),
         "org.martyrdom.memory-overview" => (
             "Summarizes memory dump format, geometry and sampled page counts.",
-            true, "memory-overview", "martyrdom-memory-overview",
+            true,
+            "memory-overview",
+            "martyrdom-memory-overview",
         ),
         "org.martyrdom.browser.chromium" => (
             "Extracts Chromium-family history, searches, downloads, and bookmarks from supported profile files.",
@@ -889,6 +919,116 @@ fn trusted_catalog_policy(
             "windows-mft",
             "martyrdom-windows-mft",
         ),
+        "org.martyrdom.windows.phone-link" => (
+            "Reads accessible Phone Link messages, calls, contacts, notifications and device records.",
+            false, "windows-phone-link", "martyrdom-windows-phone-link",
+        ),
+        "org.martyrdom.windows.sticky-notes" => (
+            "Reads modern and legacy Sticky Notes, including retained deletion markers.",
+            false, "windows-sticky-notes", "martyrdom-windows-sticky-notes",
+        ),
+        "org.martyrdom.docker.artifacts" => (
+            "Reads offline container metadata, image history, mounts and JSON logs.",
+            false, "docker-artifacts", "martyrdom-docker-artifacts",
+        ),
+        "org.martyrdom.windows.wsl" => (
+            "Reads WSL distribution registrations, configuration and virtual disk signatures.",
+            false, "wsl-artifacts", "martyrdom-wsl-artifacts",
+        ),
+        "org.martyrdom.bluetooth.history" => (
+            "Reads Windows, BlueZ and macOS Bluetooth device records.",
+            false, "bluetooth-history", "martyrdom-bluetooth-history",
+        ),
+        "org.martyrdom.git.history" => (
+            "Reads Git refs, reflogs and verified loose objects.",
+            false, "git-history", "martyrdom-git-history",
+        ),
+        "org.martyrdom.cloud.dropbox" => (
+            "Reads local Dropbox account, cache and accessible sync metadata.",
+            false, "dropbox-artifacts", "martyrdom-dropbox-artifacts",
+        ),
+        "org.martyrdom.torrent.artifacts" => (
+            "Parses BitTorrent metadata, info hashes and client resume records offline.",
+            false, "torrent-artifacts", "martyrdom-torrent-artifacts",
+        ),
+        "org.martyrdom.office.autorecovery" => (
+            "Inspects Office recovery and backup files for document text and metadata.",
+            false, "office-autorecovery", "martyrdom-office-autorecovery",
+        ),
+        "org.martyrdom.editor.history" => (
+            "Reads VS Code, Codium, VSCodium and Cursor local versions, backups and workspace history.",
+            false, "vscode-history", "martyrdom-vscode-history",
+        ),
+        "org.martyrdom.pdf.revisions" => (
+            "Identifies incremental PDF revisions, byte ranges and historical object changes.",
+            false, "pdf-revision-recovery", "martyrdom-pdf-revision-recovery",
+        ),
+        "org.martyrdom.audio.transcription" => (
+            "Transcribes media locally using FFmpeg, whisper-cli and a configured local model.",
+            false, "audio-transcription", "martyrdom-audio-transcription",
+        ),
+        "org.martyrdom.windows.print-history" => (
+            "Indexes spool content, shadow metadata and PrintService job events.",
+            false, "windows-print-history", "martyrdom-windows-print-history",
+        ),
+        "org.martyrdom.remote.activity" => (
+            "Reads local AnyDesk, TeamViewer and RustDesk connection and transfer log evidence.",
+            false, "remote-access-artifacts", "martyrdom-remote-access-artifacts",
+        ),
+        "org.martyrdom.windows.logfile" => (
+            "Parses intact NTFS log transactions and available filename index records.",
+            false, "ntfs-logfile", "martyrdom-ntfs-logfile",
+        ),
+        "org.martyrdom.cloud.google-drive" => (
+            "Reads DriveFS metadata, parent links and local cache references.",
+            false, "cloud-google-drive", "martyrdom-cloud-google-drive",
+        ),
+        "org.martyrdom.image.perceptual" => (
+            "Calculates 64-bit average, difference and perceptual hashes for raster images.",
+            false, "perceptual-hashing", "martyrdom-perceptual-hashing",
+        ),
+        "org.martyrdom.cloud.onedrive" => (
+            "Reads local OneDrive sync metadata, resource references and deletion records.",
+            false,
+            "cloud-onedrive",
+            "martyrdom-cloud-onedrive",
+        ),
+        "org.martyrdom.windows.notifications" => (
+            "Reads Windows notification previews, application identifiers and timestamps.",
+            false,
+            "windows-notifications",
+            "martyrdom-windows-notifications",
+        ),
+        "org.martyrdom.chat.whatsapp" => (
+            "Reads accessible WhatsApp chat, contact, call and media databases.",
+            false,
+            "whatsapp-artifacts",
+            "martyrdom-whatsapp-artifacts",
+        ),
+        "org.martyrdom.ai.history" => (
+            "Parses local ChatGPT and Claude conversation exports and Claude Code and Codex transcripts.",
+            false,
+            "ai-chat-history",
+            "martyrdom-ai-chat-history",
+        ),
+        "org.martyrdom.sqlite.recovery" => (
+            "Recovers table leaf records from committed SQLite WAL frames and intact freelist pages.",
+            false,
+            "sqlite-recovery",
+            "martyrdom-sqlite-recovery",
+        ),
+        "org.martyrdom.leveldb.recovery" => (
+            "Shows physical LevelDB value versions and deletion markers in logs and tables.",
+            false,
+            "leveldb-recovery",
+            "martyrdom-leveldb-recovery",
+        ),
+        "org.martyrdom.windows.shadow-copies" => (
+            "Reads VSS snapshots and preserved blocks in raw NTFS volume files.",
+            false,
+            "windows-shadow-copies",
+            "martyrdom-windows-shadow-copies",
+        ),
         "org.martyrdom.windows.usn" => (
             "Extracts bounded Windows NTFS USN change-journal evidence.",
             true,
@@ -962,7 +1102,7 @@ fn trusted_catalog_policy(
             "martyrdom-macos-pim",
         ),
         "org.martyrdom.macos.keychain" => (
-            "Inventories bounded macOS keychain metadata without decrypting or emitting passwords, private keys, or protected item payloads.",
+            "Inventories modern macOS Data Protection keychain metadata and can explicitly recover bounded legacy login.keychain generic/internet passwords with an ephemeral password or derived master key.",
             false,
             "macos-keychain",
             "martyrdom-macos-keychain",
@@ -997,6 +1137,12 @@ fn trusted_catalog_policy(
             "archive-protection",
             "martyrdom-archive-protection",
         ),
+        "org.martyrdom.crypto.aes-recovery" => (
+            "Recovers an AES-CBC encrypted file with examiner-supplied per-run key and IV material, publishing verified plaintext as restricted derived content.",
+            false,
+            "aes-recovery",
+            "martyrdom-aes-recovery",
+        ),
         "org.martyrdom.mail.clients" => (
             "Maps bounded Thunderbird, Apple Mail, and supported Outlook evidence into client, profile, account, identity, folder, message, and attachment relationships; message bodies remain disabled by default.",
             false,
@@ -1008,6 +1154,42 @@ fn trusted_catalog_policy(
             false,
             "windows-licensing",
             "martyrdom-windows-licensing",
+        ),
+        "org.martyrdom.windows.dpapi-masterkeys" => (
+            "Parses and authenticates bounded offline Windows DPAPI master-key files using explicitly supplied per-run recovery material. Raw recovered keys are not persisted.",
+            false,
+            "windows-dpapi-masterkeys",
+            "martyrdom-windows-dpapi-masterkeys",
+        ),
+        "org.martyrdom.windows.wifi-recovery" => (
+            "Recovers an offline Windows WLAN pre-shared key only after DPAPI master-key and blob authentication using explicitly supplied per-run recovery material.",
+            false,
+            "windows-wifi-recovery",
+            "martyrdom-windows-wifi-recovery",
+        ),
+        "org.martyrdom.windows.credential-recovery" => (
+            "Recovers bounded offline Windows Credential Manager and supported Web Password Vault values after exact same-principal DPAPI master-key authentication and strict same-directory Vault record grouping.",
+            false,
+            "windows-credential-recovery",
+            "martyrdom-windows-credential-recovery",
+        ),
+        "org.martyrdom.android.adb-backup-recovery" => (
+            "Unlocks and expands bounded legacy Android ADB backup files into restricted derived TAR evidence without exposing the supplied password.",
+            false,
+            "android-adb-backup-recovery",
+            "martyrdom-android-adb-backup-recovery",
+        ),
+        "org.martyrdom.ios.backup-recovery" => (
+            "Authenticates and recovers a bounded password-encrypted Manifest.db-era iTunes/Finder backup into restricted logical TAR evidence for downstream iLEAPP analysis.",
+            false,
+            "ios-backup-recovery",
+            "martyrdom-ios-backup-recovery",
+        ),
+        "org.martyrdom.windows.efs-recovery" => (
+            "Recovers Windows 7+ EFS content from an exact disk-image NTFS $DATA/$EFS attribute pair using an ephemeral unencrypted PKCS#8 RSA key. Directory sources are intentionally unsupported because they do not preserve the required raw NTFS attributes.",
+            false,
+            "windows-efs-recovery",
+            "martyrdom-windows-efs-recovery",
         ),
         "org.martyrdom.chat.slack" => (
             "Identifies Slack installations from package and launcher metadata and parses offline Slack exports without connecting to a workspace.",
@@ -1045,11 +1227,23 @@ fn trusted_catalog_policy(
             "electron-chat-secrets",
             "martyrdom-electron-chat-secrets",
         ),
+        "org.martyrdom.chat.zoom-native-db" => (
+            "Inspects exact same-user Windows Zoom native legacy encrypted databases and, with explicit profile and key-recovery opt-in, verifies and exports a restricted plaintext SQLite derivative. Other Zoom formats are unsupported.",
+            false,
+            "zoom-native-db",
+            "martyrdom-zoom-native-db",
+        ),
         "org.martyrdom.password.vault-inventory" => (
             "Identifies supported KeePass and Password Safe headers and explicitly labeled password-store candidates without extracting credentials or attempting decryption.",
             false,
             "password-vault-inventory",
             "martyrdom-password-vault-inventory",
+        ),
+        "org.martyrdom.password.keepass-recovery" => (
+            "Authenticates and recovers bounded KeePass KDBX entries using explicitly supplied per-run password/key material; recovered values remain restricted case evidence.",
+            false,
+            "keepass-recovery",
+            "martyrdom-keepass-recovery",
         ),
         _ => ("", false, "", ""),
     };
@@ -1072,16 +1266,28 @@ fn catalog_category(id: &str) -> &'static str {
         id if id.starts_with("org.martyrdom.windows.") => "Windows",
         id if id.starts_with("org.martyrdom.linux.") => "Linux",
         id if id.starts_with("org.martyrdom.macos.") => "macOS",
+        "org.martyrdom.remote.activity" | "org.martyrdom.cloud.google-drive"
+        | "org.martyrdom.cloud.onedrive" | "org.martyrdom.ai.history" => "Recent Activity",
+        "org.martyrdom.image.perceptual" | "org.martyrdom.audio.transcription" => "Media",
+        "org.martyrdom.office.autorecovery" | "org.martyrdom.pdf.revisions" => "File Analysis",
+        "org.martyrdom.docker.artifacts" | "org.martyrdom.bluetooth.history"
+        | "org.martyrdom.git.history" | "org.martyrdom.cloud.dropbox"
+        | "org.martyrdom.torrent.artifacts" => "Recent Activity",
+        "org.martyrdom.editor.history" => "Recent Activity",
+        "org.martyrdom.chat.whatsapp" => "Communications",
         "org.martyrdom.mail.clients" => "Email",
         "org.martyrdom.chat.slack"
         | "org.martyrdom.chat.signal"
         | "org.martyrdom.chat.telegram"
         | "org.martyrdom.chat.discord"
         | "org.martyrdom.chat.teams"
-        | "org.martyrdom.chat.electron-secrets" => "Communications",
-        "org.martyrdom.password.vault-inventory" => "Security",
+        | "org.martyrdom.chat.electron-secrets"
+        | "org.martyrdom.chat.zoom-native-db" => "Communications",
+        "org.martyrdom.password.vault-inventory"
+        | "org.martyrdom.password.keepass-recovery"
+        | "org.martyrdom.crypto.aes-recovery" => "Security",
         id if id.starts_with("org.martyrdom.android.") => "Mobile",
-        "org.martyrdom.ios.ileapp" => "Mobile",
+        "org.martyrdom.ios.ileapp" | "org.martyrdom.ios.backup-recovery" => "Mobile",
         "org.martyrdom.dji.drone" | "org.martyrdom.gpx.analyzer" => "Geolocation",
         "org.martyrdom.file.type"
         | "org.martyrdom.extension.mismatch"
@@ -1091,13 +1297,18 @@ fn catalog_category(id: &str) -> &'static str {
         "org.martyrdom.hash.lookup" => "Hash Analysis",
         "org.martyrdom.email.parser" | "org.martyrdom.email.headers" => "Email",
         "org.martyrdom.embedded.extraction" => "Embedded Files",
+        "org.martyrdom.sqlite.recovery" | "org.martyrdom.leveldb.recovery" => "Carving",
         "org.martyrdom.photorec.carver" => "Carving",
         "org.martyrdom.picture.analyzer" | "org.martyrdom.object.detection" => "Media",
         "org.martyrdom.keyword.search" => "Search",
         "org.martyrdom.recent-activity" => "Recent Activity",
         "org.martyrdom.vm.extractor" => "Virtual Machines",
         "org.martyrdom.plaso" => "Timeline",
-        "org.martyrdom.volatility" | "org.martyrdom.memory-overview" | "org.martyrdom.memory-map" => "Memory",
+        "org.martyrdom.volatility"
+        | "org.martyrdom.memory-overview"
+        | "org.martyrdom.memory-map"
+        | "org.martyrdom.memprocfs"
+        | "org.martyrdom.memory-filesystem" => "Memory",
         "org.martyrdom.yara.analyzer" | "org.martyrdom.malware.scanner" => "Malware",
         "org.martyrdom.data-source.integrity" => "Data Integrity",
         "org.martyrdom.archive.protection" | "org.martyrdom.steganography" => "File Analysis",
@@ -1112,15 +1323,33 @@ fn technique_platform(id: &str) -> &'static str {
         id if id.starts_with("org.martyrdom.linux.") => "linux",
         id if id.starts_with("org.martyrdom.macos.") => "macos",
         id if id.starts_with("org.martyrdom.android.") => "android",
-        "org.martyrdom.ios.ileapp" => "ios",
+        "org.martyrdom.ios.ileapp" | "org.martyrdom.ios.backup-recovery" => "ios",
         "org.martyrdom.recent-activity"
+        | "org.martyrdom.chat.whatsapp"
+        | "org.martyrdom.cloud.onedrive"
+        | "org.martyrdom.cloud.google-drive"
+        | "org.martyrdom.remote.activity"
+        | "org.martyrdom.image.perceptual"
+        | "org.martyrdom.docker.artifacts"
+        | "org.martyrdom.bluetooth.history"
+        | "org.martyrdom.git.history"
+        | "org.martyrdom.cloud.dropbox"
+        | "org.martyrdom.torrent.artifacts"
+        | "org.martyrdom.office.autorecovery"
+        | "org.martyrdom.editor.history"
+        | "org.martyrdom.pdf.revisions"
+        | "org.martyrdom.audio.transcription"
+        | "org.martyrdom.ai.history"
         | "org.martyrdom.chat.slack"
         | "org.martyrdom.chat.signal"
         | "org.martyrdom.chat.telegram"
         | "org.martyrdom.chat.discord"
         | "org.martyrdom.chat.teams"
         | "org.martyrdom.chat.electron-secrets"
-        | "org.martyrdom.password.vault-inventory" => "cross-platform",
+        | "org.martyrdom.chat.zoom-native-db"
+        | "org.martyrdom.password.vault-inventory"
+        | "org.martyrdom.password.keepass-recovery"
+        | "org.martyrdom.crypto.aes-recovery" => "cross-platform",
         id if id.starts_with("org.martyrdom.browser.")
             || id == "org.martyrdom.mail.clients"
             || id == "org.martyrdom.email.parser"
@@ -1135,6 +1364,10 @@ fn technique_platform(id: &str) -> &'static str {
 fn execution_priority(id: &str) -> u8 {
     match id {
         "org.martyrdom.file.type" => 0,
+        "org.martyrdom.chat.electron-secrets"
+        | "org.martyrdom.android.adb-backup-recovery"
+        | "org.martyrdom.ios.backup-recovery"
+        | "org.martyrdom.windows.efs-recovery" => 5,
         "org.martyrdom.embedded.extraction"
         | "org.martyrdom.photorec.carver"
         | "org.martyrdom.filesystem.deleted-recovery"
@@ -1734,9 +1967,11 @@ mod tests {
             .unwrap();
         assert!(!electron_secrets.enabled_by_default);
         assert_eq!(electron_secrets.category, "Communications");
-        assert!(!defaults.iter().any(|definition| {
-            definition.manifest.id == "org.martyrdom.chat.electron-secrets"
-        }));
+        assert!(
+            !defaults.iter().any(|definition| {
+                definition.manifest.id == "org.martyrdom.chat.electron-secrets"
+            })
+        );
         assert_eq!(
             catalog
                 .definitions
@@ -1822,12 +2057,14 @@ mod tests {
         assert!(!account_secrets.enabled_by_default);
         assert_eq!(account_secrets.category, "Windows");
         assert!(account_secrets.description.contains("credential material"));
-        assert!(catalog
-            .resolve_selection(
-                Some(&["org.martyrdom.windows.account-secrets".into()]),
-                "directory",
-            )
-            .is_ok());
+        assert!(
+            catalog
+                .resolve_selection(
+                    Some(&["org.martyrdom.windows.account-secrets".into()]),
+                    "directory",
+                )
+                .is_ok()
+        );
         let event_logs = summaries
             .iter()
             .find(|summary| summary.id == "org.martyrdom.windows.event-logs")
@@ -1838,7 +2075,11 @@ mod tests {
             .find(|summary| summary.id == "org.martyrdom.windows.execution")
             .unwrap();
         assert!(execution.enabled_by_default);
-        assert!(summaries.iter().any(|s| s.id == "org.martyrdom.windows.usn" && s.enabled_by_default));
+        assert!(
+            summaries
+                .iter()
+                .any(|s| s.id == "org.martyrdom.windows.usn" && s.enabled_by_default)
+        );
         for id in [
             "org.martyrdom.windows.devices",
             "org.martyrdom.windows.security",
@@ -1857,7 +2098,11 @@ mod tests {
             .find(|summary| summary.id == "org.martyrdom.windows.account-secrets.lookalike")
             .unwrap();
         assert!(!account_secret_lookalike.enabled_by_default);
-        assert!(!account_secret_lookalike.description.contains("credential material"));
+        assert!(
+            !account_secret_lookalike
+                .description
+                .contains("credential material")
+        );
 
         let spoofed_root = tempdir().unwrap();
         write_manifest(
@@ -1882,10 +2127,7 @@ mod tests {
 
     #[test]
     fn platform_families_classify_new_operating_system_techniques() {
-        assert_eq!(
-            catalog_category("org.martyrdom.android.activity"),
-            "Mobile"
-        );
+        assert_eq!(catalog_category("org.martyrdom.android.activity"), "Mobile");
         assert_eq!(catalog_category("org.martyrdom.linux.logs"), "Linux");
         assert_eq!(catalog_category("org.martyrdom.macos.activity"), "macOS");
         assert_eq!(
@@ -1990,7 +2232,6 @@ mod tests {
                 "martyrdom-android-activity",
                 "Mobile",
             ),
-
             (
                 "windows-defender",
                 "org.martyrdom.windows.defender",
@@ -2040,7 +2281,10 @@ mod tests {
                 "Mobile",
             ),
             (
-                "steganography", "org.martyrdom.steganography", "martyrdom-steganography", "File Analysis",
+                "steganography",
+                "org.martyrdom.steganography",
+                "martyrdom-steganography",
+                "File Analysis",
             ),
             (
                 "archive-protection",
@@ -2071,13 +2315,54 @@ mod tests {
     fn chat_and_password_store_modules_are_explicit_cross_platform_choices() {
         let root = tempdir().unwrap();
         for (package, id, executable, category) in [
-            ("slack-artifacts", "org.martyrdom.chat.slack", "martyrdom-slack-artifacts", "Communications"),
-            ("signal-artifacts", "org.martyrdom.chat.signal", "martyrdom-signal-artifacts", "Communications"),
-            ("telegram-artifacts", "org.martyrdom.chat.telegram", "martyrdom-telegram-artifacts", "Communications"),
-            ("discord-artifacts", "org.martyrdom.chat.discord", "martyrdom-discord-artifacts", "Communications"),
-            ("teams-artifacts", "org.martyrdom.chat.teams", "martyrdom-teams-artifacts", "Communications"),
-            ("electron-chat-secrets", "org.martyrdom.chat.electron-secrets", "martyrdom-electron-chat-secrets", "Communications"),
-            ("password-vault-inventory", "org.martyrdom.password.vault-inventory", "martyrdom-password-vault-inventory", "Security"),
+            (
+                "slack-artifacts",
+                "org.martyrdom.chat.slack",
+                "martyrdom-slack-artifacts",
+                "Communications",
+            ),
+            (
+                "signal-artifacts",
+                "org.martyrdom.chat.signal",
+                "martyrdom-signal-artifacts",
+                "Communications",
+            ),
+            (
+                "telegram-artifacts",
+                "org.martyrdom.chat.telegram",
+                "martyrdom-telegram-artifacts",
+                "Communications",
+            ),
+            (
+                "discord-artifacts",
+                "org.martyrdom.chat.discord",
+                "martyrdom-discord-artifacts",
+                "Communications",
+            ),
+            (
+                "teams-artifacts",
+                "org.martyrdom.chat.teams",
+                "martyrdom-teams-artifacts",
+                "Communications",
+            ),
+            (
+                "electron-chat-secrets",
+                "org.martyrdom.chat.electron-secrets",
+                "martyrdom-electron-chat-secrets",
+                "Communications",
+            ),
+            (
+                "zoom-native-db",
+                "org.martyrdom.chat.zoom-native-db",
+                "martyrdom-zoom-native-db",
+                "Communications",
+            ),
+            (
+                "password-vault-inventory",
+                "org.martyrdom.password.vault-inventory",
+                "martyrdom-password-vault-inventory",
+                "Security",
+            ),
         ] {
             write_manifest(root.path(), package, id, executable);
             let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
@@ -2087,9 +2372,24 @@ mod tests {
             assert!(!definition.enabled_by_default);
             assert!(definition.supports_source_kind("directory"));
             assert!(definition.supports_source_kind("disk-image"));
-            assert!(!definition.description.contains("Explicit selection is required"));
-            assert!(catalog.resolve_selection(None, "disk-image").unwrap().is_empty());
-            assert_eq!(catalog.resolve_selection(Some(&[id.to_owned()]), "disk-image").unwrap().len(), 1);
+            assert!(
+                !definition
+                    .description
+                    .contains("Explicit selection is required")
+            );
+            assert!(
+                catalog
+                    .resolve_selection(None, "disk-image")
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(
+                catalog
+                    .resolve_selection(Some(&[id.to_owned()]), "disk-image")
+                    .unwrap()
+                    .len(),
+                1
+            );
             fs::remove_dir_all(root.path().join(package)).unwrap();
         }
     }
@@ -2097,8 +2397,14 @@ mod tests {
     #[test]
     fn chat_and_vault_lookalikes_do_not_inherit_identity_policy() {
         assert_eq!(catalog_category("org.martyrdom.chat.unreviewed"), "Other");
-        assert_eq!(catalog_category("org.martyrdom.password.vault-inventory-lookalike"), "Other");
-        assert_eq!(technique_platform("org.martyrdom.chat.unreviewed"), "unknown");
+        assert_eq!(
+            catalog_category("org.martyrdom.password.vault-inventory-lookalike"),
+            "Other"
+        );
+        assert_eq!(
+            technique_platform("org.martyrdom.chat.unreviewed"),
+            "unknown"
+        );
     }
 
     #[test]
@@ -2468,10 +2774,7 @@ mod tests {
         );
 
         let storage = catalog
-            .resolve_selection(
-                Some(&["org.martyrdom.browser.storage".into()]),
-                "directory",
-            )
+            .resolve_selection(Some(&["org.martyrdom.browser.storage".into()]), "directory")
             .unwrap()
             .remove(0);
         assert!(storage.matches_file(
@@ -2595,10 +2898,7 @@ mod tests {
     fn firefox_selectors_are_profile_scoped_and_backup_sessions_are_path_guarded() {
         let catalog = TechniqueCatalog::bundled().unwrap();
         let definition = catalog
-            .resolve_selection(
-                Some(&["org.martyrdom.browser.firefox".into()]),
-                "directory",
-            )
+            .resolve_selection(Some(&["org.martyrdom.browser.firefox".into()]), "directory")
             .unwrap()
             .remove(0);
 

@@ -1,7 +1,4 @@
-use std::sync::{
-    Arc,
-    atomic::AtomicBool,
-};
+use std::sync::{Arc, atomic::AtomicBool};
 
 use martyrdom_windows_download_origin::{
     CollectingSink, InputMessage, ParseConfig, PluginError, parse_input,
@@ -9,8 +6,7 @@ use martyrdom_windows_download_origin::{
 use serde_json::{Map, json};
 
 fn fixture() -> std::path::PathBuf {
-    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("fixtures/payload.exe.Zone.Identifier")
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/payload.exe.Zone.Identifier")
 }
 
 fn sidecar_input() -> InputMessage {
@@ -58,7 +54,10 @@ fn parses_motw_and_never_emits_url_secrets() {
     assert_eq!(artifact.artifact_type, "os.download_origin");
     assert_eq!(artifact.category, "operating-system");
     assert_eq!(artifact.sensitivity, "private");
-    assert_eq!(artifact.timestamp.as_deref(), Some("2024-01-01T00:00:00.000000000Z"));
+    assert_eq!(
+        artifact.timestamp.as_deref(),
+        Some("2024-01-01T00:00:00.000000000Z")
+    );
     assert_eq!(artifact.attributes["zoneId"], 3);
     assert_eq!(artifact.attributes["zoneIdRaw"], "3");
     assert_eq!(artifact.attributes["zoneName"], "internet");
@@ -89,7 +88,10 @@ fn parses_motw_and_never_emits_url_secrets() {
         artifact.attributes["parentEvidence"]["relationship"],
         "download_origin_of"
     );
-    assert_eq!(artifact.provenance.source_object_id, Some(json!("ads-object-7")));
+    assert_eq!(
+        artifact.provenance.source_object_id,
+        Some(json!("ads-object-7"))
+    );
 
     let serialized = serde_json::to_string(artifact).unwrap();
     for canary in [
@@ -104,7 +106,10 @@ fn parses_motw_and_never_emits_url_secrets() {
         "SHOULD_NOT_LEAK",
         "/private/build/payload.exe",
     ] {
-        assert!(!serialized.contains(canary), "secret canary leaked: {canary}");
+        assert!(
+            !serialized.contains(canary),
+            "secret canary leaked: {canary}"
+        );
     }
 }
 
@@ -132,7 +137,8 @@ fn field_provenance_points_to_the_exact_value_bytes() {
 
 #[test]
 fn parses_utf16le_ads_and_metadata_parent_relationship() {
-    let text = "[ZoneTransfer]\r\nZoneId=2\r\nHostUrl=file:///C:/Users/Alice/secret/payload.zip\r\n";
+    let text =
+        "[ZoneTransfer]\r\nZoneId=2\r\nHostUrl=file:///C:/Users/Alice/secret/payload.zip\r\n";
     let mut bytes = vec![0xff, 0xfe];
     for unit in text.encode_utf16() {
         bytes.extend_from_slice(&unit.to_le_bytes());
@@ -146,9 +152,15 @@ fn parses_utf16le_ads_and_metadata_parent_relationship() {
         staged_path: path,
         companions: Vec::new(),
         metadata: Map::from_iter([
-            ("source_path".into(), json!("/Users/Alice/Downloads/payload.zip")),
+            (
+                "source_path".into(),
+                json!("/Users/Alice/Downloads/payload.zip"),
+            ),
             ("stream_name".into(), json!("Zone.Identifier")),
-            ("parent_source_path".into(), json!("/Users/Alice/Downloads/payload.zip")),
+            (
+                "parent_source_path".into(),
+                json!("/Users/Alice/Downloads/payload.zip"),
+            ),
             ("parent_object_id".into(), json!("file-object")),
         ]),
     };
@@ -162,13 +174,26 @@ fn parses_utf16le_ads_and_metadata_parent_relationship() {
     .unwrap();
     let artifact = &sink.artifacts[0];
     assert_eq!(artifact.attributes["encoding"], "utf-16le");
-    assert_eq!(artifact.attributes["streamRepresentation"], "coordinator-staged-ads");
+    assert_eq!(
+        artifact.attributes["streamRepresentation"],
+        "coordinator-staged-ads"
+    );
     assert_eq!(artifact.attributes["zoneName"], "trusted-sites");
     assert_eq!(artifact.attributes["hostUrl"]["scheme"], "file");
     assert_eq!(artifact.attributes["hostUrl"]["rawValueEmitted"], false);
-    assert_eq!(artifact.attributes["parentEvidence"]["objectId"], "file-object");
-    assert_eq!(artifact.attributes["parentEvidence"]["targetResolved"], true);
-    assert!(!serde_json::to_string(artifact).unwrap().contains("secret/payload.zip"));
+    assert_eq!(
+        artifact.attributes["parentEvidence"]["objectId"],
+        "file-object"
+    );
+    assert_eq!(
+        artifact.attributes["parentEvidence"]["targetResolved"],
+        true
+    );
+    assert!(
+        !serde_json::to_string(artifact)
+            .unwrap()
+            .contains("secret/payload.zip")
+    );
 }
 
 #[test]
@@ -229,8 +254,15 @@ fn malformed_url_is_fingerprinted_without_echoing_it() {
         &mut sink,
     )
     .unwrap();
-    assert_eq!(sink.artifacts[0].attributes["hostUrl"]["parseStatus"], "invalid");
-    assert!(!serde_json::to_string(&sink.artifacts).unwrap().contains("TOKEN_CANARY"));
+    assert_eq!(
+        sink.artifacts[0].attributes["hostUrl"]["parseStatus"],
+        "invalid"
+    );
+    assert!(
+        !serde_json::to_string(&sink.artifacts)
+            .unwrap()
+            .contains("TOKEN_CANARY")
+    );
     assert_eq!(sink.warnings[0].code, "INVALID_OR_REDACTED_URL");
     assert!(!sink.warnings[0].message.contains("TOKEN_CANARY"));
 }

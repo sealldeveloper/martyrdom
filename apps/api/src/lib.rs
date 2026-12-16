@@ -1,7 +1,9 @@
+mod ad1;
 pub mod analytics;
-pub(crate) mod artifact_secrets;
 #[cfg(feature = "http")]
 pub mod api;
+pub(crate) mod artifact_secrets;
+pub(crate) mod bitlocker;
 mod commands;
 pub mod config;
 mod content;
@@ -12,7 +14,6 @@ pub mod error;
 pub mod events;
 pub mod favicon;
 pub mod hierarchy;
-mod ad1;
 pub mod image;
 pub mod image_content;
 pub mod image_representation;

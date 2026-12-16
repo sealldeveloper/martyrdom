@@ -1,7 +1,11 @@
 //! Optional read-only validation against the prepared Windows E01 corpus.
 //! The test is skipped when the corpus is not mounted.
 
-use std::{collections::BTreeMap, path::Path, sync::{Arc, atomic::AtomicBool}};
+use std::{
+    collections::BTreeMap,
+    path::Path,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 use martyrdom_windows_thumbcache::{CollectingSink, InputMessage, ParseConfig, parse_input};
 use serde_json::{Map, Value};

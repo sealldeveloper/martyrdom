@@ -1,4 +1,7 @@
-"""Host-only ISF provisioning. Invoked with python3 -I -c SOURCE DUMP ROOT OS.
+"""Host-only ISF provisioning. Invoked with python3 -I -c SOURCE DUMP ROOT OS [INDEX_URL].
+
+Exit: 0 cached, 1 local/input error, 2 no unique match, 3 index failure,
+4 asset download failed, 5 invalid asset, 6 timeout.
 
 The parent supplies a verified file and a trusted per-user cache root, and
 kills the helper on cancellation or timeout. Nothing is printed. Requests
@@ -24,7 +27,8 @@ ASSET = re.compile(re.escape(RELEASE) + r'isf-[A-Za-z0-9_.-]+/(?:[A-Za-z0-9_.-]|
 CDNS = {'release-assets.githubusercontent.com', 'objects.githubusercontent.com'}
 BANNERS = {'linux': (b'Linux version ', 'linux_banner'), 'mac': (b'Darwin Kernel Version ', 'version')}
 MIB = 1 << 20
-SCAN_LIMIT = 1024 * MIB
+SCAN_LIMIT = 16 * 1024 * MIB
+MAX_LINUX_MATCHES = 3
 ISF_LIMIT = 128 * MIB
 BANNER_LIMIT = 2048
 
@@ -79,21 +83,25 @@ def candidates(path, prefix, deadline):
     require(stat.S_ISREG(path.lstat().st_mode))
     found = set()
     remaining = SCAN_LIMIT
-    overlap = b''
-    pattern = re.compile(re.escape(prefix) + rb'[ -~\t]{1,2000}\n\x00')
+    block = bytearray(MIB + BANNER_LIMIT)
+    view = memoryview(block)
+    overlap = 0
+    ending = rb'\n?\x00' if prefix == BANNERS['mac'][0] else rb'\n\x00'
+    pattern = re.compile(re.escape(prefix) + rb'[ -~\t]{1,2000}' + ending)
     with path.open('rb') as stream:
         require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode))
         while remaining:
             check_time(deadline)
-            chunk = stream.read(min(remaining, MIB))
-            if not chunk:
+            count = stream.readinto(view[overlap:overlap + min(remaining, MIB)])
+            if not count:
                 break
-            remaining -= len(chunk)
-            block = overlap + chunk
-            for match in pattern.finditer(block):
+            remaining -= count
+            end = overlap + count
+            for match in pattern.finditer(block, 0, end):
                 found.add(base64.b64encode(match.group()).decode('ascii'))
                 require(len(found) <= 1024)
-            overlap = block[-BANNER_LIMIT:]
+            overlap = min(end, BANNER_LIMIT)
+            block[:overlap] = block[end - overlap:end]
     return found
 
 
@@ -104,7 +112,17 @@ def unpack(blob):
     return data
 
 
-def validate(data, system, key):
+def index_key(key, system):
+    # The remote index stores Darwin banners with LF+NUL, even for KDKs with only NUL.
+    if system == 'mac':
+        raw = base64.b64decode(key, validate=True)
+        require(raw.endswith(b'\0'))
+        if not raw.endswith(b'\n\0'):
+            return base64.b64encode(raw[:-1] + b'\n\0').decode('ascii')
+    return key
+
+
+def validate(data, system, key, *, downloaded=False):
     require(len(data) <= ISF_LIMIT)
     obj = json.loads(data.decode('utf-8'))
     require(re.fullmatch(r'6\.[0-3]\.0', obj['metadata']['format']))
@@ -120,47 +138,100 @@ def validate(data, system, key):
     for row in obj['user_types'].values():
         require(isinstance(row['fields'], dict) and isinstance(row['kind'], str)
                 and type(row['size']) is int and row['size'] >= 0)
-    require(obj['symbols'][BANNERS[system][1]]['constant_data'] == key)
+    symbol = obj['symbols'][BANNERS[system][1]]
+    if symbol['constant_data'] != key:
+        # Volatility searches for the exact bytes, not the index's normalized key.
+        require(downloaded and system == 'mac' and
+                index_key(symbol['constant_data'], system) == index_key(key, system))
+        symbol['constant_data'] = key
+        data = json.dumps(obj, separators=(',', ':'), allow_nan=False).encode()
+        require(len(data) <= ISF_LIMIT)
+    return data
 
 
-def provision(dump, root, system):
-    deadline = time.monotonic() + 45
-    require(dump.is_absolute() and root.is_absolute() and system in BANNERS)
-    keys = candidates(dump, BANNERS[system][0], deadline)
-    if not keys:
-        return 2
-    index = json.loads(fetch(INDEX, 16 * MIB, deadline))
-    require(index['version'] == 1 and isinstance(index[system], dict))
-    matches = keys.intersection(index[system])
-    if len(matches) != 1:
-        return 2
-    key = matches.pop()
-    urls = index[system][key]
-    require(isinstance(urls, list))
-    # Multiple KDKs can share a macOS banner. Never guess among them.
-    if len(urls) != 1:
-        return 2
-    url = urls[0]
-    require(len(url) <= 1024 and ASSET.fullmatch(url))
-    folder = root / system
-    for directory in (root, folder):
-        directory.mkdir(mode=0o700, exist_ok=True)
-        require(stat.S_ISDIR(directory.lstat().st_mode))
-    target = folder / (hashlib.sha256(key.encode('ascii')).hexdigest() + '.json')
+def cache_path(folder, key):
+    return folder / (hashlib.sha256(key.encode('ascii')).hexdigest() + '.json')
 
-    def check_cached():
+
+def cached(folder, system, key):
+    target = cache_path(folder, key)
+    try:
+        for directory in (folder.parent, folder):
+            require(stat.S_ISDIR(directory.lstat().st_mode))
         require(stat.S_ISREG(target.lstat().st_mode))
         with target.open('rb') as stream:
             validate(stream.read(ISF_LIMIT + 1), system, key)
-
-    try:
-        check_cached()
-        return 0
+        return True
     except FileNotFoundError:
-        pass
-    data = unpack(fetch(url, 32 * MIB, deadline))
-    validate(data, system, key)
+        return False
+
+
+class LookupFailure(ValueError):
+    def __init__(self, code):
+        super().__init__('ISF lookup failed')
+        self.code = code
+
+
+def provision(dump, root, system, index_url=INDEX):
+    deadline = time.monotonic() + 45
+    require(index_url == INDEX and dump.is_absolute() and root.is_absolute() and system in BANNERS)
+    keys = candidates(dump, BANNERS[system][0], deadline)
+    if not keys:
+        return 2
+    folder = root / system
+    limit = MAX_LINUX_MATCHES if system == 'linux' else 1
+    ready = set()
+    if len(keys) <= limit:
+        ready = {key for key in keys if cached(folder, system, key)}
+        if ready == keys:
+            return 0
+    try:
+        index = json.loads(fetch(index_url, 16 * MIB, deadline))
+        require(type(index['version']) is int and index['version'] == 1 and isinstance(index[system], dict))
+        # Distinct Linux kernel builds can coexist. Let Volatility identify
+        # the active one; never select an arbitrary subset or guess a KDK.
+        matches = []
+        for key in sorted(keys):
+            lookup = index_key(key, system)
+            if lookup not in index[system]:
+                continue
+            urls = index[system][lookup]
+            require(isinstance(urls, list))
+            if len(urls) != 1:
+                continue
+            url = urls[0]
+            require(isinstance(url, str) and len(url) <= 1024 and ASSET.fullmatch(url))
+            matches.append((key, url))
+        if not 1 <= len(matches) <= limit:
+            return 2
+    except TimeoutError:
+        raise
+    except (OSError, http.client.HTTPException, ValueError, KeyError, TypeError, RecursionError) as exc:
+        raise LookupFailure(3) from exc
+    for key, url in matches:
+        check_time(deadline)
+        if key in ready or (len(keys) > limit and cached(folder, system, key)):
+            continue
+        download(folder, system, key, url, deadline)
+    return 0
+
+
+def download(folder, system, key, url, deadline):
+    try:
+        blob = fetch(url, 32 * MIB, deadline)
+    except TimeoutError:
+        raise
+    except (OSError, http.client.HTTPException, ValueError) as exc:
+        raise LookupFailure(4) from exc
+    try:
+        data = validate(unpack(blob), system, key, downloaded=True)
+    except (lzma.LZMAError, ValueError, KeyError, TypeError, RecursionError) as exc:
+        raise LookupFailure(5) from exc
     check_time(deadline)
+    for directory in (folder.parent, folder):
+        directory.mkdir(mode=0o700, exist_ok=True)
+        require(stat.S_ISDIR(directory.lstat().st_mode))
+    target = cache_path(folder, key)
     fd, name = tempfile.mkstemp(dir=folder)
     try:
         with os.fdopen(fd, 'wb') as output:
@@ -168,10 +239,9 @@ def provision(dump, root, system):
         try:
             os.link(name, target)
         except FileExistsError:
-            check_cached()
+            require(cached(folder, system, key))
     finally:
         os.unlink(name)
-    return 0
 
 
 if __name__ == '__main__':
@@ -182,7 +252,11 @@ if __name__ == '__main__':
             hard = resource.getrlimit(resource.RLIMIT_AS)[1]
             cap = 1536 * MIB
             resource.setrlimit(resource.RLIMIT_AS, (cap if hard < 0 else min(cap, hard), hard))
-        _, dump, root, system = sys.argv
-        sys.exit(provision(Path(dump), Path(root), system))
+        _, dump, root, system, *index = sys.argv
+        sys.exit(provision(Path(dump), Path(root), system, *index))
+    except LookupFailure as exc:
+        sys.exit(exc.code)
+    except TimeoutError:
+        sys.exit(6)
     except Exception:
         sys.exit(1)

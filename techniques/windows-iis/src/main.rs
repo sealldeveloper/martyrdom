@@ -8,9 +8,7 @@ use std::{
     thread,
 };
 
-use martyrdom_windows_iis::{
-    Config, Input, MAX_OUTPUT, Result, VERSION, bounded_line, parse,
-};
+use martyrdom_windows_iis::{Config, Input, MAX_OUTPUT, Result, VERSION, bounded_line, parse};
 use serde_json::{Value, json};
 
 fn main() {
@@ -41,7 +39,11 @@ fn run() -> Result<()> {
                 continue;
             }
             let command = serde_json::from_slice::<Value>(&line).map_err(|_| "PROTOCOL_ERROR");
-            if command.as_ref().ok().and_then(|v| v.get("type")).and_then(Value::as_str)
+            if command
+                .as_ref()
+                .ok()
+                .and_then(|v| v.get("type"))
+                .and_then(Value::as_str)
                 == Some("cancel")
             {
                 reader_cancelled.store(true, Ordering::Relaxed);
@@ -86,7 +88,9 @@ fn run() -> Result<()> {
                 if command.get("protocol").and_then(Value::as_str) != Some("martyrdom.plugin/v1")
                     || !command.get("run_id").is_some_and(Value::is_string)
                 {
-                    frame(json!({"type":"error","code":"PROTOCOL_ERROR","message":"invalid start","recoverable":false}))?;
+                    frame(
+                        json!({"type":"error","code":"PROTOCOL_ERROR","message":"invalid start","recoverable":false}),
+                    )?;
                     continue;
                 }
                 match Config::from_json(command.get("config").unwrap_or(&Value::Null)) {
@@ -94,14 +98,18 @@ fn run() -> Result<()> {
                         active = Some(config);
                         frame(json!({"type":"ready","plugin_version":VERSION}))?;
                     }
-                    Err(code) => frame(json!({"type":"error","code":code,"message":code,"recoverable":false}))?,
+                    Err(code) => frame(
+                        json!({"type":"error","code":code,"message":code,"recoverable":false}),
+                    )?,
                 }
             }
             Some("input") => {
                 let input = match serde_json::from_value::<Input>(command) {
                     Ok(input) => input,
                     Err(_) => {
-                        frame(json!({"type":"error","code":"PROTOCOL_ERROR","message":"invalid input","recoverable":false}))?;
+                        frame(
+                            json!({"type":"error","code":"PROTOCOL_ERROR","message":"invalid input","recoverable":false}),
+                        )?;
                         continue;
                     }
                 };
@@ -113,7 +121,8 @@ fn run() -> Result<()> {
                     None => Err("PROTOCOL_ERROR"),
                     Some(config) => parse(&input, config, &cancelled, |artifact| {
                         let value = json!({"type":"artifact","input_id":input.input_id,"artifact":artifact});
-                        let size = serde_json::to_vec(&value).map_err(|_| "JSON_ERROR")?.len() as u64 + 1;
+                        let size =
+                            serde_json::to_vec(&value).map_err(|_| "JSON_ERROR")?.len() as u64 + 1;
                         if artifact_bytes + size > MAX_OUTPUT - 65536 {
                             return Err("OUTPUT_LIMIT");
                         }
@@ -124,15 +133,23 @@ fn run() -> Result<()> {
                     }),
                 };
                 match result {
-                    Ok(stats) => frame(json!({"type":"complete","input_id":input.input_id,"stats":stats}))?,
+                    Ok(stats) => {
+                        frame(json!({"type":"complete","input_id":input.input_id,"stats":stats}))?
+                    }
                     Err(code) => {
-                        frame(json!({"type":"error","input_id":input.input_id,"code":code,"message":code,"recoverable":code!="PROTOCOL_ERROR"}))?;
-                        frame(json!({"type":"complete","input_id":input.input_id,"stats":{"artifacts":count,"partial":true,"partialReason":code,"cancelled":code=="CANCELLED"}}))?;
+                        frame(
+                            json!({"type":"error","input_id":input.input_id,"code":code,"message":code,"recoverable":code!="PROTOCOL_ERROR"}),
+                        )?;
+                        frame(
+                            json!({"type":"complete","input_id":input.input_id,"stats":{"artifacts":count,"partial":true,"partialReason":code,"cancelled":code=="CANCELLED"}}),
+                        )?;
                     }
                 }
             }
             Some("finish") => break,
-            _ => frame(json!({"type":"error","code":"PROTOCOL_ERROR","message":"unexpected command","recoverable":false}))?,
+            _ => frame(
+                json!({"type":"error","code":"PROTOCOL_ERROR","message":"unexpected command","recoverable":false}),
+            )?,
         }
     }
     Ok(())

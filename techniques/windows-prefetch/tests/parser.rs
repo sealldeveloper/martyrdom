@@ -45,16 +45,44 @@ fn parses_supported_synthetic_versions() {
         assert_eq!(artifact.attributes["evidence_kind"], "prefetch");
         assert_eq!(artifact.attributes["platform"], "windows");
         assert_eq!(artifact.attributes["run_count"], 7);
-        assert!(artifact.attributes["program"].as_str().unwrap().ends_with("DEMO.EXE"));
+        assert!(
+            artifact.attributes["program"]
+                .as_str()
+                .unwrap()
+                .ends_with("DEMO.EXE")
+        );
         assert_eq!(artifact.attributes["formatVersion"], version);
         assert_eq!(artifact.attributes["executableName"], "DEMO.EXE");
         assert_eq!(artifact.attributes["runCount"], 7);
         assert_eq!(artifact.attributes["prefetchHash"], "1234ABCD");
-        assert_eq!(artifact.attributes["volumes"][0]["serialNumber"], "A1B2C3D4");
-        assert_eq!(artifact.attributes["volumes"][0]["directoryStrings"].as_array().unwrap().len(), 2);
-        assert_eq!(artifact.attributes["referencedFiles"].as_array().unwrap().len(), 2);
-        assert!(artifact.attributes["executablePath"].as_str().unwrap().ends_with("DEMO.EXE"));
-        assert_eq!(artifact.provenance.source, format!("/Windows/Prefetch/{name}"));
+        assert_eq!(
+            artifact.attributes["volumes"][0]["serialNumber"],
+            "A1B2C3D4"
+        );
+        assert_eq!(
+            artifact.attributes["volumes"][0]["directoryStrings"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert_eq!(
+            artifact.attributes["referencedFiles"]
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        assert!(
+            artifact.attributes["executablePath"]
+                .as_str()
+                .unwrap()
+                .ends_with("DEMO.EXE")
+        );
+        assert_eq!(
+            artifact.provenance.source,
+            format!("/Windows/Prefetch/{name}")
+        );
     }
 }
 
@@ -79,10 +107,22 @@ fn parses_real_mam_xpress_huffman_fixture() {
     assert_eq!(artifact.attributes["executableName"], "AM_DELTA.EXE");
     assert_eq!(artifact.attributes["runCount"], 1);
     assert_eq!(artifact.attributes["compression"]["kind"], "MAM");
-    assert_eq!(artifact.attributes["compression"]["algorithm"], "Xpress-Huffman");
-    assert_eq!(artifact.attributes["compression"]["declaredDecompressedSize"], 6948);
+    assert_eq!(
+        artifact.attributes["compression"]["algorithm"],
+        "Xpress-Huffman"
+    );
+    assert_eq!(
+        artifact.attributes["compression"]["declaredDecompressedSize"],
+        6948
+    );
     assert_eq!(artifact.provenance.byte_length, 1866);
-    assert!(artifact.attributes["referencedFiles"].as_array().unwrap().len() > 10);
+    assert!(
+        artifact.attributes["referencedFiles"]
+            .as_array()
+            .unwrap()
+            .len()
+            > 10
+    );
 }
 
 #[test]
@@ -157,7 +197,10 @@ fn every_truncation_fails_without_panicking() {
             Arc::new(AtomicBool::new(false)),
             &mut sink,
         );
-        assert!(result.is_err(), "truncation at {length} unexpectedly parsed");
+        assert!(
+            result.is_err(),
+            "truncation at {length} unexpectedly parsed"
+        );
     }
 }
 

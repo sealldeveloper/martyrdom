@@ -1,4 +1,7 @@
-use std::{io::Write, process::{Command, Stdio}};
+use std::{
+    io::Write,
+    process::{Command, Stdio},
+};
 
 use serde_json::{Value, json};
 
@@ -16,7 +19,11 @@ fn run(messages: &[Value]) -> Vec<Value> {
         }
     }
     let output = child.wait_with_output().unwrap();
-    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
     String::from_utf8(output.stdout)
         .unwrap()
         .lines()
@@ -26,18 +33,23 @@ fn run(messages: &[Value]) -> Vec<Value> {
 
 #[test]
 fn empty_file_protocol_run_is_ready_warning_complete() {
-    let path = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("tests/fixtures/empty.evtx");
+    let path =
+        std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/empty.evtx");
     let frames = run(&[
         json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"test","config":{}}),
         json!({"type":"input","input_id":"empty","staged_path":path,"metadata":{"allocated":true,"fileType":"regular"}}),
         json!({"type":"finish"}),
     ]);
     assert_eq!(frames[0]["type"], "ready");
-    assert!(frames.iter().any(|frame| {
-        frame["type"] == "warning" && frame["code"] == "EMPTY_EVTX"
-    }));
-    let complete = frames.iter().find(|frame| frame["type"] == "complete").unwrap();
+    assert!(
+        frames
+            .iter()
+            .any(|frame| { frame["type"] == "warning" && frame["code"] == "EMPTY_EVTX" })
+    );
+    let complete = frames
+        .iter()
+        .find(|frame| frame["type"] == "complete")
+        .unwrap();
     assert_eq!(complete["stats"]["artifacts"], 0);
     assert_eq!(complete["stats"]["warnings"], 1);
 }

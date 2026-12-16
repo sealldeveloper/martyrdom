@@ -16,7 +16,11 @@ pub(crate) struct Prefix {
 }
 
 pub(crate) fn check_cancelled(cancelled: &AtomicBool) -> Result<(), PluginError> {
-    if cancelled.load(Ordering::Relaxed) { Err(PluginError::Cancelled) } else { Ok(()) }
+    if cancelled.load(Ordering::Relaxed) {
+        Err(PluginError::Cancelled)
+    } else {
+        Ok(())
+    }
 }
 
 /// The final component is opened no-follow and checked against lstat before and
@@ -45,7 +49,9 @@ pub(crate) fn read_prefix(
     if !opened.file_type().is_file() || !same_file(&before, &opened) {
         return Err(PluginError::InputChanged);
     }
-    let limit = usize::try_from(opened.len()).unwrap_or(usize::MAX).min(max_bytes);
+    let limit = usize::try_from(opened.len())
+        .unwrap_or(usize::MAX)
+        .min(max_bytes);
     let mut bytes = Vec::with_capacity(limit);
     let mut buffer = [0_u8; 4096];
     while bytes.len() < limit {
@@ -68,7 +74,10 @@ pub(crate) fn read_prefix(
     {
         return Err(PluginError::InputChanged);
     }
-    Ok(Prefix { bytes, staged_size: opened.len() })
+    Ok(Prefix {
+        bytes,
+        staged_size: opened.len(),
+    })
 }
 
 #[cfg(unix)]

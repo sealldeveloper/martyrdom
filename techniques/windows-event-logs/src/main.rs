@@ -132,17 +132,8 @@ fn run() -> Result<(), PluginError> {
                         .saturating_sub(CONTROL_FRAME_RESERVE_BYTES),
                 );
                 let (result, artifacts, warnings) = {
-                    let mut sink = ProtocolSink::new(
-                        &input_id,
-                        &mut output,
-                        input_output_budget,
-                    );
-                    let result = parse_input(
-                        &input,
-                        active_config,
-                        cancelled.clone(),
-                        &mut sink,
-                    );
+                    let mut sink = ProtocolSink::new(&input_id, &mut output, input_output_budget);
+                    let result = parse_input(&input, active_config, cancelled.clone(), &mut sink);
                     (result, sink.artifacts, sink.warnings)
                 };
                 match result {

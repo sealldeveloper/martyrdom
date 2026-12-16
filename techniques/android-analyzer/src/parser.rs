@@ -16,8 +16,8 @@ use crate::{
     communications::{parse_calls, parse_messages},
     contacts::parse_contacts,
     location::{parse_location_cache, parse_location_database},
-    packages::{parse_library, parse_packages_list, parse_packages_xml},
     notification_policy::parse_policy,
+    packages::{parse_library, parse_packages_list, parse_packages_xml},
     wifi::{parse_wifi_xml, parse_wpa_supplicant},
 };
 

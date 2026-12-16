@@ -27,10 +27,13 @@ pub fn start(version: u32) -> Vec<u8> {
 pub fn kdbx(version: u32) -> Vec<u8> {
     let mut output = start(version);
     let mut add = |id, payload: &[u8]| output.extend(field(version, id, payload));
-    add(2, &[
-        0x31, 0xc1, 0xf2, 0xe6, 0xbf, 0x71, 0x43, 0x50,
-        0xbe, 0x58, 0x05, 0x21, 0x6a, 0xfc, 0x5a, 0xff,
-    ]);
+    add(
+        2,
+        &[
+            0x31, 0xc1, 0xf2, 0xe6, 0xbf, 0x71, 0x43, 0x50, 0xbe, 0x58, 0x05, 0x21, 0x6a, 0xfc,
+            0x5a, 0xff,
+        ],
+    );
     add(3, &0_u32.to_le_bytes());
     let mut opaque = [0_u8; 32];
     opaque[..SENTINEL.len()].copy_from_slice(SENTINEL.as_bytes());
@@ -51,8 +54,8 @@ pub fn kdbx(version: u32) -> Vec<u8> {
         dictionary.extend_from_slice(b"$UUID");
         dictionary.extend_from_slice(&16_i32.to_le_bytes());
         dictionary.extend_from_slice(&[
-            0xc9, 0xd9, 0xf3, 0x9a, 0x62, 0x8a, 0x44, 0x60,
-            0xbf, 0x74, 0x0d, 0x08, 0xc1, 0x8a, 0x4f, 0xea,
+            0xc9, 0xd9, 0xf3, 0x9a, 0x62, 0x8a, 0x44, 0x60, 0xbf, 0x74, 0x0d, 0x08, 0xc1, 0x8a,
+            0x4f, 0xea,
         ]);
         dictionary.push(0x05);
         dictionary.extend_from_slice(&1_i32.to_le_bytes());
@@ -70,7 +73,10 @@ pub fn input(path: &Path, source: &str) -> InputMessage {
     let mut metadata = Map::new();
     metadata.insert("source_path".into(), Value::String(source.into()));
     InputMessage {
-        input_id: "fixture-1".into(), object_id: None,
-        staged_path: path.to_owned(), companions: Vec::new(), metadata,
+        input_id: "fixture-1".into(),
+        object_id: None,
+        staged_path: path.to_owned(),
+        companions: Vec::new(),
+        metadata,
     }
 }

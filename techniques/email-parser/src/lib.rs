@@ -14,8 +14,8 @@ mod parser;
 
 pub use adapter::{CompoundMailAdapter, NoCompoundMailAdapter};
 pub use headers::{
-    HeaderArtifact, HeaderConfig, HeaderError, HeaderStats, HEADER_PLUGIN_ID,
-    HEADER_PROTOCOL_OUTPUT_BYTES, parse_headers_input,
+    HEADER_PLUGIN_ID, HEADER_PROTOCOL_OUTPUT_BYTES, HeaderArtifact, HeaderConfig, HeaderError,
+    HeaderStats, parse_headers_input,
 };
 pub use headers_protocol::run_headers_protocol;
 pub use model::{

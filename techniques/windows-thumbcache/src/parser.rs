@@ -1,7 +1,10 @@
 use std::{
     fs::File,
     io::{self, BufReader, Read, Seek, SeekFrom},
-    sync::{Arc, atomic::{AtomicBool, Ordering}},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, Ordering},
+    },
 };
 
 use serde_json::{Map, json};
@@ -28,7 +31,10 @@ struct PositionedFile {
 
 impl PositionedFile {
     fn new(file: File) -> Self {
-        Self { reader: BufReader::new(file), offset: 0 }
+        Self {
+            reader: BufReader::new(file),
+            offset: 0,
+        }
     }
 
     fn seek_to(&mut self, target: u64) -> io::Result<()> {
@@ -142,7 +148,11 @@ pub fn parse_input(
             "INDEX_DATABASE_SKIPPED",
             "thumbcache_idx.db is an index database and contains no raster payload entries; it was not promoted as thumbnail evidence",
         )?;
-        sink.progress(metadata.len(), Some(metadata.len()), "thumbnail-cache index skipped")?;
+        sink.progress(
+            metadata.len(),
+            Some(metadata.len()),
+            "thumbnail-cache index skipped",
+        )?;
         return Ok(stats);
     }
     let header = parse_database_header(&prefix[..prefix_len], metadata.len())?;
@@ -249,7 +259,10 @@ pub fn parse_input(
         attributes.insert("platform".into(), json!("windows"));
         attributes.insert("cache_file".into(), json!(cache_name));
         attributes.insert("cache_format_version".into(), json!(header.version));
-        attributes.insert("cache_format".into(), json!(format_version_name(header.version)));
+        attributes.insert(
+            "cache_format".into(),
+            json!(format_version_name(header.version)),
+        );
         attributes.insert("cache_type_index".into(), json!(header.cache_type));
         attributes.insert("cache_type".into(), json!(cache_description.name));
         if let Some(width) = cache_description.nominal_width {
@@ -259,14 +272,26 @@ pub fn parse_input(
             attributes.insert("cache_nominal_height".into(), json!(height));
         }
         attributes.insert("database_header_size".into(), json!(header.header_size));
-        attributes.insert("database_first_entry_offset".into(), json!(header.first_entry_offset));
-        attributes.insert("database_available_entry_offset".into(), json!(header.available_entry_offset));
+        attributes.insert(
+            "database_first_entry_offset".into(),
+            json!(header.first_entry_offset),
+        );
+        attributes.insert(
+            "database_available_entry_offset".into(),
+            json!(header.available_entry_offset),
+        );
         if let Some(count) = header.declared_entry_count {
             attributes.insert("database_declared_entry_count".into(), json!(count));
         }
         attributes.insert("entry_index".into(), json!(entry_index));
-        attributes.insert("entry_id".into(), json!(format!("{:016X}", entry.entry_hash)));
-        attributes.insert("entry_hash".into(), json!(format!("{:016X}", entry.entry_hash)));
+        attributes.insert(
+            "entry_id".into(),
+            json!(format!("{:016X}", entry.entry_hash)),
+        );
+        attributes.insert(
+            "entry_hash".into(),
+            json!(format!("{:016X}", entry.entry_hash)),
+        );
         attributes.insert("entry_size".into(), json!(entry.entry_size));
         attributes.insert("identifier_size".into(), json!(entry.identifier_size));
         attributes.insert("identifier_valid".into(), json!(identifier_valid));
@@ -276,9 +301,18 @@ pub fn parse_input(
         attributes.insert("padding_size".into(), json!(entry.padding_size));
         attributes.insert("data_size".into(), json!(entry.data_size));
         attributes.insert("has_thumbnail".into(), json!(entry.data_size > 0));
-        attributes.insert("unknown_raw".into(), json!(format!("{:08X}", entry.unknown)));
-        attributes.insert("data_checksum".into(), json!(format!("{:016X}", entry.data_checksum)));
-        attributes.insert("header_checksum".into(), json!(format!("{:016X}", entry.header_checksum)));
+        attributes.insert(
+            "unknown_raw".into(),
+            json!(format!("{:08X}", entry.unknown)),
+        );
+        attributes.insert(
+            "data_checksum".into(),
+            json!(format!("{:016X}", entry.data_checksum)),
+        );
+        attributes.insert(
+            "header_checksum".into(),
+            json!(format!("{:016X}", entry.header_checksum)),
+        );
         if let Some(extension) = entry.vista_extension {
             attributes.insert("vista_extension".into(), json!(extension));
         }
@@ -415,8 +449,9 @@ fn inspect_payload(
     file.seek_to(offset)?;
     let mut hasher = Sha256::new();
     if size <= config.max_thumbnail_bytes {
-        let allocation = usize::try_from(size)
-            .map_err(|_| PluginError::Malformed("thumbnail size cannot fit memory bounds".into()))?;
+        let allocation = usize::try_from(size).map_err(|_| {
+            PluginError::Malformed("thumbnail size cannot fit memory bounds".into())
+        })?;
         let mut bytes = vec![0u8; allocation];
         read_cancelled(file, &mut bytes, cancelled)?;
         hasher.update(&bytes);
@@ -498,7 +533,11 @@ fn read_identifier(
         .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
         .collect::<Vec<_>>();
     match String::from_utf16(&units) {
-        Ok(value) if !value.chars().any(|character| character.is_control() && character != '\t') => {
+        Ok(value)
+            if !value
+                .chars()
+                .any(|character| character.is_control() && character != '\t') =>
+        {
             Ok((Some(value), true))
         }
         _ => {
@@ -515,7 +554,9 @@ fn read_identifier(
 
 fn parse_database_header(bytes: &[u8], file_size: u64) -> Result<DatabaseHeader, PluginError> {
     if bytes.len() < 24 {
-        return Err(PluginError::Malformed("database header is shorter than 24 bytes".into()));
+        return Err(PluginError::Malformed(
+            "database header is shorter than 24 bytes".into(),
+        ));
     }
     if &bytes[..4] != b"CMMM" {
         return Err(PluginError::UnsupportedInput(
@@ -569,7 +610,11 @@ fn parse_database_header(bytes: &[u8], file_size: u64) -> Result<DatabaseHeader,
     })
 }
 
-fn read_entry_header(file: &mut PositionedFile, offset: u64, version: u32) -> Result<EntryHeader, PluginError> {
+fn read_entry_header(
+    file: &mut PositionedFile,
+    offset: u64,
+    version: u32,
+) -> Result<EntryHeader, PluginError> {
     let header_size = entry_header_size(version)?;
     // All supported layouts have a fixed header of at most 56 bytes.
     let mut header_bytes = [0u8; 56];
@@ -744,17 +789,18 @@ fn profile_context(source: &str) -> Option<(String, String)> {
         if part.eq_ignore_ascii_case("Documents and Settings") && index + 1 < parts.len() {
             let name = parts[index + 1];
             if !name.is_empty() {
-                return Some((
-                    name.to_owned(),
-                    format!("/Documents and Settings/{name}"),
-                ));
+                return Some((name.to_owned(), format!("/Documents and Settings/{name}")));
             }
         }
     }
     None
 }
 
-fn read_cancelled(file: &mut PositionedFile, bytes: &mut [u8], cancelled: &AtomicBool) -> Result<(), PluginError> {
+fn read_cancelled(
+    file: &mut PositionedFile,
+    bytes: &mut [u8],
+    cancelled: &AtomicBool,
+) -> Result<(), PluginError> {
     let mut completed = 0usize;
     while completed < bytes.len() {
         check_cancelled(cancelled)?;
@@ -765,7 +811,11 @@ fn read_cancelled(file: &mut PositionedFile, bytes: &mut [u8], cancelled: &Atomi
     Ok(())
 }
 
-fn read_exact_at(file: &mut PositionedFile, offset: u64, bytes: &mut [u8]) -> Result<(), PluginError> {
+fn read_exact_at(
+    file: &mut PositionedFile,
+    offset: u64,
+    bytes: &mut [u8],
+) -> Result<(), PluginError> {
     file.seek_to(offset)?;
     file.read_exact(bytes)?;
     Ok(())

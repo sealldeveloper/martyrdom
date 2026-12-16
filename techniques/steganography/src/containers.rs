@@ -6,7 +6,13 @@ const PNG: &[u8] = b"\x89PNG\r\n\x1a\n";
 const MIB: usize = 1024 * 1024;
 const BLOCKS: usize = 65_536;
 
-fn report(out: &mut Vec<Finding>, method: &str, confidence: &'static str, at: usize, reason: String) {
+fn report(
+    out: &mut Vec<Finding>,
+    method: &str,
+    confidence: &'static str,
+    at: usize,
+    reason: String,
+) {
     out.push(Finding {
         method: method.into(),
         confidence,
@@ -60,22 +66,45 @@ fn boundary(b: &[u8], out: &mut Vec<Finding>) -> Option<(&'static str, usize)> {
 }
 
 pub fn scan(bytes: &[u8], out: &mut Vec<crate::Finding>) {
-    let Some((kind, end)) = boundary(bytes, out) else { return };
+    let Some((kind, end)) = boundary(bytes, out) else {
+        return;
+    };
     let tail = &bytes[end..];
     let sample = &tail[..tail.len().min(MIB)];
-    if let Some(skip) = sample.iter().position(|v| *v != 0 && !v.is_ascii_whitespace()) {
+    if let Some(skip) = sample
+        .iter()
+        .position(|v| *v != 0 && !v.is_ascii_whitespace())
+    {
         let at = end + skip;
         let count = bytes.len() - at;
-        let level = if count < 32 || kind.starts_with("AVI") { "low" } else { "medium" };
-        report(out, "container-trailer", level, at,
-            format!("{count} bytes starting after {kind} and {skip} padding bytes; may be metadata or concatenation"));
+        let level = if count < 32 || kind.starts_with("AVI") {
+            "low"
+        } else {
+            "medium"
+        };
+        report(
+            out,
+            "container-trailer",
+            level,
+            at,
+            format!(
+                "{count} bytes starting after {kind} and {skip} padding bytes; may be metadata or concatenation"
+            ),
+        );
         signatures(bytes, at, end + sample.len(), kind, true, out);
     }
     // Interior signatures may simply be thumbnails, attachments or metadata.
     signatures(bytes, 1, end.min(MIB), kind, false, out);
 }
 
-fn signatures(b: &[u8], start: usize, stop: usize, kind: &str, trailer: bool, out: &mut Vec<Finding>) {
+fn signatures(
+    b: &[u8],
+    start: usize,
+    stop: usize,
+    kind: &str,
+    trailer: bool,
+    out: &mut Vec<Finding>,
+) {
     let mut hits = 0;
     for at in start..stop {
         let s = &b[at..if trailer { b.len() } else { stop }];
@@ -88,30 +117,62 @@ fn signatures(b: &[u8], start: usize, stop: usize, kind: &str, trailer: bool, ou
                 };
                 ("ZIP", valid)
             }
-            0x89 if s.starts_with(PNG) => ("PNG", s[8..].starts_with(b"\0\0\0\rIHDR") && s.len() >= 33),
-            b'%' if s.starts_with(b"%PDF-") => ("PDF", matches!(s.get(5..8), Some([b'1' | b'2', b'.', b'0'..=b'9']))),
+            0x89 if s.starts_with(PNG) => {
+                ("PNG", s[8..].starts_with(b"\0\0\0\rIHDR") && s.len() >= 33)
+            }
+            b'%' if s.starts_with(b"%PDF-") => (
+                "PDF",
+                matches!(s.get(5..8), Some([b'1' | b'2', b'.', b'0'..=b'9'])),
+            ),
             b'G' if s.starts_with(b"GIF89a") || s.starts_with(b"GIF87a") => ("GIF", s.len() >= 13),
             b'7' if s.starts_with(b"7z\xbc\xaf\x27\x1c") => ("7z", s.len() >= 32 && s[6] == 0),
-            b'R' if s.starts_with(b"Rar!\x1a\x07") => ("RAR", matches!(s.get(6).copied(), Some(0 | 1))),
-            0xff if trailer && s.starts_with(b"\xff\xd8\xff") => ("JPEG", matches!(s.get(3).copied(), Some(0xe0..=0xef | 0xdb))),
+            b'R' if s.starts_with(b"Rar!\x1a\x07") => {
+                ("RAR", matches!(s.get(6).copied(), Some(0 | 1)))
+            }
+            0xff if trailer && s.starts_with(b"\xff\xd8\xff") => (
+                "JPEG",
+                matches!(s.get(3).copied(), Some(0xe0..=0xef | 0xdb)),
+            ),
             _ => continue,
         };
         let (level, context) = if trailer {
-            (if corroborated && at == start { "high" } else { "medium" }, "after")
+            (
+                if corroborated && at == start {
+                    "high"
+                } else {
+                    "medium"
+                },
+                "after",
+            )
         } else {
-            if !corroborated { continue; }
+            if !corroborated {
+                continue;
+            }
             ("low", "inside container before")
         };
-        report(out, "polyglot-signature", level, at,
-            format!("{name} signature {context} {kind}; possible second format, not validated as a complete file"));
+        report(
+            out,
+            "polyglot-signature",
+            level,
+            at,
+            format!(
+                "{name} signature {context} {kind}; possible second format, not validated as a complete file"
+            ),
+        );
         hits += 1;
-        if hits == 4 { break; }
+        if hits == 4 {
+            break;
+        }
     }
 }
 
 fn gif_end(b: &[u8]) -> Option<usize> {
     fn table(flags: u8) -> usize {
-        if flags & 128 == 0 { 0 } else { 6 << (flags & 7) }
+        if flags & 128 == 0 {
+            0
+        } else {
+            6 << (flags & 7)
+        }
     }
     let mut at = 13 + table(*b.get(10)?);
     let mut sub_blocks = false;
@@ -125,7 +186,7 @@ fn gif_end(b: &[u8]) -> Option<usize> {
         }
         match tag {
             0x3b => return Some(at),
-            0x21 => at += 1, // extension label
+            0x21 => at += 1,                              // extension label
             0x2c => at += 9 + table(*b.get(at + 8)?) + 1, // descriptor, table, LZW size
             _ => return None,
         }
@@ -141,8 +202,12 @@ fn jpeg_end(b: &[u8]) -> Option<usize> {
         if entropy {
             at += b.get(at..)?.iter().position(|&x| x == 0xff)?;
         }
-        if *b.get(at)? != 0xff { return None; }
-        while b.get(at) == Some(&0xff) { at += 1; }
+        if *b.get(at)? != 0xff {
+            return None;
+        }
+        while b.get(at) == Some(&0xff) {
+            at += 1;
+        }
         let marker = *b.get(at)?;
         at += 1;
         match marker {
@@ -152,7 +217,9 @@ fn jpeg_end(b: &[u8]) -> Option<usize> {
             0 | 0xd8 => return None,
             _ => {
                 let len = u16::from_be_bytes(b.get(at..at + 2)?.try_into().ok()?) as usize;
-                if len < 2 { return None; }
+                if len < 2 {
+                    return None;
+                }
                 at += len;
                 entropy = marker == 0xda;
             }
@@ -187,14 +254,26 @@ fn png_end(b: &[u8], out: &mut Vec<Finding>) -> Option<usize> {
         let next = crc_at.checked_add(4)?;
         if next > b.len() || n > 0x7fff_ffff {
             if out.len() < limit {
-                report(out, "png-chunk", "low", at, format!("Invalid or truncated PNG chunk length {n}"));
+                report(
+                    out,
+                    "png-chunk",
+                    "low",
+                    at,
+                    format!("Invalid or truncated PNG chunk length {n}"),
+                );
             }
             return None;
         }
         if out.len() < limit && n + 4 <= crc_budget {
             crc_budget -= n + 4;
             if crc32(&b[at + 4..crc_at]).to_be_bytes() != b[crc_at..next] {
-                report(out, "png-crc", "low", crc_at, format!("PNG {:?} CRC mismatch; possible corruption", tag));
+                report(
+                    out,
+                    "png-crc",
+                    "low",
+                    crc_at,
+                    format!("PNG {:?} CRC mismatch; possible corruption", tag),
+                );
             }
         }
         if tag == b"IHDR" && n == 13 {
@@ -210,37 +289,73 @@ fn png_end(b: &[u8], out: &mut Vec<Finding>) -> Option<usize> {
                         _ => false,
                     };
                     if palette || data || n == 0 || n > 768 || n % 3 != 0 || incompatible {
-                        report(out, "png-palette", "low", at, format!("Invalid, repeated or misplaced PNG PLTE palette ({n} bytes)"));
+                        report(
+                            out,
+                            "png-palette",
+                            "low",
+                            at,
+                            format!("Invalid, repeated or misplaced PNG PLTE palette ({n} bytes)"),
+                        );
                     } else if entries >= 16 {
                         let mut colors = [[0u8; 3]; 256];
-                        for (dst, src) in colors.iter_mut().zip(b[payload..crc_at].chunks_exact(3)) {
+                        for (dst, src) in colors.iter_mut().zip(b[payload..crc_at].chunks_exact(3))
+                        {
                             dst.copy_from_slice(src);
                         }
                         colors[..entries].sort_unstable();
-                        let repeats = colors[..entries].windows(2).filter(|w| w[0] == w[1]).count();
+                        let repeats = colors[..entries]
+                            .windows(2)
+                            .filter(|w| w[0] == w[1])
+                            .count();
                         if repeats * 2 >= entries {
-                            report(out, "png-palette", "low", payload, format!("PNG palette has {repeats} duplicate RGB entries of {entries}; padding or transparency may explain this"));
+                            report(
+                                out,
+                                "png-palette",
+                                "low",
+                                payload,
+                                format!(
+                                    "PNG palette has {repeats} duplicate RGB entries of {entries}; padding or transparency may explain this"
+                                ),
+                            );
                         }
                     }
                 }
                 b"IDAT" if !data && !palette && matches!(color, Some((3, _))) => {
-                    report(out, "png-palette", "low", at, "Indexed PNG lacks PLTE before IDAT".into());
+                    report(
+                        out,
+                        "png-palette",
+                        "low",
+                        at,
+                        "Indexed PNG lacks PLTE before IDAT".into(),
+                    );
                 }
-                b"IHDR" | b"IDAT" | b"IEND" | b"cHRM" | b"gAMA" | b"iCCP" | b"sBIT" | b"sRGB" |
-                b"bKGD" | b"hIST" | b"tRNS" | b"pHYs" | b"sPLT" | b"tIME" | b"eXIf" | b"acTL" |
-                b"fcTL" | b"fdAT" | b"cICP" | b"mDCV" | b"cLLI" => {}
+                b"IHDR" | b"IDAT" | b"IEND" | b"cHRM" | b"gAMA" | b"iCCP" | b"sBIT" | b"sRGB"
+                | b"bKGD" | b"hIST" | b"tRNS" | b"pHYs" | b"sPLT" | b"tIME" | b"eXIf" | b"acTL"
+                | b"fcTL" | b"fdAT" | b"cICP" | b"mDCV" | b"cLLI" => {}
                 b"tEXt" | b"iTXt" | b"zTXt" if n < 256 * 1024 => {}
                 _ => {
                     let label = if tag.iter().all(u8::is_ascii_alphabetic) {
                         String::from_utf8_lossy(tag).into_owned()
-                    } else { format!("{tag:02x?}") };
-                    report(out, "png-chunk", "low", at + 4, format!("Unrecognized or unusually large PNG metadata chunk {label} ({n} bytes); may be application-specific"));
+                    } else {
+                        format!("{tag:02x?}")
+                    };
+                    report(
+                        out,
+                        "png-chunk",
+                        "low",
+                        at + 4,
+                        format!(
+                            "Unrecognized or unusually large PNG metadata chunk {label} ({n} bytes); may be application-specific"
+                        ),
+                    );
                 }
             }
         }
         palette |= tag == b"PLTE";
         data |= tag == b"IDAT";
-        if tag == b"IEND" { return (n == 0).then_some(next); }
+        if tag == b"IEND" {
+            return (n == 0).then_some(next);
+        }
         at = next;
     }
     None
@@ -277,9 +392,15 @@ mod tests {
         b.extend_from_slice(b"\0%PDF-1.7\n");
         let out = findings(&b);
         for method in ["png-crc", "png-palette", "png-chunk"] {
-            assert!(out.iter().any(|f| f.method == method && f.confidence == "low"));
+            assert!(
+                out.iter()
+                    .any(|f| f.method == method && f.confidence == "low")
+            );
         }
-        assert!(out.iter().any(|f| f.confidence == "high" && f.offset == Some(end as u64 + 1)));
+        assert!(
+            out.iter()
+                .any(|f| f.confidence == "high" && f.offset == Some(end as u64 + 1))
+        );
     }
 
     #[test]
@@ -308,7 +429,9 @@ mod tests {
     #[test]
     fn bounded_and_no_invented_end_on_truncation() {
         let mut b = PNG.to_vec();
-        for _ in 0..100 { chunk(&mut b, b"zzZZ", b""); }
+        for _ in 0..100 {
+            chunk(&mut b, b"zzZZ", b"");
+        }
         b.extend_from_slice(b"\xff\xff\xff\xffIDAT\0\0\0\0IEND");
         assert_eq!(findings(&b).len(), 12);
         assert!(findings(b"RIFF\xff\xff\xff\xffWEBPextra").is_empty());

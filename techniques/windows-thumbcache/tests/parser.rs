@@ -11,7 +11,9 @@ fn fixture(name: &str) -> std::path::PathBuf {
         .join(name)
 }
 
-fn parse(name: &str) -> Result<(martyrdom_windows_thumbcache::ParseStats, CollectingSink), PluginError> {
+fn parse(
+    name: &str,
+) -> Result<(martyrdom_windows_thumbcache::ParseStats, CollectingSink), PluginError> {
     let input = InputMessage {
         input_id: name.into(),
         object_id: Some(Value::String(format!("fixture:{name}"))),
@@ -40,8 +42,14 @@ fn parses_every_supported_database_layout() {
         let name = format!("synthetic-v{version}.db");
         let (stats, sink) = parse(&name).unwrap_or_else(|error| panic!("{name}: {error}"));
         assert!(stats.artifacts > 0, "{name}");
-        assert_eq!(sink.artifacts[0].attributes["cache_format_version"], version);
-        assert_eq!(sink.artifacts[0].artifact_type, "media.thumbnail_cache_entry");
+        assert_eq!(
+            sink.artifacts[0].attributes["cache_format_version"],
+            version
+        );
+        assert_eq!(
+            sink.artifacts[0].artifact_type,
+            "media.thumbnail_cache_entry"
+        );
     }
 }
 
@@ -113,7 +121,10 @@ fn parses_modern_dimensions_and_does_not_promote_opaque_payloads() {
     let opaque = &sink.artifacts[1];
     assert!(opaque.attributes.get("detected_mime").is_none());
     assert_eq!(opaque.attributes["raster_valid"], false);
-    assert_eq!(opaque.attributes["raster_validation"], "unrecognized raster signature");
+    assert_eq!(
+        opaque.attributes["raster_validation"],
+        "unrecognized raster signature"
+    );
     assert!(opaque.attributes["data_sha256"].as_str().unwrap().len() == 64);
 }
 
@@ -138,7 +149,10 @@ fn every_truncation_fails_without_panicking() {
             Arc::new(AtomicBool::new(false)),
             &mut sink,
         );
-        assert!(result.is_err(), "truncation at {length} unexpectedly parsed");
+        assert!(
+            result.is_err(),
+            "truncation at {length} unexpectedly parsed"
+        );
     }
 }
 
@@ -156,16 +170,20 @@ fn respects_thumbnail_validation_bound_but_still_streams_hash() {
         max_thumbnail_bytes: 64,
         ..ParseConfig::default()
     };
-    let stats = parse_input(
-        &input,
-        config,
-        Arc::new(AtomicBool::new(false)),
-        &mut sink,
-    )
-    .unwrap();
+    let stats = parse_input(&input, config, Arc::new(AtomicBool::new(false)), &mut sink).unwrap();
     assert_eq!(stats.artifacts, 3);
-    assert!(sink.warnings.iter().any(|warning| warning.code == "THUMBNAIL_VALIDATION_LIMIT"));
-    assert!(sink.artifacts[0].attributes["data_sha256"].as_str().unwrap().len() == 64);
+    assert!(
+        sink.warnings
+            .iter()
+            .any(|warning| warning.code == "THUMBNAIL_VALIDATION_LIMIT")
+    );
+    assert!(
+        sink.artifacts[0].attributes["data_sha256"]
+            .as_str()
+            .unwrap()
+            .len()
+            == 64
+    );
     assert_eq!(sink.artifacts[0].attributes["raster_valid"], false);
 }
 
@@ -196,25 +214,50 @@ fn skips_large_padding_and_omitted_identifiers_without_losing_entry_alignment() 
         let mut actual = CollectingSink::default();
         let stats = parse_input(
             &input,
-            ParseConfig { max_identifier_bytes, ..ParseConfig::default() },
+            ParseConfig {
+                max_identifier_bytes,
+                ..ParseConfig::default()
+            },
             Arc::new(AtomicBool::new(false)),
             &mut actual,
-        ).unwrap();
+        )
+        .unwrap();
         assert_eq!(stats.artifacts, expected_stats.artifacts);
         assert_eq!(stats.valid_rasters, expected_stats.valid_rasters);
-        assert_eq!(stats.thumbnail_bytes_hashed, expected_stats.thumbnail_bytes_hashed);
+        assert_eq!(
+            stats.thumbnail_bytes_hashed,
+            expected_stats.thumbnail_bytes_hashed
+        );
         assert_eq!(actual.artifacts.len(), expected.artifacts.len());
-        for (index, (parsed, baseline)) in actual.artifacts.iter().zip(&expected.artifacts).enumerate() {
-            assert_eq!(parsed.attributes.get("entry_id"), baseline.attributes.get("entry_id"));
-            assert_eq!(parsed.attributes.get("data_sha256"), baseline.attributes.get("data_sha256"));
+        for (index, (parsed, baseline)) in
+            actual.artifacts.iter().zip(&expected.artifacts).enumerate()
+        {
+            assert_eq!(
+                parsed.attributes.get("entry_id"),
+                baseline.attributes.get("entry_id")
+            );
+            assert_eq!(
+                parsed.attributes.get("data_sha256"),
+                baseline.attributes.get("data_sha256")
+            );
             let shift = if index == 0 { 0 } else { extra_padding as u64 };
-            assert_eq!(parsed.provenance.byte_offset, baseline.provenance.byte_offset + shift);
-            assert_eq!(parsed.provenance.data_byte_offset,
-                baseline.provenance.data_byte_offset + extra_padding as u64);
+            assert_eq!(
+                parsed.provenance.byte_offset,
+                baseline.provenance.byte_offset + shift
+            );
+            assert_eq!(
+                parsed.provenance.data_byte_offset,
+                baseline.provenance.data_byte_offset + extra_padding as u64
+            );
         }
         if max_identifier_bytes == 0 {
             assert_eq!(actual.warnings.len(), 3);
-            assert!(actual.warnings.iter().all(|warning| warning.code == "IDENTIFIER_LIMIT"));
+            assert!(
+                actual
+                    .warnings
+                    .iter()
+                    .all(|warning| warning.code == "IDENTIFIER_LIMIT")
+            );
         } else {
             assert!(actual.warnings.is_empty());
         }

@@ -1,0 +1,24 @@
+[package]
+name = "martyrdom-ios-backup"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[dependencies]
+aes = "0.8"
+cbc = "0.1"
+cipher = { version = "0.4", features = ["alloc", "block-padding"] }
+pbkdf2 = "0.12"
+sha1 = "0.10"
+sha2 = "0.10"
+plist = "1.7"
+rusqlite = { version = "0.32", features = ["bundled"] }
+zip = { version = "4.6", default-features = false, features = ["deflate"] }
+tar = "0.4"
+tempfile = "3"
+thiserror = "2"
+zeroize = "1"
+hex = "0.4"
+
+[dev-dependencies]
+rand = "0.8"

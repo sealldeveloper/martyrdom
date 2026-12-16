@@ -1,5 +1,9 @@
-use std::{fs::{self,OpenOptions},io::Read,sync::atomic::AtomicBool};
-use sha2::{Digest,Sha256};
+use sha2::{Digest, Sha256};
+use std::{
+    fs::{self, OpenOptions},
+    io::Read,
+    sync::atomic::AtomicBool,
+};
 
 use quick_xml::{Reader, events::Event};
 use serde_json::{Map, Value};
@@ -22,7 +26,7 @@ pub fn parse_packages_xml(
     check_cancelled(cancelled)?;
     let bytes = read_bounded(input, config)?;
     if bytes.starts_with(b"ABX") {
-        return parse_packages_abx(&bytes,input,config,cancelled,sink);
+        return parse_packages_abx(&bytes, input, config, cancelled, sink);
     }
     let mut reader = Reader::from_reader(bytes.as_slice());
     reader.config_mut().trim_text(true);
@@ -209,7 +213,7 @@ fn emit_package(
     sink: &mut dyn ArtifactSink,
     rowid: u64,
     pointer: Option<String>,
-    abx_source: Option<(u64,u64,&str)>,
+    abx_source: Option<(u64, u64, &str)>,
 ) -> Result<(), PluginError> {
     let install = attributes
         .get("first_install_time_raw")
@@ -221,11 +225,13 @@ fn emit_package(
     {
         add_timestamp(&mut attributes, "last_update_time", Some(update));
     }
-    let mut package_provenance=provenance(input,Some("packages"),Some(rowid.into()),None,pointer);
-    if let Some((offset,length,digest))=abx_source{
-        package_provenance.format=Some("android_abx_v0".into());
-        package_provenance.byte_offset=Some(offset);package_provenance.byte_length=Some(length);
-        package_provenance.source_sha256=Some(digest.into());
+    let mut package_provenance =
+        provenance(input, Some("packages"), Some(rowid.into()), None, pointer);
+    if let Some((offset, length, digest)) = abx_source {
+        package_provenance.format = Some("android_abx_v0".into());
+        package_provenance.byte_offset = Some(offset);
+        package_provenance.byte_length = Some(length);
+        package_provenance.source_sha256 = Some(digest.into());
     }
     emit_artifact(
         Artifact {
@@ -244,39 +250,118 @@ fn emit_package(
     )
 }
 
-pub(super) fn known_attribute(key:&str)->bool{
-    matches!(key.to_ascii_lowercase().as_str(),"name"|"codepath"|"resourcepath"|"native_library_path"|"nativelibrarypath"|"version"|"versioncode"|"versionname"|"userid"|"shareduserid"|"installer"|"installerpackage"|"installerpackagename"|"ft"|"it"|"ut"|"flags"|"publicflags"|"privateflags"|"enabled")
+pub(super) fn known_attribute(key: &str) -> bool {
+    matches!(
+        key.to_ascii_lowercase().as_str(),
+        "name"
+            | "codepath"
+            | "resourcepath"
+            | "native_library_path"
+            | "nativelibrarypath"
+            | "version"
+            | "versioncode"
+            | "versionname"
+            | "userid"
+            | "shareduserid"
+            | "installer"
+            | "installerpackage"
+            | "installerpackagename"
+            | "ft"
+            | "it"
+            | "ut"
+            | "flags"
+            | "publicflags"
+            | "privateflags"
+            | "enabled"
+    )
 }
-fn parse_packages_abx(bytes:&[u8],input:&InputMessage,config:ParseConfig,cancelled:&AtomicBool,sink:&mut dyn ArtifactSink)->Result<ParseStats,PluginError>{
+fn parse_packages_abx(
+    bytes: &[u8],
+    input: &InputMessage,
+    config: ParseConfig,
+    cancelled: &AtomicBool,
+    sink: &mut dyn ArtifactSink,
+) -> Result<ParseStats, PluginError> {
     use crate::packages_abx::Value as AbxValue;
     // Decode and validate the entire bounded document before emitting anything.
-    let packages=crate::packages_abx::parse(bytes,cancelled)?;
-    let digest=format!("{:x}",Sha256::digest(bytes));let mut observations=Vec::new();
-    for package in packages{
-        check_cancelled(cancelled)?;let mut attributes=Map::new();
-        for(key,value)in package.attributes{
-            let lower=key.to_ascii_lowercase();
-            let numeric=matches!(lower.as_str(),"version"|"versioncode"|"userid"|"shareduserid"|"flags"|"publicflags"|"privateflags"|"ft"|"it"|"ut");
-            match value{
-                AbxValue::Text(value)=>add_package_attribute(&mut attributes,&key,&value),
-                AbxValue::Integer(value)if numeric=>{
-                    if matches!(lower.as_str(),"ft"|"it"|"ut"){
-                        attributes.insert(if lower=="ut"{"last_update_time_raw"}else{"first_install_time_raw"}.into(),value.into());
-                    }else{add_package_attribute(&mut attributes,&key,&value.to_string());}
-                },
-                AbxValue::Boolean(value)if lower=="enabled"=>{attributes.insert("enabled".into(),value.into());},
-                AbxValue::Integer(value)if lower=="enabled"&&(value==0||value==1)=>{attributes.insert("enabled".into(),(value==1).into());},
-                _=>return Err(PluginError::MalformedAbx("unsupported type for selected package attribute".into())),
+    let packages = crate::packages_abx::parse(bytes, cancelled)?;
+    let digest = format!("{:x}", Sha256::digest(bytes));
+    let mut observations = Vec::new();
+    for package in packages {
+        check_cancelled(cancelled)?;
+        let mut attributes = Map::new();
+        for (key, value) in package.attributes {
+            let lower = key.to_ascii_lowercase();
+            let numeric = matches!(
+                lower.as_str(),
+                "version"
+                    | "versioncode"
+                    | "userid"
+                    | "shareduserid"
+                    | "flags"
+                    | "publicflags"
+                    | "privateflags"
+                    | "ft"
+                    | "it"
+                    | "ut"
+            );
+            match value {
+                AbxValue::Text(value) => add_package_attribute(&mut attributes, &key, &value),
+                AbxValue::Integer(value) if numeric => {
+                    if matches!(lower.as_str(), "ft" | "it" | "ut") {
+                        attributes.insert(
+                            if lower == "ut" {
+                                "last_update_time_raw"
+                            } else {
+                                "first_install_time_raw"
+                            }
+                            .into(),
+                            value.into(),
+                        );
+                    } else {
+                        add_package_attribute(&mut attributes, &key, &value.to_string());
+                    }
+                }
+                AbxValue::Boolean(value) if lower == "enabled" => {
+                    attributes.insert("enabled".into(), value.into());
+                }
+                AbxValue::Integer(value) if lower == "enabled" && (value == 0 || value == 1) => {
+                    attributes.insert("enabled".into(), (value == 1).into());
+                }
+                _ => {
+                    return Err(PluginError::MalformedAbx(
+                        "unsupported type for selected package attribute".into(),
+                    ));
+                }
             }
         }
-        if attributes.contains_key("package_name"){observations.push((attributes,package.offset,package.length));}
+        if attributes.contains_key("package_name") {
+            observations.push((attributes, package.offset, package.length));
+        }
     }
-    let mut stats=ParseStats::default();
-    for(index,(attributes,offset,length))in observations.into_iter().enumerate(){
-        check_cancelled(cancelled)?;let index=(index+1)as u64;
-        emit_package(attributes,input,config,&mut stats,sink,index,Some(format!("/packages/package[{index}]")),Some((offset,length,&digest)))?;
+    let mut stats = ParseStats::default();
+    for (index, (attributes, offset, length)) in observations.into_iter().enumerate() {
+        check_cancelled(cancelled)?;
+        let index = (index + 1) as u64;
+        emit_package(
+            attributes,
+            input,
+            config,
+            &mut stats,
+            sink,
+            index,
+            Some(format!("/packages/package[{index}]")),
+            Some((offset, length, &digest)),
+        )?;
     }
-    if stats.artifacts==0{emit_warning("PARTIAL_SCHEMA","packages.xml ABX contained no package entries",&mut stats,sink)?;}
+    if stats.artifacts == 0 {
+        emit_warning(
+            "PARTIAL_SCHEMA",
+            "packages.xml ABX contained no package entries",
+            &mut stats,
+            sink,
+        )?;
+    }
     Ok(stats)
 }
 
@@ -324,18 +409,54 @@ fn parse_package_epoch(value: &str) -> Option<i64> {
     i64::from_str_radix(value, 16).ok()
 }
 fn read_bounded(input: &InputMessage, config: ParseConfig) -> Result<Vec<u8>, PluginError> {
-    let before=fs::symlink_metadata(&input.staged_path)?;
-    if !before.is_file()||before.file_type().is_symlink(){return Err(PluginError::UnsupportedInput("packages input must be a regular non-symlink file".into()));}
-    let limit=config.max_input_bytes.min(HARD_MAX_TEXT_BYTES);
-    if before.len()>limit{return Err(PluginError::InputTooLarge{actual:before.len(),limit});}
-    let mut options=OpenOptions::new();options.read(true);
-    #[cfg(target_os="linux")]{use std::os::unix::fs::OpenOptionsExt;options.custom_flags(libc::O_NOFOLLOW|libc::O_NONBLOCK|libc::O_NOATIME);}
-    let file=options.open(&input.staged_path)?;let opened=file.metadata()?;
-    if !opened.is_file()||opened.len()!=before.len(){return Err(PluginError::UnsupportedInput("input changed during open".into()));}
-    #[cfg(unix)]{use std::os::unix::fs::MetadataExt;if opened.ino()!=before.ino()||opened.dev()!=before.dev(){return Err(PluginError::UnsupportedInput("input identity changed".into()));}}
-    let mut bytes=Vec::new();let mut handle=&file;handle.by_ref().take(limit+1).read_to_end(&mut bytes)?;
-    let after=file.metadata()?;
-    if bytes.len()as u64!=opened.len()||after.len()!=opened.len()||after.modified().ok()!=opened.modified().ok(){return Err(PluginError::UnsupportedInput("input changed during read".into()));}
+    let before = fs::symlink_metadata(&input.staged_path)?;
+    if !before.is_file() || before.file_type().is_symlink() {
+        return Err(PluginError::UnsupportedInput(
+            "packages input must be a regular non-symlink file".into(),
+        ));
+    }
+    let limit = config.max_input_bytes.min(HARD_MAX_TEXT_BYTES);
+    if before.len() > limit {
+        return Err(PluginError::InputTooLarge {
+            actual: before.len(),
+            limit,
+        });
+    }
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(target_os = "linux")]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_NOATIME);
+    }
+    let file = options.open(&input.staged_path)?;
+    let opened = file.metadata()?;
+    if !opened.is_file() || opened.len() != before.len() {
+        return Err(PluginError::UnsupportedInput(
+            "input changed during open".into(),
+        ));
+    }
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::MetadataExt;
+        if opened.ino() != before.ino() || opened.dev() != before.dev() {
+            return Err(PluginError::UnsupportedInput(
+                "input identity changed".into(),
+            ));
+        }
+    }
+    let mut bytes = Vec::new();
+    let mut handle = &file;
+    handle.by_ref().take(limit + 1).read_to_end(&mut bytes)?;
+    let after = file.metadata()?;
+    if bytes.len() as u64 != opened.len()
+        || after.len() != opened.len()
+        || after.modified().ok() != opened.modified().ok()
+    {
+        return Err(PluginError::UnsupportedInput(
+            "input changed during read".into(),
+        ));
+    }
     Ok(bytes)
 }
 fn local_name(value: &[u8]) -> String {

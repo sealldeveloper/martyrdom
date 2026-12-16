@@ -8,8 +8,7 @@
 use martyrdom_accounts::{
     AccountAttribute, AccountCredential, AccountCredentialSummary, AccountDetails, AccountQuery,
     AccountSummary, AssociatedObject, AssociationQuery, AttributeQuery, CredentialQuery,
-    CursorPage, MAX_PAGE_LIMIT,
-    MAX_SEARCH_BYTES, OpaqueCursor,
+    CursorPage, MAX_PAGE_LIMIT, MAX_SEARCH_BYTES, OpaqueCursor,
 };
 use martyrdom_registry_view::{
     CancellationToken as RegistryCancellationToken, CursorPage as RegistryCursorPage, HiveLocator,
@@ -26,7 +25,8 @@ use crate::{
     commands::{
         PortableImportResult, artifact_facets_command, cancel_analysis_job_command,
         create_source_command, export_portable_case_command, import_portable_case_command,
-        retry_analysis_job_command, start_analysis_command, update_case_command,
+        probe_bitlocker_source_command, retry_analysis_job_command, start_analysis_command,
+        update_case_command,
     },
     content::{ContentOutcome, ContentRequest, ContentSlice, read_content},
     control::now,
@@ -35,9 +35,10 @@ use crate::{
     hierarchy,
     models::{
         AnalysisJobActionResponse, AnalysisRunResponse, ArtifactFacetsResponse, ArtifactQuery,
-        ArtifactRecord, ArtifactSecretReveal, CaseRecord, CreateAnalysisRun, CreateCase, CreateDataSource,
-        DataSourceRecord, FileHierarchyQuery, FileQuery, FileRecord, HealthCapabilities, JobRecord,
-        ModuleRunRecord, Page, TechniqueSummary, UpdateCase, WebArtifactTree,
+        ArtifactRecord, ArtifactSecretReveal, BitlockerProbeResponse, CaseRecord,
+        CreateAnalysisRun, CreateCase, CreateDataSource, DataSourceRecord, FileHierarchyQuery,
+        FileQuery, FileRecord, HealthCapabilities, JobRecord, ModuleRunRecord, Page,
+        ProbeBitlockerSource, TechniqueSummary, UpdateCase, WebArtifactTree,
     },
     registry::map_registry_error,
     strings::{self, StringsPage, StringsQuery},
@@ -108,6 +109,22 @@ impl NativeCore {
         })
     }
 
+    /// Advisory wakeup only. Keep polling as a fallback for missed broadcasts;
+    /// consumers must refresh through the usual scoped queries.
+    pub fn on_parent_complete(&self, notify: impl Fn(String, String) + Send + 'static) {
+        use tokio::sync::broadcast::error::RecvError;
+        let mut events = self.state.events.parent_completions();
+        self.runtime.spawn(async move {
+            loop {
+                match events.recv().await {
+                    Ok((case, job)) => notify(case, job),
+                    Err(RecvError::Lagged(_)) => continue,
+                    Err(RecvError::Closed) => break,
+                }
+            }
+        });
+    }
+
     pub fn list_cases(&self) -> AppResult<Vec<CaseRecord>> {
         self.state.control.list_cases()
     }
@@ -170,10 +187,21 @@ impl NativeCore {
     /// cleanup task, so do not acquire admission here or attempt to cancel a
     /// deletion after calling it.
     pub fn delete_case(&self, case_id: &str) -> AppResult<()> {
+        let source_ids = self
+            .state
+            .control
+            .list_sources(case_id)?
+            .into_iter()
+            .map(|source| source.id)
+            .collect::<Vec<_>>();
         self.runtime.block_on(self.state.deletion.clone().delete(
             DeleteScope::case(case_id.to_owned()),
             self.state.events.clone(),
-        ))
+        ))?;
+        for source_id in source_ids {
+            crate::bitlocker::remove_lease(&source_id);
+        }
+        Ok(())
     }
 
     /// Delete one case-scoped source and its application-owned working tree;
@@ -183,7 +211,9 @@ impl NativeCore {
         self.runtime.block_on(self.state.deletion.clone().delete(
             DeleteScope::source(case_id.to_owned(), source_id.to_owned()),
             self.state.events.clone(),
-        ))
+        ))?;
+        crate::bitlocker::remove_lease(source_id);
+        Ok(())
     }
 
     /// Update case metadata, close, or reopen through the HTTP-shared optimistic
@@ -195,6 +225,15 @@ impl NativeCore {
             .runtime
             .block_on(self.state.deletion.admission.clone().lock_owned());
         update_case_command(&self.state, case_id, input)
+    }
+
+    /// Probe a disk image through the same read-only TSK worker used for
+    /// BitLocker admission. No worker handle or secret is retained by probing.
+    pub fn probe_bitlocker_source(
+        &self,
+        input: ProbeBitlockerSource,
+    ) -> AppResult<BitlockerProbeResponse> {
+        probe_bitlocker_source_command(&self.state, input)
     }
 
     /// Admit a read-only evidence source through the same validated command
@@ -219,7 +258,9 @@ impl NativeCore {
         input: CreateDataSource,
         config: serde_json::Value,
     ) -> AppResult<DataSourceRecord> {
-        let _admission = self.runtime.block_on(self.state.deletion.admission.clone().lock_owned());
+        let _admission = self
+            .runtime
+            .block_on(self.state.deletion.admission.clone().lock_owned());
         let _runtime = self.runtime.enter();
         crate::commands::create_configured_source(&self.state, case_id, input, Some(config))
     }
@@ -231,7 +272,10 @@ impl NativeCore {
         source_id: &str,
     ) -> AppResult<std::path::PathBuf> {
         let _lease = self.index_read_lease(case_id, Some(source_id))?;
-        let source = self.state.control.get_source(case_id, source_id)?
+        let source = self
+            .state
+            .control
+            .get_source(case_id, source_id)?
             .ok_or_else(|| AppError::NotFound("data source".into()))?;
         self.state.ingest.verified_memory_path(&source)
     }
@@ -243,9 +287,17 @@ impl NativeCore {
         input: CreateAnalysisRun,
         config: serde_json::Value,
     ) -> AppResult<AnalysisRunResponse> {
-        let _admission = self.runtime.block_on(self.state.deletion.admission.clone().lock_owned());
+        let _admission = self
+            .runtime
+            .block_on(self.state.deletion.admission.clone().lock_owned());
         let _runtime = self.runtime.enter();
-        crate::commands::start_configured_analysis(&self.state, case_id, source_id, input, Some(config))
+        crate::commands::start_configured_analysis(
+            &self.state,
+            case_id,
+            source_id,
+            input,
+            Some(config),
+        )
     }
 
     /// Schedule a new analysis run through the HTTP-shared plan command. Call
@@ -416,15 +468,32 @@ impl NativeCore {
     }
 
     /// Resolve an indexed artifact link, never a path supplied by a parser.
-    pub fn artifact_source_file(&self, case: &str, source: &str, id: &str) -> AppResult<FileRecord> {
+    pub fn artifact_source_file(
+        &self,
+        case: &str,
+        source: &str,
+        id: &str,
+    ) -> AppResult<FileRecord> {
         let _lease = self.index_read_lease(case, Some(source))?;
         self.get_case(case)?;
-        let row = self.state.analytics.get_artifact(case, id)?
+        let row = self
+            .state
+            .analytics
+            .get_artifact(case, id)?
             .filter(|r| r.case_id == case && r.data_source_id == source && r.id == id)
             .ok_or_else(|| AppError::NotFound("artifact".into()))?;
-        let file_id = row.file_id.ok_or_else(|| AppError::NotFound("linked file".into()))?;
-        self.state.analytics.get_file(case, &file_id)?
-            .filter(|f| f.id == file_id && f.case_id == case && f.data_source_id == source && f.kind == "file")
+        let file_id = row
+            .file_id
+            .ok_or_else(|| AppError::NotFound("linked file".into()))?;
+        self.state
+            .analytics
+            .get_file(case, &file_id)?
+            .filter(|f| {
+                f.id == file_id
+                    && f.case_id == case
+                    && f.data_source_id == source
+                    && f.kind == "file"
+            })
             .ok_or_else(|| AppError::NotFound("linked file".into()))
     }
 
@@ -472,12 +541,18 @@ impl NativeCore {
         let _lease = self.index_read_lease(case_id, source_id)?;
         self.get_case(case_id)?;
         let sources = match source_id {
-            Some(id) => vec![self.state.control.get_source(case_id, id)?
-                .filter(|source| source.case_id == case_id && source.id == id)
-                .ok_or_else(|| AppError::NotFound("data source".into()))?],
+            Some(id) => vec![
+                self.state
+                    .control
+                    .get_source(case_id, id)?
+                    .filter(|source| source.case_id == case_id && source.id == id)
+                    .ok_or_else(|| AppError::NotFound("data source".into()))?,
+            ],
             None => self.state.control.list_sources(case_id)?,
         };
-        self.state.analytics.navigation_presence(case_id, source_id, &sources)
+        self.state
+            .analytics
+            .navigation_presence(case_id, source_id, &sources)
     }
 
     /// Page the persisted candidate index without opening any evidence bytes.
@@ -840,10 +915,19 @@ impl NativeCore {
 
     /// A TSK slack row is forensic evidence, not a filesystem child to recreate.
     pub fn is_image_slack(&self, entry: &FileRecord) -> AppResult<bool> {
-        if !entry.id.starts_with(&format!("{}:tsk:", entry.data_source_id)) || !entry.name.ends_with("-slack") {
+        if !entry
+            .id
+            .starts_with(&format!("{}:tsk:", entry.data_source_id))
+            || !entry.name.ends_with("-slack")
+        {
             return Ok(false);
         }
-        crate::image_content::is_slack_entry(&self.state.config.data_dir, &entry.case_id, &entry.data_source_id, &entry.id)
+        crate::image_content::is_slack_entry(
+            &self.state.config.data_dir,
+            &entry.case_id,
+            &entry.data_source_id,
+            &entry.id,
+        )
     }
 
     pub fn file_children(
@@ -1025,9 +1109,8 @@ mod tests {
     fn native_registry_browses_only_case_owned_indexed_hives_with_deletion_fences() {
         use martyrdom_registry_view::{DecimalU64, PageQuery as RegistryPageQuery, SearchScope};
 
-        const HIVE: &[u8] = include_bytes!(
-            "../../../crates/martyrdom-registry-view/tests/fixtures/sanitized.regf"
-        );
+        const HIVE: &[u8] =
+            include_bytes!("../../../crates/martyrdom-registry-view/tests/fixtures/sanitized.regf");
         let temp = tempdir().unwrap();
         let evidence = temp.path().join("evidence");
         std::fs::create_dir(&evidence).unwrap();
@@ -1298,23 +1381,46 @@ mod tests {
         let mut config = Config::for_data_dir(temp.path().join("state"));
         config.technique_bin_dir = Some(temp.path().join("no-workers"));
         let core = NativeCore::bootstrap(config).unwrap();
-        let case = core.create_case(CreateCase {
-            name: "Memory admission".into(), number: String::new(),
-            examiner: String::new(), description: String::new(),
-        }).unwrap();
+        let case = core
+            .create_case(CreateCase {
+                name: "Memory admission".into(),
+                number: String::new(),
+                examiner: String::new(),
+                description: String::new(),
+            })
+            .unwrap();
         let input = || CreateDataSource {
-            name: None, path: dump.display().to_string(),
-            kind: "memory-dump".into(), technique_ids: None,
+            name: None,
+            path: dump.display().to_string(),
+            kind: "memory-dump".into(),
+            technique_ids: None,
+            bitlocker_unlock: None,
         };
         let mut invalid = input();
         invalid.technique_ids = Some(vec!["org.martyrdom.plaso".into()]);
         assert!(core.create_source(&case.id, invalid).is_err());
-        assert!(core.create_memory_source(&case.id, input(), serde_json::json!({"volatilityPath":"/tmp/untrusted"})).is_err());
+        assert!(
+            core.create_memory_source(
+                &case.id,
+                input(),
+                serde_json::json!({"volatilityPath":"/tmp/untrusted"})
+            )
+            .is_err()
+        );
         assert!(core.list_sources(&case.id).unwrap().is_empty());
-        let source = core.create_memory_source(&case.id, input(), serde_json::json!({"volatilityVersion":3})).unwrap();
+        let source = core
+            .create_memory_source(
+                &case.id,
+                input(),
+                serde_json::json!({"volatilityVersion":3}),
+            )
+            .unwrap();
         let mut ids = source.technique_ids;
         ids.sort();
-        assert_eq!(ids, ["org.martyrdom.memory-overview", "org.martyrdom.volatility"]);
+        assert_eq!(
+            ids,
+            ["org.martyrdom.memory-overview", "org.martyrdom.volatility"]
+        );
         let deadline = Instant::now() + Duration::from_secs(15);
         loop {
             let current = core.list_sources(&case.id).unwrap().pop().unwrap();
@@ -1322,7 +1428,11 @@ mod tests {
                 assert_eq!(current.file_count, 1);
                 break;
             }
-            assert!(current.status != "failed" && Instant::now() < deadline, "{:?}", current.error);
+            assert!(
+                current.status != "failed" && Instant::now() < deadline,
+                "{:?}",
+                current.error
+            );
             std::thread::sleep(Duration::from_millis(20));
         }
         let files = core.list_files(&case.id, FileQuery::default()).unwrap();
@@ -1335,7 +1445,10 @@ mod tests {
         let original = temp.path().join("original");
         std::fs::rename(&dump, &original).unwrap();
         std::fs::write(&dump, bytes).unwrap();
-        assert!(verify().is_err(), "an equal-size replacement is not the original");
+        assert!(
+            verify().is_err(),
+            "an equal-size replacement is not the original"
+        );
         std::fs::remove_file(&dump).unwrap();
         std::fs::rename(&original, &dump).unwrap();
         std::fs::write(&dump, b"short").unwrap();
@@ -1366,6 +1479,7 @@ mod tests {
             path: path.display().to_string(),
             kind: kind.into(),
             technique_ids: Some(vec![]),
+            bitlocker_unlock: None,
         };
         assert!(matches!(
             core.create_source("missing", source_input(&evidence, "directory")),
@@ -1404,6 +1518,8 @@ mod tests {
             core.create_source(&closed.id, source_input(&evidence, "directory")),
             Err(AppError::Conflict(_))
         ));
+        let (tx, rx) = std::sync::mpsc::channel();
+        core.on_parent_complete(move |case, job| tx.send((case, job)).unwrap());
         let admitted = core
             .create_source(&case.id, source_input(&evidence, "directory"))
             .unwrap();
@@ -1421,6 +1537,8 @@ mod tests {
         loop {
             let source = core.list_sources(&case.id).unwrap().pop().unwrap();
             if source.status == "ready" {
+                assert_eq!(rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+                    (case.id.clone(), jobs[0].id.clone()));
                 // The indexed root directory itself is a file row.
                 assert_eq!(source.file_count, 2);
                 let files = core.list_files(&case.id, FileQuery::default()).unwrap();

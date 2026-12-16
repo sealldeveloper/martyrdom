@@ -1,0 +1,53 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.sqlite.recovery",
+  "name": "SQLite Historical Recovery",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": [
+    "martyrdom-sqlite-recovery"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "db",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "sqlite",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "sqlite3",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "db3",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "pathSuffix": "-wal",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "mimeType": "application/vnd.sqlite3",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    }
+  ],
+  "outputs": [
+    "sqlite.wal_record",
+    "sqlite.freelist_record"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 600,
+    "maxOutputMb": 64
+  }
+}

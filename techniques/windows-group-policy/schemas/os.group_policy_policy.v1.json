@@ -1,0 +1,12 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "$id":"https://martyrdom.local/schemas/os.group_policy_policy.v1.json",
+  "type":"object","additionalProperties":false,
+  "required":["type","category","attributes","provenance","sensitivity"],
+  "properties":{
+    "type":{"const":"os.group_policy_policy"},"category":{"const":"system"},"sensitivity":{"const":"private"},
+    "attributes":{"type":"object","required":["version","machine_version","user_version"],"properties":{"policy_guid":{"type":"string","pattern":"^\\{[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}\\}$"},"version":{"type":"integer","minimum":0,"maximum":4294967295},"machine_version":{"type":"integer","minimum":0,"maximum":65535},"user_version":{"type":"integer","minimum":0,"maximum":65535},"display_name":{"type":"string"}}},
+    "provenance":{"$ref":"#/$defs/provenance"}
+  },
+  "$defs":{"provenance":{"type":"object","required":["source","parser","parserVersion","format","locator","schemaVersion","byteOffset","byteLength"],"properties":{"source":{"type":"string"},"sourceObjectId":{},"parser":{"const":"org.martyrdom.windows.group-policy"},"parserVersion":{"type":"string"},"format":{"const":"group-policy-gpt-ini"},"locator":{"type":"string"},"schemaVersion":{"const":"os.group_policy_policy/v1"},"byteOffset":{"type":"integer","minimum":0},"byteLength":{"type":"integer","minimum":1}}}}
+}

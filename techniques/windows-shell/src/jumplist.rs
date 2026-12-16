@@ -1,4 +1,7 @@
-use std::{collections::HashMap, io::{Cursor, Read}};
+use std::{
+    collections::HashMap,
+    io::{Cursor, Read},
+};
 
 use serde_json::{Map, Value, json};
 
@@ -53,13 +56,19 @@ pub fn parse_automatic(
     let mut dest_data = None;
     let mut link_streams = Vec::new();
     for path in stream_paths {
-        let name = path.file_name().and_then(|v| v.to_str()).unwrap_or_default().to_owned();
+        let name = path
+            .file_name()
+            .and_then(|v| v.to_str())
+            .unwrap_or_default()
+            .to_owned();
         let mut stream = compound
             .open_stream(&path)
             .map_err(|error| PluginError::Compound(error.to_string()))?;
         let stream_len = stream.len();
         if stream_len > u64::from(u32::MAX) {
-            return Err(PluginError::Malformed(format!("compound stream {name:?} is too large")));
+            return Err(PluginError::Malformed(format!(
+                "compound stream {name:?} is too large"
+            )));
         }
         let mut bytes = Vec::with_capacity(stream_len as usize);
         stream.read_to_end(&mut bytes)?;
@@ -76,7 +85,7 @@ pub fn parse_automatic(
             0,
             Vec::new(),
             vec!["AutomaticDestinations compound file has no DestList stream".into()],
-        )
+        ),
     };
     let by_id = entries
         .iter()
@@ -94,14 +103,23 @@ pub fn parse_automatic(
         let entry = parse_hex_stream_id(&stream_name)
             .and_then(|id| by_id.get(&format!("{id:x}")))
             .map(Clone::clone);
-        enrich_jump_attributes(&mut parsed, app_id, "automatic", &stream_name, version, entry.as_ref());
+        enrich_jump_attributes(
+            &mut parsed,
+            app_id,
+            "automatic",
+            &stream_name,
+            version,
+            entry.as_ref(),
+        );
         let timestamp = entry
             .as_ref()
             .and_then(|value| filetime_to_rfc3339(value.last_modified_raw))
             .or(parsed.timestamp);
         let mut record_warnings = parsed.warnings;
         if entry.is_none() {
-            record_warnings.push(format!("stream {stream_name} has no matching DestList entry"));
+            record_warnings.push(format!(
+                "stream {stream_name} has no matching DestList entry"
+            ));
         }
         records.push(JumpListRecord {
             timestamp,
@@ -115,7 +133,12 @@ pub fn parse_automatic(
     }
     let emitted_ids = records
         .iter()
-        .filter_map(|record| record.attributes.get("destination_entry_id").and_then(Value::as_u64))
+        .filter_map(|record| {
+            record
+                .attributes
+                .get("destination_entry_id")
+                .and_then(Value::as_u64)
+        })
         .collect::<std::collections::HashSet<_>>();
     for entry in entries {
         if emitted_ids.contains(&entry.entry_id) {
@@ -134,7 +157,10 @@ pub fn parse_automatic(
             byte_offset: Some(entry.offset as u64),
             byte_length: entry.length as u64,
             schema: format!("AutomaticDestinations/DestList-v{version}"),
-            warnings: vec![format!("DestList entry {:x} has no matching LNK stream", entry.entry_id)],
+            warnings: vec![format!(
+                "DestList entry {:x} has no matching LNK stream",
+                entry.entry_id
+            )],
         });
     }
     Ok((records, warnings))
@@ -168,14 +194,26 @@ pub fn parse_custom(
         };
         let consumed = parsed.consumed;
         if consumed == 0 {
-            return Err(PluginError::Malformed("custom Jump List parser made no progress".into()));
+            return Err(PluginError::Malformed(
+                "custom Jump List parser made no progress".into(),
+            ));
         }
         let mut parsed = parsed;
-        parsed.attributes.insert("platform".into(), Value::String("windows".into()));
-        parsed.attributes.insert("evidence_kind".into(), Value::String("jump_list".into()));
-        parsed.attributes.insert("jump_list_kind".into(), Value::String("custom".into()));
-        parsed.attributes.insert("app_id".into(), Value::String(app_id.into()));
-        parsed.attributes.insert("destination_rank".into(), json!(ordinal));
+        parsed
+            .attributes
+            .insert("platform".into(), Value::String("windows".into()));
+        parsed
+            .attributes
+            .insert("evidence_kind".into(), Value::String("jump_list".into()));
+        parsed
+            .attributes
+            .insert("jump_list_kind".into(), Value::String("custom".into()));
+        parsed
+            .attributes
+            .insert("app_id".into(), Value::String(app_id.into()));
+        parsed
+            .attributes
+            .insert("destination_rank".into(), json!(ordinal));
         records.push(JumpListRecord {
             timestamp: parsed.timestamp,
             attributes: parsed.attributes,
@@ -206,12 +244,24 @@ fn enrich_jump_attributes(
     version: u32,
     entry: Option<&DestEntry>,
 ) {
-    parsed.attributes.insert("platform".into(), Value::String("windows".into()));
-    parsed.attributes.insert("evidence_kind".into(), Value::String("jump_list".into()));
-    parsed.attributes.insert("jump_list_kind".into(), Value::String(kind.into()));
-    parsed.attributes.insert("app_id".into(), Value::String(app_id.into()));
-    parsed.attributes.insert("compound_stream".into(), Value::String(stream_name.into()));
-    parsed.attributes.insert("dest_list_version".into(), json!(version));
+    parsed
+        .attributes
+        .insert("platform".into(), Value::String("windows".into()));
+    parsed
+        .attributes
+        .insert("evidence_kind".into(), Value::String("jump_list".into()));
+    parsed
+        .attributes
+        .insert("jump_list_kind".into(), Value::String(kind.into()));
+    parsed
+        .attributes
+        .insert("app_id".into(), Value::String(app_id.into()));
+    parsed
+        .attributes
+        .insert("compound_stream".into(), Value::String(stream_name.into()));
+    parsed
+        .attributes
+        .insert("dest_list_version".into(), json!(version));
     if let Some(entry) = entry {
         insert_dest_entry(&mut parsed.attributes, entry);
     }
@@ -219,11 +269,17 @@ fn enrich_jump_attributes(
 
 fn insert_dest_entry(attributes: &mut Map<String, Value>, entry: &DestEntry) {
     attributes.insert("destination_entry_id".into(), json!(entry.entry_id));
-    attributes.insert("destination_entry_id_hex".into(), Value::String(format!("{:x}", entry.entry_id)));
+    attributes.insert(
+        "destination_entry_id_hex".into(),
+        Value::String(format!("{:x}", entry.entry_id)),
+    );
     attributes.insert("destination_rank".into(), json!(entry.rank));
     attributes.insert("pin_status_raw".into(), json!(entry.pin_status));
     attributes.insert("access_count".into(), json!(entry.access_count));
-    attributes.insert("last_modified_raw_filetime".into(), json!(entry.last_modified_raw));
+    attributes.insert(
+        "last_modified_raw_filetime".into(),
+        json!(entry.last_modified_raw),
+    );
     if let Some(value) = filetime_to_rfc3339(entry.last_modified_raw) {
         attributes.insert("last_modified_time".into(), Value::String(value));
     }
@@ -232,7 +288,9 @@ fn insert_dest_entry(attributes: &mut Map<String, Value>, entry: &DestEntry) {
     }
     if let Some(path) = &entry.path {
         attributes.insert("dest_list_path".into(), Value::String(path.clone()));
-        attributes.entry("target_path").or_insert_with(|| Value::String(path.clone()));
+        attributes
+            .entry("target_path")
+            .or_insert_with(|| Value::String(path.clone()));
     }
     attributes.insert(
         "dest_list_field_provenance".into(),
@@ -258,16 +316,27 @@ fn parse_dest_list(data: &[u8], max_string_bytes: usize) -> (u32, Vec<DestEntry>
     let mut entries = Vec::new();
     let mut warnings = Vec::new();
     while cursor + fixed_size <= data.len() && entries.len() < declared.max(1).min(100_000) {
-        let path_length_offset = if version == 1 { cursor + 112 } else { cursor + 128 };
-        let Some(path_chars) = read_u16(data, path_length_offset).map(usize::from) else { break; };
+        let path_length_offset = if version == 1 {
+            cursor + 112
+        } else {
+            cursor + 128
+        };
+        let Some(path_chars) = read_u16(data, path_length_offset).map(usize::from) else {
+            break;
+        };
         let path_bytes = match path_chars.checked_mul(2) {
             Some(value) if value <= max_string_bytes => value,
             _ => {
-                warnings.push(format!("DestList path length is excessive at byte {cursor}"));
+                warnings.push(format!(
+                    "DestList path length is excessive at byte {cursor}"
+                ));
                 break;
             }
         };
-        let end = match cursor.checked_add(fixed_size).and_then(|value| value.checked_add(path_bytes)) {
+        let end = match cursor
+            .checked_add(fixed_size)
+            .and_then(|value| value.checked_add(path_bytes))
+        {
             Some(end) if end <= data.len() => end,
             _ => {
                 warnings.push(format!("truncated DestList entry at byte {cursor}"));
@@ -337,7 +406,7 @@ mod tests {
     fn custom_parser_finds_embedded_links() {
         let mut lnk = vec![0u8; 0x4c];
         lnk[0..4].copy_from_slice(&0x4cu32.to_le_bytes());
-        lnk[4..20].copy_from_slice(&[1,20,2,0,0,0,0,0,192,0,0,0,0,0,0,70]);
+        lnk[4..20].copy_from_slice(&[1, 20, 2, 0, 0, 0, 0, 0, 192, 0, 0, 0, 0, 0, 0, 70]);
         lnk.extend(0u32.to_le_bytes());
         let mut fixture = vec![0xaa; 12];
         fixture.extend(&lnk);

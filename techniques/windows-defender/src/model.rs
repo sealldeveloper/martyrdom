@@ -88,7 +88,8 @@ impl ParseConfig {
             config.max_records = bounded(value, 1, HARD_MAX_RECORDS as u64, "maxRecords")? as usize;
         }
         if let Some(value) = value.get("maxLineBytes") {
-            config.max_line_bytes = bounded(value, 1, HARD_MAX_LINE_BYTES as u64, "maxLineBytes")? as usize;
+            config.max_line_bytes =
+                bounded(value, 1, HARD_MAX_LINE_BYTES as u64, "maxLineBytes")? as usize;
         }
         Ok(config)
     }
@@ -119,7 +120,10 @@ pub struct ParseStats {
 impl ParseStats {
     pub fn record(&mut self, artifact_type: &str) {
         self.artifacts += 1;
-        *self.artifact_types.entry(artifact_type.to_owned()).or_default() += 1;
+        *self
+            .artifact_types
+            .entry(artifact_type.to_owned())
+            .or_default() += 1;
     }
 }
 

@@ -5,7 +5,6 @@ use axum::{
 use http_body_util::BodyExt;
 use martyrdom_api::{
     AppState, Config,
-    analytics::AnalyticsStore,
     control::now,
     models::{ArtifactBatch, ArtifactRecord, CaseRecord, DataSourceRecord},
     router,
@@ -75,6 +74,7 @@ async fn exact_secret_reveal_is_one_field_source_scoped_and_no_store() {
             status: "open".into(),
             created_at: timestamp.clone(),
             updated_at: timestamp,
+            data_source_count: 0,
         })
         .unwrap();
     state

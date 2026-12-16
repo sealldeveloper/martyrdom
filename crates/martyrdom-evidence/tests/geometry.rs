@@ -33,7 +33,10 @@ fn shrink_after_open_is_detected_even_when_the_entire_prefix_remains_readable() 
     assert_eq!(file.read_at(0, 1024).unwrap(), vec![0x5a; 1024]);
     // len() intentionally exposes the open-time length, not a fresh stat.
     assert_eq!(file.len(), 4096);
-    assert!(matches!(file.verify_geometry(), Err(EvidenceError::SourceChanged)));
+    assert!(matches!(
+        file.verify_geometry(),
+        Err(EvidenceError::SourceChanged)
+    ));
 }
 
 #[test]
@@ -49,7 +52,10 @@ fn growth_after_open_is_detected_without_reading_the_new_tail() {
     writer.set_len(8192).unwrap();
     assert_eq!(file.read_at(0, 1024).unwrap(), vec![0x5a; 1024]);
     assert_eq!(file.len(), 4096);
-    assert!(matches!(file.verify_geometry(), Err(EvidenceError::SourceChanged)));
+    assert!(matches!(
+        file.verify_geometry(),
+        Err(EvidenceError::SourceChanged)
+    ));
 }
 
 #[test]

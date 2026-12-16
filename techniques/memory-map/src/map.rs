@@ -11,8 +11,13 @@ const PAGE: u64 = 4096;
 const MAX_SAMPLES: u64 = 1024;
 
 fn open_dump(path: &Path) -> io::Result<File> {
-    let ext = path.extension().and_then(|s| s.to_str()).unwrap_or_default();
-    if !["raw", "mem", "bin"].iter().any(|e| ext.eq_ignore_ascii_case(e))
+    let ext = path
+        .extension()
+        .and_then(|s| s.to_str())
+        .unwrap_or_default();
+    if !["raw", "mem", "bin"]
+        .iter()
+        .any(|e| ext.eq_ignore_ascii_case(e))
         || !path.symlink_metadata()?.is_file()
     {
         return Err(ErrorKind::InvalidInput.into());
@@ -81,7 +86,11 @@ fn sample(mut file: &File, size: u64, cancelled: &AtomicBool) -> io::Result<Stri
         let page = &mut buf[..length as usize];
         file.seek(SeekFrom::Start(address.to_umem()))?;
         file.read_exact(page)?;
-        map.push(if page.iter().all(|&byte| byte == 0) { '0' } else { '1' });
+        map.push(if page.iter().all(|&byte| byte == 0) {
+            '0'
+        } else {
+            '1'
+        });
     }
     Ok(map)
 }
@@ -95,7 +104,15 @@ mod tests {
         let file = tempfile::tempfile().unwrap();
         file.set_len(PAGE + 1).unwrap();
         let run = AtomicBool::new(false);
-        assert_eq!(sample(&file, PAGE * 2, &run).unwrap_err().kind(), ErrorKind::UnexpectedEof);
-        assert_eq!(sample(&file, PAGE, &AtomicBool::new(true)).unwrap_err().kind(), ErrorKind::Interrupted);
+        assert_eq!(
+            sample(&file, PAGE * 2, &run).unwrap_err().kind(),
+            ErrorKind::UnexpectedEof
+        );
+        assert_eq!(
+            sample(&file, PAGE, &AtomicBool::new(true))
+                .unwrap_err()
+                .kind(),
+            ErrorKind::Interrupted
+        );
     }
 }

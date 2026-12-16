@@ -1,0 +1,12 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "$id":"https://martyrdom.local/schemas/security.finding.group_policy.v1.json",
+  "type":"object","additionalProperties":false,
+  "required":["type","category","attributes","provenance","sensitivity"],
+  "properties":{
+    "type":{"const":"security.finding"},"category":{"const":"security"},"sensitivity":{"const":"private"},
+    "attributes":{"type":"object","required":["rule_id","title","severity","confidence","description","remediation","evidence_artifact_type","setting"],"properties":{"policy_guid":{"type":"string"},"scope":{"enum":["machine","user"]},"rule_id":{"type":"string"},"title":{"type":"string"},"severity":{"enum":["low","medium","high","critical"]},"confidence":{"enum":["low","medium","high"]},"description":{"type":"string"},"remediation":{"type":"string"},"evidence_artifact_type":{"type":"string"},"setting":{"type":"string"}}},
+    "provenance":{"$ref":"#/$defs/provenance"}
+  },
+  "$defs":{"provenance":{"type":"object","required":["source","parser","parserVersion","format","locator","schemaVersion","byteOffset","byteLength"],"properties":{"source":{"type":"string"},"sourceObjectId":{},"parser":{"const":"org.martyrdom.windows.group-policy"},"parserVersion":{"type":"string"},"format":{"const":"windows-group-policy-risk-rule-v1"},"locator":{"type":"string"},"schemaVersion":{"const":"security.finding.group_policy/v1"},"byteOffset":{"type":"integer","minimum":0},"byteLength":{"type":"integer","minimum":1}}}}
+}

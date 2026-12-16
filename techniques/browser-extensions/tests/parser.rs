@@ -1,9 +1,9 @@
 use std::sync::{Arc, atomic::AtomicBool};
 
-use plist::{Dictionary, Value as PlistValue};
 use martyrdom_browser_extensions::{
     CollectingSink, InputMessage, ParseConfig, PluginError, parse_input,
 };
+use plist::{Dictionary, Value as PlistValue};
 use serde_json::{Map, Value};
 use tempfile::tempdir;
 

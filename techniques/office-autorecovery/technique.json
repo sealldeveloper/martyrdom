@@ -1,0 +1,76 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.office.autorecovery",
+  "name": "Office AutoRecovery",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": [
+    "martyrdom-office-autorecovery"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "asd",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "extension": "wbk",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "extension": "xar",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "extension": "xlk",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "extension": "pptx~",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "pathContainsAny": [
+        "Microsoft/Office/UnsavedFiles/",
+        "Microsoft/Excel/",
+        "Microsoft/PowerPoint/",
+        "Microsoft/Word/",
+        "AutoRecovery/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basenamePrefix": "AutoRecovery save of",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basenamePrefix": "~$",
+      "extension": "docx",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "extension": "tmp",
+      "basenamePrefix": "~WR",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    }
+  ],
+  "outputs": [
+    "office.recovery",
+    "office.content"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 64
+  }
+}

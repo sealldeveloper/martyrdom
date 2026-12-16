@@ -8,8 +8,8 @@ use serde_json::{Value, json};
 #[test]
 fn protocol_emits_ready_records_and_complete() {
     let binary = env!("CARGO_BIN_EXE_martyrdom-windows-usn");
-    let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
-        .join("fixtures/synthetic-v2-v3.j");
+    let fixture =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("fixtures/synthetic-v2-v3.j");
     let mut child = Command::new(binary)
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())

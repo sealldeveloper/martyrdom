@@ -9,8 +9,8 @@ use std::{
 
 use martyrdom_evidence::{
     CapabilitySupport, DirectoryEntryTypeHint, DirectoryEnumerationOptions, EvidenceError,
-    EvidenceRoot, NoAtimePolicy, NoAtimeState, RootOptions, SourceKind, MAX_DIRECTORY_ENTRIES,
-    MAX_READ_LENGTH, platform_capabilities,
+    EvidenceRoot, MAX_DIRECTORY_ENTRIES, MAX_READ_LENGTH, NoAtimePolicy, NoAtimeState, RootOptions,
+    SourceKind, platform_capabilities,
 };
 use tempfile::tempdir;
 
@@ -25,12 +25,7 @@ fn entry_map(
     root.entries(options)
         .unwrap()
         .into_iter()
-        .map(|entry| {
-            (
-                entry.name().as_encoded_bytes().to_vec(),
-                entry.type_hint(),
-            )
-        })
+        .map(|entry| (entry.name().as_encoded_bytes().to_vec(), entry.type_hint()))
         .collect()
 }
 
@@ -49,11 +44,26 @@ fn handle_relative_enumeration_returns_untrusted_names_and_type_hints() {
     let root = root_with_limit(temp.path(), 64);
     let entries = entry_map(&root, DirectoryEnumerationOptions::default());
 
-    assert_eq!(entries.get(b"directory" as &[u8]), Some(&DirectoryEntryTypeHint::Directory));
-    assert_eq!(entries.get(b"regular" as &[u8]), Some(&DirectoryEntryTypeHint::RegularFile));
-    assert_eq!(entries.get(b"link" as &[u8]), Some(&DirectoryEntryTypeHint::Symlink));
-    assert_eq!(entries.get(b"socket" as &[u8]), Some(&DirectoryEntryTypeHint::Other));
-    assert_eq!(entries.get(&vec![b'n', 0xff]), Some(&DirectoryEntryTypeHint::RegularFile));
+    assert_eq!(
+        entries.get(b"directory" as &[u8]),
+        Some(&DirectoryEntryTypeHint::Directory)
+    );
+    assert_eq!(
+        entries.get(b"regular" as &[u8]),
+        Some(&DirectoryEntryTypeHint::RegularFile)
+    );
+    assert_eq!(
+        entries.get(b"link" as &[u8]),
+        Some(&DirectoryEntryTypeHint::Symlink)
+    );
+    assert_eq!(
+        entries.get(b"socket" as &[u8]),
+        Some(&DirectoryEntryTypeHint::Other)
+    );
+    assert_eq!(
+        entries.get(&vec![b'n', 0xff]),
+        Some(&DirectoryEntryTypeHint::RegularFile)
+    );
     assert!(!entries.contains_key(b"." as &[u8]));
     assert!(!entries.contains_key(b".." as &[u8]));
 
@@ -120,13 +130,19 @@ fn enumeration_fails_closed_when_any_bound_is_exceeded() {
     ));
     assert!(matches!(
         root.entries(DirectoryEnumerationOptions::default().with_max_entries(0)),
-        Err(EvidenceError::InvalidEnumerationLimit { field: "max_entries", .. })
+        Err(EvidenceError::InvalidEnumerationLimit {
+            field: "max_entries",
+            ..
+        })
     ));
     assert!(matches!(
         root.entries(
             DirectoryEnumerationOptions::default().with_max_entries(MAX_DIRECTORY_ENTRIES + 1)
         ),
-        Err(EvidenceError::InvalidEnumerationLimit { field: "max_entries", .. })
+        Err(EvidenceError::InvalidEnumerationLimit {
+            field: "max_entries",
+            ..
+        })
     ));
 }
 
@@ -240,7 +256,10 @@ fn pinned_directory_survives_name_replacement() {
     fs::write(evidence.join("nested/value"), b"replacement").unwrap();
 
     let pinned = nested.open_file("value").unwrap();
-    assert_eq!(pinned.read_at(0, pinned.len() as usize).unwrap(), b"original");
+    assert_eq!(
+        pinned.read_at(0, pinned.len() as usize).unwrap(),
+        b"original"
+    );
     let current = root.open_file("nested/value").unwrap();
     assert_eq!(
         current.read_at(0, current.len() as usize).unwrap(),
@@ -283,7 +302,10 @@ fn detects_root_directory_replacement_before_child_open() {
 
     assert!(matches!(
         root.open_file("value"),
-        Err(EvidenceError::RootSubstituted { observed: Some(_), .. })
+        Err(EvidenceError::RootSubstituted {
+            observed: Some(_),
+            ..
+        })
     ));
     assert!(matches!(
         root.verify_root(),
@@ -323,7 +345,7 @@ fn rejects_special_files_without_blocking() {
 
     #[cfg(target_os = "linux")]
     {
-        use rustix::fs::{Mode, CWD, mkfifoat};
+        use rustix::fs::{CWD, Mode, mkfifoat};
 
         let fifo_path = temp.path().join("hostile.fifo");
         mkfifoat(CWD, &fifo_path, Mode::RUSR | Mode::WUSR).unwrap();
@@ -362,7 +384,10 @@ fn capability_report_matches_unix_backend() {
         capabilities.handle_relative_enumeration,
         CapabilitySupport::Enforced
     );
-    assert_eq!(capabilities.no_follow_components, CapabilitySupport::Enforced);
+    assert_eq!(
+        capabilities.no_follow_components,
+        CapabilitySupport::Enforced
+    );
     assert_eq!(capabilities.positioned_reads, CapabilitySupport::Enforced);
 }
 

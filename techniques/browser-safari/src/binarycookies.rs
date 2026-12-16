@@ -382,7 +382,11 @@ mod tests {
         assert_eq!(artifact.attributes["value"], "secret-value");
         assert_eq!(artifact.attributes["value_length"], 12);
         assert!(artifact.attributes.get("value_omitted").is_none());
-        assert!(serde_json::to_string(&parsed).unwrap().contains("secret-value"));
+        assert!(
+            serde_json::to_string(&parsed)
+                .unwrap()
+                .contains("secret-value")
+        );
         assert_eq!(artifact.attributes["is_secure"], true);
         assert_eq!(artifact.attributes["is_http_only"], true);
 

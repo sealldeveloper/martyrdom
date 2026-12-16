@@ -49,7 +49,9 @@ pub struct EntityRef {
 impl EntityRef {
     fn validate(&self) -> Result<(), PersonaError> {
         if self.id.is_empty() || self.id.len() > 512 {
-            return Err(PersonaError::InvalidRecord("entity id is empty or too long"));
+            return Err(PersonaError::InvalidRecord(
+                "entity id is empty or too long",
+            ));
         }
         Ok(())
     }
@@ -79,7 +81,9 @@ impl Provenance {
             || self.parser.is_empty()
             || self.evidence_path.len() > 16_384
         {
-            return Err(PersonaError::InvalidRecord("provenance is incomplete or too long"));
+            return Err(PersonaError::InvalidRecord(
+                "provenance is incomplete or too long",
+            ));
         }
         Ok(())
     }
@@ -98,8 +102,14 @@ pub struct CandidateSubject {
 impl CandidateSubject {
     fn validate(&self) -> Result<(), PersonaError> {
         self.entity.validate()?;
-        if self.id.is_empty() || self.label.is_empty() || self.id.len() > 512 || self.label.len() > 4_096 {
-            return Err(PersonaError::InvalidRecord("candidate subject is incomplete or too long"));
+        if self.id.is_empty()
+            || self.label.is_empty()
+            || self.id.len() > 512
+            || self.label.len() > 4_096
+        {
+            return Err(PersonaError::InvalidRecord(
+                "candidate subject is incomplete or too long",
+            ));
         }
         Ok(())
     }
@@ -181,7 +191,11 @@ impl DisjointSet {
     }
 
     fn find(&mut self, id: &str) -> Result<String, PersonaError> {
-        let parent = self.parent.get(id).cloned().ok_or(PersonaError::UnknownSubject)?;
+        let parent = self
+            .parent
+            .get(id)
+            .cloned()
+            .ok_or(PersonaError::UnknownSubject)?;
         if parent == id {
             return Ok(parent);
         }
@@ -220,7 +234,11 @@ impl DisjointSet {
 }
 
 fn pair_key(left: &str, right: &str) -> (String, String) {
-    if left <= right { (left.to_owned(), right.to_owned()) } else { (right.to_owned(), left.to_owned()) }
+    if left <= right {
+        (left.to_owned(), right.to_owned())
+    } else {
+        (right.to_owned(), left.to_owned())
+    }
 }
 
 /// Produces deterministic advisory candidates without mutating confirmed people.
@@ -230,7 +248,10 @@ pub fn cluster_candidates(
     constraints: &[AnalystConstraint],
     minimum_confidence_basis_points: u16,
 ) -> Result<Vec<IdentityCandidate>, PersonaError> {
-    if subjects.len() > MAX_CANDIDATE_SUBJECTS || signals.len() > MAX_SIGNALS || minimum_confidence_basis_points > 10_000 {
+    if subjects.len() > MAX_CANDIDATE_SUBJECTS
+        || signals.len() > MAX_SIGNALS
+        || minimum_confidence_basis_points > 10_000
+    {
         return Err(PersonaError::LimitExceeded);
     }
     let mut by_id = BTreeMap::new();
@@ -246,7 +267,9 @@ pub fn cluster_candidates(
         if !signal_ids.insert(signal.id.clone()) {
             return Err(PersonaError::DuplicateSignal);
         }
-        if !by_id.contains_key(&signal.left_subject_id) || !by_id.contains_key(&signal.right_subject_id) {
+        if !by_id.contains_key(&signal.left_subject_id)
+            || !by_id.contains_key(&signal.right_subject_id)
+        {
             return Err(PersonaError::UnknownSubject);
         }
     }
@@ -261,31 +284,56 @@ pub fn cluster_candidates(
             return Err(PersonaError::InvalidConstraint);
         }
         match constraint.kind {
-            ConstraintKind::ConfirmedDifferent => { blocked.insert(pair_key(&constraint.left_subject_id, &constraint.right_subject_id)); }
+            ConstraintKind::ConfirmedDifferent => {
+                blocked.insert(pair_key(
+                    &constraint.left_subject_id,
+                    &constraint.right_subject_id,
+                ));
+            }
             ConstraintKind::ConfirmedSame => forced.push(constraint),
         }
     }
     forced.sort_by_key(|item| pair_key(&item.left_subject_id, &item.right_subject_id));
     let mut set = DisjointSet::new(by_id.keys().cloned());
-    let groups_conflict = |set: &mut DisjointSet, left: &str, right: &str| -> Result<bool, PersonaError> {
-        let left_group = set.group(left)?;
-        let right_group = set.group(right)?;
-        Ok(left_group.iter().any(|a| right_group.iter().any(|b| blocked.contains(&pair_key(a, b)))))
-    };
+    let groups_conflict =
+        |set: &mut DisjointSet, left: &str, right: &str| -> Result<bool, PersonaError> {
+            let left_group = set.group(left)?;
+            let right_group = set.group(right)?;
+            Ok(left_group.iter().any(|a| {
+                right_group
+                    .iter()
+                    .any(|b| blocked.contains(&pair_key(a, b)))
+            }))
+        };
     for constraint in forced {
-        if !groups_conflict(&mut set, &constraint.left_subject_id, &constraint.right_subject_id)? {
+        if !groups_conflict(
+            &mut set,
+            &constraint.left_subject_id,
+            &constraint.right_subject_id,
+        )? {
             set.union(&constraint.left_subject_id, &constraint.right_subject_id)?;
         }
     }
-    let mut ordered_signals: Vec<&EvidenceSignal> = signals.iter().filter(|signal| signal.confidence_basis_points >= minimum_confidence_basis_points).collect();
-    ordered_signals.sort_by(|left, right| right.confidence_basis_points.cmp(&left.confidence_basis_points).then_with(|| left.id.cmp(&right.id)));
+    let mut ordered_signals: Vec<&EvidenceSignal> = signals
+        .iter()
+        .filter(|signal| signal.confidence_basis_points >= minimum_confidence_basis_points)
+        .collect();
+    ordered_signals.sort_by(|left, right| {
+        right
+            .confidence_basis_points
+            .cmp(&left.confidence_basis_points)
+            .then_with(|| left.id.cmp(&right.id))
+    });
     let mut blocked_unions = Vec::new();
     for signal in ordered_signals {
         if set.find(&signal.left_subject_id)? == set.find(&signal.right_subject_id)? {
             continue;
         }
         if groups_conflict(&mut set, &signal.left_subject_id, &signal.right_subject_id)? {
-            blocked_unions.push((signal.left_subject_id.clone(), signal.right_subject_id.clone()));
+            blocked_unions.push((
+                signal.left_subject_id.clone(),
+                signal.right_subject_id.clone(),
+            ));
             continue;
         }
         set.union(&signal.left_subject_id, &signal.right_subject_id)?;
@@ -293,19 +341,58 @@ pub fn cluster_candidates(
 
     let mut output = Vec::new();
     for group in set.groups().filter(|group| group.len() > 1) {
-        let mut relevant: Vec<&EvidenceSignal> = signals.iter().filter(|signal| group.contains(&signal.left_subject_id) && group.contains(&signal.right_subject_id)).collect();
+        let mut relevant: Vec<&EvidenceSignal> = signals
+            .iter()
+            .filter(|signal| {
+                group.contains(&signal.left_subject_id) && group.contains(&signal.right_subject_id)
+            })
+            .collect();
         relevant.sort_by(|left, right| left.id.cmp(&right.id));
-        let confidence = if relevant.is_empty() { 10_000 } else { relevant.iter().map(|signal| u64::from(signal.confidence_basis_points)).sum::<u64>() / relevant.len() as u64 };
-        let matched_person_ids = group.iter().filter_map(|id| by_id.get(id).and_then(|subject| subject.existing_person_id.clone())).collect::<BTreeSet<_>>().into_iter().collect();
-        let reasons = relevant.iter().flat_map(|signal| signal.reasons.iter().cloned()).collect::<BTreeSet<_>>().into_iter().collect();
-        let blocked_union_count = blocked_unions.iter().filter(|(left, right)| group.contains(left) || group.contains(right)).count() as u64;
+        let confidence = if relevant.is_empty() {
+            10_000
+        } else {
+            relevant
+                .iter()
+                .map(|signal| u64::from(signal.confidence_basis_points))
+                .sum::<u64>()
+                / relevant.len() as u64
+        };
+        let matched_person_ids = group
+            .iter()
+            .filter_map(|id| {
+                by_id
+                    .get(id)
+                    .and_then(|subject| subject.existing_person_id.clone())
+            })
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let reasons = relevant
+            .iter()
+            .flat_map(|signal| signal.reasons.iter().cloned())
+            .collect::<BTreeSet<_>>()
+            .into_iter()
+            .collect();
+        let blocked_union_count = blocked_unions
+            .iter()
+            .filter(|(left, right)| group.contains(left) || group.contains(right))
+            .count() as u64;
         let subject_ids: Vec<String> = group.into_iter().collect();
         let signal_ids: Vec<String> = relevant.iter().map(|signal| signal.id.clone()).collect();
         let mut hasher = blake3::Hasher::new();
-        for value in subject_ids.iter().chain(signal_ids.iter()) { hasher.update(value.as_bytes()); hasher.update(&[0]); }
+        for value in subject_ids.iter().chain(signal_ids.iter()) {
+            hasher.update(value.as_bytes());
+            hasher.update(&[0]);
+        }
         output.push(IdentityCandidate {
-            id: format!("candidate-{}", &hasher.finalize().to_hex()[..16]), subject_ids, signal_ids, matched_person_ids,
-            confidence_basis_points: confidence.min(10_000) as u16, reasons, blocked_union_count, requires_analyst_decision: true,
+            id: format!("candidate-{}", &hasher.finalize().to_hex()[..16]),
+            subject_ids,
+            signal_ids,
+            matched_person_ids,
+            confidence_basis_points: confidence.min(10_000) as u16,
+            reasons,
+            blocked_union_count,
+            requires_analyst_decision: true,
         });
     }
     output.sort_by(|left, right| left.id.cmp(&right.id));
@@ -336,10 +423,19 @@ pub struct Person {
 
 impl Person {
     pub fn validate(&self) -> Result<(), PersonaError> {
-        if self.id.is_empty() || self.canonical_label.is_empty() || self.id.len() > 512 || self.canonical_label.len() > 4_096 || self.members.len() > MAX_PERSON_MEMBERS {
-            return Err(PersonaError::InvalidRecord("person is incomplete or exceeds bounds"));
+        if self.id.is_empty()
+            || self.canonical_label.is_empty()
+            || self.id.len() > 512
+            || self.canonical_label.len() > 4_096
+            || self.members.len() > MAX_PERSON_MEMBERS
+        {
+            return Err(PersonaError::InvalidRecord(
+                "person is incomplete or exceeds bounds",
+            ));
         }
-        for member in &self.members { member.validate()?; }
+        for member in &self.members {
+            member.validate()?;
+        }
         Ok(())
     }
 }
@@ -354,7 +450,12 @@ pub struct AuditSnapshot {
 
 impl From<&Person> for AuditSnapshot {
     fn from(value: &Person) -> Self {
-        Self { person_id: value.id.clone(), label: value.canonical_label.clone(), revision: value.revision, members: value.members.clone() }
+        Self {
+            person_id: value.id.clone(),
+            label: value.canonical_label.clone(),
+            revision: value.revision,
+            members: value.members.clone(),
+        }
     }
 }
 
@@ -399,7 +500,10 @@ pub struct PersonFilter {
 
 impl PersonFilter {
     fn validate(&self) -> Result<(), PersonaError> {
-        if self.query.len() > MAX_QUERY_BYTES || self.source_ids.len() > MAX_FILTER_VALUES || self.sensitivities.len() > MAX_FILTER_VALUES {
+        if self.query.len() > MAX_QUERY_BYTES
+            || self.source_ids.len() > MAX_FILTER_VALUES
+            || self.sensitivities.len() > MAX_FILTER_VALUES
+        {
             return Err(PersonaError::InvalidQuery);
         }
         Ok(())
@@ -407,7 +511,11 @@ impl PersonFilter {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PersonSort { Label, RecentlyChanged, EvidenceDescending }
+pub enum PersonSort {
+    Label,
+    RecentlyChanged,
+    EvidenceDescending,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PersonPageRequest {
@@ -427,7 +535,11 @@ pub struct PersonPage {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-struct CursorEnvelope { watermark: u64, fingerprint: String, offset: usize }
+struct CursorEnvelope {
+    watermark: u64,
+    fingerprint: String,
+    offset: usize,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AuditPageRequest {
@@ -452,18 +564,40 @@ pub struct PersonaIndex {
 }
 
 impl PersonaIndex {
-    pub fn new() -> Self { Self::default() }
-    pub fn watermark(&self) -> u64 { self.watermark }
-    pub fn audit(&self) -> &[AuditEvent] { &self.audit }
-    pub fn get(&self, id: &str) -> Option<&Person> { self.people.get(id) }
+    pub fn new() -> Self {
+        Self::default()
+    }
+    pub fn watermark(&self) -> u64 {
+        self.watermark
+    }
+    pub fn audit(&self) -> &[AuditEvent] {
+        &self.audit
+    }
+    pub fn get(&self, id: &str) -> Option<&Person> {
+        self.people.get(id)
+    }
 
-    pub fn upsert_people(&mut self, people: impl IntoIterator<Item = Person>) -> Result<u64, PersonaError> {
-        let staged: Vec<Person> = people.into_iter().map(|person| { person.validate()?; Ok(person) }).collect::<Result<_, PersonaError>>()?;
+    pub fn upsert_people(
+        &mut self,
+        people: impl IntoIterator<Item = Person>,
+    ) -> Result<u64, PersonaError> {
+        let staged: Vec<Person> = people
+            .into_iter()
+            .map(|person| {
+                person.validate()?;
+                Ok(person)
+            })
+            .collect::<Result<_, PersonaError>>()?;
         let mut changed = false;
         for person in staged {
-            if self.people.get(&person.id) != Some(&person) { self.people.insert(person.id.clone(), person); changed = true; }
+            if self.people.get(&person.id) != Some(&person) {
+                self.people.insert(person.id.clone(), person);
+                changed = true;
+            }
         }
-        if changed { self.watermark = self.watermark.saturating_add(1); }
+        if changed {
+            self.watermark = self.watermark.saturating_add(1);
+        }
         Ok(self.watermark)
     }
 
@@ -474,17 +608,48 @@ impl PersonaIndex {
         let fingerprint = query_fingerprint(&request.filter, request.sort)?;
         let offset = if let Some(cursor) = request.cursor.as_deref() {
             let envelope = decode_cursor(cursor)?;
-            if envelope.watermark != self.watermark { return Err(PersonaError::SnapshotMismatch { expected: envelope.watermark, actual: self.watermark }); }
-            if envelope.fingerprint != fingerprint { return Err(PersonaError::CursorQueryMismatch); }
+            if envelope.watermark != self.watermark {
+                return Err(PersonaError::SnapshotMismatch {
+                    expected: envelope.watermark,
+                    actual: self.watermark,
+                });
+            }
+            if envelope.fingerprint != fingerprint {
+                return Err(PersonaError::CursorQueryMismatch);
+            }
             envelope.offset
-        } else { 0 };
-        let mut people: Vec<&Person> = self.people.values().filter(|person| matches_filter(person, &request.filter)).collect();
+        } else {
+            0
+        };
+        let mut people: Vec<&Person> = self
+            .people
+            .values()
+            .filter(|person| matches_filter(person, &request.filter))
+            .collect();
         people.sort_by(|left, right| compare_people(left, right, request.sort));
         let total = people.len();
-        let items = people.iter().skip(offset).take(limit).map(|person| (*person).clone()).collect();
+        let items = people
+            .iter()
+            .skip(offset)
+            .take(limit)
+            .map(|person| (*person).clone())
+            .collect();
         let next_offset = offset.saturating_add(limit);
-        let next_cursor = (next_offset < total).then(|| encode_cursor(&CursorEnvelope { watermark: self.watermark, fingerprint, offset: next_offset })).transpose()?;
-        Ok(PersonPage { items, next_cursor, total: total as u64, watermark: self.watermark })
+        let next_cursor = (next_offset < total)
+            .then(|| {
+                encode_cursor(&CursorEnvelope {
+                    watermark: self.watermark,
+                    fingerprint,
+                    offset: next_offset,
+                })
+            })
+            .transpose()?;
+        Ok(PersonPage {
+            items,
+            next_cursor,
+            total: total as u64,
+            watermark: self.watermark,
+        })
     }
 
     /// Lists immutable audit events newest-first using a watermark-bound cursor.
@@ -494,104 +659,330 @@ impl PersonaIndex {
         let fingerprint = "identity-audit-desc-v1".to_owned();
         let offset = if let Some(cursor) = request.cursor.as_deref() {
             let envelope = decode_cursor(cursor)?;
-            if envelope.watermark != self.watermark { return Err(PersonaError::SnapshotMismatch { expected: envelope.watermark, actual: self.watermark }); }
-            if envelope.fingerprint != fingerprint { return Err(PersonaError::CursorQueryMismatch); }
+            if envelope.watermark != self.watermark {
+                return Err(PersonaError::SnapshotMismatch {
+                    expected: envelope.watermark,
+                    actual: self.watermark,
+                });
+            }
+            if envelope.fingerprint != fingerprint {
+                return Err(PersonaError::CursorQueryMismatch);
+            }
             envelope.offset
-        } else { 0 };
+        } else {
+            0
+        };
         let total = self.audit.len();
-        let items = self.audit.iter().rev().skip(offset).take(limit).cloned().collect();
+        let items = self
+            .audit
+            .iter()
+            .rev()
+            .skip(offset)
+            .take(limit)
+            .cloned()
+            .collect();
         let next_offset = offset.saturating_add(limit);
-        let next_cursor = (next_offset < total).then(|| encode_cursor(&CursorEnvelope { watermark: self.watermark, fingerprint, offset: next_offset })).transpose()?;
-        Ok(AuditPage { items, next_cursor, total: total as u64, watermark: self.watermark })
+        let next_cursor = (next_offset < total)
+            .then(|| {
+                encode_cursor(&CursorEnvelope {
+                    watermark: self.watermark,
+                    fingerprint,
+                    offset: next_offset,
+                })
+            })
+            .transpose()?;
+        Ok(AuditPage {
+            items,
+            next_cursor,
+            total: total as u64,
+            watermark: self.watermark,
+        })
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn merge_people(&mut self, person_ids: &[String], new_person_id: String, canonical_label: String, actor_id: String, actor_display: String, reason: String, occurred_at_micros: i64, expected_watermark: u64) -> Result<&AuditEvent, PersonaError> {
+    pub fn merge_people(
+        &mut self,
+        person_ids: &[String],
+        new_person_id: String,
+        canonical_label: String,
+        actor_id: String,
+        actor_display: String,
+        reason: String,
+        occurred_at_micros: i64,
+        expected_watermark: u64,
+    ) -> Result<&AuditEvent, PersonaError> {
         self.check_watermark(expected_watermark)?;
         validate_change_metadata(&actor_id, &actor_display, &reason)?;
-        if person_ids.len() < 2 || self.people.contains_key(&new_person_id) || new_person_id.is_empty() || canonical_label.is_empty() { return Err(PersonaError::InvalidMerge); }
+        if person_ids.len() < 2
+            || self.people.contains_key(&new_person_id)
+            || new_person_id.is_empty()
+            || canonical_label.is_empty()
+        {
+            return Err(PersonaError::InvalidMerge);
+        }
         let ids: BTreeSet<String> = person_ids.iter().cloned().collect();
-        if ids.len() != person_ids.len() { return Err(PersonaError::InvalidMerge); }
-        let before_people: Vec<Person> = ids.iter().map(|id| self.people.get(id).cloned().ok_or(PersonaError::UnknownPerson)).collect::<Result<_, _>>()?;
-        if before_people.iter().any(|person| person.status != PersonStatus::Active) { return Err(PersonaError::InvalidMerge); }
-        let mut merged = Person { id: new_person_id.clone(), canonical_label, aliases: BTreeSet::new(), members: BTreeSet::new(), source_ids: BTreeSet::new(), sensitivity: Sensitivity::Public, revision: 1, status: PersonStatus::Active, successor_ids: BTreeSet::new() };
-        for person in &before_people { merged.aliases.extend(person.aliases.clone()); merged.aliases.insert(person.canonical_label.clone()); merged.members.extend(person.members.clone()); merged.source_ids.extend(person.source_ids.clone()); merged.sensitivity = merged.sensitivity.max(person.sensitivity); }
+        if ids.len() != person_ids.len() {
+            return Err(PersonaError::InvalidMerge);
+        }
+        let before_people: Vec<Person> = ids
+            .iter()
+            .map(|id| {
+                self.people
+                    .get(id)
+                    .cloned()
+                    .ok_or(PersonaError::UnknownPerson)
+            })
+            .collect::<Result<_, _>>()?;
+        if before_people
+            .iter()
+            .any(|person| person.status != PersonStatus::Active)
+        {
+            return Err(PersonaError::InvalidMerge);
+        }
+        let mut merged = Person {
+            id: new_person_id.clone(),
+            canonical_label,
+            aliases: BTreeSet::new(),
+            members: BTreeSet::new(),
+            source_ids: BTreeSet::new(),
+            sensitivity: Sensitivity::Public,
+            revision: 1,
+            status: PersonStatus::Active,
+            successor_ids: BTreeSet::new(),
+        };
+        for person in &before_people {
+            merged.aliases.extend(person.aliases.clone());
+            merged.aliases.insert(person.canonical_label.clone());
+            merged.members.extend(person.members.clone());
+            merged.source_ids.extend(person.source_ids.clone());
+            merged.sensitivity = merged.sensitivity.max(person.sensitivity);
+        }
         merged.validate()?;
         let watermark_before = self.watermark;
-        for id in &ids { let person = self.people.get_mut(id).ok_or(PersonaError::UnknownPerson)?; person.status = PersonStatus::Merged; person.revision = person.revision.saturating_add(1); person.successor_ids.insert(new_person_id.clone()); }
+        for id in &ids {
+            let person = self.people.get_mut(id).ok_or(PersonaError::UnknownPerson)?;
+            person.status = PersonStatus::Merged;
+            person.revision = person.revision.saturating_add(1);
+            person.successor_ids.insert(new_person_id.clone());
+        }
         self.people.insert(new_person_id, merged.clone());
         self.watermark = self.watermark.saturating_add(1);
-        let event = make_audit_event(AuditKind::PeopleMerged, actor_id, actor_display, reason, occurred_at_micros, watermark_before, self.watermark, before_people.iter().map(AuditSnapshot::from).collect(), vec![AuditSnapshot::from(&merged)]);
+        let event = make_audit_event(
+            AuditKind::PeopleMerged,
+            actor_id,
+            actor_display,
+            reason,
+            occurred_at_micros,
+            watermark_before,
+            self.watermark,
+            before_people.iter().map(AuditSnapshot::from).collect(),
+            vec![AuditSnapshot::from(&merged)],
+        );
         self.audit.push(event);
         Ok(self.audit.last().expect("event was just appended"))
     }
 
     #[allow(clippy::too_many_arguments)]
-    pub fn split_person(&mut self, person_id: &str, groups: Vec<SplitGroup>, actor_id: String, actor_display: String, reason: String, occurred_at_micros: i64, expected_watermark: u64) -> Result<&AuditEvent, PersonaError> {
+    pub fn split_person(
+        &mut self,
+        person_id: &str,
+        groups: Vec<SplitGroup>,
+        actor_id: String,
+        actor_display: String,
+        reason: String,
+        occurred_at_micros: i64,
+        expected_watermark: u64,
+    ) -> Result<&AuditEvent, PersonaError> {
         self.check_watermark(expected_watermark)?;
         validate_change_metadata(&actor_id, &actor_display, &reason)?;
-        let original = self.people.get(person_id).cloned().ok_or(PersonaError::UnknownPerson)?;
-        if original.status != PersonStatus::Active || groups.len() < 2 { return Err(PersonaError::InvalidSplit); }
+        let original = self
+            .people
+            .get(person_id)
+            .cloned()
+            .ok_or(PersonaError::UnknownPerson)?;
+        if original.status != PersonStatus::Active || groups.len() < 2 {
+            return Err(PersonaError::InvalidSplit);
+        }
         let mut seen_ids = BTreeSet::new();
         let mut combined = BTreeSet::new();
         for group in &groups {
-            if group.id.is_empty() || group.canonical_label.is_empty() || group.members.is_empty() || !seen_ids.insert(group.id.clone()) || self.people.contains_key(&group.id) { return Err(PersonaError::InvalidSplit); }
-            for member in &group.members { if !combined.insert(member.clone()) { return Err(PersonaError::InvalidSplit); } }
+            if group.id.is_empty()
+                || group.canonical_label.is_empty()
+                || group.members.is_empty()
+                || !seen_ids.insert(group.id.clone())
+                || self.people.contains_key(&group.id)
+            {
+                return Err(PersonaError::InvalidSplit);
+            }
+            for member in &group.members {
+                if !combined.insert(member.clone()) {
+                    return Err(PersonaError::InvalidSplit);
+                }
+            }
         }
-        if combined != original.members { return Err(PersonaError::InvalidSplit); }
-        let after_people: Vec<Person> = groups.into_iter().map(|group| Person { id: group.id, canonical_label: group.canonical_label, aliases: BTreeSet::new(), members: group.members, source_ids: original.source_ids.clone(), sensitivity: original.sensitivity, revision: 1, status: PersonStatus::Active, successor_ids: BTreeSet::new() }).collect();
-        for person in &after_people { person.validate()?; }
+        if combined != original.members {
+            return Err(PersonaError::InvalidSplit);
+        }
+        let after_people: Vec<Person> = groups
+            .into_iter()
+            .map(|group| Person {
+                id: group.id,
+                canonical_label: group.canonical_label,
+                aliases: BTreeSet::new(),
+                members: group.members,
+                source_ids: original.source_ids.clone(),
+                sensitivity: original.sensitivity,
+                revision: 1,
+                status: PersonStatus::Active,
+                successor_ids: BTreeSet::new(),
+            })
+            .collect();
+        for person in &after_people {
+            person.validate()?;
+        }
         let watermark_before = self.watermark;
-        { let source = self.people.get_mut(person_id).ok_or(PersonaError::UnknownPerson)?; source.status = PersonStatus::Split; source.revision = source.revision.saturating_add(1); source.successor_ids = after_people.iter().map(|person| person.id.clone()).collect(); }
-        for person in &after_people { self.people.insert(person.id.clone(), person.clone()); }
+        {
+            let source = self
+                .people
+                .get_mut(person_id)
+                .ok_or(PersonaError::UnknownPerson)?;
+            source.status = PersonStatus::Split;
+            source.revision = source.revision.saturating_add(1);
+            source.successor_ids = after_people
+                .iter()
+                .map(|person| person.id.clone())
+                .collect();
+        }
+        for person in &after_people {
+            self.people.insert(person.id.clone(), person.clone());
+        }
         self.watermark = self.watermark.saturating_add(1);
-        let event = make_audit_event(AuditKind::PersonSplit, actor_id, actor_display, reason, occurred_at_micros, watermark_before, self.watermark, vec![AuditSnapshot::from(&original)], after_people.iter().map(AuditSnapshot::from).collect());
+        let event = make_audit_event(
+            AuditKind::PersonSplit,
+            actor_id,
+            actor_display,
+            reason,
+            occurred_at_micros,
+            watermark_before,
+            self.watermark,
+            vec![AuditSnapshot::from(&original)],
+            after_people.iter().map(AuditSnapshot::from).collect(),
+        );
         self.audit.push(event);
         Ok(self.audit.last().expect("event was just appended"))
     }
 
     fn check_watermark(&self, expected: u64) -> Result<(), PersonaError> {
-        if expected != self.watermark { Err(PersonaError::SnapshotMismatch { expected, actual: self.watermark }) } else { Ok(()) }
+        if expected != self.watermark {
+            Err(PersonaError::SnapshotMismatch {
+                expected,
+                actual: self.watermark,
+            })
+        } else {
+            Ok(())
+        }
     }
 }
 
-fn validate_change_metadata(actor_id: &str, actor_display: &str, reason: &str) -> Result<(), PersonaError> {
-    if actor_id.trim().is_empty() || actor_display.trim().is_empty() || reason.trim().is_empty() || reason.len() > MAX_REASON_BYTES { Err(PersonaError::InvalidAuditMetadata) } else { Ok(()) }
+fn validate_change_metadata(
+    actor_id: &str,
+    actor_display: &str,
+    reason: &str,
+) -> Result<(), PersonaError> {
+    if actor_id.trim().is_empty()
+        || actor_display.trim().is_empty()
+        || reason.trim().is_empty()
+        || reason.len() > MAX_REASON_BYTES
+    {
+        Err(PersonaError::InvalidAuditMetadata)
+    } else {
+        Ok(())
+    }
 }
 
-fn make_audit_event(kind: AuditKind, actor_id: String, actor_display: String, reason: String, occurred_at_micros: i64, watermark_before: u64, watermark_after: u64, before: Vec<AuditSnapshot>, after: Vec<AuditSnapshot>) -> AuditEvent {
+fn make_audit_event(
+    kind: AuditKind,
+    actor_id: String,
+    actor_display: String,
+    reason: String,
+    occurred_at_micros: i64,
+    watermark_before: u64,
+    watermark_after: u64,
+    before: Vec<AuditSnapshot>,
+    after: Vec<AuditSnapshot>,
+) -> AuditEvent {
     let transaction_id = format!("identity-txn-{watermark_after:016x}");
-    AuditEvent { id: format!("audit-{watermark_after:016x}"), transaction_id, kind, actor_id, actor_display, reason, occurred_at_micros, watermark_before, watermark_after, before, after, immutable: true }
+    AuditEvent {
+        id: format!("audit-{watermark_after:016x}"),
+        transaction_id,
+        kind,
+        actor_id,
+        actor_display,
+        reason,
+        occurred_at_micros,
+        watermark_before,
+        watermark_after,
+        before,
+        after,
+        immutable: true,
+    }
 }
 
 fn matches_filter(person: &Person, filter: &PersonFilter) -> bool {
-    if filter.active_only && person.status != PersonStatus::Active { return false; }
-    if !filter.source_ids.is_empty() && person.source_ids.is_disjoint(&filter.source_ids) { return false; }
-    if !filter.sensitivities.is_empty() && !filter.sensitivities.contains(&person.sensitivity) { return false; }
+    if filter.active_only && person.status != PersonStatus::Active {
+        return false;
+    }
+    if !filter.source_ids.is_empty() && person.source_ids.is_disjoint(&filter.source_ids) {
+        return false;
+    }
+    if !filter.sensitivities.is_empty() && !filter.sensitivities.contains(&person.sensitivity) {
+        return false;
+    }
     let query = filter.query.trim().to_lowercase();
-    query.is_empty() || person.canonical_label.to_lowercase().contains(&query) || person.aliases.iter().any(|alias| alias.to_lowercase().contains(&query)) || person.members.iter().any(|member| member.id.to_lowercase().contains(&query))
+    query.is_empty()
+        || person.canonical_label.to_lowercase().contains(&query)
+        || person
+            .aliases
+            .iter()
+            .any(|alias| alias.to_lowercase().contains(&query))
+        || person
+            .members
+            .iter()
+            .any(|member| member.id.to_lowercase().contains(&query))
 }
 
 fn compare_people(left: &Person, right: &Person, sort: PersonSort) -> Ordering {
     match sort {
-        PersonSort::Label => left.canonical_label.to_lowercase().cmp(&right.canonical_label.to_lowercase()),
+        PersonSort::Label => left
+            .canonical_label
+            .to_lowercase()
+            .cmp(&right.canonical_label.to_lowercase()),
         PersonSort::RecentlyChanged => right.revision.cmp(&left.revision),
         PersonSort::EvidenceDescending => right.members.len().cmp(&left.members.len()),
-    }.then_with(|| left.id.cmp(&right.id))
+    }
+    .then_with(|| left.id.cmp(&right.id))
 }
 
 fn query_fingerprint(filter: &PersonFilter, sort: PersonSort) -> Result<String, PersonaError> {
-    let bytes = serde_json::to_vec(&(filter, format!("{sort:?}"))).map_err(|_| PersonaError::InvalidQuery)?;
+    let bytes = serde_json::to_vec(&(filter, format!("{sort:?}")))
+        .map_err(|_| PersonaError::InvalidQuery)?;
     Ok(blake3::hash(&bytes).to_hex().to_string())
 }
 
 fn encode_cursor(cursor: &CursorEnvelope) -> Result<String, PersonaError> {
-    Ok(URL_SAFE_NO_PAD.encode(serde_json::to_vec(cursor).map_err(|_| PersonaError::InvalidCursor)?))
+    Ok(
+        URL_SAFE_NO_PAD
+            .encode(serde_json::to_vec(cursor).map_err(|_| PersonaError::InvalidCursor)?),
+    )
 }
 
 fn decode_cursor(cursor: &str) -> Result<CursorEnvelope, PersonaError> {
-    if cursor.len() > 2_048 { return Err(PersonaError::InvalidCursor); }
-    let bytes = URL_SAFE_NO_PAD.decode(cursor).map_err(|_| PersonaError::InvalidCursor)?;
+    if cursor.len() > 2_048 {
+        return Err(PersonaError::InvalidCursor);
+    }
+    let bytes = URL_SAFE_NO_PAD
+        .decode(cursor)
+        .map_err(|_| PersonaError::InvalidCursor)?;
     serde_json::from_slice(&bytes).map_err(|_| PersonaError::InvalidCursor)
 }
 
@@ -633,18 +1024,62 @@ pub enum PersonaError {
 mod tests {
     use super::*;
 
-    fn entity(kind: EntityKind, id: &str) -> EntityRef { EntityRef { kind, id: id.into() } }
-    fn subject(id: &str, person: Option<&str>) -> CandidateSubject { CandidateSubject { id: id.into(), label: format!("Subject {id}"), entity: entity(EntityKind::Account, &format!("account-{id}")), existing_person_id: person.map(str::to_owned), sensitivity: Sensitivity::Internal, source_ids: BTreeSet::from(["source-a".into()]) } }
-    fn signal(id: &str, left: &str, right: &str, confidence: u16) -> EvidenceSignal { EvidenceSignal { id: id.into(), left_subject_id: left.into(), right_subject_id: right.into(), confidence_basis_points: confidence, reasons: vec![format!("reason-{id}")], provenance: vec![] } }
-    fn person(id: &str, members: &[&str]) -> Person { Person { id: id.into(), canonical_label: format!("Person {id}"), aliases: BTreeSet::from([format!("Alias {id}")]), members: members.iter().map(|value| entity(EntityKind::Account, value)).collect(), source_ids: BTreeSet::from(["source-a".into()]), sensitivity: Sensitivity::Internal, revision: 1, status: PersonStatus::Active, successor_ids: BTreeSet::new() } }
+    fn entity(kind: EntityKind, id: &str) -> EntityRef {
+        EntityRef {
+            kind,
+            id: id.into(),
+        }
+    }
+    fn subject(id: &str, person: Option<&str>) -> CandidateSubject {
+        CandidateSubject {
+            id: id.into(),
+            label: format!("Subject {id}"),
+            entity: entity(EntityKind::Account, &format!("account-{id}")),
+            existing_person_id: person.map(str::to_owned),
+            sensitivity: Sensitivity::Internal,
+            source_ids: BTreeSet::from(["source-a".into()]),
+        }
+    }
+    fn signal(id: &str, left: &str, right: &str, confidence: u16) -> EvidenceSignal {
+        EvidenceSignal {
+            id: id.into(),
+            left_subject_id: left.into(),
+            right_subject_id: right.into(),
+            confidence_basis_points: confidence,
+            reasons: vec![format!("reason-{id}")],
+            provenance: vec![],
+        }
+    }
+    fn person(id: &str, members: &[&str]) -> Person {
+        Person {
+            id: id.into(),
+            canonical_label: format!("Person {id}"),
+            aliases: BTreeSet::from([format!("Alias {id}")]),
+            members: members
+                .iter()
+                .map(|value| entity(EntityKind::Account, value))
+                .collect(),
+            source_ids: BTreeSet::from(["source-a".into()]),
+            sensitivity: Sensitivity::Internal,
+            revision: 1,
+            status: PersonStatus::Active,
+            successor_ids: BTreeSet::new(),
+        }
+    }
 
     #[test]
     fn candidates_are_deterministic_and_advisory() {
-        let subjects = vec![subject("a", Some("person-a")), subject("b", None), subject("c", Some("person-c"))];
+        let subjects = vec![
+            subject("a", Some("person-a")),
+            subject("b", None),
+            subject("c", Some("person-c")),
+        ];
         let signals = vec![signal("bc", "b", "c", 9_200), signal("ab", "a", "b", 9_600)];
         let first = cluster_candidates(&subjects, &signals, &[], 5_500).unwrap();
-        let mut reversed_subjects = subjects.clone(); reversed_subjects.reverse();
-        let mut reversed_signals = signals.clone(); reversed_signals.reverse();
+        let mut reversed_subjects = subjects.clone();
+        reversed_subjects.reverse();
+        let mut reversed_signals = signals.clone();
+        reversed_signals.reverse();
         let second = cluster_candidates(&reversed_subjects, &reversed_signals, &[], 5_500).unwrap();
         assert_eq!(first, second);
         assert_eq!(first[0].subject_ids, vec!["a", "b", "c"]);
@@ -655,15 +1090,26 @@ mod tests {
     #[test]
     fn duplicate_signal_ids_fail_closed() {
         let subjects = vec![subject("a", None), subject("b", None)];
-        let signals = vec![signal("duplicate", "a", "b", 9_000), signal("duplicate", "a", "b", 8_000)];
-        assert_eq!(cluster_candidates(&subjects, &signals, &[], 5_500), Err(PersonaError::DuplicateSignal));
+        let signals = vec![
+            signal("duplicate", "a", "b", 9_000),
+            signal("duplicate", "a", "b", 8_000),
+        ];
+        assert_eq!(
+            cluster_candidates(&subjects, &signals, &[], 5_500),
+            Err(PersonaError::DuplicateSignal)
+        );
     }
 
     #[test]
     fn confirmed_different_blocks_transitive_union() {
         let subjects = vec![subject("a", None), subject("b", None), subject("c", None)];
         let signals = vec![signal("ab", "a", "b", 9_900), signal("bc", "b", "c", 9_800)];
-        let constraints = vec![AnalystConstraint { left_subject_id: "a".into(), right_subject_id: "c".into(), kind: ConstraintKind::ConfirmedDifferent, override_id: "override-1".into() }];
+        let constraints = vec![AnalystConstraint {
+            left_subject_id: "a".into(),
+            right_subject_id: "c".into(),
+            kind: ConstraintKind::ConfirmedDifferent,
+            override_id: "override-1".into(),
+        }];
         let candidates = cluster_candidates(&subjects, &signals, &constraints, 5_500).unwrap();
         assert_eq!(candidates[0].subject_ids, vec!["a", "b"]);
         assert_eq!(candidates[0].blocked_union_count, 1);
@@ -672,29 +1118,83 @@ mod tests {
     #[test]
     fn weak_signals_do_not_cluster_but_confirmed_same_does() {
         let subjects = vec![subject("a", None), subject("b", None)];
-        assert!(cluster_candidates(&subjects, &[signal("weak", "a", "b", 2_000)], &[], 5_500).unwrap().is_empty());
-        let constraints = vec![AnalystConstraint { left_subject_id: "a".into(), right_subject_id: "b".into(), kind: ConstraintKind::ConfirmedSame, override_id: "override-2".into() }];
-        assert_eq!(cluster_candidates(&subjects, &[], &constraints, 5_500).unwrap()[0].subject_ids.len(), 2);
+        assert!(
+            cluster_candidates(&subjects, &[signal("weak", "a", "b", 2_000)], &[], 5_500)
+                .unwrap()
+                .is_empty()
+        );
+        let constraints = vec![AnalystConstraint {
+            left_subject_id: "a".into(),
+            right_subject_id: "b".into(),
+            kind: ConstraintKind::ConfirmedSame,
+            override_id: "override-2".into(),
+        }];
+        assert_eq!(
+            cluster_candidates(&subjects, &[], &constraints, 5_500).unwrap()[0]
+                .subject_ids
+                .len(),
+            2
+        );
     }
 
     #[test]
     fn pages_are_watermark_and_query_bound() {
         let mut index = PersonaIndex::new();
-        index.upsert_people((0..12).map(|value| person(&format!("p-{value:02}"), &[&format!("account-{value}")]))).unwrap();
-        let request = PersonPageRequest { filter: PersonFilter::default(), sort: PersonSort::Label, cursor: None, expected_watermark: 1, limit: 5 };
+        index
+            .upsert_people(
+                (0..12)
+                    .map(|value| person(&format!("p-{value:02}"), &[&format!("account-{value}")])),
+            )
+            .unwrap();
+        let request = PersonPageRequest {
+            filter: PersonFilter::default(),
+            sort: PersonSort::Label,
+            cursor: None,
+            expected_watermark: 1,
+            limit: 5,
+        };
         let first = index.list_people(request.clone()).unwrap();
         assert_eq!(first.items.len(), 5);
-        let second = index.list_people(PersonPageRequest { cursor: first.next_cursor, ..request.clone() }).unwrap();
+        let second = index
+            .list_people(PersonPageRequest {
+                cursor: first.next_cursor,
+                ..request.clone()
+            })
+            .unwrap();
         assert_eq!(second.items.len(), 5);
         let cursor = index.list_people(request.clone()).unwrap().next_cursor;
-        assert_eq!(index.list_people(PersonPageRequest { filter: PersonFilter { query: "other".into(), ..PersonFilter::default() }, cursor, ..request }), Err(PersonaError::CursorQueryMismatch));
+        assert_eq!(
+            index.list_people(PersonPageRequest {
+                filter: PersonFilter {
+                    query: "other".into(),
+                    ..PersonFilter::default()
+                },
+                cursor,
+                ..request
+            }),
+            Err(PersonaError::CursorQueryMismatch)
+        );
     }
 
     #[test]
     fn merge_is_explicit_and_appends_before_after_audit() {
         let mut index = PersonaIndex::new();
-        index.upsert_people([person("p-a", &["a"]), person("p-b", &["b"])]).unwrap();
-        let event = index.merge_people(&["p-a".into(), "p-b".into()], "p-merged".into(), "Merged person".into(), "examiner-1".into(), "Examiner A".into(), "Controlled account evidence".into(), 42, 1).unwrap().clone();
+        index
+            .upsert_people([person("p-a", &["a"]), person("p-b", &["b"])])
+            .unwrap();
+        let event = index
+            .merge_people(
+                &["p-a".into(), "p-b".into()],
+                "p-merged".into(),
+                "Merged person".into(),
+                "examiner-1".into(),
+                "Examiner A".into(),
+                "Controlled account evidence".into(),
+                42,
+                1,
+            )
+            .unwrap()
+            .clone();
         assert_eq!(event.kind, AuditKind::PeopleMerged);
         assert_eq!(event.before.len(), 2);
         assert_eq!(event.after.len(), 1);
@@ -706,10 +1206,55 @@ mod tests {
     #[test]
     fn split_requires_an_exact_non_overlapping_partition() {
         let mut index = PersonaIndex::new();
-        index.upsert_people([person("p-a", &["a", "b", "c"])]).unwrap();
-        let invalid = index.split_person("p-a", vec![SplitGroup { id: "p-1".into(), canonical_label: "One".into(), members: BTreeSet::from([entity(EntityKind::Account, "a")]) }, SplitGroup { id: "p-2".into(), canonical_label: "Two".into(), members: BTreeSet::from([entity(EntityKind::Account, "b")]) }], "examiner-1".into(), "Examiner A".into(), "Separate people".into(), 42, 1);
+        index
+            .upsert_people([person("p-a", &["a", "b", "c"])])
+            .unwrap();
+        let invalid = index.split_person(
+            "p-a",
+            vec![
+                SplitGroup {
+                    id: "p-1".into(),
+                    canonical_label: "One".into(),
+                    members: BTreeSet::from([entity(EntityKind::Account, "a")]),
+                },
+                SplitGroup {
+                    id: "p-2".into(),
+                    canonical_label: "Two".into(),
+                    members: BTreeSet::from([entity(EntityKind::Account, "b")]),
+                },
+            ],
+            "examiner-1".into(),
+            "Examiner A".into(),
+            "Separate people".into(),
+            42,
+            1,
+        );
         assert_eq!(invalid, Err(PersonaError::InvalidSplit));
-        let event = index.split_person("p-a", vec![SplitGroup { id: "p-1".into(), canonical_label: "One".into(), members: BTreeSet::from([entity(EntityKind::Account, "a")]) }, SplitGroup { id: "p-2".into(), canonical_label: "Two".into(), members: BTreeSet::from([entity(EntityKind::Account, "b"), entity(EntityKind::Account, "c")]) }], "examiner-1".into(), "Examiner A".into(), "Separate people".into(), 42, 1).unwrap();
+        let event = index
+            .split_person(
+                "p-a",
+                vec![
+                    SplitGroup {
+                        id: "p-1".into(),
+                        canonical_label: "One".into(),
+                        members: BTreeSet::from([entity(EntityKind::Account, "a")]),
+                    },
+                    SplitGroup {
+                        id: "p-2".into(),
+                        canonical_label: "Two".into(),
+                        members: BTreeSet::from([
+                            entity(EntityKind::Account, "b"),
+                            entity(EntityKind::Account, "c"),
+                        ]),
+                    },
+                ],
+                "examiner-1".into(),
+                "Examiner A".into(),
+                "Separate people".into(),
+                42,
+                1,
+            )
+            .unwrap();
         assert_eq!(event.kind, AuditKind::PersonSplit);
         assert_eq!(event.after.len(), 2);
         assert_eq!(index.get("p-a").unwrap().status, PersonStatus::Split);
@@ -718,21 +1263,89 @@ mod tests {
     #[test]
     fn audit_pages_are_newest_first_and_watermark_bound() {
         let mut index = PersonaIndex::new();
-        index.upsert_people([person("p-a", &["a"]), person("p-b", &["b"]), person("p-c", &["c"]), person("p-d", &["d"])]).unwrap();
-        index.merge_people(&["p-a".into(), "p-b".into()], "p-ab".into(), "Merged AB".into(), "actor".into(), "Actor".into(), "First reviewed merge".into(), 1, 1).unwrap();
-        index.merge_people(&["p-c".into(), "p-d".into()], "p-cd".into(), "Merged CD".into(), "actor".into(), "Actor".into(), "Second reviewed merge".into(), 2, 2).unwrap();
-        let first = index.list_audit(AuditPageRequest { cursor: None, expected_watermark: 3, limit: 1 }).unwrap();
+        index
+            .upsert_people([
+                person("p-a", &["a"]),
+                person("p-b", &["b"]),
+                person("p-c", &["c"]),
+                person("p-d", &["d"]),
+            ])
+            .unwrap();
+        index
+            .merge_people(
+                &["p-a".into(), "p-b".into()],
+                "p-ab".into(),
+                "Merged AB".into(),
+                "actor".into(),
+                "Actor".into(),
+                "First reviewed merge".into(),
+                1,
+                1,
+            )
+            .unwrap();
+        index
+            .merge_people(
+                &["p-c".into(), "p-d".into()],
+                "p-cd".into(),
+                "Merged CD".into(),
+                "actor".into(),
+                "Actor".into(),
+                "Second reviewed merge".into(),
+                2,
+                2,
+            )
+            .unwrap();
+        let first = index
+            .list_audit(AuditPageRequest {
+                cursor: None,
+                expected_watermark: 3,
+                limit: 1,
+            })
+            .unwrap();
         assert_eq!(first.items[0].reason, "Second reviewed merge");
-        let second = index.list_audit(AuditPageRequest { cursor: first.next_cursor, expected_watermark: 3, limit: 1 }).unwrap();
+        let second = index
+            .list_audit(AuditPageRequest {
+                cursor: first.next_cursor,
+                expected_watermark: 3,
+                limit: 1,
+            })
+            .unwrap();
         assert_eq!(second.items[0].reason, "First reviewed merge");
         assert_eq!(second.total, 2);
-        assert_eq!(index.list_audit(AuditPageRequest { cursor: None, expected_watermark: 2, limit: 1 }), Err(PersonaError::SnapshotMismatch { expected: 2, actual: 3 }));
+        assert_eq!(
+            index.list_audit(AuditPageRequest {
+                cursor: None,
+                expected_watermark: 2,
+                limit: 1
+            }),
+            Err(PersonaError::SnapshotMismatch {
+                expected: 2,
+                actual: 3
+            })
+        );
     }
 
     #[test]
     fn stale_expected_watermarks_fail_closed() {
         let mut index = PersonaIndex::new();
-        index.upsert_people([person("p-a", &["a"]), person("p-b", &["b"])]).unwrap();
-        assert_eq!(index.merge_people(&["p-a".into(), "p-b".into()], "p-c".into(), "Merged".into(), "actor".into(), "Actor".into(), "Reason".into(), 1, 0), Err(PersonaError::SnapshotMismatch { expected: 0, actual: 1 }));
+        index
+            .upsert_people([person("p-a", &["a"]), person("p-b", &["b"])])
+            .unwrap();
+        assert_eq!(
+            index.merge_people(
+                &["p-a".into(), "p-b".into()],
+                "p-c".into(),
+                "Merged".into(),
+                "actor".into(),
+                "Actor".into(),
+                "Reason".into(),
+                1,
+                0
+            ),
+            Err(PersonaError::SnapshotMismatch {
+                expected: 0,
+                actual: 1
+            })
+        );
     }
 }

@@ -14,6 +14,10 @@ use std::{
     time::{Duration, Instant},
 };
 
+use base64::Engine as _;
+use martyrdom_windows_dpapi::{
+    parse_classic_dpapi_blob_metadata, parse_credential_file, parse_vault_policy_file,
+};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, params};
 
 use crate::{
@@ -28,9 +32,12 @@ pub(crate) mod ad1_catalog;
 const DEFAULT_SECTOR_SIZE: u64 = 512;
 const MAX_STDERR_BYTES: usize = 256 * 1024;
 const MAX_FLS_OUTPUT_BYTES: usize = 1024 * 1024;
+const MAX_ISTAT_OUTPUT_BYTES: usize = 1024 * 1024;
 const MAX_UNALLOCATED_RANGES: usize = 100_000;
 const MAX_DELETED_FILE_CANDIDATES: usize = 100_000;
 const MAX_FILE_PREFIX_BYTES: usize = 4 * 1024 * 1024;
+const EFS_CIPHERTEXT_SECTOR_BYTES: u64 = 512;
+const MAX_EFS_IMAGE_GROUPS: usize = 100_000;
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -47,6 +54,14 @@ struct TskInvocation {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 struct TskDirectoryInvocation {
+    segments: Vec<PathBuf>,
+    sector_size: u64,
+    filesystem_offset_sectors: u64,
+    metadata_address: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TskMetadataInvocation {
     segments: Vec<PathBuf>,
     sector_size: u64,
     filesystem_offset_sectors: u64,
@@ -91,6 +106,17 @@ trait TskCommandRunner: Send + Sync {
     ) -> AppResult<Vec<u8>> {
         Err(AppError::Unavailable(
             "The Sleuth Kit directory enumerator is not configured".into(),
+        ))
+    }
+
+    fn inspect_file(
+        &self,
+        _program: &OsStr,
+        _invocation: &TskMetadataInvocation,
+        _timeout: Duration,
+    ) -> AppResult<Vec<u8>> {
+        Err(AppError::Unavailable(
+            "The Sleuth Kit metadata inspector is not configured".into(),
         ))
     }
 
@@ -215,6 +241,26 @@ impl TskCommandRunner for CliTskCommandRunner {
             }
             thread::sleep(POLL_INTERVAL);
         }
+    }
+
+    fn inspect_file(
+        &self,
+        program: &OsStr,
+        invocation: &TskMetadataInvocation,
+        timeout: Duration,
+    ) -> AppResult<Vec<u8>> {
+        let mut command = Command::new(program);
+        command
+            .arg("-b")
+            .arg(invocation.sector_size.to_string())
+            .arg("-o")
+            .arg(invocation.filesystem_offset_sectors.to_string())
+            .args(&invocation.segments)
+            .arg(invocation.metadata_address.to_string())
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        run_bounded_tsk_output(command, "istat", MAX_ISTAT_OUTPUT_BYTES, timeout)
     }
 
     fn list_directory(
@@ -697,7 +743,11 @@ impl TskExecution {
         }
     }
 
-    fn start_io<T, F>(&mut self, name: &str, read_stdout: F) -> AppResult<mpsc::Receiver<IoResult<T>>>
+    fn start_io<T, F>(
+        &mut self,
+        name: &str,
+        read_stdout: F,
+    ) -> AppResult<mpsc::Receiver<IoResult<T>>>
     where
         T: Send + 'static,
         F: FnOnce(TskPipe<std::process::ChildStdout>) -> IoResult<T> + Send + 'static,
@@ -880,6 +930,60 @@ impl Drop for TskExecution {
     }
 }
 
+fn run_bounded_tsk_output(
+    mut command: Command,
+    label: &'static str,
+    maximum_bytes: usize,
+    timeout: Duration,
+) -> AppResult<Vec<u8>> {
+    let deadline = Instant::now() + timeout;
+    isolate_tsk_process(&mut command);
+    let mut child = TskExecution::new(
+        command.spawn().map_err(|error| {
+            AppError::Unavailable(format!("could not start The Sleuth Kit {label}: {error}"))
+        })?,
+        deadline,
+    );
+    let output = child.start_io(label, move |stdout| read_limited(stdout, maximum_bytes))?;
+    loop {
+        match output.try_recv() {
+            Ok(Ok(bytes)) => {
+                let status = wait_until(&mut child, deadline)?;
+                let stderr = child.finish()?;
+                return if status.success() {
+                    Ok(bytes)
+                } else {
+                    Err(command_failure(false, &stderr, None))
+                };
+            }
+            Ok(Err(error)) => {
+                let stderr = child.finish()?;
+                return Err(command_failure(false, &stderr, Some(error)));
+            }
+            Err(mpsc::TryRecvError::Disconnected) => {
+                let stderr = child.finish()?;
+                return Err(command_failure(
+                    false,
+                    &stderr,
+                    Some(std::io::Error::other(format!(
+                        "The Sleuth Kit {label} stopped without returning data"
+                    ))),
+                ));
+            }
+            Err(mpsc::TryRecvError::Empty) => {}
+        }
+        if Instant::now() >= deadline {
+            let stderr = child.finish()?;
+            return Err(AppError::Unavailable(format!(
+                "The Sleuth Kit {label} exceeded its {timeout:?} timeout{}{}",
+                if stderr.is_empty() { "" } else { ": " },
+                stderr_detail(&stderr)
+            )));
+        }
+        thread::sleep(POLL_INTERVAL);
+    }
+}
+
 fn wait_until(child: &mut TskExecution, deadline: Instant) -> AppResult<std::process::ExitStatus> {
     loop {
         if let Some(status) = child.try_wait()? {
@@ -1005,6 +1109,48 @@ fn open_staging_target(path: &Path) -> IoResult<File> {
     OpenOptions::new().write(true).create_new(true).open(path)
 }
 
+fn stage_bitlocker_object(
+    source_id: &str,
+    object_id: &str,
+    expected_logical_size: u64,
+    materialized_size: u64,
+    target: &Path,
+) -> AppResult<()> {
+    if materialized_size > expected_logical_size {
+        return Err(AppError::RangeNotSatisfiable(
+            "BitLocker staging length exceeds the catalogued file size".into(),
+        ));
+    }
+    let mut output = open_staging_target(target)?;
+    let result = (|| -> AppResult<()> {
+        let mut offset = 0_u64;
+        while offset < materialized_size {
+            let request = usize::try_from((materialized_size - offset).min(1024 * 1024))
+                .unwrap_or(1024 * 1024);
+            let bytes = crate::bitlocker::read(source_id, object_id, offset, request)?;
+            if bytes.is_empty() || bytes.len() > request {
+                return Err(AppError::Unavailable(
+                    "BitLocker worker returned an incomplete staged file".into(),
+                ));
+            }
+            output.write_all(&bytes)?;
+            offset += bytes.len() as u64;
+        }
+        output.flush()?;
+        if output.metadata()?.len() != materialized_size {
+            return Err(AppError::Conflict(
+                "staged BitLocker file failed its final size check".into(),
+            ));
+        }
+        Ok(())
+    })();
+    if result.is_err() {
+        drop(output);
+        let _ = fs::remove_file(target);
+    }
+    result
+}
+
 fn prefix_target_matches_handle(file: &File, path: &Path) -> IoResult<bool> {
     let opened = file.metadata()?;
     let current = fs::symlink_metadata(path)?;
@@ -1117,6 +1263,26 @@ pub struct ElectronImageGroup {
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DpapiImageGroup {
+    pub companions: Vec<ImageCompanion>,
+    pub context_path: String,
+}
+
+/// One allocated NTFS file with exactly one unnamed `$DATA` attribute and one
+/// same-record `$LOGGED_UTILITY_STREAM:$EFS` attribute. The opaque file IDs are
+/// revalidated against the image catalog immediately before extraction.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EfsImageGroup {
+    pub data_file_id: String,
+    pub efs_file_id: String,
+    pub name: String,
+    pub source_path: String,
+    pub logical_size: u64,
+    pub ciphertext_size: u64,
+    pub efs_size: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImageNamedStream {
     pub file_id: String,
     pub parent_file_id: Option<String>,
@@ -1130,6 +1296,7 @@ pub struct TskImageContentReader {
     data_dir: PathBuf,
     program: OsString,
     fls_program: OsString,
+    istat_program: OsString,
     blkcat_program: OsString,
     timeout: Duration,
     runner: Arc<dyn TskCommandRunner>,
@@ -1161,6 +1328,8 @@ impl TskImageContentReader {
             data_dir,
             program: program.into(),
             fls_program: fls_program.into(),
+            istat_program: std::env::var_os("MARTYRDOM_TSK_ISTAT")
+                .unwrap_or_else(|| "istat".into()),
             blkcat_program: std::env::var_os("MARTYRDOM_TSK_BLKCAT")
                 .unwrap_or_else(|| "blkcat".into()),
             timeout: Duration::from_secs(30),
@@ -1174,6 +1343,7 @@ impl TskImageContentReader {
             data_dir,
             program: "mock-icat".into(),
             fls_program: "mock-fls".into(),
+            istat_program: "mock-istat".into(),
             blkcat_program: "mock-blkcat".into(),
             timeout: Duration::from_secs(1),
             runner,
@@ -1192,12 +1362,28 @@ impl TskImageContentReader {
         if source.case_id != case_id {
             return Err(AppError::NotFound("data source".into()));
         }
+        if let Some(object_id) = crate::bitlocker::decoded_object_id(&source.id, file_id) {
+            if source.kind != "disk-image" || source.status == "detached" {
+                return Err(AppError::NotFound("attached BitLocker image".into()));
+            }
+            if offset > expected_size || length as u64 > expected_size.saturating_sub(offset) {
+                return Err(AppError::RangeNotSatisfiable(
+                    "invalid BitLocker file range".into(),
+                ));
+            }
+            return crate::bitlocker::read(&source.id, &object_id?, offset, length);
+        }
         let locator = parse_image_locator(&source.id, file_id)?;
         let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
         if crate::image::is_ad1(Path::new(&source.canonical_path)) {
             return ad1_catalog::Member::load(
-                &self.data_dir, &catalog_path, source, &locator, expected_size,
-            )?.read(offset, length as u64);
+                &self.data_dir,
+                &catalog_path,
+                source,
+                &locator,
+                expected_size,
+            )?
+            .read(offset, length as u64);
         }
         let invocation = load_locator_invocation(&catalog_path, &locator, expected_size)?;
         self.run_range(source, invocation, offset, length)
@@ -1218,10 +1404,14 @@ impl TskImageContentReader {
             return Err(AppError::NotFound("attached disk image".into()));
         }
         if length == 0 || length as u64 > expected_size.saturating_sub(offset) {
-            return Err(AppError::RangeNotSatisfiable("invalid deleted preview range".into()));
+            return Err(AppError::RangeNotSatisfiable(
+                "invalid deleted preview range".into(),
+            ));
         }
         let ImageLocator::Catalog(object_id) = parse_image_locator(&source.id, file_id)? else {
-            return Err(AppError::BadRequest("deleted preview requires a catalog file".into()));
+            return Err(AppError::BadRequest(
+                "deleted preview requires a catalog file".into(),
+            ));
         };
         let catalog = catalog_path(&self.data_dir, case_id, &source.id)?;
         let invocation = load_catalog_invocation(&catalog, object_id, expected_size, true)?;
@@ -1261,12 +1451,26 @@ impl TskImageContentReader {
             return Err(AppError::NotFound("data source".into()));
         }
         validate_stage_target(&self.data_dir, case_id, &source.id, target)?;
+        if let Some(object_id) = crate::bitlocker::decoded_object_id(&source.id, file_id) {
+            return stage_bitlocker_object(
+                &source.id,
+                &object_id?,
+                expected_size,
+                expected_size,
+                target,
+            );
+        }
         let locator = parse_image_locator(&source.id, file_id)?;
         let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
         if crate::image::is_ad1(Path::new(&source.canonical_path)) {
             return ad1_catalog::Member::load(
-                &self.data_dir, &catalog_path, source, &locator, expected_size,
-            )?.stage(target, expected_size);
+                &self.data_dir,
+                &catalog_path,
+                source,
+                &locator,
+                expected_size,
+            )?
+            .stage(target, expected_size);
         }
         let invocation = load_locator_invocation(&catalog_path, &locator, expected_size)?;
         let spec = resolve_image(&self.data_dir, source)?;
@@ -1320,15 +1524,28 @@ impl TskImageContentReader {
             )));
         }
         validate_stage_target(&self.data_dir, case_id, &source.id, target)?;
+        if let Some(object_id) = crate::bitlocker::decoded_object_id(&source.id, file_id) {
+            return stage_bitlocker_object(
+                &source.id,
+                &object_id?,
+                expected_logical_size,
+                expected_logical_size.min(prefix_length as u64),
+                target,
+            );
+        }
         let locator = parse_image_locator(&source.id, file_id)?;
         let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
         if crate::image::is_ad1(Path::new(&source.canonical_path)) {
             return ad1_catalog::Member::load(
-                &self.data_dir, &catalog_path, source, &locator, expected_logical_size,
-            )?.stage(target, expected_logical_size.min(prefix_length as u64));
+                &self.data_dir,
+                &catalog_path,
+                source,
+                &locator,
+                expected_logical_size,
+            )?
+            .stage(target, expected_logical_size.min(prefix_length as u64));
         }
-        let invocation =
-            load_locator_invocation(&catalog_path, &locator, expected_logical_size)?;
+        let invocation = load_locator_invocation(&catalog_path, &locator, expected_logical_size)?;
         let spec = resolve_image(&self.data_dir, source)?;
         let length = expected_logical_size.min(prefix_length as u64) as usize;
 
@@ -1469,6 +1686,153 @@ impl TskImageContentReader {
             return Err(AppError::Conflict(
                 "staged deleted file failed its final size or file-type check".into(),
             ));
+        }
+        Ok(())
+    }
+
+    /// Enumerate allocated EFS files from the TSK catalog. A result is returned
+    /// only when one filesystem record has exactly one allocated `$DATA`
+    /// attribute and exactly one allocated `$LOGGED_UTILITY_STREAM:$EFS`
+    /// attribute. Deleted rows, alternate data streams, case-colliding names,
+    /// virtual rows and ambiguous attributes fail closed.
+    pub fn ntfs_efs_groups(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        maximum_files: usize,
+        maximum_file_bytes: u64,
+        maximum_total_bytes: u64,
+    ) -> AppResult<Vec<EfsImageGroup>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        if maximum_files == 0 || maximum_file_bytes == 0 || maximum_total_bytes == 0 {
+            return Err(AppError::BadRequest(
+                "EFS enumeration limits must be non-zero".into(),
+            ));
+        }
+        let catalog = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let spec = resolve_image(&self.data_dir, source)?;
+        if crate::image::is_ad1(&spec.primary) {
+            return Ok(Vec::new());
+        }
+        discover_ntfs_efs_streams(
+            &catalog,
+            &spec.segments,
+            &self.istat_program,
+            self.timeout,
+            self.runner.as_ref(),
+        )?;
+        load_verified_efs_groups(
+            &catalog,
+            &source.id,
+            maximum_files.min(MAX_EFS_IMAGE_GROUPS),
+            maximum_file_bytes,
+            maximum_total_bytes,
+        )
+    }
+
+    /// Stage the sector-rounded encrypted `$DATA` bytes and raw `$EFS`
+    /// metadata stream into two new coordinator-owned files. The catalog group
+    /// is re-enumerated and compared before either stream is read.
+    pub fn extract_ntfs_efs_group(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        group: &EfsImageGroup,
+        maximum_file_bytes: u64,
+        data_target: &Path,
+        efs_target: &Path,
+    ) -> AppResult<()> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        if data_target == efs_target {
+            return Err(AppError::BadRequest(
+                "EFS data and metadata targets must be distinct".into(),
+            ));
+        }
+        validate_stage_target(&self.data_dir, case_id, &source.id, data_target)?;
+        validate_stage_target(&self.data_dir, case_id, &source.id, efs_target)?;
+        if group.ciphertext_size > maximum_file_bytes || group.efs_size > maximum_file_bytes {
+            return Err(AppError::BadRequest(format!(
+                "EFS input exceeds the {maximum_file_bytes}-byte staging limit"
+            )));
+        }
+        let catalog = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let verified = load_verified_efs_groups(
+            &catalog,
+            &source.id,
+            MAX_EFS_IMAGE_GROUPS,
+            maximum_file_bytes,
+            u64::MAX,
+        )?
+        .into_iter()
+        .find(|candidate| candidate.data_file_id == group.data_file_id)
+        .ok_or_else(|| AppError::NotFound("EFS image file".into()))?;
+        if verified != *group {
+            return Err(AppError::Conflict(
+                "EFS input no longer matches the TSK catalog".into(),
+            ));
+        }
+
+        let data_id = parse_object_id(&source.id, &group.data_file_id)?;
+        let mut invocation = load_invocation(&catalog, data_id, group.logical_size)?;
+        invocation.slack = true;
+        let spec = resolve_image(&self.data_dir, source)?;
+        invocation.segments = spec.segments;
+        invocation.image_type = spec.tsk_image_type.map(str::to_owned);
+        let data_result = (|| -> AppResult<()> {
+            let mut output = open_staging_target(data_target)?;
+            let mut offset = 0u64;
+            while offset < group.ciphertext_size {
+                let length = usize::try_from(
+                    (group.ciphertext_size - offset).min(MAX_FILE_PREFIX_BYTES as u64),
+                )
+                .map_err(|_| {
+                    AppError::BadRequest("EFS ciphertext size exceeds platform limits".into())
+                })?;
+                let bytes = self.runner.read_range(
+                    &self.program,
+                    &invocation,
+                    offset,
+                    length,
+                    self.timeout,
+                )?;
+                if bytes.len() != length {
+                    return Err(AppError::Conflict(
+                        "EFS ciphertext extraction returned a short allocation".into(),
+                    ));
+                }
+                output.write_all(&bytes)?;
+                offset = offset.checked_add(length as u64).ok_or_else(|| {
+                    AppError::Conflict("EFS ciphertext extraction offset overflow".into())
+                })?;
+            }
+            output.flush()?;
+            if output.metadata()?.len() != group.ciphertext_size
+                || !prefix_target_matches_handle(&output, data_target)?
+            {
+                return Err(AppError::Conflict(
+                    "staged EFS ciphertext failed its final file check".into(),
+                ));
+            }
+            Ok(())
+        })();
+        if let Err(error) = data_result {
+            let _ = fs::remove_file(data_target);
+            return Err(error);
+        }
+        if let Err(error) = self.extract_file(
+            case_id,
+            source,
+            &group.efs_file_id,
+            group.efs_size,
+            efs_target,
+        ) {
+            let _ = fs::remove_file(data_target);
+            let _ = fs::remove_file(efs_target);
+            return Err(error);
         }
         Ok(())
     }
@@ -1619,6 +1983,20 @@ impl TskImageContentReader {
         Ok(())
     }
 
+    pub fn keepass_keyfile_companion(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Option<ImageCompanion>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
+        load_keepass_keyfile_companion(&catalog_path, &source.id, object_id)
+    }
+
     pub fn sqlite_companions(
         &self,
         case_id: &str,
@@ -1645,12 +2023,155 @@ impl TskImageContentReader {
         }
         let object_id = parse_object_id(&source.id, file_id)?;
         let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
-        load_electron_profile_companions(
-            &catalog_path,
-            &source.id,
-            object_id,
-            leveldb_manifest,
-        )
+        load_electron_profile_companions(&catalog_path, &source.id, object_id, leveldb_manifest)
+    }
+
+    pub fn chromium_linux_keyring_companion(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Vec<ImageCompanion>> {
+        self.linux_keyring_companion(case_id, source, file_id, LinuxKeyringConsumer::Chromium)
+    }
+
+    pub fn electron_linux_keyring_companion(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Vec<ImageCompanion>> {
+        self.linux_keyring_companion(case_id, source, file_id, LinuxKeyringConsumer::Electron)
+    }
+
+    fn linux_keyring_companion(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+        consumer: LinuxKeyringConsumer,
+    ) -> AppResult<Vec<ImageCompanion>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog = catalog_path(&self.data_dir, case_id, &source.id)?;
+        load_linux_keyring_companion(&catalog, &source.id, object_id, consumer)
+    }
+
+    pub fn chromium_dpapi_companions(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<DpapiImageGroup> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let context = load_chromium_dpapi_context(&catalog, &source.id, object_id)?;
+        let local_state = context.companions.first().ok_or_else(|| {
+            AppError::Conflict("image Chromium Local State is unavailable".into())
+        })?;
+        if local_state.size > 1024 * 1024 {
+            return Err(AppError::PayloadTooLarge(
+                "image Chromium Local State exceeds the 1 MiB staging limit".into(),
+            ));
+        }
+        let bytes = self.read_range(
+            case_id,
+            source,
+            &local_state.file_id,
+            local_state.size,
+            0,
+            local_state.size as usize,
+        )?;
+        let guid = chromium_local_state_masterkey_guid(&bytes)?;
+        complete_chromium_dpapi_context(&catalog, &source.id, context, &guid)
+    }
+
+    pub fn windows_wifi_dpapi_companions(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<DpapiImageGroup> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let context = load_windows_wifi_dpapi_context(&catalog, &source.id, object_id)?;
+        let primary = load_catalog_member(&catalog, &source.id, object_id)?;
+        if primary.size > 1024 * 1024 {
+            return Err(AppError::PayloadTooLarge(
+                "image Windows Wi-Fi profile exceeds the 1 MiB staging limit".into(),
+            ));
+        }
+        let bytes = self.read_range(
+            case_id,
+            source,
+            &primary.file_id,
+            primary.size,
+            0,
+            primary.size as usize,
+        )?;
+        let guid = wlan_profile_masterkey_guid(&bytes)?;
+        complete_windows_wifi_dpapi_context(&catalog, &source.id, context, &guid)
+    }
+
+    pub fn windows_credential_dpapi_companions(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<DpapiImageGroup> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let (context, vault_parent) =
+            load_windows_credential_dpapi_context(&catalog, &source.id, object_id)?;
+        let primary = load_catalog_member(&catalog, &source.id, object_id)?;
+        if primary.size > 16 * 1024 * 1024 {
+            return Err(AppError::PayloadTooLarge(
+                "image Windows credential primary exceeds 16 MiB".into(),
+            ));
+        }
+        let bytes = self.read_range(
+            case_id,
+            source,
+            &primary.file_id,
+            primary.size,
+            0,
+            primary.size as usize,
+        )?;
+        let blob = if vault_parent.is_some() {
+            parse_vault_policy_file(&bytes)
+                .map_err(|_| AppError::Conflict("image Windows Vault policy is malformed".into()))?
+        } else {
+            parse_credential_file(&bytes).map_err(|_| {
+                AppError::Conflict("image Windows credential file is malformed".into())
+            })?
+        };
+        let guid = parse_classic_dpapi_blob_metadata(&blob)
+            .map_err(|_| {
+                AppError::Conflict("image Windows credential DPAPI envelope is invalid".into())
+            })?
+            .masterkey_guid;
+        let fs_object_id = context.fs_object_id;
+        let mut group = complete_dpapi_context(&catalog, &source.id, context, &guid)?;
+        if let Some(parent) = vault_parent {
+            group.companions.extend(load_vault_record_companions(
+                &catalog,
+                &source.id,
+                fs_object_id,
+                &parent,
+            )?);
+        }
+        Ok(group)
     }
 
     pub fn registry_transaction_log_companions(
@@ -1789,8 +2310,7 @@ fn discover_ntfs_usn_journal_streams(
         rows.collect::<Result<std::collections::HashSet<_>, _>>()?
     };
     let scanned = {
-        let mut statement =
-            connection.prepare("SELECT fs_obj_id FROM martyrdom_ntfs_usn_scans")?;
+        let mut statement = connection.prepare("SELECT fs_obj_id FROM martyrdom_ntfs_usn_scans")?;
         let rows = statement.query_map([], |row| row.get::<_, i64>(0))?;
         rows.collect::<Result<std::collections::HashSet<_>, _>>()?
     };
@@ -2540,6 +3060,226 @@ fn validate_stage_target(
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum LinuxKeyringConsumer {
+    Chromium,
+    Electron,
+}
+
+fn load_linux_keyring_companion(
+    catalog_path: &Path,
+    source_id: &str,
+    object_id: i64,
+    consumer: LinuxKeyringConsumer,
+) -> AppResult<Vec<ImageCompanion>> {
+    let connection = Connection::open_with_flags(
+        catalog_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let (fs_object_id, raw_parent, primary_name): (Option<i64>, String, String) = connection
+        .query_row(
+            "SELECT fs_obj_id,COALESCE(parent_path,''),name FROM tsk_files WHERE obj_id=?",
+            [object_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+    let fs_object_id = fs_object_id.ok_or_else(|| {
+        AppError::BadRequest("image Linux keyring primary does not belong to a filesystem".into())
+    })?;
+    let parent = normalized_catalog_parent(&raw_parent);
+    let components = parent
+        .trim_matches('/')
+        .split('/')
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>();
+    if components.first().copied() != Some("home") || components.len() < 4 {
+        return Err(AppError::Conflict(
+            "image Linux keyring recovery requires a canonical /home/<user> profile path".into(),
+        ));
+    }
+    let user = components[1];
+    if matches!(user, "." | "..")
+        || user.chars().any(char::is_control)
+        || user.contains(['/', '\\'])
+    {
+        return Err(AppError::Conflict(
+            "image Linux keyring recovery source user is unsafe".into(),
+        ));
+    }
+    let lower_components = components
+        .iter()
+        .map(|value| value.to_ascii_lowercase())
+        .collect::<Vec<_>>();
+    let valid_primary = match consumer {
+        LinuxKeyringConsumer::Chromium => {
+            let supported_primary = matches!(
+                primary_name.to_ascii_lowercase().as_str(),
+                "login data" | "cookies" | "network cookies" | "web data"
+            );
+            let standard_browser = matches!(
+                lower_components.get(3).map(String::as_str),
+                Some(
+                    "google-chrome"
+                        | "google-chrome-beta"
+                        | "chromium"
+                        | "vivaldi"
+                        | "opera"
+                        | "opera-beta"
+                        | "opera-developer"
+                )
+            );
+            let brave = lower_components
+                .get(3)
+                .is_some_and(|value| value == "bravesoftware")
+                && lower_components
+                    .get(4)
+                    .is_some_and(|value| value == "brave-browser");
+            supported_primary
+                && lower_components
+                    .get(2)
+                    .is_some_and(|value| value == ".config")
+                && (standard_browser || brave)
+        }
+        LinuxKeyringConsumer::Electron => {
+            matches!(
+                primary_name.to_ascii_lowercase().as_str(),
+                "current" | "config.json" | "login data" | "cookies" | "network cookies"
+            ) && lower_components
+                .get(2)
+                .is_some_and(|value| value == ".config")
+                && lower_components.iter().skip(3).any(|value| {
+                    matches!(
+                        value.as_str(),
+                        "discord"
+                            | "discordcanary"
+                            | "discordptb"
+                            | "signal"
+                            | "signal-desktop"
+                            | "slack"
+                            | "microsoft teams"
+                            | "teams"
+                            | "zoom"
+                            | "zoom.us"
+                    )
+                })
+        }
+    };
+    if !valid_primary {
+        return Err(AppError::Conflict(
+            "image Linux keyring primary is outside a supported same-user profile context".into(),
+        ));
+    }
+
+    let root = if parent.starts_with('/') { "/" } else { "" };
+    let keyring_parents = [
+        format!("{root}home/{user}/.local/share/keyrings/"),
+        format!("{root}home/{user}/.local/share/kwalletd/"),
+        format!("{root}home/{user}/.kde/share/apps/kwallet/"),
+        format!("{root}home/{user}/.kde4/share/apps/kwalletd/"),
+    ];
+    let mut statement = connection.prepare(
+        "SELECT obj_id,name,COALESCE(size,0) FROM tsk_files \
+         WHERE fs_obj_id=? AND replace(COALESCE(parent_path,''),char(92),'/')=? \
+           AND type=0 AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 \
+           AND (COALESCE(dir_flags,0)&2)=0 AND (COALESCE(meta_flags,0)&2)=0 \
+         ORDER BY obj_id",
+    )?;
+    let mut wallets = Vec::new();
+    let mut salts = Vec::new();
+    for keyring_parent in &keyring_parents {
+        let rows = statement.query_map(params![fs_object_id, keyring_parent], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        })?;
+        let mut all_names = HashSet::new();
+        for row in rows {
+            let (id, name, raw_size) = row?;
+            let size = u64::try_from(raw_size).map_err(|_| {
+                AppError::Conflict("image Linux keyring has a negative catalog size".into())
+            })?;
+            if !all_names.insert(name.to_ascii_lowercase()) {
+                return Err(AppError::Conflict(
+                    "image Linux keyring directory contains case-colliding members".into(),
+                ));
+            }
+            let lower = name.to_ascii_lowercase();
+            if lower.ends_with(".keyring") && keyring_parent.ends_with("/keyrings/") {
+                wallets.push((id, name, size, keyring_parent.clone()));
+            } else if lower.ends_with(".kwl") && !keyring_parent.ends_with("/keyrings/") {
+                wallets.push((id, name, size, keyring_parent.clone()));
+            } else if lower.ends_with(".salt") && !keyring_parent.ends_with("/keyrings/") {
+                salts.push((id, name, size, keyring_parent.clone()));
+            }
+        }
+    }
+    if wallets.len() != 1 {
+        return Err(AppError::Conflict(
+            "image Linux keyring recovery requires exactly one same-user *.keyring or *.kwl file"
+                .into(),
+        ));
+    }
+    let (id, name, size, wallet_parent) = wallets.pop().expect("one Linux keyring wallet");
+    if size > 32 * 1024 * 1024 {
+        return Err(AppError::PayloadTooLarge(
+            "image Linux keyring wallet exceeds 32 MiB".into(),
+        ));
+    }
+    let is_kwallet = name.to_ascii_lowercase().ends_with(".kwl");
+    let mut selected = vec![ImageCompanion {
+        file_id: format!("{source_id}:tsk:{id}"),
+        source_path: format!(
+            "/{}",
+            catalog_relative_path(&wallet_parent, &name).trim_start_matches('/')
+        ),
+        name: name.clone(),
+        size,
+    }];
+    if is_kwallet {
+        let stem = Path::new(&name)
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .ok_or_else(|| {
+                AppError::Conflict("image KWallet basename is not bounded UTF-8".into())
+            })?;
+        let mut matching = salts
+            .into_iter()
+            .filter(|(_, salt_name, _, salt_parent)| {
+                salt_parent == &wallet_parent
+                    && Path::new(salt_name)
+                        .file_stem()
+                        .and_then(|value| value.to_str())
+                        == Some(stem)
+            })
+            .collect::<Vec<_>>();
+        if matching.len() > 1 {
+            return Err(AppError::Conflict(
+                "image KWallet has ambiguous matching salt companions".into(),
+            ));
+        }
+        if let Some((salt_id, salt_name, salt_size, salt_parent)) = matching.pop() {
+            if salt_size != 56 {
+                return Err(AppError::Conflict(
+                    "image KWallet PBKDF2 salt must be exactly 56 bytes".into(),
+                ));
+            }
+            selected.push(ImageCompanion {
+                file_id: format!("{source_id}:tsk:{salt_id}"),
+                source_path: format!(
+                    "/{}",
+                    catalog_relative_path(&salt_parent, &salt_name).trim_start_matches('/')
+                ),
+                name: salt_name,
+                size: salt_size,
+            });
+        }
+    }
+    Ok(selected)
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ElectronCatalogKind {
     Cookies,
     Logins,
@@ -2608,9 +3348,7 @@ fn load_electron_profile_companions(
         || normalized_profile.contains("/microsoft teams/")
     {
         "teams"
-    } else if normalized_profile.contains("/zoom/")
-        || normalized_profile.contains("/zoom.us/")
-    {
+    } else if normalized_profile.contains("/zoom/") || normalized_profile.contains("/zoom.us/") {
         "zoom"
     } else {
         return Err(AppError::Conflict(
@@ -2623,7 +3361,8 @@ fn load_electron_profile_companions(
         ));
     }
 
-    let profile_rows = load_allocated_catalog_directory(&connection, fs_object_id, &profile_parent)?;
+    let profile_rows =
+        load_allocated_catalog_directory(&connection, fs_object_id, &profile_parent)?;
     let local_state = unique_catalog_member(&profile_rows, "Local State", true)?
         .expect("required Electron Local State");
     if local_state.2 > 1024 * 1024 {
@@ -2680,8 +3419,8 @@ fn load_electron_profile_companions(
                     "image Electron LevelDB group exceeds its bounded member count".into(),
                 ));
             }
-            let current = unique_catalog_member(&rows, "CURRENT", true)?
-                .expect("required image CURRENT");
+            let current =
+                unique_catalog_member(&rows, "CURRENT", true)?.expect("required image CURRENT");
             if current.0 != object_id {
                 return Err(AppError::Conflict(
                     "image Electron CURRENT is ambiguous or not the selected primary".into(),
@@ -2698,7 +3437,9 @@ fn load_electron_profile_companions(
             let mut data_members = 0_usize;
             let mut ordered = rows;
             ordered.sort_by(|left, right| {
-                left.1.to_ascii_lowercase().cmp(&right.1.to_ascii_lowercase())
+                left.1
+                    .to_ascii_lowercase()
+                    .cmp(&right.1.to_ascii_lowercase())
             });
             let mut seen = HashSet::new();
             for (id, name, size) in ordered {
@@ -2744,8 +3485,8 @@ fn load_electron_profile_companions(
         ElectronCatalogKind::SignalConfig => {
             let sql_parent = format!("{}sql/", profile_parent);
             let rows = load_allocated_catalog_directory(&connection, fs_object_id, &sql_parent)?;
-            let db = unique_catalog_member(&rows, "db.sqlite", true)?
-                .expect("required Signal database");
+            let db =
+                unique_catalog_member(&rows, "db.sqlite", true)?.expect("required Signal database");
             let wal = unique_catalog_member(&rows, "db.sqlite-wal", false)?;
             let shm = unique_catalog_member(&rows, "db.sqlite-shm", false)?;
             if shm.is_some() && wal.is_none() {
@@ -2791,6 +3532,527 @@ fn load_electron_profile_companions(
         profile_path: profile_parent.trim_matches('/').to_owned(),
         app,
     })
+}
+
+#[derive(Debug)]
+struct PendingDpapiContext {
+    companions: Vec<ImageCompanion>,
+    context_path: String,
+    fs_object_id: i64,
+    masterkey_parent: String,
+    system_context: bool,
+}
+
+fn load_catalog_member(
+    catalog_path: &Path,
+    source_id: &str,
+    object_id: i64,
+) -> AppResult<ImageCompanion> {
+    let connection = Connection::open_with_flags(
+        catalog_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let (parent, name, size): (String, String, i64) = connection
+        .query_row(
+            "SELECT COALESCE(parent_path,''),name,COALESCE(size,0) FROM tsk_files WHERE obj_id=?",
+            [object_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+    Ok(ImageCompanion {
+        file_id: format!("{source_id}:tsk:{object_id}"),
+        name: name.clone(),
+        source_path: catalog_relative_path(&normalized_catalog_parent(&parent), &name),
+        size: u64::try_from(size)
+            .map_err(|_| AppError::Conflict("image DPAPI member has negative size".into()))?,
+    })
+}
+
+fn canonical_guid_name(value: &str) -> bool {
+    let value = value.trim_matches(|character| character == '{' || character == '}');
+    let groups = value.split('-').collect::<Vec<_>>();
+    groups.iter().map(|group| group.len()).eq([8, 4, 4, 4, 12])
+        && groups
+            .iter()
+            .all(|group| group.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+fn load_windows_credential_dpapi_context(
+    catalog_path: &Path,
+    _source_id: &str,
+    object_id: i64,
+) -> AppResult<(PendingDpapiContext, Option<String>)> {
+    let connection = Connection::open_with_flags(
+        catalog_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let (fs_object_id, raw_parent, name): (Option<i64>, String, String) = connection
+        .query_row(
+            "SELECT fs_obj_id,COALESCE(parent_path,''),name FROM tsk_files WHERE obj_id=?",
+            [object_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+    let fs_object_id = fs_object_id.ok_or_else(|| {
+        AppError::BadRequest(
+            "image Windows credential primary does not belong to a filesystem".into(),
+        )
+    })?;
+    let parent = normalized_catalog_parent(&raw_parent);
+    let lower = parent.to_ascii_lowercase();
+    let (volume_root, user_name) = windows_user_context(&parent)?;
+    let credentials = lower.ends_with("/appdata/local/microsoft/credentials/")
+        || lower.ends_with("/appdata/roaming/microsoft/credentials/");
+    let parts = parent.trim_matches('/').split('/').collect::<Vec<_>>();
+    let vault = name.eq_ignore_ascii_case("Policy.vpol")
+        && parts.len() >= 2
+        && parts[parts.len() - 2].eq_ignore_ascii_case("Vault")
+        && canonical_guid_name(parts[parts.len() - 1]);
+    if credentials {
+        if name.is_empty() || name.contains(['/', '\\']) {
+            return Err(AppError::Conflict(
+                "image Windows credential primary name is invalid".into(),
+            ));
+        }
+    } else if !vault {
+        return Err(AppError::Conflict(
+            "image Windows credential primary is outside a supported Credentials or Vault directory".into(),
+        ));
+    }
+    Ok((
+        PendingDpapiContext {
+            companions: Vec::new(),
+            context_path: parent.trim_matches('/').to_owned(),
+            fs_object_id,
+            masterkey_parent: format!(
+                "{volume_root}Users/{user_name}/AppData/Roaming/Microsoft/Protect/"
+            ),
+            system_context: false,
+        },
+        vault.then_some(parent),
+    ))
+}
+
+fn load_vault_record_companions(
+    catalog_path: &Path,
+    source_id: &str,
+    fs_object_id: i64,
+    parent: &str,
+) -> AppResult<Vec<ImageCompanion>> {
+    let connection = Connection::open_with_flags(
+        catalog_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let rows = load_allocated_catalog_directory(&connection, fs_object_id, parent)?;
+    let mut selected = Vec::new();
+    let mut names = HashSet::new();
+    for (id, name, size) in rows {
+        let Some((stem, extension)) = name.rsplit_once('.') else {
+            continue;
+        };
+        if !extension.eq_ignore_ascii_case("vcrd") || !canonical_guid_name(stem) {
+            continue;
+        }
+        if !names.insert(name.to_ascii_lowercase()) {
+            return Err(AppError::Conflict(
+                "image Windows Vault has case-colliding GUID record names".into(),
+            ));
+        }
+        if size > 16 * 1024 * 1024 {
+            return Err(AppError::PayloadTooLarge(
+                "image Windows Vault record exceeds 16 MiB".into(),
+            ));
+        }
+        selected.push(ImageCompanion {
+            file_id: format!("{source_id}:tsk:{id}"),
+            name: name.clone(),
+            source_path: catalog_relative_path(parent, &name),
+            size,
+        });
+    }
+    if selected.is_empty() {
+        return Err(AppError::Conflict(
+            "image Windows Vault has no GUID-named .vcrd records".into(),
+        ));
+    }
+    if selected.len() > 1024 {
+        return Err(AppError::PayloadTooLarge(
+            "image Windows Vault has more than 1024 records".into(),
+        ));
+    }
+    selected.sort_by(|left, right| {
+        left.name
+            .to_ascii_lowercase()
+            .cmp(&right.name.to_ascii_lowercase())
+    });
+    Ok(selected)
+}
+
+fn load_chromium_dpapi_context(
+    catalog_path: &Path,
+    source_id: &str,
+    object_id: i64,
+) -> AppResult<PendingDpapiContext> {
+    let connection = Connection::open_with_flags(
+        catalog_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let (fs_object_id, raw_parent, primary_name): (Option<i64>, String, String) = connection
+        .query_row(
+            "SELECT fs_obj_id,COALESCE(parent_path,''),name FROM tsk_files WHERE obj_id=?",
+            [object_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+    let fs_object_id = fs_object_id.ok_or_else(|| {
+        AppError::BadRequest("image Chromium primary does not belong to a filesystem".into())
+    })?;
+    if !matches!(
+        primary_name.to_ascii_lowercase().as_str(),
+        "login data" | "cookies" | "network cookies" | "web data"
+    ) {
+        return Err(AppError::BadRequest(
+            "image Chromium input is not a supported profile-store primary".into(),
+        ));
+    }
+    let parent = normalized_catalog_parent(&raw_parent);
+    let lower = parent.to_ascii_lowercase();
+    let marker = "/user data/";
+    let (marker_index, marker_len) = lower
+        .rfind(marker)
+        .map(|index| (index, marker.len()))
+        .or_else(|| {
+            lower
+                .starts_with("user data/")
+                .then_some((0, "user data/".len()))
+        })
+        .ok_or_else(|| {
+            AppError::Conflict("image Chromium primary is outside a User Data tree".into())
+        })?;
+    let user_data = normalized_catalog_parent(&parent[..marker_index + marker_len - 1]);
+    let (volume_root, user_name) = windows_user_context(&parent)?;
+    let rows = load_allocated_catalog_directory(&connection, fs_object_id, &user_data)?;
+    let local_state = unique_dpapi_catalog_member(&rows, "Local State", true)?
+        .expect("required image Chromium Local State");
+    if local_state.2 > 1024 * 1024 {
+        return Err(AppError::PayloadTooLarge(
+            "image Chromium Local State exceeds the 1 MiB staging limit".into(),
+        ));
+    }
+    let local = ImageCompanion {
+        file_id: format!("{source_id}:tsk:{}", local_state.0),
+        name: "Local State".into(),
+        source_path: catalog_relative_path(&user_data, &local_state.1),
+        size: local_state.2,
+    };
+    Ok(PendingDpapiContext {
+        companions: vec![local],
+        context_path: user_data.trim_matches('/').to_owned(),
+        fs_object_id,
+        masterkey_parent: format!(
+            "{volume_root}Users/{user_name}/AppData/Roaming/Microsoft/Protect/"
+        ),
+        system_context: false,
+    })
+}
+
+fn windows_user_context(path: &str) -> AppResult<(String, String)> {
+    let normalized = normalized_catalog_parent(path);
+    let lower = normalized.to_ascii_lowercase();
+    let marker = "/users/";
+    let (index, marker_len, root_end) = lower
+        .find(marker)
+        .map(|index| (index, marker.len(), index + 1))
+        .or_else(|| {
+            lower
+                .starts_with("users/")
+                .then_some((0, "users/".len(), 0))
+        })
+        .ok_or_else(|| {
+            AppError::Conflict("image DPAPI input has no canonical Windows Users context".into())
+        })?;
+    let tail = &normalized[index + marker_len..];
+    let user = tail
+        .split('/')
+        .next()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            AppError::Conflict("image DPAPI input has no Windows user profile name".into())
+        })?;
+    Ok((normalized[..root_end].to_owned(), user.to_owned()))
+}
+
+fn complete_chromium_dpapi_context(
+    catalog_path: &Path,
+    source_id: &str,
+    context: PendingDpapiContext,
+    guid: &str,
+) -> AppResult<DpapiImageGroup> {
+    complete_dpapi_context(catalog_path, source_id, context, guid)
+}
+
+fn load_windows_wifi_dpapi_context(
+    catalog_path: &Path,
+    _source_id: &str,
+    object_id: i64,
+) -> AppResult<PendingDpapiContext> {
+    let connection = Connection::open_with_flags(
+        catalog_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let (fs_object_id, raw_parent, name): (Option<i64>, String, String) = connection
+        .query_row(
+            "SELECT fs_obj_id,COALESCE(parent_path,''),name FROM tsk_files WHERE obj_id=?",
+            [object_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+    let fs_object_id = fs_object_id.ok_or_else(|| {
+        AppError::BadRequest("image Windows Wi-Fi primary does not belong to a filesystem".into())
+    })?;
+    if !name.to_ascii_lowercase().ends_with(".xml") {
+        return Err(AppError::BadRequest(
+            "image Windows Wi-Fi primary is not an XML profile".into(),
+        ));
+    }
+    let parent = normalized_catalog_parent(&raw_parent);
+    let lower = parent.to_ascii_lowercase();
+    let marker = "/programdata/microsoft/wlansvc/profiles/interfaces/";
+    let (index, marker_len, root_end) = lower
+        .find(marker)
+        .map(|index| (index, marker.len(), index + 1))
+        .or_else(|| {
+            lower
+                .starts_with("programdata/microsoft/wlansvc/profiles/interfaces/")
+                .then_some((
+                    0,
+                    "programdata/microsoft/wlansvc/profiles/interfaces/".len(),
+                    0,
+                ))
+        })
+        .ok_or_else(|| {
+            AppError::Conflict("image Windows Wi-Fi profile is outside Wlansvc Interfaces".into())
+        })?;
+    let after = &parent[index + marker_len..];
+    if after.trim_matches('/').is_empty() || after.trim_matches('/').contains('/') {
+        return Err(AppError::Conflict(
+            "image Windows Wi-Fi profile has an invalid interface context".into(),
+        ));
+    }
+    let volume_root = &parent[..root_end];
+    Ok(PendingDpapiContext {
+        companions: Vec::new(),
+        context_path: parent.trim_matches('/').to_owned(),
+        fs_object_id,
+        masterkey_parent: format!("{volume_root}Windows/System32/Microsoft/Protect/S-1-5-18/User/"),
+        system_context: true,
+    })
+}
+
+fn complete_windows_wifi_dpapi_context(
+    catalog_path: &Path,
+    source_id: &str,
+    context: PendingDpapiContext,
+    guid: &str,
+) -> AppResult<DpapiImageGroup> {
+    complete_dpapi_context(catalog_path, source_id, context, guid)
+}
+
+fn complete_dpapi_context(
+    catalog_path: &Path,
+    source_id: &str,
+    mut context: PendingDpapiContext,
+    guid: &str,
+) -> AppResult<DpapiImageGroup> {
+    let connection = Connection::open_with_flags(
+        catalog_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let mut statement = connection.prepare(
+        "SELECT obj_id,COALESCE(parent_path,''),name,COALESCE(size,0) FROM tsk_files \
+         WHERE fs_obj_id=? AND lower(name)=lower(?) AND type=0 \
+           AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 \
+           AND (COALESCE(dir_flags,0)&2)=0 AND (COALESCE(meta_flags,0)&2)=0 \
+           AND lower(replace(COALESCE(parent_path,''),char(92),'/')) LIKE lower(?) \
+         ORDER BY obj_id",
+    )?;
+    let pattern = format!("{}%", context.masterkey_parent);
+    let rows = statement.query_map(params![context.fs_object_id, guid, pattern], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+        ))
+    })?;
+    let mut matches = Vec::new();
+    for row in rows {
+        let (id, raw_parent, name, size) = row?;
+        let parent = normalized_catalog_parent(&raw_parent);
+        let relative = strip_case_insensitive_prefix(&parent, &context.masterkey_parent)
+            .ok_or_else(|| {
+                AppError::Conflict("image DPAPI master-key context escaped its root".into())
+            })?;
+        let components = relative
+            .trim_matches('/')
+            .split('/')
+            .filter(|value| !value.is_empty())
+            .collect::<Vec<_>>();
+        let valid = if context.system_context {
+            components.is_empty()
+        } else {
+            components.len() == 1 && components[0].starts_with("S-")
+        };
+        if !valid {
+            continue;
+        }
+        let size = u64::try_from(size)
+            .map_err(|_| AppError::Conflict("image DPAPI master key has negative size".into()))?;
+        if size > 1024 * 1024 {
+            return Err(AppError::PayloadTooLarge(
+                "image DPAPI master key exceeds the 1 MiB staging limit".into(),
+            ));
+        }
+        matches.push(ImageCompanion {
+            file_id: format!("{source_id}:tsk:{id}"),
+            name: name.clone(),
+            source_path: catalog_relative_path(&parent, &name),
+            size,
+        });
+    }
+    if matches.len() != 1 {
+        return Err(AppError::Conflict(
+            "image DPAPI context requires exactly one referenced master key".into(),
+        ));
+    }
+    context.companions.push(matches.pop().unwrap());
+    Ok(DpapiImageGroup {
+        companions: context.companions,
+        context_path: context.context_path,
+    })
+}
+
+fn strip_case_insensitive_prefix<'a>(value: &'a str, prefix: &str) -> Option<&'a str> {
+    value
+        .get(..prefix.len())
+        .filter(|head| head.eq_ignore_ascii_case(prefix))
+        .map(|_| &value[prefix.len()..])
+}
+
+fn chromium_local_state_masterkey_guid(bytes: &[u8]) -> AppResult<String> {
+    let document: serde_json::Value = serde_json::from_slice(bytes)
+        .map_err(|_| AppError::Conflict("image Chromium Local State is not valid JSON".into()))?;
+    let encoded = document
+        .pointer("/os_crypt/encrypted_key")
+        .and_then(serde_json::Value::as_str)
+        .filter(|value| value.len() <= 256 * 1024)
+        .ok_or_else(|| {
+            AppError::Conflict("image Chromium Local State has no bounded encrypted_key".into())
+        })?;
+    let decoded = base64::engine::general_purpose::STANDARD
+        .decode(encoded)
+        .map_err(|_| AppError::Conflict("image Chromium encrypted_key is not base64".into()))?;
+    let blob = decoded.strip_prefix(b"DPAPI").ok_or_else(|| {
+        AppError::Conflict("image Chromium encrypted_key is not a classic DPAPI envelope".into())
+    })?;
+    parse_classic_dpapi_blob_metadata(blob)
+        .map(|metadata| metadata.masterkey_guid)
+        .map_err(|_| AppError::Conflict("image Chromium DPAPI envelope is invalid".into()))
+}
+
+fn wlan_profile_masterkey_guid(bytes: &[u8]) -> AppResult<String> {
+    let text = decode_bounded_windows_text(bytes)?;
+    let mut values = Vec::new();
+    let mut remainder = text.as_str();
+    while let Some(index) = remainder.find("<keyMaterial>") {
+        let after = &remainder[index + "<keyMaterial>".len()..];
+        let end = after.find('<').ok_or_else(|| {
+            AppError::Conflict("image Windows Wi-Fi keyMaterial is malformed".into())
+        })?;
+        values.push(after[..end].trim());
+        remainder = &after[end..];
+    }
+    if values.len() != 1 {
+        return Err(AppError::Conflict(
+            "image Windows Wi-Fi profile requires exactly one keyMaterial element".into(),
+        ));
+    }
+    let encoded = values[0];
+    if encoded.is_empty() || encoded.len() > 2 * 1024 * 1024 || encoded.len() % 2 != 0 {
+        return Err(AppError::Conflict(
+            "image Windows Wi-Fi keyMaterial is not bounded hexadecimal".into(),
+        ));
+    }
+    let mut blob = Vec::with_capacity(encoded.len() / 2);
+    for pair in encoded.as_bytes().chunks_exact(2) {
+        let high = hex_nibble(pair[0]).ok_or_else(|| {
+            AppError::Conflict("image Windows Wi-Fi keyMaterial is not hexadecimal".into())
+        })?;
+        let low = hex_nibble(pair[1]).ok_or_else(|| {
+            AppError::Conflict("image Windows Wi-Fi keyMaterial is not hexadecimal".into())
+        })?;
+        blob.push((high << 4) | low);
+    }
+    parse_classic_dpapi_blob_metadata(&blob)
+        .map(|metadata| metadata.masterkey_guid)
+        .map_err(|_| AppError::Conflict("image Windows Wi-Fi DPAPI envelope is invalid".into()))
+}
+
+fn decode_bounded_windows_text(bytes: &[u8]) -> AppResult<String> {
+    if bytes.starts_with(&[0xff, 0xfe]) {
+        if (bytes.len() - 2) % 2 != 0 {
+            return Err(AppError::Conflict(
+                "image Windows text has odd UTF-16 length".into(),
+            ));
+        }
+        let units = bytes[2..]
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect::<Vec<_>>();
+        String::from_utf16(&units)
+            .map_err(|_| AppError::Conflict("image Windows text is invalid UTF-16".into()))
+    } else {
+        std::str::from_utf8(bytes)
+            .map(str::to_owned)
+            .map_err(|_| AppError::Conflict("image Windows text is not UTF-8/UTF-16LE".into()))
+    }
+}
+
+fn hex_nibble(byte: u8) -> Option<u8> {
+    match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    }
+}
+
+fn unique_dpapi_catalog_member(
+    rows: &[(i64, String, u64)],
+    wanted: &str,
+    required: bool,
+) -> AppResult<Option<(i64, String, u64)>> {
+    let mut matches = rows
+        .iter()
+        .filter(|(_, name, _)| name.eq_ignore_ascii_case(wanted))
+        .cloned()
+        .collect::<Vec<_>>();
+    if matches.len() > 1 {
+        return Err(AppError::Conflict(format!(
+            "image DPAPI context has ambiguous case-colliding {wanted} members"
+        )));
+    }
+    let value = matches.pop();
+    if required && value.is_none() {
+        return Err(AppError::Conflict(format!(
+            "image DPAPI context is missing required {wanted}"
+        )));
+    }
+    Ok(value)
 }
 
 fn normalized_catalog_parent(parent: &str) -> String {
@@ -2869,6 +4131,92 @@ fn unique_catalog_member(
         )));
     }
     Ok(value)
+}
+
+const KEEPASS_KEYFILE_MAX_BYTES: u64 = 1024 * 1024;
+
+fn keepass_keyfile_names(primary_name: &str) -> AppResult<[String; 2]> {
+    let path = Path::new(primary_name);
+    let extension = path.extension().and_then(|value| value.to_str());
+    if !extension.is_some_and(|value| value.eq_ignore_ascii_case("kdbx")) {
+        return Err(AppError::Conflict(
+            "KeePass keyfile pairing requires a .kdbx primary".into(),
+        ));
+    }
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| AppError::Conflict("KeePass database has no bounded UTF-8 stem".into()))?;
+    Ok([format!("{stem}.keyx"), format!("{stem}.key")])
+}
+
+fn load_keepass_keyfile_companion(
+    catalog_path: &Path,
+    source_id: &str,
+    object_id: i64,
+) -> AppResult<Option<ImageCompanion>> {
+    let connection = Connection::open_with_flags(
+        catalog_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let (fs_object_id, parent_path, primary_name): (Option<i64>, String, String) = connection
+        .query_row(
+            "SELECT fs_obj_id, COALESCE(parent_path,''), name FROM tsk_files WHERE obj_id=?",
+            params![object_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+    let fs_object_id = fs_object_id.ok_or_else(|| {
+        AppError::BadRequest("image catalog file does not belong to a filesystem".into())
+    })?;
+    let wanted = keepass_keyfile_names(&primary_name)?;
+    let mut statement = connection.prepare(
+        "SELECT obj_id,name,COALESCE(size,0) FROM tsk_files \
+         WHERE fs_obj_id=? AND COALESCE(parent_path,'')=? AND type=0 \
+           AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 \
+           AND (COALESCE(dir_flags,0) & 2)=0 AND (COALESCE(meta_flags,0) & 2)=0 \
+         ORDER BY obj_id",
+    )?;
+    let rows = statement.query_map(params![fs_object_id, parent_path], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    })?;
+    let mut matches = Vec::new();
+    for row in rows {
+        let (id, name, size) = row?;
+        if wanted
+            .iter()
+            .any(|candidate| name.eq_ignore_ascii_case(candidate))
+        {
+            matches.push((id, name, size));
+        }
+    }
+    if matches.len() > 1 {
+        return Err(AppError::Conflict(
+            "image KeePass database has ambiguous same-directory keyfiles".into(),
+        ));
+    }
+    let Some((id, name, size)) = matches.pop() else {
+        return Ok(None);
+    };
+    let size = u64::try_from(size)
+        .map_err(|_| AppError::Conflict("image KeePass keyfile has a negative size".into()))?;
+    if size > KEEPASS_KEYFILE_MAX_BYTES {
+        return Err(AppError::PayloadTooLarge(format!(
+            "image KeePass keyfile exceeds the {KEEPASS_KEYFILE_MAX_BYTES}-byte limit"
+        )));
+    }
+    Ok(Some(ImageCompanion {
+        file_id: format!("{source_id}:tsk:{id}"),
+        source_path: catalog_relative_path(&parent_path, &name),
+        name,
+        size,
+    }))
 }
 
 fn load_sqlite_companions(
@@ -3070,7 +4418,10 @@ fn load_windows_account_secret_companions(
         let (id, name, size) = row?;
         let normalized = name.to_ascii_lowercase();
         if relevant.contains(&normalized) {
-            available.entry(normalized).or_default().push((id, name, size));
+            available
+                .entry(normalized)
+                .or_default()
+                .push((id, name, size));
         }
     }
     let sam = available.remove(&primary_key).unwrap_or_default();
@@ -3189,19 +4540,31 @@ fn load_firefox_login_companions(
         let (id, name, size) = row?;
         let normalized = name.to_ascii_lowercase();
         if relevant.contains(&normalized.as_str()) {
-            available.entry(normalized).or_default().push((id, name, size));
+            available
+                .entry(normalized)
+                .or_default()
+                .push((id, name, size));
         }
     }
     for key_name in ["key4.db", "key3.db"] {
-        if available.get(key_name).is_some_and(|matches| matches.len() > 1) {
+        if available
+            .get(key_name)
+            .is_some_and(|matches| matches.len() > 1)
+        {
             return Err(AppError::Conflict(format!(
                 "image Firefox login input has ambiguous same-profile {key_name} companions"
             )));
         }
     }
-    let key_name = if available.get("key4.db").is_some_and(|matches| matches.len() == 1) {
+    let key_name = if available
+        .get("key4.db")
+        .is_some_and(|matches| matches.len() == 1)
+    {
         "key4.db"
-    } else if available.get("key3.db").is_some_and(|matches| matches.len() == 1) {
+    } else if available
+        .get("key3.db")
+        .is_some_and(|matches| matches.len() == 1)
+    {
         "key3.db"
     } else {
         return Ok(Vec::new());
@@ -3440,10 +4803,24 @@ fn is_firefox_cache_v1_member_path(path: &str) -> bool {
         && name[6..].iter().all(u8::is_ascii_hexdigit)
 }
 
-pub(crate) fn is_slack_entry(data_dir: &Path, case_id: &str, source_id: &str, file_id: &str) -> AppResult<bool> {
-    let ImageLocator::Catalog(id) = parse_image_locator(source_id, file_id)? else { return Ok(false) };
-    let db = Connection::open_with_flags(catalog_path(data_dir, case_id, source_id)?, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    Ok(db.query_row("SELECT type = 7 FROM tsk_files WHERE obj_id = ?1", [id], |row| row.get(0))?)
+pub(crate) fn is_slack_entry(
+    data_dir: &Path,
+    case_id: &str,
+    source_id: &str,
+    file_id: &str,
+) -> AppResult<bool> {
+    let ImageLocator::Catalog(id) = parse_image_locator(source_id, file_id)? else {
+        return Ok(false);
+    };
+    let db = Connection::open_with_flags(
+        catalog_path(data_dir, case_id, source_id)?,
+        OpenFlags::SQLITE_OPEN_READ_ONLY,
+    )?;
+    Ok(db.query_row(
+        "SELECT type = 7 FROM tsk_files WHERE obj_id = ?1",
+        [id],
+        |row| row.get(0),
+    )?)
 }
 
 fn catalog_path(data_dir: &Path, case_id: &str, source_id: &str) -> AppResult<PathBuf> {
@@ -3475,6 +4852,494 @@ fn catalog_path(data_dir: &Path, case_id: &str, source_id: &str) -> AppResult<Pa
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+struct ParsedEfsIstat {
+    data_attribute_id: i64,
+    data_size: u64,
+    efs_attribute_id: Option<i64>,
+    efs_size: Option<u64>,
+}
+
+#[derive(Debug)]
+struct EfsDiscoveryCandidate {
+    filesystem_object_id: i64,
+    metadata_address: i64,
+    data_attribute_id: i64,
+    data_size: u64,
+    filesystem_offset_bytes: u64,
+    sector_size: u64,
+}
+
+fn discover_ntfs_efs_streams(
+    catalog_path: &Path,
+    segments: &[PathBuf],
+    istat_program: &OsStr,
+    timeout: Duration,
+    runner: &dyn TskCommandRunner,
+) -> AppResult<()> {
+    let mut connection = Connection::open(catalog_path)?;
+    connection.execute_batch(
+        "CREATE TABLE IF NOT EXISTS martyrdom_ntfs_efs_streams(
+            fs_obj_id INTEGER NOT NULL,
+            meta_addr INTEGER NOT NULL,
+            data_attr_id INTEGER NOT NULL,
+            efs_attr_id INTEGER NOT NULL,
+            efs_size INTEGER NOT NULL CHECK(efs_size > 0),
+            PRIMARY KEY(fs_obj_id,meta_addr)
+         );
+         CREATE TABLE IF NOT EXISTS martyrdom_ntfs_efs_scans(
+            fs_obj_id INTEGER NOT NULL,
+            meta_addr INTEGER NOT NULL,
+            data_attr_id INTEGER NOT NULL,
+            data_size INTEGER NOT NULL,
+            PRIMARY KEY(fs_obj_id,meta_addr)
+         );",
+    )?;
+    let candidates = {
+        let mut statement = connection.prepare(
+            "SELECT data.fs_obj_id,data.meta_addr,data.attr_id,data.size,fs.img_offset,
+                    COALESCE(NULLIF(img.ssize,0),512)
+               FROM tsk_files data
+               JOIN tsk_fs_info fs ON fs.obj_id=data.fs_obj_id AND fs.fs_type=1
+               JOIN tsk_image_info img ON img.obj_id=data.data_source_obj_id
+              WHERE data.type=0 AND data.attr_type=128 AND data.obj_id>0
+                AND data.fs_obj_id>0 AND data.meta_addr>=0 AND data.attr_id>=0
+                AND data.size>0 AND COALESCE(data.has_layout,0)=0
+                AND COALESCE(data.meta_type,0)=1 AND COALESCE(data.dir_type,0)<>3
+                AND (COALESCE(data.dir_flags,0)&3)=1
+                AND (COALESCE(data.meta_flags,0)&3)=1
+                AND NOT EXISTS(SELECT 1 FROM tsk_files efs
+                    WHERE efs.fs_obj_id=data.fs_obj_id AND efs.meta_addr=data.meta_addr
+                      AND efs.type=0 AND efs.attr_type=256)
+                AND NOT EXISTS(SELECT 1 FROM martyrdom_ntfs_efs_scans scan
+                    WHERE scan.fs_obj_id=data.fs_obj_id AND scan.meta_addr=data.meta_addr)
+              GROUP BY data.fs_obj_id,data.meta_addr
+              ORDER BY data.fs_obj_id,data.meta_addr
+              LIMIT ?",
+        )?;
+        let rows = statement.query_map(params![MAX_EFS_IMAGE_GROUPS as i64 + 1], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, i64>(5)?,
+            ))
+        })?;
+        let mut candidates = Vec::new();
+        for row in rows {
+            let (fs, meta, attr, size, offset, sector) = row?;
+            candidates.push(EfsDiscoveryCandidate {
+                filesystem_object_id: fs,
+                metadata_address: meta,
+                data_attribute_id: attr,
+                data_size: u64::try_from(size).map_err(|_| {
+                    AppError::Conflict("NTFS data attribute has a negative size".into())
+                })?,
+                filesystem_offset_bytes: u64::try_from(offset).map_err(|_| {
+                    AppError::Conflict("NTFS filesystem has a negative image offset".into())
+                })?,
+                sector_size: u64::try_from(sector)
+                    .ok()
+                    .filter(|value| *value > 0)
+                    .unwrap_or(DEFAULT_SECTOR_SIZE),
+            });
+        }
+        candidates
+    };
+    if candidates.len() > MAX_EFS_IMAGE_GROUPS {
+        return Err(AppError::Conflict(format!(
+            "EFS discovery exceeds the {MAX_EFS_IMAGE_GROUPS}-record limit"
+        )));
+    }
+    for candidate in candidates {
+        if candidate.filesystem_offset_bytes % candidate.sector_size != 0 {
+            return Err(AppError::Conflict(
+                "NTFS filesystem offset is not sector aligned".into(),
+            ));
+        }
+        let output = runner.inspect_file(
+            istat_program,
+            &TskMetadataInvocation {
+                segments: segments.to_vec(),
+                sector_size: candidate.sector_size,
+                filesystem_offset_sectors: candidate.filesystem_offset_bytes
+                    / candidate.sector_size,
+                metadata_address: candidate.metadata_address,
+            },
+            timeout,
+        )?;
+        let parsed = parse_efs_istat(&output, candidate.metadata_address)?;
+        if parsed.efs_attribute_id.is_some()
+            && (parsed.data_attribute_id != candidate.data_attribute_id
+                || parsed.data_size != candidate.data_size)
+        {
+            return Err(AppError::Conflict(
+                "istat data attribute no longer matches the TSK catalog".into(),
+            ));
+        }
+        let transaction = connection.transaction()?;
+        transaction.execute(
+            "INSERT INTO martyrdom_ntfs_efs_scans(fs_obj_id,meta_addr,data_attr_id,data_size) VALUES(?,?,?,?)",
+            params![candidate.filesystem_object_id,candidate.metadata_address,candidate.data_attribute_id,i64::try_from(candidate.data_size).map_err(|_| AppError::Conflict("NTFS data size exceeds catalog range".into()))?],
+        )?;
+        if let (Some(attribute_id), Some(size)) = (parsed.efs_attribute_id, parsed.efs_size) {
+            transaction.execute(
+                "INSERT INTO martyrdom_ntfs_efs_streams(fs_obj_id,meta_addr,data_attr_id,efs_attr_id,efs_size) VALUES(?,?,?,?,?)",
+                params![candidate.filesystem_object_id,candidate.metadata_address,candidate.data_attribute_id,attribute_id,i64::try_from(size).map_err(|_| AppError::Conflict("EFS metadata size exceeds catalog range".into()))?],
+            )?;
+        }
+        transaction.commit()?;
+    }
+    Ok(())
+}
+
+fn parse_efs_istat(output: &[u8], expected_metadata_address: i64) -> AppResult<ParsedEfsIstat> {
+    let text = std::str::from_utf8(output)
+        .map_err(|_| AppError::Conflict("istat returned non-UTF-8 metadata".into()))?;
+    let entry = text
+        .lines()
+        .find_map(|line| {
+            line.trim()
+                .strip_prefix("Entry:")
+                .and_then(|rest| rest.split_whitespace().next())
+        })
+        .and_then(|value| value.parse::<i64>().ok());
+    if entry != Some(expected_metadata_address)
+        || !text.lines().any(|line| line.trim() == "Allocated File")
+    {
+        return Err(AppError::Conflict(
+            "istat did not return the expected allocated NTFS record".into(),
+        ));
+    }
+    let mut data = Vec::new();
+    let mut efs = Vec::new();
+    for line in text
+        .lines()
+        .map(str::trim)
+        .filter(|line| line.starts_with("Type: "))
+    {
+        let Some(open) = line.find('(') else { continue };
+        let Some(close_rel) = line[open + 1..].find(')') else {
+            continue;
+        };
+        let close = open + 1 + close_rel;
+        let mut identity = line[open + 1..close].split('-');
+        let attribute_type = identity.next().and_then(|value| value.parse::<i64>().ok());
+        let attribute_id = identity.next().and_then(|value| value.parse::<i64>().ok());
+        if identity.next().is_some() || attribute_type.is_none() || attribute_id.is_none() {
+            return Err(AppError::Conflict(
+                "istat returned a malformed NTFS attribute identity".into(),
+            ));
+        }
+        let suffix = &line[close + 1..];
+        let name = suffix
+            .strip_prefix("   Name: ")
+            .and_then(|value| value.split("   ").next())
+            .unwrap_or("");
+        let size = suffix
+            .split_once("   size: ")
+            .and_then(|(_, value)| value.split_whitespace().next())
+            .and_then(|value| value.parse::<u64>().ok())
+            .ok_or_else(|| {
+                AppError::Conflict("istat returned an NTFS attribute without a valid size".into())
+            })?;
+        match attribute_type.unwrap() {
+            128 => data.push((attribute_id.unwrap(), name.to_owned(), size)),
+            256 => efs.push((attribute_id.unwrap(), name.to_owned(), size)),
+            _ => {}
+        }
+    }
+    // Most allocated NTFS records are not EFS records. A named or otherwise
+    // non-canonical `$DATA` layout without `$EFS` is safely remembered as
+    // scanned and skipped; it must not prevent discovery of later records.
+    // Once a record claims `$EFS`, however, its complete attribute pairing is
+    // security-sensitive and every ambiguity remains fail-closed.
+    if efs.is_empty() {
+        return Ok(ParsedEfsIstat {
+            data_attribute_id: 0,
+            data_size: 0,
+            efs_attribute_id: None,
+            efs_size: None,
+        });
+    }
+    if data.len() != 1 || data[0].1 != "N/A" || data[0].2 == 0 {
+        return Err(AppError::Conflict(
+            "istat returned ambiguous or named NTFS data attributes for an EFS record".into(),
+        ));
+    }
+    if efs.len() > 1
+        || efs
+            .first()
+            .is_some_and(|attribute| attribute.1 != "$EFS" || attribute.2 == 0)
+    {
+        return Err(AppError::Conflict(
+            "istat returned ambiguous or invalid EFS metadata attributes".into(),
+        ));
+    }
+    Ok(ParsedEfsIstat {
+        data_attribute_id: data[0].0,
+        data_size: data[0].2,
+        efs_attribute_id: efs.first().map(|attribute| attribute.0),
+        efs_size: efs.first().map(|attribute| attribute.2),
+    })
+}
+
+#[derive(Debug)]
+struct EfsCatalogRow {
+    object_id: i64,
+    filesystem_object_id: i64,
+    metadata_address: i64,
+    attribute_type: i64,
+    attribute_id: i64,
+    database_type: i64,
+    has_layout: i64,
+    directory_type: i64,
+    metadata_type: i64,
+    directory_flags: i64,
+    metadata_flags: i64,
+    size: i64,
+    name: String,
+    parent_path: String,
+    discovered: bool,
+}
+
+fn load_verified_efs_groups(
+    catalog_path: &Path,
+    source_id: &str,
+    maximum_files: usize,
+    maximum_file_bytes: u64,
+    maximum_total_bytes: u64,
+) -> AppResult<Vec<EfsImageGroup>> {
+    let connection = Connection::open_with_flags(
+        catalog_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let mut statement = connection.prepare(
+        "SELECT obj_id,fs_obj_id,meta_addr,attr_type,attr_id,type,COALESCE(has_layout,0),
+                COALESCE(dir_type,0),COALESCE(meta_type,0),COALESCE(dir_flags,0),
+                COALESCE(meta_flags,0),COALESCE(size,0),name,COALESCE(parent_path,'')
+           FROM tsk_files
+          WHERE fs_obj_id IS NOT NULL AND meta_addr IS NOT NULL
+            AND type=0 AND attr_type IN (128,256)
+          ORDER BY fs_obj_id,meta_addr,attr_type,attr_id,obj_id",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok(EfsCatalogRow {
+            object_id: row.get(0)?,
+            filesystem_object_id: row.get(1)?,
+            metadata_address: row.get(2)?,
+            attribute_type: row.get(3)?,
+            attribute_id: row.get(4)?,
+            database_type: row.get(5)?,
+            has_layout: row.get(6)?,
+            directory_type: row.get(7)?,
+            metadata_type: row.get(8)?,
+            directory_flags: row.get(9)?,
+            metadata_flags: row.get(10)?,
+            size: row.get(11)?,
+            name: row.get(12)?,
+            parent_path: row.get(13)?,
+            discovered: false,
+        })
+    })?;
+    let mut records: HashMap<(i64, i64), Vec<EfsCatalogRow>> = HashMap::new();
+    for row in rows {
+        let row = row?;
+        if (!row.discovered && row.object_id <= 0)
+            || row.filesystem_object_id <= 0
+            || row.metadata_address < 0
+            || row.attribute_id < 0
+        {
+            return Err(AppError::Conflict(
+                "EFS catalog contains a negative or invalid object identifier".into(),
+            ));
+        }
+        records
+            .entry((row.filesystem_object_id, row.metadata_address))
+            .or_default()
+            .push(row);
+    }
+    let table_exists = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='martyrdom_ntfs_efs_streams')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if table_exists {
+        let mut statement = connection.prepare(
+            "SELECT stream.fs_obj_id,stream.meta_addr,stream.efs_attr_id,stream.efs_size,
+                    data.data_source_obj_id,COALESCE(data.has_layout,0),
+                    COALESCE(data.dir_type,0),COALESCE(data.meta_type,0),
+                    COALESCE(data.dir_flags,0),COALESCE(data.meta_flags,0),
+                    data.name,COALESCE(data.parent_path,'')
+               FROM martyrdom_ntfs_efs_streams stream
+               JOIN tsk_files data ON data.fs_obj_id=stream.fs_obj_id
+                    AND data.meta_addr=stream.meta_addr AND data.type=0
+                    AND data.attr_type=128 AND data.attr_id=stream.data_attr_id
+              ORDER BY stream.fs_obj_id,stream.meta_addr",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok(EfsCatalogRow {
+                object_id: 0,
+                filesystem_object_id: row.get(0)?,
+                metadata_address: row.get(1)?,
+                attribute_type: 256,
+                attribute_id: row.get(2)?,
+                database_type: 0,
+                size: row.get(3)?,
+                has_layout: row.get(5)?,
+                directory_type: row.get(6)?,
+                metadata_type: row.get(7)?,
+                directory_flags: row.get(8)?,
+                metadata_flags: row.get(9)?,
+                name: format!("{}:$EFS", row.get::<_, String>(10)?),
+                parent_path: row.get(11)?,
+                discovered: true,
+            })
+        })?;
+        for row in rows {
+            let row = row?;
+            records
+                .entry((row.filesystem_object_id, row.metadata_address))
+                .or_default()
+                .push(row);
+        }
+    }
+
+    let mut groups = Vec::new();
+    let mut names = HashSet::new();
+    let mut total = 0u64;
+    for ((_filesystem, _metadata), rows) in records {
+        if !rows.iter().any(|row| row.attribute_type == 256) {
+            continue;
+        }
+        // Any competing `$DATA` or logged-utility row makes the record
+        // ambiguous. This also rejects alternate streams without guessing
+        // which attr_id is unnamed.
+        let data = rows
+            .iter()
+            .filter(|row| row.attribute_type == 128)
+            .collect::<Vec<_>>();
+        let efs = rows
+            .iter()
+            .filter(|row| row.attribute_type == 256)
+            .collect::<Vec<_>>();
+        if data.len() != 1 || efs.len() != 1 {
+            return Err(AppError::Conflict(
+                "EFS record has ambiguous data or metadata attributes".into(),
+            ));
+        }
+        let data = data[0];
+        let efs = efs[0];
+        for row in [data, efs] {
+            if row.database_type != 0
+                || row.has_layout != 0
+                || row.metadata_type != 1
+                || row.directory_type == 3
+                || row.directory_flags & 3 != 1
+                || row.metadata_flags & 3 != 1
+            {
+                return Err(AppError::Conflict(
+                    "EFS record is deleted, virtual, non-regular, or unallocated".into(),
+                ));
+            }
+        }
+        let data_parent = data.parent_path.replace('\\', "/");
+        let efs_parent = efs.parent_path.replace('\\', "/");
+        let inline_stream_name = format!("{}:$EFS", data.name);
+        let nested_stream_parent = format!("{}/{}/", data_parent.trim_end_matches('/'), data.name);
+        let exact_efs_path = (efs_parent == data_parent
+            && (efs.name == data.name || efs.name == inline_stream_name))
+            || (efs.name == "$EFS" && efs_parent == nested_stream_parent);
+        if !exact_efs_path {
+            return Err(AppError::Conflict(
+                "EFS attributes do not have one exact same-record path".into(),
+            ));
+        }
+        if data.name.is_empty()
+            || data.name == "."
+            || data.name == ".."
+            || data.name.contains(['/', ':', '\0', '\\'])
+        {
+            return Err(AppError::Conflict(
+                "EFS catalog contains an unsafe filename".into(),
+            ));
+        }
+        let logical_size = u64::try_from(data.size)
+            .ok()
+            .filter(|size| *size > 0)
+            .ok_or_else(|| AppError::Conflict("EFS data has an invalid logical size".into()))?;
+        let efs_size = u64::try_from(efs.size)
+            .ok()
+            .filter(|size| *size > 0)
+            .ok_or_else(|| AppError::Conflict("EFS metadata has an invalid size".into()))?;
+        let ciphertext_size = logical_size
+            .checked_add(EFS_CIPHERTEXT_SECTOR_BYTES - 1)
+            .map(|size| size / EFS_CIPHERTEXT_SECTOR_BYTES * EFS_CIPHERTEXT_SECTOR_BYTES)
+            .ok_or_else(|| AppError::Conflict("EFS ciphertext size overflow".into()))?;
+        if ciphertext_size > maximum_file_bytes || efs_size > maximum_file_bytes {
+            continue;
+        }
+        let item_bytes = ciphertext_size
+            .checked_add(efs_size)
+            .ok_or_else(|| AppError::Conflict("EFS staged size overflow".into()))?;
+        total = total
+            .checked_add(item_bytes)
+            .ok_or_else(|| AppError::Conflict("EFS aggregate size overflow".into()))?;
+        if total > maximum_total_bytes {
+            return Err(AppError::Conflict(format!(
+                "EFS inputs exceed the {maximum_total_bytes}-byte aggregate limit"
+            )));
+        }
+        let parent = data_parent;
+        let collision_key = (
+            data.filesystem_object_id,
+            parent.to_lowercase(),
+            data.name.to_lowercase(),
+        );
+        if !names.insert(collision_key) {
+            return Err(AppError::Conflict(
+                "EFS catalog contains case-colliding file paths".into(),
+            ));
+        }
+        let source_path = if parent.is_empty() || parent == "/" {
+            format!("/{}", data.name)
+        } else {
+            format!("{}/{}", parent.trim_end_matches('/'), data.name)
+        };
+        groups.push(EfsImageGroup {
+            data_file_id: format!("{source_id}:tsk:{}", data.object_id),
+            efs_file_id: if efs.discovered {
+                ntfs_efs_stream_file_id(
+                    source_id,
+                    efs.filesystem_object_id,
+                    efs.metadata_address,
+                    efs.attribute_id,
+                )
+            } else {
+                format!("{source_id}:tsk:{}", efs.object_id)
+            },
+            name: data.name.clone(),
+            source_path,
+            logical_size,
+            ciphertext_size,
+            efs_size,
+        });
+        if groups.len() > maximum_files {
+            return Err(AppError::Conflict(format!(
+                "EFS inputs exceed the {maximum_files}-file limit"
+            )));
+        }
+    }
+    groups.sort_by(|left, right| {
+        left.source_path
+            .cmp(&right.source_path)
+            .then_with(|| left.data_file_id.cmp(&right.data_file_id))
+    });
+    Ok(groups)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
 enum ImageLocator {
     Catalog(i64),
     NtfsStream {
@@ -3483,6 +5348,20 @@ enum ImageLocator {
         attribute_type: i64,
         attribute_id: i64,
     },
+    EfsStream {
+        filesystem_object_id: i64,
+        metadata_address: i64,
+        attribute_id: i64,
+    },
+}
+
+fn ntfs_efs_stream_file_id(
+    source_id: &str,
+    filesystem_object_id: i64,
+    metadata_address: i64,
+    attribute_id: i64,
+) -> String {
+    format!("{source_id}:ntfs-efs:{filesystem_object_id}:{metadata_address}:{attribute_id}")
 }
 
 fn ntfs_stream_file_id(
@@ -3513,6 +5392,35 @@ fn parse_image_locator(source_id: &str, file_id: &str) -> AppResult<ImageLocator
             ));
         }
         return Ok(ImageLocator::Catalog(object_id));
+    }
+
+    let efs_prefix = format!("{source_id}:ntfs-efs:");
+    if let Some(value) = file_id.strip_prefix(&efs_prefix) {
+        let parts = value.split(':').collect::<Vec<_>>();
+        if parts.len() != 3 {
+            return Err(AppError::BadRequest(
+                "invalid NTFS EFS stream catalog identifier".into(),
+            ));
+        }
+        let filesystem_object_id = parse_locator_integer(parts[0], true)?;
+        let metadata_address = parse_locator_integer(parts[1], false)?;
+        let attribute_id = parse_locator_integer(parts[2], false)?;
+        if ntfs_efs_stream_file_id(
+            source_id,
+            filesystem_object_id,
+            metadata_address,
+            attribute_id,
+        ) != file_id
+        {
+            return Err(AppError::BadRequest(
+                "non-canonical NTFS EFS stream catalog identifier".into(),
+            ));
+        }
+        return Ok(ImageLocator::EfsStream {
+            filesystem_object_id,
+            metadata_address,
+            attribute_id,
+        });
     }
 
     let stream_prefix = format!("{source_id}:ntfs-usn:");
@@ -3567,9 +5475,11 @@ fn parse_locator_integer(value: &str, positive: bool) -> AppResult<i64> {
 fn parse_object_id(source_id: &str, file_id: &str) -> AppResult<i64> {
     match parse_image_locator(source_id, file_id)? {
         ImageLocator::Catalog(object_id) => Ok(object_id),
-        ImageLocator::NtfsStream { .. } => Err(AppError::BadRequest(
-            "named NTFS streams do not have ordinary catalog companion objects".into(),
-        )),
+        ImageLocator::NtfsStream { .. } | ImageLocator::EfsStream { .. } => {
+            Err(AppError::BadRequest(
+                "named NTFS streams do not have ordinary catalog companion objects".into(),
+            ))
+        }
     }
 }
 
@@ -3595,7 +5505,70 @@ fn load_locator_invocation(
             *attribute_id,
             expected_size,
         ),
+        ImageLocator::EfsStream {
+            filesystem_object_id,
+            metadata_address,
+            attribute_id,
+        } => load_ntfs_efs_stream_invocation(
+            catalog_path,
+            *filesystem_object_id,
+            *metadata_address,
+            *attribute_id,
+            expected_size,
+        ),
     }
+}
+
+fn load_ntfs_efs_stream_invocation(
+    catalog_path: &Path,
+    filesystem_object_id: i64,
+    metadata_address: i64,
+    attribute_id: i64,
+    expected_size: u64,
+) -> AppResult<TskInvocation> {
+    let connection = Connection::open_with_flags(
+        catalog_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let record = connection.query_row(
+        "SELECT stream.efs_size,fs.img_offset,COALESCE(NULLIF(img.ssize,0),512)
+           FROM martyrdom_ntfs_efs_streams stream
+           JOIN tsk_fs_info fs ON fs.obj_id=stream.fs_obj_id
+           JOIN tsk_files data ON data.fs_obj_id=stream.fs_obj_id AND data.meta_addr=stream.meta_addr
+                AND data.type=0 AND data.attr_type=128 AND data.attr_id=stream.data_attr_id
+           JOIN tsk_image_info img ON img.obj_id=data.data_source_obj_id
+          WHERE stream.fs_obj_id=? AND stream.meta_addr=? AND stream.efs_attr_id=?",
+        params![filesystem_object_id,metadata_address,attribute_id],
+        |row| Ok((row.get::<_, i64>(0)?,row.get::<_, i64>(1)?,row.get::<_, i64>(2)?)),
+    ).optional()?.ok_or_else(|| AppError::NotFound("NTFS EFS stream catalog entry".into()))?;
+    let size = u64::try_from(record.0)
+        .map_err(|_| AppError::Conflict("EFS stream has a negative size".into()))?;
+    if size != expected_size {
+        return Err(AppError::Conflict(
+            "indexed EFS stream size no longer matches the image catalog".into(),
+        ));
+    }
+    let filesystem_offset = u64::try_from(record.1)
+        .map_err(|_| AppError::Conflict("NTFS filesystem has a negative image offset".into()))?;
+    let sector_size = u64::try_from(record.2)
+        .ok()
+        .filter(|value| *value > 0)
+        .unwrap_or(DEFAULT_SECTOR_SIZE);
+    if filesystem_offset % sector_size != 0 {
+        return Err(AppError::Conflict(
+            "NTFS filesystem offset is not sector aligned".into(),
+        ));
+    }
+    Ok(TskInvocation {
+        segments: Vec::new(),
+        image_type: None,
+        sector_size,
+        filesystem_offset_sectors: filesystem_offset / sector_size,
+        address: format!("{metadata_address}-256-{attribute_id}"),
+        slack: false,
+        recover_deleted: false,
+        output_prefix_bytes: 0,
+    })
 }
 
 fn load_ntfs_stream_invocation(
@@ -3682,8 +5655,7 @@ fn load_ntfs_stream_invocation(
     })
 }
 
-const LOAD_INVOCATION_SQL: &str =
-    "SELECT f.fs_obj_id, f.attr_type, f.attr_id, f.meta_addr, f.type, \
+const LOAD_INVOCATION_SQL: &str = "SELECT f.fs_obj_id, f.attr_type, f.attr_id, f.meta_addr, f.type, \
      COALESCE(f.has_layout,0), COALESCE(f.dir_type,0), COALESCE(f.meta_type,0), \
      COALESCE(f.dir_flags,0), COALESCE(f.meta_flags,0), COALESCE(f.size,0), \
      fs.img_offset, COALESCE(NULLIF(img.ssize,0),512), \
@@ -3723,46 +5695,49 @@ fn load_catalog_invocation(
     // other generations) in the same snapshot rather than guessing a stream.
     let recovery_sql;
     let sql = if recover_deleted {
-        recovery_sql = format!("{LOAD_INVOCATION_SQL}
+        recovery_sql = format!(
+            "{LOAD_INVOCATION_SQL}
             AND f.obj_id>0 AND f.fs_obj_id>0 AND img.obj_id>0 AND f.type=0
             AND (f.dir_flags & 3)=2 AND (f.meta_flags & 3)=2
             AND f.attr_type BETWEEN 1 AND 4294967295 AND f.attr_id BETWEEN 0 AND 65535
             AND f.meta_addr>=0 AND COALESCE(img.ssize,0)>=0
             AND NOT EXISTS (SELECT 1 FROM tsk_files other
                  WHERE other.fs_obj_id=f.fs_obj_id AND other.meta_addr=f.meta_addr
-                   AND other.type=0 AND other.obj_id<>f.obj_id)");
+                   AND other.type=0 AND other.obj_id<>f.obj_id)"
+        );
         recovery_sql.as_str()
     } else {
         LOAD_INVOCATION_SQL
     };
     let record = connection
-        .query_row(
-            sql,
-            params![object_id],
-            |row| {
-                Ok(CatalogRecord {
-                    fs_object_id: row.get(0)?,
-                    attribute_type: row.get(1)?,
-                    attribute_id: row.get(2)?,
-                    metadata_address: row.get(3)?,
-                    database_type: row.get(4)?,
-                    has_layout: row.get(5)?,
-                    directory_type: row.get(6)?,
-                    metadata_type: row.get(7)?,
-                    directory_flags: row.get(8)?,
-                    metadata_flags: row.get(9)?,
-                    size: row.get(10)?,
-                    filesystem_offset: row.get(11)?,
-                    sector_size: row.get(12)?,
-                    base_file_size: row.get(13)?,
-                })
-            },
-        )
+        .query_row(sql, params![object_id], |row| {
+            Ok(CatalogRecord {
+                fs_object_id: row.get(0)?,
+                attribute_type: row.get(1)?,
+                attribute_id: row.get(2)?,
+                metadata_address: row.get(3)?,
+                database_type: row.get(4)?,
+                has_layout: row.get(5)?,
+                directory_type: row.get(6)?,
+                metadata_type: row.get(7)?,
+                directory_flags: row.get(8)?,
+                metadata_flags: row.get(9)?,
+                size: row.get(10)?,
+                filesystem_offset: row.get(11)?,
+                sector_size: row.get(12)?,
+                base_file_size: row.get(13)?,
+            })
+        })
         .optional()?
-        .ok_or_else(|| if recover_deleted {
-            AppError::Conflict("deleted file is not recoverable: missing, reused or ambiguous inode or stream".into())
-        } else {
-            AppError::NotFound("image catalog file".into())
+        .ok_or_else(|| {
+            if recover_deleted {
+                AppError::Conflict(
+                    "deleted file is not recoverable: missing, reused or ambiguous inode or stream"
+                        .into(),
+                )
+            } else {
+                AppError::NotFound("image catalog file".into())
+            }
         })?;
     record.into_invocation(expected_size, recover_deleted)
 }
@@ -3786,7 +5761,11 @@ struct CatalogRecord {
 }
 
 impl CatalogRecord {
-    fn into_invocation(self, expected_size: u64, recover_deleted: bool) -> AppResult<TskInvocation> {
+    fn into_invocation(
+        self,
+        expected_size: u64,
+        recover_deleted: bool,
+    ) -> AppResult<TskInvocation> {
         if !matches!(self.database_type, 0 | 7)
             || self.has_layout != 0
             || self.fs_object_id.is_none()
@@ -3895,19 +5874,68 @@ mod tests {
         connection
     }
 
-    fn insert_electron_file(
-        connection: &Connection,
-        id: i64,
-        parent: &str,
-        name: &str,
-        size: i64,
-    ) {
+    fn insert_electron_file(connection: &Connection, id: i64, parent: &str, name: &str, size: i64) {
         connection
             .execute(
                 "INSERT INTO tsk_files(obj_id,fs_obj_id,parent_path,name,size,type,meta_type,dir_type,dir_flags,meta_flags) VALUES(?,1,?,?,?,0,1,1,1,1)",
                 params![id, parent, name, size],
             )
             .unwrap();
+    }
+
+    #[test]
+    fn image_keepass_keyfile_is_same_directory_bounded_and_unambiguous() {
+        let temp = tempdir().unwrap();
+        let catalog = temp.path().join("keepass.sqlite");
+        let connection = create_electron_catalog(&catalog);
+        insert_electron_file(&connection, 1, "/vaults/", "work.kdbx", 4096);
+        insert_electron_file(&connection, 2, "/vaults/", "work.keyx", 128);
+        insert_electron_file(&connection, 3, "/other/", "work.key", 64);
+        drop(connection);
+
+        let companion = load_keepass_keyfile_companion(&catalog, "source", 1)
+            .unwrap()
+            .unwrap();
+        assert_eq!(companion.file_id, "source:tsk:2");
+        assert_eq!(companion.name, "work.keyx");
+        assert_eq!(companion.source_path, "vaults/work.keyx");
+        assert_eq!(companion.size, 128);
+
+        let connection = Connection::open(&catalog).unwrap();
+        insert_electron_file(&connection, 4, "/vaults/", "WORK.KEYX", 128);
+        drop(connection);
+        let error = load_keepass_keyfile_companion(&catalog, "source", 1).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("ambiguous same-directory keyfiles"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn image_keepass_keyfile_rejects_oversize_and_non_database_primaries() {
+        let temp = tempdir().unwrap();
+        let catalog = temp.path().join("keepass-invalid.sqlite");
+        let connection = create_electron_catalog(&catalog);
+        insert_electron_file(&connection, 1, "/vaults/", "work.kdbx", 4096);
+        insert_electron_file(
+            &connection,
+            2,
+            "/vaults/",
+            "work.key",
+            i64::try_from(KEEPASS_KEYFILE_MAX_BYTES + 1).unwrap(),
+        );
+        insert_electron_file(&connection, 3, "/vaults/", "notes.txt", 12);
+        drop(connection);
+
+        let error = load_keepass_keyfile_companion(&catalog, "source", 1).unwrap_err();
+        assert!(matches!(error, AppError::PayloadTooLarge(_)), "{error}");
+        let error = load_keepass_keyfile_companion(&catalog, "source", 3).unwrap_err();
+        assert!(
+            error.to_string().contains("requires a .kdbx primary"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -3938,14 +5966,352 @@ mod tests {
                 .iter()
                 .map(|member| (member.name.as_str(), member.file_id.as_str()))
                 .collect::<Vec<_>>(),
-            vec![("Local State", "source:tsk:2"), ("Cookies-wal", "source:tsk:3")]
+            vec![
+                ("Local State", "source:tsk:2"),
+                ("Cookies-wal", "source:tsk:3")
+            ]
         );
 
         let connection = Connection::open(&catalog).unwrap();
         insert_electron_file(&connection, 5, profile, "LOCAL STATE", 2);
         drop(connection);
         let error = load_electron_profile_companions(&catalog, "source", 1, None).unwrap_err();
-        assert!(error.to_string().contains("case-colliding Local State"), "{error}");
+        assert!(
+            error.to_string().contains("case-colliding Local State"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn image_chromium_dpapi_context_is_same_user_guid_exact_and_case_unambiguous() {
+        let temp = tempdir().unwrap();
+        let catalog = temp.path().join("chromium-dpapi.sqlite");
+        let connection = create_electron_catalog(&catalog);
+        let profile = "/Users/alice/AppData/Local/Google/Chrome/User Data/Default/";
+        let user_data = "/Users/alice/AppData/Local/Google/Chrome/User Data/";
+        let alice_sid = "/Users/alice/AppData/Roaming/Microsoft/Protect/S-1-5-21-1/";
+        let bob_sid = "/Users/bob/AppData/Roaming/Microsoft/Protect/S-1-5-21-2/";
+        let guid = "00112233-4455-6677-8899-aabbccddeeff";
+        insert_electron_file(&connection, 1, profile, "Login Data", 10);
+        insert_electron_file(&connection, 2, user_data, "Local State", 20);
+        insert_electron_file(&connection, 3, alice_sid, guid, 30);
+        insert_electron_file(&connection, 4, bob_sid, guid, 40);
+        drop(connection);
+
+        let pending = load_chromium_dpapi_context(&catalog, "source", 1).unwrap();
+        assert_eq!(
+            pending.companions[0].source_path,
+            "Users/alice/AppData/Local/Google/Chrome/User Data/Local State"
+        );
+        let group = complete_chromium_dpapi_context(&catalog, "source", pending, guid).unwrap();
+        assert_eq!(group.companions.len(), 2);
+        assert_eq!(group.companions[1].file_id, "source:tsk:3");
+        assert!(group.companions[1].source_path.contains("/alice/"));
+
+        let connection = Connection::open(&catalog).unwrap();
+        insert_electron_file(&connection, 5, user_data, "LOCAL STATE", 20);
+        drop(connection);
+        let error = load_chromium_dpapi_context(&catalog, "source", 1).unwrap_err();
+        assert!(
+            error.to_string().contains("case-colliding Local State"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn image_linux_keyring_companions_are_same_user_exact_and_unambiguous() {
+        let temp = tempdir().unwrap();
+        let catalog = temp.path().join("linux-keyring.sqlite");
+        let connection = create_electron_catalog(&catalog);
+        let chromium = "/home/alice/.config/chromium/Default/";
+        let electron = "/home/alice/.config/discord/Network/";
+        let alice_keyrings = "/home/alice/.local/share/keyrings/";
+        let bob_keyrings = "/home/bob/.local/share/keyrings/";
+        insert_electron_file(&connection, 1, chromium, "Login Data", 10);
+        insert_electron_file(&connection, 2, electron, "Cookies", 20);
+        insert_electron_file(&connection, 3, alice_keyrings, "login.keyring", 30);
+        insert_electron_file(&connection, 4, bob_keyrings, "login.keyring", 40);
+        drop(connection);
+
+        let chromium_members =
+            load_linux_keyring_companion(&catalog, "source", 1, LinuxKeyringConsumer::Chromium)
+                .unwrap();
+        assert_eq!(chromium_members.len(), 1);
+        assert_eq!(chromium_members[0].file_id, "source:tsk:3");
+        assert_eq!(
+            chromium_members[0].source_path,
+            "/home/alice/.local/share/keyrings/login.keyring"
+        );
+        let electron_members =
+            load_linux_keyring_companion(&catalog, "source", 2, LinuxKeyringConsumer::Electron)
+                .unwrap();
+        assert_eq!(electron_members.len(), 1);
+        assert_eq!(electron_members[0].file_id, "source:tsk:3");
+
+        let connection = Connection::open(&catalog).unwrap();
+        insert_electron_file(&connection, 5, alice_keyrings, "LOGIN.KEYRING", 30);
+        drop(connection);
+        let error =
+            load_linux_keyring_companion(&catalog, "source", 1, LinuxKeyringConsumer::Chromium)
+                .unwrap_err();
+        assert!(error.to_string().contains("case-colliding"), "{error}");
+    }
+
+    #[test]
+    fn image_kwallet_companions_include_only_exact_same_user_matching_salt() {
+        let temp = tempdir().unwrap();
+        let catalog = temp.path().join("kwallet.sqlite");
+        let connection = create_electron_catalog(&catalog);
+        insert_electron_file(
+            &connection,
+            1,
+            "/home/alice/.config/chromium/Default/",
+            "Login Data",
+            10,
+        );
+        insert_electron_file(
+            &connection,
+            2,
+            "/home/alice/.local/share/kwalletd/",
+            "kdewallet.kwl",
+            100,
+        );
+        insert_electron_file(
+            &connection,
+            3,
+            "/home/alice/.local/share/kwalletd/",
+            "kdewallet.salt",
+            56,
+        );
+        insert_electron_file(
+            &connection,
+            4,
+            "/home/bob/.local/share/kwalletd/",
+            "kdewallet.kwl",
+            100,
+        );
+        drop(connection);
+
+        let members =
+            load_linux_keyring_companion(&catalog, "source", 1, LinuxKeyringConsumer::Chromium)
+                .unwrap();
+        assert_eq!(members.len(), 2);
+        assert_eq!(members[0].name, "kdewallet.kwl");
+        assert_eq!(members[1].name, "kdewallet.salt");
+        assert_eq!(
+            members[1].source_path,
+            "/home/alice/.local/share/kwalletd/kdewallet.salt"
+        );
+    }
+
+    #[test]
+    fn image_kwallet_rejects_wallet_ambiguity_and_invalid_salt_size() {
+        let temp = tempdir().unwrap();
+        let catalog = temp.path().join("kwallet-invalid.sqlite");
+        let connection = create_electron_catalog(&catalog);
+        insert_electron_file(
+            &connection,
+            1,
+            "/home/alice/.config/chromium/Default/",
+            "Login Data",
+            10,
+        );
+        insert_electron_file(
+            &connection,
+            2,
+            "/home/alice/.local/share/kwalletd/",
+            "kdewallet.kwl",
+            100,
+        );
+        insert_electron_file(
+            &connection,
+            3,
+            "/home/alice/.local/share/kwalletd/",
+            "kdewallet.salt",
+            55,
+        );
+        drop(connection);
+        let error =
+            load_linux_keyring_companion(&catalog, "source", 1, LinuxKeyringConsumer::Chromium)
+                .unwrap_err();
+        assert!(error.to_string().contains("exactly 56 bytes"), "{error}");
+
+        let connection = Connection::open(&catalog).unwrap();
+        connection
+            .execute("UPDATE tsk_files SET size=56 WHERE obj_id=3", [])
+            .unwrap();
+        insert_electron_file(
+            &connection,
+            4,
+            "/home/alice/.kde/share/apps/kwallet/",
+            "other.kwl",
+            100,
+        );
+        drop(connection);
+        let error =
+            load_linux_keyring_companion(&catalog, "source", 1, LinuxKeyringConsumer::Chromium)
+                .unwrap_err();
+        assert!(error.to_string().contains("exactly one"), "{error}");
+    }
+
+    #[test]
+    fn image_linux_keyring_rejects_cross_user_and_non_profile_contexts() {
+        let temp = tempdir().unwrap();
+        let catalog = temp.path().join("linux-keyring-cross-user.sqlite");
+        let connection = create_electron_catalog(&catalog);
+        insert_electron_file(
+            &connection,
+            1,
+            "/home/bob/.config/chromium/Default/",
+            "Cookies",
+            10,
+        );
+        insert_electron_file(
+            &connection,
+            2,
+            "/home/alice/.local/share/keyrings/",
+            "login.keyring",
+            30,
+        );
+        insert_electron_file(&connection, 3, "/opt/chromium/Default/", "Cookies", 10);
+        drop(connection);
+
+        let error =
+            load_linux_keyring_companion(&catalog, "source", 1, LinuxKeyringConsumer::Chromium)
+                .unwrap_err();
+        assert!(
+            error.to_string().contains("exactly one same-user"),
+            "{error}"
+        );
+        let error =
+            load_linux_keyring_companion(&catalog, "source", 3, LinuxKeyringConsumer::Chromium)
+                .unwrap_err();
+        assert!(error.to_string().contains("canonical /home"), "{error}");
+    }
+
+    #[test]
+    fn image_chromium_dpapi_rejects_ambiguous_same_user_masterkeys() {
+        let temp = tempdir().unwrap();
+        let catalog = temp.path().join("chromium-ambiguous.sqlite");
+        let connection = create_electron_catalog(&catalog);
+        let profile = "/Users/alice/AppData/Local/Chromium/User Data/Profile 1/";
+        let user_data = "/Users/alice/AppData/Local/Chromium/User Data/";
+        let guid = "00112233-4455-6677-8899-aabbccddeeff";
+        insert_electron_file(&connection, 1, profile, "Cookies", 10);
+        insert_electron_file(&connection, 2, user_data, "Local State", 20);
+        insert_electron_file(
+            &connection,
+            3,
+            "/Users/alice/AppData/Roaming/Microsoft/Protect/S-1-5-21-1/",
+            guid,
+            30,
+        );
+        insert_electron_file(
+            &connection,
+            4,
+            "/Users/alice/AppData/Roaming/Microsoft/Protect/S-1-5-21-9/",
+            &guid.to_ascii_uppercase(),
+            30,
+        );
+        drop(connection);
+        let pending = load_chromium_dpapi_context(&catalog, "source", 1).unwrap();
+        let error = complete_chromium_dpapi_context(&catalog, "source", pending, guid).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("exactly one referenced master key"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn image_windows_credential_context_is_same_user_and_vault_records_are_strict() {
+        let temp = tempdir().unwrap();
+        let catalog = temp.path().join("credential-dpapi.sqlite");
+        let connection = create_electron_catalog(&catalog);
+        let credentials = "/Users/alice/AppData/Local/Microsoft/Credentials/";
+        let vault =
+            "/Users/alice/AppData/Local/Microsoft/Vault/01234567-89ab-cdef-0123-456789abcdef/";
+        let protect = "/Users/alice/AppData/Roaming/Microsoft/Protect/S-1-5-21-1/";
+        let guid = "00112233-4455-6677-8899-aabbccddeeff";
+        let record = "11112222-3333-4444-5555-666677778888.vcrd";
+        insert_electron_file(&connection, 1, credentials, "ABCDEF", 100);
+        insert_electron_file(&connection, 2, protect, guid, 30);
+        insert_electron_file(&connection, 3, vault, "Policy.vpol", 100);
+        insert_electron_file(&connection, 4, vault, record, 200);
+        insert_electron_file(&connection, 5, vault, "unrelated.vcrd", 20);
+        insert_electron_file(
+            &connection,
+            6,
+            "/Users/bob/AppData/Roaming/Microsoft/Protect/S-1-5-21-2/",
+            guid,
+            30,
+        );
+        drop(connection);
+
+        let (pending, vault_parent) =
+            load_windows_credential_dpapi_context(&catalog, "source", 1).unwrap();
+        assert!(vault_parent.is_none());
+        let group = complete_dpapi_context(&catalog, "source", pending, guid).unwrap();
+        assert_eq!(group.companions.len(), 1);
+        assert!(group.companions[0].source_path.contains("/alice/"));
+
+        let (pending, vault_parent) =
+            load_windows_credential_dpapi_context(&catalog, "source", 3).unwrap();
+        assert_eq!(vault_parent.as_deref(), Some(vault));
+        let group = complete_dpapi_context(&catalog, "source", pending, guid).unwrap();
+        assert_eq!(group.companions.len(), 1);
+        let records = load_vault_record_companions(&catalog, "source", 1, vault).unwrap();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].name, record);
+
+        let connection = Connection::open(&catalog).unwrap();
+        insert_electron_file(&connection, 7, vault, &record.to_ascii_uppercase(), 200);
+        drop(connection);
+        let error = load_vault_record_companions(&catalog, "source", 1, vault).unwrap_err();
+        assert!(error.to_string().contains("case-colliding"), "{error}");
+    }
+
+    #[test]
+    fn image_windows_wifi_dpapi_is_system_scoped_and_rejects_case_collisions() {
+        let temp = tempdir().unwrap();
+        let catalog = temp.path().join("wifi-dpapi.sqlite");
+        let connection = create_electron_catalog(&catalog);
+        let profiles = "/ProgramData/Microsoft/Wlansvc/Profiles/Interfaces/{iface}/";
+        let system = "/Windows/System32/Microsoft/Protect/S-1-5-18/User/";
+        let guid = "00112233-4455-6677-8899-aabbccddeeff";
+        insert_electron_file(&connection, 1, profiles, "profile.xml", 100);
+        insert_electron_file(&connection, 2, system, guid, 30);
+        insert_electron_file(
+            &connection,
+            3,
+            "/Users/alice/AppData/Roaming/Microsoft/Protect/S-1-5-21-1/",
+            guid,
+            30,
+        );
+        drop(connection);
+        let pending = load_windows_wifi_dpapi_context(&catalog, "source", 1).unwrap();
+        let group = complete_windows_wifi_dpapi_context(&catalog, "source", pending, guid).unwrap();
+        assert_eq!(group.companions.len(), 1);
+        assert_eq!(group.companions[0].file_id, "source:tsk:2");
+        assert!(
+            group.companions[0]
+                .source_path
+                .starts_with("Windows/System32/")
+        );
+
+        let connection = Connection::open(&catalog).unwrap();
+        insert_electron_file(&connection, 4, system, &guid.to_ascii_uppercase(), 30);
+        drop(connection);
+        let pending = load_windows_wifi_dpapi_context(&catalog, "source", 1).unwrap();
+        let error =
+            complete_windows_wifi_dpapi_context(&catalog, "source", pending, guid).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("exactly one referenced master key"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -3957,8 +6323,8 @@ mod tests {
         insert_electron_file(&connection, 1, profile, "config.json", 12);
         insert_electron_file(&connection, 2, profile, "Local State", 2);
         drop(connection);
-        let error = load_electron_profile_companions(&signal_catalog, "source", 1, None)
-            .unwrap_err();
+        let error =
+            load_electron_profile_companions(&signal_catalog, "source", 1, None).unwrap_err();
         assert!(error.to_string().contains("db.sqlite"), "{error}");
         let connection = Connection::open(&signal_catalog).unwrap();
         insert_electron_file(&connection, 3, &format!("{profile}sql/"), "db.sqlite", 100);
@@ -3972,7 +6338,12 @@ mod tests {
         drop(connection);
         let group = load_electron_profile_companions(&signal_catalog, "source", 1, None).unwrap();
         assert_eq!(group.app, "signal");
-        assert!(group.companions.iter().any(|member| member.name == "db.sqlite"));
+        assert!(
+            group
+                .companions
+                .iter()
+                .any(|member| member.name == "db.sqlite")
+        );
 
         let leveldb_catalog = temp.path().join("leveldb.sqlite");
         let connection = create_electron_catalog(&leveldb_catalog);
@@ -3991,14 +6362,21 @@ mod tests {
         )
         .unwrap();
         assert_eq!(group.app, "discord");
-        assert!(group.companions.iter().any(|member| member.name == "000003.log"));
-        assert!(load_electron_profile_companions(
-            &leveldb_catalog,
-            "source",
-            10,
-            Some("MANIFEST-999999"),
-        )
-        .is_err());
+        assert!(
+            group
+                .companions
+                .iter()
+                .any(|member| member.name == "000003.log")
+        );
+        assert!(
+            load_electron_profile_companions(
+                &leveldb_catalog,
+                "source",
+                10,
+                Some("MANIFEST-999999"),
+            )
+            .is_err()
+        );
     }
 
     #[cfg(unix)]
@@ -4216,7 +6594,11 @@ mod tests {
                 .is_err()
         );
         assert!(!short.exists());
-        fs::write(&script, "#!/bin/sh\nprintf abcdef\necho failure >&2\nexit 7\n").unwrap();
+        fs::write(
+            &script,
+            "#!/bin/sh\nprintf abcdef\necho failure >&2\nexit 7\n",
+        )
+        .unwrap();
         assert!(
             runner
                 .list_directory(script.as_os_str(), &directory, timeout)
@@ -4227,11 +6609,7 @@ mod tests {
         fs::write(&script, "#!/bin/sh\nexec 1>&-\nwhile :; do :; done\n").unwrap();
         assert!(
             runner
-                .list_directory(
-                    script.as_os_str(),
-                    &directory,
-                    Duration::from_millis(20),
-                )
+                .list_directory(script.as_os_str(), &directory, Duration::from_millis(20),)
                 .is_err()
         );
         fs::write(&script, "#!/bin/sh\nwhile :; do :; done\n").unwrap();
@@ -4346,7 +6724,10 @@ mod tests {
             .unwrap();
         first_read.recv_timeout(Duration::from_secs(2)).unwrap();
         assert!(wait_until(&mut execution, deadline).unwrap().success());
-        assert!(matches!(receiver.try_recv(), Err(mpsc::TryRecvError::Empty)));
+        assert!(matches!(
+            receiver.try_recv(),
+            Err(mpsc::TryRecvError::Empty)
+        ));
 
         // Keep the receiver alive and unread during finish: its single result
         // send must not pin the join. Neither retained writer has reached EOF.
@@ -4552,6 +6933,16 @@ mod tests {
             Ok(())
         }
 
+        fn inspect_file(
+            &self,
+            _program: &OsStr,
+            invocation: &TskMetadataInvocation,
+            _timeout: Duration,
+        ) -> AppResult<Vec<u8>> {
+            let _ = invocation;
+            Ok(self.directory_result.clone())
+        }
+
         fn extract_blocks_to(
             &self,
             _program: &OsStr,
@@ -4678,6 +7069,31 @@ mod tests {
             .unwrap();
     }
 
+    fn create_efs_catalog(path: &Path) {
+        let connection = Connection::open(path).unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE tsk_files (
+                    obj_id INTEGER PRIMARY KEY, fs_obj_id INTEGER, data_source_obj_id INTEGER,
+                    attr_type INTEGER, attr_id INTEGER, meta_addr INTEGER, type INTEGER,
+                    has_layout INTEGER, dir_type INTEGER, meta_type INTEGER,
+                    dir_flags INTEGER, meta_flags INTEGER, size INTEGER,
+                    name TEXT NOT NULL, parent_path TEXT
+                );
+                CREATE TABLE tsk_fs_info (obj_id INTEGER PRIMARY KEY, img_offset INTEGER, fs_type INTEGER);
+                CREATE TABLE tsk_image_info (obj_id INTEGER PRIMARY KEY, ssize INTEGER);
+                INSERT INTO tsk_fs_info VALUES(7,1048576,1);
+                INSERT INTO tsk_image_info VALUES(1,512);
+                INSERT INTO tsk_files VALUES(
+                    70,7,1,128,1,500,0,0,5,1,1,1,513,'report.txt','/Users/Alice/Documents/'
+                );
+                INSERT INTO tsk_files VALUES(
+                    71,7,1,256,2,500,0,0,5,1,1,1,180,'report.txt:$EFS','/Users/Alice/Documents/'
+                );",
+            )
+            .unwrap();
+    }
+
     fn source(case_id: &str, source_id: &str, image: &Path) -> DataSourceRecord {
         DataSourceRecord {
             id: source_id.into(),
@@ -4697,6 +7113,153 @@ mod tests {
     }
 
     #[test]
+    fn efs_istat_skips_non_efs_named_data_but_rejects_malformed_efs_pair() {
+        let ordinary = b"MFT Entry Header Values:\nEntry: 42 Sequence: 1\nAllocated File\nAttributes:\nType: $DATA (128-1)   Name: N/A   Resident   size: 64\nType: $DATA (128-2)   Name: named   Resident   size: 12\n";
+        let parsed = parse_efs_istat(ordinary, 42).unwrap();
+        assert_eq!(parsed.efs_attribute_id, None);
+        assert_eq!(parsed.efs_size, None);
+
+        let malformed_efs = b"MFT Entry Header Values:\nEntry: 42 Sequence: 1\nAllocated File\nAttributes:\nType: $DATA (128-1)   Name: N/A   Resident   size: 64\nType: $DATA (128-2)   Name: named   Resident   size: 12\nType: $LOGGED_UTILITY_STREAM (256-4)   Name: $EFS   Non-Resident   size: 424\n";
+        assert!(
+            parse_efs_istat(malformed_efs, 42)
+                .unwrap_err()
+                .to_string()
+                .contains("for an EFS record")
+        );
+    }
+
+    #[test]
+    fn efs_istat_parses_exact_canonical_pair() {
+        let output = b"MFT Entry Header Values:\nEntry: 64 Sequence: 1\nAllocated File\nAttributes:\nType: $DATA (128-2)   Name: N/A   Resident   size: 512\nType: $LOGGED_UTILITY_STREAM (256-4)   Name: $EFS   Non-Resident   size: 424  init_size: 424\n";
+        assert_eq!(
+            parse_efs_istat(output, 64).unwrap(),
+            ParsedEfsIstat {
+                data_attribute_id: 2,
+                data_size: 512,
+                efs_attribute_id: Some(4),
+                efs_size: Some(424),
+            }
+        );
+    }
+
+    #[test]
+    fn efs_catalog_requires_one_allocated_same_record_pair() {
+        let temp = tempdir().unwrap();
+        let catalog = temp.path().join("tsk.sqlite");
+        create_efs_catalog(&catalog);
+        let groups = load_verified_efs_groups(&catalog, "SOURCE1", 10, 4096, 8192).unwrap();
+        assert_eq!(groups.len(), 1);
+        assert_eq!(groups[0].data_file_id, "SOURCE1:tsk:70");
+        assert_eq!(groups[0].efs_file_id, "SOURCE1:tsk:71");
+        assert_eq!(groups[0].logical_size, 513);
+        assert_eq!(groups[0].ciphertext_size, 1024);
+        assert_eq!(groups[0].efs_size, 180);
+        assert_eq!(groups[0].source_path, "/Users/Alice/Documents/report.txt");
+
+        let connection = Connection::open(&catalog).unwrap();
+        connection.execute(
+            "INSERT INTO tsk_files VALUES(72,7,1,128,3,500,0,0,5,1,1,1,513,'report.txt','/Users/Alice/Documents/')",
+            [],
+        ).unwrap();
+        assert!(
+            load_verified_efs_groups(&catalog, "SOURCE1", 10, 4096, 8192)
+                .unwrap_err()
+                .to_string()
+                .contains("ambiguous")
+        );
+        connection
+            .execute("DELETE FROM tsk_files WHERE obj_id=72", [])
+            .unwrap();
+        connection
+            .execute("UPDATE tsk_files SET meta_flags=2 WHERE obj_id=71", [])
+            .unwrap();
+        assert!(
+            load_verified_efs_groups(&catalog, "SOURCE1", 10, 4096, 8192)
+                .unwrap_err()
+                .to_string()
+                .contains("unallocated")
+        );
+        connection
+            .execute(
+                "UPDATE tsk_files SET meta_flags=1,parent_path='/Other/' WHERE obj_id=71",
+                [],
+            )
+            .unwrap();
+        assert!(
+            load_verified_efs_groups(&catalog, "SOURCE1", 10, 4096, 8192)
+                .unwrap_err()
+                .to_string()
+                .contains("same-record path")
+        );
+    }
+
+    #[test]
+    fn efs_catalog_rejects_case_collisions_and_bounds_total_bytes() {
+        let temp = tempdir().unwrap();
+        let catalog = temp.path().join("tsk.sqlite");
+        create_efs_catalog(&catalog);
+        let connection = Connection::open(&catalog).unwrap();
+        connection.execute_batch(
+            "INSERT INTO tsk_files VALUES(80,7,1,128,1,600,0,0,5,1,1,1,512,'REPORT.TXT','/users/alice/documents/');
+             INSERT INTO tsk_files VALUES(81,7,1,256,2,600,0,0,5,1,1,1,128,'REPORT.TXT:$EFS','/users/alice/documents/');",
+        ).unwrap();
+        assert!(
+            load_verified_efs_groups(&catalog, "SOURCE1", 10, 4096, 8192)
+                .unwrap_err()
+                .to_string()
+                .contains("case-colliding")
+        );
+        connection
+            .execute("DELETE FROM tsk_files WHERE meta_addr=600", [])
+            .unwrap();
+        assert!(
+            load_verified_efs_groups(&catalog, "SOURCE1", 10, 4096, 1203)
+                .unwrap_err()
+                .to_string()
+                .contains("aggregate limit")
+        );
+        assert!(
+            load_verified_efs_groups(&catalog, "SOURCE1", 10, 1000, 8192)
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn efs_extraction_uses_slack_but_writes_only_sector_rounded_ciphertext() {
+        let temp = tempdir().unwrap();
+        let workspace = temp.path().join("cases/CASE1/sources/SOURCE1");
+        fs::create_dir_all(&workspace).unwrap();
+        let catalog = workspace.join("tsk.sqlite");
+        create_efs_catalog(&catalog);
+        let image = temp.path().join("disk.raw");
+        fs::write(&image, vec![0u8; 4096]).unwrap();
+        let source = source("CASE1", "SOURCE1", &image);
+        let runner = Arc::new(MockRunner {
+            result: vec![0x5a; 1024],
+            ..Default::default()
+        });
+        let reader = TskImageContentReader::with_runner(temp.path().to_owned(), runner.clone());
+        let group = reader
+            .ntfs_efs_groups("CASE1", &source, 10, 4096, 8192)
+            .unwrap()
+            .remove(0);
+        let stage = workspace.join("techniques/RUN/input-000000");
+        fs::create_dir_all(&stage).unwrap();
+        let data = stage.join("report.txt");
+        let efs = stage.join("report.txt.EFS");
+        reader
+            .extract_ntfs_efs_group("CASE1", &source, &group, 4096, &data, &efs)
+            .unwrap();
+        assert_eq!(fs::read(&data).unwrap(), vec![0x5a; 1024]);
+        assert_eq!(fs::metadata(&efs).unwrap().len(), 180);
+        let calls = runner.calls.lock().unwrap();
+        assert_eq!(calls.len(), 1);
+        assert!(calls[0].0.slack);
+        assert_eq!(calls[0].2, 1024);
+    }
+
+    #[test]
     fn ad1_catalog_preview_and_staging_preserve_identity() {
         let temp = tempdir().unwrap();
         let workspace = temp.path().join("cases/CASE1/sources/SOURCE1");
@@ -4708,7 +7271,8 @@ mod tests {
         let source = source("CASE1", "SOURCE1", &image);
         ad1_catalog::create(&catalog, &source, &image).unwrap();
         let reader = TskImageContentReader::with_runner(
-            temp.path().to_owned(), Arc::new(MockRunner::default()),
+            temp.path().to_owned(),
+            Arc::new(MockRunner::default()),
         );
         reader.ensure_companion_index("CASE1", &source).unwrap();
         let id = "SOURCE1:tsk:2";
@@ -4717,20 +7281,34 @@ mod tests {
         #[cfg(unix)]
         {
             let db = Connection::open(&catalog).unwrap();
-            db.execute("UPDATE ad1_source SET stamp='0'||substr(stamp,instr(stamp,':'))", []).unwrap();
+            db.execute(
+                "UPDATE ad1_source SET stamp='0'||substr(stamp,instr(stamp,':'))",
+                [],
+            )
+            .unwrap();
             assert_eq!(read(id, 4099).unwrap(), b"AAxyz");
-            db.execute("UPDATE tsk_files SET name='wrong.txt' WHERE obj_id=2", []).unwrap();
+            db.execute("UPDATE tsk_files SET name='wrong.txt' WHERE obj_id=2", [])
+                .unwrap();
             assert!(read(id, 4099).is_err());
-            db.execute("UPDATE tsk_files SET name='note.txt' WHERE obj_id=2", []).unwrap();
+            db.execute("UPDATE tsk_files SET name='note.txt' WHERE obj_id=2", [])
+                .unwrap();
         }
         assert!(read(id, 4098).is_err());
         assert!(read("SOURCE1:tsk:1", 0).is_err());
         assert!(read("OTHER:tsk:2", 4099).is_err());
-        reader.extract_file_prefix("CASE1", &source, id, 4099, 3, &target).unwrap();
-        assert!(reader.extract_file("CASE1", &source, id, 4099, &target).is_err());
+        reader
+            .extract_file_prefix("CASE1", &source, id, 4099, 3, &target)
+            .unwrap();
+        assert!(
+            reader
+                .extract_file("CASE1", &source, id, 4099, &target)
+                .is_err()
+        );
         assert_eq!(fs::read(&target).unwrap(), b"AAA");
         fs::remove_file(&target).unwrap();
-        reader.extract_file("CASE1", &source, id, 4099, &target).unwrap();
+        reader
+            .extract_file("CASE1", &source, id, 4099, &target)
+            .unwrap();
         assert_eq!(&fs::read(&target).unwrap()[4096..], b"xyz");
         fs::write(&image, b"changed").unwrap();
         assert!(read(id, 4099).is_err());
@@ -4765,7 +7343,11 @@ mod tests {
             (3, 8, 3),
             (0, 8, 0),
             (4096, 0, 0),
-            (MAX_FILE_PREFIX_BYTES as u64, MAX_FILE_PREFIX_BYTES, MAX_FILE_PREFIX_BYTES),
+            (
+                MAX_FILE_PREFIX_BYTES as u64,
+                MAX_FILE_PREFIX_BYTES,
+                MAX_FILE_PREFIX_BYTES,
+            ),
         ] {
             let (temp, source, _, target) = prefix_fixture(logical_size);
             let runner = Arc::new(MockRunner {
@@ -4775,7 +7357,12 @@ mod tests {
             let reader = TskImageContentReader::with_runner(temp.path().to_owned(), runner.clone());
             reader
                 .extract_file_prefix(
-                    "CASE1", &source, "SOURCE1:tsk:42", logical_size, requested, &target,
+                    "CASE1",
+                    &source,
+                    "SOURCE1:tsk:42",
+                    logical_size,
+                    requested,
+                    &target,
                 )
                 .unwrap();
             assert_eq!(fs::read(&target).unwrap(), vec![0x5a; expected_length]);
@@ -4788,7 +7375,10 @@ mod tests {
                 assert_eq!((calls[0].1, calls[0].2), (0, expected_length));
                 assert_eq!(calls[0].0.address, "99-128-4");
                 assert_eq!(calls[0].0.filesystem_offset_sectors, 2048);
-                assert_eq!(calls[0].0.segments, vec![PathBuf::from(&source.canonical_path)]);
+                assert_eq!(
+                    calls[0].0.segments,
+                    vec![PathBuf::from(&source.canonical_path)]
+                );
             }
         }
 
@@ -4797,7 +7387,12 @@ mod tests {
         let reader = TskImageContentReader::with_runner(temp.path().to_owned(), runner.clone());
         let error = reader
             .extract_file_prefix(
-                "CASE1", &source, "SOURCE1:tsk:42", 3, MAX_FILE_PREFIX_BYTES + 1, &target,
+                "CASE1",
+                &source,
+                "SOURCE1:tsk:42",
+                3,
+                MAX_FILE_PREFIX_BYTES + 1,
+                &target,
             )
             .unwrap_err();
         assert!(error.to_string().contains("prefix exceeds"));
@@ -4811,20 +7406,24 @@ mod tests {
             let (temp, source, catalog, target) = prefix_fixture(4096);
             let connection = Connection::open(&catalog).unwrap();
             let (file_id, logical_size, address, skipped_bytes) = if slack {
-                connection.execute_batch(
-                    "UPDATE tsk_files SET type=7,size=3054 WHERE obj_id=42;
+                connection
+                    .execute_batch(
+                        "UPDATE tsk_files SET type=7,size=3054 WHERE obj_id=42;
                      INSERT INTO tsk_files VALUES(41,7,1,128,4,99,0,0,5,1,1,1,1042,'base','/');",
-                ).unwrap();
+                    )
+                    .unwrap();
                 ("SOURCE1:tsk:42", 3054, "99-128-4", 1042)
             } else {
-                connection.execute_batch(
-                    "CREATE TABLE martyrdom_ntfs_usn_streams(
+                connection
+                    .execute_batch(
+                        "CREATE TABLE martyrdom_ntfs_usn_streams(
                         fs_obj_id INTEGER,meta_addr INTEGER,attr_type INTEGER,attr_id INTEGER,
                         parent_obj_id INTEGER,name TEXT,size INTEGER
                      );
                      INSERT INTO martyrdom_ntfs_usn_streams
                         VALUES(7,35,128,3,42,'$UsnJrnl:$J',4096);",
-                ).unwrap();
+                    )
+                    .unwrap();
                 ("SOURCE1:ntfs-usn:7:35:128:3", 4096, "35-128-3", 0)
             };
             let runner = Arc::new(MockRunner {
@@ -4892,7 +7491,9 @@ mod tests {
                 fs::remove_file(target)?;
                 fs::write(target, b"replacement must survive")?;
             }
-            Err(AppError::Unavailable("synthetic bounded read failure".into()))
+            Err(AppError::Unavailable(
+                "synthetic bounded read failure".into(),
+            ))
         }
 
         fn extract_to(
@@ -4912,7 +7513,9 @@ mod tests {
         let (temp, source, _, target) = prefix_fixture(4096);
         let reader = TskImageContentReader::with_runner(
             temp.path().to_owned(),
-            Arc::new(FailedPrefixRunner { replace_target: None }),
+            Arc::new(FailedPrefixRunner {
+                replace_target: None,
+            }),
         );
         let error = reader
             .extract_file_prefix("CASE1", &source, "SOURCE1:tsk:42", 4096, 8, &target)
@@ -4927,7 +7530,9 @@ mod tests {
         let (temp, source, _, target) = prefix_fixture(4096);
         let reader = TskImageContentReader::with_runner(
             temp.path().to_owned(),
-            Arc::new(FailedPrefixRunner { replace_target: Some(target.clone()) }),
+            Arc::new(FailedPrefixRunner {
+                replace_target: Some(target.clone()),
+            }),
         );
         assert!(
             reader
@@ -4942,20 +7547,58 @@ mod tests {
         for (mutation, expected_size, requested, expected_error) in [
             ("", 8, 8, "indexed file size no longer matches"),
             ("", 8, 0, "indexed file size no longer matches"),
-            ("UPDATE tsk_files SET dir_flags=2 WHERE obj_id=42", 4096, 8, "unallocated or deleted"),
-            ("UPDATE tsk_files SET type=6 WHERE obj_id=42", 4096, 8, "virtual, carved, layout, or derived"),
-            ("UPDATE tsk_files SET meta_type=2 WHERE obj_id=42", 4096, 8, "regular filesystem files"),
-            ("UPDATE tsk_files SET has_layout=1 WHERE obj_id=42", 4096, 8, "virtual, carved, layout, or derived"),
-            ("UPDATE tsk_files SET size=-1 WHERE obj_id=42", 4096, 8, "negative file size"),
-            ("UPDATE tsk_fs_info SET img_offset=1048577 WHERE obj_id=7", 4096, 8, "not aligned"),
+            (
+                "UPDATE tsk_files SET dir_flags=2 WHERE obj_id=42",
+                4096,
+                8,
+                "unallocated or deleted",
+            ),
+            (
+                "UPDATE tsk_files SET type=6 WHERE obj_id=42",
+                4096,
+                8,
+                "virtual, carved, layout, or derived",
+            ),
+            (
+                "UPDATE tsk_files SET meta_type=2 WHERE obj_id=42",
+                4096,
+                8,
+                "regular filesystem files",
+            ),
+            (
+                "UPDATE tsk_files SET has_layout=1 WHERE obj_id=42",
+                4096,
+                8,
+                "virtual, carved, layout, or derived",
+            ),
+            (
+                "UPDATE tsk_files SET size=-1 WHERE obj_id=42",
+                4096,
+                8,
+                "negative file size",
+            ),
+            (
+                "UPDATE tsk_fs_info SET img_offset=1048577 WHERE obj_id=7",
+                4096,
+                8,
+                "not aligned",
+            ),
         ] {
             let (temp, source, catalog, target) = prefix_fixture(4096);
-            Connection::open(catalog).unwrap().execute_batch(mutation).unwrap();
+            Connection::open(catalog)
+                .unwrap()
+                .execute_batch(mutation)
+                .unwrap();
             let runner = Arc::new(MockRunner::default());
             let reader = TskImageContentReader::with_runner(temp.path().to_owned(), runner.clone());
             let error = reader
                 .extract_file_prefix(
-                    "CASE1", &source, "SOURCE1:tsk:42", expected_size, requested, &target,
+                    "CASE1",
+                    &source,
+                    "SOURCE1:tsk:42",
+                    expected_size,
+                    requested,
+                    &target,
                 )
                 .unwrap_err();
             assert!(error.to_string().contains(expected_error), "{error}");
@@ -5017,7 +7660,12 @@ mod tests {
                     .extract_file_prefix("CASE1", &source, "SOURCE1:tsk:42", 4096, 8, &target)
                     .is_err()
             );
-            assert!(fs::symlink_metadata(&target).unwrap().file_type().is_symlink());
+            assert!(
+                fs::symlink_metadata(&target)
+                    .unwrap()
+                    .file_type()
+                    .is_symlink()
+            );
             fs::remove_file(&target).unwrap();
         }
         assert_eq!(fs::read(&outside).unwrap(), b"outside must survive");
@@ -5029,8 +7677,8 @@ mod tests {
     #[cfg(target_os = "linux")]
     #[test]
     fn prefix_staging_uses_only_the_verified_derived_raw_representation() {
-        use std::os::unix::fs::{MetadataExt, PermissionsExt};
         use serde_json::json;
+        use std::os::unix::fs::{MetadataExt, PermissionsExt};
 
         let (temp, mut source, _, target) = prefix_fixture(4096);
         let image = temp.path().join("synthetic.vmdk");
@@ -5044,19 +7692,23 @@ mod tests {
         fs::set_permissions(&image, fs::Permissions::from_mode(0o600)).unwrap();
         source.path = image.display().to_string();
         source.canonical_path = image.canonicalize().unwrap().display().to_string();
-        let root = temp.path().join("cases/CASE1/sources/SOURCE1/image-representation");
+        let root = temp
+            .path()
+            .join("cases/CASE1/sources/SOURCE1/image-representation");
         fs::create_dir_all(&root).unwrap();
         fs::set_permissions(&root, fs::Permissions::from_mode(0o700)).unwrap();
         let raw = root.join("disk.raw");
         fs::write(&raw, vec![0_u8; 1024 * 1024]).unwrap();
         fs::set_permissions(&raw, fs::Permissions::from_mode(0o600)).unwrap();
-        let metadata = |info: fs::Metadata| json!({
-            "device":info.dev(), "inode":info.ino(), "uid":info.uid(),
-            "mode":info.mode() & 0o7777, "links":info.nlink(), "bytes":info.len(),
-            "atimeNs":info.atime() * 1_000_000_000 + info.atime_nsec(),
-            "mtimeNs":info.mtime() * 1_000_000_000 + info.mtime_nsec(),
-            "ctimeNs":info.ctime() * 1_000_000_000 + info.ctime_nsec(),
-        });
+        let metadata = |info: fs::Metadata| {
+            json!({
+                "device":info.dev(), "inode":info.ino(), "uid":info.uid(),
+                "mode":info.mode() & 0o7777, "links":info.nlink(), "bytes":info.len(),
+                "atimeNs":info.atime() * 1_000_000_000 + info.atime_nsec(),
+                "mtimeNs":info.mtime() * 1_000_000_000 + info.mtime_nsec(),
+                "ctimeNs":info.ctime() * 1_000_000_000 + info.ctime_nsec(),
+            })
+        };
         let manifest = json!({
             "schemaVersion":1, "profile":"standalone-streamOptimized-v1",
             "caseId":"CASE1", "sourceId":"SOURCE1", "sourcePath":source.canonical_path,
@@ -5093,7 +7745,12 @@ mod tests {
             assert!(
                 reader
                     .extract_file_prefix(
-                        "CASE1", &source, "SOURCE1:tsk:42", 4096, requested, &failed_target,
+                        "CASE1",
+                        &source,
+                        "SOURCE1:tsk:42",
+                        4096,
+                        requested,
+                        &failed_target,
                     )
                     .is_err()
             );
@@ -5130,14 +7787,19 @@ mod tests {
         fs::write(&image, b"original synthetic image must not change").unwrap();
         let image_source = source("CASE1", "SOURCE1", &image.canonicalize().unwrap());
         let reader = TskImageContentReader::with_runner(
-            temp.path().to_owned(), Arc::new(MockRunner::default()),
+            temp.path().to_owned(),
+            Arc::new(MockRunner::default()),
         );
         let mut reference = None;
         let mut reference_errors = None;
         for indexed in [false, true] {
             if indexed {
-                reader.ensure_companion_index("CASE1", &image_source).unwrap();
-                reader.ensure_companion_index("CASE1", &image_source).unwrap();
+                reader
+                    .ensure_companion_index("CASE1", &image_source)
+                    .unwrap();
+                reader
+                    .ensure_companion_index("CASE1", &image_source)
+                    .unwrap();
                 // The upgrade uses a separate connection. EXPLAIN does not
                 // execute the query's schema-cookie check, so a fixture writer
                 // opened before the upgrade can explain a stale cached schema.
@@ -5146,7 +7808,8 @@ mod tests {
                 let plan_connection = Connection::open_with_flags(
                     &catalog,
                     OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-                ).unwrap();
+                )
+                .unwrap();
                 let mut statement = plan_connection
                     .prepare(&format!("EXPLAIN QUERY PLAN {LOAD_INVOCATION_SQL}"))
                     .unwrap();
@@ -5155,15 +7818,21 @@ mod tests {
                     .unwrap()
                     .collect::<Result<Vec<_>, _>>()
                     .unwrap();
-                let base_plan = plan.iter().find(|step| {
-                    step.contains("martyrdom_slack_base_by_stream")
-                }).unwrap_or_else(|| panic!(
-                    "exact slack-base index must be used by the production query: {plan:?}"
-                ));
+                let base_plan = plan
+                    .iter()
+                    .find(|step| step.contains("martyrdom_slack_base_by_stream"))
+                    .unwrap_or_else(|| {
+                        panic!(
+                            "exact slack-base index must be used by the production query: {plan:?}"
+                        )
+                    });
                 assert!(base_plan.contains("fs_obj_id=?"), "{plan:?}");
                 assert!(base_plan.contains("meta_addr=?"), "{plan:?}");
                 assert_eq!(base_plan.matches("<expr>=?").count(), 2, "{plan:?}");
-                assert!(!plan.iter().any(|step| step.contains("TEMP B-TREE")), "{plan:?}");
+                assert!(
+                    !plan.iter().any(|step| step.contains("TEMP B-TREE")),
+                    "{plan:?}"
+                );
             }
             let invocations = [
                 (42, 3054, 1042, "99-128-4"),
@@ -5172,13 +7841,16 @@ mod tests {
                 (71, 3328, 768, "103"),
                 (82, 3196, 900, "104-128-1"),
                 (83, 3096, 1000, "104-128-2"),
-            ].into_iter().map(|(id, size, prefix, address)| {
+            ]
+            .into_iter()
+            .map(|(id, size, prefix, address)| {
                 let invocation = load_invocation(&catalog, id, size).unwrap();
                 assert!(invocation.slack);
                 assert_eq!(invocation.output_prefix_bytes, prefix);
                 assert_eq!(invocation.address, address);
                 invocation
-            }).collect::<Vec<_>>();
+            })
+            .collect::<Vec<_>>();
             if let Some(expected) = &reference {
                 assert_eq!(&invocations, expected);
             } else {
@@ -5186,11 +7858,31 @@ mod tests {
             }
             let mut errors = vec![load_invocation(&catalog, 42, 3053).unwrap_err().to_string()];
             for (mutation, restore, expected) in [
-                ("UPDATE tsk_files SET dir_flags=2 WHERE obj_id=42", "UPDATE tsk_files SET dir_flags=1 WHERE obj_id=42", "unallocated or deleted"),
-                ("UPDATE tsk_files SET type=6 WHERE obj_id=42", "UPDATE tsk_files SET type=7 WHERE obj_id=42", "virtual, carved, layout, or derived"),
-                ("UPDATE tsk_files SET meta_addr=500 WHERE obj_id IN (41,43)", "UPDATE tsk_files SET meta_addr=99 WHERE obj_id IN (41,43)", "no matching allocated base file"),
-                ("UPDATE tsk_files SET size=-1 WHERE obj_id=41", "UPDATE tsk_files SET size=1042 WHERE obj_id=41", "no matching allocated base file"),
-                ("UPDATE tsk_fs_info SET img_offset=1048577 WHERE obj_id=7", "UPDATE tsk_fs_info SET img_offset=1048576 WHERE obj_id=7", "not aligned"),
+                (
+                    "UPDATE tsk_files SET dir_flags=2 WHERE obj_id=42",
+                    "UPDATE tsk_files SET dir_flags=1 WHERE obj_id=42",
+                    "unallocated or deleted",
+                ),
+                (
+                    "UPDATE tsk_files SET type=6 WHERE obj_id=42",
+                    "UPDATE tsk_files SET type=7 WHERE obj_id=42",
+                    "virtual, carved, layout, or derived",
+                ),
+                (
+                    "UPDATE tsk_files SET meta_addr=500 WHERE obj_id IN (41,43)",
+                    "UPDATE tsk_files SET meta_addr=99 WHERE obj_id IN (41,43)",
+                    "no matching allocated base file",
+                ),
+                (
+                    "UPDATE tsk_files SET size=-1 WHERE obj_id=41",
+                    "UPDATE tsk_files SET size=1042 WHERE obj_id=41",
+                    "no matching allocated base file",
+                ),
+                (
+                    "UPDATE tsk_fs_info SET img_offset=1048577 WHERE obj_id=7",
+                    "UPDATE tsk_fs_info SET img_offset=1048576 WHERE obj_id=7",
+                    "not aligned",
+                ),
             ] {
                 connection.execute_batch(mutation).unwrap();
                 let error = load_invocation(&catalog, 42, 3054).unwrap_err().to_string();
@@ -5204,7 +7896,10 @@ mod tests {
                 reference_errors = Some(errors);
             }
         }
-        assert_eq!(fs::read(&image).unwrap(), b"original synthetic image must not change");
+        assert_eq!(
+            fs::read(&image).unwrap(),
+            b"original synthetic image must not change"
+        );
     }
 
     #[test]
@@ -5281,17 +7976,27 @@ mod tests {
         assert!(preview(id, 12, 10).is_err());
         let db = Connection::open(&catalog).unwrap();
         for change in [
-            "meta_flags=5", "dir_flags=1", "meta_flags=7", "type=7",
-            "has_layout=1", "meta_type=2", "attr_id=NULL",
+            "meta_flags=5",
+            "dir_flags=1",
+            "meta_flags=7",
+            "type=7",
+            "has_layout=1",
+            "meta_type=2",
+            "attr_id=NULL",
         ] {
-            db.execute_batch(&format!("UPDATE tsk_files SET {change}")).unwrap();
+            db.execute_batch(&format!("UPDATE tsk_files SET {change}"))
+                .unwrap();
             assert!(preview(id, 12, 3).is_err(), "{change}");
             db.execute_batch(
                 "UPDATE tsk_files SET meta_flags=6, dir_flags=2, type=0,
                  has_layout=0, meta_type=1, attr_id=3",
-            ).unwrap();
+            )
+            .unwrap();
         }
-        db.execute_batch("INSERT INTO tsk_files VALUES(61,7,1,128,3,58,5,0,0,0,1,1,5,12,'new','/')").unwrap();
+        db.execute_batch(
+            "INSERT INTO tsk_files VALUES(61,7,1,128,3,58,5,0,0,0,1,1,5,12,'new','/')",
+        )
+        .unwrap();
         assert!(preview(id, 12, 3).is_err());
         let calls = runner.calls.lock().unwrap();
         assert_eq!(calls.len(), 1);
@@ -6043,7 +8748,13 @@ mod tests {
                 .iter()
                 .map(|item| item.name.as_str())
                 .collect::<Vec<_>>(),
-            vec!["SYSTEM", "SECURITY", "SAM.LOG1", "system.log2", "SECURITY.LOG1"]
+            vec![
+                "SYSTEM",
+                "SECURITY",
+                "SAM.LOG1",
+                "system.log2",
+                "SECURITY.LOG1"
+            ]
         );
         assert!(companions.iter().all(|item| {
             item.source_path.starts_with("Windows/System32/config/")
@@ -6058,11 +8769,18 @@ mod tests {
                 .iter()
                 .map(|item| item.name.as_str())
                 .collect::<Vec<_>>(),
-            vec!["SYSTEM.bak", "SECURITY.bak", "sam.bak.LOG1", "SYSTEM.bak.LOG2"]
+            vec![
+                "SYSTEM.bak",
+                "SECURITY.bak",
+                "sam.bak.LOG1",
+                "SYSTEM.bak.LOG2"
+            ]
         );
-        assert!(backup_companions
-            .iter()
-            .all(|item| item.name.to_ascii_lowercase().contains(".bak")));
+        assert!(
+            backup_companions
+                .iter()
+                .all(|item| item.name.to_ascii_lowercase().contains(".bak"))
+        );
 
         let connection = Connection::open(&catalog).unwrap();
         connection.execute(
@@ -6073,7 +8791,11 @@ mod tests {
         let error = reader
             .windows_account_secret_companions("CASE1", &image_source, "SOURCE1:tsk:42")
             .unwrap_err();
-        assert!(error.to_string().contains("exactly one allocated same-directory SYSTEM"));
+        assert!(
+            error
+                .to_string()
+                .contains("exactly one allocated same-directory SYSTEM")
+        );
     }
 
     #[test]
@@ -6210,9 +8932,7 @@ mod tests {
             Arc::new(MockRunner::default()),
         );
         let image_source = source("CASE1", "SOURCE1", &image.canonicalize().unwrap());
-        let resolve = || {
-            reader.firefox_login_companions("CASE1", &image_source, "SOURCE1:tsk:42")
-        };
+        let resolve = || reader.firefox_login_companions("CASE1", &image_source, "SOURCE1:tsk:42");
 
         let error = resolve().unwrap_err();
         assert!(error.to_string().contains("key4.db"));
@@ -6226,7 +8946,9 @@ mod tests {
         assert!(error.to_string().contains("key4.db"));
 
         let connection = Connection::open(&catalog).unwrap();
-        connection.execute("DELETE FROM tsk_files WHERE obj_id=44", []).unwrap();
+        connection
+            .execute("DELETE FROM tsk_files WHERE obj_id=44", [])
+            .unwrap();
         connection
             .execute_batch(
                 "INSERT INTO tsk_files VALUES(45,7,1,128,4,102,0,0,5,1,1,1,99,'key3.db','/Users/a/Profiles/p/');
@@ -6238,7 +8960,9 @@ mod tests {
         assert!(error.to_string().contains("key3.db"));
 
         let connection = Connection::open(&catalog).unwrap();
-        connection.execute("DELETE FROM tsk_files WHERE obj_id=46", []).unwrap();
+        connection
+            .execute("DELETE FROM tsk_files WHERE obj_id=46", [])
+            .unwrap();
         connection
             .execute_batch(
                 "INSERT INTO tsk_files VALUES(47,7,1,128,4,104,0,0,5,1,1,1,32,'key4.db-wal','/Users/a/Profiles/p/');

@@ -137,19 +137,15 @@ pub fn parse_input(
         records_seen: lines.len() as u64,
         ..ParseStats::default()
     };
-    sink.progress(0, Some(bytes.len() as u64), "parsing Microsoft Defender log")?;
+    sink.progress(
+        0,
+        Some(bytes.len() as u64),
+        "parsing Microsoft Defender log",
+    )?;
 
     if kind == LogKind::Detection {
         emit_detection_blocks(
-            &lines,
-            &source,
-            input,
-            kind,
-            encoding,
-            config,
-            &cancelled,
-            sink,
-            &mut stats,
+            &lines, &source, input, kind, encoding, config, &cancelled, sink, &mut stats,
         )?;
     }
 
@@ -169,7 +165,8 @@ pub fn parse_input(
             continue;
         }
         if kind == LogKind::Detection
-            && (is_detection_field_line(trimmed) || explicit_detection(&trimmed.to_ascii_lowercase()))
+            && (is_detection_field_line(trimmed)
+                || explicit_detection(&trimmed.to_ascii_lowercase()))
         {
             continue;
         }
@@ -188,7 +185,9 @@ pub fn parse_input(
                 classification.artifact_type,
                 classification.category,
                 attributes,
-                timestamp.as_ref().and_then(|value| value.normalized_utc.clone()),
+                timestamp
+                    .as_ref()
+                    .and_then(|value| value.normalized_utc.clone()),
                 &source,
                 input,
                 kind,
@@ -241,7 +240,9 @@ fn classify_line(line: &str, kind: LogKind) -> Option<Classification> {
         return Some(scan("scan-skipped", "skipped"));
     }
     if lower.contains("scan")
-        && (lower.contains(" started") || lower.contains("scanstart") || lower.contains("scan start"))
+        && (lower.contains(" started")
+            || lower.contains("scanstart")
+            || lower.contains("scan start"))
     {
         return Some(scan("scan-started", "started"));
     }
@@ -275,10 +276,14 @@ fn classify_line(line: &str, kind: LogKind) -> Option<Classification> {
     if lower.contains("calling mpupdatestart") {
         return Some(security("signature-update-requested", Some("started")));
     }
-    if lower.contains("platform update started") || lower.contains("management platform update started") {
+    if lower.contains("platform update started")
+        || lower.contains("management platform update started")
+    {
         return Some(security("platform-update", Some("started")));
     }
-    if lower.contains("platform update completed") || lower.contains("management platform update completed") {
+    if lower.contains("platform update completed")
+        || lower.contains("management platform update completed")
+    {
         return Some(security("platform-update", Some("completed")));
     }
     if lower.contains("signature") && lower.contains("update") && lower.contains("failed") {
@@ -287,7 +292,9 @@ fn classify_line(line: &str, kind: LogKind) -> Option<Classification> {
     if lower.contains("[mini-filter] denied access to file:") {
         return Some(security("protected-path-access-denied", Some("denied")));
     }
-    if lower.contains("iwscavstatus::updatestatus()") || lower.contains("iwscasstatus::updatestatus()") {
+    if lower.contains("iwscavstatus::updatestatus()")
+        || lower.contains("iwscasstatus::updatestatus()")
+    {
         return Some(security("security-center-status", Some("updated")));
     }
     if kind == LogKind::Detection && lower.contains("remediation") {
@@ -363,7 +370,9 @@ fn emit_detection_blocks(
                 "analysis.malware_finding",
                 "analysis",
                 attributes,
-                timestamp.as_ref().and_then(|value| value.normalized_utc.clone()),
+                timestamp
+                    .as_ref()
+                    .and_then(|value| value.normalized_utc.clone()),
                 source,
                 input,
                 kind,
@@ -414,13 +423,15 @@ fn detection_attributes(
     let threat_name = threat_name.or_else(|| {
         header.as_deref().and_then(|value| {
             let lower = value.to_ascii_lowercase();
-            ["threat detected", "malware detected"].iter().find_map(|marker| {
-                lower.find(marker).map(|index| {
-                    value[index + marker.len()..]
-                        .trim_matches([':', '-', ' '])
-                        .to_owned()
+            ["threat detected", "malware detected"]
+                .iter()
+                .find_map(|marker| {
+                    lower.find(marker).map(|index| {
+                        value[index + marker.len()..]
+                            .trim_matches([':', '-', ' '])
+                            .to_owned()
+                    })
                 })
-            })
         })
     })?;
     if threat_name.is_empty() || threat_name == "0,0,0" {
@@ -432,7 +443,9 @@ fn detection_attributes(
         encoding,
         "threat-detected",
         Some("detected"),
-        header.as_deref().unwrap_or("Microsoft Defender detection record"),
+        header
+            .as_deref()
+            .unwrap_or("Microsoft Defender detection record"),
         timestamp.as_ref(),
     );
     attributes.insert("threatName".into(), json!(threat_name));
@@ -617,7 +630,12 @@ fn detect_encoding(bytes: &[u8]) -> (TextEncoding, usize) {
     }
     let sample = &bytes[..bytes.len().min(512)];
     let even_nuls = sample.iter().step_by(2).filter(|&&byte| byte == 0).count();
-    let odd_nuls = sample.iter().skip(1).step_by(2).filter(|&&byte| byte == 0).count();
+    let odd_nuls = sample
+        .iter()
+        .skip(1)
+        .step_by(2)
+        .filter(|&&byte| byte == 0)
+        .count();
     if odd_nuls > sample.len() / 8 && odd_nuls > even_nuls * 2 {
         (TextEncoding::Utf16Le, 0)
     } else if even_nuls > sample.len() / 8 && even_nuls > odd_nuls * 2 {
@@ -645,7 +663,14 @@ fn decode_lines(
     while cursor < bytes.len() {
         check_cancelled(cancelled)?;
         if bytes[cursor..].starts_with(&delimiter) {
-            push_line(bytes, start, cursor + delimiter.len() - start, encoding, config, &mut lines)?;
+            push_line(
+                bytes,
+                start,
+                cursor + delimiter.len() - start,
+                encoding,
+                config,
+                &mut lines,
+            )?;
             cursor += delimiter.len();
             start = cursor;
         } else {
@@ -662,7 +687,14 @@ fn decode_lines(
         }
     }
     if start < bytes.len() {
-        push_line(bytes, start, bytes.len() - start, encoding, config, &mut lines)?;
+        push_line(
+            bytes,
+            start,
+            bytes.len() - start,
+            encoding,
+            config,
+            &mut lines,
+        )?;
     }
     if lines.len() > config.max_lines {
         return Err(PluginError::Malformed(format!(
@@ -726,9 +758,7 @@ fn split_timestamp(line: &str) -> (&str, Option<TimestampEvidence>) {
                     Some(TimestampEvidence {
                         raw: candidate.into(),
                         normalized_utc: Some(
-                            parsed
-                                .to_utc()
-                                .to_rfc3339_opts(SecondsFormat::Millis, true),
+                            parsed.to_utc().to_rfc3339_opts(SecondsFormat::Millis, true),
                         ),
                         timezone: "UTC",
                         basis: "explicit trailing Z in log record",

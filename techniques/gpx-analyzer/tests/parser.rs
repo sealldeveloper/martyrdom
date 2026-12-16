@@ -3,9 +3,7 @@ use std::sync::{
     atomic::{AtomicBool, Ordering},
 };
 
-use martyrdom_gpx_analyzer::{
-    CollectingSink, InputMessage, ParseConfig, PluginError, parse_input,
-};
+use martyrdom_gpx_analyzer::{CollectingSink, InputMessage, ParseConfig, PluginError, parse_input};
 use serde_json::{Map, Value, json};
 use tempfile::NamedTempFile;
 

@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, HashMap, HashSet, VecDeque},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet, VecDeque},
     fs::{self, OpenOptions},
     io::{BufRead, BufReader, BufWriter, Read, Write},
     path::{Component, Path, PathBuf},
@@ -24,6 +24,9 @@ use martyrdom_evidence::{
     DirectoryEnumerationOptions, EvidenceDirectory, EvidenceError, EvidenceFile, EvidenceRoot,
     RootOptions,
 };
+use martyrdom_windows_dpapi::{
+    parse_classic_dpapi_blob_metadata, parse_credential_file, parse_vault_policy_file,
+};
 use serde::{Serialize, Serializer, ser::SerializeMap};
 use serde_json::json;
 use sha2::{Digest, Sha256};
@@ -37,7 +40,8 @@ use crate::{
     events::DynEventBus,
     image::{TskCatalogTextKind, decode_tsk_catalog_text, inspect_tsk_catalog},
     image_content::{
-        DeletedFileCandidate, ImageNamedStream, TskImageContentReader, UnallocatedRange,
+        DeletedFileCandidate, ImageCompanion, ImageNamedStream, TskImageContentReader,
+        UnallocatedRange,
     },
     models::{
         ArtifactBatch, ArtifactRecord, DataSourceRecord, DerivedFileBatch, DerivedImportRecord,
@@ -89,32 +93,40 @@ pub(crate) mod memory;
 #[derive(Debug)]
 pub struct TechniqueRunConfig {
     volatility: serde_json::Map<String, serde_json::Value>,
+    analysis_secrets: BTreeMap<String, EphemeralSecret>,
     firefox_primary_password: Option<EphemeralSecret>,
     firefox_decrypt_logins: bool,
     chromium_safe_storage_password: Option<EphemeralSecret>,
     chromium_master_key_hex: Option<EphemeralSecret>,
     chromium_decrypt_secrets: bool,
     chromium_platform: String,
+    chromium_use_recovered_keychain_secret: bool,
     electron_safe_storage_password: Option<EphemeralSecret>,
     electron_master_key_hex: Option<EphemeralSecret>,
     electron_decrypt_secrets: bool,
+    zoom_decrypt: bool,
     electron_platform: String,
+    electron_use_recovered_keychain_secret: bool,
 }
 
 impl Default for TechniqueRunConfig {
     fn default() -> Self {
         Self {
             volatility: Default::default(),
+            analysis_secrets: Default::default(),
             firefox_primary_password: None,
             firefox_decrypt_logins: false,
             chromium_safe_storage_password: None,
             chromium_master_key_hex: None,
             chromium_decrypt_secrets: false,
             chromium_platform: "auto".into(),
+            chromium_use_recovered_keychain_secret: false,
             electron_safe_storage_password: None,
             electron_master_key_hex: None,
             electron_decrypt_secrets: false,
+            zoom_decrypt: false,
             electron_platform: "auto".into(),
+            electron_use_recovered_keychain_secret: false,
         }
     }
 }
@@ -125,16 +137,20 @@ impl Clone for TechniqueRunConfig {
         // worker fails. Never duplicate an examiner-supplied secret.
         Self {
             volatility: Default::default(),
+            analysis_secrets: Default::default(),
             firefox_primary_password: None,
             firefox_decrypt_logins: self.firefox_decrypt_logins,
             chromium_safe_storage_password: None,
             chromium_master_key_hex: None,
             chromium_decrypt_secrets: self.chromium_decrypt_secrets,
             chromium_platform: self.chromium_platform.clone(),
+            chromium_use_recovered_keychain_secret: self.chromium_use_recovered_keychain_secret,
             electron_safe_storage_password: None,
             electron_master_key_hex: None,
             electron_decrypt_secrets: self.electron_decrypt_secrets,
+            zoom_decrypt: self.zoom_decrypt,
             electron_platform: self.electron_platform.clone(),
+            electron_use_recovered_keychain_secret: self.electron_use_recovered_keychain_secret,
         }
     }
 }
@@ -153,12 +169,16 @@ impl TechniqueRunConfig {
         master_key_hex: Option<EphemeralSecret>,
         decrypt_secrets: bool,
         platform: String,
+        analysis_secrets: BTreeMap<String, EphemeralSecret>,
+        use_recovered_keychain_secret: bool,
     ) -> Self {
         Self {
+            analysis_secrets,
             chromium_safe_storage_password: safe_storage_password,
             chromium_master_key_hex: master_key_hex,
             chromium_decrypt_secrets: decrypt_secrets,
             chromium_platform: platform,
+            chromium_use_recovered_keychain_secret: use_recovered_keychain_secret,
             ..Self::default()
         }
     }
@@ -168,17 +188,37 @@ impl TechniqueRunConfig {
         master_key_hex: Option<EphemeralSecret>,
         decrypt_secrets: bool,
         platform: String,
+        analysis_secrets: BTreeMap<String, EphemeralSecret>,
+        use_recovered_keychain_secret: bool,
     ) -> Self {
         Self {
+            analysis_secrets,
             electron_safe_storage_password: safe_storage_password,
             electron_master_key_hex: master_key_hex,
             electron_decrypt_secrets: decrypt_secrets,
             electron_platform: platform,
+            electron_use_recovered_keychain_secret: use_recovered_keychain_secret,
+            ..Self::default()
+        }
+    }
+
+    pub fn zoom(decrypt: bool, analysis_secrets: BTreeMap<String, EphemeralSecret>) -> Self {
+        Self {
+            analysis_secrets: if decrypt { analysis_secrets } else { BTreeMap::new() },
+            zoom_decrypt: decrypt,
+            ..Self::default()
+        }
+    }
+
+    pub fn analysis_secrets(secrets: BTreeMap<String, EphemeralSecret>) -> Self {
+        Self {
+            analysis_secrets: secrets,
             ..Self::default()
         }
     }
 
     fn clear_secrets(&mut self) {
+        self.analysis_secrets.clear();
         self.firefox_primary_password = None;
         self.chromium_safe_storage_password = None;
         self.chromium_master_key_hex = None;
@@ -228,7 +268,10 @@ impl TechniqueOutcome {
     }
 }
 
-fn execution_counter_delta(record: &ScheduledTechnique, before: (u64, u64, u64)) -> TechniqueOutcome {
+fn execution_counter_delta(
+    record: &ScheduledTechnique,
+    before: (u64, u64, u64),
+) -> TechniqueOutcome {
     TechniqueOutcome {
         processed: record.run.processed.saturating_sub(before.0),
         artifacts: record.run.artifact_count.saturating_sub(before.1),
@@ -267,7 +310,9 @@ impl FileTechniqueContinuation {
     }
 
     fn omitted_inputs(&self) -> usize {
-        self.selected_inputs.len().saturating_sub(self.completed_inputs.len())
+        self.selected_inputs
+            .len()
+            .saturating_sub(self.completed_inputs.len())
     }
 }
 
@@ -287,7 +332,9 @@ fn partition_candidates(
     max_inputs: usize,
     max_bytes: u64,
 ) -> (Vec<Vec<TechniqueCandidate>>, u64) {
-    partition_candidates_by_size(candidates, max_inputs, max_bytes, |candidate| candidate.size)
+    partition_candidates_by_size(candidates, max_inputs, max_bytes, |candidate| {
+        candidate.size
+    })
 }
 
 fn partition_candidates_by_size(
@@ -337,14 +384,22 @@ fn take_execution_batch(
     let mut bytes = 0_u64;
     let mut examined = 0_usize;
     while batch.len() < maximum_inputs && examined < FILE_TYPE_BATCH_INPUTS {
-        let Some(input) = pending.front() else { break; };
+        let Some(input) = pending.front() else {
+            break;
+        };
         let size = prefix_bytes.map_or(input.size, |limit| input.size.min(limit));
         if size > hard_bytes {
             oversized.push(pending.pop_front().expect("front input"));
             examined += 1;
             continue;
         }
-        if !batch.is_empty() && bytes.checked_add(size).is_none_or(|next| next > EXECUTION_QUANTUM_BYTES.min(hard_bytes)) { break; }
+        if !batch.is_empty()
+            && bytes
+                .checked_add(size)
+                .is_none_or(|next| next > EXECUTION_QUANTUM_BYTES.min(hard_bytes))
+        {
+            break;
+        }
         let input = pending.pop_front().expect("front input");
         bytes = bytes.saturating_add(size);
         batch.push(input);
@@ -496,19 +551,38 @@ impl Drop for ExecutionAdmission {
 }
 
 impl ExecutionGovernor {
-    fn register(self: &Arc<Self>, id: &str, source: &DataSourceRecord) -> AppResult<ParentExecutionLease> {
-        let mut state = self.state.lock().map_err(|_| AppError::Unavailable("execution governor unavailable".into()))?;
-        if state.parents.len() >= EXECUTION_PARENT_LIMIT || state.parents.iter().any(|parent| parent.id == id) {
-            return Err(AppError::Unavailable("execution coordinator admission invariant failed".into()));
+    fn register(
+        self: &Arc<Self>,
+        id: &str,
+        source: &DataSourceRecord,
+    ) -> AppResult<ParentExecutionLease> {
+        let mut state = self
+            .state
+            .lock()
+            .map_err(|_| AppError::Unavailable("execution governor unavailable".into()))?;
+        if state.parents.len() >= EXECUTION_PARENT_LIMIT
+            || state.parents.iter().any(|parent| parent.id == id)
+        {
+            return Err(AppError::Unavailable(
+                "execution coordinator admission invariant failed".into(),
+            ));
         }
         state.parents.push_back(ReadyParent {
-            id: id.into(), source: (source.case_id.clone(), source.id.clone()), ready: VecDeque::new(),
+            id: id.into(),
+            source: (source.case_id.clone(), source.id.clone()),
+            ready: VecDeque::new(),
         });
-        Ok(ParentExecutionLease { governor: self.clone(), id: id.into() })
+        Ok(ParentExecutionLease {
+            governor: self.clone(),
+            id: id.into(),
+        })
     }
 
     fn publish(&self, id: &str, ready: Vec<ReadyExecution>) {
-        assert!(ready.len() <= 2, "only one request per I/O lane may be queued");
+        assert!(
+            ready.len() <= 2,
+            "only one request per I/O lane may be queued"
+        );
         let mut state = self.state.lock().expect("execution governor poisoned");
         if let Some(parent) = state.parents.iter_mut().find(|parent| parent.id == id) {
             parent.ready = ready.into();
@@ -523,16 +597,30 @@ impl ExecutionGovernor {
         if state.active >= limit {
             return None;
         }
-        let selected = state.parents.iter().enumerate().find_map(|(parent_index, parent)| {
-            parent.ready.iter().position(|request| {
-                !request.heavy || !state.heavy_sources.contains(&parent.source)
-            }).map(|request_index| (parent_index, request_index))
-        })?;
+        let selected = state
+            .parents
+            .iter()
+            .enumerate()
+            .find_map(|(parent_index, parent)| {
+                parent
+                    .ready
+                    .iter()
+                    .position(|request| {
+                        !request.heavy || !state.heavy_sources.contains(&parent.source)
+                    })
+                    .map(|request_index| (parent_index, request_index))
+            })?;
         if state.parents[selected.0].id != id {
             return None;
         }
-        let mut parent = state.parents.remove(selected.0).expect("selected parent exists");
-        let request = parent.ready.remove(selected.1).expect("selected request exists");
+        let mut parent = state
+            .parents
+            .remove(selected.0)
+            .expect("selected parent exists");
+        let request = parent
+            .ready
+            .remove(selected.1)
+            .expect("selected request exists");
         let heavy_source = request.heavy.then(|| parent.source.clone());
         if let Some(source) = &heavy_source {
             assert!(state.heavy_sources.insert(source.clone()));
@@ -540,7 +628,13 @@ impl ExecutionGovernor {
         state.active += 1;
         state.parents.push_back(parent);
         self.changed.notify_all();
-        Some((request, ExecutionAdmission { governor: self.clone(), heavy_source }))
+        Some((
+            request,
+            ExecutionAdmission {
+                governor: self.clone(),
+                heavy_source,
+            },
+        ))
     }
 
     fn wait(&self) {
@@ -570,6 +664,7 @@ struct ScheduledExecution {
     plan: Option<ReadyExecution>,
     failure: Option<String>,
     completion: Option<TechniqueCompletion>,
+    keychain_handoff_pending: bool,
 }
 
 struct TechniqueCompletion {
@@ -579,12 +674,115 @@ struct TechniqueCompletion {
     error: Option<String>,
 }
 
+fn same_run_safe_storage_scope(
+    technique_id: &str,
+    candidates: &VecDeque<TechniqueCandidate>,
+) -> AppResult<crate::artifact_secrets::SameRunSafeStorageScope> {
+    let mut users = BTreeSet::new();
+    let mut families = BTreeMap::<String, Vec<String>>::new();
+    for candidate in candidates {
+        let path = candidate.relative_path.to_string_lossy().replace('\\', "/");
+        let user = crate::artifact_secrets::canonical_macos_user(&path).ok_or_else(|| {
+            AppError::BadRequest(
+                "consumer input is not under one canonical macOS user profile".into(),
+            )
+        })?;
+        users.insert(user.to_owned());
+        let (family, services): (&str, &[&str]) = match technique_id {
+            "org.martyrdom.browser.chromium" => {
+                chromium_safe_storage_scope(&path).ok_or_else(|| {
+                    AppError::BadRequest(
+                        "Chromium input has no exact supported macOS browser family".into(),
+                    )
+                })?
+            }
+            "org.martyrdom.chat.electron-secrets" => electron_safe_storage_scope(&path)
+                .ok_or_else(|| {
+                    AppError::BadRequest(
+                        "Electron input has no exact supported macOS application family".into(),
+                    )
+                })?,
+            _ => {
+                return Err(AppError::BadRequest(
+                    "unsupported same-run Safe Storage consumer".into(),
+                ));
+            }
+        };
+        families
+            .entry(family.into())
+            .or_insert_with(|| services.iter().map(|value| (*value).into()).collect());
+    }
+    if candidates.is_empty() || users.len() != 1 || families.len() != 1 {
+        return Err(AppError::BadRequest(
+            "same-run Safe Storage recovery requires exactly one macOS user and one browser or application family".into(),
+        ));
+    }
+    Ok(crate::artifact_secrets::SameRunSafeStorageScope {
+        technique_id: technique_id.into(),
+        services: families.into_values().next().expect("one family"),
+        macos_user: users.into_iter().next().expect("one user"),
+    })
+}
+
+fn chromium_safe_storage_scope(path: &str) -> Option<(&'static str, &'static [&'static str])> {
+    let lower = path.to_ascii_lowercase();
+    if lower.contains("/library/application support/microsoft edge/") {
+        Some(("edge", &["Microsoft Edge Safe Storage"]))
+    } else if lower.contains("/library/application support/bravesoftware/brave-browser/") {
+        Some(("brave", &["Brave Safe Storage"]))
+    } else if lower.contains("/library/application support/vivaldi/") {
+        Some(("vivaldi", &["Vivaldi Safe Storage"]))
+    } else if lower.contains("/library/application support/com.operasoftware.opera") {
+        Some(("opera", &["Opera Safe Storage"]))
+    } else if lower.contains("/library/application support/chromium/") {
+        Some(("chromium", &["Chromium Safe Storage"]))
+    } else if lower.contains("/library/application support/google/chrome/") {
+        Some(("chrome", &["Chrome Safe Storage"]))
+    } else {
+        None
+    }
+}
+
+fn electron_safe_storage_scope(path: &str) -> Option<(&'static str, &'static [&'static str])> {
+    let lower = path.to_ascii_lowercase();
+    if lower.contains("/library/application support/discordcanary/") {
+        Some((
+            "discord-canary",
+            &["discordcanary Safe Storage", "DiscordCanary Safe Storage"],
+        ))
+    } else if lower.contains("/library/application support/discordptb/") {
+        Some((
+            "discord-ptb",
+            &["discordptb Safe Storage", "DiscordPTB Safe Storage"],
+        ))
+    } else if lower.contains("/library/application support/discord/") {
+        Some(("discord", &["discord Safe Storage", "Discord Safe Storage"]))
+    } else if lower.contains("/library/application support/signal/") {
+        Some(("signal", &["Signal Safe Storage"]))
+    } else if lower.contains("/library/application support/slack/") {
+        Some(("slack", &["Slack Safe Storage"]))
+    } else if lower.contains("/library/application support/microsoft/teams/")
+        || lower.contains("/library/application support/microsoft teams/")
+    {
+        Some((
+            "teams",
+            &["Microsoft Teams Safe Storage", "Teams Safe Storage"],
+        ))
+    } else if lower.contains("/library/application support/zoom.us/") {
+        Some(("zoom", &["zoom Safe Storage", "Zoom Safe Storage"]))
+    } else {
+        None
+    }
+}
+
 fn optional_technique_preflight(
     id: &str,
     start_config: impl FnOnce() -> AppResult<ProtocolStartConfig>,
 ) -> AppResult<Option<TechniqueCompletion>> {
     let reason = match id {
-        "org.martyrdom.object.detection" => "Object detection requires a configured local provider and model",
+        "org.martyrdom.object.detection" => {
+            "Object detection requires a configured local provider and model"
+        }
         "org.martyrdom.interesting.files" => "Interesting Files requires configured rule sets",
         "org.martyrdom.yara.analyzer" => "YARA requires configured rules",
         _ => return Ok(None),
@@ -592,7 +790,11 @@ fn optional_technique_preflight(
     // The coordinator adds a selector limit even without analyst settings.
     // Leave any explicit configuration, including partial or malformed values,
     // to normal worker validation. Never infer absence from a worker error.
-    if start_config()?.values.keys().any(|key| key != "maxInputBytes") {
+    if start_config()?
+        .values
+        .keys()
+        .any(|key| key != "maxInputBytes")
+    {
         return Ok(None);
     }
     Ok(Some(TechniqueCompletion {
@@ -614,8 +816,13 @@ impl ScheduledExecution {
             return;
         }
         for candidate in candidates {
-            self.continuation.selected_inputs.insert(candidate.file_id.clone());
-            if !self.continuation.completed_inputs.contains(&candidate.file_id)
+            self.continuation
+                .selected_inputs
+                .insert(candidate.file_id.clone());
+            if !self
+                .continuation
+                .completed_inputs
+                .contains(&candidate.file_id)
                 && !self.attempted.contains(&candidate.file_id)
                 && self.queued.insert(candidate.file_id.clone())
             {
@@ -705,8 +912,11 @@ fn indexing_summary(entries: u64, batches: u64, image: bool) -> String {
 // Catch unwinding inside the activity lease so ordinary failure accounting runs
 // before another job can start or a source can be removed. Do not expose payloads.
 fn guarded_ingest(run: impl FnOnce() -> AppResult<()>) -> AppResult<()> {
-    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run))
-        .unwrap_or_else(|_| Err(AppError::Internal("Ingest worker panicked; this attempt failed".into())))
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(run)).unwrap_or_else(|_| {
+        Err(AppError::Internal(
+            "Ingest worker panicked; this attempt failed".into(),
+        ))
+    })
 }
 
 impl IngestService {
@@ -759,6 +969,50 @@ impl IngestService {
     ) -> Self {
         self.activity = activity;
         self
+    }
+
+    pub fn start_bitlocker_image(
+        &self,
+        source: DataSourceRecord,
+        job: JobRecord,
+        techniques: Vec<ScheduledTechnique>,
+    ) -> AppResult<()> {
+        let lease = self.activity.track(&source.case_id, Some(&source.id))?;
+        let service = self.clone();
+        tokio::spawn(async move {
+            let _lease = lease;
+            let permit = match service.ingest_slots.clone().acquire_owned().await {
+                Ok(permit) => permit,
+                Err(error) => {
+                    tracing::error!(source_id = %source.id, job_id = %job.id, error = %error, "ingest scheduler closed");
+                    crate::bitlocker::remove_lease(&source.id);
+                    return;
+                }
+            };
+            let worker = service.clone();
+            let result = tokio::task::spawn_blocking(move || {
+                let _permit = permit;
+                let _activity_lease = _lease;
+                let fallback_techniques = techniques.clone();
+                if let Err(error) = guarded_ingest(|| {
+                    worker.run_bitlocker_image(source.clone(), job.clone(), techniques)
+                }) {
+                    tracing::error!(source_id = %source.id, job_id = %job.id, error = %error, "BitLocker image ingest failed");
+                    worker.mark_source_techniques_blocked(
+                        fallback_techniques,
+                        "Unlocked source catalog failed before technique execution",
+                    );
+                    let source_id = source.id.clone();
+                    worker.mark_failed(source, job, error);
+                    crate::bitlocker::remove_lease(&source_id);
+                }
+            })
+            .await;
+            if let Err(error) = result {
+                tracing::error!(error = %error, "BitLocker ingest worker terminated unexpectedly");
+            }
+        });
+        Ok(())
     }
 
     pub fn start_disk_image(
@@ -951,7 +1205,11 @@ impl IngestService {
     }
 
     fn technique_cancelled(&self, technique: &ScheduledTechnique) -> bool {
-        if self.execution_abort.as_ref().is_some_and(|abort| abort.load(Ordering::Acquire)) {
+        if self
+            .execution_abort
+            .as_ref()
+            .is_some_and(|abort| abort.load(Ordering::Acquire))
+        {
             return true;
         }
         technique
@@ -1069,16 +1327,28 @@ impl IngestService {
         techniques: &[ScheduledTechnique],
         own_derived_delta: u64,
     ) -> AppResult<()> {
-        let _summary = self.execution_governor.source_summaries.lock()
+        let _summary = self
+            .execution_governor
+            .source_summaries
+            .lock()
             .map_err(|_| AppError::Unavailable("source summary coordinator unavailable".into()))?;
-        let artifact_count = self.analytics.current_artifact_count(&admission_source.case_id, &admission_source.id)?;
-        let technique_ids = techniques.iter().map(|technique| technique.definition.manifest.id.clone()).collect::<Vec<_>>();
+        let artifact_count = self
+            .analytics
+            .current_artifact_count(&admission_source.case_id, &admission_source.id)?;
+        let technique_ids = techniques
+            .iter()
+            .map(|technique| technique.definition.manifest.id.clone())
+            .collect::<Vec<_>>();
         // Exactly one narrow atomic delta per parent after its tasks drain.
         // Control owns the latest-row read and historical append-if-absent
         // union. Concurrent edits to name/path/status/error are never written.
         let source = self.control.merge_analysis_source_summary(
-            &admission_source.case_id, &admission_source.id, own_derived_delta,
-            artifact_count, &technique_ids, &now(),
+            &admission_source.case_id,
+            &admission_source.id,
+            own_derived_delta,
+            artifact_count,
+            &technique_ids,
+            &now(),
         )?;
         // Ordered with the update under this separate lock: an older snapshot
         // must not be published after a newer same-source summary.
@@ -1142,6 +1412,9 @@ impl IngestService {
                 };
                 let selector = PreparedFileMatch::new(&selector_path, &relative_path);
                 for (technique, matcher) in &file_matchers {
+                    if technique.definition.manifest.id == "org.martyrdom.windows.efs-recovery" {
+                        continue;
+                    }
                     if !matcher.matches(&selector, &file.mime_type, size) {
                         continue;
                     }
@@ -1166,6 +1439,31 @@ impl IngestService {
         }
 
         if source.kind == "disk-image" {
+            if let Some(technique) = techniques.iter().find(|technique| {
+                technique.definition.manifest.id == "org.martyrdom.windows.efs-recovery"
+                    && technique.definition.uses_file_runner()
+            }) {
+                let bucket = candidates
+                    .get_mut(&technique.definition.manifest.id)
+                    .expect("candidate bucket exists");
+                for group in self.image_content.ntfs_efs_groups(
+                    &source.case_id,
+                    source,
+                    self.config.max_technique_inputs,
+                    technique_input_byte_limit(technique, self.config.max_technique_stage_bytes),
+                    self.config.max_technique_stage_bytes,
+                )? {
+                    bucket.push(TechniqueCandidate {
+                        file_id: group.data_file_id,
+                        relative_path: PathBuf::from(group.source_path),
+                        size: group.ciphertext_size,
+                        content_path: None,
+                        derivation_depth: 0,
+                        content_sha256: None,
+                        ancestry_hashes: Vec::new(),
+                    });
+                }
+            }
             if let Some(technique) = techniques.iter().find(|technique| {
                 technique.definition.manifest.id == "org.martyrdom.windows.usn"
                     && technique.definition.uses_file_runner()
@@ -1209,21 +1507,36 @@ impl IngestService {
     // A failure can arrive after sibling workers committed results. Recover the
     // latest counters rather than writing the initial queued snapshots over them.
     fn refresh_job(&self, job: &mut JobRecord) {
-        if let Ok(Some(current)) = self.control.get_job(&job.case_id, &job.data_source_id, &job.id) {
+        if let Ok(Some(current)) = self
+            .control
+            .get_job(&job.case_id, &job.data_source_id, &job.id)
+        {
             *job = current;
         }
     }
 
-    fn unfinished_techniques(&self, mut techniques: Vec<ScheduledTechnique>) -> Vec<ScheduledTechnique> {
-        let Some(first) = techniques.first() else { return techniques };
-        let mut runs: HashMap<_, _> = self.control
+    fn unfinished_techniques(
+        &self,
+        mut techniques: Vec<ScheduledTechnique>,
+    ) -> Vec<ScheduledTechnique> {
+        let Some(first) = techniques.first() else {
+            return techniques;
+        };
+        let mut runs: HashMap<_, _> = self
+            .control
             .list_module_runs(&first.run.case_id, &first.run.data_source_id)
-            .unwrap_or_default().into_iter().map(|run| (run.id.clone(), run)).collect();
+            .unwrap_or_default()
+            .into_iter()
+            .map(|run| (run.id.clone(), run))
+            .collect();
         techniques.retain_mut(|technique| {
             if let Some(run) = runs.remove(&technique.run.id) {
                 technique.run = run;
             }
-            if matches!(technique.run.status.as_str(), "complete" | "failed" | "skipped" | "cancelled") {
+            if matches!(
+                technique.run.status.as_str(),
+                "complete" | "failed" | "skipped" | "cancelled"
+            ) {
                 return false;
             }
             self.refresh_job(&mut technique.job);
@@ -1505,6 +1818,157 @@ impl IngestService {
         Ok(())
     }
 
+    fn run_bitlocker_image(
+        &self,
+        mut source: DataSourceRecord,
+        mut job: JobRecord,
+        mut techniques: Vec<ScheduledTechnique>,
+    ) -> AppResult<()> {
+        const MAX_UNLOCKED_OBJECTS: u64 = 5_000_000;
+        source.status = "ingesting".into();
+        source.updated_at = now();
+        job.status = "running".into();
+        job.phase = "cataloging-unlocked-volume".into();
+        job.message =
+            "Cataloging the unlocked BitLocker volume through the read-only worker lease".into();
+        job.started_at = Some(now());
+        self.control.update_source(&source)?;
+        self.control.update_job(&job)?;
+        self.publish_nonfatal(&job.case_id, "source.updated", &source);
+        self.publish_nonfatal(&job.case_id, "job.updated", &job);
+
+        let roots = crate::bitlocker::root_objects(&source.id)?;
+        let mut parents = VecDeque::<String>::new();
+        let mut root_ids = HashSet::<String>::new();
+        let mut directory_paths = HashMap::<String, String>::new();
+        for root in roots {
+            let kind = root
+                .metadata
+                .get("kind")
+                .and_then(serde_json::Value::as_str);
+            if matches!(kind, Some("file_system" | "file")) {
+                root_ids.insert(root.object_id.clone());
+                directory_paths.insert(root.object_id.clone(), String::new());
+                parents.push_back(root.object_id);
+            }
+        }
+        if parents.is_empty() {
+            return Err(AppError::Unavailable(
+                "BitLocker unlock succeeded but exposed no enumerable filesystem; the bridge retained only a raw decrypted-volume projection"
+                    .into(),
+            ));
+        }
+
+        let mut rows = Vec::with_capacity(self.config.ingest_batch_rows);
+        let mut seen_objects = HashSet::<String>::new();
+        let mut enumerated_directories = HashSet::<String>::new();
+        let mut processed = 0_u64;
+        let mut batch_sequence = 1_u64;
+        let mut committed_batches = 0_u64;
+        while let Some(parent) = parents.pop_front() {
+            if !enumerated_directories.insert(parent.clone()) {
+                continue;
+            }
+            let mut cursor = None;
+            loop {
+                let (objects, next) =
+                    crate::bitlocker::enumerate(&source.id, Some(&parent), cursor.as_deref())?;
+                for mut object in objects {
+                    if !seen_objects.insert(object.object_id.clone()) {
+                        continue;
+                    }
+                    processed = processed.saturating_add(1);
+                    if processed > MAX_UNLOCKED_OBJECTS {
+                        return Err(AppError::PayloadTooLarge(format!(
+                            "unlocked BitLocker catalog exceeds the {MAX_UNLOCKED_OBJECTS}-object safety limit"
+                        )));
+                    }
+                    if object
+                        .metadata
+                        .get("kind")
+                        .and_then(serde_json::Value::as_str)
+                        != Some("file")
+                    {
+                        continue;
+                    }
+                    let parent_path = directory_paths
+                        .get(&parent)
+                        .map(String::as_str)
+                        .unwrap_or("");
+                    object.path = if parent_path.is_empty() {
+                        object.name.clone()
+                    } else {
+                        format!("{}/{}", parent_path.trim_end_matches('/'), object.name)
+                    };
+                    let entry_type = object
+                        .metadata
+                        .get("entry_type")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("unknown");
+                    if entry_type == "directory" {
+                        directory_paths.insert(object.object_id.clone(), object.path.clone());
+                        parents.push_back(object.object_id.clone());
+                    }
+                    rows.push(bitlocker_file_record(
+                        &job.case_id,
+                        &source,
+                        object,
+                        &root_ids,
+                    ));
+                    if rows.len() >= self.config.ingest_batch_rows {
+                        self.flush_file_batch(&source, &mut job, &mut rows, batch_sequence, 0)?;
+                        committed_batches += 1;
+                        batch_sequence += 1;
+                        source.file_count = job.processed;
+                        source.updated_at = now();
+                        self.control.update_source(&source)?;
+                    }
+                }
+                cursor = next;
+                if cursor.is_none() {
+                    break;
+                }
+            }
+        }
+        if !rows.is_empty() {
+            self.flush_file_batch(&source, &mut job, &mut rows, batch_sequence, 0)?;
+            committed_batches += 1;
+        }
+
+        // The unlocked lease now backs ordinary bounded file reads. Source-time
+        // automatic techniques are intentionally not launched here: several
+        // image-only companion resolvers still depend on a durable TSK SQLite
+        // catalog. An explicit analysis run can safely consume ordinary files
+        // through the lease-backed content adapter without overstating that
+        // unsupported companion coverage.
+        for technique in &mut techniques {
+            self.finish_technique(
+                technique,
+                "skipped",
+                "explicit-analysis-required",
+                "Unlocked BitLocker files were indexed; start an explicit analysis run for lease-backed file techniques",
+                None,
+            );
+        }
+
+        source.status = "ready".into();
+        source.file_count = job.processed;
+        source.artifact_count = self
+            .analytics
+            .current_artifact_count(&source.case_id, &source.id)?;
+        source.updated_at = now();
+        job.status = "complete".into();
+        job.phase = "complete".into();
+        job.total = Some(job.processed);
+        job.message = indexing_summary(job.processed, committed_batches, false);
+        job.completed_at = Some(now());
+        self.control.update_source(&source)?;
+        self.control.update_job(&job)?;
+        self.publish_nonfatal(&job.case_id, "source.updated", &source);
+        self.publish_nonfatal(&job.case_id, "job.updated", &job);
+        Ok(())
+    }
+
     fn run_disk_image(
         &self,
         mut source: DataSourceRecord,
@@ -1580,7 +2044,11 @@ impl IngestService {
             })?;
         // Drain before waiting so noisy images cannot fill the pipe or cause
         // the desktop to buffer the entire cataloger's diagnostic stream.
-        let stderr = catalog.stderr.take().map(read_catalog_tail).unwrap_or_default();
+        let stderr = catalog
+            .stderr
+            .take()
+            .map(read_catalog_tail)
+            .unwrap_or_default();
         if !catalog.wait()?.success() {
             let detail = stderr.trim();
             let detail = if detail.chars().count() > 8_000 {
@@ -1634,7 +2102,10 @@ impl IngestService {
         catalog_path: PathBuf,
         message: String,
     ) -> AppResult<()> {
-        if let Err(error) = self.image_content.ensure_companion_index(&source.case_id, &source) {
+        if let Err(error) = self
+            .image_content
+            .ensure_companion_index(&source.case_id, &source)
+        {
             tracing::warn!(error = %error, "could not index image companion lookups");
         }
         job.phase = "importing".into();
@@ -1778,8 +2249,14 @@ impl IngestService {
         candidates: &mut HashMap<String, Vec<TechniqueCandidate>>,
         overflow: &HashMap<String, u64>,
     ) -> TechniqueOutcome {
-        if techniques.is_empty() { return TechniqueOutcome::default(); }
-        let parent_id = techniques[0].job.parent_job_id.clone().unwrap_or_else(|| techniques[0].job.id.clone());
+        if techniques.is_empty() {
+            return TechniqueOutcome::default();
+        }
+        let parent_id = techniques[0]
+            .job
+            .parent_job_id
+            .clone()
+            .unwrap_or_else(|| techniques[0].job.id.clone());
         let _parent = match self.execution_governor.register(&parent_id, source) {
             Ok(lease) => lease,
             Err(error) => {
@@ -1788,66 +2265,140 @@ impl IngestService {
                 return outcome;
             }
         };
-        let has_producers = techniques.iter().any(|item| technique_supports_derived_files(&item.definition.manifest.id));
-        let classifier = techniques.iter().position(|item| item.definition.manifest.id == "org.martyrdom.file.type");
-        let mut nodes = techniques.iter_mut().map(|item| {
-            let definition = item.definition.clone();
-            let id = &definition.manifest.id;
-            let mut initial = candidates.remove(id).unwrap_or_default();
-            if classifier.is_some() && definition.manifest.selectors.iter().any(|selector| selector.mime_type.is_some()) {
-                // Stored MIME may describe an older classifier run. Do not
-                // retain even the path branch of a mixed-OR matcher until the
-                // first complete post-projection matcher refresh.
-                initial.clear();
-            }
-            let early = initial.len() <= self.config.max_technique_inputs.min(EARLY_TECHNIQUE_INPUTS)
-                && item.run_config.firefox_primary_password.is_none() && early_path_technique(&definition);
-            let early_inputs = if early { initial.iter().map(|input| input.file_id.clone()).collect() } else { HashSet::new() };
-            let producer = technique_supports_derived_files(id);
-            let adapter = definition.manifest.mode != TechniqueMode::File
-                || id == "org.martyrdom.photorec.carver"
-                || (root.is_none() && id == "org.martyrdom.filesystem.deleted-recovery");
-            let record = ScheduledTechnique { definition: definition.clone(), job: item.job.clone(), run: item.run.clone(), run_config: std::mem::take(&mut item.run_config) };
-            let mut node = ScheduledExecution {
-                definition, record: Some(record), continuation: FileTechniqueContinuation::default(),
-                pending: VecDeque::new(), queued: HashSet::new(), attempted: HashSet::new(), epoch: 0,
-                in_flight: false, finalized: false, early, early_inputs, producer, adapter, adapter_started: false,
-                force_heavy: false, selection_closed: !has_producers && early,
-                plan: None, failure: None, completion: None,
-            };
-            node.enqueue(initial);
-            if let Some(record) = &mut node.record {
-                match optional_technique_preflight(&node.definition.manifest.id, || {
-                    self.technique_start_config(record, None)
-                }) {
-                    Ok(completion) => node.completion = completion,
-                    Err(error) => node.failure = Some(error.to_string()),
+        let has_producers = techniques
+            .iter()
+            .any(|item| technique_supports_derived_files(&item.definition.manifest.id));
+        let classifier = techniques
+            .iter()
+            .position(|item| item.definition.manifest.id == "org.martyrdom.file.type");
+        let mut nodes = techniques
+            .iter_mut()
+            .map(|item| {
+                let definition = item.definition.clone();
+                let id = &definition.manifest.id;
+                let mut initial = candidates.remove(id).unwrap_or_default();
+                if classifier.is_some()
+                    && definition
+                        .manifest
+                        .selectors
+                        .iter()
+                        .any(|selector| selector.mime_type.is_some())
+                {
+                    // Stored MIME may describe an older classifier run. Do not
+                    // retain even the path branch of a mixed-OR matcher until the
+                    // first complete post-projection matcher refresh.
+                    initial.clear();
                 }
-                record.job.total = Some(node.continuation.matched_inputs);
-                let dropped = overflow.get(&record.definition.manifest.id).copied().unwrap_or(0);
-                record.job.warning_count = record.job.warning_count.saturating_add(dropped);
-                record.run.warning_count = record.job.warning_count;
-            }
-            node
-        }).collect::<Vec<_>>();
+                let handoff_requested = match id.as_str() {
+                    "org.martyrdom.browser.chromium" => {
+                        item.run_config.chromium_use_recovered_keychain_secret
+                    }
+                    "org.martyrdom.chat.electron-secrets" => {
+                        item.run_config.electron_use_recovered_keychain_secret
+                    }
+                    _ => false,
+                };
+                let early = !handoff_requested
+                    && initial.len()
+                        <= self.config.max_technique_inputs.min(EARLY_TECHNIQUE_INPUTS)
+                    && item.run_config.firefox_primary_password.is_none()
+                    && early_path_technique(&definition);
+                let early_inputs = if early {
+                    initial.iter().map(|input| input.file_id.clone()).collect()
+                } else {
+                    HashSet::new()
+                };
+                let producer = technique_supports_derived_files(id);
+                let adapter = definition.manifest.mode != TechniqueMode::File
+                    || id == "org.martyrdom.photorec.carver"
+                    || (root.is_none() && id == "org.martyrdom.filesystem.deleted-recovery");
+                let keychain_handoff_pending = handoff_requested;
+                let record = ScheduledTechnique {
+                    definition: definition.clone(),
+                    job: item.job.clone(),
+                    run: item.run.clone(),
+                    run_config: std::mem::take(&mut item.run_config),
+                };
+                let mut node = ScheduledExecution {
+                    definition,
+                    record: Some(record),
+                    continuation: FileTechniqueContinuation::default(),
+                    pending: VecDeque::new(),
+                    queued: HashSet::new(),
+                    attempted: HashSet::new(),
+                    epoch: 0,
+                    in_flight: false,
+                    finalized: false,
+                    early,
+                    early_inputs,
+                    producer,
+                    adapter,
+                    adapter_started: false,
+                    force_heavy: false,
+                    selection_closed: !has_producers && early,
+                    plan: None,
+                    failure: None,
+                    completion: None,
+                    keychain_handoff_pending,
+                };
+                node.enqueue(initial);
+                if let Some(record) = &mut node.record {
+                    match if node.keychain_handoff_pending {
+                        Ok(None)
+                    } else {
+                        optional_technique_preflight(&node.definition.manifest.id, || {
+                            self.technique_start_config(record, None)
+                        })
+                    } {
+                        Ok(completion) => node.completion = completion,
+                        Err(error) => node.failure = Some(error.to_string()),
+                    }
+                    record.job.total = Some(node.continuation.matched_inputs);
+                    let dropped = overflow
+                        .get(&record.definition.manifest.id)
+                        .copied()
+                        .unwrap_or(0);
+                    record.job.warning_count = record.job.warning_count.saturating_add(dropped);
+                    record.run.warning_count = record.job.warning_count;
+                }
+                node
+            })
+            .collect::<Vec<_>>();
+        let keychain_index = nodes
+            .iter()
+            .position(|node| node.definition.manifest.id == "org.martyrdom.macos.keychain");
         // These are status/selection templates only. Secrets have moved into the
         // exclusively owned records above; no ready request carries a secret.
         let templates = techniques.to_vec();
         let abort = Arc::new(AtomicBool::new(false));
-        let mut aggregate = TechniqueOutcome { warnings: overflow.values().fold(0_u64, |total, value| total.saturating_add(*value)), ..TechniqueOutcome::default() };
+        let mut aggregate = TechniqueOutcome {
+            warnings: overflow
+                .values()
+                .fold(0_u64, |total, value| total.saturating_add(*value)),
+            ..TechniqueOutcome::default()
+        };
         thread::scope(|scope| {
             let (sender, receiver) = mpsc::sync_channel::<ExecutionResult>(capacity::MAX_SLOTS);
-            let mut drain = ExecutionDrain { tasks: HashMap::new(), abort: abort.clone() };
+            let mut drain = ExecutionDrain {
+                tasks: HashMap::new(),
+                abort: abort.clone(),
+            };
             let mut returned = Vec::<ExecutionResult>::new();
             let mut technique_cursor = nodes.iter().position(|node| node.early).unwrap_or(0);
             let mut projection_dirty = classifier.is_some();
             let mut producer_barrier_closed = false;
             loop {
-                while let Ok(result) = receiver.try_recv() { returned.push(result); }
+                while let Ok(result) = receiver.try_recv() {
+                    returned.push(result);
+                }
                 let mut position = 0;
                 while position < returned.len() {
                     let index = returned[position].index;
-                    if !drain.tasks.get(&index).is_some_and(|task| task.handle.as_ref().is_some_and(|handle| handle.is_finished())) {
+                    if !drain.tasks.get(&index).is_some_and(|task| {
+                        task.handle
+                            .as_ref()
+                            .is_some_and(|handle| handle.is_finished())
+                    }) {
                         position += 1;
                         continue;
                     }
@@ -1862,22 +2413,47 @@ impl IngestService {
                     node.in_flight = false;
                     node.plan = None;
                     node.record = Some(result.record);
-                    for input in &dispatched { node.queued.remove(&input.file_id); }
-                    node.continuation.completed_inputs.extend(result.outcome.completed_inputs.iter().cloned());
-                    node.continuation.successful_worker_count = node.continuation.successful_worker_count.saturating_add(result.outcome.successful_batches);
-                    if let Some(message) = result.panic { node.failure = Some(message); }
+                    for input in &dispatched {
+                        node.queued.remove(&input.file_id);
+                    }
+                    node.continuation
+                        .completed_inputs
+                        .extend(result.outcome.completed_inputs.iter().cloned());
+                    node.continuation.successful_worker_count = node
+                        .continuation
+                        .successful_worker_count
+                        .saturating_add(result.outcome.successful_batches);
+                    if let Some(message) = result.panic {
+                        node.failure = Some(message);
+                    }
                     let record = node.record.as_mut().expect("returned record");
                     if record.run.status == "failed" || record.run.status == "cancelled" {
-                        node.completion = Some(TechniqueCompletion { status: record.run.status.clone(), phase: record.job.phase.clone(), message: record.run.message.clone(), error: record.run.error.clone() });
+                        node.completion = Some(TechniqueCompletion {
+                            status: record.run.status.clone(),
+                            phase: record.job.phase.clone(),
+                            message: record.run.message.clone(),
+                            error: record.run.error.clone(),
+                        });
                     } else if node.adapter || record.job.phase == "runner-unavailable" {
-                        node.completion = Some(TechniqueCompletion { status: record.run.status.clone(), phase: record.job.phase.clone(), message: record.run.message.clone(), error: record.run.error.clone() });
+                        node.completion = Some(TechniqueCompletion {
+                            status: record.run.status.clone(),
+                            phase: record.job.phase.clone(),
+                            message: record.run.message.clone(),
+                            error: record.run.error.clone(),
+                        });
                     }
-                    if result.outcome.retry_heavy { node.force_heavy = true; }
+                    if result.outcome.retry_heavy {
+                        node.force_heavy = true;
+                    }
                     let mut retry = result.outcome.deferred_inputs.clone();
                     if task_epoch != node.epoch {
-                        retry.extend(dispatched.into_iter().filter(|input| !node.continuation.completed_inputs.contains(&input.file_id)));
+                        retry.extend(dispatched.into_iter().filter(|input| {
+                            !node.continuation.completed_inputs.contains(&input.file_id)
+                        }));
                     }
-                    for input in &retry { node.attempted.remove(&input.file_id); }
+                    for input in &retry {
+                        node.attempted.remove(&input.file_id);
+                    }
                     node.enqueue(retry);
                     if node.completion.is_none() && node.failure.is_none() {
                         let record = node.record.as_mut().expect("returned record");
@@ -1893,7 +2469,8 @@ impl IngestService {
                         // producer frontier. Signature MIME projection is
                         // committed by artifact batches, before final promotion.
                         if let Some(type_index) = classifier {
-                            if !nodes[type_index].finalized && nodes[type_index].failure.is_none()
+                            if !nodes[type_index].finalized
+                                && nodes[type_index].failure.is_none()
                                 && nodes[type_index].completion.is_none()
                             {
                                 nodes[type_index].enqueue([child.clone()]);
@@ -1901,11 +2478,25 @@ impl IngestService {
                             }
                         }
                         for target in 0..nodes.len() {
-                            if Some(target) == classifier || (nodes[target].producer && target < index) { continue; }
+                            if Some(target) == classifier
+                                || (nodes[target].producer && target < index)
+                            {
+                                continue;
+                            }
                             let definition = &nodes[target].definition;
                             if definition.uses_file_runner()
-                                && (classifier.is_none() || definition.manifest.selectors.iter().all(|selector| selector.mime_type.is_none()))
-                                && definition.matches_file_in_source(&child.relative_path, &child.relative_path, &mime_for_candidate(&child), child.size)
+                                && (classifier.is_none()
+                                    || definition
+                                        .manifest
+                                        .selectors
+                                        .iter()
+                                        .all(|selector| selector.mime_type.is_none()))
+                                && definition.matches_file_in_source(
+                                    &child.relative_path,
+                                    &child.relative_path,
+                                    &mime_for_candidate(&child),
+                                    child.size,
+                                )
                             {
                                 nodes[target].enqueue([child.clone()]);
                             }
@@ -1913,48 +2504,93 @@ impl IngestService {
                     }
                 }
 
-                let cancelled = abort.load(Ordering::Acquire) || nodes.iter().filter_map(|node| node.record.as_ref()).any(|record| self.technique_cancelled(record))
-                    || techniques.first().is_some_and(|record| self.technique_cancelled(record));
-                if cancelled { abort.store(true, Ordering::Release); }
+                let cancelled = abort.load(Ordering::Acquire)
+                    || nodes
+                        .iter()
+                        .filter_map(|node| node.record.as_ref())
+                        .any(|record| self.technique_cancelled(record))
+                    || techniques
+                        .first()
+                        .is_some_and(|record| self.technique_cancelled(record));
+                if cancelled {
+                    abort.store(true, Ordering::Release);
+                }
                 let type_idle = classifier.is_none_or(|index| {
                     let node = &nodes[index];
-                    !node.in_flight && (node.pending.is_empty() || node.failure.is_some() || node.completion.is_some())
+                    !node.in_flight
+                        && (node.pending.is_empty()
+                            || node.failure.is_some()
+                            || node.completion.is_some())
                 });
                 if !cancelled && type_idle && projection_dirty {
                     match self.refresh_execution_selection(source, &templates, &mut nodes, false) {
                         Ok(()) => projection_dirty = false,
                         Err(error) => {
-                            for node in &mut nodes { if !node.finalized { node.failure = Some(error.to_string()); } }
+                            for node in &mut nodes {
+                                if !node.finalized {
+                                    node.failure = Some(error.to_string());
+                                }
+                            }
                             projection_dirty = false;
                         }
                     }
                 }
-                let producers_done = nodes.iter().filter(|node| node.producer).all(|node| node.finalized);
-                if !cancelled && !producer_barrier_closed && producers_done && type_idle && !projection_dirty {
+                let producers_done = nodes
+                    .iter()
+                    .filter(|node| node.producer)
+                    .all(|node| node.finalized);
+                if !cancelled
+                    && !producer_barrier_closed
+                    && producers_done
+                    && type_idle
+                    && !projection_dirty
+                {
                     if has_producers {
-                        if let Err(error) = self.refresh_execution_selection(source, &templates, &mut nodes, true) {
-                            for node in &mut nodes { if !node.finalized { node.failure = Some(error.to_string()); } }
+                        if let Err(error) =
+                            self.refresh_execution_selection(source, &templates, &mut nodes, true)
+                        {
+                            for node in &mut nodes {
+                                if !node.finalized {
+                                    node.failure = Some(error.to_string());
+                                }
+                            }
                         }
                     }
                     producer_barrier_closed = true;
-                    for node in &mut nodes { if !node.producer { node.selection_closed = true; } }
+                    for node in &mut nodes {
+                        if !node.producer {
+                            node.selection_closed = true;
+                        }
+                    }
                 }
-                let first_producer = nodes.iter().position(|node| node.producer && !node.finalized);
+                let first_producer = nodes
+                    .iter()
+                    .position(|node| node.producer && !node.finalized);
                 for index in 0..nodes.len() {
-                    if nodes[index].finalized || nodes[index].in_flight { continue; }
-                    let ready_to_finish = cancelled || nodes[index].failure.is_some() || nodes[index].completion.is_some()
-                        || (nodes[index].pending.is_empty()
+                    if nodes[index].finalized || nodes[index].in_flight {
+                        continue;
+                    }
+                    let ready_to_finish = cancelled
+                        || nodes[index].failure.is_some()
+                        || nodes[index].completion.is_some()
+                        || (!nodes[index].keychain_handoff_pending
+                            && nodes[index].pending.is_empty()
                             && if nodes[index].producer {
-                                Some(index) == first_producer && type_idle && !projection_dirty
+                                Some(index) == first_producer
+                                    && type_idle
+                                    && !projection_dirty
                                     && (!nodes[index].adapter || nodes[index].adapter_started)
                             } else {
                                 // Dedicated/unsupported modes must obtain
                                 // their adapter's explicit terminal decision;
                                 // zero ordinary candidates is not that decision.
-                                nodes[index].selection_closed && (!nodes[index].adapter || nodes[index].adapter_started)
+                                nodes[index].selection_closed
+                                    && (!nodes[index].adapter || nodes[index].adapter_started)
                             });
                     if ready_to_finish {
-                        aggregate.warnings = aggregate.warnings.saturating_add(self.finish_scheduled_execution(&mut nodes[index], cancelled));
+                        aggregate.warnings = aggregate.warnings.saturating_add(
+                            self.finish_scheduled_execution(&mut nodes[index], cancelled),
+                        );
                     } else if nodes[index].pending.is_empty() && !nodes[index].adapter {
                         if let Some(record) = &mut nodes[index].record {
                             if record.job.phase != "waiting-upstream" {
@@ -1968,37 +2604,153 @@ impl IngestService {
                         }
                     }
                 }
-                if nodes.iter().all(|node| node.finalized) && drain.tasks.is_empty() { break; }
+                if !cancelled && producer_barrier_closed && type_idle && !projection_dirty {
+                    let keychain_terminal = keychain_index.and_then(|index| {
+                        let node = &nodes[index];
+                        node.finalized.then(|| {
+                            let record = node
+                                .record
+                                .as_ref()
+                                .expect("finalized Keychain record exists");
+                            (record.run.status.clone(), record.run.id.clone())
+                        })
+                    });
+                    if let Some((status, module_run_id)) = keychain_terminal {
+                        for node in &mut nodes {
+                            if !node.keychain_handoff_pending || node.finalized || node.in_flight {
+                                continue;
+                            }
+                            node.keychain_handoff_pending = false;
+                            if status != "complete" {
+                                node.failure = Some("The selected Keychain recovery did not produce a promoted Safe Storage secret for this consumer".into());
+                                continue;
+                            }
+                            let scope = same_run_safe_storage_scope(
+                                &node.definition.manifest.id,
+                                &node.pending,
+                            );
+                            let resolved = scope.and_then(|scope| {
+                                self.analytics
+                                    .resolve_same_run_keychain_secret(
+                                        &source.case_id,
+                                        &source.id,
+                                        &module_run_id,
+                                        &scope,
+                                    )?
+                                    .ok_or_else(|| AppError::BadRequest(
+                                        "No exact newly recovered Keychain Safe Storage item matched this consumer".into(),
+                                    ))
+                            });
+                            match resolved {
+                                Ok(secret) => {
+                                    let record = node
+                                        .record
+                                        .as_mut()
+                                        .expect("waiting consumer record exists");
+                                    match node.definition.manifest.id.as_str() {
+                                        "org.martyrdom.browser.chromium" => {
+                                            record.run_config.chromium_safe_storage_password =
+                                                Some(secret);
+                                            record
+                                                .run_config
+                                                .chromium_use_recovered_keychain_secret = false;
+                                        }
+                                        "org.martyrdom.chat.electron-secrets" => {
+                                            record.run_config.electron_safe_storage_password =
+                                                Some(secret);
+                                            record
+                                                .run_config
+                                                .electron_use_recovered_keychain_secret = false;
+                                        }
+                                        _ => unreachable!(
+                                            "only Safe Storage consumers request handoff"
+                                        ),
+                                    }
+                                }
+                                Err(_) => {
+                                    node.failure = Some("No unique same-source, same-user, app-scoped Safe Storage secret was recovered by the selected Keychain run".into());
+                                }
+                            }
+                        }
+                    }
+                }
+                if nodes.iter().all(|node| node.finalized) && drain.tasks.is_empty() {
+                    break;
+                }
                 if cancelled {
                     self.execution_governor.publish(&parent_id, Vec::new());
                     self.execution_governor.wait();
                     continue;
                 }
-                let first_producer = nodes.iter().position(|node| node.producer && !node.finalized);
+                let first_producer = nodes
+                    .iter()
+                    .position(|node| node.producer && !node.finalized);
                 let mut frontiers = [None, None];
                 for lane in 0..2 {
                     for step in 0..nodes.len() {
                         let index = (technique_cursor + step) % nodes.len();
                         let node = &mut nodes[index];
-                        if node.finalized || node.in_flight || node.failure.is_some() || node.completion.is_some() { continue; }
-                        let eligible = if Some(index) == classifier { !node.pending.is_empty() }
-                            else if node.producer { Some(index) == first_producer && type_idle && !projection_dirty }
-                            else {
-                                (node.early && node.pending.front().is_some_and(|input| node.early_inputs.contains(&input.file_id)))
-                                    || (type_idle && !projection_dirty && producer_barrier_closed)
-                            };
-                        if !eligible || (node.pending.is_empty() && (!node.adapter || node.adapter_started)) { continue; }
+                        if node.finalized
+                            || node.in_flight
+                            || node.failure.is_some()
+                            || node.completion.is_some()
+                        {
+                            continue;
+                        }
+                        let eligible = if node.keychain_handoff_pending {
+                            false
+                        } else if Some(index) == classifier {
+                            !node.pending.is_empty()
+                        } else if node.producer {
+                            Some(index) == first_producer && type_idle && !projection_dirty
+                        } else {
+                            (node.early
+                                && node.pending.front().is_some_and(|input| {
+                                    node.early_inputs.contains(&input.file_id)
+                                }))
+                                || (type_idle && !projection_dirty && producer_barrier_closed)
+                        };
+                        if !eligible
+                            || (node.pending.is_empty() && (!node.adapter || node.adapter_started))
+                        {
+                            continue;
+                        }
                         if node.plan.is_none() {
-                            let (max_inputs, _) = worker_batch_limits(&node.definition.manifest.id, root.is_none(), self.config.max_technique_inputs, self.config.max_technique_stage_bytes);
+                            let (max_inputs, _) = worker_batch_limits(
+                                &node.definition.manifest.id,
+                                root.is_none(),
+                                self.config.max_technique_inputs,
+                                self.config.max_technique_stage_bytes,
+                            );
                             let maximum = max_inputs.min(FILE_TYPE_BATCH_INPUTS);
-                            let light = if !node.force_heavy && !node.adapter
-                                && (early_path_technique(&node.definition) || materialization_prefix_bytes(&node.definition.manifest.id).is_some())
+                            let light = if !node.force_heavy
+                                && !node.adapter
+                                && (early_path_technique(&node.definition)
+                                    || materialization_prefix_bytes(&node.definition.manifest.id)
+                                        .is_some())
                             {
-                                self.light_materialization_plan(root, source, &node.definition, &node.pending, maximum).map(|plan| plan.inputs)
-                            } else { None };
+                                self.light_materialization_plan(
+                                    root,
+                                    source,
+                                    &node.definition,
+                                    &node.pending,
+                                    maximum,
+                                )
+                                .map(|plan| plan.inputs)
+                            } else {
+                                None
+                            };
                             node.plan = Some(match light {
-                                Some(inputs) => ReadyExecution { index, heavy: false, inputs },
-                                None => ReadyExecution { index, heavy: true, inputs: maximum },
+                                Some(inputs) => ReadyExecution {
+                                    index,
+                                    heavy: false,
+                                    inputs,
+                                },
+                                None => ReadyExecution {
+                                    index,
+                                    heavy: true,
+                                    inputs: maximum,
+                                },
                             });
                         }
                         let request = node.plan.as_ref().expect("planned request");
@@ -2012,22 +2764,45 @@ impl IngestService {
                 // A single cyclic technique cursor orders BOTH lanes. Always
                 // preferring the heavy head would starve light work whenever
                 // other parents occupy the remaining global slots.
-                ready.sort_by_key(|request| (request.index + nodes.len() - technique_cursor) % nodes.len());
+                ready.sort_by_key(|request| {
+                    (request.index + nodes.len() - technique_cursor) % nodes.len()
+                });
                 self.execution_governor.publish(&parent_id, ready);
                 if let Some((request, admission)) = self.execution_governor.try_admit(&parent_id) {
                     let index = request.index;
                     let node = &mut nodes[index];
-                    let light_plan = if request.heavy { None } else {
-                        match self.light_materialization_plan(root, source, &node.definition, &node.pending, request.inputs) {
+                    let light_plan = if request.heavy {
+                        None
+                    } else {
+                        match self.light_materialization_plan(
+                            root,
+                            source,
+                            &node.definition,
+                            &node.pending,
+                            request.inputs,
+                        ) {
                             Some(plan) => Some(plan),
-                            None => { node.force_heavy = true; node.plan = None; drop(admission); continue; }
+                            None => {
+                                node.force_heavy = true;
+                                node.plan = None;
+                                drop(admission);
+                                continue;
+                            }
                         }
                     };
-                    let maximum = light_plan.as_ref().map_or(request.inputs, |plan| plan.inputs);
+                    let maximum = light_plan
+                        .as_ref()
+                        .map_or(request.inputs, |plan| plan.inputs);
                     let record = node.record.as_ref().expect("admitted record");
                     let prefix = materialization_prefix_bytes(&node.definition.manifest.id);
-                    let (_, hard_bytes) = worker_batch_limits(&node.definition.manifest.id, root.is_none(), self.config.max_technique_inputs, technique_input_byte_limit(record, self.config.max_technique_stage_bytes));
-                    let (batch, oversized) = take_execution_batch(&mut node.pending, maximum, hard_bytes, prefix);
+                    let (_, hard_bytes) = worker_batch_limits(
+                        &node.definition.manifest.id,
+                        root.is_none(),
+                        self.config.max_technique_inputs,
+                        technique_input_byte_limit(record, self.config.max_technique_stage_bytes),
+                    );
+                    let (batch, oversized) =
+                        take_execution_batch(&mut node.pending, maximum, hard_bytes, prefix);
                     for input in oversized {
                         node.queued.remove(&input.file_id);
                         node.attempted.insert(input.file_id);
@@ -2037,7 +2812,8 @@ impl IngestService {
                             record.run.warning_count = record.job.warning_count;
                         }
                     }
-                    node.attempted.extend(batch.iter().map(|input| input.file_id.clone()));
+                    node.attempted
+                        .extend(batch.iter().map(|input| input.file_id.clone()));
                     node.plan = None;
                     if batch.is_empty() && !node.adapter {
                         technique_cursor = (index + 1) % nodes.len();
@@ -2054,7 +2830,8 @@ impl IngestService {
                     let epoch = node.epoch;
                     let mut worker = self.clone();
                     worker.execution_mode = true;
-                    worker.execution_light_limit = light_plan.as_ref().map(|_| LIGHT_EXECUTION_BYTES);
+                    worker.execution_light_limit =
+                        light_plan.as_ref().map(|_| LIGHT_EXECUTION_BYTES);
                     worker.execution_plan = light_plan.map(|plan| Arc::new(plan.geometry));
                     worker.execution_abort = Some(abort.clone());
                     let inputs = batch.clone();
@@ -2085,7 +2862,15 @@ impl IngestService {
                         let _ = sender.send(ExecutionResult { index, record, outcome, panic });
                         worker.execution_governor.changed.notify_all();
                     });
-                    drain.tasks.insert(index, RunningExecution { handle: Some(handle), admission: Some(admission), inputs, epoch });
+                    drain.tasks.insert(
+                        index,
+                        RunningExecution {
+                            handle: Some(handle),
+                            admission: Some(admission),
+                            inputs,
+                            epoch,
+                        },
+                    );
                     technique_cursor = (index + 1) % nodes.len();
                 } else {
                     self.execution_governor.wait();
@@ -2094,7 +2879,9 @@ impl IngestService {
         });
         self.execution_governor.publish(&parent_id, Vec::new());
         for (target, node) in techniques.iter_mut().zip(nodes) {
-            if let Some(record) = node.record { *target = record; }
+            if let Some(record) = node.record {
+                *target = record;
+            }
         }
         aggregate
     }
@@ -2108,13 +2895,22 @@ impl IngestService {
     ) -> AppResult<()> {
         let (mut selected, _) = self.collect_indexed_candidates(source, templates)?;
         for node in nodes {
-            if node.finalized || node.adapter || node.definition.manifest.id == "org.martyrdom.file.type" { continue; }
+            if node.finalized
+                || node.adapter
+                || node.definition.manifest.id == "org.martyrdom.file.type"
+            {
+                continue;
+            }
             if final_delta && !node.producer {
                 node.epoch = node.epoch.saturating_add(1);
                 node.attempted.clear();
             }
             node.plan = None;
-            node.enqueue(selected.remove(&node.definition.manifest.id).unwrap_or_default());
+            node.enqueue(
+                selected
+                    .remove(&node.definition.manifest.id)
+                    .unwrap_or_default(),
+            );
             if let Some(record) = &mut node.record {
                 record.job.total = Some(node.continuation.matched_inputs);
             }
@@ -2126,23 +2922,56 @@ impl IngestService {
         let record = node.record.as_mut().expect("only idle tasks may finalize");
         let warnings_before = record.run.warning_count;
         record.run_config.clear_secrets();
-        if !node.adapter { record.job.total = Some(node.continuation.matched_inputs); }
+        if !node.adapter {
+            record.job.total = Some(node.continuation.matched_inputs);
+        }
         if cancelled {
             self.finish_technique(record, "cancelled", "cancelled", ANALYSIS_CANCELLED, None);
         } else if let Some(message) = node.failure.take() {
             record.job.warning_count = record.job.warning_count.saturating_add(1);
             record.run.warning_count = record.job.warning_count;
-            self.finish_technique(record, "failed", "execution-failed", &message, Some(message.clone()));
+            self.finish_technique(
+                record,
+                "failed",
+                "execution-failed",
+                &message,
+                Some(message.clone()),
+            );
         } else if let Some(completion) = node.completion.take() {
-            self.finish_technique(record, &completion.status, &completion.phase, &completion.message, completion.error);
+            self.finish_technique(
+                record,
+                &completion.status,
+                &completion.phase,
+                &completion.message,
+                completion.error,
+            );
         } else if node.continuation.successful_worker_count == 0 && record.run.processed > 0 {
-            self.finish_technique(record, "skipped", "inputs-rejected", "No inputs could be parsed; previous findings retained", None);
+            self.finish_technique(
+                record,
+                "skipped",
+                "inputs-rejected",
+                "No inputs could be parsed; previous findings retained",
+                None,
+            );
         } else if node.continuation.successful_worker_count == 0 {
-            let message = format!("No indexed matching inputs were staged and completed; omitted {} selected inputs; previous current artifacts were retained", node.continuation.omitted_inputs());
-            let phase = if node.continuation.matched_inputs == 0 { "no-matching-inputs" } else { "no-staged-inputs" };
+            let message = format!(
+                "No indexed matching inputs were staged and completed; omitted {} selected inputs; previous current artifacts were retained",
+                node.continuation.omitted_inputs()
+            );
+            let phase = if node.continuation.matched_inputs == 0 {
+                "no-matching-inputs"
+            } else {
+                "no-staged-inputs"
+            };
             self.finish_technique(record, "skipped", phase, &message, None);
         } else {
-            let message = format!("Processed {} indexed matching inputs in {} successful worker batches and committed {} artifacts; omitted {} selected inputs that could not be staged and completed", record.run.processed, node.continuation.successful_worker_count, record.run.artifact_count, node.continuation.omitted_inputs());
+            let message = format!(
+                "Processed {} indexed matching inputs in {} successful worker batches and committed {} artifacts; omitted {} selected inputs that could not be staged and completed",
+                record.run.processed,
+                node.continuation.successful_worker_count,
+                record.run.artifact_count,
+                node.continuation.omitted_inputs()
+            );
             self.finish_technique(record, "complete", "complete", &message, None);
         }
         let warnings_added = record.run.warning_count.saturating_sub(warnings_before);
@@ -2159,9 +2988,16 @@ impl IngestService {
         message: &str,
         aggregate: &mut TechniqueOutcome,
     ) {
-        for technique in techniques.iter_mut().filter(|technique| !technique_terminal(technique)) {
+        for technique in techniques
+            .iter_mut()
+            .filter(|technique| !technique_terminal(technique))
+        {
             self.finish_technique(
-                technique, "failed", "input-selection-failed", message, Some(message.into()),
+                technique,
+                "failed",
+                "input-selection-failed",
+                message,
+                Some(message.into()),
             );
             aggregate.warnings += 1;
         }
@@ -2179,10 +3015,21 @@ impl IngestService {
     ) -> TechniqueOutcome {
         match root {
             Some(root) => self.run_directory_techniques_pass(
-                root, source, techniques, candidates, overflow, phase, continuations,
+                root,
+                source,
+                techniques,
+                candidates,
+                overflow,
+                phase,
+                continuations,
             ),
             None => self.run_image_techniques_pass(
-                source, techniques, candidates, overflow, phase, continuations,
+                source,
+                techniques,
+                candidates,
+                overflow,
+                phase,
+                continuations,
             ),
         }
     }
@@ -2197,13 +3044,15 @@ impl IngestService {
         if technique_terminal(technique) {
             return false;
         }
-        let deferred = continuations.get(&technique.definition.manifest.id)
+        let deferred = continuations
+            .get(&technique.definition.manifest.id)
             .is_some_and(|state| state.deferred);
         match phase {
             TechniquePass::Ordinary => !deferred,
             TechniquePass::DeferredFinal => deferred,
             TechniquePass::Early { .. } => {
-                let count = candidates.get(&technique.definition.manifest.id)
+                let count = candidates
+                    .get(&technique.definition.manifest.id)
                     .map_or(0, Vec::len);
                 count > 0
                     && count <= self.config.max_technique_inputs.min(EARLY_TECHNIQUE_INPUTS)
@@ -2224,15 +3073,27 @@ impl IngestService {
         continuations: &mut HashMap<String, FileTechniqueContinuation>,
     ) -> TechniqueOutcome {
         let mut aggregate = TechniqueOutcome::default();
-        let definitions = techniques.iter().map(|technique| technique.definition.clone()).collect::<Vec<_>>();
-        let matchers = definitions.iter().map(TechniqueDefinition::prepared_matcher).collect::<Vec<_>>();
+        let definitions = techniques
+            .iter()
+            .map(|technique| technique.definition.clone())
+            .collect::<Vec<_>>();
+        let matchers = definitions
+            .iter()
+            .map(TechniqueDefinition::prepared_matcher)
+            .collect::<Vec<_>>();
         for (index, technique) in techniques.iter_mut().enumerate() {
             if !self.should_run_technique_pass(technique, candidates, phase, continuations) {
                 continue;
             }
             let id = technique.definition.manifest.id.clone();
             if self.technique_cancelled(technique) {
-                self.finish_technique(technique, "cancelled", "cancelled", ANALYSIS_CANCELLED, None);
+                self.finish_technique(
+                    technique,
+                    "cancelled",
+                    "cancelled",
+                    ANALYSIS_CANCELLED,
+                    None,
+                );
                 self.remove_technique_stage_root(source, technique);
                 continue;
             }
@@ -2255,15 +3116,25 @@ impl IngestService {
             let matched = candidates.remove(&id).unwrap_or_default();
             let dropped = overflow.get(&id).copied().unwrap_or(0);
             let outcome = self.run_file_technique_phase(
-                Some(root), source, technique, matched, dropped,
-                continuations.entry(id).or_default(), phase,
+                Some(root),
+                source,
+                technique,
+                matched,
+                dropped,
+                continuations.entry(id).or_default(),
+                phase,
             );
             for child in &outcome.derived {
                 let selector = PreparedFileMatch::new(&child.relative_path, &child.relative_path);
                 let mime = mime_for_candidate(child);
                 for (definition, matcher) in definitions.iter().zip(&matchers).skip(index + 1) {
-                    if definition.uses_file_runner() && matcher.matches(&selector, &mime, child.size) {
-                        candidates.entry(definition.manifest.id.clone()).or_default().push(child.clone());
+                    if definition.uses_file_runner()
+                        && matcher.matches(&selector, &mime, child.size)
+                    {
+                        candidates
+                            .entry(definition.manifest.id.clone())
+                            .or_default()
+                            .push(child.clone());
                     }
                 }
             }
@@ -2288,9 +3159,17 @@ impl IngestService {
         let warnings_before = technique.run.warning_count;
         let first_phase = !continuation.initialized;
         let successful_before = continuation.successful_worker_count;
-        let retry_candidates = self.execution_mode.then(|| matched.clone()).unwrap_or_default();
+        let retry_candidates = self
+            .execution_mode
+            .then(|| matched.clone())
+            .unwrap_or_default();
         continuation.initialized = true;
-        let defer_completion = matches!(phase, TechniquePass::Early { defer_completion: true });
+        let defer_completion = matches!(
+            phase,
+            TechniquePass::Early {
+                defer_completion: true
+            }
+        );
         if matches!(phase, TechniquePass::Early { .. }) {
             continuation.deferred = defer_completion;
         }
@@ -2300,10 +3179,16 @@ impl IngestService {
         continuation.retain_pending(&mut matched, &mut queued_inputs);
         if continuation.matched_inputs == 0 && !defer_completion {
             self.finish_technique(
-                technique, "skipped", "no-matching-inputs",
-                "No indexed files matched this technique's selectors", None,
+                technique,
+                "skipped",
+                "no-matching-inputs",
+                "No indexed files matched this technique's selectors",
+                None,
             );
-            return TechniqueOutcome { warnings: u64::from(dropped > 0), ..TechniqueOutcome::default() };
+            return TechniqueOutcome {
+                warnings: u64::from(dropped > 0),
+                ..TechniqueOutcome::default()
+            };
         }
 
         let executable = if matched.is_empty() {
@@ -2312,12 +3197,27 @@ impl IngestService {
             match self.resolve_technique_executable(&technique.definition) {
                 Some(executable) => Some(executable),
                 None => {
-                    let program = technique.definition.manifest.executable.first().cloned().unwrap_or_default();
+                    let program = technique
+                        .definition
+                        .manifest
+                        .executable
+                        .first()
+                        .cloned()
+                        .unwrap_or_default();
                     let message = format!(
                         "Technique executable '{program}' is not installed; configure MARTYRDOM_TECHNIQUE_BIN_DIR or build the bundled technique release binary"
                     );
-                    self.finish_technique(technique, "skipped", "runner-unavailable", &message, None);
-                    return TechniqueOutcome { warnings: 1, ..TechniqueOutcome::default() };
+                    self.finish_technique(
+                        technique,
+                        "skipped",
+                        "runner-unavailable",
+                        &message,
+                        None,
+                    );
+                    return TechniqueOutcome {
+                        warnings: 1,
+                        ..TechniqueOutcome::default()
+                    };
                 }
             }
         };
@@ -2331,11 +3231,13 @@ impl IngestService {
             self.config.max_technique_stage_bytes
         };
         let (max_inputs, stage_limit) = worker_batch_limits(
-            &technique_id, root.is_none(), self.config.max_technique_inputs, stage_limit,
+            &technique_id,
+            root.is_none(),
+            self.config.max_technique_inputs,
+            stage_limit,
         );
-        let (initial_batches, oversized) = partition_candidates_by_size(
-            matched, max_inputs, stage_limit, input_bytes,
-        );
+        let (initial_batches, oversized) =
+            partition_candidates_by_size(matched, max_inputs, stage_limit, input_bytes);
         let mut batches = VecDeque::from(initial_batches);
         technique.job.status = "running".into();
         technique.job.phase = "staging".into();
@@ -2345,12 +3247,14 @@ impl IngestService {
         if technique.job.started_at.is_none() {
             technique.job.started_at = Some(now());
         }
-        technique.job.warning_count = technique.job.warning_count.saturating_add(
-            oversized.saturating_add(if first_phase { dropped } else { 0 }),
-        );
+        technique.job.warning_count = technique
+            .job
+            .warning_count
+            .saturating_add(oversized.saturating_add(if first_phase { dropped } else { 0 }));
         technique.job.message = format!(
             "Preparing {} indexed matching inputs in {} bounded worker batches",
-            continuation.matched_inputs, batches.len(),
+            continuation.matched_inputs,
+            batches.len(),
         );
         technique.run.status = "running".into();
         technique.run.started_at = technique.job.started_at.clone();
@@ -2363,130 +3267,164 @@ impl IngestService {
         let mut produced_derived = Vec::new();
         let mut deferred_inputs = Vec::new();
         let mut retry_heavy = false;
-            while let Some(batch) = batches.pop_front() {
-                if self.technique_cancelled(technique) {
-                    failed = Some(ANALYSIS_CANCELLED.into());
-                    break;
-                }
-                let batch_index = next_batch;
-                next_batch += 1;
-                technique.job.phase = "staging".into();
-                technique.job.message = format!(
-                    "Staging worker batch {} ({} inputs)",
-                    batch_index + 1,
-                    batch.len()
-                );
-                technique.run.message = technique.job.message.clone();
-                self.persist_technique(technique);
+        while let Some(batch) = batches.pop_front() {
+            if self.technique_cancelled(technique) {
+                failed = Some(ANALYSIS_CANCELLED.into());
+                break;
+            }
+            let batch_index = next_batch;
+            next_batch += 1;
+            technique.job.phase = "staging".into();
+            technique.job.message = format!(
+                "Staging worker batch {} ({} inputs)",
+                batch_index + 1,
+                batch.len()
+            );
+            technique.run.message = technique.job.message.clone();
+            self.persist_technique(technique);
 
-                let stage_result = match root {
-                    Some(root) => self.stage_technique_inputs_execution(root, source, technique, &batch, batch_index),
-                    None => self.stage_image_technique_inputs(source, technique, &batch, batch_index),
-                };
-                let stage = match stage_result {
-                    Ok(stage) => stage,
-                    Err(error) => {
-                        if matches!(&error, AppError::Unavailable(message) if message == LIGHT_BUDGET_CHANGED) {
-                            retry_heavy = true;
-                            deferred_inputs.extend(retry_candidates.iter().cloned());
-                        } else {
-                            failed = Some(format!("Could not stage worker batch: {error}"));
-                        }
-                        break;
-                    }
-                };
-                let ImageStageOutcome { stage_root, staged, warnings: staging_warnings, skipped_reasons, deferred_inputs: deferred } = stage;
-                deferred_inputs.extend(deferred);
-                technique.job.warning_count += staging_warnings;
-                technique.run.warning_count = technique.job.warning_count;
-                if staged.is_empty() {
-                    technique.job.warning_count += 1;
-                    technique.run.warning_count = technique.job.warning_count;
-                    if !skipped_reasons.is_empty() {
-                        tracing::warn!(reasons = ?skipped_reasons, "worker batch had no staged inputs");
-                    }
-                    let _ = fs::remove_dir_all(stage_root);
-                    continue;
-                }
-                if self.technique_cancelled(technique) {
-                    let _ = fs::remove_dir_all(stage_root);
-                    failed = Some(ANALYSIS_CANCELLED.into());
-                    break;
-                }
-
-                technique.job.phase = "parsing".into();
-                technique.job.message = format!(
-                    "Running {} {} worker batch {}",
-                    technique.definition.manifest.name,
-                    technique.definition.manifest.version,
-                    batch_index + 1
-                );
-                technique.run.message = technique.job.message.clone();
-                self.persist_technique(technique);
-                let protocol_run_id = format!("{}:batch-{batch_index:06}", technique.run.id);
-                let controlled_output_root = technique_supports_derived_files(&technique_id)
-                    .then(|| stage_root.join("output"));
-                match self.execute_technique(
+            let stage_result = match root {
+                Some(root) => self.stage_technique_inputs_execution(
+                    root,
                     source,
                     technique,
-                    executable.as_ref().expect("nonempty batches have an executable"),
-                    &protocol_run_id,
-                    &staged,
-                    controlled_output_root,
-                ) {
-                    Ok(mut outcome) => {
-                        // execute_technique only succeeds after every staged
-                        // input completed the full worker protocol contract.
-                        // An all-rejected batch is not a successful empty parse:
-                        // it must not replace the previous current result set.
-                        if outcome.processed > 0 && !outcome.all_rejected() {
-                            continuation.successful_worker_count = continuation.successful_worker_count.saturating_add(1);
-                        }
-                        continuation.completed_inputs.extend(staged.iter().map(|input| input.file_id.clone()));
-                        technique.job.warning_count += outcome.warnings;
-                        technique.run.warning_count = technique.job.warning_count;
-                        let mut recursive_candidates = Vec::new();
-                        for child in outcome.derived.drain(..) {
-                            if !self.execution_mode && technique.definition.matches_file_in_source(
+                    &batch,
+                    batch_index,
+                ),
+                None => self.stage_image_technique_inputs(source, technique, &batch, batch_index),
+            };
+            let stage = match stage_result {
+                Ok(stage) => stage,
+                Err(error) => {
+                    if matches!(&error, AppError::Unavailable(message) if message == LIGHT_BUDGET_CHANGED)
+                    {
+                        retry_heavy = true;
+                        deferred_inputs.extend(retry_candidates.iter().cloned());
+                    } else {
+                        failed = Some(format!("Could not stage worker batch: {error}"));
+                    }
+                    break;
+                }
+            };
+            let ImageStageOutcome {
+                stage_root,
+                staged,
+                warnings: staging_warnings,
+                skipped_reasons,
+                deferred_inputs: deferred,
+            } = stage;
+            deferred_inputs.extend(deferred);
+            technique.job.warning_count += staging_warnings;
+            technique.run.warning_count = technique.job.warning_count;
+            if staged.is_empty() {
+                technique.job.warning_count += 1;
+                technique.run.warning_count = technique.job.warning_count;
+                if !skipped_reasons.is_empty() {
+                    tracing::warn!(reasons = ?skipped_reasons, "worker batch had no staged inputs");
+                }
+                let _ = fs::remove_dir_all(stage_root);
+                continue;
+            }
+            if self.technique_cancelled(technique) {
+                let _ = fs::remove_dir_all(stage_root);
+                failed = Some(ANALYSIS_CANCELLED.into());
+                break;
+            }
+
+            technique.job.phase = "parsing".into();
+            technique.job.message = format!(
+                "Running {} {} worker batch {}",
+                technique.definition.manifest.name,
+                technique.definition.manifest.version,
+                batch_index + 1
+            );
+            technique.run.message = technique.job.message.clone();
+            self.persist_technique(technique);
+            let protocol_run_id = format!("{}:batch-{batch_index:06}", technique.run.id);
+            let controlled_output_root =
+                technique_supports_derived_files(&technique_id).then(|| stage_root.join("output"));
+            match self.execute_technique(
+                source,
+                technique,
+                executable
+                    .as_ref()
+                    .expect("nonempty batches have an executable"),
+                &protocol_run_id,
+                &staged,
+                controlled_output_root,
+            ) {
+                Ok(mut outcome) => {
+                    // execute_technique only succeeds after every staged
+                    // input completed the full worker protocol contract.
+                    // An all-rejected batch is not a successful empty parse:
+                    // it must not replace the previous current result set.
+                    if outcome.processed > 0 && !outcome.all_rejected() {
+                        continuation.successful_worker_count =
+                            continuation.successful_worker_count.saturating_add(1);
+                    }
+                    continuation
+                        .completed_inputs
+                        .extend(staged.iter().map(|input| input.file_id.clone()));
+                    technique.job.warning_count += outcome.warnings;
+                    technique.run.warning_count = technique.job.warning_count;
+                    let mut recursive_candidates = Vec::new();
+                    for child in outcome.derived.drain(..) {
+                        if !self.execution_mode
+                            && technique.definition.matches_file_in_source(
                                 &child.relative_path,
                                 &child.relative_path,
                                 &mime_for_candidate(&child),
                                 child.size,
-                            ) {
-                                recursive_candidates.push(child.clone());
-                            }
-                            produced_derived.push(child);
+                            )
+                        {
+                            recursive_candidates.push(child.clone());
                         }
-                        continuation.retain_pending(&mut recursive_candidates, &mut queued_inputs);
-                        if !self.execution_mode {
-                            technique.job.total = Some(continuation.matched_inputs);
-                        }
-                        let (recursive_batches, too_large) = partition_candidates_by_size(
-                            recursive_candidates, max_inputs,
-                            stage_limit, input_bytes,
-                        );
-                        technique.job.warning_count += too_large;
-                        batches.extend(recursive_batches);
+                        produced_derived.push(child);
                     }
-                    Err(error) => failed = Some(format!("Technique worker failed: {error}")),
+                    continuation.retain_pending(&mut recursive_candidates, &mut queued_inputs);
+                    if !self.execution_mode {
+                        technique.job.total = Some(continuation.matched_inputs);
+                    }
+                    let (recursive_batches, too_large) = partition_candidates_by_size(
+                        recursive_candidates,
+                        max_inputs,
+                        stage_limit,
+                        input_bytes,
+                    );
+                    technique.job.warning_count += too_large;
+                    batches.extend(recursive_batches);
                 }
-                if let Err(error) = fs::remove_dir_all(&stage_root) {
-                    tracing::warn!(path = %stage_root.display(), error = %error, "could not remove technique staging batch");
-                }
-                if failed.is_some() || self.execution_mode {
-                    break;
-                }
+                Err(error) => failed = Some(format!("Technique worker failed: {error}")),
             }
+            if let Err(error) = fs::remove_dir_all(&stage_root) {
+                tracing::warn!(path = %stage_root.display(), error = %error, "could not remove technique staging batch");
+            }
+            if failed.is_some() || self.execution_mode {
+                break;
+            }
+        }
 
         continuation.next_batch = next_batch;
         technique.run.warning_count = technique.job.warning_count;
         self.remove_technique_stage_root(source, technique);
         if self.technique_cancelled(technique) {
-            self.finish_technique(technique, "cancelled", "cancelled", ANALYSIS_CANCELLED, None);
+            self.finish_technique(
+                technique,
+                "cancelled",
+                "cancelled",
+                ANALYSIS_CANCELLED,
+                None,
+            );
         } else if let Some(message) = failed {
             technique.job.warning_count = technique.job.warning_count.saturating_add(1);
             technique.run.warning_count = technique.job.warning_count;
-            self.finish_technique(technique, "failed", "failed", &message, Some(message.clone()));
+            self.finish_technique(
+                technique,
+                "failed",
+                "failed",
+                &message,
+                Some(message.clone()),
+            );
         } else if retry_heavy {
             technique.job.phase = "waiting-heavy-io".into();
             technique.job.message = LIGHT_BUDGET_CHANGED.into();
@@ -2496,12 +3434,19 @@ impl IngestService {
             technique.job.phase = "waiting-upstream".into();
             technique.job.message = format!(
                 "Processed {} indexed matching inputs; {} selected inputs still pending; waiting for selected derived producers before final input selection and promotion",
-                technique.run.processed, continuation.omitted_inputs(),
+                technique.run.processed,
+                continuation.omitted_inputs(),
             );
             technique.run.message = technique.job.message.clone();
             self.persist_technique(technique);
         } else if continuation.successful_worker_count == 0 && technique.run.processed > 0 {
-            self.finish_technique(technique, "skipped", "inputs-rejected", "No inputs could be parsed; previous findings retained", None);
+            self.finish_technique(
+                technique,
+                "skipped",
+                "inputs-rejected",
+                "No inputs could be parsed; previous findings retained",
+                None,
+            );
         } else if continuation.successful_worker_count == 0 {
             let message = format!(
                 "No indexed matching inputs were staged and completed; omitted {} selected inputs; previous current artifacts were retained",
@@ -2511,20 +3456,27 @@ impl IngestService {
         } else {
             let message = format!(
                 "Processed {} indexed matching inputs in {} successful worker batches and committed {} artifacts; omitted {} selected inputs that could not be staged and completed",
-                technique.run.processed, continuation.successful_worker_count,
-                technique.run.artifact_count, continuation.omitted_inputs(),
+                technique.run.processed,
+                continuation.successful_worker_count,
+                technique.run.artifact_count,
+                continuation.omitted_inputs(),
             );
             self.finish_technique(technique, "complete", "complete", &message, None);
         }
         TechniqueOutcome {
             rejected: 0, // Only used within a worker batch, not the scheduler delta.
             processed: technique.run.processed.saturating_sub(processed_before),
-            artifacts: technique.run.artifact_count.saturating_sub(artifacts_before),
+            artifacts: technique
+                .run
+                .artifact_count
+                .saturating_sub(artifacts_before),
             warnings: technique.run.warning_count.saturating_sub(warnings_before),
             derived: produced_derived,
             message: technique.run.message.clone(),
             completed_inputs: continuation.completed_inputs.iter().cloned().collect(),
-            successful_batches: continuation.successful_worker_count.saturating_sub(successful_before),
+            successful_batches: continuation
+                .successful_worker_count
+                .saturating_sub(successful_before),
             deferred_inputs,
             retry_heavy,
         }
@@ -2654,16 +3606,29 @@ impl IngestService {
             let dropped = overflow.get(&technique_id).copied().unwrap_or(0);
             let continuation = continuations.entry(technique_id).or_default();
             let outcome = self.run_file_technique_phase(
-                None, source, technique, matched, dropped, continuation, phase,
+                None,
+                source,
+                technique,
+                matched,
+                dropped,
+                continuation,
+                phase,
             );
             for child in &outcome.derived {
                 let selector = PreparedFileMatch::new(&child.relative_path, &child.relative_path);
                 let mime = mime_for_candidate(child);
-                for (definition, matcher) in ordered_definitions.iter().zip(&ordered_matchers)
+                for (definition, matcher) in ordered_definitions
+                    .iter()
+                    .zip(&ordered_matchers)
                     .skip(technique_index + 1)
                 {
-                    if definition.uses_file_runner() && matcher.matches(&selector, &mime, child.size) {
-                        candidates.entry(definition.manifest.id.clone()).or_default().push(child.clone());
+                    if definition.uses_file_runner()
+                        && matcher.matches(&selector, &mime, child.size)
+                    {
+                        candidates
+                            .entry(definition.manifest.id.clone())
+                            .or_default()
+                            .push(child.clone());
                     }
                 }
             }
@@ -3354,8 +4319,7 @@ impl IngestService {
     }
 
     fn technique_stage_root_by_ids(&self, case_id: &str, source_id: &str, run_id: &str) -> PathBuf {
-        self
-            .config
+        self.config
             .data_dir
             .join("cases")
             .join(case_id)
@@ -3379,27 +4343,41 @@ impl IngestService {
     }
 
     fn verify_execution_file_geometry(&self, file: &EvidenceFile) -> AppResult<()> {
-        file.verify_geometry().map_err(|error| map_execution_geometry_error(error, self.execution_light_limit.is_some()))
+        file.verify_geometry().map_err(|error| {
+            map_execution_geometry_error(error, self.execution_light_limit.is_some())
+        })
     }
 
     fn check_execution_bytes(&self, bytes: u64) -> AppResult<()> {
-        if self.execution_light_limit.is_some_and(|limit| bytes > limit) {
+        if self
+            .execution_light_limit
+            .is_some_and(|limit| bytes > limit)
+        {
             return Err(AppError::Unavailable(LIGHT_BUDGET_CHANGED.into()));
         }
         Ok(())
     }
 
     fn check_execution_geometry(&self, key: &str, size: u64) -> AppResult<()> {
-        if self.execution_plan.as_ref().is_some_and(|plan| plan.get(key) != Some(&size)) {
+        if self
+            .execution_plan
+            .as_ref()
+            .is_some_and(|plan| plan.get(key) != Some(&size))
+        {
             return Err(AppError::Unavailable(LIGHT_BUDGET_CHANGED.into()));
         }
         Ok(())
     }
 
-    fn check_execution_companions(&self, candidate: &TechniqueCandidate, observed: &HashSet<String>) -> AppResult<()> {
+    fn check_execution_companions(
+        &self,
+        candidate: &TechniqueCandidate,
+        observed: &HashSet<String>,
+    ) -> AppResult<()> {
         let prefix = format!("companion:{}:", candidate.file_id);
         if self.execution_plan.as_ref().is_some_and(|plan| {
-            plan.keys().any(|key| key.starts_with(&prefix) && !observed.contains(key))
+            plan.keys()
+                .any(|key| key.starts_with(&prefix) && !observed.contains(key))
         }) {
             return Err(AppError::Unavailable(LIGHT_BUDGET_CHANGED.into()));
         }
@@ -3417,9 +4395,17 @@ impl IngestService {
         maximum_inputs: usize,
     ) -> Option<LightMaterializationPlan> {
         let id = &definition.manifest.id;
-        if technique_supports_derived_files(id) || id == "org.martyrdom.file.type"
-            || id == "org.martyrdom.browser.cache" || id == "org.martyrdom.windows.usn"
-            || windows_account_secret_technique(id) || electron_secret_technique(id)
+        if technique_supports_derived_files(id)
+            || id == "org.martyrdom.file.type"
+            || id == "org.martyrdom.browser.cache"
+            || id == "org.martyrdom.windows.usn"
+            || windows_account_secret_technique(id)
+            || windows_wifi_recovery_technique(id)
+            || windows_credential_recovery_technique(id)
+            || chromium_dpapi_consumer_technique(id)
+            || electron_secret_technique(id)
+            || zoom_native_db_technique(id)
+            || keepass_recovery_technique(id)
         {
             return None;
         }
@@ -3427,9 +4413,15 @@ impl IngestService {
             Some(path) => Some(EvidenceRoot::open(path, RootOptions::default()).ok()?),
             None => None,
         };
-        let mut plan = LightMaterializationPlan { inputs: 0, geometry: HashMap::new() };
+        let mut plan = LightMaterializationPlan {
+            inputs: 0,
+            geometry: HashMap::new(),
+        };
         let mut bytes = 0_u64;
-        for candidate in candidates.iter().take(maximum_inputs.min(LIGHT_EXECUTION_INPUTS)) {
+        for candidate in candidates
+            .iter()
+            .take(maximum_inputs.min(LIGHT_EXECUTION_INPUTS))
+        {
             if !skip_ordinary_companions(id)
                 && (is_registry_hive_candidate(&candidate.relative_path)
                     || is_firefox_login_candidate(id, &candidate.relative_path)
@@ -3440,57 +4432,96 @@ impl IngestService {
             }
             let mut geometry = HashMap::new();
             geometry.insert(format!("primary:{}", candidate.file_id), candidate.size);
-            let mut cost = materialization_prefix_bytes(id).map_or(candidate.size, |limit| candidate.size.min(limit));
+            let mut cost = materialization_prefix_bytes(id)
+                .map_or(candidate.size, |limit| candidate.size.min(limit));
             if let Some(path) = &candidate.content_path {
                 // Full derived copies use the same bounded owned-handle reader
                 // as prefix staging. Larger/unknown materializations are heavy.
-                if materialization_prefix_bytes(id).is_none() && candidate.size > FILE_TYPE_PREFIX_BYTES { return None; }
-                let (_, metadata) = validate_derived_content_path(&self.config.data_dir, source, path).ok()?;
-                if metadata.len() != candidate.size { return None; }
+                if materialization_prefix_bytes(id).is_none()
+                    && candidate.size > FILE_TYPE_PREFIX_BYTES
+                {
+                    return None;
+                }
+                let (_, metadata) =
+                    validate_derived_content_path(&self.config.data_dir, source, path).ok()?;
+                if metadata.len() != candidate.size {
+                    return None;
+                }
             } else if let Some(evidence) = &evidence {
                 let parent = open_staging_parent(evidence, &candidate.relative_path).ok()?;
                 let basename = candidate.relative_path.file_name()?;
                 let primary = open_staging_child(evidence, parent.as_ref(), basename).ok()?;
                 primary.verify_geometry().ok()?;
-                if primary.len() != candidate.size { return None; }
+                if primary.len() != candidate.size {
+                    return None;
+                }
                 if !skip_ordinary_companions(id) {
                     for suffix in ["-wal", "-shm", "-journal"] {
                         let mut name = basename.to_os_string();
                         name.push(suffix);
                         let companion = match open_staging_child(evidence, parent.as_ref(), &name) {
                             Ok(file) => file,
-                            Err(EvidenceError::Io { source, .. }) if source.kind() == std::io::ErrorKind::NotFound => continue,
+                            Err(EvidenceError::Io { source, .. })
+                                if source.kind() == std::io::ErrorKind::NotFound =>
+                            {
+                                continue;
+                            }
                             Err(_) => return None,
                         };
                         companion.verify_geometry().ok()?;
                         cost = cost.checked_add(companion.len())?;
-                        geometry.insert(format!("companion:{}:{}", candidate.file_id, name.to_string_lossy()), companion.len());
+                        geometry.insert(
+                            format!("companion:{}:{}", candidate.file_id, name.to_string_lossy()),
+                            companion.len(),
+                        );
                     }
                 }
             } else if !skip_ordinary_companions(id) {
-                let companions = self.image_content.sqlite_companions(&source.case_id, source, &candidate.file_id).ok()?;
-                if companions.len() > 3 { return None; }
+                let companions = self
+                    .image_content
+                    .sqlite_companions(&source.case_id, source, &candidate.file_id)
+                    .ok()?;
+                if companions.len() > 3 {
+                    return None;
+                }
                 for companion in companions {
                     cost = cost.checked_add(companion.size)?;
-                    geometry.insert(format!("companion:{}:{}", candidate.file_id, companion.file_id), companion.size);
+                    geometry.insert(
+                        format!("companion:{}:{}", candidate.file_id, companion.file_id),
+                        companion.size,
+                    );
                 }
             }
             let next = bytes.checked_add(cost)?;
-            if next > LIGHT_EXECUTION_BYTES { break; }
+            if next > LIGHT_EXECUTION_BYTES {
+                break;
+            }
             bytes = next;
             plan.geometry.extend(geometry);
             plan.inputs += 1;
         }
-        if let Some(evidence) = evidence { evidence.verify_root().ok()?; }
+        if let Some(evidence) = evidence {
+            evidence.verify_root().ok()?;
+        }
         (plan.inputs > 0).then_some(plan)
     }
 
     #[cfg(test)]
     fn stage_technique_inputs(
-        &self, root: &Path, source: &DataSourceRecord, technique: &ScheduledTechnique,
-        candidates: &[TechniqueCandidate], batch_index: usize,
+        &self,
+        root: &Path,
+        source: &DataSourceRecord,
+        technique: &ScheduledTechnique,
+        candidates: &[TechniqueCandidate],
+        batch_index: usize,
     ) -> AppResult<(PathBuf, Vec<StagedInput>, u64)> {
-        let stage = self.stage_technique_inputs_execution(root, source, technique, candidates, batch_index)?;
+        let stage = self.stage_technique_inputs_execution(
+            root,
+            source,
+            technique,
+            candidates,
+            batch_index,
+        )?;
         Ok((stage.stage_root, stage.staged, stage.warnings))
     }
 
@@ -3580,13 +4611,22 @@ impl IngestService {
             self.check_execution_geometry(&format!("primary:{}", candidate.file_id), size)?;
             let materialized_size = prefix_bytes.map_or(size, |limit| size.min(limit));
             let next_bytes = match staged_bytes.checked_add(materialized_size) {
-                Some(value) if value <= byte_limit
-                    && (!self.execution_mode || staged.is_empty() || value <= EXECUTION_QUANTUM_BYTES) => value,
+                Some(value)
+                    if value <= byte_limit
+                        && (!self.execution_mode
+                            || staged.is_empty()
+                            || value <= EXECUTION_QUANTUM_BYTES) =>
+                {
+                    value
+                }
                 _ if self.execution_mode && !staged.is_empty() => {
                     deferred_inputs.extend_from_slice(&candidates[index..]);
                     break;
                 }
-                _ => { warnings += 1; continue; }
+                _ => {
+                    warnings += 1;
+                    continue;
+                }
             };
             self.check_execution_bytes(next_bytes)?;
             let input_directory = stage_root.join(format!("input-{index:06}"));
@@ -3618,7 +4658,11 @@ impl IngestService {
             if let Some(original) = &original {
                 if prefix_bytes.is_some() {
                     copy_staging_evidence_prefix_checked(
-                        &evidence_root, original, candidate.size, materialized_size, &staged_path,
+                        &evidence_root,
+                        original,
+                        candidate.size,
+                        materialized_size,
+                        &staged_path,
                         self.execution_light_limit.is_some(),
                     )?;
                 } else {
@@ -3628,14 +4672,28 @@ impl IngestService {
                 }
             } else if prefix_bytes.is_some() {
                 stage_derived_prefix(
-                    &self.config.data_dir, source,
-                    candidate.content_path.as_deref().expect("derived content path"),
-                    candidate.size, materialized_size, &staged_path,
+                    &self.config.data_dir,
+                    source,
+                    candidate
+                        .content_path
+                        .as_deref()
+                        .expect("derived content path"),
+                    candidate.size,
+                    materialized_size,
+                    &staged_path,
                 )?;
             } else if self.execution_light_limit.is_some() {
-                stage_derived_prefix(&self.config.data_dir, source,
-                    candidate.content_path.as_deref().expect("derived content path"),
-                    candidate.size, candidate.size, &staged_path)?;
+                stage_derived_prefix(
+                    &self.config.data_dir,
+                    source,
+                    candidate
+                        .content_path
+                        .as_deref()
+                        .expect("derived content path"),
+                    candidate.size,
+                    candidate.size,
+                    &staged_path,
+                )?;
             } else {
                 // Derived content has a separate coordinator-owned backing policy.
                 fs::copy(
@@ -3676,13 +4734,21 @@ impl IngestService {
                             continue;
                         }
                     };
-                    let key = format!("companion:{}:{}", candidate.file_id, companion_name.to_string_lossy());
+                    let key = format!(
+                        "companion:{}:{}",
+                        candidate.file_id,
+                        companion_name.to_string_lossy()
+                    );
                     self.check_execution_geometry(&key, companion.len())?;
                     observed_companions.insert(key);
                     let Some(next) = staged_bytes.checked_add(companion.len()) else {
                         return Err(AppError::Unavailable(LIGHT_BUDGET_CHANGED.into()));
                     };
-                    if next > byte_limit || (self.execution_mode && !staged.is_empty() && next > EXECUTION_QUANTUM_BYTES) {
+                    if next > byte_limit
+                        || (self.execution_mode
+                            && !staged.is_empty()
+                            && next > EXECUTION_QUANTUM_BYTES)
+                    {
                         if self.execution_mode && !staged.is_empty() {
                             let _ = fs::remove_dir_all(&input_directory);
                             deferred_inputs.extend_from_slice(&candidates[index..]);
@@ -3705,10 +4771,245 @@ impl IngestService {
 
             let mut input_metadata = base_input_metadata(candidate);
             if prefix_bytes.is_some() {
-                input_metadata.insert("materialization".into(), json!({
-                    "kind": "prefix", "offset": 0, "length": materialized_size,
-                    "logical_size": candidate.size,
-                }));
+                input_metadata.insert(
+                    "materialization".into(),
+                    json!({
+                        "kind": "prefix", "offset": 0, "length": materialized_size,
+                        "logical_size": candidate.size,
+                    }),
+                );
+            }
+            if keepass_recovery_technique(&technique.definition.manifest.id)
+                && candidate.content_path.is_none()
+            {
+                match self.stage_directory_keepass_keyfile(
+                    &evidence_root,
+                    parent.as_ref(),
+                    &candidate.relative_path,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                ) {
+                    Ok(Some((keyfile, name, source_path))) => {
+                        companions.push(keyfile);
+                        let mut source_paths = serde_json::Map::new();
+                        source_paths.insert(name, json!(source_path));
+                        input_metadata.insert(
+                            "companion_source_paths".into(),
+                            serde_json::Value::Object(source_paths),
+                        );
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "KeePass keyfile companion for {} could not be staged: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if chromium_dpapi_consumer_technique(&technique.definition.manifest.id)
+                && technique
+                    .run_config
+                    .analysis_secrets
+                    .keys()
+                    .any(|key| key.starts_with("dpapi"))
+                && matches!(
+                    technique.run_config.chromium_platform.as_str(),
+                    "auto" | "windows"
+                )
+            {
+                if candidate.content_path.is_some() {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "{} is derived evidence and cannot be paired with a Windows Chromium DPAPI context",
+                        candidate.relative_path.display()
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                match self.stage_directory_chromium_dpapi_companions(
+                    &evidence_root,
+                    &candidate.relative_path,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                ) {
+                    Ok((dpapi_companions, source_paths)) => {
+                        companions.extend(dpapi_companions);
+                        input_metadata.insert(
+                            "companion_source_paths".into(),
+                            serde_json::Value::Object(source_paths),
+                        );
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        tracing::warn!(file_id = %candidate.file_id, error = %error, "Chromium DPAPI companions could not be staged");
+                        skipped_reasons.push(format!(
+                            "Chromium DPAPI companions for {} could not be staged: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if zoom_native_db_technique(&technique.definition.manifest.id) {
+                if candidate.content_path.is_some() {
+                    warnings += 1;
+                    skipped_reasons.push("Zoom native recovery requires original Windows profile evidence".into());
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                match self.stage_directory_zoom_native_companions(
+                    &evidence_root,
+                    &candidate.relative_path,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                    technique.run_config.analysis_secrets.keys().any(|key| key.starts_with("dpapi")),
+                    technique.run_config.zoom_decrypt && technique.run_config.analysis_secrets.contains_key("zoomPassphrase"),
+                ) {
+                    Ok((zoom_companions, paths)) => {
+                        companions.extend(zoom_companions);
+                        input_metadata.insert("companion_source_paths".into(), serde_json::Value::Object(paths));
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "Zoom native group for {} could not be staged: {}",
+                            candidate.relative_path.display(), truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if chromium_dpapi_consumer_technique(&technique.definition.manifest.id)
+                && technique
+                    .run_config
+                    .analysis_secrets
+                    .contains_key("linuxKeyringPassword")
+            {
+                match self.stage_directory_linux_keyring_companion(
+                    &evidence_root,
+                    &candidate.relative_path,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                ) {
+                    Ok((keyrings, source_paths)) => {
+                        companions.extend(keyrings);
+                        let paths = input_metadata
+                            .entry("companion_source_paths")
+                            .or_insert_with(|| json!({}));
+                        paths
+                            .as_object_mut()
+                            .expect("companion source paths object")
+                            .extend(source_paths);
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "Chromium Linux keyring companion for {} could not be staged: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if windows_wifi_recovery_technique(&technique.definition.manifest.id) {
+                if candidate.content_path.is_some() {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "{} is derived evidence and cannot be paired with an exact Windows Wi-Fi DPAPI context",
+                        candidate.relative_path.display()
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                match self.stage_directory_windows_wifi_companion(
+                    &evidence_root,
+                    &candidate.relative_path,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                ) {
+                    Ok((masterkey, name, source_path)) => {
+                        companions.push(masterkey);
+                        let mut source_paths = serde_json::Map::new();
+                        source_paths.insert(name, json!(source_path));
+                        input_metadata.insert(
+                            "companion_source_paths".into(),
+                            serde_json::Value::Object(source_paths),
+                        );
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        tracing::warn!(file_id = %candidate.file_id, error = %error, "Windows Wi-Fi DPAPI companion could not be staged");
+                        skipped_reasons.push(format!(
+                            "Windows Wi-Fi DPAPI companion for {} could not be staged: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if windows_credential_recovery_technique(&technique.definition.manifest.id) {
+                if candidate.content_path.is_some() {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "{} is derived evidence and cannot be paired with an exact Windows Credential Manager DPAPI context",
+                        candidate.relative_path.display()
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                match self.stage_directory_windows_credential_companion(
+                    &evidence_root,
+                    &candidate.relative_path,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                ) {
+                    Ok((credential_companions, source_paths)) => {
+                        companions.extend(credential_companions);
+                        input_metadata.insert(
+                            "companion_source_paths".into(),
+                            serde_json::Value::Object(source_paths),
+                        );
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        tracing::warn!(file_id = %candidate.file_id, error = %error, "Credential Manager DPAPI companion could not be staged");
+                        skipped_reasons.push(format!(
+                            "Credential Manager DPAPI companion for {} could not be staged: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
             }
             if electron_secret_technique(&technique.definition.manifest.id) {
                 if candidate.content_path.is_some() {
@@ -3727,6 +5028,15 @@ impl IngestService {
                     &input_directory,
                     &mut staged_bytes,
                     byte_limit,
+                    technique
+                        .run_config
+                        .analysis_secrets
+                        .keys()
+                        .any(|key| key.starts_with("dpapi"))
+                        && matches!(
+                            technique.run_config.electron_platform.as_str(),
+                            "auto" | "windows"
+                        ),
                 ) {
                     Ok((profile_companions, source_paths, profile_path, app)) => {
                         companions.extend(profile_companions);
@@ -3736,6 +5046,38 @@ impl IngestService {
                         );
                         input_metadata.insert("profile_path".into(), json!(profile_path));
                         input_metadata.insert("electron_app".into(), json!(app));
+                        if technique
+                            .run_config
+                            .analysis_secrets
+                            .contains_key("linuxKeyringPassword")
+                        {
+                            match self.stage_directory_linux_keyring_companion(
+                                &evidence_root,
+                                &candidate.relative_path,
+                                &input_directory,
+                                &mut staged_bytes,
+                                byte_limit,
+                            ) {
+                                Ok((keyrings, source_paths)) => {
+                                    companions.extend(keyrings);
+                                    input_metadata
+                                        .get_mut("companion_source_paths")
+                                        .and_then(serde_json::Value::as_object_mut)
+                                        .expect("Electron companion source paths object")
+                                        .extend(source_paths);
+                                }
+                                Err(error) => {
+                                    warnings += 1;
+                                    skipped_reasons.push(format!(
+                                        "Electron Linux keyring companion for {} could not be staged: {}",
+                                        candidate.relative_path.display(), truncate(&error.to_string(), 240)
+                                    ));
+                                    staged_bytes = candidate_start_bytes;
+                                    let _ = fs::remove_dir_all(&input_directory);
+                                    continue;
+                                }
+                            }
+                        }
                     }
                     Err(error) => {
                         warnings += 1;
@@ -3917,7 +5259,682 @@ impl IngestService {
         evidence_root
             .verify_root()
             .map_err(map_staging_evidence_error)?;
-        Ok(ImageStageOutcome { stage_root, staged, warnings, skipped_reasons, deferred_inputs })
+        Ok(ImageStageOutcome {
+            stage_root,
+            staged,
+            warnings,
+            skipped_reasons,
+            deferred_inputs,
+        })
+    }
+
+    fn stage_directory_keepass_keyfile(
+        &self,
+        root: &EvidenceRoot,
+        parent: Option<&EvidenceDirectory>,
+        primary: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<Option<(PathBuf, String, String)>> {
+        let primary_name = primary
+            .file_name()
+            .and_then(|value| value.to_str())
+            .ok_or_else(|| AppError::Conflict("KeePass database has no UTF-8 basename".into()))?;
+        let wanted = keepass_keyfile_names(primary_name)?;
+        let mut matches = staging_entries(root, parent)?
+            .into_iter()
+            .filter(|entry| {
+                let name = entry.name().to_string_lossy();
+                wanted
+                    .iter()
+                    .any(|candidate| name.eq_ignore_ascii_case(candidate))
+            })
+            .map(|entry| entry.name().to_os_string())
+            .collect::<Vec<_>>();
+        if matches.len() > 1 {
+            return Err(AppError::Conflict(
+                "KeePass database has ambiguous same-directory keyfiles".into(),
+            ));
+        }
+        let Some(name) = matches.pop() else {
+            return Ok(None);
+        };
+        let keyfile =
+            open_staging_child(root, parent, &name).map_err(map_staging_evidence_error)?;
+        if keyfile.len() > KEEPASS_KEYFILE_MAX_BYTES {
+            return Err(AppError::PayloadTooLarge(format!(
+                "KeePass keyfile exceeds the {KEEPASS_KEYFILE_MAX_BYTES}-byte limit"
+            )));
+        }
+        let key = format!("keepass-keyfile:{}", evidence_path(primary));
+        self.check_execution_geometry(&key, keyfile.len())?;
+        let next = staged_bytes
+            .checked_add(keyfile.len())
+            .ok_or_else(|| AppError::Unavailable(LIGHT_BUDGET_CHANGED.into()))?;
+        if next > byte_limit {
+            return Err(AppError::PayloadTooLarge(format!(
+                "KeePass database and keyfile exceed the {byte_limit}-byte staging limit"
+            )));
+        }
+        self.check_execution_bytes(next)?;
+        let target = input_directory.join(&name);
+        self.verify_execution_file_geometry(&keyfile)?;
+        copy_staging_evidence(root, &keyfile, &target)?;
+        self.verify_execution_file_geometry(&keyfile)?;
+        set_read_only(&target)?;
+        *staged_bytes = next;
+        let name = name
+            .into_string()
+            .map_err(|_| AppError::Conflict("KeePass keyfile basename is not UTF-8".into()))?;
+        let source_path = primary
+            .parent()
+            .unwrap_or_else(|| Path::new(""))
+            .join(&name);
+        Ok(Some((target, name, evidence_path(&source_path))))
+    }
+
+    fn stage_directory_zoom_native_companions(
+        &self,
+        root: &EvidenceRoot,
+        primary: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+        include_masterkey: bool,
+        allow_missing_ini: bool,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        let (user, data_dir) = zoom_native_source_context(primary)?;
+        let parent = open_evidence_relative_dir(root, &data_dir)?;
+        let ini = unique_evidence_file(root, parent.as_ref(), "Zoom.us.ini", !allow_missing_ini)?;
+        let mut selected = Vec::new();
+        let guid = if let Some((ini_name, ini)) = ini {
+            if ini.len() > 1024 * 1024 {
+                return Err(AppError::PayloadTooLarge("Zoom.us.ini exceeds the 1 MiB staging limit".into()));
+            }
+            let ini_bytes = ini.read_at(0, ini.len() as usize).map_err(map_staging_evidence_error)?;
+            let guid = zoom_native_envelope_guid(&ini_bytes)?;
+            selected.push(("Zoom.us.ini".to_owned(), data_dir.join(ini_name), ini));
+            Some(guid)
+        } else { None };
+        if include_masterkey {
+            let guid = guid.as_ref().ok_or_else(|| AppError::Conflict("Zoom DPAPI recovery requires its same-user INI".into()))?;
+            let protect = PathBuf::from(format!("Users/{user}/AppData/Roaming/Microsoft/Protect"));
+            let protect_dir = open_evidence_relative_dir(root, &protect)?.ok_or_else(|| {
+                AppError::Conflict("Zoom same-user Protect directory is unavailable".into())
+            })?;
+            let mut matches = Vec::new();
+            for sid_entry in staging_entries(root, Some(&protect_dir))? {
+                let sid = sid_entry.name().to_string_lossy().into_owned();
+                if !zoom_native_sid(&sid) { continue; }
+                let sid_dir = protect_dir.open_dir(sid_entry.name()).map_err(map_staging_evidence_error)?;
+                if let Some((name, key)) = unique_evidence_file(root, Some(&sid_dir), &guid, false)? {
+                    matches.push((name.to_string_lossy().into_owned(), protect.join(sid).join(name), key));
+                }
+            }
+            if matches.len() != 1 {
+                return Err(AppError::Conflict("Zoom requires exactly one same-user referenced DPAPI master key".into()));
+            }
+            let (name, path, key) = matches.pop().expect("unique Zoom masterkey");
+            if key.len() > 1024 * 1024 {
+                return Err(AppError::PayloadTooLarge("Zoom DPAPI master key exceeds the 1 MiB limit".into()));
+            }
+            selected.push((name, path, key));
+        }
+        let primary_parent = open_staging_parent(root, primary)?;
+        let basename = primary.file_name().and_then(|name| name.to_str())
+            .ok_or_else(|| AppError::Conflict("Zoom database name is unavailable".into()))?;
+        let wal = unique_evidence_file(root, primary_parent.as_ref(), &format!("{basename}-wal"), false)?;
+        let shm = unique_evidence_file(root, primary_parent.as_ref(), &format!("{basename}-shm"), false)?;
+        if shm.is_some() && wal.is_none() {
+            return Err(AppError::Conflict("Zoom database SHM without its matching WAL".into()));
+        }
+        if unique_evidence_file(root, primary_parent.as_ref(), &format!("{basename}-journal"), false)?.is_some() {
+            return Err(AppError::Conflict("Zoom rollback-journal database cannot be staged as a consistent snapshot".into()));
+        }
+        for (name, file) in [wal, shm].into_iter().flatten() {
+            selected.push((name.to_string_lossy().into_owned(), data_dir.join(&name), file));
+        }
+        let total = selected.iter().try_fold(*staged_bytes, |sum, (_, _, file)| sum.checked_add(file.len()))
+            .ok_or_else(|| AppError::BadRequest("Zoom staging byte total overflowed".into()))?;
+        if total > byte_limit {
+            return Err(AppError::Unavailable("Zoom database group exceeds the staging byte limit".into()));
+        }
+        self.check_execution_bytes(total)?;
+        let mut companions = Vec::new();
+        let mut paths = serde_json::Map::new();
+        let mut names = HashSet::new();
+        for (name, source_path, file) in selected {
+            if !names.insert(name.to_ascii_lowercase()) {
+                return Err(AppError::Conflict("Zoom companion basenames are ambiguous".into()));
+            }
+            let target = input_directory.join(&name);
+            self.verify_execution_file_geometry(&file)?;
+            copy_staging_evidence(root, &file, &target)?;
+            self.verify_execution_file_geometry(&file)?;
+            set_read_only(&target)?;
+            paths.insert(name, json!(evidence_path(&source_path)));
+            companions.push(target);
+        }
+        *staged_bytes = total;
+        Ok((companions, paths))
+    }
+
+    fn stage_directory_chromium_dpapi_companions(
+        &self,
+        root: &EvidenceRoot,
+        primary: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        let source = primary.to_string_lossy().replace('\\', "/");
+        let lower = source.to_ascii_lowercase();
+        let user_name = windows_profile_user(primary)?;
+        let user_data_index = lower.rfind("/user data/").ok_or_else(|| {
+            AppError::Conflict(
+                "Windows Chromium input is outside a supported User Data tree".into(),
+            )
+        })?;
+        let user_data = PathBuf::from(&source[..user_data_index + "/user data".len()]);
+        let user_data_dir = open_evidence_relative_dir(root, &user_data)?;
+        let (local_state_name, local_state) =
+            unique_evidence_file(root, user_data_dir.as_ref(), "Local State", true)?
+                .expect("required Chromium Local State");
+        if local_state.len() > 1024 * 1024 {
+            return Err(AppError::PayloadTooLarge(
+                "Chromium Local State exceeds the 1 MiB DPAPI staging limit".into(),
+            ));
+        }
+        let local_bytes = local_state
+            .read_at(0, local_state.len() as usize)
+            .map_err(map_staging_evidence_error)?;
+        let document: serde_json::Value = serde_json::from_slice(&local_bytes)
+            .map_err(|_| AppError::Conflict("Chromium Local State is not valid JSON".into()))?;
+        let encoded = document
+            .pointer("/os_crypt/encrypted_key")
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| value.len() <= 256 * 1024)
+            .ok_or_else(|| {
+                AppError::Conflict("Chromium Local State has no bounded encrypted_key".into())
+            })?;
+        use base64::Engine as _;
+        let decoded = base64::engine::general_purpose::STANDARD
+            .decode(encoded)
+            .map_err(|_| {
+                AppError::Conflict("Chromium Local State encrypted_key is not base64".into())
+            })?;
+        let blob = decoded.strip_prefix(b"DPAPI").ok_or_else(|| {
+            AppError::Conflict("Chromium Local State key is not a classic DPAPI envelope".into())
+        })?;
+        let metadata = parse_classic_dpapi_blob_metadata(blob).map_err(|_| {
+            AppError::Conflict("Chromium Local State DPAPI envelope is invalid".into())
+        })?;
+
+        let protect = PathBuf::from(format!(
+            "Users/{user_name}/AppData/Roaming/Microsoft/Protect"
+        ));
+        let protect_dir = open_evidence_relative_dir(root, &protect)?.ok_or_else(|| {
+            AppError::Conflict("Chromium user Protect directory is unavailable".into())
+        })?;
+        let mut matches = Vec::new();
+        for sid_entry in staging_entries(root, Some(&protect_dir))? {
+            let sid_name = sid_entry.name().to_string_lossy().into_owned();
+            if !sid_name.starts_with("S-") {
+                continue;
+            }
+            let sid_dir = protect_dir
+                .open_dir(sid_entry.name())
+                .map_err(map_staging_evidence_error)?;
+            if let Some((name, file)) =
+                unique_evidence_file(root, Some(&sid_dir), &metadata.masterkey_guid, false)?
+            {
+                matches.push((sid_name, name, file));
+            }
+        }
+        if matches.len() != 1 {
+            return Err(AppError::Conflict(
+                "Chromium Local State requires exactly one same-user referenced DPAPI master key"
+                    .into(),
+            ));
+        }
+        let (sid, master_name, masterkey) = matches.pop().unwrap();
+        let total = staged_bytes
+            .checked_add(local_state.len())
+            .and_then(|value| value.checked_add(masterkey.len()))
+            .ok_or_else(|| {
+                AppError::BadRequest("Chromium DPAPI staging byte total overflowed".into())
+            })?;
+        if total > byte_limit {
+            return Err(AppError::Unavailable(format!(
+                "Chromium DPAPI group exceeds the {byte_limit}-byte staging limit"
+            )));
+        }
+        self.check_execution_bytes(total)?;
+        let local_target = input_directory.join("Local State");
+        copy_staging_evidence(root, &local_state, &local_target)?;
+        set_read_only(&local_target)?;
+        let master_target = input_directory.join(&master_name);
+        copy_staging_evidence(root, &masterkey, &master_target)?;
+        set_read_only(&master_target)?;
+        let mut source_paths = serde_json::Map::new();
+        source_paths.insert(
+            "Local State".into(),
+            json!(
+                user_data
+                    .join(local_state_name)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            ),
+        );
+        source_paths.insert(
+            master_name.to_string_lossy().into_owned(),
+            json!(
+                protect
+                    .join(&sid)
+                    .join(&master_name)
+                    .to_string_lossy()
+                    .replace('\\', "/")
+            ),
+        );
+        *staged_bytes = total;
+        Ok((vec![local_target, master_target], source_paths))
+    }
+
+    fn stage_directory_linux_keyring_companion(
+        &self,
+        root: &EvidenceRoot,
+        primary: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        let keyring_roots = linux_keyring_roots_for_profile(primary)?;
+        let mut wallets = Vec::new();
+        let mut salts = Vec::new();
+        for keyring_root in keyring_roots {
+            let absolute = root.path().join(&keyring_root);
+            match fs::symlink_metadata(&absolute) {
+                Ok(_) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            }
+            let keyring_dir =
+                open_evidence_relative_dir(root, &keyring_root)?.ok_or_else(|| {
+                    AppError::Conflict("same-user Linux keyring directory is unavailable".into())
+                })?;
+            let mut folded = HashSet::new();
+            for entry in staging_entries(root, Some(&keyring_dir))? {
+                let name = entry.name().to_os_string();
+                let lower = name.to_string_lossy().to_ascii_lowercase();
+                if !folded.insert(lower.clone()) {
+                    return Err(AppError::Conflict(
+                        "Linux keyring directory contains case-colliding members".into(),
+                    ));
+                }
+                if lower.ends_with(".keyring")
+                    && keyring_root.ends_with(Path::new(".local/share/keyrings"))
+                {
+                    wallets.push((keyring_root.clone(), name));
+                } else if lower.ends_with(".kwl")
+                    && !keyring_root.ends_with(Path::new(".local/share/keyrings"))
+                {
+                    wallets.push((keyring_root.clone(), name));
+                } else if lower.ends_with(".salt")
+                    && !keyring_root.ends_with(Path::new(".local/share/keyrings"))
+                {
+                    salts.push((keyring_root.clone(), name));
+                }
+            }
+        }
+        if wallets.len() != 1 {
+            return Err(AppError::Conflict(
+                "Linux keyring recovery requires exactly one same-user *.keyring or *.kwl file"
+                    .into(),
+            ));
+        }
+        let (wallet_root, wallet_name) = wallets.pop().expect("one Linux keyring wallet");
+        let is_kwallet = wallet_name
+            .to_string_lossy()
+            .to_ascii_lowercase()
+            .ends_with(".kwl");
+        let wallet_stem = Path::new(&wallet_name)
+            .file_stem()
+            .and_then(|value| value.to_str())
+            .ok_or_else(|| AppError::Conflict("Linux keyring basename is not UTF-8".into()))?
+            .to_owned();
+        let mut selected = vec![(wallet_root.clone(), wallet_name)];
+        if is_kwallet {
+            let mut matching = salts
+                .into_iter()
+                .filter(|(root_path, name)| {
+                    root_path == &wallet_root
+                        && Path::new(name).file_stem().and_then(|value| value.to_str())
+                            == Some(wallet_stem.as_str())
+                })
+                .collect::<Vec<_>>();
+            if matching.len() > 1 {
+                return Err(AppError::Conflict(
+                    "KWallet has ambiguous matching salt companions".into(),
+                ));
+            }
+            if let Some(salt) = matching.pop() {
+                selected.push(salt);
+            }
+        }
+        let mut total = *staged_bytes;
+        let mut staged = Vec::new();
+        let mut source_paths = serde_json::Map::new();
+        for (relative_root, name) in selected {
+            let directory = open_evidence_relative_dir(root, &relative_root)?.ok_or_else(|| {
+                AppError::Conflict("same-user Linux keyring directory is unavailable".into())
+            })?;
+            let file = open_staging_child(root, Some(&directory), &name)
+                .map_err(map_staging_evidence_error)?;
+            let lower = name.to_string_lossy().to_ascii_lowercase();
+            if lower.ends_with(".salt") && file.len() != 56 {
+                return Err(AppError::Conflict(
+                    "KWallet PBKDF2 salt must be exactly 56 bytes".into(),
+                ));
+            }
+            if !lower.ends_with(".salt") && file.len() > 32 * 1024 * 1024 {
+                return Err(AppError::PayloadTooLarge(
+                    "Linux keyring wallet exceeds 32 MiB".into(),
+                ));
+            }
+            total = total.checked_add(file.len()).ok_or_else(|| {
+                AppError::BadRequest("Linux keyring staging byte total overflowed".into())
+            })?;
+            if total > byte_limit {
+                return Err(AppError::Unavailable(format!(
+                    "Linux keyring group exceeds the {byte_limit}-byte staging limit"
+                )));
+            }
+            self.check_execution_bytes(total)?;
+            let target = input_directory.join(&name);
+            let folded_name = name.to_string_lossy().to_ascii_lowercase();
+            if fs::read_dir(input_directory)?.any(|entry| {
+                entry.is_ok_and(|entry| {
+                    entry.file_name().to_string_lossy().to_ascii_lowercase() == folded_name
+                })
+            }) {
+                return Err(AppError::Conflict(
+                    "Linux keyring basename collides with another staged companion".into(),
+                ));
+            }
+            copy_staging_evidence(root, &file, &target)?;
+            set_read_only(&target)?;
+            let name = name.to_string_lossy().into_owned();
+            source_paths.insert(
+                name.clone(),
+                json!(format!(
+                    "/{}",
+                    relative_root
+                        .join(&name)
+                        .to_string_lossy()
+                        .replace('\\', "/")
+                        .trim_start_matches('/')
+                )),
+            );
+            staged.push(target);
+        }
+        *staged_bytes = total;
+        Ok((staged, source_paths))
+    }
+
+    fn stage_directory_windows_wifi_companion(
+        &self,
+        root: &EvidenceRoot,
+        primary: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<(PathBuf, String, String)> {
+        let (profile_parent_components, profile_name) = windows_wifi_profile_context(primary)?;
+        let (profile_parent, _) = open_unique_evidence_directory_path(
+            root,
+            &profile_parent_components,
+            "Windows Wi-Fi profile",
+        )?;
+        let (_, profile) = unique_evidence_file(root, Some(&profile_parent), profile_name, true)?
+            .expect("required Windows Wi-Fi profile");
+        if profile.len() > 1024 * 1024 {
+            return Err(AppError::PayloadTooLarge(
+                "Windows Wi-Fi profile exceeds the 1 MiB recovery limit".into(),
+            ));
+        }
+        self.verify_execution_file_geometry(&profile)?;
+        let bytes = profile
+            .read_at(0, profile.len() as usize)
+            .map_err(map_staging_evidence_error)?;
+        self.verify_execution_file_geometry(&profile)?;
+        let guid = windows_wifi_profile_masterkey_guid(&bytes)?;
+
+        let master_components = [
+            "Windows",
+            "System32",
+            "Microsoft",
+            "Protect",
+            "S-1-5-18",
+            "User",
+        ];
+        let (master_parent, actual_master_parent) = open_unique_evidence_directory_path(
+            root,
+            &master_components,
+            "Windows Wi-Fi LocalSystem Protect",
+        )?;
+        let (master_name, masterkey) =
+            unique_evidence_file(root, Some(&master_parent), &guid, true)?
+                .expect("required Windows Wi-Fi DPAPI master key");
+        if masterkey.len() > 1024 * 1024 {
+            return Err(AppError::PayloadTooLarge(
+                "Windows Wi-Fi DPAPI master key exceeds the 1 MiB recovery limit".into(),
+            ));
+        }
+        let source_path = actual_master_parent
+            .join(&master_name)
+            .to_string_lossy()
+            .replace('\\', "/");
+        self.check_execution_geometry(
+            &format!("windows-wifi-masterkey:{source_path}"),
+            masterkey.len(),
+        )?;
+        let total = staged_bytes.checked_add(masterkey.len()).ok_or_else(|| {
+            AppError::BadRequest("Windows Wi-Fi staging byte total overflowed".into())
+        })?;
+        if total > byte_limit {
+            return Err(AppError::Unavailable(format!(
+                "Windows Wi-Fi DPAPI group exceeds the {byte_limit}-byte staging limit"
+            )));
+        }
+        self.check_execution_bytes(total)?;
+        let target = input_directory.join(&master_name);
+        self.verify_execution_file_geometry(&masterkey)?;
+        copy_staging_evidence(root, &masterkey, &target)?;
+        self.verify_execution_file_geometry(&masterkey)?;
+        set_read_only(&target)?;
+        *staged_bytes = total;
+        Ok((
+            target,
+            master_name.to_string_lossy().into_owned(),
+            source_path,
+        ))
+    }
+
+    fn stage_directory_windows_credential_companion(
+        &self,
+        root: &EvidenceRoot,
+        primary: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        let context = windows_credential_staging_context(primary)?;
+        let parent = open_staging_parent(root, primary)?;
+        let basename = primary
+            .file_name()
+            .and_then(|value| value.to_str())
+            .ok_or_else(|| {
+                AppError::BadRequest("Credential Manager input has no UTF-8 basename".into())
+            })?;
+        let (_, credential_file) = unique_evidence_file(root, parent.as_ref(), basename, true)?
+            .expect("required Credential Manager primary");
+        if credential_file.len() > 16 * 1024 * 1024 {
+            return Err(AppError::PayloadTooLarge(
+                "Credential Manager file exceeds the 16 MiB recovery limit".into(),
+            ));
+        }
+        let credential_bytes = credential_file
+            .read_at(0, credential_file.len() as usize)
+            .map_err(map_staging_evidence_error)?;
+        let blob = if context.vault_directory.is_some() {
+            parse_vault_policy_file(&credential_bytes).map_err(|_| {
+                AppError::Conflict(
+                    "Windows Vault Policy.vpol is not supported or is malformed".into(),
+                )
+            })?
+        } else {
+            parse_credential_file(&credential_bytes).map_err(|_| {
+                AppError::Conflict(
+                    "Credential Manager file is not a supported DPAPI credential".into(),
+                )
+            })?
+        };
+        let metadata = parse_classic_dpapi_blob_metadata(&blob).map_err(|_| {
+            AppError::Conflict("Credential Manager file contains an invalid DPAPI envelope".into())
+        })?;
+
+        let protect_dir =
+            open_evidence_relative_dir(root, &context.protect_root)?.ok_or_else(|| {
+                AppError::Conflict("Credential Manager Protect directory is unavailable".into())
+            })?;
+        let mut matches = Vec::new();
+        if let Some(sid) = context.fixed_sid.as_deref() {
+            let sid_dir = protect_dir
+                .open_dir(std::ffi::OsStr::new(sid))
+                .map_err(map_staging_evidence_error)?;
+            if let Some((name, file)) =
+                unique_evidence_file(root, Some(&sid_dir), &metadata.masterkey_guid, false)?
+            {
+                matches.push((sid.to_owned(), name, file));
+            }
+            if let Some((_, user_dir)) = unique_evidence_dir(root, Some(&sid_dir), "User", false)? {
+                if let Some((name, file)) =
+                    unique_evidence_file(root, Some(&user_dir), &metadata.masterkey_guid, false)?
+                {
+                    matches.push((format!("{sid}/User"), name, file));
+                }
+            }
+        } else {
+            for sid_entry in staging_entries(root, Some(&protect_dir))? {
+                let sid = sid_entry.name().to_string_lossy().into_owned();
+                if !sid.starts_with("S-") {
+                    continue;
+                }
+                let sid_dir = protect_dir
+                    .open_dir(sid_entry.name())
+                    .map_err(map_staging_evidence_error)?;
+                if let Some((name, file)) =
+                    unique_evidence_file(root, Some(&sid_dir), &metadata.masterkey_guid, false)?
+                {
+                    matches.push((sid, name, file));
+                }
+            }
+        }
+        if matches.len() != 1 {
+            return Err(AppError::Conflict(
+                "Credential Manager input requires exactly one same-principal referenced DPAPI master key".into(),
+            ));
+        }
+        let (sid, name, masterkey) = matches.pop().unwrap();
+        let total = staged_bytes.checked_add(masterkey.len()).ok_or_else(|| {
+            AppError::BadRequest("Credential Manager staging byte total overflowed".into())
+        })?;
+        if total > byte_limit {
+            return Err(AppError::Unavailable(format!(
+                "Credential Manager DPAPI group exceeds the {byte_limit}-byte staging limit"
+            )));
+        }
+        self.check_execution_bytes(total)?;
+        let target = input_directory.join(&name);
+        copy_staging_evidence(root, &masterkey, &target)?;
+        set_read_only(&target)?;
+        let source = context
+            .protect_root
+            .join(&sid)
+            .join(&name)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let mut source_paths = serde_json::Map::new();
+        source_paths.insert(name.to_string_lossy().into_owned(), json!(source));
+        let mut staged = vec![target];
+        let mut final_total = total;
+        if let Some(vault_directory) = context.vault_directory {
+            let vault_dir =
+                open_evidence_relative_dir(root, &vault_directory)?.ok_or_else(|| {
+                    AppError::Conflict("Windows Vault directory is unavailable".into())
+                })?;
+            let mut records = staging_entries(root, Some(&vault_dir))?
+                .into_iter()
+                .filter_map(|entry| {
+                    let name = entry.name().to_string_lossy().into_owned();
+                    let (stem, extension) = name.rsplit_once('.')?;
+                    (extension.eq_ignore_ascii_case("vcrd") && normalize_guid_component(stem))
+                        .then(|| entry.name().to_os_string())
+                })
+                .collect::<Vec<_>>();
+            records.sort_by_key(|name| name.to_string_lossy().to_ascii_lowercase());
+            if records.is_empty() {
+                return Err(AppError::Conflict(
+                    "Windows Vault Policy.vpol has no same-directory GUID-named .vcrd records"
+                        .into(),
+                ));
+            }
+            if records.len() > 1024 {
+                return Err(AppError::PayloadTooLarge(
+                    "Windows Vault has more than 1024 GUID-named records".into(),
+                ));
+            }
+            let mut record_names = HashSet::new();
+            for record_name in records {
+                if !record_names.insert(record_name.to_string_lossy().to_ascii_lowercase()) {
+                    return Err(AppError::Conflict(
+                        "Windows Vault has case-colliding GUID record names".into(),
+                    ));
+                }
+                let record = open_staging_child(root, Some(&vault_dir), &record_name)
+                    .map_err(map_staging_evidence_error)?;
+                if record.len() > 16 * 1024 * 1024 {
+                    return Err(AppError::PayloadTooLarge(
+                        "Windows Vault record exceeds 16 MiB".into(),
+                    ));
+                }
+                final_total = final_total.checked_add(record.len()).ok_or_else(|| {
+                    AppError::BadRequest("Windows Vault staging byte total overflowed".into())
+                })?;
+                if final_total > byte_limit {
+                    return Err(AppError::Unavailable(format!(
+                        "Windows Vault group exceeds the {byte_limit}-byte staging limit"
+                    )));
+                }
+                let record_target = input_directory.join(&record_name);
+                copy_staging_evidence(root, &record, &record_target)?;
+                set_read_only(&record_target)?;
+                source_paths.insert(
+                    record_name.to_string_lossy().into_owned(),
+                    json!(
+                        vault_directory
+                            .join(&record_name)
+                            .to_string_lossy()
+                            .replace('\\', "/")
+                    ),
+                );
+                staged.push(record_target);
+            }
+        }
+        self.check_execution_bytes(final_total)?;
+        *staged_bytes = final_total;
+        Ok((staged, source_paths))
     }
 
     fn stage_directory_electron_profile_companions(
@@ -3927,6 +5944,7 @@ impl IngestService {
         input_directory: &Path,
         staged_bytes: &mut u64,
         byte_limit: u64,
+        include_dpapi_masterkey: bool,
     ) -> AppResult<(
         Vec<PathBuf>,
         serde_json::Map<String, serde_json::Value>,
@@ -3947,11 +5965,81 @@ impl IngestService {
                 "Electron Local State exceeds the 1 MiB staging limit".into(),
             ));
         }
-        let mut selected = vec![(
-            "Local State".to_owned(),
-            spec.profile_root.join(local_state_name),
-            local_state,
-        )];
+        let local_state_source = spec.profile_root.join(&local_state_name);
+        let local_state_bytes = if include_dpapi_masterkey {
+            if local_state.len() > 1024 * 1024 {
+                return Err(AppError::PayloadTooLarge(
+                    "Electron Local State exceeds the 1 MiB DPAPI staging limit".into(),
+                ));
+            }
+            Some(
+                local_state
+                    .read_at(0, local_state.len() as usize)
+                    .map_err(map_staging_evidence_error)?,
+            )
+        } else {
+            None
+        };
+        let mut selected = vec![("Local State".to_owned(), local_state_source, local_state)];
+
+        if let Some(local_bytes) = local_state_bytes {
+            let document: serde_json::Value = serde_json::from_slice(&local_bytes)
+                .map_err(|_| AppError::Conflict("Electron Local State is not valid JSON".into()))?;
+            let encoded = document
+                .pointer("/os_crypt/encrypted_key")
+                .and_then(serde_json::Value::as_str)
+                .filter(|value| value.len() <= 256 * 1024)
+                .ok_or_else(|| {
+                    AppError::Conflict("Electron Local State has no bounded encrypted_key".into())
+                })?;
+            use base64::Engine as _;
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .map_err(|_| {
+                    AppError::Conflict("Electron Local State encrypted_key is not base64".into())
+                })?;
+            let blob = decoded.strip_prefix(b"DPAPI").ok_or_else(|| {
+                AppError::Conflict(
+                    "Electron Local State key is not a classic DPAPI envelope".into(),
+                )
+            })?;
+            let metadata = parse_classic_dpapi_blob_metadata(blob).map_err(|_| {
+                AppError::Conflict("Electron Local State DPAPI envelope is invalid".into())
+            })?;
+            let user_name = windows_profile_user(&spec.profile_root)?;
+            let protect = PathBuf::from(format!(
+                "Users/{user_name}/AppData/Roaming/Microsoft/Protect"
+            ));
+            let protect_dir = open_evidence_relative_dir(root, &protect)?.ok_or_else(|| {
+                AppError::Conflict("Electron user Protect directory is unavailable".into())
+            })?;
+            let mut matches = Vec::new();
+            for sid_entry in staging_entries(root, Some(&protect_dir))? {
+                let sid_name = sid_entry.name().to_string_lossy().into_owned();
+                if !sid_name.starts_with("S-") {
+                    continue;
+                }
+                let sid_dir = protect_dir
+                    .open_dir(sid_entry.name())
+                    .map_err(map_staging_evidence_error)?;
+                if let Some((name, file)) =
+                    unique_evidence_file(root, Some(&sid_dir), &metadata.masterkey_guid, false)?
+                {
+                    matches.push((sid_name, name, file));
+                }
+            }
+            if matches.len() != 1 {
+                return Err(AppError::Conflict(
+                    "Electron Local State requires exactly one same-user referenced DPAPI master key".into(),
+                ));
+            }
+            let (sid, name, file) = matches.pop().unwrap();
+            selected.push((
+                name.to_string_lossy().into_owned(),
+                protect.join(sid).join(&name),
+                file,
+            ));
+        }
 
         match spec.kind {
             ElectronInputKind::Cookies | ElectronInputKind::Logins => {
@@ -3960,9 +6048,7 @@ impl IngestService {
                     .file_name()
                     .and_then(|name| name.to_str())
                     .ok_or_else(|| {
-                        AppError::BadRequest(
-                            "Electron SQLite primary has no UTF-8 basename".into(),
-                        )
+                        AppError::BadRequest("Electron SQLite primary has no UTF-8 basename".into())
                     })?;
                 let wal_name = format!("{basename}-wal");
                 let shm_name = format!("{basename}-shm");
@@ -4018,10 +6104,9 @@ impl IngestService {
                             "Electron LevelDB group is missing its exact CURRENT file".into(),
                         )
                     })?;
-                if !current_name
-                    .to_string_lossy()
-                    .eq_ignore_ascii_case(&primary.file_name().unwrap_or_default().to_string_lossy())
-                {
+                if !current_name.to_string_lossy().eq_ignore_ascii_case(
+                    &primary.file_name().unwrap_or_default().to_string_lossy(),
+                ) {
                     return Err(AppError::Conflict(
                         "Electron LevelDB CURRENT identity did not match the selected primary"
                             .into(),
@@ -4055,8 +6140,7 @@ impl IngestService {
                     .and_then(|mut matches| matches.pop())
                     .ok_or_else(|| {
                         AppError::Conflict(
-                            "Electron LevelDB CURRENT manifest is missing from the profile"
-                                .into(),
+                            "Electron LevelDB CURRENT manifest is missing from the profile".into(),
                         )
                     })?;
                 let manifest_file =
@@ -4118,24 +6202,12 @@ impl IngestService {
                     ));
                 }
                 let sql_source = spec.profile_root.join(&sql_name);
-                selected.push((
-                    "db.sqlite".into(),
-                    sql_source.join(&db_name),
-                    db,
-                ));
+                selected.push(("db.sqlite".into(), sql_source.join(&db_name), db));
                 if let Some((name, file)) = wal {
-                    selected.push((
-                        "db.sqlite-wal".into(),
-                        sql_source.join(name),
-                        file,
-                    ));
+                    selected.push(("db.sqlite-wal".into(), sql_source.join(name), file));
                 }
                 if let Some((name, file)) = shm {
-                    selected.push((
-                        "db.sqlite-shm".into(),
-                        sql_source.join(name),
-                        file,
-                    ));
+                    selected.push(("db.sqlite-shm".into(), sql_source.join(name), file));
                 }
             }
         }
@@ -4294,13 +6366,11 @@ impl IngestService {
         let mut selected = Vec::with_capacity(selected_names.len());
         for name in selected_names {
             let safe_name = safe_basename(Path::new(&name))?;
-            let file = open_staging_child(root, parent, &name)
-                .map_err(map_staging_evidence_error)?;
+            let file =
+                open_staging_child(root, parent, &name).map_err(map_staging_evidence_error)?;
             self.verify_execution_file_geometry(&file)?;
             total = total.checked_add(file.len()).ok_or_else(|| {
-                AppError::BadRequest(
-                    "Windows account-secret hive-set byte total overflowed".into(),
-                )
+                AppError::BadRequest("Windows account-secret hive-set byte total overflowed".into())
             })?;
             selected.push((safe_name, name, file));
         }
@@ -4329,10 +6399,7 @@ impl IngestService {
                 .join(&source_name)
                 .to_string_lossy()
                 .replace('\\', "/");
-            source_paths.insert(
-                source_name.to_string_lossy().into_owned(),
-                json!(relative),
-            );
+            source_paths.insert(source_name.to_string_lossy().into_owned(), json!(relative));
             companions.push(target);
         }
         *staged_bytes = total;
@@ -4424,15 +6491,24 @@ impl IngestService {
             }
         }
         for key_name in ["key4.db", "key3.db"] {
-            if available.get(key_name).is_some_and(|matches| matches.len() > 1) {
+            if available
+                .get(key_name)
+                .is_some_and(|matches| matches.len() > 1)
+            {
                 return Err(AppError::Conflict(format!(
                     "Firefox login input has ambiguous same-profile {key_name} companions"
                 )));
             }
         }
-        let key_name = if available.get("key4.db").is_some_and(|matches| matches.len() == 1) {
+        let key_name = if available
+            .get("key4.db")
+            .is_some_and(|matches| matches.len() == 1)
+        {
             "key4.db"
-        } else if available.get("key3.db").is_some_and(|matches| matches.len() == 1) {
+        } else if available
+            .get("key3.db")
+            .is_some_and(|matches| matches.len() == 1)
+        {
             "key3.db"
         } else {
             return Ok((Vec::new(), serde_json::Map::new()));
@@ -4454,7 +6530,9 @@ impl IngestService {
         let mut companions = Vec::new();
         let mut source_paths = serde_json::Map::new();
         for name in wanted {
-            let Some(source_name) = available.remove(&name).and_then(|mut matches| matches.pop())
+            let Some(source_name) = available
+                .remove(&name)
+                .and_then(|mut matches| matches.pop())
             else {
                 continue;
             };
@@ -4728,6 +6806,119 @@ impl IngestService {
         ))
     }
 
+    fn stage_image_zoom_native_companions(
+        &self,
+        source: &DataSourceRecord,
+        candidate: &TechniqueCandidate,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+        include_masterkey: bool,
+        allow_missing_ini: bool,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        let (user, data_dir) = zoom_native_source_context(&candidate.relative_path)?;
+        let catalog_path = zoom_image_catalog_path(&self.config.data_dir, source)?;
+        let connection = rusqlite::Connection::open_with_flags(
+            &catalog_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let prefix = format!("{}:tsk:", source.id);
+        let id: i64 = candidate.file_id.strip_prefix(&prefix)
+            .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
+            .ok_or_else(|| AppError::Conflict("Zoom image source is not an ordinary catalog file".into()))?
+            .parse().map_err(|_| AppError::Conflict("Zoom image catalog object ID is invalid".into()))?;
+        let (fs_id, parent, name, size, file_type, meta_type, dir_type, dir_flags, meta_flags): (Option<i64>, String, String, i64, i64, i64, i64, i64, i64) =
+            connection.query_row(
+                "SELECT fs_obj_id,COALESCE(parent_path,''),name,COALESCE(size,0),type,COALESCE(meta_type,0),COALESCE(dir_type,0),COALESCE(dir_flags,0),COALESCE(meta_flags,0) FROM tsk_files WHERE obj_id=?1",
+                [id],
+                |row| Ok((row.get(0)?,row.get(1)?,row.get(2)?,row.get(3)?,row.get(4)?,row.get(5)?,row.get(6)?,row.get(7)?,row.get(8)?)),
+            )?;
+        let fs_id = fs_id.ok_or_else(|| AppError::Conflict("Zoom image source is outside a filesystem".into()))?;
+        if file_type != 0 || meta_type != 1 || dir_type == 3 || dir_flags & 2 != 0 || meta_flags & 2 != 0
+            || u64::try_from(size).ok() != Some(candidate.size)
+            || !format!("{}/{}", parent.replace('\\', "/").trim_end_matches('/'), name).trim_start_matches('/')
+                .eq_ignore_ascii_case(&candidate.relative_path.to_string_lossy().replace('\\', "/"))
+            || !parent.trim_start_matches('/').trim_end_matches('/').replace('\\', "/")
+                .eq_ignore_ascii_case(&data_dir.to_string_lossy().replace('\\', "/"))
+        {
+            return Err(AppError::Conflict("Zoom image catalog context changed or is not allocated".into()));
+        }
+        let mut members = Vec::new();
+        let ini = zoom_image_unique_member(&connection, &source.id, fs_id, &parent, "Zoom.us.ini", !allow_missing_ini)?;
+        let guid = if let Some(ini) = ini {
+            if ini.size > 1024 * 1024 {
+                return Err(AppError::PayloadTooLarge("Zoom.us.ini exceeds the 1 MiB staging limit".into()));
+            }
+            let ini_bytes = self.image_content.read_range(&source.case_id, source, &ini.file_id, ini.size, 0, ini.size as usize)?;
+            let guid = zoom_native_envelope_guid(&ini_bytes)?;
+            members.push(ini);
+            Some(guid)
+        } else { None };
+        if include_masterkey {
+            let guid = guid.as_ref().ok_or_else(|| AppError::Conflict("Zoom DPAPI recovery requires its same-user INI".into()))?;
+            let mut statement = connection.prepare(
+                "SELECT obj_id,name,COALESCE(parent_path,''),COALESCE(size,0) FROM tsk_files WHERE fs_obj_id=?1 AND lower(name)=lower(?2) AND type=0 AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 AND (COALESCE(dir_flags,0)&2)=0 AND (COALESCE(meta_flags,0)&2)=0 LIMIT 1025",
+            )?;
+            let mut matches = Vec::new();
+            let rows = statement.query_map(rusqlite::params![fs_id, guid], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, String>(1)?, row.get::<_, String>(2)?, row.get::<_, i64>(3)?))
+            })?;
+            for row in rows {
+                let (object_id, name, path, size) = row?;
+                let path = path.trim_matches('/').replace('\\', "/");
+                let required = format!("Users/{user}/AppData/Roaming/Microsoft/Protect/");
+                if !path.to_ascii_lowercase().starts_with(&required.to_ascii_lowercase()) { continue; }
+                let sid = &path[required.len()..];
+                if !zoom_native_sid(sid) || !normalize_guid_component(&name) { continue; }
+                let size = u64::try_from(size).map_err(|_| AppError::Conflict("Zoom image master key has negative size".into()))?;
+                if size > 1024 * 1024 {
+                    return Err(AppError::PayloadTooLarge("Zoom image master key exceeds the 1 MiB limit".into()));
+                }
+                matches.push(ImageCompanion {
+                    file_id: format!("{}:tsk:{object_id}", source.id),
+                    source_path: format!("{path}/{name}"),
+                    name, size,
+                });
+            }
+            if matches.len() != 1 {
+                return Err(AppError::Conflict("Zoom image requires exactly one same-user referenced DPAPI master key".into()));
+            }
+            members.push(matches.pop().expect("unique Zoom image masterkey"));
+        }
+        let wal = zoom_image_unique_member(&connection, &source.id, fs_id, &parent, &format!("{name}-wal"), false)?;
+        let shm = zoom_image_unique_member(&connection, &source.id, fs_id, &parent, &format!("{name}-shm"), false)?;
+        if shm.is_some() && wal.is_none() {
+            return Err(AppError::Conflict("Zoom image database has SHM without its matching WAL".into()));
+        }
+        if zoom_image_unique_member(&connection, &source.id, fs_id, &parent, &format!("{name}-journal"), false)?.is_some() {
+            return Err(AppError::Conflict("Zoom image rollback journal prevents a consistent snapshot".into()));
+        }
+        members.extend(wal);
+        members.extend(shm);
+        let total = members.iter().try_fold(*staged_bytes, |sum, file| sum.checked_add(file.size))
+            .ok_or_else(|| AppError::BadRequest("Zoom image staging byte total overflowed".into()))?;
+        if total > byte_limit {
+            return Err(AppError::Unavailable("Zoom image database group exceeds the staging byte limit".into()));
+        }
+        let mut paths = serde_json::Map::new();
+        let mut companions = Vec::new();
+        let mut names = HashSet::new();
+        for member in members {
+            if !names.insert(member.name.to_ascii_lowercase()) {
+                return Err(AppError::Conflict("Zoom image companion names are ambiguous".into()));
+            }
+            self.check_execution_geometry(&format!("companion:{}:{}", candidate.file_id, member.file_id), member.size)?;
+            let target = input_directory.join(&member.name);
+            self.image_content.extract_file(&source.case_id, source, &member.file_id, member.size, &target)?;
+            set_read_only(&target)?;
+            paths.insert(member.name, json!(member.source_path));
+            companions.push(target);
+        }
+        self.check_execution_bytes(total)?;
+        *staged_bytes = total;
+        Ok((companions, paths))
+    }
+
     fn stage_image_technique_inputs(
         &self,
         source: &DataSourceRecord,
@@ -4766,15 +6957,58 @@ impl IngestService {
             if last_progress.elapsed() >= STAGING_PROGRESS_INTERVAL {
                 technique.job.message = format!(
                     "Staging image batch {}: examined {} of {} inputs; staged {} inputs ({} bytes), not yet parsed",
-                    batch_index + 1, index, candidates.len(), staged.len(), staged_bytes,
+                    batch_index + 1,
+                    index,
+                    candidates.len(),
+                    staged.len(),
+                    staged_bytes,
                 );
                 technique.run.message = technique.job.message.clone();
                 self.persist_technique(technique);
                 last_progress = Instant::now();
             }
-            let materialized_size = prefix_bytes.map_or(candidate.size, |limit| candidate.size.min(limit));
+            let materialized_size =
+                prefix_bytes.map_or(candidate.size, |limit| candidate.size.min(limit));
+            let efs_group =
+                if technique.definition.manifest.id == "org.martyrdom.windows.efs-recovery" {
+                    match self
+                        .image_content
+                        .ntfs_efs_groups(
+                            &source.case_id,
+                            source,
+                            self.config.max_technique_inputs,
+                            byte_limit,
+                            byte_limit,
+                        )
+                        .and_then(|groups| {
+                            groups
+                                .into_iter()
+                                .find(|group| group.data_file_id == candidate.file_id)
+                                .ok_or_else(|| {
+                                    AppError::Conflict(
+                                        "indexed EFS group changed before staging".into(),
+                                    )
+                                })
+                        }) {
+                        Ok(group) => Some(group),
+                        Err(error) => {
+                            warnings += 1;
+                            skipped_reasons.push(format!(
+                                "{} EFS group could not be revalidated: {}",
+                                candidate.relative_path.display(),
+                                truncate(&error.to_string(), 240)
+                            ));
+                            continue;
+                        }
+                    }
+                } else {
+                    None
+                };
+            let staged_materialized_size = materialized_size
+                .checked_add(efs_group.as_ref().map_or(0, |group| group.efs_size))
+                .ok_or_else(|| AppError::BadRequest("EFS staging byte total overflowed".into()))?;
             let candidate_start_bytes = staged_bytes;
-            let Some(next_bytes) = staged_bytes.checked_add(materialized_size) else {
+            let Some(next_bytes) = staged_bytes.checked_add(staged_materialized_size) else {
                 warnings += 1;
                 skipped_reasons.push(format!(
                     "{} exceeded the staging byte counter",
@@ -4782,7 +7016,11 @@ impl IngestService {
                 ));
                 continue;
             };
-            if next_bytes > byte_limit || (self.execution_mode && !staged.is_empty() && next_bytes > EXECUTION_QUANTUM_BYTES) {
+            if next_bytes > byte_limit
+                || (self.execution_mode
+                    && !staged.is_empty()
+                    && next_bytes > EXECUTION_QUANTUM_BYTES)
+            {
                 if self.execution_mode && !staged.is_empty() {
                     deferred_inputs.extend_from_slice(&candidates[index..]);
                     break;
@@ -4794,7 +7032,10 @@ impl IngestService {
                 ));
                 continue;
             }
-            self.check_execution_geometry(&format!("primary:{}", candidate.file_id), candidate.size)?;
+            self.check_execution_geometry(
+                &format!("primary:{}", candidate.file_id),
+                candidate.size,
+            )?;
             self.check_execution_bytes(next_bytes)?;
             let input_directory = stage_root.join(format!("input-{index:06}"));
             if let Err(error) = fs::create_dir_all(&input_directory) {
@@ -4851,31 +7092,56 @@ impl IngestService {
                     }
                 }
             };
-            let stage_result = if let Some(content_path) = &candidate.content_path {
+            let efs_target = efs_group.as_ref().map(|_| input_directory.join("$EFS"));
+            let stage_result = if let (Some(group), Some(efs_target)) =
+                (efs_group.as_ref(), efs_target.as_ref())
+            {
+                self.image_content.extract_ntfs_efs_group(
+                    &source.case_id,
+                    source,
+                    group,
+                    byte_limit,
+                    &staged_path,
+                    efs_target,
+                )
+            } else if let Some(content_path) = &candidate.content_path {
                 if prefix_bytes.is_some() || self.execution_light_limit.is_some() {
                     stage_derived_prefix(
-                        &self.config.data_dir, source, content_path, candidate.size,
-                        materialized_size, &staged_path,
+                        &self.config.data_dir,
+                        source,
+                        content_path,
+                        candidate.size,
+                        materialized_size,
+                        &staged_path,
                     )
                 } else {
-                    validate_derived_content_path(&self.config.data_dir, source, content_path).and_then(
-                        |(resolved, metadata)| {
+                    validate_derived_content_path(&self.config.data_dir, source, content_path)
+                        .and_then(|(resolved, metadata)| {
                             if metadata.len() != candidate.size {
-                                return Err(AppError::Conflict("derived content size changed before staging".into()));
+                                return Err(AppError::Conflict(
+                                    "derived content size changed before staging".into(),
+                                ));
                             }
                             fs::copy(resolved, &staged_path)?;
                             Ok(())
-                        },
-                    )
+                        })
                 }
             } else if prefix_bytes.is_some() {
                 self.image_content.extract_file_prefix(
-                    &source.case_id, source, &candidate.file_id, candidate.size,
-                    materialized_size as usize, &staged_path,
+                    &source.case_id,
+                    source,
+                    &candidate.file_id,
+                    candidate.size,
+                    materialized_size as usize,
+                    &staged_path,
                 )
             } else {
                 self.image_content.extract_file(
-                    &source.case_id, source, &candidate.file_id, candidate.size, &staged_path,
+                    &source.case_id,
+                    source,
+                    &candidate.file_id,
+                    candidate.size,
+                    &staged_path,
                 )
             };
             if let Err(error) = stage_result {
@@ -4902,11 +7168,440 @@ impl IngestService {
             let mut companions = Vec::new();
             let mut observed_companions = HashSet::new();
             let mut input_metadata = base_input_metadata(candidate);
+            if let (Some(group), Some(efs_target)) = (efs_group.as_ref(), efs_target) {
+                set_read_only(&efs_target)?;
+                companions.push(efs_target);
+                input_metadata.insert("logical_size".into(), json!(group.logical_size));
+                input_metadata.insert(
+                    "companion_source_paths".into(),
+                    json!({
+                        "$EFS": format!("{}:$EFS", group.source_path)
+                    }),
+                );
+            }
             if prefix_bytes.is_some() {
-                input_metadata.insert("materialization".into(), json!({
-                    "kind": "prefix", "offset": 0, "length": materialized_size,
-                    "logical_size": candidate.size,
-                }));
+                input_metadata.insert(
+                    "materialization".into(),
+                    json!({
+                        "kind": "prefix", "offset": 0, "length": materialized_size,
+                        "logical_size": candidate.size,
+                    }),
+                );
+            }
+            if keepass_recovery_technique(&technique.definition.manifest.id)
+                && candidate.content_path.is_none()
+            {
+                match self.image_content.keepass_keyfile_companion(
+                    &source.case_id,
+                    source,
+                    &candidate.file_id,
+                ) {
+                    Ok(Some(member)) => {
+                        let next = match staged_bytes.checked_add(member.size) {
+                            Some(next) => next,
+                            None => {
+                                warnings += 1;
+                                skipped_reasons
+                                    .push("KeePass image keyfile byte total overflowed".into());
+                                staged_bytes = candidate_start_bytes;
+                                let _ = fs::remove_dir_all(&input_directory);
+                                continue;
+                            }
+                        };
+                        if next > byte_limit {
+                            warnings += 1;
+                            skipped_reasons.push(format!(
+                                "KeePass image database and keyfile exceed the {byte_limit}-byte staging limit"
+                            ));
+                            staged_bytes = candidate_start_bytes;
+                            let _ = fs::remove_dir_all(&input_directory);
+                            continue;
+                        }
+                        if let Err(error) = self.check_execution_geometry(
+                            &format!("companion:{}:{}", candidate.file_id, member.file_id),
+                            member.size,
+                        ) {
+                            warnings += 1;
+                            skipped_reasons.push(format!(
+                                "KeePass image keyfile could not be staged: {}",
+                                truncate(&error.to_string(), 240)
+                            ));
+                            staged_bytes = candidate_start_bytes;
+                            let _ = fs::remove_dir_all(&input_directory);
+                            continue;
+                        }
+                        let target = input_directory.join(&member.name);
+                        if let Err(error) = self
+                            .image_content
+                            .extract_file(
+                                &source.case_id,
+                                source,
+                                &member.file_id,
+                                member.size,
+                                &target,
+                            )
+                            .and_then(|_| set_read_only(&target))
+                        {
+                            warnings += 1;
+                            skipped_reasons.push(format!(
+                                "KeePass image keyfile could not be staged: {}",
+                                truncate(&error.to_string(), 240)
+                            ));
+                            staged_bytes = candidate_start_bytes;
+                            let _ = fs::remove_dir_all(&input_directory);
+                            continue;
+                        }
+                        self.check_execution_bytes(next)?;
+                        staged_bytes = next;
+                        let mut source_paths = serde_json::Map::new();
+                        source_paths.insert(member.name.clone(), json!(member.source_path));
+                        input_metadata.insert(
+                            "companion_source_paths".into(),
+                            serde_json::Value::Object(source_paths),
+                        );
+                        companions.push(target);
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "KeePass image keyfile for {} could not be resolved: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if chromium_dpapi_consumer_technique(&technique.definition.manifest.id)
+                && technique
+                    .run_config
+                    .analysis_secrets
+                    .keys()
+                    .any(|key| key.starts_with("dpapi"))
+                && matches!(
+                    technique.run_config.chromium_platform.as_str(),
+                    "auto" | "windows"
+                )
+            {
+                if candidate.content_path.is_some() {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "{} is derived evidence and cannot be paired with a Windows Chromium image DPAPI context",
+                        candidate.relative_path.display()
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                let group = match self.image_content.chromium_dpapi_companions(
+                    &source.case_id,
+                    source,
+                    &candidate.file_id,
+                ) {
+                    Ok(group) => group,
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "Chromium image DPAPI companions for {} could not be resolved: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                };
+                let Some(group_bytes) = group
+                    .companions
+                    .iter()
+                    .try_fold(staged_bytes, |total, member| total.checked_add(member.size))
+                else {
+                    warnings += 1;
+                    skipped_reasons
+                        .push("Chromium image DPAPI companion byte total overflowed".into());
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                };
+                if group_bytes > byte_limit {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "Chromium image DPAPI group exceeds the {byte_limit}-byte staging limit"
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                let mut source_paths = serde_json::Map::new();
+                let mut failed = None;
+                for member in group.companions {
+                    let target = input_directory.join(&member.name);
+                    if let Err(error) = self
+                        .image_content
+                        .extract_file(
+                            &source.case_id,
+                            source,
+                            &member.file_id,
+                            member.size,
+                            &target,
+                        )
+                        .and_then(|_| set_read_only(&target))
+                    {
+                        failed = Some(error.to_string());
+                        break;
+                    }
+                    source_paths.insert(member.name.clone(), json!(member.source_path));
+                    companions.push(target);
+                }
+                if let Some(reason) = failed {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "Chromium image DPAPI companions could not be staged: {}",
+                        truncate(&reason, 240)
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                self.check_execution_bytes(group_bytes)?;
+                staged_bytes = group_bytes;
+                input_metadata.insert(
+                    "companion_source_paths".into(),
+                    serde_json::Value::Object(source_paths),
+                );
+            }
+            if chromium_dpapi_consumer_technique(&technique.definition.manifest.id)
+                && technique
+                    .run_config
+                    .analysis_secrets
+                    .contains_key("linuxKeyringPassword")
+            {
+                if candidate.content_path.is_some() {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "{} is derived evidence and cannot be paired with a Linux keyring image context",
+                        candidate.relative_path.display()
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                let members = match self.image_content.chromium_linux_keyring_companion(
+                    &source.case_id,
+                    source,
+                    &candidate.file_id,
+                ) {
+                    Ok(members) => members,
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "Chromium image Linux keyring companion for {} could not be resolved: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                };
+                let Some(group_bytes) = members
+                    .iter()
+                    .try_fold(staged_bytes, |total, member| total.checked_add(member.size))
+                else {
+                    warnings += 1;
+                    skipped_reasons
+                        .push("Chromium image Linux keyring byte total overflowed".into());
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                };
+                if group_bytes > byte_limit {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "Chromium image Linux keyring group exceeds the {byte_limit}-byte staging limit"
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                let mut staged_keyrings = Vec::new();
+                let mut keyring_paths = serde_json::Map::new();
+                let mut keyring_failed = None;
+                for member in members {
+                    if let Err(error) = self.check_execution_geometry(
+                        &format!("companion:{}:{}", candidate.file_id, member.file_id),
+                        member.size,
+                    ) {
+                        keyring_failed = Some(error.to_string());
+                        break;
+                    }
+                    let target = input_directory.join(&member.name);
+                    let normalized_name = member.name.to_ascii_lowercase();
+                    if companions.iter().chain(staged_keyrings.iter()).any(|path| {
+                        path.file_name().is_some_and(|name| {
+                            name.to_string_lossy().to_ascii_lowercase() == normalized_name
+                        })
+                    }) || target.exists()
+                    {
+                        keyring_failed =
+                            Some("Linux keyring basename collides with another companion".into());
+                        break;
+                    }
+                    if let Err(error) = self
+                        .image_content
+                        .extract_file(
+                            &source.case_id,
+                            source,
+                            &member.file_id,
+                            member.size,
+                            &target,
+                        )
+                        .and_then(|_| set_read_only(&target))
+                    {
+                        keyring_failed = Some(error.to_string());
+                        break;
+                    }
+                    keyring_paths.insert(member.name, json!(member.source_path));
+                    staged_keyrings.push(target);
+                }
+                if let Some(error) = keyring_failed {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "Chromium image Linux keyring companion could not be staged: {}",
+                        truncate(&error, 240)
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                self.check_execution_bytes(group_bytes)?;
+                staged_bytes = group_bytes;
+                input_metadata
+                    .entry("companion_source_paths")
+                    .or_insert_with(|| json!({}))
+                    .as_object_mut()
+                    .expect("companion source paths object")
+                    .extend(keyring_paths);
+                companions.extend(staged_keyrings);
+            }
+            if technique.definition.manifest.id == "org.martyrdom.windows.wifi-recovery" {
+                if candidate.content_path.is_some() {
+                    warnings += 1;
+                    skipped_reasons.push(format!("{} is derived evidence and cannot be paired with a Windows Wi-Fi image DPAPI context", candidate.relative_path.display()));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                let group = match self.image_content.windows_wifi_dpapi_companions(
+                    &source.case_id,
+                    source,
+                    &candidate.file_id,
+                ) {
+                    Ok(group) => group,
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "Windows Wi-Fi image DPAPI companions for {} could not be resolved: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                };
+                let Some(group_bytes) = group
+                    .companions
+                    .iter()
+                    .try_fold(staged_bytes, |total, member| total.checked_add(member.size))
+                else {
+                    warnings += 1;
+                    skipped_reasons
+                        .push("Windows Wi-Fi image DPAPI companion byte total overflowed".into());
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                };
+                if group_bytes > byte_limit {
+                    warnings += 1;
+                    skipped_reasons.push(format!("Windows Wi-Fi image DPAPI group exceeds the {byte_limit}-byte staging limit"));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                let mut source_paths = serde_json::Map::new();
+                let mut failed = None;
+                for member in group.companions {
+                    let target = input_directory.join(&member.name);
+                    if let Err(error) = self
+                        .image_content
+                        .extract_file(
+                            &source.case_id,
+                            source,
+                            &member.file_id,
+                            member.size,
+                            &target,
+                        )
+                        .and_then(|_| set_read_only(&target))
+                    {
+                        failed = Some(error.to_string());
+                        break;
+                    }
+                    source_paths.insert(member.name.clone(), json!(member.source_path));
+                    companions.push(target);
+                }
+                if let Some(reason) = failed {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "Windows Wi-Fi image DPAPI companions could not be staged: {}",
+                        truncate(&reason, 240)
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                self.check_execution_bytes(group_bytes)?;
+                staged_bytes = group_bytes;
+                input_metadata.insert(
+                    "companion_source_paths".into(),
+                    serde_json::Value::Object(source_paths),
+                );
+            }
+            if zoom_native_db_technique(&technique.definition.manifest.id) {
+                if candidate.content_path.is_some() {
+                    warnings += 1;
+                    skipped_reasons.push("Zoom image native recovery requires original Windows profile evidence".into());
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                match self.stage_image_zoom_native_companions(
+                    source,
+                    candidate,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                    technique.run_config.analysis_secrets.keys().any(|key| key.starts_with("dpapi")),
+                    technique.run_config.zoom_decrypt && technique.run_config.analysis_secrets.contains_key("zoomPassphrase"),
+                ) {
+                    Ok((zoom_companions, paths)) => {
+                        companions.extend(zoom_companions);
+                        input_metadata.insert("companion_source_paths".into(), serde_json::Value::Object(paths));
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "Zoom image native group for {} could not be staged: {}",
+                            candidate.relative_path.display(), truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
             }
             if electron_secret_technique(&technique.definition.manifest.id) {
                 if candidate.content_path.is_some() {
@@ -4942,7 +7637,7 @@ impl IngestService {
                 } else {
                     None
                 };
-                let group = match self.image_content.electron_profile_companions(
+                let mut group = match self.image_content.electron_profile_companions(
                     &source.case_id,
                     source,
                     &candidate.file_id,
@@ -4961,9 +7656,34 @@ impl IngestService {
                         continue;
                     }
                 };
-                let group_bytes = group.companions.iter().try_fold(staged_bytes, |total, member| {
-                    total.checked_add(member.size)
-                });
+                if technique
+                    .run_config
+                    .analysis_secrets
+                    .contains_key("linuxKeyringPassword")
+                {
+                    match self.image_content.electron_linux_keyring_companion(
+                        &source.case_id,
+                        source,
+                        &candidate.file_id,
+                    ) {
+                        Ok(members) => group.companions.extend(members),
+                        Err(error) => {
+                            warnings += 1;
+                            skipped_reasons.push(format!(
+                                "Electron image Linux keyring companion for {} could not be resolved: {}",
+                                candidate.relative_path.display(),
+                                truncate(&error.to_string(), 240)
+                            ));
+                            staged_bytes = candidate_start_bytes;
+                            let _ = fs::remove_dir_all(&input_directory);
+                            continue;
+                        }
+                    }
+                }
+                let group_bytes = group
+                    .companions
+                    .iter()
+                    .try_fold(staged_bytes, |total, member| total.checked_add(member.size));
                 let Some(group_bytes) = group_bytes else {
                     warnings += 1;
                     skipped_reasons.push("Electron image profile byte total overflowed".into());
@@ -5036,6 +7756,99 @@ impl IngestService {
                 input_metadata.insert("profile_path".into(), json!(group.profile_path));
                 input_metadata.insert("electron_app".into(), json!(group.app));
             }
+            if windows_credential_recovery_technique(&technique.definition.manifest.id) {
+                if candidate.content_path.is_some() {
+                    warnings += 1;
+                    skipped_reasons.push(format!("{} is derived evidence and cannot be paired with a Windows credential image DPAPI context", candidate.relative_path.display()));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                let group = match self.image_content.windows_credential_dpapi_companions(
+                    &source.case_id,
+                    source,
+                    &candidate.file_id,
+                ) {
+                    Ok(group) => group,
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "Windows credential image companions for {} could not be resolved: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                };
+                let Some(group_bytes) = group
+                    .companions
+                    .iter()
+                    .try_fold(staged_bytes, |total, member| total.checked_add(member.size))
+                else {
+                    warnings += 1;
+                    skipped_reasons
+                        .push("Windows credential image companion byte total overflowed".into());
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                };
+                if group_bytes > byte_limit {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "Windows credential image group exceeds the {byte_limit}-byte staging limit"
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                let mut source_paths = serde_json::Map::new();
+                let mut flattened = HashSet::new();
+                let mut failed = None;
+                for member in group.companions {
+                    if !flattened.insert(member.name.to_ascii_lowercase()) {
+                        failed = Some(
+                            "Windows credential companions have case-colliding flattened basenames"
+                                .into(),
+                        );
+                        break;
+                    }
+                    let target = input_directory.join(&member.name);
+                    if let Err(error) = self
+                        .image_content
+                        .extract_file(
+                            &source.case_id,
+                            source,
+                            &member.file_id,
+                            member.size,
+                            &target,
+                        )
+                        .and_then(|_| set_read_only(&target))
+                    {
+                        failed = Some(error.to_string());
+                        break;
+                    }
+                    source_paths.insert(member.name.clone(), json!(member.source_path));
+                    companions.push(target);
+                }
+                if let Some(reason) = failed {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "Windows credential image companions could not be staged: {}",
+                        truncate(&reason, 240)
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                self.check_execution_bytes(group_bytes)?;
+                staged_bytes = group_bytes;
+                input_metadata.insert(
+                    "companion_source_paths".into(),
+                    serde_json::Value::Object(source_paths),
+                );
+            }
             if windows_account_secret_technique(&technique.definition.manifest.id) {
                 if candidate.content_path.is_some() {
                     warnings += 1;
@@ -5075,9 +7888,8 @@ impl IngestService {
                 });
                 let Some(group_bytes) = group_bytes else {
                     warnings += 1;
-                    skipped_reasons.push(
-                        "Windows account-secret hive-set byte total overflowed".into(),
-                    );
+                    skipped_reasons
+                        .push("Windows account-secret hive-set byte total overflowed".into());
                     staged_bytes = candidate_start_bytes;
                     let _ = fs::remove_dir_all(&input_directory);
                     continue;
@@ -5132,10 +7944,7 @@ impl IngestService {
                         group_failed = Some(error.to_string());
                         break;
                     }
-                    source_paths.insert(
-                        companion.name.clone(),
-                        json!(companion.source_path),
-                    );
+                    source_paths.insert(companion.name.clone(), json!(companion.source_path));
                     companions.push(target);
                 }
                 if let Some(reason) = group_failed {
@@ -5168,13 +7977,18 @@ impl IngestService {
                 ) {
                     Ok(available) => {
                         for companion in available {
-                            let key = format!("companion:{}:{}", candidate.file_id, companion.file_id);
+                            let key =
+                                format!("companion:{}:{}", candidate.file_id, companion.file_id);
                             self.check_execution_geometry(&key, companion.size)?;
                             observed_companions.insert(key);
                             let Some(next) = staged_bytes.checked_add(companion.size) else {
                                 return Err(AppError::Unavailable(LIGHT_BUDGET_CHANGED.into()));
                             };
-                            if next > byte_limit || (self.execution_mode && !staged.is_empty() && next > EXECUTION_QUANTUM_BYTES) {
+                            if next > byte_limit
+                                || (self.execution_mode
+                                    && !staged.is_empty()
+                                    && next > EXECUTION_QUANTUM_BYTES)
+                            {
                                 if self.execution_mode && !staged.is_empty() {
                                     let _ = fs::remove_dir_all(&input_directory);
                                     staged_bytes = candidate_start_bytes;
@@ -5593,7 +8407,10 @@ impl IngestService {
         }
         technique.job.message = format!(
             "Staged {} of {} image batch {} inputs ({} bytes), not yet parsed",
-            staged.len(), candidates.len(), batch_index + 1, staged_bytes,
+            staged.len(),
+            candidates.len(),
+            batch_index + 1,
+            staged_bytes,
         );
         technique.run.message = technique.job.message.clone();
         self.persist_technique(technique);
@@ -5654,9 +8471,19 @@ impl IngestService {
                 json!(technique.run_config.electron_platform.as_str()),
             );
         }
+        if zoom_native_db_technique(&definition.manifest.id) {
+            config.insert("zoomDecrypt".into(), json!(technique.run_config.zoom_decrypt));
+            if technique.run_config.zoom_decrypt {
+                config.insert(
+                    "zoomFormatProfile".into(),
+                    json!("crewcrow-legacy-4000-1024"),
+                );
+            }
+        }
         if definition.manifest.id != "org.martyrdom.hash.lookup" {
             return Ok(ProtocolStartConfig {
                 values: config,
+                analysis_secrets: technique.run_config.analysis_secrets.clone(),
                 // The run config remains the single long-lived owner. Each worker
                 // receives a short-lived zeroizing copy so sequential batches can
                 // all decrypt without persisting or logging the secret.
@@ -5705,6 +8532,7 @@ impl IngestService {
         let Some(config_path) = configured else {
             return Ok(ProtocolStartConfig {
                 values: config,
+                analysis_secrets: BTreeMap::new(),
                 firefox_primary_password: None,
                 chromium_safe_storage_password: None,
                 chromium_master_key_hex: None,
@@ -5783,6 +8611,7 @@ impl IngestService {
         }
         Ok(ProtocolStartConfig {
             values: config,
+            analysis_secrets: BTreeMap::new(),
             firefox_primary_password: None,
             chromium_safe_storage_password: None,
             chromium_master_key_hex: None,
@@ -5830,6 +8659,11 @@ impl IngestService {
             .env("PATH", std::env::var_os("PATH").unwrap_or_default())
             .env("LANG", "C.UTF-8")
             .env("LC_ALL", "C.UTF-8");
+        if technique.definition.manifest.id == "org.martyrdom.audio.transcription"
+            && let Some(model) = std::env::var_os("MARTYRDOM_WHISPER_MODEL")
+        {
+            command.env("MARTYRDOM_WHISPER_MODEL", model);
+        }
         #[cfg(windows)]
         for name in ["SystemRoot", "WINDIR"] {
             if let Some(value) = std::env::var_os(name) {
@@ -6000,7 +8834,11 @@ impl IngestService {
             .join()
             .map_err(|_| AppError::Task("technique stderr reader panicked".into()))?;
         if let Some(message) = fatal_error {
-            return Err(AppError::Unavailable(message.trim_start_matches("feature unavailable: ").to_owned()));
+            return Err(AppError::Unavailable(
+                message
+                    .trim_start_matches("feature unavailable: ")
+                    .to_owned(),
+            ));
         }
         let status = status?;
         writer_result?;
@@ -6101,7 +8939,9 @@ impl IngestService {
                 if artifacts.bytes.saturating_add(bytes) > MAX_ARTIFACT_BATCH_BYTES {
                     artifacts.flush(self, source, technique)?;
                 }
-                if artifacts.rows.is_empty() && technique.definition.manifest.mode == TechniqueMode::File {
+                if artifacts.rows.is_empty()
+                    && technique.definition.manifest.mode == TechniqueMode::File
+                {
                     artifacts.deadline = Some(Instant::now() + LIVE_ARTIFACT_BATCH_AGE);
                 }
                 artifacts.rows.push(artifact);
@@ -6113,7 +8953,22 @@ impl IngestService {
                 }
                 outcome.artifacts = technique.run.artifact_count + artifacts.rows.len() as u64;
             }
-            "warning" => outcome.warnings += 1,
+            "warning" => {
+                outcome.warnings += 1;
+                if technique.definition.manifest.id == "org.martyrdom.volatility" {
+                    let reason = if frame["code"] == "VOLATILITY_SYMBOLS_UNAVAILABLE" {
+                        "Volatility could not resolve the kernel symbols or address translation. Check the dump format and matching ISF."
+                    } else {
+                        "Volatility reported incomplete inventory coverage."
+                    };
+                    if !outcome.message.contains(reason) {
+                        if !outcome.message.is_empty() {
+                            outcome.message.push(' ');
+                        }
+                        outcome.message.push_str(reason);
+                    }
+                }
+            }
             "error" => {
                 let recoverable = frame
                     .get("recoverable")
@@ -6296,6 +9151,7 @@ impl IngestService {
                 item.size,
                 depth,
                 &item.sha256,
+                &item.relationship,
                 ancestry_hashes,
             ));
             relationships.push(DerivedRelationshipRecord {
@@ -6436,6 +9292,7 @@ impl IngestService {
                 record.size,
                 record.depth,
                 &record.sha256,
+                &record.relationship,
                 record.ancestry_hashes.clone(),
             );
             let parser_id = record
@@ -6687,21 +9544,34 @@ impl IngestService {
 }
 
 fn technique_terminal(technique: &ScheduledTechnique) -> bool {
-    matches!(technique.run.status.as_str(), "complete" | "failed" | "skipped" | "cancelled")
+    matches!(
+        technique.run.status.as_str(),
+        "complete" | "failed" | "skipped" | "cancelled"
+    )
 }
 
 fn early_path_technique(definition: &TechniqueDefinition) -> bool {
     definition.uses_file_runner()
         && definition.manifest.id != "org.martyrdom.file.type"
         && !technique_supports_derived_files(&definition.manifest.id)
-        && definition.manifest.selectors.iter().all(|selector| selector.mime_type.is_none())
+        && definition
+            .manifest
+            .selectors
+            .iter()
+            .all(|selector| selector.mime_type.is_none())
         && definition.manifest.selectors.iter().any(|selector| {
             selector.basename.is_some()
                 || selector.basename_prefix.is_some()
                 || selector.extension.is_some()
                 || selector.path_suffix.is_some()
-                || selector.path_contains.as_deref().is_some_and(|value| value != "/" && value != "\\")
-                || selector.path_contains_any.iter().any(|value| value != "/" && value != "\\")
+                || selector
+                    .path_contains
+                    .as_deref()
+                    .is_some_and(|value| value != "/" && value != "\\")
+                || selector
+                    .path_contains_any
+                    .iter()
+                    .any(|value| value != "/" && value != "\\")
         })
 }
 
@@ -6715,7 +9585,8 @@ fn materialization_prefix_bytes(id: &str) -> Option<u64> {
 }
 
 fn chat_metadata_technique(id: &str) -> bool {
-    matches!(id,
+    matches!(
+        id,
         "org.martyrdom.chat.slack"
             | "org.martyrdom.chat.signal"
             | "org.martyrdom.chat.telegram"
@@ -6728,15 +9599,299 @@ fn windows_account_secret_technique(id: &str) -> bool {
     id == "org.martyrdom.windows.account-secrets"
 }
 
+fn keepass_recovery_technique(id: &str) -> bool {
+    id == "org.martyrdom.password.keepass-recovery"
+}
+
+const KEEPASS_KEYFILE_MAX_BYTES: u64 = 1024 * 1024;
+
+fn keepass_keyfile_names(primary_name: &str) -> AppResult<[String; 2]> {
+    let path = Path::new(primary_name);
+    let extension = path.extension().and_then(|value| value.to_str());
+    if !extension.is_some_and(|value| value.eq_ignore_ascii_case("kdbx")) {
+        return Err(AppError::Conflict(
+            "KeePass keyfile pairing requires a .kdbx primary".into(),
+        ));
+    }
+    let stem = path
+        .file_stem()
+        .and_then(|value| value.to_str())
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| AppError::Conflict("KeePass database has no bounded UTF-8 stem".into()))?;
+    Ok([format!("{stem}.keyx"), format!("{stem}.key")])
+}
+
+fn chromium_dpapi_consumer_technique(id: &str) -> bool {
+    id == "org.martyrdom.browser.chromium"
+}
+
+fn windows_profile_user(path: &Path) -> AppResult<&str> {
+    let mut components = path.components();
+    let users = components
+        .next()
+        .and_then(|component| component.as_os_str().to_str())
+        .filter(|component| component.eq_ignore_ascii_case("Users"))
+        .ok_or_else(|| {
+            AppError::Conflict("Windows input has no canonical Users profile context".into())
+        })?;
+    debug_assert!(users.eq_ignore_ascii_case("Users"));
+    components
+        .next()
+        .and_then(|component| component.as_os_str().to_str())
+        .filter(|user| {
+            !user.is_empty() && *user != "." && *user != ".." && !user.chars().any(char::is_control)
+        })
+        .ok_or_else(|| AppError::Conflict("Windows input has no safe user profile name".into()))
+}
+
 fn electron_secret_technique(id: &str) -> bool {
     id == "org.martyrdom.chat.electron-secrets"
+}
+
+fn zoom_native_db_technique(id: &str) -> bool {
+    id == "org.martyrdom.chat.zoom-native-db"
+}
+
+fn zoom_image_catalog_path(data_dir: &Path, source: &DataSourceRecord) -> AppResult<PathBuf> {
+    for id in [&source.case_id, &source.id] {
+        if id.is_empty() || !id.bytes().all(|value| value.is_ascii_alphanumeric() || matches!(value, b'-' | b'_')) {
+            return Err(AppError::BadRequest("Zoom image catalog identifier is unsafe".into()));
+        }
+    }
+    let path = data_dir.join("cases").join(&source.case_id).join("sources").join(&source.id).join("tsk.sqlite");
+    let metadata = fs::symlink_metadata(&path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(AppError::Conflict("Zoom image catalog is not a regular file".into()));
+    }
+    Ok(path)
+}
+
+fn zoom_image_unique_member(
+    connection: &rusqlite::Connection,
+    source_id: &str,
+    fs_id: i64,
+    parent: &str,
+    wanted: &str,
+    required: bool,
+) -> AppResult<Option<ImageCompanion>> {
+    let mut statement = connection.prepare(
+        "SELECT obj_id,name,COALESCE(size,0) FROM tsk_files WHERE fs_obj_id=?1 AND lower(replace(COALESCE(parent_path,''),char(92),'/'))=lower(?2) AND lower(name)=lower(?3) AND type=0 AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 AND (COALESCE(dir_flags,0)&2)=0 AND (COALESCE(meta_flags,0)&2)=0 LIMIT 2",
+    )?;
+    let mut rows = statement.query(rusqlite::params![fs_id, parent.replace('\\', "/"), wanted])?;
+    let first = if let Some(row) = rows.next()? {
+        let id: i64 = row.get(0)?;
+        let name: String = row.get(1)?;
+        let size: i64 = row.get(2)?;
+        Some(ImageCompanion {
+            file_id: format!("{source_id}:tsk:{id}"),
+            source_path: format!("{}/{}", parent.replace('\\', "/").trim_end_matches('/'), name).trim_start_matches('/').to_owned(),
+            name,
+            size: u64::try_from(size).map_err(|_| AppError::Conflict("Zoom image companion has negative size".into()))?,
+        })
+    } else { None };
+    if rows.next()?.is_some() {
+        return Err(AppError::Conflict("Zoom image companion has ambiguous case-colliding names".into()));
+    }
+    if first.is_none() && required {
+        return Err(AppError::Conflict("Zoom image is missing its exact key envelope".into()));
+    }
+    Ok(first)
+}
+
+// First verified legacy format only; do not infer that .encks.db or other Zoom
+// stores use the same encryption. Require the exact original Windows profile.
+fn zoom_native_source_context(primary: &Path) -> AppResult<(String, PathBuf)> {
+    let components = primary.iter().map(|value| value.to_str()).collect::<Option<Vec<_>>>()
+        .ok_or_else(|| AppError::Conflict("Zoom source path is not UTF-8".into()))?;
+    if components.len() != 7
+        || primary.to_string_lossy() != components.join("/")
+        || components.iter().any(|component| component.contains('\\'))
+        || !components[0].eq_ignore_ascii_case("Users")
+        || components[1].is_empty()
+        || matches!(components[1], "." | "..")
+        || components[1].chars().any(char::is_control)
+        || !components[2].eq_ignore_ascii_case("AppData")
+        || !components[3].eq_ignore_ascii_case("Roaming")
+        || !components[4].eq_ignore_ascii_case("Zoom")
+        || !components[5].eq_ignore_ascii_case("data")
+        || !matches!(components[6].to_ascii_lowercase().as_str(), "zoomus.enc.db" | "zoommeeting.enc.db")
+    {
+        return Err(AppError::Conflict("Zoom database is outside a supported Windows Zoom data directory".into()));
+    }
+    let data_dir = primary.parent().ok_or_else(|| AppError::Conflict("Zoom data directory is unavailable".into()))?;
+    Ok((components[1].to_owned(), data_dir.to_path_buf()))
+}
+
+fn zoom_native_sid(value: &str) -> bool {
+    let Some(rest) = value.strip_prefix("S-1-5-21-") else { return false };
+    let fields = rest.split('-').collect::<Vec<_>>();
+    fields.len() == 4 && fields.iter().all(|field| !field.is_empty() && field.len() <= 10 && field.bytes().all(|byte| byte.is_ascii_digit()))
+}
+
+fn zoom_native_envelope_guid(ini: &[u8]) -> AppResult<String> {
+    let text = std::str::from_utf8(ini).map_err(|_| AppError::Conflict("Zoom.us.ini is not valid UTF-8".into()))?;
+    let mut zoom_chat = false;
+    let mut envelope = None;
+    for raw in text.lines() {
+        let line = raw.trim();
+        if line.starts_with('[') && line.ends_with(']') {
+            zoom_chat = line.eq_ignore_ascii_case("[ZoomChat]");
+        } else if zoom_chat && !line.starts_with(';') && !line.starts_with('#') {
+            if let Some((key, value)) = line.split_once('=') {
+                if key.trim().eq_ignore_ascii_case("win_osencrypt_key") {
+                    if envelope.replace(value.trim()).is_some() {
+                        return Err(AppError::Conflict("Zoom.us.ini has duplicate key envelopes".into()));
+                    }
+                }
+            }
+        }
+    }
+    let encoded = envelope.and_then(|value| value.strip_prefix("ZWOSKEY"))
+        .filter(|value| !value.is_empty() && value.len() <= 256 * 1024)
+        .ok_or_else(|| AppError::Conflict("Zoom.us.ini has no bounded ZWOSKEY envelope".into()))?;
+    use base64::Engine as _;
+    let blob = base64::engine::general_purpose::STANDARD.decode(encoded)
+        .map_err(|_| AppError::Conflict("Zoom.us.ini has invalid key encoding".into()))?;
+    let metadata = parse_classic_dpapi_blob_metadata(&blob)
+        .map_err(|_| AppError::Conflict("Zoom.us.ini DPAPI envelope is invalid".into()))?;
+    if !normalize_guid_component(&metadata.masterkey_guid) {
+        return Err(AppError::Conflict("Zoom.us.ini references an invalid DPAPI masterkey".into()));
+    }
+    Ok(metadata.masterkey_guid)
+}
+
+fn windows_wifi_recovery_technique(id: &str) -> bool {
+    id == "org.martyrdom.windows.wifi-recovery"
+}
+
+fn windows_credential_recovery_technique(id: &str) -> bool {
+    id == "org.martyrdom.windows.credential-recovery"
+}
+
+fn linux_keyring_roots_for_profile(path: &Path) -> AppResult<[PathBuf; 4]> {
+    let source = path.to_string_lossy().replace('\\', "/");
+    let parts = source
+        .split('/')
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>();
+    let home = parts
+        .iter()
+        .position(|part| *part == "home")
+        .filter(|index| *index == 0)
+        .ok_or_else(|| {
+            AppError::Conflict(
+                "Linux keyring recovery requires a canonical /home/<user> profile path".into(),
+            )
+        })?;
+    let user = parts
+        .get(home + 1)
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| {
+            AppError::Conflict("Linux keyring recovery source has no home user".into())
+        })?;
+    if user.chars().any(char::is_control) || *user == "." || *user == ".." {
+        return Err(AppError::Conflict(
+            "Linux keyring recovery source user is unsafe".into(),
+        ));
+    }
+    Ok([
+        PathBuf::from(format!("home/{user}/.local/share/keyrings")),
+        PathBuf::from(format!("home/{user}/.local/share/kwalletd")),
+        PathBuf::from(format!("home/{user}/.kde/share/apps/kwallet")),
+        PathBuf::from(format!("home/{user}/.kde4/share/apps/kwalletd")),
+    ])
+}
+
+struct WindowsCredentialStagingContext {
+    protect_root: PathBuf,
+    fixed_sid: Option<String>,
+    vault_directory: Option<PathBuf>,
+}
+
+fn normalize_guid_component(value: &str) -> bool {
+    let value = value.trim_matches(|character| character == '{' || character == '}');
+    let groups = value.split('-').collect::<Vec<_>>();
+    groups.iter().map(|group| group.len()).eq([8, 4, 4, 4, 12])
+        && groups
+            .iter()
+            .all(|group| group.bytes().all(|byte| byte.is_ascii_hexdigit()))
+}
+
+fn windows_credential_staging_context(path: &Path) -> AppResult<WindowsCredentialStagingContext> {
+    let source = path.to_string_lossy().replace('\\', "/");
+    let parts = source
+        .split('/')
+        .filter(|value| !value.is_empty())
+        .collect::<Vec<_>>();
+    if parts
+        .iter()
+        .any(|value| *value == ".." || value.chars().any(char::is_control))
+    {
+        return Err(AppError::Conflict(
+            "Credential Manager source path is unsafe".into(),
+        ));
+    }
+    let lower = source.to_ascii_lowercase();
+    if let Some(users) = parts
+        .iter()
+        .position(|part| part.eq_ignore_ascii_case("Users"))
+    {
+        let user = parts
+            .get(users + 1)
+            .filter(|value| !value.is_empty())
+            .ok_or_else(|| {
+                AppError::Conflict("Credential Manager source has no user profile name".into())
+            })?;
+        let credentials = (lower.contains("/appdata/local/microsoft/credentials/")
+            || lower.contains("/appdata/roaming/microsoft/credentials/"))
+            && parts
+                .get(parts.len().saturating_sub(2))
+                .is_some_and(|value| value.eq_ignore_ascii_case("Credentials"));
+        let vault = parts.len() >= 3
+            && parts
+                .last()
+                .is_some_and(|value| value.eq_ignore_ascii_case("Policy.vpol"))
+            && parts[parts.len() - 3].eq_ignore_ascii_case("Vault")
+            && normalize_guid_component(parts[parts.len() - 2]);
+        if !credentials && !vault {
+            return Err(AppError::Conflict(
+                "Credential recovery source is outside a supported Credentials or Vault directory"
+                    .into(),
+            ));
+        }
+        return Ok(WindowsCredentialStagingContext {
+            protect_root: PathBuf::from(format!("Users/{user}/AppData/Roaming/Microsoft/Protect")),
+            fixed_sid: None,
+            vault_directory: vault.then(|| PathBuf::from(parts[..parts.len() - 1].join("/"))),
+        });
+    }
+    let normalized = format!("/{lower}");
+    if normalized.contains("/windows/system32/config/systemprofile/")
+        && normalized.contains("/appdata/local/microsoft/credentials/")
+        && parts
+            .get(parts.len().saturating_sub(2))
+            .is_some_and(|value| value.eq_ignore_ascii_case("Credentials"))
+    {
+        return Ok(WindowsCredentialStagingContext {
+            protect_root: PathBuf::from("Windows/System32/Microsoft/Protect"),
+            fixed_sid: Some("S-1-5-18".into()),
+            vault_directory: None,
+        });
+    }
+    Err(AppError::Conflict(
+        "Credential Manager source has no supported principal context".into(),
+    ))
 }
 
 fn skip_ordinary_companions(id: &str) -> bool {
     materialization_prefix_bytes(id).is_some()
         || chat_metadata_technique(id)
         || windows_account_secret_technique(id)
+        || windows_wifi_recovery_technique(id)
+        || windows_credential_recovery_technique(id)
+        || keepass_recovery_technique(id)
         || electron_secret_technique(id)
+        || zoom_native_db_technique(id)
 }
 
 fn worker_batch_limits(id: &str, _image: bool, inputs: usize, bytes: u64) -> (usize, u64) {
@@ -6750,35 +9905,328 @@ fn worker_batch_limits(id: &str, _image: bool, inputs: usize, bytes: u64) -> (us
 }
 
 #[cfg(test)]
+mod zoom_native_staging_tests {
+    use super::*;
+    use crate::AppState;
+    use tempfile::tempdir;
+
+    // Synthetic DPAPI envelope independently checked by the shared DPAPI
+    // module's known-answer fixtures. The test does not assert Zoom cipher parity.
+    const ENVELOPE: &str = "RFBBUEkBAAAA0Iyd3wEV0RGMegDAT8KX6wEAAAAz8Z9e40C+SoouK05ivQzGAAAAAAIAAAAAABBmAAAAAQAAIAAAAAARIjNEVWZ3iJmqu8zd7v8AESIzRFVmd4iZqrvM3e7/AAAAAA6AAAAAAgAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwAAAA+t/5261X1EPXoNd8+fv91ognzpGyym/1M78vdGfOMphl2Zzre4QfJx4U0fUIzjosQAAAAP5yd3Yln699MQCEn7TqSfxp/Ba+vR7Ji1pSJ7TPr7zimD/5Slev0vK6H5r6Mq46ohSMEPLzAWzKvD5xxvJt1sA=";
+    const GUID: &str = "5e9ff133-40e3-4abe-8a2e-2b4e62bd0cc6";
+    const PRIMARY: &str = "Users/alice/AppData/Roaming/Zoom/data/zoomus.enc.db";
+    fn ini() -> String {
+        use base64::Engine as _;
+        let decoded = base64::engine::general_purpose::STANDARD.decode(ENVELOPE).unwrap();
+        format!("[ZoomChat]\nwin_osencrypt_key=ZWOSKEY{}\n", base64::engine::general_purpose::STANDARD.encode(decoded.strip_prefix(b"DPAPI").unwrap()))
+    }
+
+    #[test]
+    fn zoom_native_profile_and_envelope_are_exact() {
+        assert_eq!(zoom_native_source_context(Path::new(PRIMARY)).unwrap().0, "alice");
+        for bad in [
+            "Users/alice/AppData/Roaming/Zoom/data/chat.encks.db",
+            "Users/alice/AppData/Roaming/Zoom/data/account/zoomus.enc.db",
+            "Users/alice/AppData/Roaming/Discord/data/zoomus.enc.db",
+            "Users/../AppData/Roaming/Zoom/data/zoomus.enc.db",
+            "Users/alice\\bob/AppData/Roaming/Zoom/data/zoomus.enc.db",
+            "Users//alice/AppData/Roaming/Zoom/data/zoomus.enc.db",
+        ] {
+            assert!(zoom_native_source_context(Path::new(bad)).is_err(), "{bad}");
+        }
+        assert_eq!(zoom_native_envelope_guid(ini().as_bytes()).unwrap(), GUID);
+        for bad in [
+            "[ZoomChat]\nwin_osencrypt_key=ZWOSKEYbroken\n",
+            "[other]\nwin_osencrypt_key=ZWOSKEYbroken\n",
+            "[ZoomChat]\nwin_osencrypt_key=ZWOSKEYbroken\nwin_osencrypt_key=ZWOSKEYbroken\n",
+        ] {
+            assert!(zoom_native_envelope_guid(bad.as_bytes()).is_err());
+        }
+    }
+
+    #[test]
+    fn zoom_native_directory_group_is_same_user_bounded_and_atomic() {
+        let temp = tempdir().unwrap();
+        let evidence = temp.path().join("evidence");
+        let data = evidence.join("Users/alice/AppData/Roaming/Zoom/data");
+        let protect = evidence.join("Users/alice/AppData/Roaming/Microsoft/Protect/S-1-5-21-1-2-3-1001");
+        fs::create_dir_all(&data).unwrap();
+        fs::create_dir_all(&protect).unwrap();
+        fs::write(data.join("Zoom.us.ini"), ini()).unwrap();
+        fs::write(data.join("zoomus.enc.db"), b"ciphertext").unwrap();
+        fs::write(data.join("zoomus.enc.db-wal"), b"wal").unwrap();
+        fs::write(protect.join(GUID), b"masterkey").unwrap();
+        let foreign = evidence.join("Users/bob/AppData/Roaming/Microsoft/Protect/S-1-5-21-1-2-3-1001");
+        fs::create_dir_all(&foreign).unwrap();
+        fs::write(foreign.join(GUID), b"foreign").unwrap();
+        let stage = temp.path().join("stage");
+        fs::create_dir_all(&stage).unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let root = EvidenceRoot::open(&evidence, RootOptions::default()).unwrap();
+        let mut bytes = 10;
+        let (files, paths) = state.ingest.stage_directory_zoom_native_companions(
+            &root, Path::new(PRIMARY), &stage, &mut bytes, 1024 * 1024, true, false,
+        ).unwrap();
+        assert_eq!(files.len(), 3);
+        assert_eq!(bytes, 10 + ini().len() as u64 + 3 + 9);
+        assert_eq!(paths[GUID], json!(format!("Users/alice/AppData/Roaming/Microsoft/Protect/S-1-5-21-1-2-3-1001/{GUID}")));
+        assert_eq!(fs::read(stage.join(GUID)).unwrap(), b"masterkey");
+        fs::write(data.join("zoomus.enc.db-shm"), b"shm").unwrap();
+        fs::remove_file(data.join("zoomus.enc.db-wal")).unwrap();
+        let rejected = temp.path().join("rejected");
+        fs::create_dir_all(&rejected).unwrap();
+        let mut rejected_bytes = 10;
+        assert!(state.ingest.stage_directory_zoom_native_companions(
+            &root, Path::new(PRIMARY), &rejected, &mut rejected_bytes, 1024 * 1024, false, false,
+        ).is_err());
+        assert_eq!(rejected_bytes, 10);
+        assert_eq!(fs::read_dir(&rejected).unwrap().count(), 0);
+    }
+
+    #[test]
+    fn zoom_direct_key_can_stage_partial_image_without_ini_but_never_ignores_present_malformed_ini() {
+        let temp = tempdir().unwrap();
+        let evidence = temp.path().join("evidence");
+        let data = evidence.join("Users/alice/AppData/Roaming/Zoom/data");
+        fs::create_dir_all(&data).unwrap();
+        fs::write(data.join("zoomus.enc.db"), b"encrypted sample").unwrap();
+        let stage = temp.path().join("direct-stage");
+        fs::create_dir(&stage).unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let root = EvidenceRoot::open(&evidence, RootOptions::default()).unwrap();
+        let mut bytes = 10;
+        let (files, paths) = state.ingest.stage_directory_zoom_native_companions(
+            &root, Path::new(PRIMARY), &stage, &mut bytes, 1024 * 1024, false, true,
+        ).unwrap();
+        assert!(files.is_empty());
+        assert!(paths.is_empty());
+        assert_eq!(bytes, 10);
+        assert!(state.ingest.stage_directory_zoom_native_companions(
+            &root, Path::new(PRIMARY), &stage, &mut bytes, 1024 * 1024, false, false,
+        ).is_err());
+        fs::write(data.join("Zoom.us.ini"), b"[ZoomChat]\nwin_osencrypt_key=broken\n").unwrap();
+        assert!(state.ingest.stage_directory_zoom_native_companions(
+            &root, Path::new(PRIMARY), &stage, &mut bytes, 1024 * 1024, false, true,
+        ).is_err());
+        assert!(fs::read_dir(&stage).unwrap().next().is_none());
+    }
+
+    #[test]
+    fn zoom_image_catalog_member_requires_exact_allocated_parent_and_unique_name() {
+        let connection = rusqlite::Connection::open_in_memory().unwrap();
+        connection.execute_batch(
+            "CREATE TABLE tsk_files (obj_id INTEGER, fs_obj_id INTEGER, parent_path TEXT, name TEXT, size INTEGER, type INTEGER, meta_type INTEGER, dir_type INTEGER, dir_flags INTEGER, meta_flags INTEGER);",
+        ).unwrap();
+        let parent = "/Users/alice/AppData/Roaming/Zoom/data/";
+        let insert = |id: i64, parent: &str, name: &str, flags: i64| {
+            connection.execute(
+                "INSERT INTO tsk_files VALUES (?1,7,?2,?3,4,0,1,1,?4,0)",
+                rusqlite::params![id, parent, name, flags],
+            ).unwrap();
+        };
+        insert(1, parent, "Zoom.us.ini", 0);
+        insert(2, "/Users/bob/AppData/Roaming/Zoom/data/", "Zoom.us.ini", 0);
+        insert(3, parent, "zoomus.enc.db-wal", 2);
+        let ini = zoom_image_unique_member(&connection, "source", 7, parent, "Zoom.us.ini", true).unwrap().unwrap();
+        assert_eq!(ini.file_id, "source:tsk:1");
+        assert_eq!(ini.source_path, "Users/alice/AppData/Roaming/Zoom/data/Zoom.us.ini");
+        assert!(zoom_image_unique_member(&connection, "source", 7, parent, "zoomus.enc.db-wal", false).unwrap().is_none());
+        insert(4, parent, "ZOOM.US.INI", 0);
+        assert!(zoom_image_unique_member(&connection, "source", 7, parent, "Zoom.us.ini", true).is_err());
+    }
+}
+
+#[cfg(test)]
+mod windows_credential_staging_tests {
+    use super::*;
+
+    #[test]
+    fn windows_profile_context_accepts_only_rooted_users_tree() {
+        assert_eq!(
+            windows_profile_user(Path::new(
+                "Users/Alice/AppData/Local/Google/Chrome/User Data/Default/Login Data"
+            ))
+            .unwrap(),
+            "Alice"
+        );
+        assert!(
+            windows_profile_user(Path::new(
+                "mnt/Users/Alice/AppData/Local/Google/Chrome/User Data/Default/Login Data"
+            ))
+            .is_err()
+        );
+        assert!(windows_profile_user(Path::new("Users/../Login Data")).is_err());
+    }
+
+    #[test]
+    fn linux_keyring_context_is_exactly_same_home_user() {
+        assert_eq!(
+            linux_keyring_roots_for_profile(Path::new(
+                "home/alice/.config/google-chrome/Default/Cookies"
+            ))
+            .unwrap(),
+            [
+                PathBuf::from("home/alice/.local/share/keyrings"),
+                PathBuf::from("home/alice/.local/share/kwalletd"),
+                PathBuf::from("home/alice/.kde/share/apps/kwallet"),
+                PathBuf::from("home/alice/.kde4/share/apps/kwalletd"),
+            ]
+        );
+        assert!(
+            linux_keyring_roots_for_profile(Path::new("Users/alice/.config/Slack/Login Data"))
+                .is_err()
+        );
+        assert!(
+            linux_keyring_roots_for_profile(Path::new("mnt/home/alice/.config/Slack/Login Data"))
+                .is_err()
+        );
+        assert!(
+            linux_keyring_roots_for_profile(Path::new("home/../.config/Slack/Login Data")).is_err()
+        );
+    }
+
+    #[test]
+    fn user_credential_context_selects_same_profile_protect_tree() {
+        let context = windows_credential_staging_context(Path::new(
+            "Users/Alice/AppData/Local/Microsoft/Credentials/ABCDEF",
+        ))
+        .unwrap();
+        assert_eq!(
+            context.protect_root,
+            PathBuf::from("Users/Alice/AppData/Roaming/Microsoft/Protect")
+        );
+        assert!(context.fixed_sid.is_none());
+        assert!(context.vault_directory.is_none());
+    }
+
+    #[test]
+    fn system_credential_context_is_fixed_to_local_system() {
+        let context = windows_credential_staging_context(Path::new(
+            "Windows/System32/config/systemprofile/AppData/Local/Microsoft/Credentials/ABCDEF",
+        ))
+        .unwrap();
+        assert_eq!(
+            context.protect_root,
+            PathBuf::from("Windows/System32/Microsoft/Protect")
+        );
+        assert_eq!(context.fixed_sid.as_deref(), Some("S-1-5-18"));
+        assert!(context.vault_directory.is_none());
+    }
+
+    #[test]
+    fn vault_policy_context_selects_same_user_and_exact_guid_directory() {
+        let context = windows_credential_staging_context(Path::new(
+            "Users/Alice/AppData/Local/Microsoft/Vault/01234567-89ab-cdef-0123-456789abcdef/Policy.vpol",
+        )).unwrap();
+        assert_eq!(
+            context.protect_root,
+            PathBuf::from("Users/Alice/AppData/Roaming/Microsoft/Protect")
+        );
+        assert_eq!(
+            context.vault_directory,
+            Some(PathBuf::from(
+                "Users/Alice/AppData/Local/Microsoft/Vault/01234567-89ab-cdef-0123-456789abcdef"
+            ))
+        );
+        assert!(
+            windows_credential_staging_context(Path::new(
+                "Users/Alice/AppData/Local/Microsoft/Vault/not-a-guid/Policy.vpol",
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn unsupported_or_nested_credential_paths_fail_closed() {
+        assert!(
+            windows_credential_staging_context(Path::new(
+                "Users/Alice/AppData/Local/Microsoft/Vault/ABCDEF",
+            ))
+            .is_err()
+        );
+        assert!(
+            windows_credential_staging_context(Path::new(
+                "Users/Alice/AppData/Local/Microsoft/Credentials/nested/ABCDEF",
+            ))
+            .is_err()
+        );
+        assert!(
+            windows_credential_staging_context(Path::new(
+                "Users/Alice/../Bob/AppData/Local/Microsoft/Credentials/ABCDEF",
+            ))
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn credential_recovery_skips_heuristic_sqlite_companions() {
+        assert!(skip_ordinary_companions(
+            "org.martyrdom.windows.credential-recovery"
+        ));
+        assert!(skip_ordinary_companions(
+            "org.martyrdom.password.keepass-recovery"
+        ));
+    }
+}
+
+#[cfg(test)]
 mod performance_policy_tests {
     use super::*;
 
     fn candidate(index: usize, size: u64) -> TechniqueCandidate {
         TechniqueCandidate {
-            file_id: format!("file-{index}"), relative_path: PathBuf::from(format!("file-{index}")),
-            size, content_path: None, derivation_depth: 0,
-            content_sha256: None, ancestry_hashes: Vec::new(),
+            file_id: format!("file-{index}"),
+            relative_path: PathBuf::from(format!("file-{index}")),
+            size,
+            content_path: None,
+            derivation_depth: 0,
+            content_sha256: None,
+            ancestry_hashes: Vec::new(),
         }
     }
 
     #[test]
     fn exact_chat_budgets_partition_every_input_without_companions() {
-        for id in ["org.martyrdom.chat.slack", "org.martyrdom.chat.signal",
-            "org.martyrdom.chat.telegram", "org.martyrdom.chat.discord", "org.martyrdom.chat.teams"]
-        {
+        for id in [
+            "org.martyrdom.chat.slack",
+            "org.martyrdom.chat.signal",
+            "org.martyrdom.chat.telegram",
+            "org.martyrdom.chat.discord",
+            "org.martyrdom.chat.teams",
+        ] {
             assert!(skip_ordinary_companions(id));
             for image in [false, true] {
-                let (inputs, bytes) = worker_batch_limits(id, image, 10_000, 8 * 1024 * 1024 * 1024);
+                let (inputs, bytes) =
+                    worker_batch_limits(id, image, 10_000, 8 * 1024 * 1024 * 1024);
                 assert_eq!((inputs, bytes), (16, 32 * 1024 * 1024));
-                let (batches, oversized) = partition_candidates((0..17).map(|index| candidate(index, 1)).collect(), inputs, bytes);
+                let (batches, oversized) = partition_candidates(
+                    (0..17).map(|index| candidate(index, 1)).collect(),
+                    inputs,
+                    bytes,
+                );
                 assert_eq!(oversized, 0);
-                assert_eq!(batches.iter().map(Vec::len).collect::<Vec<_>>(), vec![16, 1]);
-                let (batches, oversized) = partition_candidates((0..3).map(|index| candidate(index, 20 * 1024 * 1024)).collect(), inputs, bytes);
+                assert_eq!(
+                    batches.iter().map(Vec::len).collect::<Vec<_>>(),
+                    vec![16, 1]
+                );
+                let (batches, oversized) = partition_candidates(
+                    (0..3)
+                        .map(|index| candidate(index, 20 * 1024 * 1024))
+                        .collect(),
+                    inputs,
+                    bytes,
+                );
                 assert_eq!(oversized, 0);
-                assert_eq!(batches.iter().map(Vec::len).collect::<Vec<_>>(), vec![1, 1, 1]);
+                assert_eq!(
+                    batches.iter().map(Vec::len).collect::<Vec<_>>(),
+                    vec![1, 1, 1]
+                );
             }
         }
-        assert_eq!(worker_batch_limits("org.martyrdom.chat.custom", true, 10_000, 99), (10_000, 99));
+        assert_eq!(
+            worker_batch_limits("org.martyrdom.chat.custom", true, 10_000, 99),
+            (10_000, 99)
+        );
         assert!(!skip_ordinary_companions("org.martyrdom.chat.custom"));
     }
 
@@ -6794,14 +10242,33 @@ mod performance_policy_tests {
         state.completed_inputs.insert("file-0".into());
         let mut children = vec![candidate(1, 1), candidate(2, 1), candidate(2, 1)];
         state.retain_pending(&mut children, &mut queued);
-        assert_eq!(children.iter().map(|candidate| candidate.file_id.as_str()).collect::<Vec<_>>(), vec!["file-2"]);
+        assert_eq!(
+            children
+                .iter()
+                .map(|candidate| candidate.file_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["file-2"]
+        );
         assert_eq!(state.matched_inputs, 3);
         assert_eq!(state.omitted_inputs(), 2);
-        let mut refreshed = vec![candidate(0, 1), candidate(1, 1), candidate(2, 1), candidate(2, 1)];
+        let mut refreshed = vec![
+            candidate(0, 1),
+            candidate(1, 1),
+            candidate(2, 1),
+            candidate(2, 1),
+        ];
         state.retain_pending(&mut refreshed, &mut HashSet::new());
-        assert_eq!(refreshed.iter().map(|candidate| candidate.file_id.as_str()).collect::<Vec<_>>(), vec!["file-1", "file-2"]);
+        assert_eq!(
+            refreshed
+                .iter()
+                .map(|candidate| candidate.file_id.as_str())
+                .collect::<Vec<_>>(),
+            vec!["file-1", "file-2"]
+        );
         assert_eq!(state.matched_inputs, 3);
-        state.completed_inputs.extend(refreshed.into_iter().map(|candidate| candidate.file_id));
+        state
+            .completed_inputs
+            .extend(refreshed.into_iter().map(|candidate| candidate.file_id));
         assert_eq!(state.omitted_inputs(), 0);
     }
 
@@ -6817,13 +10284,25 @@ mod performance_policy_tests {
             let root = EvidenceRoot::open(&evidence, RootOptions::default()).unwrap();
             let pinned = root.open_file("source.bin").unwrap();
             assert_eq!(pinned.len(), 128);
-            OpenOptions::new().write(true).open(&original).unwrap().set_len(changed_size).unwrap();
+            OpenOptions::new()
+                .write(true)
+                .open(&original)
+                .unwrap()
+                .set_len(changed_size)
+                .unwrap();
             assert_eq!(pinned.len(), 128, "open-time geometry remains cached");
-            assert!(changed_size >= 8, "a prefix-only read would otherwise still fit");
+            assert!(
+                changed_size >= 8,
+                "a prefix-only read would otherwise still fit"
+            );
             let destination = temp.path().join("prefix.bin");
-            let error = copy_staging_evidence_prefix(&root, &pinned, 128, 8, &destination).unwrap_err();
+            let error =
+                copy_staging_evidence_prefix(&root, &pinned, 128, 8, &destination).unwrap_err();
             assert!(matches!(error, AppError::Conflict(_)), "{error}");
-            assert!(!destination.exists(), "changed geometry must not publish a prefix");
+            assert!(
+                !destination.exists(),
+                "changed geometry must not publish a prefix"
+            );
             assert_eq!(fs::metadata(&original).unwrap().len(), changed_size);
 
             let foreign = temp.path().join("foreign.bin");
@@ -6850,7 +10329,12 @@ mod performance_policy_tests {
         let alias = temp.path().join("prefix-link.bin");
         std::os::unix::fs::symlink(&foreign, &alias).unwrap();
         assert!(copy_staging_evidence_prefix(&root, &pinned, 128, 8, &alias).is_err());
-        assert!(fs::symlink_metadata(&alias).unwrap().file_type().is_symlink());
+        assert!(
+            fs::symlink_metadata(&alias)
+                .unwrap()
+                .file_type()
+                .is_symlink()
+        );
         assert_eq!(fs::read(&foreign).unwrap(), b"foreign target must survive");
         let destination = temp.path().join("valid-prefix.bin");
         copy_staging_evidence_prefix(&root, &pinned, 128, 8, &destination).unwrap();
@@ -6860,22 +10344,34 @@ mod performance_policy_tests {
 
     #[test]
     fn prefix_partition_accounts_materialized_bytes_not_logical_size() {
-        for (id, prefix) in [("org.martyrdom.file.type", FILE_TYPE_PREFIX_BYTES),
-            ("org.martyrdom.password.vault-inventory", 64 * 1024)]
-        {
+        for (id, prefix) in [
+            ("org.martyrdom.file.type", FILE_TYPE_PREFIX_BYTES),
+            ("org.martyrdom.password.vault-inventory", 64 * 1024),
+        ] {
             assert_eq!(materialization_prefix_bytes(id), Some(prefix));
-            assert_eq!(worker_batch_limits(id, false, 10_000, prefix), (256, prefix));
+            assert_eq!(
+                worker_batch_limits(id, false, 10_000, prefix),
+                (256, prefix)
+            );
             let (inputs, bytes) = worker_batch_limits(id, true, 10_000, prefix);
             assert_eq!(inputs, 256);
             let (batches, oversized) = partition_candidates_by_size(
-                vec![candidate(0, 8 * 1024 * 1024 * 1024), candidate(1, 8 * 1024 * 1024 * 1024)],
-                inputs, bytes, |candidate| candidate.size.min(prefix),
+                vec![
+                    candidate(0, 8 * 1024 * 1024 * 1024),
+                    candidate(1, 8 * 1024 * 1024 * 1024),
+                ],
+                inputs,
+                bytes,
+                |candidate| candidate.size.min(prefix),
             );
             assert_eq!(oversized, 0);
             assert_eq!(batches.iter().map(Vec::len).collect::<Vec<_>>(), vec![1, 1]);
             assert_eq!(batches[0][0].size, 8 * 1024 * 1024 * 1024);
         }
-        assert_eq!(materialization_prefix_bytes("org.martyrdom.test.header"), None);
+        assert_eq!(
+            materialization_prefix_bytes("org.martyrdom.test.header"),
+            None
+        );
     }
 }
 
@@ -6886,6 +10382,12 @@ fn technique_supports_derived_files(id: &str) -> bool {
             | "org.martyrdom.photorec.carver"
             | "org.martyrdom.filesystem.deleted-recovery"
             | "org.martyrdom.ntfs.resident-recovery"
+            | "org.martyrdom.crypto.aes-recovery"
+            | "org.martyrdom.chat.electron-secrets"
+            | "org.martyrdom.chat.zoom-native-db"
+            | "org.martyrdom.android.adb-backup-recovery"
+            | "org.martyrdom.ios.backup-recovery"
+            | "org.martyrdom.windows.efs-recovery"
     )
 }
 
@@ -7000,7 +10502,19 @@ fn validate_derived_file_frame(
     ) || (relationship == "recovered_deleted_file"
         && technique.definition.manifest.id == "org.martyrdom.filesystem.deleted-recovery")
         || (relationship == "recovered_resident_file"
-            && technique.definition.manifest.id == "org.martyrdom.ntfs.resident-recovery");
+            && technique.definition.manifest.id == "org.martyrdom.ntfs.resident-recovery")
+        || (relationship == "decrypted_copy"
+            && matches!(
+                technique.definition.manifest.id.as_str(),
+                "org.martyrdom.crypto.aes-recovery"
+                    | "org.martyrdom.chat.electron-secrets"
+                    | "org.martyrdom.chat.zoom-native-db"
+                    | "org.martyrdom.windows.efs-recovery"
+            ))
+        || (relationship == "android_backup_tar"
+            && technique.definition.manifest.id == "org.martyrdom.android.adb-backup-recovery")
+        || (relationship == "ios_logical_backup_tar"
+            && technique.definition.manifest.id == "org.martyrdom.ios.backup-recovery");
     if !relationship_allowed {
         return Err(AppError::BadRequest(format!(
             "unsupported derived relationship '{relationship}' for technique '{}'",
@@ -7338,10 +10852,13 @@ fn stage_derived_prefix(
     target: &Path,
 ) -> AppResult<()> {
     let (resolved, before) = validate_derived_content_path(data_dir, source, content_path)?;
-    if before.len() != expected_logical_size || prefix_length > expected_logical_size
+    if before.len() != expected_logical_size
+        || prefix_length > expected_logical_size
         || prefix_length > FILE_TYPE_PREFIX_BYTES
     {
-        return Err(AppError::Conflict("derived content size changed before prefix staging".into()));
+        return Err(AppError::Conflict(
+            "derived content size changed before prefix staging".into(),
+        ));
     }
     let mut options = OpenOptions::new();
     options.read(true);
@@ -7353,19 +10870,27 @@ fn stage_derived_prefix(
     let mut input = options.open(resolved)?;
     let opened = input.metadata()?;
     if !opened.is_file() || opened.len() != expected_logical_size {
-        return Err(AppError::Conflict("derived content handle changed before prefix staging".into()));
+        return Err(AppError::Conflict(
+            "derived content handle changed before prefix staging".into(),
+        ));
     }
     #[cfg(unix)]
     {
         use std::os::unix::fs::MetadataExt;
         if before.dev() != opened.dev() || before.ino() != opened.ino() {
-            return Err(AppError::Conflict("derived content identity changed before prefix staging".into()));
+            return Err(AppError::Conflict(
+                "derived content identity changed before prefix staging".into(),
+            ));
         }
     }
     let mut bytes = Vec::with_capacity(prefix_length as usize);
-    Read::by_ref(&mut input).take(prefix_length).read_to_end(&mut bytes)?;
+    Read::by_ref(&mut input)
+        .take(prefix_length)
+        .read_to_end(&mut bytes)?;
     if bytes.len() as u64 != prefix_length || input.metadata()?.len() != expected_logical_size {
-        return Err(AppError::Conflict("derived prefix or logical size changed while staging".into()));
+        return Err(AppError::Conflict(
+            "derived prefix or logical size changed while staging".into(),
+        ));
     }
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
@@ -7378,7 +10903,9 @@ fn stage_derived_prefix(
     output.write_all(&bytes)?;
     output.flush()?;
     if output.metadata()?.len() != prefix_length {
-        return Err(AppError::Conflict("derived prefix output size mismatch".into()));
+        return Err(AppError::Conflict(
+            "derived prefix output size mismatch".into(),
+        ));
     }
     Ok(())
 }
@@ -7393,6 +10920,7 @@ fn derived_file_record(
     size: u64,
     depth: u32,
     sha256: &str,
+    relationship: &str,
     ancestry_hashes: Vec<String>,
 ) -> FileRecord {
     let name = Path::new(logical_path)
@@ -7430,7 +10958,18 @@ fn derived_file_record(
         kind: "file".into(),
         allocation: "derived".into(),
         artifact_count: 0,
-        tags: vec!["Derived file".into()],
+        tags: if matches!(
+            relationship,
+            "decrypted_copy" | "android_backup_tar" | "ios_logical_backup_tar"
+        ) {
+            vec![
+                "Derived file".into(),
+                "Decrypted".into(),
+                "Restricted".into(),
+            ]
+        } else {
+            vec!["Derived file".into()]
+        },
         owner: None,
         permissions: None,
         preview_text: None,
@@ -7617,7 +11156,10 @@ struct ElectronProfileSpec {
     app: &'static str,
 }
 
-fn electron_profile_spec(primary: &Path, directory_root: Option<&Path>) -> Option<ElectronProfileSpec> {
+fn electron_profile_spec(
+    primary: &Path,
+    directory_root: Option<&Path>,
+) -> Option<ElectronProfileSpec> {
     let basename = primary.file_name()?.to_str()?;
     let parent = primary.parent().unwrap_or(Path::new(""));
     let (profile_root, kind) = if basename.eq_ignore_ascii_case("CURRENT")
@@ -7632,7 +11174,11 @@ fn electron_profile_spec(primary: &Path, directory_root: Option<&Path>) -> Optio
             .is_some_and(|name| name.eq_ignore_ascii_case("Local Storage"))
     {
         (
-            parent.parent()?.parent().unwrap_or(Path::new("")).to_path_buf(),
+            parent
+                .parent()?
+                .parent()
+                .unwrap_or(Path::new(""))
+                .to_path_buf(),
             ElectronInputKind::LevelDb,
         )
     } else if basename.eq_ignore_ascii_case("config.json") {
@@ -7660,7 +11206,10 @@ fn electron_profile_spec(primary: &Path, directory_root: Option<&Path>) -> Optio
         .unwrap_or_else(|| profile_root.clone());
     let normalized = format!(
         "/{}/",
-        context.to_string_lossy().replace('\\', "/").trim_matches('/')
+        context
+            .to_string_lossy()
+            .replace('\\', "/")
+            .trim_matches('/')
     )
     .to_ascii_lowercase();
     let app = if normalized.contains("/discord/")
@@ -7672,9 +11221,7 @@ fn electron_profile_spec(primary: &Path, directory_root: Option<&Path>) -> Optio
         "signal"
     } else if normalized.contains("/slack/") {
         "slack"
-    } else if normalized.contains("/microsoft/teams/")
-        || normalized.contains("/microsoft teams/")
-    {
+    } else if normalized.contains("/microsoft/teams/") || normalized.contains("/microsoft teams/") {
         "teams"
     } else if normalized.contains("/zoom/") || normalized.contains("/zoom.us/") {
         "zoom"
@@ -7716,6 +11263,148 @@ fn read_leveldb_manifest(path: &Path) -> AppResult<String> {
         ));
     }
     Ok(manifest.to_owned())
+}
+
+fn windows_wifi_profile_context(path: &Path) -> AppResult<(Vec<&str>, &str)> {
+    if path.is_absolute() {
+        return Err(AppError::Conflict(
+            "Windows Wi-Fi profile path must be evidence-root relative".into(),
+        ));
+    }
+    let components = path
+        .components()
+        .map(|component| match component {
+            Component::Normal(value) => value.to_str().ok_or_else(|| {
+                AppError::Conflict("Windows Wi-Fi profile path is not UTF-8".into())
+            }),
+            _ => Err(AppError::Conflict(
+                "Windows Wi-Fi profile path contains a non-canonical component".into(),
+            )),
+        })
+        .collect::<AppResult<Vec<_>>>()?;
+    let expected = [
+        "ProgramData",
+        "Microsoft",
+        "Wlansvc",
+        "Profiles",
+        "Interfaces",
+    ];
+    if components.len() != 7
+        || !components[..expected.len()]
+            .iter()
+            .zip(expected)
+            .all(|(actual, wanted)| actual.eq_ignore_ascii_case(wanted))
+        || components[5].is_empty()
+        || !components[6].to_ascii_lowercase().ends_with(".xml")
+    {
+        return Err(AppError::Conflict(
+            "Windows Wi-Fi profile must be exactly ProgramData/Microsoft/Wlansvc/Profiles/Interfaces/<interface>/<profile>.xml".into(),
+        ));
+    }
+    Ok((components[..6].to_vec(), components[6]))
+}
+
+fn windows_wifi_profile_masterkey_guid(bytes: &[u8]) -> AppResult<String> {
+    let text = decode_windows_wifi_profile_text(bytes)?;
+    let protected = bounded_xml_text_values(&text, "protected")?;
+    if protected.len() != 1 || !protected[0].eq_ignore_ascii_case("true") {
+        return Err(AppError::Conflict(
+            "Windows Wi-Fi profile requires exactly one protected=true element".into(),
+        ));
+    }
+    let values = bounded_xml_text_values(&text, "keyMaterial")?;
+    if values.len() != 1 {
+        return Err(AppError::Conflict(
+            "Windows Wi-Fi profile requires exactly one keyMaterial element".into(),
+        ));
+    }
+    let encoded = values[0];
+    if encoded.is_empty() || encoded.len() > 2 * 1024 * 1024 || encoded.len() % 2 != 0 {
+        return Err(AppError::Conflict(
+            "Windows Wi-Fi keyMaterial is not bounded hexadecimal".into(),
+        ));
+    }
+    let mut blob = Vec::with_capacity(encoded.len() / 2);
+    for pair in encoded.as_bytes().chunks_exact(2) {
+        let high = (pair[0] as char).to_digit(16).ok_or_else(|| {
+            AppError::Conflict("Windows Wi-Fi keyMaterial is not hexadecimal".into())
+        })?;
+        let low = (pair[1] as char).to_digit(16).ok_or_else(|| {
+            AppError::Conflict("Windows Wi-Fi keyMaterial is not hexadecimal".into())
+        })?;
+        blob.push(((high << 4) | low) as u8);
+    }
+    parse_classic_dpapi_blob_metadata(&blob)
+        .map(|metadata| metadata.masterkey_guid)
+        .map_err(|_| AppError::Conflict("Windows Wi-Fi DPAPI envelope is invalid".into()))
+}
+
+fn decode_windows_wifi_profile_text(bytes: &[u8]) -> AppResult<String> {
+    if bytes.starts_with(&[0xff, 0xfe]) {
+        if (bytes.len() - 2) % 2 != 0 {
+            return Err(AppError::Conflict(
+                "Windows Wi-Fi profile has odd UTF-16 length".into(),
+            ));
+        }
+        let units = bytes[2..]
+            .chunks_exact(2)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+            .collect::<Vec<_>>();
+        String::from_utf16(&units)
+            .map_err(|_| AppError::Conflict("Windows Wi-Fi profile is invalid UTF-16".into()))
+    } else {
+        std::str::from_utf8(bytes)
+            .map(str::to_owned)
+            .map_err(|_| AppError::Conflict("Windows Wi-Fi profile is invalid UTF-8".into()))
+    }
+}
+
+fn bounded_xml_text_values<'a>(text: &'a str, element: &str) -> AppResult<Vec<&'a str>> {
+    let start = format!("<{element}>");
+    let end = format!("</{element}>");
+    let mut values = Vec::new();
+    let mut remainder = text;
+    while let Some(index) = remainder.find(&start) {
+        let after = &remainder[index + start.len()..];
+        let finish = after.find(&end).ok_or_else(|| {
+            AppError::Conflict(format!("Windows Wi-Fi {element} element is malformed"))
+        })?;
+        values.push(after[..finish].trim());
+        remainder = &after[finish + end.len()..];
+        if values.len() > 1 {
+            break;
+        }
+    }
+    Ok(values)
+}
+
+fn open_unique_evidence_directory_path(
+    root: &EvidenceRoot,
+    components: &[&str],
+    context: &str,
+) -> AppResult<(EvidenceDirectory, PathBuf)> {
+    let mut current = None;
+    let mut actual = PathBuf::new();
+    for wanted in components {
+        let mut matches = staging_entries(root, current.as_ref())?
+            .into_iter()
+            .filter(|entry| entry.name().to_string_lossy().eq_ignore_ascii_case(wanted))
+            .map(|entry| entry.name().to_os_string())
+            .collect::<Vec<_>>();
+        if matches.len() != 1 {
+            return Err(AppError::Conflict(format!(
+                "{context} requires exactly one {wanted} directory component"
+            )));
+        }
+        let name = matches.pop().unwrap();
+        let directory =
+            open_staging_dir(root, current.as_ref(), &name).map_err(map_staging_evidence_error)?;
+        actual.push(&name);
+        current = Some(directory);
+    }
+    current
+        .map(|directory| (directory, actual))
+        .ok_or_else(|| AppError::Internal("empty evidence directory traversal".into()))
 }
 
 fn open_evidence_relative_dir(
@@ -7931,6 +11620,7 @@ struct StagedInput {
 #[derive(Debug, Clone)]
 struct ProtocolStartConfig {
     values: serde_json::Map<String, serde_json::Value>,
+    analysis_secrets: BTreeMap<String, EphemeralSecret>,
     firefox_primary_password: Option<EphemeralSecret>,
     chromium_safe_storage_password: Option<EphemeralSecret>,
     chromium_master_key_hex: Option<EphemeralSecret>,
@@ -7945,6 +11635,7 @@ impl Serialize for ProtocolStartConfig {
     {
         let mut map = serializer.serialize_map(Some(
             self.values.len()
+                + self.analysis_secrets.len()
                 + usize::from(self.firefox_primary_password.is_some())
                 + usize::from(self.chromium_safe_storage_password.is_some())
                 + usize::from(self.chromium_master_key_hex.is_some())
@@ -7953,6 +11644,9 @@ impl Serialize for ProtocolStartConfig {
         ))?;
         for (key, value) in &self.values {
             map.serialize_entry(key, value)?;
+        }
+        for (key, secret) in &self.analysis_secrets {
+            map.serialize_entry(key, secret.expose())?;
         }
         if let Some(secret) = &self.firefox_primary_password {
             map.serialize_entry("firefoxPrimaryPassword", secret.expose())?;
@@ -8410,7 +12104,11 @@ fn resolve_technique_executable(
     if regular_nonsymlink_file(&beside_manifest) {
         return Some(beside_manifest);
     }
-    for profile in ["release", "debug"] {
+    // Source-tree development runs should prefer the freshly built debug worker.
+    // Packaged releases use `technique_bin_dir` or a binary beside the manifest,
+    // so this order cannot weaken release determinism. Preferring `release` here
+    // silently selected stale local artifacts after a successful debug rebuild.
+    for profile in ["debug", "release"] {
         let mut candidate = definition
             .package_directory
             .join("target")
@@ -8552,60 +12250,66 @@ fn normalize_artifact(
     if artifact_type == "os.installed_application" {
         normalize_installed_application_paths(&mut attributes, &input.source_path);
     }
-    let (title, value) = if let Some(display) =
-        browser_secret_safe_display(&artifact_type, &attributes)
-    {
-        display
-    } else if artifact_type == "os.system_info" {
-        system_info_display(&attributes)
-    } else if artifact_type.starts_with("os.")
-        || matches!(artifact_type.as_str(), "fs.mft_record" | "fs.usn_record")
-        || matches!(
-            artifact_type.as_str(),
-            "network.wifi"
-                | "network.interface"
-                | "network.share"
-                | "media.thumbnail_cache_entry"
-                | "analysis.security_finding"
-        )
-    {
-        windows_artifact_display(&artifact_type, &attributes)
-    } else {
-        let title = first_string(
-            &attributes,
-            &[
-                "title",
-                "subject",
-                "display_name",
-                "address",
-                "client_name",
-                "profile_name",
-                "folder_name",
-                "name",
-                "query",
-                "url",
-            ],
-        )
-        .unwrap_or_else(|| artifact_type.clone());
-        let value = first_string(
-            &attributes,
-            &[
-                "url",
-                "value",
-                "query",
-                "target_path",
-                "installation_path",
-                "executable_path",
-                "address",
-                "subject",
-                "title",
-                "display_name",
-                "name",
-            ],
-        )
-        .unwrap_or_else(|| title.clone());
-        (title, value)
-    };
+    let (title, value) =
+        if let Some(display) = browser_secret_safe_display(&artifact_type, &attributes) {
+            display
+        } else if artifact_type == "password.vault_entry" {
+            // Every current KeePass entry field is produced only after
+            // authenticated vault decryption and classified by secret_fields.
+            // Do not duplicate a classified (or empty classified) value into
+            // the ordinary summary columns, which generic reads expose before
+            // an explicit one-field reveal.
+            ("[REDACTED]".into(), "[REDACTED]".into())
+        } else if artifact_type == "os.system_info" {
+            system_info_display(&attributes)
+        } else if artifact_type.starts_with("os.")
+            || matches!(artifact_type.as_str(), "fs.mft_record" | "fs.usn_record")
+            || matches!(
+                artifact_type.as_str(),
+                "network.wifi"
+                    | "network.interface"
+                    | "network.share"
+                    | "media.thumbnail_cache_entry"
+                    | "analysis.security_finding"
+            )
+        {
+            windows_artifact_display(&artifact_type, &attributes)
+        } else {
+            let title = first_string(
+                &attributes,
+                &[
+                    "title",
+                    "subject",
+                    "display_name",
+                    "address",
+                    "client_name",
+                    "profile_name",
+                    "folder_name",
+                    "name",
+                    "query",
+                    "url",
+                ],
+            )
+            .unwrap_or_else(|| artifact_type.clone());
+            let value = first_string(
+                &attributes,
+                &[
+                    "url",
+                    "value",
+                    "query",
+                    "target_path",
+                    "installation_path",
+                    "executable_path",
+                    "address",
+                    "subject",
+                    "title",
+                    "display_name",
+                    "name",
+                ],
+            )
+            .unwrap_or_else(|| title.clone());
+            (title, value)
+        };
     let domain = first_string(&attributes, &["domain", "host", "hostname"])
         .or_else(|| infer_domain(attributes.get("url").and_then(serde_json::Value::as_str)))
         .or_else(|| {
@@ -8838,8 +12542,8 @@ fn browser_secret_safe_display(
         "web.cookie" => {
             let host = first_string(attributes, &["host", "domain", "hostname"])
                 .unwrap_or_else(|| "Unknown host".into());
-            let name = first_string(attributes, &["name"])
-                .unwrap_or_else(|| "Unnamed cookie".into());
+            let name =
+                first_string(attributes, &["name"]).unwrap_or_else(|| "Unnamed cookie".into());
             let title = format!("{name} · {host}");
             let value = [
                 first_string(attributes, &["cookie_store"])
@@ -8857,8 +12561,8 @@ fn browser_secret_safe_display(
         | "web.password-note"
         | "web.login_password_note"
         | "web.login.password_note" => {
-            let record_kind = first_string(attributes, &["record_kind"])
-                .unwrap_or_else(|| "login".into());
+            let record_kind =
+                first_string(attributes, &["record_kind"]).unwrap_or_else(|| "login".into());
             let title = first_string(
                 attributes,
                 &["origin_url", "url", "signon_realm", "action_url"],
@@ -8867,11 +12571,13 @@ fn browser_secret_safe_display(
             let username_is_secret = attributes
                 .get("secret_fields")
                 .and_then(serde_json::Value::as_array)
-                .is_some_and(|fields| fields.iter().any(|field| {
-                    field.as_str().is_some_and(|field| {
-                        field == "username" || field.starts_with("username.")
+                .is_some_and(|fields| {
+                    fields.iter().any(|field| {
+                        field.as_str().is_some_and(|field| {
+                            field == "username" || field.starts_with("username.")
+                        })
                     })
-                }));
+                });
             let value = [
                 (!username_is_secret)
                     .then(|| first_string(attributes, &["username"]))
@@ -8911,8 +12617,7 @@ fn browser_secret_safe_display(
                 .unwrap_or_else(|| "credential".into());
             let title = format!("{app} · {kind}");
             let value = [
-                first_string(attributes, &["state"])
-                    .map(|value| humanize_identifier(&value)),
+                first_string(attributes, &["state"]).map(|value| humanize_identifier(&value)),
                 first_string(attributes, &["source_store"])
                     .map(|value| humanize_identifier(&value)),
             ]
@@ -8926,9 +12631,7 @@ fn browser_secret_safe_display(
     }
 }
 
-fn sensitive_autofill_summary(
-    attributes: &serde_json::Map<String, serde_json::Value>,
-) -> bool {
+fn sensitive_autofill_summary(attributes: &serde_json::Map<String, serde_json::Value>) -> bool {
     let kind = first_string(attributes, &["record_kind"])
         .unwrap_or_default()
         .to_ascii_lowercase();
@@ -9186,27 +12889,64 @@ fn windows_artifact_display(
         }
         "fs.mft_record" => {
             let names = attributes.get("fileNames").and_then(|v| v.as_array());
-            let title = names.into_iter().flatten().filter_map(|n| n["filename"].as_str()).collect::<Vec<_>>().join(" · ");
+            let title = names
+                .into_iter()
+                .flatten()
+                .filter_map(|n| n["filename"].as_str())
+                .collect::<Vec<_>>()
+                .join(" · ");
             let index = first_scalar(attributes, &["recordIndex"]).unwrap_or_default();
             let state = match attributes.get("inUse").and_then(|v| v.as_bool()) {
-                Some(true) => "Allocated", Some(false) => "Unallocated", None => "Unknown",
+                Some(true) => "Allocated",
+                Some(false) => "Unallocated",
+                None => "Unknown",
             };
-            (if title.is_empty() { "NTFS record".into() } else { title }, format!("MFT {index} · {state}"))
+            (
+                if title.is_empty() {
+                    "NTFS record".into()
+                } else {
+                    title
+                },
+                format!("MFT {index} · {state}"),
+            )
         }
         "fs.usn_record" => {
-            let name = first_string(attributes, &["filename", "name"]).unwrap_or_else(|| "USN record".into());
+            let name = first_string(attributes, &["filename", "name"])
+                .unwrap_or_else(|| "USN record".into());
             let usn = first_scalar(attributes, &["usn"]).unwrap_or_default();
-            let reasons = attributes.get("reason").and_then(|v| v["flags"].as_array()).into_iter().flatten().filter_map(|v| v.as_str()).collect::<Vec<_>>().join(", ");
+            let reasons = attributes
+                .get("reason")
+                .and_then(|v| v["flags"].as_array())
+                .into_iter()
+                .flatten()
+                .filter_map(|v| v.as_str())
+                .collect::<Vec<_>>()
+                .join(", ");
             (name, format!("USN {usn} · {reasons}"))
         }
         "os.program_presence" => {
-            let title = first_string(attributes, &["name", "program", "path", "original_file_name"]).unwrap_or_else(|| "Program inventory".into());
-            let value = [first_string(attributes, &["evidence_kind"]), first_string(attributes, &["path"]), first_string(attributes, &["publisher"]), first_string(attributes, &["version"])].into_iter().flatten().collect::<Vec<_>>().join(" · ");
+            let title = first_string(
+                attributes,
+                &["name", "program", "path", "original_file_name"],
+            )
+            .unwrap_or_else(|| "Program inventory".into());
+            let value = [
+                first_string(attributes, &["evidence_kind"]),
+                first_string(attributes, &["path"]),
+                first_string(attributes, &["publisher"]),
+                first_string(attributes, &["version"]),
+            ]
+            .into_iter()
+            .flatten()
+            .collect::<Vec<_>>()
+            .join(" · ");
             (title, value)
         }
         "os.user_access_logging" => {
             let row = first_scalar(attributes, &["source_row_id"]).unwrap_or_default();
-            let count = first_scalar(attributes, &["total_accesses"]).map(|n| format!("{n} accesses")).unwrap_or_else(|| "Access timestamp".into());
+            let count = first_scalar(attributes, &["total_accesses"])
+                .map(|n| format!("{n} accesses"))
+                .unwrap_or_else(|| "Access timestamp".into());
             (format!("SUM · Client row {row}"), count)
         }
         "os.timeline_activity" => {
@@ -9818,6 +13558,111 @@ fn ntfs_named_stream_file_record(
     }
 }
 
+fn bitlocker_file_record(
+    case_id: &str,
+    source: &DataSourceRecord,
+    object: crate::bitlocker::BitlockerObject,
+    root_ids: &HashSet<String>,
+) -> FileRecord {
+    let entry_type = object
+        .metadata
+        .get("entry_type")
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("unknown");
+    let is_directory = entry_type == "directory";
+    let extension = (!is_directory)
+        .then(|| {
+            Path::new(&object.name)
+                .extension()
+                .map(|value| value.to_string_lossy().to_ascii_lowercase())
+                .unwrap_or_default()
+        })
+        .unwrap_or_default();
+    let mime_type = if is_directory {
+        "inode/directory".to_owned()
+    } else {
+        mime_guess::from_path(&object.name)
+            .first_or_octet_stream()
+            .essence_str()
+            .to_owned()
+    };
+    let timestamps = object.metadata.get("timestamps");
+    let time = |field: &str| {
+        let nanoseconds = timestamps?.get(field)?.as_i64()?;
+        let seconds = nanoseconds.div_euclid(1_000_000_000);
+        let nanos = nanoseconds.rem_euclid(1_000_000_000) as u32;
+        DateTime::<Utc>::from_timestamp(seconds, nanos)
+            .map(|value| value.to_rfc3339_opts(SecondsFormat::Millis, true))
+    };
+    let uid = object
+        .metadata
+        .get("uid")
+        .and_then(serde_json::Value::as_u64);
+    let gid = object
+        .metadata
+        .get("gid")
+        .and_then(serde_json::Value::as_u64);
+    let owner = match (uid, gid) {
+        (None, None) => None,
+        (uid, gid) => Some(format!(
+            "{}:{}",
+            uid.map(|value| value.to_string())
+                .unwrap_or_else(|| "-".into()),
+            gid.map(|value| value.to_string())
+                .unwrap_or_else(|| "-".into())
+        )),
+    };
+    let mode = object
+        .metadata
+        .get("mode")
+        .and_then(serde_json::Value::as_u64);
+    FileRecord {
+        id: crate::bitlocker::encoded_file_id(&source.id, &object.object_id),
+        case_id: case_id.to_owned(),
+        data_source_id: source.id.clone(),
+        parent_id: object.parent_id.as_deref().and_then(|parent| {
+            (!root_ids.contains(parent))
+                .then(|| crate::bitlocker::encoded_file_id(&source.id, parent))
+        }),
+        name: object.name,
+        path: object.path.trim_start_matches('/').to_owned(),
+        extension,
+        mime_type: mime_type.clone(),
+        acquisition_mime_type: mime_type,
+        detected_mime_type: None,
+        detected_mime_confidence: None,
+        detected_mime_parser: None,
+        detected_mime_version: None,
+        size: object
+            .metadata
+            .get("size")
+            .and_then(serde_json::Value::as_u64),
+        modified_at: time("modified_unix_ns"),
+        created_at: time("created_unix_ns"),
+        accessed_at: time("accessed_unix_ns"),
+        hash: None,
+        kind: if is_directory {
+            "directory".into()
+        } else {
+            "file".into()
+        },
+        allocation: if object.allocation == "allocated" {
+            "allocated".into()
+        } else {
+            "deleted".into()
+        },
+        artifact_count: 0,
+        tags: vec![],
+        owner,
+        permissions: mode.map(|mode| format!("{:04o}", mode & 0o7777)),
+        preview_text: None,
+        content_path: None,
+        derivation_depth: 0,
+        content_sha256: None,
+        ancestry_hashes: Vec::new(),
+    }
+}
+
 fn tsk_file_record(
     case_id: &str,
     source: &DataSourceRecord,
@@ -10017,10 +13862,20 @@ fn staging_entries(
 
 #[cfg(test)]
 fn copy_staging_evidence_prefix(
-    root: &EvidenceRoot, file: &EvidenceFile, expected_logical_size: u64,
-    prefix_length: u64, destination: &Path,
+    root: &EvidenceRoot,
+    file: &EvidenceFile,
+    expected_logical_size: u64,
+    prefix_length: u64,
+    destination: &Path,
 ) -> AppResult<()> {
-    copy_staging_evidence_prefix_checked(root, file, expected_logical_size, prefix_length, destination, false)
+    copy_staging_evidence_prefix_checked(
+        root,
+        file,
+        expected_logical_size,
+        prefix_length,
+        destination,
+        false,
+    )
 }
 
 fn copy_staging_evidence_prefix_checked(
@@ -10032,18 +13887,25 @@ fn copy_staging_evidence_prefix_checked(
     light: bool,
 ) -> AppResult<()> {
     root.verify_root().map_err(map_staging_evidence_error)?;
-    if file.len() != expected_logical_size || prefix_length > expected_logical_size
+    if file.len() != expected_logical_size
+        || prefix_length > expected_logical_size
         || prefix_length > FILE_TYPE_PREFIX_BYTES
     {
-        return Err(AppError::Conflict("original evidence geometry changed before prefix staging".into()));
+        return Err(AppError::Conflict(
+            "original evidence geometry changed before prefix staging".into(),
+        ));
     }
     // Only the already-open evidence capability can supply original bytes.
     // These are point-in-time geometry checks, not an immutable content
     // snapshot: same-size writes and resize-then-restore can go undetected.
     // No pathname fallback or full-file read is permitted for a prefix.
-    file.verify_geometry().map_err(|error| map_execution_geometry_error(error, light))?;
-    let bytes = file.read_at(0, prefix_length as usize).map_err(map_staging_evidence_error)?;
-    file.verify_geometry().map_err(|error| map_execution_geometry_error(error, light))?;
+    file.verify_geometry()
+        .map_err(|error| map_execution_geometry_error(error, light))?;
+    let bytes = file
+        .read_at(0, prefix_length as usize)
+        .map_err(map_staging_evidence_error)?;
+    file.verify_geometry()
+        .map_err(|error| map_execution_geometry_error(error, light))?;
     let mut options = OpenOptions::new();
     options.write(true).create_new(true);
     #[cfg(unix)]
@@ -10055,7 +13917,9 @@ fn copy_staging_evidence_prefix_checked(
     output.write_all(&bytes)?;
     output.flush()?;
     if output.metadata()?.len() != prefix_length || file.len() != expected_logical_size {
-        return Err(AppError::Conflict("original evidence prefix or geometry changed while staging".into()));
+        return Err(AppError::Conflict(
+            "original evidence prefix or geometry changed while staging".into(),
+        ));
     }
     root.verify_root().map_err(map_staging_evidence_error)?;
     Ok(())
@@ -10217,22 +14081,94 @@ mod tests {
     use crate::{AppState, plugins::TechniqueCatalog};
     use tempfile::tempdir;
 
+    fn handoff_candidate(id: &str, path: &str) -> TechniqueCandidate {
+        TechniqueCandidate {
+            file_id: id.into(),
+            relative_path: PathBuf::from(path),
+            size: 1,
+            content_path: None,
+            derivation_depth: 0,
+            content_sha256: None,
+            ancestry_hashes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn same_run_keychain_scope_is_exact_user_and_application() {
+        let chrome = VecDeque::from([
+            handoff_candidate(
+                "a",
+                "Users/alice/Library/Application Support/Google/Chrome/Default/Login Data",
+            ),
+            handoff_candidate(
+                "b",
+                "Users/alice/Library/Application Support/Google/Chrome/Profile 1/Cookies",
+            ),
+        ]);
+        let scope = same_run_safe_storage_scope("org.martyrdom.browser.chromium", &chrome).unwrap();
+        assert_eq!(scope.macos_user, "alice");
+        assert_eq!(scope.services, vec!["Chrome Safe Storage"]);
+
+        let mixed_users = VecDeque::from([
+            handoff_candidate(
+                "a",
+                "Users/alice/Library/Application Support/Slack/Login Data",
+            ),
+            handoff_candidate("b", "Users/bob/Library/Application Support/Slack/Cookies"),
+        ]);
+        assert!(
+            same_run_safe_storage_scope("org.martyrdom.chat.electron-secrets", &mixed_users)
+                .is_err()
+        );
+
+        let mixed_apps = VecDeque::from([
+            handoff_candidate(
+                "a",
+                "Users/alice/Library/Application Support/Slack/Login Data",
+            ),
+            handoff_candidate(
+                "b",
+                "Users/alice/Library/Application Support/Signal/Cookies",
+            ),
+        ]);
+        assert!(
+            same_run_safe_storage_scope("org.martyrdom.chat.electron-secrets", &mixed_apps)
+                .is_err()
+        );
+    }
+
     #[test]
     fn optional_workers_skip_only_absent_configuration() {
         for (id, reason, explicit) in [
-            ("org.martyrdom.object.detection", "provider", json!({"enabled": true})),
-            ("org.martyrdom.interesting.files", "rule sets", json!({"ruleSets": null})),
-            ("org.martyrdom.yara.analyzer", "rules", json!({"rules": false})),
+            (
+                "org.martyrdom.object.detection",
+                "provider",
+                json!({"enabled": true}),
+            ),
+            (
+                "org.martyrdom.interesting.files",
+                "rule sets",
+                json!({"ruleSets": null}),
+            ),
+            (
+                "org.martyrdom.yara.analyzer",
+                "rules",
+                json!({"rules": false}),
+            ),
         ] {
             let check = |config: serde_json::Value| {
-                optional_technique_preflight(id, || Ok(ProtocolStartConfig {
-                    values: config.as_object().unwrap().clone(),
-                    firefox_primary_password: None,
-                    chromium_safe_storage_password: None,
-                    chromium_master_key_hex: None,
-                    electron_safe_storage_password: None,
-                    electron_master_key_hex: None,
-                })).unwrap()
+                optional_technique_preflight(id, || {
+                    Ok(ProtocolStartConfig {
+                        values: config.as_object().unwrap().clone(),
+                        analysis_secrets: BTreeMap::new(),
+                        firefox_primary_password: None,
+                        chromium_safe_storage_password: None,
+                        chromium_master_key_hex: None,
+                        electron_safe_storage_password: None,
+                        electron_master_key_hex: None,
+                    })
+                })
+                .unwrap()
             };
             for config in [json!({}), json!({"maxInputBytes": 1024})] {
                 let result = check(config).unwrap();
@@ -10251,8 +14187,11 @@ mod tests {
             Err(AppError::BadRequest("invalid configuration".into()))
         });
         assert!(matches!(result, Err(AppError::BadRequest(_))));
-        assert!(optional_technique_preflight("org.martyrdom.hash.lookup", || unreachable!())
-            .unwrap().is_none());
+        assert!(
+            optional_technique_preflight("org.martyrdom.hash.lookup", || unreachable!())
+                .unwrap()
+                .is_none()
+        );
     }
 
     #[cfg(target_os = "linux")]
@@ -10472,6 +14411,88 @@ mod tests {
         technique
     }
 
+    const WINDOWS_WIFI_TEST_GUID: &str = "5e9ff133-40e3-4abe-8a2e-2b4e62bd0cc6";
+    const WINDOWS_WIFI_TEST_KEY_MATERIAL: &str = "01000000D08C9DDF0115D1118C7A00C04FC297EB0100000033F19F5EE340BE4A8A2E2B4E62BD0CC600000000020000000000106600000001000020000000DEADBEEFCAFEBABE0011223344556677DEADBEEFCAFEBABE0011223344556677000000000E8000000002000040000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000002000000051E2C9E20723EF48230A95FCEBBA31AF8BC567EDABBBD958F6E42E4CCE9236C240000000538815E34921B886D09A9CEAD4024E596A73C9C3B53E37A4481D05D7097751049323C613F78C8BD0D8A3AAAB8BF9FBC966E87526245734D0C781DFE0214B1D70";
+
+    fn windows_wifi_test_profile() -> Vec<u8> {
+        format!(
+            "<WLANProfile><MSM><security><sharedKey><protected>true</protected><keyMaterial>{WINDOWS_WIFI_TEST_KEY_MATERIAL}</keyMaterial></sharedKey></security></MSM></WLANProfile>"
+        )
+        .into_bytes()
+    }
+
+    fn scheduled_windows_wifi_recovery() -> ScheduledTechnique {
+        let mut technique = scheduled_embedded();
+        technique.definition.manifest.id = "org.martyrdom.windows.wifi-recovery".into();
+        technique.definition.manifest.outputs = vec!["network.wifi".into()];
+        technique.run.technique_id = technique.definition.manifest.id.clone();
+        technique
+    }
+
+    fn scheduled_windows_credential_recovery() -> ScheduledTechnique {
+        let mut technique = scheduled_embedded();
+        technique.definition.manifest.id = "org.martyrdom.windows.credential-recovery".into();
+        technique.definition.manifest.outputs = vec!["os.account_credential".into()];
+        technique.run.technique_id = technique.definition.manifest.id.clone();
+        technique
+    }
+
+    fn scheduled_chromium() -> ScheduledTechnique {
+        let mut technique = scheduled_embedded();
+        technique.definition.manifest.id = "org.martyrdom.browser.chromium".into();
+        technique.definition.manifest.outputs = vec!["web.login".into()];
+        technique.run.technique_id = technique.definition.manifest.id.clone();
+        technique
+    }
+
+    fn scheduled_keepass_recovery() -> ScheduledTechnique {
+        let mut technique = scheduled_embedded();
+        technique.definition.manifest.id = "org.martyrdom.password.keepass-recovery".into();
+        technique.definition.manifest.outputs = vec!["password.vault_entry".into()];
+        technique.run.technique_id = technique.definition.manifest.id.clone();
+        technique
+    }
+
+    fn scheduled_aes_recovery() -> ScheduledTechnique {
+        let mut technique = scheduled_embedded();
+        technique.definition.manifest.id = "org.martyrdom.crypto.aes-recovery".into();
+        technique.definition.manifest.outputs = vec!["file.decrypted".into()];
+        technique.run.technique_id = technique.definition.manifest.id.clone();
+        technique
+    }
+
+    fn scheduled_electron_secrets() -> ScheduledTechnique {
+        let mut technique = scheduled_embedded();
+        technique.definition.manifest.id = "org.martyrdom.chat.electron-secrets".into();
+        technique.definition.manifest.outputs = vec!["file.decrypted".into()];
+        technique.run.technique_id = technique.definition.manifest.id.clone();
+        technique
+    }
+
+    fn scheduled_zoom_native() -> ScheduledTechnique {
+        let mut technique = scheduled_embedded();
+        technique.definition.manifest.id = "org.martyrdom.chat.zoom-native-db".into();
+        technique.definition.manifest.outputs = vec!["file.decrypted".into()];
+        technique.run.technique_id = technique.definition.manifest.id.clone();
+        technique
+    }
+
+    fn scheduled_android_backup_recovery() -> ScheduledTechnique {
+        let mut technique = scheduled_embedded();
+        technique.definition.manifest.id = "org.martyrdom.android.adb-backup-recovery".into();
+        technique.definition.manifest.outputs = vec!["mobile.backup_recovery".into()];
+        technique.run.technique_id = technique.definition.manifest.id.clone();
+        technique
+    }
+
+    fn scheduled_derived_recovery(id: &str) -> ScheduledTechnique {
+        let mut technique = scheduled_embedded();
+        technique.definition.manifest.id = id.into();
+        technique.definition.manifest.outputs = vec!["file.decrypted".into()];
+        technique.run.technique_id = technique.definition.manifest.id.clone();
+        technique
+    }
+
     fn derived_frame_fixture(
         temp: &tempfile::TempDir,
     ) -> (PathBuf, HashMap<String, StagedInput>, serde_json::Value) {
@@ -10537,10 +14558,21 @@ mod tests {
                 "type":kind, "category":"data", "attributes":{"title":title},
                 "provenance":{}, "sensitivity":"normal"
             }});
-            state.ingest.handle_protocol_frame(
-                &source, &mut technique, &inputs, frame, &mut ready, &mut outcome,
-                &mut pending, &mut completed, None, &mut claims,
-            ).unwrap();
+            state
+                .ingest
+                .handle_protocol_frame(
+                    &source,
+                    &mut technique,
+                    &inputs,
+                    frame,
+                    &mut ready,
+                    &mut outcome,
+                    &mut pending,
+                    &mut completed,
+                    None,
+                    &mut claims,
+                )
+                .unwrap();
             let first = *deadline.get_or_insert(pending.deadline.unwrap());
             assert_eq!(pending.deadline, Some(first));
             assert!(!pending.due(first - Duration::from_millis(1)));
@@ -10548,13 +14580,20 @@ mod tests {
         }
         assert_eq!(technique.run.artifact_count, 0);
         let sequence = state.ingest.artifact_batch_sequence.load(Ordering::Acquire);
-        pending.flush(&state.ingest, &source, &mut technique).unwrap();
+        pending
+            .flush(&state.ingest, &source, &mut technique)
+            .unwrap();
         assert!(completed.is_empty());
         assert!(pending.rows.is_empty() && pending.deadline.is_none());
         assert_eq!(pending.bytes, 0);
-        pending.flush(&state.ingest, &source, &mut technique).unwrap();
+        pending
+            .flush(&state.ingest, &source, &mut technique)
+            .unwrap();
         assert_eq!(technique.run.artifact_count, 2);
-        assert_eq!(state.ingest.artifact_batch_sequence.load(Ordering::Acquire), sequence + 1);
+        assert_eq!(
+            state.ingest.artifact_batch_sequence.load(Ordering::Acquire),
+            sequence + 1
+        );
     }
 
     #[test]
@@ -10636,6 +14675,212 @@ mod tests {
                 &scheduled_embedded(),
                 &DerivedClaims::default(),
                 &config,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn decrypted_copy_relationship_is_scoped_to_aes_recovery() {
+        let temp = tempdir().unwrap();
+        let (output, inputs, mut frame) = derived_frame_fixture(&temp);
+        frame["relationship"] = json!("decrypted_copy");
+        let config = Config::for_data_dir(temp.path().join("state"));
+        let aes = scheduled_aes_recovery();
+        let electron = scheduled_electron_secrets();
+        let zoom = scheduled_zoom_native();
+        assert!(technique_supports_derived_files(
+            &aes.definition.manifest.id
+        ));
+        assert!(technique_supports_derived_files(
+            &electron.definition.manifest.id
+        ));
+        for producer in [&aes, &electron, &zoom] {
+            assert!(
+                validate_derived_file_frame(
+                    &frame,
+                    &inputs,
+                    &output,
+                    producer,
+                    &DerivedClaims::default(),
+                    &config,
+                )
+                .is_ok()
+            );
+        }
+        assert!(
+            validate_derived_file_frame(
+                &frame,
+                &inputs,
+                &output,
+                &scheduled_embedded(),
+                &DerivedClaims::default(),
+                &config,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn zoom_native_start_requires_explicit_format_opt_in_and_ephemeral_secret() {
+        let temp = tempdir().unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let mut technique = scheduled_zoom_native();
+        let output = temp.path().join("output");
+        let inactive = state.ingest.technique_start_config(&mut technique, Some(&output)).unwrap();
+        assert_eq!(inactive.values["zoomDecrypt"], json!(false));
+        assert!(!inactive.values.contains_key("zoomFormatProfile"));
+        technique.run_config = TechniqueRunConfig::zoom(true, BTreeMap::from([
+            ("zoomPassphrase".into(), EphemeralSecret::new("examiner-only-secret".into())),
+        ]));
+        let fallback = technique.run_config.clone();
+        assert!(fallback.analysis_secrets.is_empty());
+        for _ in 0..2 {
+            let active = state.ingest.technique_start_config(&mut technique, Some(&output)).unwrap();
+            assert_eq!(active.values["zoomDecrypt"], json!(true));
+            assert_eq!(active.values["zoomFormatProfile"], json!("crewcrow-legacy-4000-1024"));
+            assert_eq!(active.values["outputDirectory"], json!(output));
+            let wire = serde_json::to_string(&active).unwrap();
+            assert!(wire.contains("examiner-only-secret"));
+            assert!(!format!("{active:?}").contains("examiner-only-secret"));
+        }
+    }
+
+    #[test]
+    fn decrypted_recovery_relationships_are_restricted_in_catalog() {
+        let source = source_for_test();
+        let final_path = Path::new("/state/derived/child.tar");
+        for relationship in [
+            "decrypted_copy",
+            "android_backup_tar",
+            "ios_logical_backup_tar",
+        ] {
+            let file = derived_file_record(
+                &source,
+                "child",
+                "parent",
+                "derived/child.tar",
+                final_path,
+                5,
+                1,
+                "00",
+                relationship,
+                Vec::new(),
+            );
+            assert_eq!(
+                file.tags,
+                vec!["Derived file", "Decrypted", "Restricted"],
+                "relationship {relationship} must retain decrypted-backup sensitivity"
+            );
+        }
+        let archive = derived_file_record(
+            &source,
+            "archive-child",
+            "parent",
+            "derived/member.tar",
+            final_path,
+            5,
+            1,
+            "00",
+            "archive_member",
+            Vec::new(),
+        );
+        assert_eq!(archive.tags, vec!["Derived file"]);
+    }
+
+    #[test]
+    fn android_backup_tar_relationship_is_scoped_to_adb_recovery() {
+        let temp = tempdir().unwrap();
+        let (output, inputs, mut frame) = derived_frame_fixture(&temp);
+        frame["relationship"] = json!("android_backup_tar");
+        let config = Config::for_data_dir(temp.path().join("state"));
+        assert!(
+            validate_derived_file_frame(
+                &frame,
+                &inputs,
+                &output,
+                &scheduled_android_backup_recovery(),
+                &DerivedClaims::default(),
+                &config,
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_derived_file_frame(
+                &frame,
+                &inputs,
+                &output,
+                &scheduled_embedded(),
+                &DerivedClaims::default(),
+                &config,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn ios_backup_tar_relationship_is_scoped_to_ios_recovery() {
+        let temp = tempdir().unwrap();
+        let (output, inputs, mut frame) = derived_frame_fixture(&temp);
+        frame["relationship"] = json!("ios_logical_backup_tar");
+        let config = Config::for_data_dir(temp.path().join("state"));
+        let ios = scheduled_derived_recovery("org.martyrdom.ios.backup-recovery");
+        assert!(technique_supports_derived_files(
+            &ios.definition.manifest.id
+        ));
+        assert!(
+            validate_derived_file_frame(
+                &frame,
+                &inputs,
+                &output,
+                &ios,
+                &DerivedClaims::default(),
+                &config
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_derived_file_frame(
+                &frame,
+                &inputs,
+                &output,
+                &scheduled_embedded(),
+                &DerivedClaims::default(),
+                &config
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn efs_decrypted_copy_relationship_is_scoped_to_efs_recovery() {
+        let temp = tempdir().unwrap();
+        let (output, inputs, mut frame) = derived_frame_fixture(&temp);
+        frame["relationship"] = json!("decrypted_copy");
+        let config = Config::for_data_dir(temp.path().join("state"));
+        let efs = scheduled_derived_recovery("org.martyrdom.windows.efs-recovery");
+        assert!(technique_supports_derived_files(
+            &efs.definition.manifest.id
+        ));
+        assert!(
+            validate_derived_file_frame(
+                &frame,
+                &inputs,
+                &output,
+                &efs,
+                &DerivedClaims::default(),
+                &config
+            )
+            .is_ok()
+        );
+        assert!(
+            validate_derived_file_frame(
+                &frame,
+                &inputs,
+                &output,
+                &scheduled_embedded(),
+                &DerivedClaims::default(),
+                &config
             )
             .is_err()
         );
@@ -11013,57 +15258,133 @@ mod tests {
     #[test]
     fn execution_quantum_preserves_large_valid_singletons_and_all_remaining_inputs() {
         let large = EXECUTION_QUANTUM_BYTES + 1;
-        let mut pending = VecDeque::from(vec![candidate(0, large), candidate(1, 1), candidate(2, 1)]);
+        let mut pending =
+            VecDeque::from(vec![candidate(0, large), candidate(1, 1), candidate(2, 1)]);
         let (first, omitted) = take_execution_batch(&mut pending, 256, large + 10, None);
         assert!(omitted.is_empty());
-        assert_eq!(first.iter().map(|input| input.file_id.as_str()).collect::<Vec<_>>(), ["file-0"]);
+        assert_eq!(
+            first
+                .iter()
+                .map(|input| input.file_id.as_str())
+                .collect::<Vec<_>>(),
+            ["file-0"]
+        );
         assert_eq!(first[0].size, large);
         let (rest, omitted) = take_execution_batch(&mut pending, 256, large + 10, None);
-        assert!(omitted.is_empty()); assert!(pending.is_empty());
-        assert_eq!(rest.iter().map(|input| input.file_id.as_str()).collect::<Vec<_>>(), ["file-1", "file-2"]);
+        assert!(omitted.is_empty());
+        assert!(pending.is_empty());
+        assert_eq!(
+            rest.iter()
+                .map(|input| input.file_id.as_str())
+                .collect::<Vec<_>>(),
+            ["file-1", "file-2"]
+        );
 
-        let mut pending = (0..300).map(|index| candidate(index, 1)).collect::<VecDeque<_>>();
+        let mut pending = (0..300)
+            .map(|index| candidate(index, 1))
+            .collect::<VecDeque<_>>();
         let (first, omitted) = take_execution_batch(&mut pending, 10000, u64::MAX, None);
-        assert_eq!(first.len(), 256); assert!(omitted.is_empty());
+        assert_eq!(first.len(), 256);
+        assert!(omitted.is_empty());
         let (last, omitted) = take_execution_batch(&mut pending, 10000, u64::MAX, None);
-        assert_eq!(last.len(), 44); assert!(omitted.is_empty()); assert!(pending.is_empty());
-        assert_eq!(first.into_iter().chain(last).map(|input| input.file_id).collect::<HashSet<_>>().len(), 300);
+        assert_eq!(last.len(), 44);
+        assert!(omitted.is_empty());
+        assert!(pending.is_empty());
+        assert_eq!(
+            first
+                .into_iter()
+                .chain(last)
+                .map(|input| input.file_id)
+                .collect::<HashSet<_>>()
+                .len(),
+            300
+        );
 
-        let mut pending = (0..300).map(|index| candidate(index, 11)).collect::<VecDeque<_>>();
+        let mut pending = (0..300)
+            .map(|index| candidate(index, 11))
+            .collect::<VecDeque<_>>();
         let (none, omitted) = take_execution_batch(&mut pending, 256, 10, None);
-        assert!(none.is_empty()); assert_eq!(omitted.len(), 256); assert_eq!(pending.len(), 44);
+        assert!(none.is_empty());
+        assert_eq!(omitted.len(), 256);
+        assert_eq!(pending.len(), 44);
         let (none, omitted) = take_execution_batch(&mut pending, 256, 10, None);
-        assert!(none.is_empty()); assert_eq!(omitted.len(), 44); assert!(pending.is_empty());
+        assert!(none.is_empty());
+        assert_eq!(omitted.len(), 44);
+        assert!(pending.is_empty());
 
-        let (count, bytes) = worker_batch_limits("org.martyrdom.chat.slack", false, 10000, u64::MAX);
-        let mut pending = VecDeque::from(vec![candidate(0, 20 * 1024 * 1024), candidate(1, 20 * 1024 * 1024)]);
+        let (count, bytes) =
+            worker_batch_limits("org.martyrdom.chat.slack", false, 10000, u64::MAX);
+        let mut pending = VecDeque::from(vec![
+            candidate(0, 20 * 1024 * 1024),
+            candidate(1, 20 * 1024 * 1024),
+        ]);
         let (first, omitted) = take_execution_batch(&mut pending, count, bytes, None);
-        assert_eq!(first.len(), 1); assert_eq!(pending.len(), 1); assert!(omitted.is_empty());
+        assert_eq!(first.len(), 1);
+        assert_eq!(pending.len(), 1);
+        assert!(omitted.is_empty());
     }
 
     #[test]
     fn execution_governor_atomically_skips_blocked_heavy_frontier_and_rotates_parents() {
         let governor = Arc::new(ExecutionGovernor::default());
         let source = source_for_test();
-        let mut other = source.clone(); other.id = "other".into();
+        let mut other = source.clone();
+        other.id = "other".into();
         let parent_a = governor.register("a", &source).unwrap();
         let parent_b = governor.register("b", &other).unwrap();
-        governor.publish("a", vec![ReadyExecution { index: 0, heavy: true, inputs: 1 }]);
+        governor.publish(
+            "a",
+            vec![ReadyExecution {
+                index: 0,
+                heavy: true,
+                inputs: 1,
+            }],
+        );
         let (_, a_heavy) = governor.try_admit("a").unwrap();
-        governor.publish("a", vec![ReadyExecution { index: 1, heavy: true, inputs: 1 }, ReadyExecution { index: 2, heavy: false, inputs: 1 }]);
+        governor.publish(
+            "a",
+            vec![
+                ReadyExecution {
+                    index: 1,
+                    heavy: true,
+                    inputs: 1,
+                },
+                ReadyExecution {
+                    index: 2,
+                    heavy: false,
+                    inputs: 1,
+                },
+            ],
+        );
         let (request, a_light) = governor.try_admit("a").unwrap();
         assert_eq!(request.index, 2, "a waiting heavy request must own no slot");
-        governor.publish("b", vec![ReadyExecution { index: 0, heavy: true, inputs: 1 }]);
+        governor.publish(
+            "b",
+            vec![ReadyExecution {
+                index: 0,
+                heavy: true,
+                inputs: 1,
+            }],
+        );
         assert!(governor.try_admit("b").is_none());
         drop(a_light);
-        assert!(governor.try_admit("a").is_none(), "the blocked source must not hide another runnable parent");
+        assert!(
+            governor.try_admit("a").is_none(),
+            "the blocked source must not hide another runnable parent"
+        );
         let (_, b_heavy) = governor.try_admit("b").unwrap();
         assert_eq!(governor.state.lock().unwrap().active, 2);
-        drop(a_heavy); drop(b_heavy);
-        let (request, next) = governor.try_admit("a").unwrap(); assert_eq!(request.index, 1);
-        drop(next); drop(parent_a); drop(parent_b);
+        drop(a_heavy);
+        drop(b_heavy);
+        let (request, next) = governor.try_admit("a").unwrap();
+        assert_eq!(request.index, 1);
+        drop(next);
+        drop(parent_a);
+        drop(parent_b);
         let state = governor.state.lock().unwrap();
-        assert_eq!(state.active, 0); assert!(state.heavy_sources.is_empty()); assert!(state.parents.is_empty());
+        assert_eq!(state.active, 0);
+        assert!(state.heavy_sources.is_empty());
+        assert!(state.parents.is_empty());
     }
 
     #[test]
@@ -11072,57 +15393,144 @@ mod tests {
         let source = source_for_test();
         let _a = governor.register("a", &source).unwrap();
         let _b = governor.register("b", &source).unwrap();
-        let light = |index| ReadyExecution { index, heavy: false, inputs: 1 };
-        governor.publish("a", vec![light(0)]); governor.publish("b", vec![light(0)]);
+        let light = |index| ReadyExecution {
+            index,
+            heavy: false,
+            inputs: 1,
+        };
+        governor.publish("a", vec![light(0)]);
+        governor.publish("b", vec![light(0)]);
         let (_, first) = governor.try_admit("a").unwrap();
         governor.publish("a", vec![light(1)]);
         assert!(governor.try_admit("a").is_none());
         let (_, second) = governor.try_admit("b").unwrap();
-        governor.publish("b", vec![light(1)]); drop(first);
+        governor.publish("b", vec![light(1)]);
+        drop(first);
         assert!(governor.try_admit("b").is_none());
-        let (request, third) = governor.try_admit("a").unwrap(); assert_eq!(request.index, 1);
-        drop(second); drop(third);
+        let (request, third) = governor.try_admit("a").unwrap();
+        assert_eq!(request.index, 1);
+        drop(second);
+        drop(third);
         assert_eq!(governor.state.lock().unwrap().active, 0);
     }
 
     #[test]
     fn ingest_unwind_is_terminal_without_poisoning_the_next_attempt() {
         let err = guarded_ingest(|| panic!("synthetic input")).unwrap_err();
-        assert!(matches!(err, AppError::Internal(ref message) if message.contains("panicked") && !message.contains("synthetic input")));
-        assert!(matches!(guarded_ingest(|| Err(AppError::BadRequest("invalid".into()))), Err(AppError::BadRequest(_))));
+        assert!(
+            matches!(err, AppError::Internal(ref message) if message.contains("panicked") && !message.contains("synthetic input"))
+        );
+        assert!(matches!(
+            guarded_ingest(|| Err(AppError::BadRequest("invalid".into()))),
+            Err(AppError::BadRequest(_))
+        ));
         guarded_ingest(|| Ok(())).unwrap();
     }
 
     #[test]
     fn execution_panic_delta_keeps_only_new_counts_and_never_claims_batch_success() {
         let mut record = scheduled_embedded();
-        record.run.processed = 9; record.run.artifact_count = 7; record.run.warning_count = 5;
+        record.run.processed = 9;
+        record.run.artifact_count = 7;
+        record.run.warning_count = 5;
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-            record.run.processed += 2; record.run.artifact_count += 3; record.run.warning_count += 1;
+            record.run.processed += 2;
+            record.run.artifact_count += 3;
+            record.run.warning_count += 1;
             panic!("controlled task panic");
         }));
         assert!(result.is_err());
         let delta = execution_counter_delta(&record, (9, 7, 5));
-        assert_eq!((delta.processed, delta.artifacts, delta.warnings), (2, 3, 1));
-        assert_eq!(delta.successful_batches, 0); assert!(delta.completed_inputs.is_empty());
+        assert_eq!(
+            (delta.processed, delta.artifacts, delta.warnings),
+            (2, 3, 1)
+        );
+        assert_eq!(delta.successful_batches, 0);
+        assert!(delta.completed_inputs.is_empty());
+    }
+
+    #[test]
+    fn keepass_keyfile_discovery_uses_heavy_materialization() {
+        let temp = tempdir().unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let source = source_for_test();
+        let technique = scheduled_keepass_recovery();
+        let pending = VecDeque::from(vec![TechniqueCandidate {
+            relative_path: "vault.kdbx".into(),
+            ..candidate(0, 1)
+        }]);
+
+        assert!(
+            state
+                .ingest
+                .light_materialization_plan(
+                    None,
+                    &source,
+                    &technique.definition,
+                    &pending,
+                    LIGHT_EXECUTION_INPUTS,
+                )
+                .is_none(),
+            "exact keyfile discovery must run in the heavy lane"
+        );
+    }
+
+    #[test]
+    fn recovery_companion_discovery_uses_heavy_materialization() {
+        let temp = tempdir().unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let source = source_for_test();
+        for technique in [
+            scheduled_windows_wifi_recovery(),
+            scheduled_windows_credential_recovery(),
+            scheduled_chromium(),
+        ] {
+            let pending = VecDeque::from(vec![TechniqueCandidate {
+                relative_path: "candidate".into(),
+                ..candidate(0, 1)
+            }]);
+            assert!(
+                state
+                    .ingest
+                    .light_materialization_plan(
+                        None,
+                        &source,
+                        &technique.definition,
+                        &pending,
+                        LIGHT_EXECUTION_INPUTS,
+                    )
+                    .is_none(),
+                "{} exact DPAPI companion discovery must run in the heavy lane",
+                technique.definition.manifest.id
+            );
+        }
     }
 
     #[cfg(unix)]
     #[test]
-    fn execution_light_plan_companion_growth_requeues_without_exceeding_budget_or_completing_inputs() {
+    fn execution_light_plan_companion_growth_requeues_without_exceeding_budget_or_completing_inputs()
+     {
         use std::os::unix::fs::PermissionsExt;
         let temp = tempdir().unwrap();
-        let evidence = temp.path().join("evidence"); fs::create_dir(&evidence).unwrap();
+        let evidence = temp.path().join("evidence");
+        fs::create_dir(&evidence).unwrap();
         fs::write(evidence.join("sample.db"), b"x").unwrap();
-        let companion = evidence.join("sample.db-wal"); fs::write(&companion, b"w").unwrap();
-        let bins = temp.path().join("bin"); fs::create_dir(&bins).unwrap();
+        let companion = evidence.join("sample.db-wal");
+        fs::write(&companion, b"w").unwrap();
+        let bins = temp.path().join("bin");
+        fs::create_dir(&bins).unwrap();
         let marker = temp.path().join("worker-starts");
         let mut config = Config::for_data_dir(temp.path().join("state"));
         config.technique_bin_dir = Some(bins.clone());
         config.max_technique_stage_bytes = 64 * 1024 * 1024;
         let state = AppState::bootstrap(config).unwrap();
-        let mut source = source_for_test(); source.kind = "directory".into();
-        source.canonical_path = evidence.canonicalize().unwrap().to_string_lossy().into_owned();
+        let mut source = source_for_test();
+        source.kind = "directory".into();
+        source.canonical_path = evidence
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
         source.path = source.canonical_path.clone();
         let mut record = scheduled_embedded();
         record.definition.manifest.id = "org.martyrdom.test.bounded-reader".into();
@@ -11133,132 +15541,347 @@ mod tests {
             json!(marker.to_string_lossy()), json!(record.definition.manifest.version),
         )).unwrap();
         fs::set_permissions(&program, fs::Permissions::from_mode(0o700)).unwrap();
-        let input = TechniqueCandidate { relative_path: "sample.db".into(), ..candidate(0, 1) };
+        let input = TechniqueCandidate {
+            relative_path: "sample.db".into(),
+            ..candidate(0, 1)
+        };
         let pending = VecDeque::from(vec![input.clone()]);
-        let plan = state.ingest.light_materialization_plan(Some(&evidence), &source, &record.definition, &pending, 16).unwrap();
+        let plan = state
+            .ingest
+            .light_materialization_plan(Some(&evidence), &source, &record.definition, &pending, 16)
+            .unwrap();
         assert_eq!(plan.inputs, 1);
-        assert_eq!(plan.geometry.get("companion:file-0:sample.db-wal"), Some(&1));
+        assert_eq!(
+            plan.geometry.get("companion:file-0:sample.db-wal"),
+            Some(&1)
+        );
         // Mutate AFTER the bounded metadata plan, before the staging opens.
-        OpenOptions::new().write(true).open(&companion).unwrap().set_len(LIGHT_EXECUTION_BYTES + 1).unwrap();
-        let mut worker = state.ingest.clone(); worker.execution_mode = true;
-        worker.execution_light_limit = Some(LIGHT_EXECUTION_BYTES); worker.execution_plan = Some(Arc::new(plan.geometry));
+        OpenOptions::new()
+            .write(true)
+            .open(&companion)
+            .unwrap()
+            .set_len(LIGHT_EXECUTION_BYTES + 1)
+            .unwrap();
+        let mut worker = state.ingest.clone();
+        worker.execution_mode = true;
+        worker.execution_light_limit = Some(LIGHT_EXECUTION_BYTES);
+        worker.execution_plan = Some(Arc::new(plan.geometry));
         let mut continuation = FileTechniqueContinuation::default();
-        let outcome = worker.run_file_technique_phase(Some(&evidence), &source, &mut record, vec![input], 0, &mut continuation, TechniquePass::Ordinary);
-        assert!(outcome.retry_heavy); assert_eq!(outcome.processed, 0); assert_eq!(outcome.successful_batches, 0);
-        assert!(outcome.completed_inputs.is_empty()); assert_eq!(outcome.deferred_inputs.len(), 1);
-        assert_eq!(continuation.selected_inputs.len(), 1); assert!(continuation.completed_inputs.is_empty());
-        assert_eq!(continuation.next_batch, 1); assert!(!marker.exists());
-        let staging = state.config.data_dir.join("cases/case/sources/source/techniques/module-run");
-        assert!(!staging.exists(), "the rejected attempt must remove only its owned staging tree");
+        let outcome = worker.run_file_technique_phase(
+            Some(&evidence),
+            &source,
+            &mut record,
+            vec![input],
+            0,
+            &mut continuation,
+            TechniquePass::Ordinary,
+        );
+        assert!(outcome.retry_heavy);
+        assert_eq!(outcome.processed, 0);
+        assert_eq!(outcome.successful_batches, 0);
+        assert!(outcome.completed_inputs.is_empty());
+        assert_eq!(outcome.deferred_inputs.len(), 1);
+        assert_eq!(continuation.selected_inputs.len(), 1);
+        assert!(continuation.completed_inputs.is_empty());
+        assert_eq!(continuation.next_batch, 1);
+        assert!(!marker.exists());
+        let staging = state
+            .config
+            .data_dir
+            .join("cases/case/sources/source/techniques/module-run");
+        assert!(
+            !staging.exists(),
+            "the rejected attempt must remove only its owned staging tree"
+        );
         assert_eq!(fs::read(evidence.join("sample.db")).unwrap(), b"x");
-        assert_eq!(fs::metadata(&companion).unwrap().len(), LIGHT_EXECUTION_BYTES + 1);
-        assert!(worker.light_materialization_plan(Some(&evidence), &source, &record.definition, &pending, 16).is_none());
+        assert_eq!(
+            fs::metadata(&companion).unwrap().len(),
+            LIGHT_EXECUTION_BYTES + 1
+        );
+        assert!(
+            worker
+                .light_materialization_plan(
+                    Some(&evidence),
+                    &source,
+                    &record.definition,
+                    &pending,
+                    16
+                )
+                .is_none()
+        );
         // The heavy retry is conservative even if the companion later shrinks.
         fs::write(&companion, b"w").unwrap();
-        worker.execution_light_limit = None; worker.execution_plan = None;
-        let retry = worker.run_file_technique_phase(Some(&evidence), &source, &mut record, outcome.deferred_inputs, 0, &mut continuation, TechniquePass::Ordinary);
-        assert!(!retry.retry_heavy); assert_eq!(retry.processed, 1); assert_eq!(retry.successful_batches, 1);
-        assert_eq!(continuation.selected_inputs.len(), 1); assert_eq!(continuation.completed_inputs.len(), 1);
+        worker.execution_light_limit = None;
+        worker.execution_plan = None;
+        let retry = worker.run_file_technique_phase(
+            Some(&evidence),
+            &source,
+            &mut record,
+            outcome.deferred_inputs,
+            0,
+            &mut continuation,
+            TechniquePass::Ordinary,
+        );
+        assert!(!retry.retry_heavy);
+        assert_eq!(retry.processed, 1);
+        assert_eq!(retry.successful_batches, 1);
+        assert_eq!(continuation.selected_inputs.len(), 1);
+        assert_eq!(continuation.completed_inputs.len(), 1);
         let starts = fs::read_to_string(marker).unwrap();
-        assert_eq!(starts.lines().count(), 1); assert!(starts.trim().ends_with("batch-000001"));
+        assert_eq!(starts.lines().count(), 1);
+        assert!(starts.trim().ends_with("batch-000001"));
         assert!(!staging.exists());
     }
 
     #[test]
     fn execution_after_open_source_change_requeues_only_light_geometry_failures() {
         let temp = tempdir().unwrap();
-        let evidence = temp.path().join("evidence"); fs::create_dir(&evidence).unwrap();
-        let primary_path = evidence.join("sample.db"); let wal_path = evidence.join("sample.db-wal");
-        fs::write(&primary_path, b"x").unwrap(); fs::write(&wal_path, b"w").unwrap();
+        let evidence = temp.path().join("evidence");
+        fs::create_dir(&evidence).unwrap();
+        let primary_path = evidence.join("sample.db");
+        let wal_path = evidence.join("sample.db-wal");
+        fs::write(&primary_path, b"x").unwrap();
+        fs::write(&wal_path, b"w").unwrap();
         let root = EvidenceRoot::open(&evidence, RootOptions::default()).unwrap();
         let primary = root.open_file("sample.db").unwrap();
         let wal = root.open_file("sample.db-wal").unwrap();
         let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
-        let mut light = state.ingest.clone(); light.execution_light_limit = Some(LIGHT_EXECUTION_BYTES);
+        let mut light = state.ingest.clone();
+        light.execution_light_limit = Some(LIGHT_EXECUTION_BYTES);
         // AFTER the actual staging capabilities opened: cached logical length
         // still equals one, but current handle geometry no longer does.
-        OpenOptions::new().write(true).open(&primary_path).unwrap().set_len(2).unwrap();
-        OpenOptions::new().write(true).open(&wal_path).unwrap().set_len(LIGHT_EXECUTION_BYTES + 1).unwrap();
+        OpenOptions::new()
+            .write(true)
+            .open(&primary_path)
+            .unwrap()
+            .set_len(2)
+            .unwrap();
+        OpenOptions::new()
+            .write(true)
+            .open(&wal_path)
+            .unwrap()
+            .set_len(LIGHT_EXECUTION_BYTES + 1)
+            .unwrap();
         for file in [&primary, &wal] {
             assert_eq!(file.len(), 1);
-            assert!(matches!(light.verify_execution_file_geometry(file), Err(AppError::Unavailable(message)) if message == LIGHT_BUDGET_CHANGED));
-            assert!(matches!(state.ingest.verify_execution_file_geometry(file), Err(AppError::Conflict(_))), "heavy retries must retain strict integrity rejection");
+            assert!(
+                matches!(light.verify_execution_file_geometry(file), Err(AppError::Unavailable(message)) if message == LIGHT_BUDGET_CHANGED)
+            );
+            assert!(
+                matches!(
+                    state.ingest.verify_execution_file_geometry(file),
+                    Err(AppError::Conflict(_))
+                ),
+                "heavy retries must retain strict integrity rejection"
+            );
         }
         let target = temp.path().join("prefix");
-        assert!(matches!(copy_staging_evidence_prefix_checked(&root, &primary, 1, 1, &target, true), Err(AppError::Unavailable(message)) if message == LIGHT_BUDGET_CHANGED));
+        assert!(
+            matches!(copy_staging_evidence_prefix_checked(&root, &primary, 1, 1, &target, true), Err(AppError::Unavailable(message)) if message == LIGHT_BUDGET_CHANGED)
+        );
         assert!(!target.exists());
-        assert!(matches!(copy_staging_evidence_prefix_checked(&root, &primary, 1, 1, &target, false), Err(AppError::Conflict(_))));
+        assert!(matches!(
+            copy_staging_evidence_prefix_checked(&root, &primary, 1, 1, &target, false),
+            Err(AppError::Conflict(_))
+        ));
         assert!(!target.exists());
         for error in [
-            EvidenceError::LinkRejected { path: primary_path.clone() },
-            EvidenceError::NotRegularFile { path: primary_path.clone() },
+            EvidenceError::LinkRejected {
+                path: primary_path.clone(),
+            },
+            EvidenceError::NotRegularFile {
+                path: primary_path.clone(),
+            },
             EvidenceError::InvalidRelativePath,
-            EvidenceError::RootSubstituted { expected: root.metadata().identity.clone(), observed: None },
+            EvidenceError::RootSubstituted {
+                expected: root.metadata().identity.clone(),
+                observed: None,
+            },
         ] {
-            assert!(!matches!(map_execution_geometry_error(error, true), AppError::Unavailable(message) if message == LIGHT_BUDGET_CHANGED));
+            assert!(
+                !matches!(map_execution_geometry_error(error, true), AppError::Unavailable(message) if message == LIGHT_BUDGET_CHANGED)
+            );
         }
         assert_eq!(fs::metadata(&primary_path).unwrap().len(), 2);
-        assert_eq!(fs::metadata(&wal_path).unwrap().len(), LIGHT_EXECUTION_BYTES + 1);
+        assert_eq!(
+            fs::metadata(&wal_path).unwrap().len(),
+            LIGHT_EXECUTION_BYTES + 1
+        );
     }
 
     #[test]
     fn execution_caught_panic_after_real_staging_cleans_owned_run_before_releasing_its_slot() {
         let temp = tempdir().unwrap();
-        let evidence = temp.path().join("evidence"); fs::create_dir(&evidence).unwrap();
-        let primary_path = evidence.join("sample.zip"); fs::write(&primary_path, b"x").unwrap();
+        let evidence = temp.path().join("evidence");
+        fs::create_dir(&evidence).unwrap();
+        let primary_path = evidence.join("sample.zip");
+        fs::write(&primary_path, b"x").unwrap();
         let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
-        let mut source = source_for_test(); source.kind = "directory".into(); source.status = "ready".into();
-        source.canonical_path = evidence.canonicalize().unwrap().to_string_lossy().into_owned(); source.path = source.canonical_path.clone();
-        state.control.create_case(&crate::models::CaseRecord { id: source.case_id.clone(), name: "Panic cleanup fixture".into(), number: String::new(), examiner: String::new(), description: String::new(), status: "open".into(), created_at: now(), updated_at: now(), data_source_count: 0 }).unwrap();
+        let mut source = source_for_test();
+        source.kind = "directory".into();
+        source.status = "ready".into();
+        source.canonical_path = evidence
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        source.path = source.canonical_path.clone();
+        state
+            .control
+            .create_case(&crate::models::CaseRecord {
+                id: source.case_id.clone(),
+                name: "Panic cleanup fixture".into(),
+                number: String::new(),
+                examiner: String::new(),
+                description: String::new(),
+                status: "open".into(),
+                created_at: now(),
+                updated_at: now(),
+                data_source_count: 0,
+            })
+            .unwrap();
         state.control.create_source(&source).unwrap();
-        let input = TechniqueCandidate { relative_path: "sample.zip".into(), ..candidate(0, 1) };
-        state.analytics.append_file_batch(&FileBatch { case_id: source.case_id.clone(), source_id: source.id.clone(), batch_sequence: 1,
-            rows: vec![file_record(&source.case_id, &source.id, input.file_id.clone(), None, &primary_path, &input.relative_path, &fs::metadata(&primary_path).unwrap(), false)] }).unwrap();
-        let mut prior = scheduled_embedded(); prior.run.id = "prior-cleanup".into();
-        let stage = state.ingest.stage_technique_inputs_execution(&evidence, &source, &prior, std::slice::from_ref(&input), 0).unwrap();
+        let input = TechniqueCandidate {
+            relative_path: "sample.zip".into(),
+            ..candidate(0, 1)
+        };
+        state
+            .analytics
+            .append_file_batch(&FileBatch {
+                case_id: source.case_id.clone(),
+                source_id: source.id.clone(),
+                batch_sequence: 1,
+                rows: vec![file_record(
+                    &source.case_id,
+                    &source.id,
+                    input.file_id.clone(),
+                    None,
+                    &primary_path,
+                    &input.relative_path,
+                    &fs::metadata(&primary_path).unwrap(),
+                    false,
+                )],
+            })
+            .unwrap();
+        let mut prior = scheduled_embedded();
+        prior.run.id = "prior-cleanup".into();
+        let stage = state
+            .ingest
+            .stage_technique_inputs_execution(
+                &evidence,
+                &source,
+                &prior,
+                std::slice::from_ref(&input),
+                0,
+            )
+            .unwrap();
         let kind = prior.definition.manifest.outputs[0].clone();
         let row = normalize_artifact(&source, &prior, &stage.staged[0], &json!({"artifact":{"type":kind,"category":"data","attributes":{"title":"prior current"},"provenance":{},"sensitivity":"normal"}})).unwrap();
-        state.ingest.flush_artifact_batch(&source, &mut prior, &mut vec![row]).unwrap();
-        state.analytics.promote_artifact_run(&source.case_id, &source.id, &prior.run.technique_id, &prior.run.technique_version, &prior.run.id).unwrap();
+        state
+            .ingest
+            .flush_artifact_batch(&source, &mut prior, &mut vec![row])
+            .unwrap();
+        state
+            .analytics
+            .promote_artifact_run(
+                &source.case_id,
+                &source.id,
+                &prior.run.technique_id,
+                &prior.run.technique_version,
+                &prior.run.id,
+            )
+            .unwrap();
         state.ingest.remove_technique_stage_root(&source, &prior);
         let workspace = state.config.data_dir.join("cases/case/sources/source");
-        let persistent = [workspace.join("derived/verified/keep"), workspace.join("recovered/keep"), workspace.join("techniques/sibling-run/keep")];
-        for path in &persistent { fs::create_dir_all(path.parent().unwrap()).unwrap(); fs::write(path, b"retained").unwrap(); }
-        let mut record = scheduled_embedded(); record.run.id = "panic-owned-stage".into();
-        let owned_root = state.ingest.technique_stage_root_by_ids(&source.case_id, &source.id, &record.run.id);
+        let persistent = [
+            workspace.join("derived/verified/keep"),
+            workspace.join("recovered/keep"),
+            workspace.join("techniques/sibling-run/keep"),
+        ];
+        for path in &persistent {
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, b"retained").unwrap();
+        }
+        let mut record = scheduled_embedded();
+        record.run.id = "panic-owned-stage".into();
+        let owned_root =
+            state
+                .ingest
+                .technique_stage_root_by_ids(&source.case_id, &source.id, &record.run.id);
         let governor = state.ingest.execution_governor.clone();
         let _parent = governor.register("cleanup-parent", &source).unwrap();
-        governor.publish("cleanup-parent", vec![ReadyExecution { index: 0, heavy: true, inputs: 1 }]);
+        governor.publish(
+            "cleanup-parent",
+            vec![ReadyExecution {
+                index: 0,
+                heavy: true,
+                inputs: 1,
+            }],
+        );
         let (_, admission) = governor.try_admit("cleanup-parent").unwrap();
         let (reached, stage_reached) = mpsc::channel();
         thread::scope(|scope| {
-            let service = state.ingest.clone(); let root = owned_root.clone();
-            let source = &source; let evidence = &evidence;
+            let service = state.ingest.clone();
+            let root = owned_root.clone();
+            let source = &source;
+            let evidence = &evidence;
             let handle = scope.spawn(move || {
                 let cleanup = OwnedTechniqueStageCleanup { root: root.clone() };
                 let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                    let stage = service.stage_technique_inputs_execution(evidence, source, &record, &[input], 0).unwrap();
-                    assert_eq!(stage.staged.len(), 1); assert_eq!(fs::read(&stage.staged[0].staged_path).unwrap(), b"x");
-                    assert!(root.exists()); reached.send(()).unwrap();
+                    let stage = service
+                        .stage_technique_inputs_execution(evidence, source, &record, &[input], 0)
+                        .unwrap();
+                    assert_eq!(stage.staged.len(), 1);
+                    assert_eq!(fs::read(&stage.staged[0].staged_path).unwrap(), b"x");
+                    assert!(root.exists());
+                    reached.send(()).unwrap();
                     panic!("controlled panic after actual staging");
                 }));
                 // Same production task ordering: nested readers/workers have
                 // unwound, then owned staging is removed, then a result/slot.
-                drop(cleanup); assert!(caught.is_err()); assert!(!root.exists());
+                drop(cleanup);
+                assert!(caught.is_err());
+                assert!(!root.exists());
             });
-            let task = RunningExecution { handle: Some(handle), admission: Some(admission), inputs: Vec::new(), epoch: 0 };
+            let task = RunningExecution {
+                handle: Some(handle),
+                admission: Some(admission),
+                inputs: Vec::new(),
+                epoch: 0,
+            };
             stage_reached.recv_timeout(Duration::from_secs(3)).unwrap();
             assert_eq!(governor.state.lock().unwrap().active, 1);
             drop(task);
         });
-        assert!(!owned_root.exists()); assert_eq!(governor.state.lock().unwrap().active, 0);
-        governor.publish("cleanup-parent", vec![ReadyExecution { index: 1, heavy: true, inputs: 1 }]);
-        let (_, available) = governor.try_admit("cleanup-parent").unwrap(); drop(available);
-        assert_eq!(state.analytics.current_artifact_count(&source.case_id, &source.id).unwrap(), 1);
+        assert!(!owned_root.exists());
+        assert_eq!(governor.state.lock().unwrap().active, 0);
+        governor.publish(
+            "cleanup-parent",
+            vec![ReadyExecution {
+                index: 1,
+                heavy: true,
+                inputs: 1,
+            }],
+        );
+        let (_, available) = governor.try_admit("cleanup-parent").unwrap();
+        drop(available);
+        assert_eq!(
+            state
+                .analytics
+                .current_artifact_count(&source.case_id, &source.id)
+                .unwrap(),
+            1
+        );
         let query = serde_json::from_value(json!({})).unwrap();
-        let current = state.analytics.list_artifacts(&source.case_id, &query).unwrap();
-        assert_eq!(current.items.len(), 1); assert_eq!(current.items[0].provenance["moduleRunId"], "prior-cleanup");
-        for path in persistent { assert_eq!(fs::read(path).unwrap(), b"retained"); }
+        let current = state
+            .analytics
+            .list_artifacts(&source.case_id, &query)
+            .unwrap();
+        assert_eq!(current.items.len(), 1);
+        assert_eq!(current.items[0].provenance["moduleRunId"], "prior-cleanup");
+        for path in persistent {
+            assert_eq!(fs::read(path).unwrap(), b"retained");
+        }
         assert_eq!(fs::read(primary_path).unwrap(), b"x");
     }
 
@@ -11344,13 +15967,36 @@ mod tests {
     #[test]
     fn windows_metadata_search_includes_names_and_identifiers() {
         for (kind, fields, title, value) in [
-            ("fs.mft_record", serde_json::json!({"fileNames":[{"filename":"demo.txt"},{"filename":"alias.txt"}], "recordIndex":0, "inUse":false}), "alias.txt", "MFT 0 · Unallocated"),
-            ("fs.usn_record", serde_json::json!({"filename":"demo.txt", "usn":"42", "reason":{"flags":["FILE_CREATE"]}}), "demo.txt", "FILE_CREATE"),
-            ("os.program_presence", serde_json::json!({"path":"BlueComet.exe", "evidence_kind":"recent_file_cache"}), "BlueComet.exe", "recent_file_cache"),
-            ("os.user_access_logging", serde_json::json!({"source_row_id":"7", "total_accesses":"23"}), "Client row 7", "23 accesses"),
+            (
+                "fs.mft_record",
+                serde_json::json!({"fileNames":[{"filename":"demo.txt"},{"filename":"alias.txt"}], "recordIndex":0, "inUse":false}),
+                "alias.txt",
+                "MFT 0 · Unallocated",
+            ),
+            (
+                "fs.usn_record",
+                serde_json::json!({"filename":"demo.txt", "usn":"42", "reason":{"flags":["FILE_CREATE"]}}),
+                "demo.txt",
+                "FILE_CREATE",
+            ),
+            (
+                "os.program_presence",
+                serde_json::json!({"path":"BlueComet.exe", "evidence_kind":"recent_file_cache"}),
+                "BlueComet.exe",
+                "recent_file_cache",
+            ),
+            (
+                "os.user_access_logging",
+                serde_json::json!({"source_row_id":"7", "total_accesses":"23"}),
+                "Client row 7",
+                "23 accesses",
+            ),
         ] {
             let (item, summary) = windows_artifact_display(kind, fields.as_object().unwrap());
-            assert!(item.contains(title) && summary.contains(value), "{kind}: {item} / {summary}");
+            assert!(
+                item.contains(title) && summary.contains(value),
+                "{kind}: {item} / {summary}"
+            );
         }
     }
 
@@ -11508,6 +16154,38 @@ mod tests {
         assert!(resolve_technique_executable(&config, &definition).is_none());
     }
 
+    #[test]
+    fn development_worker_resolution_prefers_fresh_debug_binary() {
+        let temp = tempdir().unwrap();
+        let package = temp.path().join("package");
+        let debug = package.join("target/debug");
+        let release = package.join("target/release");
+        fs::create_dir_all(&debug).unwrap();
+        fs::create_dir_all(&release).unwrap();
+        let executable = if cfg!(windows) {
+            "fixture-worker.exe"
+        } else {
+            "fixture-worker"
+        };
+        fs::write(debug.join(executable), b"debug").unwrap();
+        fs::write(release.join(executable), b"release").unwrap();
+        let mut definition = TechniqueCatalog::bundled()
+            .unwrap()
+            .resolve_selection(
+                Some(&["org.martyrdom.browser.chromium".into()]),
+                "directory",
+            )
+            .unwrap()
+            .remove(0);
+        definition.package_directory = package;
+        definition.manifest.executable = vec!["fixture-worker".into()];
+        let config = Config::for_data_dir(temp.path().join("state"));
+        assert_eq!(
+            resolve_technique_executable(&config, &definition),
+            Some(debug.join(executable))
+        );
+    }
+
     #[cfg(windows)]
     #[test]
     fn authoritative_binary_directory_finds_windows_executable_suffix() {
@@ -11608,6 +16286,416 @@ mod tests {
         fs::remove_dir_all(stage).unwrap();
     }
 
+    #[test]
+    fn directory_windows_wifi_stages_exact_local_system_masterkey() {
+        let temp = tempdir().unwrap();
+        let evidence = temp.path().join("evidence");
+        let profiles =
+            evidence.join("ProgramData/Microsoft/Wlansvc/Profiles/Interfaces/{interface}");
+        let protect = evidence.join("Windows/System32/Microsoft/Protect/S-1-5-18/User");
+        fs::create_dir_all(&profiles).unwrap();
+        fs::create_dir_all(&protect).unwrap();
+        let profile = windows_wifi_test_profile();
+        fs::write(profiles.join("{profile}.xml"), &profile).unwrap();
+        fs::write(protect.join(WINDOWS_WIFI_TEST_GUID), b"masterkey").unwrap();
+
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let mut source = source_for_test();
+        source.kind = "directory".into();
+        source.path = evidence.to_string_lossy().into_owned();
+        source.canonical_path = evidence
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let relative =
+            "ProgramData/Microsoft/Wlansvc/Profiles/Interfaces/{interface}/{profile}.xml";
+        let candidate = TechniqueCandidate {
+            relative_path: relative.into(),
+            size: profile.len() as u64,
+            ..candidate(0, profile.len() as u64)
+        };
+        let (stage, inputs, warnings) = state
+            .ingest
+            .stage_technique_inputs(
+                Path::new(&source.canonical_path),
+                &source,
+                &scheduled_windows_wifi_recovery(),
+                &[candidate],
+                0,
+            )
+            .unwrap();
+        assert_eq!(warnings, 0);
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(inputs[0].companions.len(), 1);
+        assert_eq!(fs::read(&inputs[0].companions[0]).unwrap(), b"masterkey");
+        assert_eq!(
+            inputs[0].metadata["companion_source_paths"][WINDOWS_WIFI_TEST_GUID],
+            json!(format!(
+                "Windows/System32/Microsoft/Protect/S-1-5-18/User/{WINDOWS_WIFI_TEST_GUID}"
+            ))
+        );
+        fs::remove_dir_all(stage).unwrap();
+    }
+
+    #[test]
+    fn directory_windows_wifi_rejects_noncanonical_and_cross_root_pairing() {
+        assert!(
+            windows_wifi_profile_context(Path::new(
+                "mounted/ProgramData/Microsoft/Wlansvc/Profiles/Interfaces/i/p.xml"
+            ))
+            .is_err()
+        );
+        assert!(
+            windows_wifi_profile_context(Path::new(
+                "ProgramData/Microsoft/Wlansvc/Profiles/Interfaces/i/nested/p.xml"
+            ))
+            .is_err()
+        );
+
+        let temp = tempdir().unwrap();
+        let evidence = temp.path().join("evidence");
+        let profiles = evidence.join("ProgramData/Microsoft/Wlansvc/Profiles/Interfaces/i");
+        let foreign = evidence.join("Users/Alice/AppData/Roaming/Microsoft/Protect/S-1-5-18/User");
+        fs::create_dir_all(&profiles).unwrap();
+        fs::create_dir_all(&foreign).unwrap();
+        let profile = windows_wifi_test_profile();
+        fs::write(profiles.join("p.xml"), &profile).unwrap();
+        fs::write(foreign.join(WINDOWS_WIFI_TEST_GUID), b"foreign").unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let mut source = source_for_test();
+        source.kind = "directory".into();
+        source.path = evidence.to_string_lossy().into_owned();
+        source.canonical_path = evidence
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let candidate = TechniqueCandidate {
+            relative_path: "ProgramData/Microsoft/Wlansvc/Profiles/Interfaces/i/p.xml".into(),
+            size: profile.len() as u64,
+            ..candidate(0, profile.len() as u64)
+        };
+        let (stage, inputs, warnings) = state
+            .ingest
+            .stage_technique_inputs(
+                Path::new(&source.canonical_path),
+                &source,
+                &scheduled_windows_wifi_recovery(),
+                &[candidate],
+                0,
+            )
+            .unwrap();
+        assert!(inputs.is_empty());
+        assert_eq!(warnings, 1);
+        assert!(fs::read_dir(&stage).unwrap().next().is_none());
+        fs::remove_dir_all(stage).unwrap();
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_windows_wifi_rejects_case_collision_symlink_and_oversize_masterkeys() {
+        use std::os::unix::fs::symlink;
+
+        for scenario in ["collision", "symlink", "oversize"] {
+            let temp = tempdir().unwrap();
+            let evidence = temp.path().join("evidence");
+            let profiles = evidence.join("ProgramData/Microsoft/Wlansvc/Profiles/Interfaces/i");
+            let protect = evidence.join("Windows/System32/Microsoft/Protect/S-1-5-18/User");
+            fs::create_dir_all(&profiles).unwrap();
+            fs::create_dir_all(&protect).unwrap();
+            let profile = windows_wifi_test_profile();
+            fs::write(profiles.join("p.xml"), &profile).unwrap();
+            match scenario {
+                "collision" => {
+                    fs::write(protect.join(WINDOWS_WIFI_TEST_GUID), b"one").unwrap();
+                    fs::write(
+                        protect.join(WINDOWS_WIFI_TEST_GUID.to_ascii_uppercase()),
+                        b"two",
+                    )
+                    .unwrap();
+                }
+                "symlink" => {
+                    let outside = temp.path().join("outside-masterkey");
+                    fs::write(&outside, b"outside").unwrap();
+                    symlink(outside, protect.join(WINDOWS_WIFI_TEST_GUID)).unwrap();
+                }
+                "oversize" => {
+                    fs::File::create(protect.join(WINDOWS_WIFI_TEST_GUID))
+                        .unwrap()
+                        .set_len(1024 * 1024 + 1)
+                        .unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let state =
+                AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+            let mut source = source_for_test();
+            source.kind = "directory".into();
+            source.path = evidence.to_string_lossy().into_owned();
+            source.canonical_path = evidence
+                .canonicalize()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let candidate = TechniqueCandidate {
+                relative_path: "ProgramData/Microsoft/Wlansvc/Profiles/Interfaces/i/p.xml".into(),
+                size: profile.len() as u64,
+                ..candidate(0, profile.len() as u64)
+            };
+            let (stage, inputs, warnings) = state
+                .ingest
+                .stage_technique_inputs(
+                    Path::new(&source.canonical_path),
+                    &source,
+                    &scheduled_windows_wifi_recovery(),
+                    &[candidate],
+                    0,
+                )
+                .unwrap();
+            assert!(inputs.is_empty(), "scenario {scenario}");
+            assert_eq!(warnings, 1, "scenario {scenario}");
+            assert!(fs::read_dir(&stage).unwrap().next().is_none());
+            fs::remove_dir_all(stage).unwrap();
+        }
+    }
+
+    #[test]
+    fn directory_keepass_stages_one_exact_same_directory_keyfile() {
+        let temp = tempdir().unwrap();
+        let evidence = temp.path().join("evidence");
+        fs::create_dir_all(evidence.join("vaults")).unwrap();
+        fs::write(evidence.join("vaults/work.kdbx"), b"database").unwrap();
+        fs::write(evidence.join("vaults/work.keyx"), b"keyfile").unwrap();
+        fs::create_dir_all(evidence.join("other")).unwrap();
+        fs::write(evidence.join("other/work.key"), b"wrong").unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let mut source = source_for_test();
+        source.kind = "directory".into();
+        source.path = evidence.to_string_lossy().into_owned();
+        source.canonical_path = evidence
+            .canonicalize()
+            .unwrap()
+            .to_string_lossy()
+            .into_owned();
+        let candidate = TechniqueCandidate {
+            relative_path: "vaults/work.kdbx".into(),
+            size: 8,
+            ..candidate(0, 8)
+        };
+        let (stage, inputs, warnings) = state
+            .ingest
+            .stage_technique_inputs(
+                Path::new(&source.canonical_path),
+                &source,
+                &scheduled_keepass_recovery(),
+                &[candidate],
+                0,
+            )
+            .unwrap();
+        assert_eq!(warnings, 0);
+        assert_eq!(inputs.len(), 1);
+        assert_eq!(inputs[0].companions.len(), 1);
+        assert_eq!(fs::read(&inputs[0].companions[0]).unwrap(), b"keyfile");
+        assert_eq!(
+            inputs[0].metadata["companion_source_paths"]["work.keyx"],
+            json!("vaults/work.keyx")
+        );
+        fs::remove_dir_all(stage).unwrap();
+    }
+
+    #[test]
+    fn directory_kwallet_stages_wallet_and_exact_optional_salt() {
+        let temp = tempdir().unwrap();
+        let evidence = temp.path().join("evidence");
+        let wallet_dir = evidence.join("home/alice/.local/share/kwalletd");
+        fs::create_dir_all(&wallet_dir).unwrap();
+        fs::write(wallet_dir.join("kdewallet.kwl"), b"wallet").unwrap();
+        fs::write(wallet_dir.join("kdewallet.salt"), [7_u8; 56]).unwrap();
+        fs::write(wallet_dir.join("other.salt"), [8_u8; 56]).unwrap();
+        let stage = temp.path().join("stage");
+        fs::create_dir(&stage).unwrap();
+        let root = EvidenceRoot::open(&evidence, RootOptions::default()).unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let mut staged_bytes = 0;
+        let (companions, paths) = state
+            .ingest
+            .stage_directory_linux_keyring_companion(
+                &root,
+                Path::new("home/alice/.config/chromium/Default/Login Data"),
+                &stage,
+                &mut staged_bytes,
+                1024,
+            )
+            .unwrap();
+        assert_eq!(companions.len(), 2);
+        assert_eq!(staged_bytes, 62);
+        assert_eq!(
+            paths["kdewallet.kwl"],
+            json!("/home/alice/.local/share/kwalletd/kdewallet.kwl")
+        );
+        assert_eq!(
+            paths["kdewallet.salt"],
+            json!("/home/alice/.local/share/kwalletd/kdewallet.salt")
+        );
+        assert!(!paths.contains_key("other.salt"));
+    }
+
+    #[test]
+    fn directory_linux_keyring_preserves_gnome_and_rejects_mixed_wallets() {
+        let temp = tempdir().unwrap();
+        let evidence = temp.path().join("evidence");
+        let gnome = evidence.join("home/alice/.local/share/keyrings");
+        fs::create_dir_all(&gnome).unwrap();
+        fs::write(gnome.join("login.keyring"), b"gnome").unwrap();
+        let stage = temp.path().join("stage");
+        fs::create_dir(&stage).unwrap();
+        let root = EvidenceRoot::open(&evidence, RootOptions::default()).unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let mut staged_bytes = 0;
+        let (companions, paths) = state
+            .ingest
+            .stage_directory_linux_keyring_companion(
+                &root,
+                Path::new("home/alice/.config/Slack/Login Data"),
+                &stage,
+                &mut staged_bytes,
+                1024,
+            )
+            .unwrap();
+        assert_eq!(companions.len(), 1);
+        assert_eq!(
+            paths["login.keyring"],
+            json!("/home/alice/.local/share/keyrings/login.keyring")
+        );
+
+        let kwallet = evidence.join("home/alice/.kde/share/apps/kwallet");
+        fs::create_dir_all(&kwallet).unwrap();
+        fs::write(kwallet.join("kdewallet.kwl"), b"wallet").unwrap();
+        let root = EvidenceRoot::open(&evidence, RootOptions::default()).unwrap();
+        let second_stage = temp.path().join("second-stage");
+        fs::create_dir(&second_stage).unwrap();
+        let mut second_bytes = 0;
+        let error = state
+            .ingest
+            .stage_directory_linux_keyring_companion(
+                &root,
+                Path::new("home/alice/.config/Slack/Login Data"),
+                &second_stage,
+                &mut second_bytes,
+                1024,
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("exactly one"), "{error}");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_kwallet_rejects_case_collisions_and_symlinks() {
+        use std::os::unix::fs::symlink;
+
+        for scenario in ["case", "symlink"] {
+            let temp = tempdir().unwrap();
+            let evidence = temp.path().join("evidence");
+            let wallet_dir = evidence.join("home/alice/.local/share/kwalletd");
+            fs::create_dir_all(&wallet_dir).unwrap();
+            fs::write(wallet_dir.join("kdewallet.kwl"), b"wallet").unwrap();
+            if scenario == "case" {
+                fs::write(wallet_dir.join("KDEWALLET.KWL"), b"collision").unwrap();
+            } else {
+                fs::remove_file(wallet_dir.join("kdewallet.kwl")).unwrap();
+                fs::write(temp.path().join("outside.kwl"), b"outside").unwrap();
+                symlink(
+                    temp.path().join("outside.kwl"),
+                    wallet_dir.join("kdewallet.kwl"),
+                )
+                .unwrap();
+            }
+            let stage = temp.path().join("stage");
+            fs::create_dir(&stage).unwrap();
+            let root = EvidenceRoot::open(&evidence, RootOptions::default()).unwrap();
+            let state =
+                AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+            let mut staged_bytes = 0;
+            let error = state
+                .ingest
+                .stage_directory_linux_keyring_companion(
+                    &root,
+                    Path::new("home/alice/.config/chromium/Default/Login Data"),
+                    &stage,
+                    &mut staged_bytes,
+                    1024,
+                )
+                .unwrap_err();
+            assert!(
+                error.to_string().contains(if scenario == "case" {
+                    "case-colliding"
+                } else {
+                    "symbolic link"
+                }),
+                "scenario {scenario}: {error}"
+            );
+            assert!(fs::read_dir(&stage).unwrap().next().is_none());
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn directory_keepass_rejects_ambiguous_symlink_and_oversize_keyfiles() {
+        use std::os::unix::fs::symlink;
+
+        for scenario in ["ambiguous", "symlink", "oversize"] {
+            let temp = tempdir().unwrap();
+            let evidence = temp.path().join("evidence");
+            fs::create_dir(&evidence).unwrap();
+            fs::write(evidence.join("work.kdbx"), b"database").unwrap();
+            match scenario {
+                "ambiguous" => {
+                    fs::write(evidence.join("work.keyx"), b"one").unwrap();
+                    fs::write(evidence.join("WORK.KEYX"), b"two").unwrap();
+                }
+                "symlink" => {
+                    fs::write(temp.path().join("outside.keyx"), b"outside").unwrap();
+                    symlink(temp.path().join("outside.keyx"), evidence.join("work.keyx")).unwrap();
+                }
+                "oversize" => {
+                    let file = fs::File::create(evidence.join("work.key")).unwrap();
+                    file.set_len(KEEPASS_KEYFILE_MAX_BYTES + 1).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let state =
+                AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+            let mut source = source_for_test();
+            source.kind = "directory".into();
+            source.path = evidence.to_string_lossy().into_owned();
+            source.canonical_path = evidence
+                .canonicalize()
+                .unwrap()
+                .to_string_lossy()
+                .into_owned();
+            let candidate = TechniqueCandidate {
+                relative_path: "work.kdbx".into(),
+                size: 8,
+                ..candidate(0, 8)
+            };
+            let (stage, inputs, warnings) = state
+                .ingest
+                .stage_technique_inputs(
+                    Path::new(&source.canonical_path),
+                    &source,
+                    &scheduled_keepass_recovery(),
+                    &[candidate],
+                    0,
+                )
+                .unwrap();
+            assert!(inputs.is_empty(), "scenario {scenario}");
+            assert_eq!(warnings, 1, "scenario {scenario}");
+            assert!(fs::read_dir(&stage).unwrap().next().is_none());
+            fs::remove_dir_all(stage).unwrap();
+        }
+    }
+
     #[cfg(unix)]
     #[test]
     fn pinned_staging_rejects_symlink_companion_and_root_substitution() {
@@ -11688,10 +16776,15 @@ mod tests {
                 .iter()
                 .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
                 .collect::<Vec<_>>(),
-            vec!["SYSTEM", "SECURITY", "SAM.LOG1", "system.log2", "SECURITY.LOG1"]
+            vec![
+                "SYSTEM",
+                "SECURITY",
+                "SAM.LOG1",
+                "system.log2",
+                "SECURITY.LOG1"
+            ]
         );
-        let active_paths = active_inputs[0].metadata
-            ["windows_account_secret_hive_source_paths"]
+        let active_paths = active_inputs[0].metadata["windows_account_secret_hive_source_paths"]
             .as_object()
             .unwrap();
         assert_eq!(active_paths["SAM"], json!("Windows/System32/config/SAM"));
@@ -11725,10 +16818,14 @@ mod tests {
                 .iter()
                 .map(|path| path.file_name().unwrap().to_string_lossy().into_owned())
                 .collect::<Vec<_>>(),
-            vec!["SYSTEM.bak", "SECURITY.bak", "sam.bak.LOG1", "SYSTEM.bak.LOG2"]
+            vec![
+                "SYSTEM.bak",
+                "SECURITY.bak",
+                "sam.bak.LOG1",
+                "SYSTEM.bak.LOG2"
+            ]
         );
-        let backup_paths = backup_inputs[0].metadata
-            ["windows_account_secret_hive_source_paths"]
+        let backup_paths = backup_inputs[0].metadata["windows_account_secret_hive_source_paths"]
             .as_object()
             .unwrap();
         assert!(backup_paths.contains_key("SYSTEM.bak"));
@@ -11800,7 +16897,11 @@ mod tests {
                 1024,
             )
             .unwrap_err();
-        assert!(error.to_string().contains("exactly one same-directory SYSTEM"));
+        assert!(
+            error
+                .to_string()
+                .contains("exactly one same-directory SYSTEM")
+        );
         assert_eq!(staged_bytes, 3);
         assert!(fs::read_dir(stage).unwrap().next().is_none());
     }
@@ -11940,10 +17041,7 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["key4.db", "key4.db-wal"]
         );
-        assert_eq!(
-            backup_paths["key4.db"],
-            json!("Users/a/Profiles/p/key4.db")
-        );
+        assert_eq!(backup_paths["key4.db"], json!("Users/a/Profiles/p/key4.db"));
     }
 
     #[test]
@@ -11985,14 +17083,8 @@ mod tests {
 
         assert_ambiguous(&["key4.db", "KEY4.DB"], "key4.db");
         assert_ambiguous(&["key4.db", "key3.db", "KEY3.DB"], "key3.db");
-        assert_ambiguous(
-            &["key4.db", "key4.db-wal", "KEY4.DB-WAL"],
-            "key4.db-wal",
-        );
-        assert_ambiguous(
-            &["key4.db", "key4.db-shm", "KEY4.DB-SHM"],
-            "key4.db-shm",
-        );
+        assert_ambiguous(&["key4.db", "key4.db-wal", "KEY4.DB-WAL"], "key4.db-wal");
+        assert_ambiguous(&["key4.db", "key4.db-shm", "KEY4.DB-SHM"], "key4.db-shm");
     }
 
     #[test]
@@ -12111,11 +17203,7 @@ mod tests {
         let (companions, source_paths, profile_path, app) = state
             .ingest
             .stage_directory_electron_profile_companions(
-                &root,
-                primary,
-                &stage,
-                &mut bytes,
-                1024,
+                &root, primary, &stage, &mut bytes, 1024, false,
             )
             .unwrap();
         assert_eq!(app, "discord");
@@ -12127,11 +17215,21 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["Local State", "Cookies-wal", "Cookies-shm"]
         );
-        assert_eq!(source_paths["Local State"], json!("home/alice/.config/discord/Local State"));
-        assert_eq!(source_paths["Cookies-wal"], json!("home/alice/.config/discord/Network/Cookies-wal"));
+        assert_eq!(
+            source_paths["Local State"],
+            json!("home/alice/.config/discord/Local State")
+        );
+        assert_eq!(
+            source_paths["Cookies-wal"],
+            json!("home/alice/.config/discord/Network/Cookies-wal")
+        );
         assert_eq!(bytes, 6 + 2 + 3 + 3);
         assert_eq!(fs::read(stage.join("Local State")).unwrap(), b"{}");
-        assert!(!fs::read(stage.join("Local State")).unwrap().starts_with(b"foreign"));
+        assert!(
+            !fs::read(stage.join("Local State"))
+                .unwrap()
+                .starts_with(b"foreign")
+        );
     }
 
     #[test]
@@ -12151,11 +17249,7 @@ mod tests {
         let error = state
             .ingest
             .stage_directory_electron_profile_companions(
-                &root,
-                primary,
-                &stage,
-                &mut bytes,
-                1024,
+                &root, primary, &stage, &mut bytes, 1024, false,
             )
             .unwrap_err();
         assert!(error.to_string().contains("db.sqlite"), "{error}");
@@ -12167,11 +17261,7 @@ mod tests {
         let (companions, paths, profile_path, app) = state
             .ingest
             .stage_directory_electron_profile_companions(
-                &root,
-                primary,
-                &stage,
-                &mut bytes,
-                1024,
+                &root, primary, &stage, &mut bytes, 1024, false,
             )
             .unwrap();
         assert_eq!(app, "signal");
@@ -12183,7 +17273,10 @@ mod tests {
                 .collect::<Vec<_>>(),
             vec!["Local State", "db.sqlite", "db.sqlite-wal"]
         );
-        assert_eq!(paths["db.sqlite"], json!("Users/alice/AppData/Roaming/Signal/sql/db.sqlite"));
+        assert_eq!(
+            paths["db.sqlite"],
+            json!("Users/alice/AppData/Roaming/Signal/sql/db.sqlite")
+        );
     }
 
     #[test]
@@ -12207,11 +17300,7 @@ mod tests {
         let (companions, _, _, _) = state
             .ingest
             .stage_directory_electron_profile_companions(
-                &root,
-                primary,
-                &stage,
-                &mut bytes,
-                1024,
+                &root, primary, &stage, &mut bytes, 1024, false,
             )
             .unwrap();
         assert_eq!(
@@ -12234,6 +17323,7 @@ mod tests {
                 &rejected,
                 &mut rejected_bytes,
                 1024,
+                false,
             )
             .unwrap_err();
         assert!(error.to_string().contains("unknown member"), "{error}");
@@ -12247,10 +17337,7 @@ mod tests {
         let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
         let firefox = state
             .techniques
-            .resolve_selection(
-                Some(&["org.martyrdom.browser.firefox".into()]),
-                "directory",
-            )
+            .resolve_selection(Some(&["org.martyrdom.browser.firefox".into()]), "directory")
             .unwrap()
             .remove(0);
         let secret: EphemeralSecret =
@@ -12299,6 +17386,8 @@ mod tests {
             Some(EphemeralSecret::new("11".repeat(32))),
             true,
             "linux".into(),
+            BTreeMap::new(),
+            false,
         );
         for _ in 0..2 {
             let start = state
@@ -12322,7 +17411,12 @@ mod tests {
             assert!(!debug.contains("safe-storage-secret"));
             assert!(!debug.contains(&"11".repeat(32)));
         }
-        assert!(technique.run_config.chromium_safe_storage_password.is_some());
+        assert!(
+            technique
+                .run_config
+                .chromium_safe_storage_password
+                .is_some()
+        );
         assert!(technique.run_config.chromium_master_key_hex.is_some());
         state.ingest.finish_technique(
             &mut technique,
@@ -12331,7 +17425,12 @@ mod tests {
             "fixture terminal state",
             None,
         );
-        assert!(technique.run_config.chromium_safe_storage_password.is_none());
+        assert!(
+            technique
+                .run_config
+                .chromium_safe_storage_password
+                .is_none()
+        );
         assert!(technique.run_config.chromium_master_key_hex.is_none());
 
         let electron = state
@@ -12348,11 +17447,14 @@ mod tests {
             Some(EphemeralSecret::new("22".repeat(32))),
             true,
             "windows".into(),
+            BTreeMap::new(),
+            false,
         );
+        let electron_output = temp.path().join("electron-output");
         for _ in 0..2 {
             let start = state
                 .ingest
-                .technique_start_config(&mut technique, None)
+                .technique_start_config(&mut technique, Some(&electron_output))
                 .unwrap();
             assert_eq!(start.values["electronDecryptSecrets"], json!(true));
             assert_eq!(start.values["electronPlatform"], json!("windows"));
@@ -12375,7 +17477,12 @@ mod tests {
             assert!(!debug.contains("electron-safe-storage-secret"));
             assert!(!debug.contains(&"22".repeat(32)));
         }
-        assert!(technique.run_config.electron_safe_storage_password.is_some());
+        assert!(
+            technique
+                .run_config
+                .electron_safe_storage_password
+                .is_some()
+        );
         assert!(technique.run_config.electron_master_key_hex.is_some());
         state.ingest.finish_technique(
             &mut technique,
@@ -12384,8 +17491,67 @@ mod tests {
             "fixture terminal state",
             None,
         );
-        assert!(technique.run_config.electron_safe_storage_password.is_none());
+        assert!(
+            technique
+                .run_config
+                .electron_safe_storage_password
+                .is_none()
+        );
         assert!(technique.run_config.electron_master_key_hex.is_none());
+
+        let aes = state
+            .techniques
+            .resolve_selection(
+                Some(&["org.martyrdom.crypto.aes-recovery".into()]),
+                "directory",
+            )
+            .unwrap()
+            .remove(0);
+        let mut technique = scheduled_for_test(aes);
+        technique.run_config = TechniqueRunConfig::analysis_secrets(BTreeMap::from([
+            ("keyHex".into(), EphemeralSecret::new("33".repeat(16))),
+            ("ivHex".into(), EphemeralSecret::new("44".repeat(16))),
+        ]));
+        assert!(technique.run_config.clone().analysis_secrets.is_empty());
+        let output = temp.path().join("aes-output");
+        let start = state
+            .ingest
+            .technique_start_config(&mut technique, Some(&output))
+            .unwrap();
+        let serialized = serde_json::to_string(&start).unwrap();
+        assert!(serialized.contains("keyHex"));
+        assert!(serialized.contains("ivHex"));
+        assert!(!format!("{start:?}").contains(&"33".repeat(16)));
+        state.ingest.finish_technique(
+            &mut technique,
+            "cancelled",
+            "cancelled",
+            "fixture terminal state",
+            None,
+        );
+        assert!(technique.run_config.analysis_secrets.is_empty());
+
+        let keepass = state
+            .techniques
+            .resolve_selection(
+                Some(&["org.martyrdom.password.keepass-recovery".into()]),
+                "directory",
+            )
+            .unwrap()
+            .remove(0);
+        let mut technique = scheduled_for_test(keepass);
+        technique.run_config = TechniqueRunConfig::analysis_secrets(BTreeMap::from([(
+            "password".into(),
+            EphemeralSecret::new("keepass-start-frame-sentinel".into()),
+        )]));
+        let start = state
+            .ingest
+            .technique_start_config(&mut technique, None)
+            .unwrap();
+        let serialized = serde_json::to_value(&start).unwrap();
+        assert_eq!(serialized["password"], "keepass-start-frame-sentinel");
+        assert!(serialized.get("keepassPassword").is_none());
+        assert!(!format!("{start:?}").contains("keepass-start-frame-sentinel"));
     }
 
     #[test]
@@ -12435,11 +17601,7 @@ mod tests {
                 secret_username_login,
                 vec!["RECOVERED-USERNAME-SENTINEL"],
             ),
-            (
-                "web.autofill",
-                autofill,
-                vec!["CVC-SECRET-SENTINEL", "123"],
-            ),
+            ("web.autofill", autofill, vec!["CVC-SECRET-SENTINEL", "123"]),
             (
                 "app.credential",
                 app_credential,
@@ -12518,10 +17680,7 @@ mod tests {
     fn operating_system_artifacts_receive_a_useful_canonical_display() {
         let definition = TechniqueCatalog::bundled()
             .unwrap()
-            .resolve_selection(
-                Some(&["org.martyrdom.recent-activity".into()]),
-                "directory",
-            )
+            .resolve_selection(Some(&["org.martyrdom.recent-activity".into()]), "directory")
             .unwrap()
             .remove(0);
         let technique = scheduled_for_test(definition);
@@ -12741,6 +17900,7 @@ mod tests {
                 "flush-race",
                 &ProtocolStartConfig {
                     values: serde_json::Map::new(),
+                    analysis_secrets: BTreeMap::new(),
                     firefox_primary_password: None,
                     chromium_safe_storage_password: None,
                     chromium_master_key_hex: None,

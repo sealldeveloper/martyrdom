@@ -147,7 +147,10 @@ mod tests {
     fn derives_and_sanitizes_output_leaf_names() {
         assert_eq!(default_output_name("flag.enc"), "flag");
         assert_eq!(default_output_name("data.bin"), "data.bin.decrypted");
-        assert_eq!(safe_leaf_name("report final.txt").unwrap(), "report_final.txt");
+        assert_eq!(
+            safe_leaf_name("report final.txt").unwrap(),
+            "report_final.txt"
+        );
         assert!(safe_leaf_name("../escape").is_err());
         assert!(safe_leaf_name("nested/file").is_err());
     }

@@ -1,0 +1,38 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.bluetooth.history",
+  "name": "Bluetooth Device History",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": [
+    "martyrdom-bluetooth-history"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "SYSTEM",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "info",
+      "pathContains": "lib/bluetooth/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "com.apple.Bluetooth.plist",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    }
+  ],
+  "outputs": [
+    "bluetooth.device"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 768,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 64
+  }
+}

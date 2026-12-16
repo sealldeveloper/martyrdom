@@ -15,6 +15,8 @@ extern "C" {
 #endif
 
 #define PM_TSK_BRIDGE_ABI_VERSION 1u
+#define PM_TSK_CAPABILITY_READ_ONLY_TSK (UINT64_C(1) << 0)
+#define PM_TSK_CAPABILITY_BITLOCKER_RECOVERY_PASSWORD (UINT64_C(1) << 1)
 
 typedef struct pm_tsk_buffer {
     uint8_t *data;
@@ -30,6 +32,15 @@ typedef void (*pm_tsk_progress_fn)(const uint8_t *json, size_t len, void *contex
  */
 PM_TSK_EXPORT uint32_t pm_tsk_bridge_abi_version(void);
 PM_TSK_EXPORT const char *pm_tsk_version(void);
+
+/*
+ * Optional ABI-v1 extension. Bridges without this symbol are treated as legacy
+ * read-only TSK bridges with no BitLocker support. A bridge must advertise the
+ * BitLocker bit only when libbde is linked and the secret entry point below is
+ * present. Decryption must remain random-access; a plaintext image must never
+ * be materialized.
+ */
+PM_TSK_EXPORT uint64_t pm_tsk_bridge_capabilities(void);
 
 /*
  * request_json is a UTF-8 object:
@@ -49,6 +60,22 @@ PM_TSK_EXPORT const char *pm_tsk_version(void);
 PM_TSK_EXPORT int pm_tsk_execute_json(
     const uint8_t *request_json,
     size_t request_len,
+    pm_tsk_is_canceled_fn is_canceled,
+    pm_tsk_progress_fn progress,
+    void *context,
+    pm_tsk_buffer *output);
+
+/*
+ * Optional secret-bearing entry point. request_json contains only a redacted
+ * placeholder. secret is the validated 48-digit numerical recovery password
+ * and must never be logged, copied into output, placed in argv/environment, or
+ * retained after the call. The bridge must wipe temporary secret/key buffers.
+ */
+PM_TSK_EXPORT int pm_tsk_execute_json_with_secret(
+    const uint8_t *request_json,
+    size_t request_len,
+    const uint8_t *secret,
+    size_t secret_len,
     pm_tsk_is_canceled_fn is_canceled,
     pm_tsk_progress_fn progress,
     void *context,

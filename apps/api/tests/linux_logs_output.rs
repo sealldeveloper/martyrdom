@@ -1,23 +1,43 @@
 #![cfg(unix)]
 
-use std::{collections::HashSet, os::unix::fs::PermissionsExt, path::PathBuf, time::{Duration, Instant}};
-use axum::{body::Body, http::{Method, Request, StatusCode}};
+use axum::{
+    body::Body,
+    http::{Method, Request, StatusCode},
+};
 use http_body_util::BodyExt;
 use martyrdom_api::{AppState, Config, router};
 use serde_json::{Value, json};
+use std::{
+    collections::HashSet,
+    os::unix::fs::PermissionsExt,
+    path::PathBuf,
+    time::{Duration, Instant},
+};
 use tempfile::{TempDir, tempdir};
 use tower::ServiceExt;
 
 const TECHNIQUE: &str = "org.martyrdom.linux.logs";
 const ARTIFACT_PAGE_SIZE: usize = 10;
 
-async fn request(app: &axum::Router, method: Method, uri: &str, body: Option<Value>) -> (StatusCode, Value) {
+async fn request(
+    app: &axum::Router,
+    method: Method,
+    uri: &str,
+    body: Option<Value>,
+) -> (StatusCode, Value) {
     let mut request = Request::builder().method(method).uri(uri);
     let body = match body {
-        Some(value) => { request = request.header("content-type", "application/json"); Body::from(value.to_string()) }
+        Some(value) => {
+            request = request.header("content-type", "application/json");
+            Body::from(value.to_string())
+        }
         None => Body::empty(),
     };
-    let response = app.clone().oneshot(request.body(body).unwrap()).await.unwrap();
+    let response = app
+        .clone()
+        .oneshot(request.body(body).unwrap())
+        .await
+        .unwrap();
     let status = response.status();
     let bytes = response.into_body().collect().await.unwrap().to_bytes();
     (status, serde_json::from_slice(&bytes).unwrap())
@@ -52,7 +72,8 @@ impl Fixture {
         let settings = temp.path().join("settings.json");
         let started = temp.path().join("started");
         let metrics = temp.path().join("metrics.json");
-        let script = format!(r#"#!/usr/bin/python3
+        let script = format!(
+            r#"#!/usr/bin/python3
 import json,os,select,sys,time
 owner={owner}
 settings={settings}
@@ -105,7 +126,12 @@ for line in sys.stdin:
             emit({{'type':'complete','input_id':input_id,'stats':{{'artifacts':count,'records_seen':count}}}})
         json.dump({{'bytes':written}},open(metrics,'w'))
         break
-"#, owner=std::process::id(), settings=serde_json::to_string(&settings).unwrap(), started=serde_json::to_string(&started).unwrap(), metrics=serde_json::to_string(&metrics).unwrap());
+"#,
+            owner = std::process::id(),
+            settings = serde_json::to_string(&settings).unwrap(),
+            started = serde_json::to_string(&started).unwrap(),
+            metrics = serde_json::to_string(&metrics).unwrap()
+        );
         let worker = technique_dir.join("synthetic-log-worker");
         std::fs::write(&worker, script).unwrap();
         std::fs::set_permissions(&worker, std::fs::Permissions::from_mode(0o700)).unwrap();
@@ -115,49 +141,117 @@ for line in sys.stdin:
         config.ingest_batch_rows = 100_000;
         let state = AppState::bootstrap(config).unwrap();
         let app = router(state.clone());
-        let (status, case) = request(&app, Method::POST, "/cases", Some(json!({"name":"Local synthetic output regression"}))).await;
+        let (status, case) = request(
+            &app,
+            Method::POST,
+            "/cases",
+            Some(json!({"name":"Local synthetic output regression"})),
+        )
+        .await;
         assert_eq!(status, StatusCode::CREATED);
         let case_id = case["id"].as_str().unwrap().to_owned();
-        let (status, source) = request(&app, Method::POST, &format!("/cases/{case_id}/data-sources"), Some(json!({"path":evidence,"kind":"directory","techniqueIds":[]}))).await;
+        let (status, source) = request(
+            &app,
+            Method::POST,
+            &format!("/cases/{case_id}/data-sources"),
+            Some(json!({"path":evidence,"kind":"directory","techniqueIds":[]})),
+        )
+        .await;
         assert_eq!(status, StatusCode::ACCEPTED);
         let source_id = source["id"].as_str().unwrap().to_owned();
-        let fixture = Self { _temp: temp, app, state, case_id, source_id, settings, started, metrics };
-        assert_eq!(fixture.wait_job(source["jobId"].as_str().unwrap_or("")).await["status"], "complete");
+        let fixture = Self {
+            _temp: temp,
+            app,
+            state,
+            case_id,
+            source_id,
+            settings,
+            started,
+            metrics,
+        };
+        assert_eq!(
+            fixture
+                .wait_job(source["jobId"].as_str().unwrap_or(""))
+                .await["status"],
+            "complete"
+        );
         fixture
     }
 
     async fn wait_job(&self, job_id: &str) -> Value {
         let deadline = Instant::now() + Duration::from_secs(180);
         loop {
-            let (status, jobs) = request(&self.app, Method::GET, &format!("/cases/{}/jobs", self.case_id), None).await;
+            let (status, jobs) = request(
+                &self.app,
+                Method::GET,
+                &format!("/cases/{}/jobs", self.case_id),
+                None,
+            )
+            .await;
             assert_eq!(status, StatusCode::OK);
-            let job = jobs.as_array().unwrap().iter().find(|job| job_id.is_empty() || job["id"] == job_id);
+            let job = jobs
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|job| job_id.is_empty() || job["id"] == job_id);
             if let Some(job) = job {
-                if matches!(job["status"].as_str(), Some("complete" | "failed" | "cancelled")) { return job.clone(); }
+                if matches!(
+                    job["status"].as_str(),
+                    Some("complete" | "failed" | "cancelled")
+                ) {
+                    return job.clone();
+                }
             }
-            assert!(Instant::now() < deadline, "temporary worker failed to terminate: {job_id}");
+            assert!(
+                Instant::now() < deadline,
+                "temporary worker failed to terminate: {job_id}"
+            );
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     }
 
     async fn start(&self, mode: &str, count: usize, padding: usize) -> String {
         let _ = std::fs::remove_file(&self.started);
-        std::fs::write(&self.settings, json!({"mode":mode,"count":count,"padding":padding}).to_string()).unwrap();
-        let (status, analysis) = request(&self.app, Method::POST, &format!("/cases/{}/data-sources/{}/analysis-runs", self.case_id, self.source_id), Some(json!({"techniqueIds":[TECHNIQUE]}))).await;
+        std::fs::write(
+            &self.settings,
+            json!({"mode":mode,"count":count,"padding":padding}).to_string(),
+        )
+        .unwrap();
+        let (status, analysis) = request(
+            &self.app,
+            Method::POST,
+            &format!(
+                "/cases/{}/data-sources/{}/analysis-runs",
+                self.case_id, self.source_id
+            ),
+            Some(json!({"techniqueIds":[TECHNIQUE]})),
+        )
+        .await;
         assert_eq!(status, StatusCode::ACCEPTED, "{analysis}");
         analysis["job"]["id"].as_str().unwrap().to_owned()
     }
 
     async fn artifacts(&self, page: usize, cursor: Option<&str>) -> Value {
-        let mut uri = format!("/cases/{}/artifacts?page={page}&limit={ARTIFACT_PAGE_SIZE}&page_size={ARTIFACT_PAGE_SIZE}", self.case_id);
+        let mut uri = format!(
+            "/cases/{}/artifacts?page={page}&limit={ARTIFACT_PAGE_SIZE}&page_size={ARTIFACT_PAGE_SIZE}",
+            self.case_id
+        );
         if let Some(cursor) = cursor {
             // Analytics cursors use URL_SAFE_NO_PAD base64 and bind the query/page.
-            assert!(cursor.bytes().all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_'));
+            assert!(
+                cursor
+                    .bytes()
+                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-' || byte == b'_')
+            );
             uri.push_str("&cursor=");
             uri.push_str(cursor);
         }
         let (status, value) = request(&self.app, Method::GET, &uri, None).await;
-        assert_eq!(status, StatusCode::OK, "artifact page {page} returned an error: {value}");
+        assert_eq!(
+            status,
+            StatusCode::OK,
+            "artifact page {page} returned an error: {value}"
+        );
         value
     }
 }
@@ -172,11 +266,30 @@ async fn declared_output_above_64_mib_preserves_every_record_and_final_provenanc
     assert_eq!(job["status"], "complete", "{job}");
     let metrics: Value = serde_json::from_slice(&std::fs::read(&fixture.metrics).unwrap()).unwrap();
     assert!(metrics["bytes"].as_u64().unwrap() > 64 * 1024 * 1024);
-    let events = fixture.state.control.events_after(&fixture.case_id, 0, 1_000).unwrap();
-    let batches: Vec<_> = events.iter().filter(|event| event.event_type == "ingest.batchCommitted"
-        && event.payload["kind"] == "artifacts" && event.payload["currentSet"] != true).collect();
-    assert!(batches.len() > 1, "byte budget must flush before the 100000-row threshold");
-    assert_eq!(batches.iter().map(|event| event.payload["rows"].as_u64().unwrap()).sum::<u64>(), count as u64);
+    let events = fixture
+        .state
+        .control
+        .events_after(&fixture.case_id, 0, 1_000)
+        .unwrap();
+    let batches: Vec<_> = events
+        .iter()
+        .filter(|event| {
+            event.event_type == "ingest.batchCommitted"
+                && event.payload["kind"] == "artifacts"
+                && event.payload["currentSet"] != true
+        })
+        .collect();
+    assert!(
+        batches.len() > 1,
+        "byte budget must flush before the 100000-row threshold"
+    );
+    assert_eq!(
+        batches
+            .iter()
+            .map(|event| event.payload["rows"].as_u64().unwrap())
+            .sum::<u64>(),
+        count as u64
+    );
     let mut sequences = HashSet::new();
     let mut final_seen = false;
     let mut cursor: Option<String> = None;
@@ -187,8 +300,17 @@ async fn declared_output_above_64_mib_preserves_every_record_and_final_provenanc
         for row in rows["items"].as_array().unwrap() {
             let sequence = row["details"]["attributes"]["sequence"].as_u64().unwrap() as usize;
             assert!(sequences.insert(sequence));
-            assert_eq!(row["details"]["attributes"]["message"].as_str().unwrap().len(), padding);
-            assert_eq!(row["provenance"]["locator"], format!("line:{}", sequence + 1));
+            assert_eq!(
+                row["details"]["attributes"]["message"]
+                    .as_str()
+                    .unwrap()
+                    .len(),
+                padding
+            );
+            assert_eq!(
+                row["provenance"]["locator"],
+                format!("line:{}", sequence + 1)
+            );
             assert_eq!(row["provenance"]["byteOffset"], sequence * 32);
             assert_eq!(row["provenance"]["inputSourcePath"], "syslog");
             assert!(row["provenance"]["sourceFileId"].is_string());
@@ -196,7 +318,10 @@ async fn declared_output_above_64_mib_preserves_every_record_and_final_provenanc
         }
         cursor = rows["nextCursor"].as_str().map(str::to_owned);
         if page < count.div_ceil(ARTIFACT_PAGE_SIZE) {
-            assert!(cursor.is_some(), "cursor ended before all records were verified");
+            assert!(
+                cursor.is_some(),
+                "cursor ended before all records were verified"
+            );
         }
     }
     assert!(cursor.is_none(), "final page must exhaust the snapshot");
@@ -214,12 +339,35 @@ async fn declared_small_output_failure_preserves_prior_current_evidence() {
     let second = fixture.start("emit", 200, 180_000).await;
     let failure = fixture.wait_job(&second).await;
     assert_eq!(failure["status"], "failed", "{failure}");
-    let failed_run = fixture.state.control.list_module_runs(&fixture.case_id, &fixture.source_id).unwrap().into_iter().find(|run| run.status == "failed").unwrap();
-    assert!(failed_run.error.as_deref().unwrap_or_default().contains("coordinator output limit"));
-    let staged = fixture.state.control.events_after(&fixture.case_id, 0, 1_000).unwrap();
-    assert!(staged.iter().any(|event| event.event_type == "ingest.batchCommitted"
-        && event.payload["moduleRunId"] == failed_run.id && event.payload["kind"] == "artifacts"
-        && event.payload["currentSet"] != true), "test must exercise committed non-current batches before failure");
+    let failed_run = fixture
+        .state
+        .control
+        .list_module_runs(&fixture.case_id, &fixture.source_id)
+        .unwrap()
+        .into_iter()
+        .find(|run| run.status == "failed")
+        .unwrap();
+    assert!(
+        failed_run
+            .error
+            .as_deref()
+            .unwrap_or_default()
+            .contains("coordinator output limit")
+    );
+    let staged = fixture
+        .state
+        .control
+        .events_after(&fixture.case_id, 0, 1_000)
+        .unwrap();
+    assert!(
+        staged
+            .iter()
+            .any(|event| event.event_type == "ingest.batchCommitted"
+                && event.payload["moduleRunId"] == failed_run.id
+                && event.payload["kind"] == "artifacts"
+                && event.payload["currentSet"] != true),
+        "test must exercise committed non-current batches before failure"
+    );
     let after = fixture.artifacts(1, None).await;
     assert_eq!(after["total"], 1);
     assert_eq!(after["items"][0]["id"], original_id);
@@ -229,19 +377,31 @@ async fn declared_small_output_failure_preserves_prior_current_evidence() {
 #[tokio::test]
 async fn worker_lifecycle_eof_cancel_and_inherited_pipes_do_not_pin_cleanup() {
     use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-    struct OwnedDescendant { handle: Option<OwnedFd>, marker: PathBuf }
+    struct OwnedDescendant {
+        handle: Option<OwnedFd>,
+        marker: PathBuf,
+    }
     impl OwnedDescendant {
         fn open(pid: u32, marker: PathBuf) -> std::io::Result<Self> {
-            let mut retained = Self { handle: None, marker };
+            let mut retained = Self {
+                handle: None,
+                marker,
+            };
             // The worker cannot emit its fatal frame until we acknowledge this
             // retained identity, and the descendant stays alive until stopped.
             let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, pid, 0) };
-            if fd < 0 { return Err(std::io::Error::last_os_error()); }
+            if fd < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
             retained.handle = Some(unsafe { OwnedFd::from_raw_fd(fd as libc::c_int) });
             Ok(retained)
         }
         fn exited(&self) -> bool {
-            let mut fd = libc::pollfd { fd: self.handle.as_ref().unwrap().as_raw_fd(), events: libc::POLLIN, revents: 0 };
+            let mut fd = libc::pollfd {
+                fd: self.handle.as_ref().unwrap().as_raw_fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
             unsafe { libc::poll(&mut fd, 1, 0) > 0 && fd.revents & libc::POLLIN != 0 }
         }
     }
@@ -252,9 +412,23 @@ async fn worker_lifecycle_eof_cancel_and_inherited_pipes_do_not_pin_cleanup() {
             let _ = std::fs::write(self.marker.with_extension("stop"), b"stop");
             let _ = std::fs::write(self.marker.with_extension("ack"), b"release");
             if let Some(handle) = &self.handle {
-                unsafe { libc::syscall(libc::SYS_pidfd_send_signal, handle.as_raw_fd(), libc::SIGKILL, std::ptr::null::<libc::siginfo_t>(), 0); }
-                let mut fd = libc::pollfd { fd: handle.as_raw_fd(), events: libc::POLLIN, revents: 0 };
-                unsafe { libc::poll(&mut fd, 1, 1_000); }
+                unsafe {
+                    libc::syscall(
+                        libc::SYS_pidfd_send_signal,
+                        handle.as_raw_fd(),
+                        libc::SIGKILL,
+                        std::ptr::null::<libc::siginfo_t>(),
+                        0,
+                    );
+                }
+                let mut fd = libc::pollfd {
+                    fd: handle.as_raw_fd(),
+                    events: libc::POLLIN,
+                    revents: 0,
+                };
+                unsafe {
+                    libc::poll(&mut fd, 1, 1_000);
+                }
             }
         }
     }
@@ -266,25 +440,55 @@ async fn worker_lifecycle_eof_cancel_and_inherited_pipes_do_not_pin_cleanup() {
             assert!(Instant::now() < deadline, "{mode} fixture failed to start");
             tokio::time::sleep(Duration::from_millis(10)).await;
         }
-        let descendant = if mode == "eof-sleep" { None } else {
-            let retained = OwnedDescendant::open(std::fs::read_to_string(&fixture.started).unwrap().parse().unwrap(), fixture.started.clone()).unwrap();
+        let descendant = if mode == "eof-sleep" {
+            None
+        } else {
+            let retained = OwnedDescendant::open(
+                std::fs::read_to_string(&fixture.started)
+                    .unwrap()
+                    .parse()
+                    .unwrap(),
+                fixture.started.clone(),
+            )
+            .unwrap();
             std::fs::write(fixture.started.with_extension("ack"), b"retained").unwrap();
             Some(retained)
         };
         if mode == "eof-sleep" {
             // Ensure stdout EOF reaches the exit-wait path before cancellation.
             tokio::time::sleep(Duration::from_millis(100)).await;
-            let (status, _) = request(&fixture.app, Method::POST, &format!("/cases/{}/data-sources/{}/jobs/{job_id}/cancel", fixture.case_id, fixture.source_id), None).await;
+            let (status, _) = request(
+                &fixture.app,
+                Method::POST,
+                &format!(
+                    "/cases/{}/data-sources/{}/jobs/{job_id}/cancel",
+                    fixture.case_id, fixture.source_id
+                ),
+                None,
+            )
+            .await;
             assert_eq!(status, StatusCode::ACCEPTED);
         }
-        let job = tokio::time::timeout(Duration::from_secs(3), fixture.wait_job(&job_id)).await
+        let job = tokio::time::timeout(Duration::from_secs(3), fixture.wait_job(&job_id))
+            .await
             .unwrap_or_else(|_| panic!("{mode} pinned worker wait/pipe joins"));
-        assert_eq!(job["status"], if mode == "eof-sleep" { "cancelled" } else { "failed" }, "{job}");
+        assert_eq!(
+            job["status"],
+            if mode == "eof-sleep" {
+                "cancelled"
+            } else {
+                "failed"
+            },
+            "{job}"
+        );
         assert_eq!(fixture.artifacts(1, None).await["total"], 0);
         if mode == "inherited-pipes" {
             let deadline = Instant::now() + Duration::from_secs(1);
             while !descendant.as_ref().unwrap().exited() {
-                assert!(Instant::now() < deadline, "owned process-group descendant remained running");
+                assert!(
+                    Instant::now() < deadline,
+                    "owned process-group descendant remained running"
+                );
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
         }
@@ -303,15 +507,48 @@ async fn malformed_oversized_and_cancelled_streams_terminate_without_promotion()
                 assert!(Instant::now() < deadline, "worker did not start");
                 tokio::time::sleep(Duration::from_millis(10)).await;
             }
-            let (status, _) = request(&fixture.app, Method::POST, &format!("/cases/{}/data-sources/{}/jobs/{job_id}/cancel", fixture.case_id, fixture.source_id), None).await;
+            let (status, _) = request(
+                &fixture.app,
+                Method::POST,
+                &format!(
+                    "/cases/{}/data-sources/{}/jobs/{job_id}/cancel",
+                    fixture.case_id, fixture.source_id
+                ),
+                None,
+            )
+            .await;
             assert_eq!(status, StatusCode::ACCEPTED);
         }
-        let job = tokio::time::timeout(Duration::from_secs(15), fixture.wait_job(&job_id)).await.expect("failure/cancellation hung with bounded protocol backpressure");
-        assert_eq!(job["status"], if mode == "cancel" { "cancelled" } else { "failed" }, "{job}");
+        let job = tokio::time::timeout(Duration::from_secs(15), fixture.wait_job(&job_id))
+            .await
+            .expect("failure/cancellation hung with bounded protocol backpressure");
+        assert_eq!(
+            job["status"],
+            if mode == "cancel" {
+                "cancelled"
+            } else {
+                "failed"
+            },
+            "{job}"
+        );
         if mode != "cancel" {
-            let failed_run = fixture.state.control.list_module_runs(&fixture.case_id, &fixture.source_id).unwrap().into_iter().find(|run| run.status == "failed").unwrap();
+            let failed_run = fixture
+                .state
+                .control
+                .list_module_runs(&fixture.case_id, &fixture.source_id)
+                .unwrap()
+                .into_iter()
+                .find(|run| run.status == "failed")
+                .unwrap();
             let reason = failed_run.error.as_deref().unwrap_or_default();
-            assert!(reason.contains(if mode == "malformed" { "invalid JSON" } else { "protocol frame larger" }), "{reason}");
+            assert!(
+                reason.contains(if mode == "malformed" {
+                    "invalid JSON"
+                } else {
+                    "protocol frame larger"
+                }),
+                "{reason}"
+            );
         }
         assert_eq!(fixture.artifacts(1, None).await["total"], 0);
     }

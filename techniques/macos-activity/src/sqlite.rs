@@ -171,10 +171,10 @@ pub fn parse(
             Kind::Quarantine => quarantine_attrs(&values),
             Kind::Tcc => tcc_attrs(&values),
             Kind::Knowledge => {
-                let (time,mut attrs)=knowledge_attrs(&values);
-                crate::usage::knowledge(&values,&mut attrs);
-                (time,attrs)
-            },
+                let (time, mut attrs) = knowledge_attrs(&values);
+                crate::usage::knowledge(&values, &mut attrs);
+                (time, attrs)
+            }
         };
         if attrs.is_empty() {
             continue;

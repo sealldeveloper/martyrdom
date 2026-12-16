@@ -47,12 +47,18 @@ pub fn parse_homebrew_receipt(
     if let Some(version) = version {
         put_string(&mut attrs, "version", version);
     }
-    if let Some(value) = root.pointer("/source/tap").and_then(Value::as_str)
-        .filter(|v| crate::developer::safe(v, config) && !v.contains(' ')) {
+    if let Some(value) = root
+        .pointer("/source/tap")
+        .and_then(Value::as_str)
+        .filter(|v| crate::developer::safe(v, config) && !v.contains(' '))
+    {
         put_string(&mut attrs, "package_source", value);
     }
-    if let Some(value) = root.pointer("/source/path").and_then(Value::as_str)
-        .filter(|v| v.starts_with('/') && crate::developer::safe(v, config)) {
+    if let Some(value) = root
+        .pointer("/source/path")
+        .and_then(Value::as_str)
+        .filter(|v| v.starts_with('/') && crate::developer::safe(v, config))
+    {
         put_string(&mut attrs, "formula_source_path", value);
     }
     for (source_key, target) in [
@@ -94,9 +100,18 @@ pub fn parse_homebrew_receipt(
         sink,
     )?;
     emit_artifact(
-        crate::developer::trace(input, "Homebrew", "install_receipt", &name, timestamp,
-            "homebrew-install-receipt-json", "/"),
-        config, &mut stats, sink,
+        crate::developer::trace(
+            input,
+            "Homebrew",
+            "install_receipt",
+            &name,
+            timestamp,
+            "homebrew-install-receipt-json",
+            "/",
+        ),
+        config,
+        &mut stats,
+        sink,
     )?;
     Ok(stats)
 }
