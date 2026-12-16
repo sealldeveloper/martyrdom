@@ -336,7 +336,9 @@ fn changed(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
 #[cfg(windows)]
 fn changed(a: &std::fs::Metadata, b: &std::fs::Metadata) -> bool {
     use std::os::windows::fs::MetadataExt;
-    a.file_index() != b.file_index() || a.last_write_time() != b.last_write_time()
+    // Both snapshots come from the same pinned handle, not a path lookup.
+    // The handle fixes file identity; file_index() requires nightly Rust.
+    a.creation_time() != b.creation_time() || a.last_write_time() != b.last_write_time()
 }
 #[cfg(not(any(unix, windows)))]
 fn changed(_: &std::fs::Metadata, _: &std::fs::Metadata) -> bool {
