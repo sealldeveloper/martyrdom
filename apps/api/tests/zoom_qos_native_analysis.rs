@@ -25,7 +25,8 @@ fn zoom_qos_ingests_only_direct_tpstat_log_without_private_fields_or_utc() {
     );
     fs::write(tpstat.join("tp_stat_12345678_0.log"), &safe_line).unwrap();
     fs::write(tpstat.join("nested/tp_stat_999999_0.log"), &safe_line).unwrap();
-    fs::write(tpstat.join("tp_stat_999999_0.log-wal"), &safe_line).unwrap();
+    // A same-basename SQLite-looking sidecar must not be staged for a JSONL worker.
+    fs::write(tpstat.join("tp_stat_12345678_0.log-wal"), &safe_line).unwrap();
     fs::write(root.join("Users/research/AppData/Roaming/Zoom/logs/tp_stat_999999_0.log"), &safe_line).unwrap();
 
     let bin_dir = temp.path().join("workers");
