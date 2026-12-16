@@ -1557,13 +1557,15 @@ mod tests {
             ] {
                 for size in [0, 4096, 5 * 1024 * 1024 * 1024] {
                     for (definition, matcher) in definitions.iter().zip(&matchers) {
-                        // The two pinned KAPE target intersections intentionally
-                        // narrow their former manifest-only matching behavior.
+                        // Pinned KAPE target intersections intentionally narrow
+                        // these four former manifest-only matcher behaviors.
                         // Their acquisition-root contract is tested separately.
                         if matches!(
                             definition.manifest.id.as_str(),
                             "org.martyrdom.chat.cline-task-history"
                                 | "org.martyrdom.chat.mirc-logs"
+                                | "org.martyrdom.cloud.onedrive-odl"
+                                | "org.martyrdom.cloud.megasync-logs"
                         ) {
                             continue;
                         }
@@ -1605,6 +1607,20 @@ mod tests {
                 "martyrdom-mirc-logs",
                 "Users/a/AppData/Roaming/mIRC/logs/channel.log",
                 "Users/a/AppData/Roaming/IceChat/logs/channel.log",
+            ),
+            (
+                "onedrive-odl",
+                "org.martyrdom.cloud.onedrive-odl",
+                "martyrdom-onedrive-odl",
+                "Users/a/AppData/Local/Microsoft/OneDrive/logs/Personal/x.odl",
+                "Users/a/AppData/Local/Microsoft/OneDriveOther/logs/Personal/x.odl",
+            ),
+            (
+                "megasync-logs",
+                "org.martyrdom.cloud.megasync-logs",
+                "martyrdom-megasync-logs",
+                "Users/a/AppData/Local/Mega Limited/MEGAsync/logs/MEGAsync.log",
+                "Users/a/AppData/Local/Mega Limited/MEGAsync-fake/logs/MEGAsync.log",
             ),
         ];
         for (package, id, executable, accepted, rejected) in cases {
