@@ -27,6 +27,7 @@ enum Package {
     Deb,
     Rpm,
     Portable,
+    AppImage,
     Managed,
 }
 
@@ -38,6 +39,7 @@ impl Package {
             Self::Deb => ".deb",
             Self::Rpm => ".rpm",
             Self::Portable => ".tar.gz",
+            Self::AppImage => ".AppImage",
             Self::Managed => "",
         }
     }
@@ -51,6 +53,9 @@ impl Package {
             }
             Self::Deb | Self::Rpm => {
                 "Quit Martyrdom, then open the verified package in your system installer. Administrator confirmation may be required."
+            }
+            Self::AppImage => {
+                "Download the complete AppImage, quit Martyrdom, then replace your old AppImage with this verified file. The matching workers are included."
             }
             Self::Portable => {
                 "Portable install: download the complete bundle, quit Martyrdom, then extract it into a new folder. Do not mix workers from different versions."
@@ -70,7 +75,7 @@ fn native_package() -> Package {
     } else if std::env::var_os("FLATPAK_ID").is_some() {
         Package::Managed
     } else if std::env::var_os("APPIMAGE").is_some() {
-        Package::Portable
+        Package::AppImage
     } else if std::env::current_exe()
         .ok()
         .is_some_and(|p| p.starts_with("/opt/martyrdom"))
@@ -322,6 +327,12 @@ fn download(
     file.sync_all().map_err(|e| e.to_string())?;
     drop(file);
     mark_internet_download(&path, &release.url)?;
+    #[cfg(unix)]
+    if release.name.ends_with(".AppImage") {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700))
+            .map_err(|e| e.to_string())?;
+    }
     Ok(Downloaded { directory, path })
 }
 
@@ -352,10 +363,36 @@ fn mark_internet_download(path: &Path, url: &str) -> Result<(), String> {
     Ok(())
 }
 
+#[cfg(target_os = "windows")]
 fn open_package(path: &Path) -> Result<(), String> {
-    // No shell, downloaded commands, elevation, or silent installer switches.
-    #[cfg(target_os = "windows")]
-    let mut command = std::process::Command::new(path);
+    use std::os::windows::ffi::OsStrExt;
+    let file: Vec<u16> = path.as_os_str().encode_wide().chain(Some(0)).collect();
+    let verb = [b'o' as u16, b'p' as u16, b'e' as u16, b'n' as u16, 0];
+    // Use the native shell association, not CreateProcess or a command shell,
+    // so Internet-zone marking and normal SmartScreen/installer checks apply.
+    // SAFETY: both strings are owned, NUL-terminated and live for the call.
+    // No returned process handle is owned: ShellExecuteW returns a status value.
+    let status = unsafe {
+        windows_sys::Win32::UI::Shell::ShellExecuteW(
+            std::ptr::null_mut(),
+            verb.as_ptr(),
+            file.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL,
+        )
+    } as usize;
+    if status <= 32 {
+        return Err(format!(
+            "Windows declined the installer handoff (code {status}); the verified download is kept."
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(not(target_os = "windows"))]
+fn open_package(path: &Path) -> Result<(), String> {
+    // No command shell, elevation, or silent installer switches.
     #[cfg(target_os = "macos")]
     let mut command = {
         let mut c = std::process::Command::new("/usr/bin/open");
@@ -391,8 +428,6 @@ fn open_package(path: &Path) -> Result<(), String> {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
-    #[cfg(target_os = "windows")]
-    let _ = &mut child; // Inno Setup is long-lived; do not wait for installation to finish.
     Ok(())
 }
 
@@ -675,7 +710,7 @@ impl Updater {
                 } else if let Some(package) = &self.downloaded {
                     // Installation stays separate from download and never runs with an open case.
                     ui.label(format!("Verified package: {}", package.path.display()));
-                    if self.package == Package::Portable {
+                    if matches!(self.package, Package::Portable | Package::AppImage) {
                         if ui.button("Keep download and open folder").clicked() {
                             let package = self.downloaded.take().unwrap();
                             let directory = package.directory.keep();
@@ -938,6 +973,7 @@ mod tests {
                 ("windows", Package::Windows, "-setup.exe"),
                 ("macos", Package::Mac, ".dmg"),
                 ("linux", Package::Portable, ".tar.gz"),
+                ("linux", Package::AppImage, ".AppImage"),
                 ("linux", Package::Deb, ".deb"),
                 ("linux", Package::Rpm, ".rpm"),
             ] {

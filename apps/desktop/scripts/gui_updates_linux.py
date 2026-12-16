@@ -17,9 +17,12 @@ import gui_smoke_linux as gui
 def labels(working, name):
     snapshot = gui.capture(working, name)
     processed = working / 'ocr.png'
-    gui.run('magick', str(snapshot), '-resize', '200%', '-colorspace', 'Gray',
-            '-normalize', '-negate', str(processed))
-    return gui.run('tesseract', str(processed), 'stdout', '--psm', '11').lower()
+    # Crop the egui window so the black X11 desktop does not wash out its
+    # disabled preview text during contrast normalization.
+    gui.run('magick', str(snapshot), '-crop', '480x500+0+0', '+repage',
+            '-resize', '300%', '-colorspace', 'Gray', '-normalize', '-negate',
+            '-threshold', '55%', str(processed))
+    return gui.run('tesseract', str(processed), 'stdout', '--psm', '6').lower()
 
 
 def launch(binary, working, preview):

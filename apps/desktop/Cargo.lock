@@ -2706,6 +2706,7 @@ dependencies = [
  "tempfile",
  "two-face",
  "ureq",
+ "windows-sys 0.61.2",
  "zeroize",
  "zip",
 ]

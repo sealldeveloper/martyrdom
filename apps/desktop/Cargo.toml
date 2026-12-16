@@ -44,6 +44,9 @@ zeroize = "1"
 ureq = { version = "=3.6.0", default-features = false, features = ["rustls"] }
 semver = "=1.0.28"
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "=0.61.2", features = ["Win32_Foundation", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
+
 [profile.release]
 lto = "thin"
 codegen-units = 1
