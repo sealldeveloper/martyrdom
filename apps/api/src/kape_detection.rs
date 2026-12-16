@@ -22,6 +22,7 @@ const SKYPE: &str = include_str!("../kape-targets/Skype.tkape");
 const FILEZILLA_CLIENT: &str = include_str!("../kape-targets/FileZillaClient.tkape");
 const MICROSOFT_TEAMS: &str = include_str!("../kape-targets/MicrosoftTeams.tkape");
 const ZOOM: &str = include_str!("../kape-targets/Zoom.tkape");
+const OPENCODE: &str = include_str!("../kape-targets/OpenCode.tkape");
 const CLINE_SHA: &str = "9f07bf799b7e9f41d7f8167958c02dad2628bf561bc5841e9ed89df175f3263a";
 const MIRC_SHA: &str = "7888665f1c0b63f043339dd46d2785a724d0bceb6dd73ab0a3e524940d5cf8e4";
 const TELEGRAM_SHA: &str = "ab37126c2dc7d20d33a9b5d64158c9b268783d41e770fd4d3254d80d5ad57c27";
@@ -35,6 +36,7 @@ const SKYPE_SHA: &str = "aaf36fb9d50e910a3a648d52487546971f9a1ba17fc5cac33ccc695
 const FILEZILLA_CLIENT_SHA: &str = "964138d93d9dd1facd7995878826e25193fb72a75d4a19100d6266acf487a428";
 const MICROSOFT_TEAMS_SHA: &str = "779d44c2e2af5a1679b31f213bd4cccef11fda3bb86087428d18296aba3aea5d";
 const ZOOM_SHA: &str = "ebca333d2a8ff6433c8c0654e0c484690a5edfee7d56cbf0d8c57a8bd2ebfecf";
+const OPENCODE_SHA: &str = "1549a3b2f8428e51fa32ddfd9dbe5e15c1a3a3ec4b054b083ccd3458b88566e6";
 
 #[derive(Debug)]
 enum FileScope {
@@ -329,6 +331,7 @@ fn roots_for(technique_id: &str) -> Option<&'static [Root]> {
     static FILEZILLA_CLIENT_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     static MICROSOFT_TEAMS_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     static ZOOM_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
+    static OPENCODE_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     match technique_id {
         "org.martyrdom.chat.cline-task-history" => Some(CLINE_ROOTS.get_or_init(|| {
             pinned_rule(CLINE, CLINE_SHA, "Cline Tasks").into_iter().collect()
@@ -396,6 +399,11 @@ fn roots_for(technique_id: &str) -> Option<&'static [Root]> {
         })),
         "org.martyrdom.app.zoom-qos" => Some(ZOOM_ROOTS.get_or_init(|| {
             pinned_recursive_star_rule(ZOOM, ZOOM_SHA, "Zoom client logs")
+                .into_iter()
+                .collect()
+        })),
+        "org.martyrdom.chat.opencode-log" => Some(OPENCODE_ROOTS.get_or_init(|| {
+            pinned_rule(OPENCODE, OPENCODE_SHA, "OpenCode Logs")
                 .into_iter()
                 .collect()
         })),
@@ -592,6 +600,32 @@ mod tests {
         assert!(!permits(id, "Documents and Settings/a/Application Data/Zoom/tpstat/tp_stat_123_0.log"));
         assert!(!permits(id, "Users/a/AppData/Roaming/Zoom Plugin/tpstat/tp_stat_123_0.log"));
         assert!(!permits(id, "Users/a/AppData/Roaming/Zoom-fake/logs/tpstat/tp_stat_123_0.log"));
+        assert_eq!(roots_for(id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn opencode_log_intersects_only_pinned_recursive_logs_root() {
+        let id = "org.martyrdom.chat.opencode-log";
+        let direct = "Users/a/.local/share/opencode/log/opencode.log";
+        assert!(permits(id, direct));
+        assert!(permits(id, &format!("Z:/{direct}")));
+        // KAPE's unmasked recursive acquisition is broader than the worker's
+        // exact direct-child opencode.log and must not become a parse claim.
+        assert!(permits(id, "Users/a/.local/share/opencode/log/sub/trace.jsonl"));
+        for bad in [
+            "ZZ:/Users/a/.local/share/opencode/log/opencode.log",
+            "Users/a/.local/share/opencode/opencode.db",
+            "Users/a/.local/share/opencode/storage/message/m.json",
+            "Users/a/.local/share/opencode/snapshot/project/file",
+            "Users/a/.config/opencode/opencode.json",
+            "Users/a/.local/share/opencode-fake/log/opencode.log",
+            "fake/Users/a/.local/share/opencode/log/opencode.log",
+            "Users/a/.local/share/opencode/log/../log/opencode.log",
+        ] {
+            assert!(!permits(id, bad), "outside reviewed KAPE root: {bad}");
+        }
+        assert!(pinned_rule(OPENCODE, CLINE_SHA, "OpenCode Logs").is_none());
+        assert!(pinned_rule(OPENCODE, OPENCODE_SHA, "OpenCode File Snapshots").is_some());
         assert_eq!(roots_for(id).unwrap().len(), 1);
     }
 

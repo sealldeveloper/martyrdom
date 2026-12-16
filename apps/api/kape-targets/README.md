@@ -3,7 +3,8 @@
 `Cline.tkape`, `mIRC.tkape`, `Telegram.tkape`, `OneDrive_Metadata.tkape`,
 `Megasync.tkape`, `GoogleDrive_Metadata.tkape`, `Keepass.tkape`,
 `KeepassXC.tkape`, `Syncthing.tkape`, `Skype.tkape`,
-`FileZillaClient.tkape`, `MicrosoftTeams.tkape` and `Zoom.tkape` are
+`FileZillaClient.tkape`, `MicrosoftTeams.tkape`, `Zoom.tkape` and
+`OpenCode.tkape` are
 byte-for-byte copies of their namesakes in `Targets/Apps/` at KapeFiles revision
 `454c95aa23cff83f8a568589a6207b53e3b55f8b`. They are included solely
 for read-only acquisition-root matching of indexed evidence files; no KAPE
@@ -33,7 +34,13 @@ recursive Roaming `Zoom/logs` target explicitly has `FileMask: "*"`; the
 experimental QoS worker independently narrows it to `logs/tpstat/tp_stat_*.log`
 with a strict numeric filename. Recordings, XP logs, Outlook-plugin JSON and
 arbitrary log files are not parsed by that worker. No complete verified Zoom
-client-authored QoS fixture or Windows runtime validation exists. Other
+client-authored QoS fixture or Windows runtime validation exists. OpenCode
+intersects only the byte-pinned recursive `OpenCode Logs` user data root;
+its experimental worker independently narrows this to a direct `opencode.log`.
+The target's session database, traces, snapshots, storage and configuration
+are not inputs to this log worker. The public issue-uploaded log has not been
+proven to originate at the indexed Windows source path, and Windows runtime
+validation remains pending. Other
 subtargets and unreviewed KAPE rules are **not** parser claims.
 
 A hit is a path-shaped candidate, not proof of the original Windows drive, a live installation, a
