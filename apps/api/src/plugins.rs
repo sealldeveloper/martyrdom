@@ -853,6 +853,12 @@ fn trusted_catalog_policy(
             "browser-storage",
             "martyrdom-browser-storage",
         ),
+        "org.martyrdom.cloud.sync" => (
+            "Extracts guarded Dropbox roots, OneDrive diagnostic status snapshots, and Google Drive indexed metadata; no per-file transfer is inferred.",
+            false,
+            "cloud-sync",
+            "martyrdom-cloud-sync",
+        ),
         "org.martyrdom.recent-activity" => (
             "Identifies operating systems and extracts supported recent-activity evidence from Windows, Linux, and macOS sources.",
             true,
@@ -1147,6 +1153,7 @@ fn trusted_catalog_policy(
 fn catalog_category(id: &str) -> &'static str {
     match id {
         id if id.starts_with("org.martyrdom.browser.") => "Browser",
+        "org.martyrdom.cloud.sync" => "Cloud Sync",
         id if id.starts_with("org.martyrdom.windows.") => "Windows",
         id if id.starts_with("org.martyrdom.linux.") => "Linux",
         id if id.starts_with("org.martyrdom.macos.") => "macOS",
@@ -1208,6 +1215,7 @@ fn technique_platform(id: &str) -> &'static str {
         | "org.martyrdom.password.keepass-recovery"
         | "org.martyrdom.crypto.aes-recovery" => "cross-platform",
         id if id.starts_with("org.martyrdom.browser.")
+            || id == "org.martyrdom.cloud.sync"
             || id == "org.martyrdom.mail.clients"
             || id == "org.martyrdom.email.parser"
             || id == "org.martyrdom.email.headers" =>
@@ -1753,6 +1761,14 @@ mod tests {
                 .unwrap(),
             "browser-storage"
         );
+        let cloud = summaries
+            .iter()
+            .find(|technique| technique.id == "org.martyrdom.cloud.sync")
+            .unwrap();
+        assert!(!cloud.enabled_by_default);
+        assert_eq!(cloud.category, "Cloud Sync");
+        assert_eq!(technique_platform(&cloud.id), "cross-platform");
+        assert!(catalog.resolve_selection(Some(&["org.martyrdom.cloud.sync".into()]), "directory").is_ok());
         let extensions = summaries
             .iter()
             .find(|technique| technique.id == "org.martyrdom.browser.extensions")

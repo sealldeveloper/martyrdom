@@ -1,0 +1,23 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.cloud.sync",
+  "name": "Cloud client configuration and indexed metadata",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-cloud-sync"],
+  "mode": "file",
+  "selectors": [
+    { "basename": "info.json", "pathContains": "/.dropbox/", "caseSensitive": false, "maximumBytes": 1048576 },
+    { "basename": "info.json", "pathContains": "/AppData/Roaming/Dropbox/", "caseSensitive": false, "maximumBytes": 1048576 },
+    { "basename": "info.json", "pathContains": "/AppData/Local/Dropbox/", "caseSensitive": false, "maximumBytes": 1048576 },
+    { "basename": "host.db", "pathContains": "/.dropbox/", "caseSensitive": false, "maximumBytes": 8192 },
+    { "basename": "host.db", "pathContains": "/AppData/Roaming/Dropbox/", "caseSensitive": false, "maximumBytes": 8192 },
+    { "basename": "host.db", "pathContains": "/AppData/Local/Dropbox/", "caseSensitive": false, "maximumBytes": 8192 },
+    { "basename": "SyncDiagnostics.log", "pathContains": "/AppData/Local/Microsoft/OneDrive/logs/", "caseSensitive": false, "maximumBytes": 1048576 },
+    { "basename": "metadata_sqlite_db", "pathContains": "/AppData/Local/Google/DriveFS/", "caseSensitive": false, "maximumBytes": 134217728 },
+    { "basename": "metadata_sqlite_db", "pathContains": "/Library/Application Support/Google/DriveFS/", "caseSensitive": false, "maximumBytes": 134217728 }
+  ],
+  "outputs": ["cloud.account_root", "cloud.sync_status", "cloud.indexed_item"],
+  "network": false,
+  "limits": { "memoryMb": 256, "timeoutSeconds": 120, "maxOutputMb": 64 }
+}
