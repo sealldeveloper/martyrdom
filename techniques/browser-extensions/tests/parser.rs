@@ -82,6 +82,24 @@ fn parses_canonical_chromium_manifest_with_secret_safe_urls() {
 }
 
 #[test]
+fn attributes_supported_chromium_fork_extensions_without_guessing_lookalikes() {
+    for (source, expected) in [
+        ("C:\\Users\\u\\AppData\\Roaming\\Opera Software\\Opera GX Stable\\Extensions\\abcdefghijklmnopabcdefghijklmnop\\1.2.3_0\\manifest.json", "Opera GX"),
+        ("/Users/u/Library/Application Support/com.operasoftware.OperaGX/Extensions/abcdefghijklmnopabcdefghijklmnop/1.2.3_0/manifest.json", "Opera GX"),
+        ("/Users/u/Library/Application Support/Arc/User Data/Default/Extensions/abcdefghijklmnopabcdefghijklmnop/1.2.3_0/manifest.json", "Arc"),
+        ("C:\\Users\\u\\AppData\\Local\\Packages\\TheBrowserCompany.Arc_ttt1ap7aakyb4\\LocalCache\\Local\\Arc\\User Data\\Default\\Extensions\\abcdefghijklmnopabcdefghijklmnop\\1.2.3_0\\manifest.json", "Arc"),
+        ("/Users/u/Library/Application Support/Vivaldi/Default/Extensions/abcdefghijklmnopabcdefghijklmnop/1.2.3_0/manifest.json", "Vivaldi"),
+        ("/Users/u/Library/Application Support/BraveSoftware/Brave-Browser/Default/Extensions/abcdefghijklmnopabcdefghijklmnop/1.2.3_0/manifest.json", "Brave"),
+    ] {
+        let sink = parse(&make_input(fixture("chromium-manifest.json"), source)).unwrap();
+        assert_eq!(sink.artifacts[0].attributes["browser"], expected, "{source}");
+    }
+    let wrong = "/Users/u/Downloads/Arc/User Data/Default/Extensions/abcdefghijklmnopabcdefghijklmnop/1.2.3_0/manifest.json";
+    let sink = parse(&make_input(fixture("chromium-manifest.json"), wrong)).unwrap();
+    assert_eq!(sink.artifacts[0].attributes["browser"], "Chromium");
+}
+
+#[test]
 fn rejects_noncanonical_chromium_extension_paths() {
     let input = make_input(
         fixture("chromium-manifest.json"),

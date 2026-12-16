@@ -181,11 +181,19 @@ fn infer_browser(path: &str) -> &'static str {
         "Brave"
     } else if path.contains("/vivaldi/") {
         "Vivaldi"
-    } else if path.contains("/opera software/")
-        || path.contains("/opera stable/")
-        || path.contains("/opera gx stable/")
+    } else if path.contains("/appdata/roaming/opera software/opera gx stable/")
+        || path.contains("/library/application support/com.operasoftware.operagx/")
+    {
+        "Opera GX"
+    } else if path.contains("/appdata/roaming/opera software/opera stable/")
+        || path.contains("/library/application support/com.operasoftware.opera/")
+        || path.contains("/.config/opera/")
     {
         "Opera"
+    } else if path.contains("/library/application support/arc/user data/")
+        || path.contains("/appdata/local/packages/thebrowsercompany.arc_ttt1ap7aakyb4/localcache/local/arc/user data/")
+    {
+        "Arc"
     } else if path.contains("/google/chrome/")
         || path.contains("/google-chrome/")
         || path.contains("/com.google.chrome/")
@@ -214,6 +222,8 @@ fn infer_profile(path: &str) -> Option<String> {
                 || starts_with_ignore_ascii_case(component, "System Profile")
                 || component.eq_ignore_ascii_case("Opera Stable")
                 || component.eq_ignore_ascii_case("Opera GX Stable")
+                || component.eq_ignore_ascii_case("com.operasoftware.OperaGX")
+                || component.eq_ignore_ascii_case("com.operasoftware.Opera")
         })
         .map(ToOwned::to_owned)
 }
@@ -272,6 +282,20 @@ mod tests {
         assert_eq!(edge["browser"], "Microsoft Edge");
         assert_eq!(edge["profile"], "Profile 2");
 
+        for (source, browser, profile) in [
+            ("C:\\Users\\u\\AppData\\Roaming\\Opera Software\\Opera GX Stable\\Preferences", "Opera GX", "Opera GX Stable"),
+            ("/Users/u/Library/Application Support/com.operasoftware.OperaGX/Preferences", "Opera GX", "com.operasoftware.OperaGX"),
+            ("/Users/u/Library/Application Support/Arc/User Data/Default/Preferences", "Arc", "Default"),
+            ("C:\\Users\\u\\AppData\\Local\\Packages\\TheBrowserCompany.Arc_ttt1ap7aakyb4\\LocalCache\\Local\\Arc\\User Data\\Default\\Preferences", "Arc", "Default"),
+            ("/Users/u/Library/Application Support/BraveSoftware/Brave-Browser/Default/Preferences", "Brave", "Default"),
+            ("/Users/u/Library/Application Support/Vivaldi/Default/Preferences", "Vivaldi", "Default"),
+        ] {
+            let parsed = context(source);
+            assert_eq!(parsed["browser"], browser, "{source}");
+            assert_eq!(parsed["profile"], profile, "{source}");
+        }
+        let wrong = context("C:/Users/u/AppData/Local/Packages/TheBrowserCompany.Arc_wrong/LocalCache/Local/Arc/User Data/Default/Preferences");
+        assert_eq!(wrong["browser"], "Chromium");
         let electron = context("/evidence/Acme/User Data/Default/Preferences");
         assert_eq!(electron["browser"], "Chromium");
         assert_eq!(electron["profile"], "Default");

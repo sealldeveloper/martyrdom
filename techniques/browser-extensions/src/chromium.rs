@@ -358,16 +358,25 @@ fn infer_browser(source_path: &str) -> String {
 }
 
 fn metadata_browser_from_path(path: &str) -> Option<&'static str> {
-    let lower = path.to_ascii_lowercase();
+    let lower = path.replace('\\', "/").to_ascii_lowercase();
     if lower.contains("/microsoft/edge/") || lower.contains("/edge/user data/") {
         Some("Microsoft Edge")
     } else if lower.contains("/bravesoftware/brave-browser/") || lower.contains("/brave-browser/") {
         Some("Brave")
     } else if lower.contains("/vivaldi/") {
         Some("Vivaldi")
-    } else if lower.contains("/opera software/") || lower.contains("/opera stable/") {
+    } else if lower.contains("/appdata/roaming/opera software/opera gx stable/")
+        || lower.contains("/library/application support/com.operasoftware.operagx/")
+    {
+        Some("Opera GX")
+    } else if lower.contains("/appdata/roaming/opera software/opera stable/")
+        || lower.contains("/library/application support/com.operasoftware.opera/")
+        || lower.contains("/.config/opera/")
+    {
         Some("Opera")
-    } else if lower.contains("/arc/user data/") || lower.contains("/the browser company/arc/") {
+    } else if lower.contains("/library/application support/arc/user data/")
+        || lower.contains("/appdata/local/packages/thebrowsercompany.arc_ttt1ap7aakyb4/localcache/local/arc/user data/")
+    {
         Some("Arc")
     } else if lower.contains("/google/chrome/")
         || lower.contains("/google-chrome/")

@@ -169,8 +169,12 @@ pub fn browser_context(input: &InputMessage) -> Map<String, Value> {
                 "Brave".to_owned()
             } else if is_vivaldi_path(&lower) {
                 "Vivaldi".to_owned()
+            } else if is_opera_gx_path(&lower) {
+                "Opera GX".to_owned()
             } else if is_opera_path(&lower) {
                 "Opera".to_owned()
+            } else if is_arc_path(&lower) {
+                "Arc".to_owned()
             } else if is_google_chrome_path(&lower) {
                 "Google Chrome".to_owned()
             } else {
@@ -226,11 +230,23 @@ fn is_vivaldi_path(path: &str) -> bool {
     path.replace('\\', "/").contains("/vivaldi/")
 }
 
+fn is_opera_gx_path(path: &str) -> bool {
+    let normalized = path.replace('\\', "/");
+    normalized.contains("/appdata/roaming/opera software/opera gx stable/")
+        || normalized.contains("/library/application support/com.operasoftware.operagx/")
+}
+
 fn is_opera_path(path: &str) -> bool {
     let normalized = path.replace('\\', "/");
-    normalized.contains("/opera software/")
-        || normalized.contains("/opera stable/")
-        || normalized.contains("/opera gx stable/")
+    normalized.contains("/opera software/opera stable/")
+        || normalized.contains("/library/application support/com.operasoftware.opera/")
+        || normalized.contains("/.config/opera/")
+}
+
+fn is_arc_path(path: &str) -> bool {
+    let normalized = path.replace('\\', "/");
+    normalized.contains("/library/application support/arc/user data/")
+        || normalized.contains("/appdata/local/packages/thebrowsercompany.arc_ttt1ap7aakyb4/localcache/local/arc/user data/")
 }
 
 fn is_google_chrome_path(path: &str) -> bool {
@@ -242,7 +258,21 @@ fn is_google_chrome_path(path: &str) -> bool {
 }
 
 fn infer_profile(path: &str) -> Option<String> {
-    path.replace('\\', "/")
+    let normalized = path.replace('\\', "/");
+    if is_opera_gx_path(&normalized.to_ascii_lowercase()) {
+        if normalized.to_ascii_lowercase().contains("/opera gx stable/") {
+            return Some("Opera GX Stable".into());
+        }
+        // Opera GX on macOS stores the Chromium profile at the application-support root.
+        return Some("com.operasoftware.OperaGX".into());
+    }
+    if normalized.to_ascii_lowercase().contains("/opera software/opera stable/") {
+        return Some("Opera Stable".into());
+    }
+    if normalized.to_ascii_lowercase().contains("/library/application support/com.operasoftware.opera/") {
+        return Some("com.operasoftware.Opera".into());
+    }
+    normalized
         .split('/')
         .rev()
         .skip(1)
@@ -350,6 +380,16 @@ mod tests {
             context("/evidence/Vivaldi/User Data/Profile 3/History")["browser"],
             "Vivaldi"
         );
+        let gx = context("C:\\Users\\u\\AppData\\Roaming\\Opera Software\\Opera GX Stable\\History");
+        assert_eq!(gx["browser"], "Opera GX");
+        assert_eq!(gx["profile"], "Opera GX Stable");
+        assert_eq!(gx["profile_path"], "C:/Users/u/AppData/Roaming/Opera Software/Opera GX Stable");
+        let mac_gx = context("/Users/u/Library/Application Support/com.operasoftware.OperaGX/History");
+        assert_eq!(mac_gx["browser"], "Opera GX");
+        assert_eq!(mac_gx["profile_path"], "/Users/u/Library/Application Support/com.operasoftware.OperaGX");
+        assert_eq!(context("/Users/u/Library/Application Support/Arc/User Data/Default/History")["browser"], "Arc");
+        assert_eq!(context("C:\\Users\\u\\AppData\\Local\\Packages\\TheBrowserCompany.Arc_ttt1ap7aakyb4\\LocalCache\\Local\\Arc\\User Data\\Default\\History")["browser"], "Arc");
+        assert_eq!(context("/Users/u/Downloads/Arc/User Data/Default/History")["browser"], "Chromium");
     }
 
     #[test]

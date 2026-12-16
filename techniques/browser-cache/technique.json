@@ -34,6 +34,8 @@
         "/AppData/Local/BraveSoftware/Brave-Browser/User Data/",
         "/AppData/Local/Vivaldi/User Data/",
         "/AppData/Roaming/Opera Software/Opera Stable/",
+        "/AppData/Roaming/Opera Software/Opera GX Stable/",
+        "/AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/",
         "/.config/google-chrome/",
         "/.config/chromium/",
         "/.config/microsoft-edge/",
@@ -45,7 +47,9 @@
         "/Library/Application Support/Microsoft Edge/",
         "/Library/Application Support/BraveSoftware/Brave-Browser/",
         "/Library/Application Support/Vivaldi/",
-        "/Library/Application Support/com.operasoftware.Opera/"
+        "/Library/Application Support/com.operasoftware.Opera/",
+        "/Library/Application Support/com.operasoftware.OperaGX/",
+        "/Library/Application Support/Arc/User Data/"
       ],
       "caseSensitive": false,
       "maximumBytes": 4294967296
@@ -60,6 +64,8 @@
         "/AppData/Local/BraveSoftware/Brave-Browser/User Data/",
         "/AppData/Local/Vivaldi/User Data/",
         "/AppData/Roaming/Opera Software/Opera Stable/",
+        "/AppData/Roaming/Opera Software/Opera GX Stable/",
+        "/AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/",
         "/.config/google-chrome/",
         "/.config/chromium/",
         "/.config/microsoft-edge/",
@@ -71,7 +77,9 @@
         "/Library/Application Support/Microsoft Edge/",
         "/Library/Application Support/BraveSoftware/Brave-Browser/",
         "/Library/Application Support/Vivaldi/",
-        "/Library/Application Support/com.operasoftware.Opera/"
+        "/Library/Application Support/com.operasoftware.Opera/",
+        "/Library/Application Support/com.operasoftware.OperaGX/",
+        "/Library/Application Support/Arc/User Data/"
       ],
       "caseSensitive": false,
       "maximumBytes": 4294967296
@@ -86,6 +94,8 @@
         "/AppData/Local/BraveSoftware/Brave-Browser/User Data/",
         "/AppData/Local/Vivaldi/User Data/",
         "/AppData/Roaming/Opera Software/Opera Stable/",
+        "/AppData/Roaming/Opera Software/Opera GX Stable/",
+        "/AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/",
         "/.config/google-chrome/",
         "/.config/chromium/",
         "/.config/microsoft-edge/",
@@ -97,7 +107,9 @@
         "/Library/Application Support/Microsoft Edge/",
         "/Library/Application Support/BraveSoftware/Brave-Browser/",
         "/Library/Application Support/Vivaldi/",
-        "/Library/Application Support/com.operasoftware.Opera/"
+        "/Library/Application Support/com.operasoftware.Opera/",
+        "/Library/Application Support/com.operasoftware.OperaGX/",
+        "/Library/Application Support/Arc/User Data/"
       ],
       "caseSensitive": false,
       "maximumBytes": 4294967296
@@ -112,6 +124,8 @@
         "/AppData/Local/BraveSoftware/Brave-Browser/User Data/",
         "/AppData/Local/Vivaldi/User Data/",
         "/AppData/Roaming/Opera Software/Opera Stable/",
+        "/AppData/Roaming/Opera Software/Opera GX Stable/",
+        "/AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/",
         "/.config/google-chrome/",
         "/.config/chromium/",
         "/.config/microsoft-edge/",
@@ -123,7 +137,9 @@
         "/Library/Application Support/Microsoft Edge/",
         "/Library/Application Support/BraveSoftware/Brave-Browser/",
         "/Library/Application Support/Vivaldi/",
-        "/Library/Application Support/com.operasoftware.Opera/"
+        "/Library/Application Support/com.operasoftware.Opera/",
+        "/Library/Application Support/com.operasoftware.OperaGX/",
+        "/Library/Application Support/Arc/User Data/"
       ],
       "caseSensitive": false,
       "maximumBytes": 4294967296

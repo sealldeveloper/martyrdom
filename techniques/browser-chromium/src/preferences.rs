@@ -192,6 +192,9 @@ fn parse_local_state(
 ) -> Result<ParseStats, PluginError> {
     let context = browser_context(input);
     let mut stats = ParseStats::default();
+    let lower_source = source_name(input).replace('\\', "/").to_ascii_lowercase();
+    let opera_gx_root = lower_source.contains("/opera gx stable/local state")
+        || lower_source.contains("/com.operasoftware.operagx/local state");
     let Some(info_cache) = root
         .pointer("/profile/info_cache")
         .and_then(Value::as_object)
@@ -209,10 +212,15 @@ fn parse_local_state(
         );
         attributes.insert("profile".into(), Value::String(profile_dir.clone()));
         attributes.insert("profile_dir".into(), Value::String(profile_dir.clone()));
-        attributes.insert(
-            "profile_path".into(),
-            Value::String(local_state_profile_path(input, profile_dir)),
-        );
+        // Opera GX uses a direct profile root. Its Local State info-cache layout is
+        // not guaranteed to mirror Chrome's child-directory structure; do not
+        // manufacture a child profile path from a cache key.
+        if !opera_gx_root {
+            attributes.insert(
+                "profile_path".into(),
+                Value::String(local_state_profile_path(input, profile_dir)),
+            );
+        }
         attributes.insert("name".into(), Value::String(profile_dir.clone()));
         insert_json_string(&mut attributes, "profile_name", info.get("name"));
         insert_json_string(&mut attributes, "user_name", info.get("user_name"));
