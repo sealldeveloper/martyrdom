@@ -2697,6 +2697,7 @@ dependencies = [
  "roxmltree",
  "rusqlite",
  "scraper",
+ "semver",
  "serde",
  "serde_json",
  "serde_yaml_ng",
@@ -2704,6 +2705,8 @@ dependencies = [
  "syntect",
  "tempfile",
  "two-face",
+ "ureq",
+ "windows-sys 0.61.2",
  "zeroize",
  "zip",
 ]

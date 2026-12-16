@@ -51,6 +51,7 @@ mod structured;
 mod summary_navigation;
 mod theme;
 mod tiff_preflight;
+mod updater;
 mod web_artifact_tree_view;
 mod wifi_preview;
 
@@ -1222,6 +1223,7 @@ enum Command {
     Biography(biography::Request),
     Gallery(gallery::Request),
     ListCases,
+    PrepareUpdate(u64),
     ListTechniques,
     QuickSearch {
         case_id: String,
@@ -1343,6 +1345,7 @@ enum Event {
         data_dir: PathBuf,
     },
     Cases(Result<Vec<CaseRecord>>),
+    UpdatePrepared(u64, Result<()>),
     Techniques(Vec<TechniqueSummary>),
     Navigation(
         navigation::Scope,
@@ -1981,6 +1984,25 @@ fn run_core(
     for command in rx {
         let event = match command {
             Command::ListCases => Event::Cases(core.list_cases().map_err(|e| e.to_string())),
+            // FIFO barrier: imports, creation and other queued mutations finish first.
+            // Check all cases, not only the UI's currently selected job list.
+            Command::PrepareUpdate(request_id) => Event::UpdatePrepared(
+                request_id,
+                (|| {
+                    for case in core.list_cases().map_err(|e| e.to_string())? {
+                        let jobs = core.list_jobs(&case.id).map_err(|e| e.to_string())?;
+                        if jobs.iter().any(|job| {
+                            !matches!(
+                                job.status.as_str(),
+                                "complete" | "failed" | "cancelled" | "skipped" | "blocked"
+                            )
+                        }) {
+                            return Err("Analysis is still active. Wait for all cases to finish before installing.".into());
+                        }
+                    }
+                    Ok(())
+                })(),
+            ),
             Command::ListTechniques => Event::Techniques(core.list_techniques()),
             Command::QuickSearch {
                 case_id,
@@ -2637,6 +2659,11 @@ enum CaseListState {
 }
 
 struct Desktop {
+    updates: updater::Updater,
+    update_barrier_pending: bool,
+    update_core_ready: bool,
+    update_request_id: u64,
+    update_prepare_started: Option<Instant>,
     lab: lab::Lab,
     coverage: coverage::Dashboard,
     snapshots: snapshots::Window,
@@ -2867,7 +2894,8 @@ struct Desktop {
 }
 
 impl Desktop {
-    fn new(ctx: egui::Context) -> Self {
+    fn new(ctx: egui::Context, build_version: &'static str) -> Self {
+        let updates = updater::Updater::new(ctx.clone(), build_version);
         let (preference_replies_tx, preference_replies) = mpsc::channel();
         let (commands, rx) = mpsc::sync_channel(64);
         document::warmup(&ctx);
@@ -2893,6 +2921,11 @@ impl Desktop {
             })
             .expect("create desktop core worker");
         Self {
+            updates,
+            update_barrier_pending: false,
+            update_core_ready: false,
+            update_request_id: 0,
+            update_prepare_started: None,
             #[cfg(debug_assertions)]
             smoke: WindowCheck::requested(),
             navigation: Default::default(),
@@ -3124,6 +3157,9 @@ impl Desktop {
     }
 
     fn dispatch(&mut self, command: Command) -> bool {
+        if self.updates.preparing() && !matches!(&command, Command::PrepareUpdate(_)) {
+            return false;
+        }
         // No new reads or mutations enter the worker while durable deletion is
         // in progress. Previously queued responses are discarded below.
         if self.deletion_pending.is_some() {
@@ -4893,6 +4929,18 @@ impl Desktop {
                     self.worker_failed = true;
                     self.error = Some(format!("Could not open the case workspace: {error}"));
                 }
+                Event::UpdatePrepared(request_id, result) => {
+                    if request_id != self.update_request_id { continue; }
+                    self.update_barrier_pending = false;
+                    if self.updates.preparing() {
+                        match result {
+                            // Authorization happens only after the entire event batch
+                            // has drained and current preference saves are acknowledged.
+                            Ok(()) => self.update_core_ready = true,
+                            Err(error) => self.updates.preparation_failed(error),
+                        }
+                    }
+                }
                 Event::Cases(result) => match result {
                     Ok(cases) => {
                         if self.active_case.as_ref().is_some_and(|id| {
@@ -5979,6 +6027,11 @@ impl Desktop {
     }
 
     fn case_tool_menu(&mut self, ui: &mut egui::Ui) {
+        if ui.button("Software updates…").clicked() {
+            self.updates.open = true;
+            ui.close();
+        }
+        ui.separator();
         ui.spacing_mut().item_spacing.y = 2.;
         ui.spacing_mut().interact_size.y = 28.;
         let has_case = self.online && self.active_case.is_some();
@@ -12386,6 +12439,57 @@ impl eframe::App for Desktop {
         // → A selection sequences.
         self.sync_artifact_reveal_selection();
         self.process_events(&ctx);
+        if self.updates.closing() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            return;
+        }
+        if self.updates.preparing() {
+            // Freeze mutating UI actions while the core FIFO barrier and saved
+            // preferences establish an installation-safe handoff.
+            let started = *self.update_prepare_started.get_or_insert_with(Instant::now);
+            self.flush_pending_removals();
+            self.save_active_preferences(true);
+            if started.elapsed() > Duration::from_secs(120)
+                && !self.updates.install_worker_running()
+            {
+                self.updates.preparation_failed(
+                    "Update preparation timed out; ongoing work was not interrupted.".into(),
+                );
+            } else if !self.update_barrier_pending
+                && !self.update_core_ready
+                && !self.updates.install_worker_running()
+                && self.preferences_flushed_for_exit()
+                && !self.extraction.busy
+                && !self.snapshot_busy
+                && self.deletion_pending.is_none()
+            {
+                self.update_barrier_pending =
+                    self.dispatch(Command::PrepareUpdate(self.update_request_id));
+            }
+            let saved = self.preferences_flushed_for_exit()
+                && !self.extraction.busy
+                && !self.snapshot_busy
+                && self.deletion_pending.is_none();
+            if self.update_core_ready && saved && !self.updates.install_worker_running() {
+                self.updates.authorize_install(ctx.clone());
+            }
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.updates.ui(&ctx, self.update_core_ready && saved);
+            ui.centered_and_justified(|ui| { ui.label("Preparing software update. Your case remains saved; no new work can start during installation handoff."); });
+            ctx.request_repaint_after(Duration::from_millis(100));
+            return;
+        }
+        if self.update_prepare_started.take().is_some() {
+            self.update_core_ready = false;
+            self.update_barrier_pending = false;
+            // Preparation deliberately blocks follow-up reads. Rebuild the
+            // current view after cancellation/failure instead of leaving a
+            // created/imported case with sources/jobs cleared and no reply.
+            self.dispatch(Command::ListCases);
+            if let Some(case) = self.active_case.clone() {
+                self.open_case(case);
+            }
+        }
         if !self.snapshot_busy
             && self.sources_verified
             && !self.pending_filesystems.is_empty()
@@ -12474,6 +12578,17 @@ impl eframe::App for Desktop {
             .jobs
             .iter()
             .any(|job| matches!(job.status.as_str(), "queued" | "running"));
+        self.updates.ui(&ctx, false);
+        if self.updates.take_install_request() {
+            self.update_request_id = self.update_request_id.wrapping_add(1);
+            self.update_barrier_pending = false;
+            self.update_core_ready = false;
+            self.update_prepare_started = Some(Instant::now());
+        }
+        if self.updates.preparing() || self.updates.closing() {
+            ctx.request_repaint();
+            return;
+        }
         // A pre-completion read may still be in flight. Its reply wakes us
         // again, even if the job list has already settled. Never follow a
         // pending refresh across navigation, deletion or a changed query.
@@ -14952,7 +15067,7 @@ pub fn start_desktop(build_version: &'static str) -> eframe::Result {
         options,
         Box::new(|cc| {
             theme::install(&cc.egui_ctx);
-            Ok(Box::new(Desktop::new(cc.egui_ctx.clone())))
+            Ok(Box::new(Desktop::new(cc.egui_ctx.clone(), build_version)))
         }),
     )
 }

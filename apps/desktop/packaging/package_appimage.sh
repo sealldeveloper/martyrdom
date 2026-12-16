@@ -3,6 +3,15 @@ set -euo pipefail
 arch=${1:?x86_64 or aarch64 required}
 case "$arch" in x86_64|aarch64) ;; *) exit 2;; esac
 root=$(pwd)
+version=$(python3 - <<'PY'
+import os, re, tomllib
+from pathlib import Path
+version = os.environ.get('BUILD_VERSION') or tomllib.loads(Path('apps/desktop/Cargo.toml').read_text())['package']['version']
+if not re.fullmatch(r'(?:0|[1-9][0-9]{0,4})(?:\.(?:0|[1-9][0-9]{0,4})){2}', version):
+    raise SystemExit('Invalid stable release version')
+print(version)
+PY
+)
 appdir="$root/build/AppDir"
 mkdir -p "$appdir/usr/bin" "$appdir/usr/share"
 cp -a build/Martyrdom/bin/. "$appdir/usr/bin/"
@@ -34,7 +43,7 @@ done < <(find "$appdir/usr/bin" -type f -print0)
 # these environment paths are not embedded in the produced AppImage.
 export LD_LIBRARY_PATH="$library_path${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
 export ARCH="$arch" APPIMAGE_EXTRACT_AND_RUN=1
-export OUTPUT="$root/dist/Martyrdom-1.0.0-linux-${arch}.AppImage"
+export OUTPUT="$root/dist/Martyrdom-${version}-linux-${arch}.AppImage"
 "$root/build/linuxdeploy.AppImage" "${arguments[@]}" --output appimage
 chmod +x "$OUTPUT"
 "$OUTPUT" --appimage-version

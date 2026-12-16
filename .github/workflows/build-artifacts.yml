@@ -2,6 +2,10 @@ name: Build native artifacts
 on:
   workflow_dispatch:
     inputs:
+      build_version:
+        description: 'Optional stable X.Y.Z version; stamps the GUI, packages and asset names consistently'
+        required: false
+        default: ''
       linux_bundle_run:
         description: 'Optional prior CI run containing native Linux archives (packaging-only)'
         required: false
@@ -49,6 +53,19 @@ jobs:
         with:
           python-version: '3.12'
           architecture: ${{ matrix.arch == 'aarch64' && 'arm64' || 'x64' }}
+      - name: Resolve native build version
+        env:
+          REQUESTED_BUILD_VERSION: ${{ inputs.build_version }}
+        run: |
+          python - <<'PY'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, 'apps/desktop/scripts')
+          from ci_package import set_version
+          version = set_version(Path('apps/desktop'), os.environ.get('REQUESTED_BUILD_VERSION', ''))
+          with open(os.environ['GITHUB_ENV'], 'a', encoding='utf-8') as output:
+              print('BUILD_VERSION=' + version, file=output)
+          PY
       - name: Verify project license metadata
         working-directory: apps/desktop/scripts
         run: python -B -m unittest test_project_license test_ci_package.ProjectLicenseTests
@@ -314,7 +331,7 @@ jobs:
       - name: Build and smoke-test Windows installer
         if: matrix.platform == 'windows'
         shell: pwsh
-        run: python apps/desktop/packaging/package_windows.py --bundle build/Martyrdom --dist dist --version 1.0.0 --arch '${{ matrix.arch }}' --smoke-test
+        run: python apps/desktop/packaging/package_windows.py --bundle build/Martyrdom --dist dist --version "$env:BUILD_VERSION" --arch '${{ matrix.arch }}' --smoke-test
       - name: Download prebuilt Linux bundle
         if: matrix.platform == 'linux' && inputs.linux_bundle_run != ''
         uses: actions/download-artifact@v4
@@ -326,7 +343,7 @@ jobs:
       - name: Validate and restage Linux bundle
         if: matrix.platform == 'linux' && inputs.linux_bundle_run != ''
         run: |
-          python apps/desktop/packaging/restage_linux_bundle.py --archive 'dist/Martyrdom-1.0.0-linux-${{ matrix.arch }}.tar.gz' --output build/Martyrdom --arch '${{ matrix.arch }}'
+          python apps/desktop/packaging/restage_linux_bundle.py --archive "dist/Martyrdom-${BUILD_VERSION}-linux-${{ matrix.arch }}.tar.gz" --output build/Martyrdom --arch '${{ matrix.arch }}'
           find dist -maxdepth 1 -type f ! -name '*.tar.gz' -delete
       - name: Free Linux compiler intermediates
         if: matrix.platform == 'linux'
@@ -356,7 +373,7 @@ jobs:
       - name: Linux DEB RPM Flatpak
         if: matrix.platform == 'linux'
         run: |
-          python apps/desktop/packaging/package_linux.py --bundle build/Martyrdom --dist dist --name 'Martyrdom-1.0.0-linux-${{ matrix.arch }}' --version 1.0.0 --arch '${{ matrix.arch }}'
+          python apps/desktop/packaging/package_linux.py --bundle build/Martyrdom --dist dist --name "Martyrdom-${BUILD_VERSION}-linux-${{ matrix.arch }}" --version "$BUILD_VERSION" --arch '${{ matrix.arch }}'
       - name: Write distribution checksums
         run: |
           (cd apps/desktop/scripts && python -B -m unittest test_write_checksums)
