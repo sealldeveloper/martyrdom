@@ -11,11 +11,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 
 mod asn1;
+pub mod browser_profile;
 mod nss;
 mod profile;
 mod xpi;
 
-pub use xpi::{installed_xpi_path, parse_xpi};
+pub use browser_profile::installed_xpi_path;
+pub use xpi::parse_xpi;
 
 pub use profile::{
     LoginDecryptConfig, parse_content_preferences, parse_cookies, parse_extensions,

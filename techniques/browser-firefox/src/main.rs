@@ -10,7 +10,7 @@ use std::{
 };
 
 use martyrdom_browser_firefox::{
-    Artifact, LoginDecryptConfig, PLUGIN_VERSION, ParseLimits, installed_xpi_path,
+    Artifact, LoginDecryptConfig, PLUGIN_VERSION, ParseLimits, browser_profile, installed_xpi_path,
     parse_content_preferences, parse_cookies, parse_extensions, parse_favicons, parse_formhistory,
     parse_legacy_downloads, parse_logins_json, parse_permissions, parse_places, parse_preferences,
     parse_session, parse_signons, parse_web_storage, parse_xpi,
@@ -410,12 +410,18 @@ fn enrich(artifact: &mut Artifact, metadata: &Map<String, Value>, companion_coun
     artifact
         .attributes
         .insert("browser_family".into(), Value::String("firefox".into()));
+    // A recognized on-disk profile identifies its fork more reliably than a
+    // generic caller-supplied browser label. Explicit profile-root imports have
+    // no trustworthy vendor identity unless the caller supplies one.
+    let inferred = metadata
+        .get("source_path")
+        .and_then(Value::as_str)
+        .and_then(browser_profile::infer);
     artifact.attributes.insert(
         "browser".into(),
-        metadata
-            .get("browser")
-            .cloned()
-            .unwrap_or_else(|| Value::String("Mozilla Firefox".into())),
+        inferred.as_ref().map(|profile| Value::String(profile.browser.into()))
+            .or_else(|| metadata.get("browser").cloned())
+            .unwrap_or_else(|| Value::String("Firefox-family (unattributed)".into())),
     );
     artifact
         .attributes
@@ -432,21 +438,13 @@ fn enrich(artifact: &mut Artifact, metadata: &Map<String, Value>, companion_coun
         }
     }
 
-    if let Some(source_path) = metadata.get("source_path").and_then(Value::as_str)
-        && let Some((profile_name, profile_path)) = infer_profile(source_path)
-    {
-        artifact
-            .attributes
-            .entry("profile")
-            .or_insert_with(|| Value::String(profile_name.clone()));
-        artifact
-            .attributes
-            .entry("profile_name")
-            .or_insert_with(|| Value::String(profile_name));
-        artifact
-            .attributes
-            .entry("profile_path")
-            .or_insert_with(|| Value::String(profile_path));
+    if let Some(profile) = inferred {
+        artifact.attributes.entry("profile")
+            .or_insert_with(|| Value::String(profile.name.clone()));
+        artifact.attributes.entry("profile_name")
+            .or_insert_with(|| Value::String(profile.name));
+        artifact.attributes.entry("profile_path")
+            .or_insert_with(|| Value::String(profile.path));
     }
     if let Some(profile) = artifact.attributes.get("profile").cloned() {
         artifact.attributes.entry("profile_name").or_insert(profile);
@@ -494,53 +492,9 @@ fn is_firefox_local_storage_path(metadata: &Map<String, Value>) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg(test)]
 fn infer_profile(source_path: &str) -> Option<(String, String)> {
-    let normalized = source_path.replace('\\', "/");
-    let mut segments = normalized.split('/').collect::<Vec<_>>();
-    let basename = segments.pop()?;
-    if basename.to_ascii_lowercase().ends_with(".xpi") && installed_xpi_path(source_path) {
-        segments.pop(); // the package lives directly inside the profile's extensions directory
-    } else if ![
-        "places.sqlite",
-        "downloads.sqlite",
-        "favicons.sqlite",
-        "cookies.sqlite",
-        "signons.sqlite",
-        "logins.json",
-        "logins-backup.json",
-        "formhistory.sqlite",
-        "sessionstore.js",
-        "sessionstore.jsonlz4",
-        "prefs.js",
-        "user.js",
-        "webappsstore.sqlite",
-        "data.sqlite",
-        "extensions.json",
-        "permissions.sqlite",
-        "content-prefs.sqlite",
-        "addons.json",
-    ]
-    .iter()
-    .any(|candidate| basename.eq_ignore_ascii_case(candidate))
-        && !is_session_backup_basename(basename)
-    {
-        return None;
-    }
-    let profile_index = segments.iter().enumerate().find_map(|(index, segment)| {
-        if segment.eq_ignore_ascii_case("profiles") {
-            segments.get(index + 1).map(|_| index + 1)
-        } else if segment.eq_ignore_ascii_case("firefox")
-            && index > 0
-            && segments[index - 1].eq_ignore_ascii_case(".mozilla")
-        {
-            segments.get(index + 1).map(|_| index + 1)
-        } else {
-            None
-        }
-    })?;
-    let profile_name = segments.get(profile_index)?.to_string();
-    let profile_path = segments[..=profile_index].join("/");
-    (!profile_name.is_empty()).then_some((profile_name, profile_path))
+    browser_profile::infer(source_path).map(|profile| (profile.name, profile.path))
 }
 
 #[cfg(test)]
