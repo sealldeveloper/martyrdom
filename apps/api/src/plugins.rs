@@ -1545,7 +1545,7 @@ mod tests {
                 for size in [0, 4096, 5 * 1024 * 1024 * 1024] {
                     for (definition, matcher) in definitions.iter().zip(&matchers) {
                         // Pinned KAPE target intersections intentionally narrow
-                        // these five former manifest-only matcher behaviors.
+                        // these seven former manifest-only matcher behaviors.
                         // Their acquisition-root contract is tested separately.
                         if matches!(
                             definition.manifest.id.as_str(),
@@ -1554,6 +1554,8 @@ mod tests {
                                 | "org.martyrdom.cloud.onedrive-odl"
                                 | "org.martyrdom.cloud.megasync-logs"
                                 | "org.martyrdom.cloud.google-drive-sync-log"
+                                | "org.martyrdom.password.keepass2-config"
+                                | "org.martyrdom.password.keepassxc-state"
                         ) {
                             continue;
                         }
@@ -1617,6 +1619,20 @@ mod tests {
                 "Users/a/AppData/Local/Google/Drive/user_default/sync_log.log",
                 "Users/a/AppData/Local/Google/DriveFS/user_default/sync_log.log",
             ),
+            (
+                "keepass2-config",
+                "org.martyrdom.password.keepass2-config",
+                "martyrdom-keepass2-config",
+                "Users/a/AppData/Roaming/KeePass/KeePass.config.xml",
+                "Users/a/AppData/Roaming/KeePass/nested/KeePass.config.xml",
+            ),
+            (
+                "keepassxc-state",
+                "org.martyrdom.password.keepassxc-state",
+                "martyrdom-keepassxc-state",
+                "Users/a/AppData/Local/KeePassXC/keepassxc.ini",
+                "Users/a/AppData/Local/KeePassXC/nested/keepassxc.ini",
+            ),
         ];
         for (package, id, executable, accepted, rejected) in cases {
             write_manifest(root.path(), package, id, executable);
@@ -1627,6 +1643,15 @@ mod tests {
             // host path is intentionally unrelated to the source-relative path.
             let host = Path::new("/tmp/evidence/unrelated.bin");
             assert!(definition.matches_file_in_source(host, Path::new(accepted), "text/plain", 5));
+            // KAPE replaces its C: template with the selected acquisition
+            // volume. An indexed alternate one-letter volume must not be lost.
+            let alternate_volume = format!("D:/{accepted}");
+            assert!(definition.matches_file_in_source(
+                host,
+                Path::new(&alternate_volume),
+                "text/plain",
+                5,
+            ));
             assert!(!definition.matches_file_in_source(host, Path::new(rejected), "text/plain", 5));
             fs::remove_dir_all(root.path().join(package)).unwrap();
         }

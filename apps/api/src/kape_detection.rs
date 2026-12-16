@@ -1,8 +1,8 @@
 //! Fail-closed, read-only matching of pinned KapeFiles acquisition roots against
 //! already indexed evidence paths. KAPE modules are never loaded or executed.
 //!
-//! This intentionally supports only reviewed recursive, unmasked roots. A
-//! target hit is an acquisition candidate, NOT a parser result or proof of an
+//! This intentionally supports only reviewed recursive roots and exact-child
+//! user-profile masks. A target hit is an acquisition candidate, NOT a parser result or proof of an
 //! application, complete history, or the original Windows drive letter.
 
 use std::sync::OnceLock;
@@ -14,16 +14,22 @@ const MIRC: &str = include_str!("../kape-targets/mIRC.tkape");
 const ONEDRIVE: &str = include_str!("../kape-targets/OneDrive_Metadata.tkape");
 const MEGASYNC: &str = include_str!("../kape-targets/Megasync.tkape");
 const GOOGLE_DRIVE: &str = include_str!("../kape-targets/GoogleDrive_Metadata.tkape");
+const KEEPASS: &str = include_str!("../kape-targets/Keepass.tkape");
+const KEEPASS_XC: &str = include_str!("../kape-targets/KeepassXC.tkape");
 const CLINE_SHA: &str = "9f07bf799b7e9f41d7f8167958c02dad2628bf561bc5841e9ed89df175f3263a";
 const MIRC_SHA: &str = "7888665f1c0b63f043339dd46d2785a724d0bceb6dd73ab0a3e524940d5cf8e4";
 const ONEDRIVE_SHA: &str = "59b7d8742235875fbbc57d633339f46c8a82447015200e43f5f17777e406bc35";
 const MEGASYNC_SHA: &str = "26d1102266e06b12ec339938188666da939349d5a04a54cd4ac2205f8be0e2d5";
 const GOOGLE_DRIVE_SHA: &str = "fe16dea88aaa3073b9347bce9c07ced50e55e67bc7779e7ab1fe3dd2728ff248";
+const KEEPASS_SHA: &str = "feb782b9437a61ba561070a1b50ae98c8de854fc63aa5dea6f95ba4505df4961";
+const KEEPASS_XC_SHA: &str = "bbe8cd2279a75833796e999cb7f51823184b7f5a7c5f01c0710c8f8643791960";
 
 #[derive(Debug)]
 struct Root {
-    drive: String,
     components: Vec<String>,
+    // None means a recursive directory target; Some means a nonrecursive
+    // FileMask such as "*.ini" for one direct child only.
+    extension: Option<String>,
 }
 
 fn pinned_rule(source: &str, hash: &str, name: &str) -> Option<Root> {
@@ -56,18 +62,62 @@ fn pinned_rule(source: &str, hash: &str, name: &str) -> Option<Root> {
         if found.is_some() || !recursive || mask {
             return None;
         }
-        let components: Vec<_> = path?.trim_end_matches('\\').split('\\').collect();
-        let (drive, rest) = components.split_first()?;
-        if !drive.eq_ignore_ascii_case("C:") || rest.len() < 4
-            || rest.iter().any(|part| part.is_empty() || *part == "." || *part == "..")
-            || !rest.contains(&"%user%")
-        {
+        found = Some(root_from_path(path?, None)?);
+    }
+    found
+}
+
+fn root_from_path(path: &str, extension: Option<&str>) -> Option<Root> {
+    let components: Vec<_> = path.trim_end_matches('\\').split('\\').collect();
+    let (drive, rest) = components.split_first()?;
+    if !drive.eq_ignore_ascii_case("C:") || rest.len() < 4
+        || rest.iter().any(|part| part.is_empty() || *part == "." || *part == "..")
+        || !rest.contains(&"%user%")
+    {
+        return None;
+    }
+    Some(Root {
+        components: rest.iter().map(|part| part.to_ascii_lowercase()).collect(),
+        extension: extension.map(|value| format!(".{value}")),
+    })
+}
+
+// The pinned KeePass definitions have CRLF and a different indentation than
+// the unmasked targets. Only reviewed nonrecursive *.ini/*.xml masks are
+// accepted; no Program Files wildcard, arbitrary YAML, or SQLite is parsed.
+fn pinned_masked_rule(source: &str, hash: &str, name: &str, extension: &str) -> Option<Root> {
+    if !matches!(extension, "ini" | "xml")
+        || format!("{:x}", Sha256::digest(source.as_bytes())) != hash
+    {
+        return None;
+    }
+    let normalized = source.replace("\r\n", "\n");
+    let expected_mask = format!("\"*.{extension}\"");
+    let mut found = None;
+    for block in normalized.split("\n   -\n") {
+        let fields = block.lines().filter_map(|line| {
+            line.strip_prefix("      ").and_then(|entry| entry.split_once(": "))
+        });
+        let mut selected = false;
+        let mut path = None;
+        let mut mask = None;
+        let mut recursive = false;
+        for (key, value) in fields {
+            match key {
+                "Name" if value == name => selected = true,
+                "Path" => path = Some(value),
+                "FileMask" => mask = Some(value),
+                "Recursive" => recursive = true,
+                _ => {}
+            }
+        }
+        if !selected {
+            continue;
+        }
+        if found.is_some() || recursive || mask != Some(expected_mask.as_str()) {
             return None;
         }
-        found = Some(Root {
-            drive: drive.to_ascii_lowercase(),
-            components: rest.iter().map(|part| part.to_ascii_lowercase()).collect(),
-        });
+        found = Some(root_from_path(path?, Some(extension))?);
     }
     found
 }
@@ -78,6 +128,8 @@ fn roots_for(technique_id: &str) -> Option<&'static [Root]> {
     static ONEDRIVE_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     static MEGASYNC_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     static GOOGLE_DRIVE_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
+    static KEEPASS_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
+    static KEEPASS_XC_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     match technique_id {
         "org.martyrdom.chat.cline-task-history" => Some(CLINE_ROOTS.get_or_init(|| {
             pinned_rule(CLINE, CLINE_SHA, "Cline Tasks").into_iter().collect()
@@ -103,37 +155,52 @@ fn roots_for(technique_id: &str) -> Option<&'static [Root]> {
                 .into_iter()
                 .collect()
         })),
+        "org.martyrdom.password.keepass2-config" => Some(KEEPASS_ROOTS.get_or_init(|| {
+            pinned_masked_rule(KEEPASS, KEEPASS_SHA, "Keepass User Config", "xml")
+                .into_iter()
+                .collect()
+        })),
+        "org.martyrdom.password.keepassxc-state" => Some(KEEPASS_XC_ROOTS.get_or_init(|| {
+            ["Keepass Local Ini", "Keepass Roaming Ini"]
+                .into_iter()
+                .filter_map(|name| pinned_masked_rule(KEEPASS_XC, KEEPASS_XC_SHA, name, "ini"))
+                .collect()
+        })),
         _ => None,
     }
 }
 
-fn indexed_components(path: &str) -> Option<(Option<String>, Vec<String>)> {
-    // Indexed paths are source-relative. For a directory representing a single
-    // Windows volume the drive is not recorded; an explicit *other* drive is
-    // rejected instead of being silently interpreted as C:.
+fn indexed_components(path: &str) -> Option<Vec<String>> {
+    // Indexed paths are source-relative. The C: in a KAPE definition is a
+    // placeholder replaced with the selected volume at acquisition time.
+    // Image/directory indexes often omit the drive; if present, require an
+    // unambiguous one-letter DOS drive without claiming it was the original.
     let normalized = path.replace('\\', "/");
     let mut parts = normalized.trim_start_matches('/').split('/').peekable();
-    let drive = if parts.peek()?.ends_with(':') {
-        Some(parts.next()?.to_ascii_lowercase())
-    } else {
-        None
-    };
+    if parts.peek()?.ends_with(':') {
+        let drive = parts.next()?.as_bytes();
+        if drive.len() != 2 || !drive[0].is_ascii_alphabetic() || drive[1] != b':' {
+            return None;
+        }
+    }
     let components: Vec<_> = parts.map(|part| part.to_ascii_lowercase()).collect();
     if components.is_empty() || components.iter().any(|part| {
         part.is_empty() || part == "." || part == ".." || part.contains(':') || part.contains('\0')
     }) {
         return None;
     }
-    Some((drive, components))
+    Some(components)
 }
 
-fn matches_root(root: &Root, path: &(Option<String>, Vec<String>)) -> bool {
-    if path.0.as_deref().is_some_and(|drive| drive != root.drive)
-        || path.1.len() <= root.components.len()
-    {
+fn matches_root(root: &Root, path: &[String]) -> bool {
+    if match &root.extension {
+        None => path.len() <= root.components.len(),
+        Some(ext) => path.len() != root.components.len() + 1
+            || !path.last().is_some_and(|name| name.len() > ext.len() && name.ends_with(ext)),
+    } {
         return false;
     }
-    root.components.iter().zip(&path.1).all(|(expected, actual)| {
+    root.components.iter().zip(path).all(|(expected, actual)| {
         if expected == "%user%" {
             !actual.is_empty()
         } else {
@@ -164,7 +231,8 @@ mod tests {
         let good = "Users/Alice/AppData/Roaming/Code/User/globalStorage/saoudrizwan.claude-dev/tasks/123/api_conversation_history.json";
         assert!(permits(id, good));
         assert!(permits(id, &format!("C:/{good}")));
-        assert!(!permits(id, &format!("D:/{good}")));
+        assert!(permits(id, &format!("D:/{good}")));
+        assert!(!permits(id, &format!("ZZ:/{good}")));
         for bad in [
             "Users/Alice/AppData/Roaming/Code/User/globalStorage/saoudrizwan.claude-dev/settings/api_conversation_history.json",
             "Users/Alice/AppData/Roaming/Code/User/globalStorage/other.claude-dev/tasks/123/api_conversation_history.json",
@@ -192,7 +260,8 @@ mod tests {
         let mega = "org.martyrdom.cloud.megasync-logs";
         assert!(permits(onedrive, "Users/a/AppData/Local/Microsoft/OneDrive/logs/Personal/x.odl"));
         assert!(!permits(onedrive, "Users/a/AppData/Local/Microsoft/OneDriveOther/logs/Personal/x.odl"));
-        assert!(!permits(onedrive, "D:/Users/a/AppData/Local/Microsoft/OneDrive/logs/Personal/x.odl"));
+        assert!(permits(onedrive, "D:/Users/a/AppData/Local/Microsoft/OneDrive/logs/Personal/x.odl"));
+        assert!(!permits(onedrive, "0:/Users/a/AppData/Local/Microsoft/OneDrive/logs/Personal/x.odl"));
         assert!(permits(mega, "Users/a/AppData/Local/Mega Limited/MEGAsync/logs/MEGAsync.log"));
         assert!(!permits(mega, "Users/a/AppData/Local/Mega Limited/MEGAsync-fake/logs/MEGAsync.log"));
         assert!(!permits(mega, "Users/a/AppData/Local/Mega Limited/MEGAsync/../MEGAsync/logs/MEGAsync.log"));
@@ -207,6 +276,27 @@ mod tests {
         assert!(!permits(id, "Users/a/AppData/Local/Google/DriveFS/user_default/sync_log.log"));
         assert!(!permits(id, "Users/a/AppData/Local/Google/Drive/../DriveFS/user_default/sync_log.log"));
         assert_eq!(roots_for(id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn password_config_masks_are_direct_children_of_pinned_user_roots() {
+        let keepass = "org.martyrdom.password.keepass2-config";
+        let xc = "org.martyrdom.password.keepassxc-state";
+        assert!(permits(keepass, "Users/a/AppData/Roaming/KeePass/KeePass.config.xml"));
+        assert!(permits(keepass, "C:/Users/a/AppData/Roaming/KeePass/KeePass.config.xml"));
+        assert!(permits(keepass, "D:/Users/a/AppData/Roaming/KeePass/KeePass.config.xml"));
+        assert!(!permits(keepass, "ZZ:/Users/a/AppData/Roaming/KeePass/KeePass.config.xml"));
+        assert!(!permits(keepass, "Users/a/AppData/Roaming/KeePass/nested/KeePass.config.xml"));
+        assert!(!permits(keepass, "Users/a/AppData/Roaming/KeePass/KeePass.config.xml-wal"));
+        assert!(!permits(keepass, "Program Files/KeePass Password Safe 2/KeePass.config.xml"));
+        assert!(permits(xc, "Users/a/AppData/Local/KeePassXC/keepassxc.ini"));
+        assert!(permits(xc, "Users/a/AppData/Roaming/KeePassXC/keepassxc.ini"));
+        assert!(!permits(xc, "Users/a/AppData/Roaming/KeePassXC/sub/keepassxc.ini"));
+        assert!(!permits(xc, "Users/a/AppData/Roaming/KeePassXC/keepassxc.ini.bak"));
+        assert!(!permits(xc, "Users/a/AppData/Roaming/KeePassXC-Fake/keepassxc.ini"));
+        assert!(pinned_masked_rule(KEEPASS, KEEPASS_XC_SHA, "Keepass User Config", "xml").is_none());
+        assert_eq!(roots_for(keepass).unwrap().len(), 1);
+        assert_eq!(roots_for(xc).unwrap().len(), 2);
     }
 
     #[test]
