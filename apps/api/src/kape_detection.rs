@@ -19,6 +19,7 @@ const KEEPASS: &str = include_str!("../kape-targets/Keepass.tkape");
 const KEEPASS_XC: &str = include_str!("../kape-targets/KeepassXC.tkape");
 const SYNCTHING: &str = include_str!("../kape-targets/Syncthing.tkape");
 const SKYPE: &str = include_str!("../kape-targets/Skype.tkape");
+const FILEZILLA_CLIENT: &str = include_str!("../kape-targets/FileZillaClient.tkape");
 const CLINE_SHA: &str = "9f07bf799b7e9f41d7f8167958c02dad2628bf561bc5841e9ed89df175f3263a";
 const MIRC_SHA: &str = "7888665f1c0b63f043339dd46d2785a724d0bceb6dd73ab0a3e524940d5cf8e4";
 const TELEGRAM_SHA: &str = "ab37126c2dc7d20d33a9b5d64158c9b268783d41e770fd4d3254d80d5ad57c27";
@@ -29,6 +30,7 @@ const KEEPASS_SHA: &str = "feb782b9437a61ba561070a1b50ae98c8de854fc63aa5dea6f95b
 const KEEPASS_XC_SHA: &str = "bbe8cd2279a75833796e999cb7f51823184b7f5a7c5f01c0710c8f8643791960";
 const SYNCTHING_SHA: &str = "29de87d593b97305ee6113aa389913c38ebb80f044c8cec17553f5b4ed2e8379";
 const SKYPE_SHA: &str = "aaf36fb9d50e910a3a648d52487546971f9a1ba17fc5cac33ccc695df8423e00";
+const FILEZILLA_CLIENT_SHA: &str = "964138d93d9dd1facd7995878826e25193fb72a75d4a19100d6266acf487a428";
 
 #[derive(Debug)]
 enum FileScope {
@@ -36,6 +38,7 @@ enum FileScope {
     DirectAny,
     DirectSuffix(String),
     DirectName(String),
+    DirectXmlGlob,
 }
 
 #[derive(Debug)]
@@ -212,6 +215,43 @@ fn pinned_exact_masked_rule(source: &str, hash: &str, name: &str, basename: &str
     found
 }
 
+// The FileZilla target's single-quoted '*.xml*' mask is broader than this
+// worker's two exact XML basenames. The manifest intersects it after this
+// direct-child KAPE rule; do not interpret the target's 'Log Files' label as
+// evidence of transfers or parse its separate SQLite3 rule.
+fn pinned_filezilla_xml_rule() -> Option<Root> {
+    if format!("{:x}", Sha256::digest(FILEZILLA_CLIENT.as_bytes())) != FILEZILLA_CLIENT_SHA {
+        return None;
+    }
+    let mut found = None;
+    for block in FILEZILLA_CLIENT.split("\n    -\n") {
+        let fields = block.lines().filter_map(|line| {
+            line.strip_prefix("        ").and_then(|entry| entry.split_once(": "))
+        });
+        let mut selected = false;
+        let mut path = None;
+        let mut mask = None;
+        let mut recursive = false;
+        for (key, value) in fields {
+            match key {
+                "Name" if value == "FileZilla XML Log Files" => selected = true,
+                "Path" => path = Some(value),
+                "FileMask" => mask = Some(value),
+                "Recursive" => recursive = true,
+                _ => {}
+            }
+        }
+        if !selected {
+            continue;
+        }
+        if found.is_some() || recursive || mask != Some("'*.xml*'") {
+            return None;
+        }
+        found = Some(root_from_path(path?, FileScope::DirectXmlGlob)?);
+    }
+    found
+}
+
 fn roots_for(technique_id: &str) -> Option<&'static [Root]> {
     static CLINE_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     static MIRC_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
@@ -223,6 +263,7 @@ fn roots_for(technique_id: &str) -> Option<&'static [Root]> {
     static KEEPASS_XC_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     static SYNCTHING_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     static SKYPE_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
+    static FILEZILLA_CLIENT_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     match technique_id {
         "org.martyrdom.chat.cline-task-history" => Some(CLINE_ROOTS.get_or_init(|| {
             pinned_rule(CLINE, CLINE_SHA, "Cline Tasks").into_iter().collect()
@@ -274,6 +315,9 @@ fn roots_for(technique_id: &str) -> Option<&'static [Root]> {
                 .into_iter()
                 .collect()
         })),
+        "org.martyrdom.transfer.filezilla-client" => Some(FILEZILLA_CLIENT_ROOTS.get_or_init(|| {
+            pinned_filezilla_xml_rule().into_iter().collect()
+        })),
         _ => None,
     }
 }
@@ -308,6 +352,10 @@ fn matches_root(root: &Root, path: &[String]) -> bool {
             || !path.last().is_some_and(|name| name.len() > ext.len() && name.ends_with(ext)),
         FileScope::DirectName(name) => path.len() != root.components.len() + 1
             || !path.last().is_some_and(|actual| actual == name),
+        FileScope::DirectXmlGlob => path.len() != root.components.len() + 1
+            || !path.last().is_some_and(|actual| {
+                actual.split_once(".xml").is_some_and(|(prefix, _)| !prefix.is_empty())
+            }),
     } {
         return false;
     }
@@ -448,6 +496,21 @@ mod tests {
         assert!(!permits(id, "Users/a/AppData/Local/Packages/Microsoft.SkypeApp_x/LocalState/profile/main.db"));
         assert!(!permits(id, "Users/a/AppData/Roaming/Skype-copy/profile/main.db"));
         assert!(pinned_exact_masked_rule(SKYPE, CLINE_SHA, "main.db Win7+", "main.db").is_none());
+        assert_eq!(roots_for(id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn filezilla_client_xml_mask_is_direct_and_not_sqlite() {
+        let id = "org.martyrdom.transfer.filezilla-client";
+        assert!(permits(id, "Users/a/AppData/Roaming/FileZilla/sitemanager.xml"));
+        assert!(permits(id, "D:/Users/a/AppData/Roaming/FileZilla/recentservers.xml"));
+        // KAPE also collects XML backups; the worker's own exact-basename
+        // selector rejects them after this broader acquisition-root gate.
+        assert!(permits(id, "Users/a/AppData/Roaming/FileZilla/sitemanager.xml~"));
+        assert!(!permits(id, "Users/a/AppData/Roaming/FileZilla/nested/sitemanager.xml"));
+        assert!(!permits(id, "Users/a/AppData/Local/FileZilla/sitemanager.xml"));
+        assert!(!permits(id, "Users/a/AppData/Roaming/FileZilla-fake/sitemanager.xml"));
+        assert!(!permits(id, "Users/a/AppData/Roaming/FileZilla/file.sqlite3"));
         assert_eq!(roots_for(id).unwrap().len(), 1);
     }
 
