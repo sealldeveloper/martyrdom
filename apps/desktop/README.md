@@ -1,5 +1,19 @@
 # Martyrdom native desktop
 
+## Software updates
+
+Release builds anonymously check the public GitHub **latest stable release** at startup and at most once every 24 hours while running. A newer version opens a **Software updates** prompt; **More > Software updates…** also provides a manual check. Drafts, prereleases and older versions are never offered. Failed/offline checks do not prevent using the app. Set `MARTYRDOM_DISABLE_UPDATE_CHECK=1` to disable startup checks, or turn off automatic checks for the current session in the update window. Development builds check only on request.
+
+Nothing downloads or installs without confirmation. The updater selects the matching OS/architecture package and verifies its exact size and SHA-256 against the same official release's `SHA256SUMS`, then rechecks it before opening the installer. Checksums establish consistency with the GitHub release, not independent publisher signing. No case or evidence data is sent. Network and verification work run off the UI thread; downloads show progress and can be cancelled.
+
+**Quit and open installer** first freezes new work, saves case preferences and queues a readiness check behind pending core operations. It checks analysis jobs across every case and refuses installation while any are active; the case does not need to be deleted or closed manually. Windows opens the full setup program; macOS opens the DMG and requires dragging the app into Applications; installed DEB/RPM builds use the system package installer. Martyrdom quits after opening the installer, which still requires the normal OS/user confirmations. The complete package includes the matching workers. Portable Linux/AppImage installations download a complete archive for manual replacement in a new folder; Flatpak updates stay with the software manager. This is an update prompt and verified, installer-assisted update flow, not a silent privileged self-replacer.
+
+### Publishing an update
+
+Run **Build native artifacts** with `build_version=X.Y.Z` and the default six-platform matrix. The workflow stamps that version into the GUI and all package names/installers. Wait for all six jobs, including runtime and installer checks, to succeed. Do not publish diagnostic/partial matrices as a complete update.
+
+Download all six artifacts into separate directories. Copy their `Martyrdom-X.Y.Z-*` packages into a new empty release directory (do not copy the per-job `SHA256SUMS` files). Run `python apps/desktop/scripts/write_checksums.py RELEASE_DIRECTORY` once to create **one consolidated `SHA256SUMS`** covering every package. Tag the tested commit as `vX.Y.Z`, create a **draft** GitHub release, and upload the complete packages plus the consolidated checksum file. Only publish it as the latest stable release after checking all assets are present. Clients fail closed if their platform package or its checksum is absent. Actions artifacts alone are not app updates; drafts and prereleases are not offered.
+
 ## Connect an MCP client
 
 Open a case and choose **More > MCP integration > Enable for this session**. Choose **Copy configuration** and merge the `martyrdom` server entry into a trusted local client's private MCP settings. Reload the client and ask it to check `martyrdom_status`. Copy the configuration before copying the skill, because both buttons use the clipboard. Never commit the configuration or share it in chat. Clear the clipboard after setup.
