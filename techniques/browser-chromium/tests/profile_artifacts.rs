@@ -457,6 +457,22 @@ fn preferences_and_local_state_are_curated_and_omit_protected_keys() {
 }
 
 #[test]
+fn opera_gx_local_state_does_not_invent_child_profile_paths() {
+    for source in [
+        "/Users/u/AppData/Roaming/Opera Software/Opera GX Stable/Local State",
+        "/Users/u/Library/Application Support/com.operasoftware.OperaGX/Local State",
+    ] {
+        let parsed = parse(&input("LocalState-modern.json", "Local State", source));
+        assert_eq!(parsed.artifacts.len(), 2);
+        assert!(parsed.artifacts.iter().all(|artifact| {
+            artifact.attributes["browser"] == "Opera GX"
+                && artifact.attributes["profile_path"] == source.trim_end_matches("/Local State")
+                && artifact.provenance.source == source
+        }));
+    }
+}
+
+#[test]
 fn top_sites_shortcuts_and_media_history_have_dedicated_outputs() {
     let top_sites = parse(&input(
         "TopSites-modern.sqlite",

@@ -79,7 +79,13 @@ fn infer_browser(lower_path: &str, family: &str) -> &'static str {
             "Brave"
         }
         _ if lower_path.contains("vivaldi") => "Vivaldi",
-        _ if lower_path.contains("opera") => "Opera",
+        _ if lower_path.contains("/appdata/roaming/opera software/opera gx stable/")
+            || lower_path.contains("/library/application support/com.operasoftware.operagx/") => "Opera GX",
+        _ if lower_path.contains("/appdata/roaming/opera software/opera stable/")
+            || lower_path.contains("/library/application support/com.operasoftware.opera/")
+            || lower_path.contains("/.config/opera/") => "Opera",
+        _ if lower_path.contains("/library/application support/arc/user data/")
+            || lower_path.contains("/appdata/local/packages/thebrowsercompany.arc_ttt1ap7aakyb4/localcache/local/arc/user data/") => "Arc",
         _ if lower_path.contains("chromium") => "Chromium",
         _ => "Google Chrome",
     }
@@ -120,6 +126,11 @@ fn infer_profile(source_path: &str, family: &str) -> Option<(String, String)> {
         }
     }
 
+    for marker in ["opera gx stable", "opera stable", "com.operasoftware.operagx", "com.operasoftware.opera"] {
+        if let Some(index) = lower.iter().position(|component| component == marker) {
+            return Some((components[index].to_owned(), components[..=index].join("/")));
+        }
+    }
     if let Some(index) = lower.iter().position(|component| component == "user data")
         && let Some(name) = components.get(index + 1)
     {

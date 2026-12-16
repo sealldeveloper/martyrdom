@@ -98,7 +98,7 @@ pub fn browser_context(
     fallback_browser: &str,
 ) -> Map<String, Value> {
     let source_path = source_name(input);
-    let lower = source_path.to_ascii_lowercase();
+    let lower = source_path.replace('\\', "/").to_ascii_lowercase();
     let browser = metadata_string(&input.metadata, &["browser", "browser_name", "browserName"])
         .unwrap_or_else(|| match browser_family {
             "chromium" if lower.contains("microsoft/edge") || lower.contains("/edge/") => {
@@ -106,7 +106,13 @@ pub fn browser_context(
             }
             "chromium" if lower.contains("brave") => "Brave".into(),
             "chromium" if lower.contains("vivaldi") => "Vivaldi".into(),
-            "chromium" if lower.contains("opera") => "Opera".into(),
+            "chromium" if lower.contains("/appdata/roaming/opera software/opera gx stable/")
+                || lower.contains("/library/application support/com.operasoftware.operagx/") => "Opera GX".into(),
+            "chromium" if lower.contains("/appdata/roaming/opera software/opera stable/")
+                || lower.contains("/library/application support/com.operasoftware.opera/")
+                || lower.contains("/.config/opera/") => "Opera".into(),
+            "chromium" if lower.contains("/library/application support/arc/user data/")
+                || lower.contains("/appdata/local/packages/thebrowsercompany.arc_ttt1ap7aakyb4/localcache/local/arc/user data/") => "Arc".into(),
             "chromium" if lower.contains("chromium") => "Chromium".into(),
             _ => fallback_browser.into(),
         });
@@ -148,6 +154,11 @@ fn infer_profile(family: &str, path: &str) -> Option<(String, String)> {
         .collect::<Vec<_>>();
     match family {
         "chromium" => {
+            for marker in ["opera gx stable", "opera stable", "com.operasoftware.operagx", "com.operasoftware.opera"] {
+                if let Some(index) = lower.iter().position(|component| component == marker) {
+                    return Some((components[index].to_owned(), components[..=index].join("/")));
+                }
+            }
             if let Some(index) = lower.iter().position(|component| component == "user data")
                 && let Some(profile) = components.get(index + 1)
             {

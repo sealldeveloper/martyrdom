@@ -15,13 +15,13 @@
     },
     {
       "basename": "Preferences",
-      "pathContainsAny": ["/User Data/", "/Google/Chrome/", "/google-chrome/", "/chromium/", "/Microsoft Edge/", "/microsoft-edge/", "/BraveSoftware/Brave-Browser/", "/brave-browser/", "/Vivaldi/", "/Opera Software/", "/Opera Stable/"],
+      "pathContainsAny": ["/AppData/Local/Microsoft/Edge/User Data/", "/AppData/Local/Chromium/User Data/", "/AppData/Local/Vivaldi/User Data/", "/AppData/Local/Google/Chrome/User Data/", "/Google/Chrome/", "/google-chrome/", "/chromium/", "/Microsoft Edge/", "/microsoft-edge/", "/BraveSoftware/Brave-Browser/", "/brave-browser/", "/Vivaldi/", "/Opera Software/", "/Opera Stable/", "/Library/Application Support/com.operasoftware.OperaGX/", "/Library/Application Support/Arc/User Data/", "/AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/"],
       "caseSensitive": false,
       "maximumBytes": 33554432
     },
     {
       "basename": "Secure Preferences",
-      "pathContainsAny": ["/User Data/", "/Google/Chrome/", "/google-chrome/", "/chromium/", "/Microsoft Edge/", "/microsoft-edge/", "/BraveSoftware/Brave-Browser/", "/brave-browser/", "/Vivaldi/", "/Opera Software/", "/Opera Stable/"],
+      "pathContainsAny": ["/AppData/Local/Microsoft/Edge/User Data/", "/AppData/Local/Chromium/User Data/", "/AppData/Local/Vivaldi/User Data/", "/AppData/Local/Google/Chrome/User Data/",  "/Google/Chrome/", "/google-chrome/", "/chromium/", "/Microsoft Edge/", "/microsoft-edge/", "/BraveSoftware/Brave-Browser/", "/brave-browser/", "/Vivaldi/", "/Opera Software/", "/Opera Stable/", "/Library/Application Support/com.operasoftware.OperaGX/", "/Library/Application Support/Arc/User Data/", "/AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/"],
       "caseSensitive": false,
       "maximumBytes": 33554432
     },

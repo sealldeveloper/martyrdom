@@ -209,8 +209,19 @@ fn profile_location(source: &str) -> Result<(String, String, String), PluginErro
         "Brave"
     } else if lower.contains("/vivaldi/") {
         "Vivaldi"
-    } else if lower.contains("/opera software/") || lower.contains("/opera stable/") {
+    } else if lower.contains("/appdata/roaming/opera software/opera gx stable/")
+        || lower.contains("/library/application support/com.operasoftware.operagx/")
+    {
+        "Opera GX"
+    } else if lower.contains("/appdata/roaming/opera software/opera stable/")
+        || lower.contains("/library/application support/com.operasoftware.opera/")
+        || lower.contains("/.config/opera/")
+    {
         "Opera"
+    } else if lower.contains("/library/application support/arc/user data/")
+        || lower.contains("/appdata/local/packages/thebrowsercompany.arc_ttt1ap7aakyb4/localcache/local/arc/user data/")
+    {
+        "Arc"
     } else if lower.contains("/chromium/") {
         "Chromium"
     } else {

@@ -63,6 +63,24 @@
     },
     {
       "basename": "localstorage.sqlite3",
+      "pathContains": "/Library/Application Support/com.operasoftware.OperaGX/",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "localstorage.sqlite3",
+      "pathContains": "/Library/Application Support/Arc/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "localstorage.sqlite3",
+      "pathContains": "/AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basename": "localstorage.sqlite3",
       "pathContains": "/WebKit/WebsiteData/LocalStorage/",
       "caseSensitive": false,
       "maximumBytes": 2147483648
@@ -106,6 +124,24 @@
     {
       "extension": "localstorage",
       "pathContains": "/Opera Software/",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "extension": "localstorage",
+      "pathContains": "/Library/Application Support/com.operasoftware.OperaGX/",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "extension": "localstorage",
+      "pathContains": "/Library/Application Support/Arc/User Data/",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "extension": "localstorage",
+      "pathContains": "/AppData/Local/Packages/TheBrowserCompany.Arc_ttt1ap7aakyb4/LocalCache/Local/Arc/User Data/",
       "caseSensitive": false,
       "maximumBytes": 2147483648
     },
