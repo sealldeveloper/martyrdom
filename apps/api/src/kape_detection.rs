@@ -13,10 +13,12 @@ const CLINE: &str = include_str!("../kape-targets/Cline.tkape");
 const MIRC: &str = include_str!("../kape-targets/mIRC.tkape");
 const ONEDRIVE: &str = include_str!("../kape-targets/OneDrive_Metadata.tkape");
 const MEGASYNC: &str = include_str!("../kape-targets/Megasync.tkape");
+const GOOGLE_DRIVE: &str = include_str!("../kape-targets/GoogleDrive_Metadata.tkape");
 const CLINE_SHA: &str = "9f07bf799b7e9f41d7f8167958c02dad2628bf561bc5841e9ed89df175f3263a";
 const MIRC_SHA: &str = "7888665f1c0b63f043339dd46d2785a724d0bceb6dd73ab0a3e524940d5cf8e4";
 const ONEDRIVE_SHA: &str = "59b7d8742235875fbbc57d633339f46c8a82447015200e43f5f17777e406bc35";
 const MEGASYNC_SHA: &str = "26d1102266e06b12ec339938188666da939349d5a04a54cd4ac2205f8be0e2d5";
+const GOOGLE_DRIVE_SHA: &str = "fe16dea88aaa3073b9347bce9c07ced50e55e67bc7779e7ab1fe3dd2728ff248";
 
 #[derive(Debug)]
 struct Root {
@@ -75,6 +77,7 @@ fn roots_for(technique_id: &str) -> Option<&'static [Root]> {
     static MIRC_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     static ONEDRIVE_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     static MEGASYNC_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
+    static GOOGLE_DRIVE_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     match technique_id {
         "org.martyrdom.chat.cline-task-history" => Some(CLINE_ROOTS.get_or_init(|| {
             pinned_rule(CLINE, CLINE_SHA, "Cline Tasks").into_iter().collect()
@@ -92,6 +95,11 @@ fn roots_for(technique_id: &str) -> Option<&'static [Root]> {
         })),
         "org.martyrdom.cloud.megasync-logs" => Some(MEGASYNC_ROOTS.get_or_init(|| {
             pinned_rule(MEGASYNC, MEGASYNC_SHA, "MegaSync Folder")
+                .into_iter()
+                .collect()
+        })),
+        "org.martyrdom.cloud.google-drive-sync-log" => Some(GOOGLE_DRIVE_ROOTS.get_or_init(|| {
+            pinned_rule(GOOGLE_DRIVE, GOOGLE_DRIVE_SHA, "Google Drive Backup and Sync Metadata")
                 .into_iter()
                 .collect()
         })),
@@ -190,6 +198,15 @@ mod tests {
         assert!(!permits(mega, "Users/a/AppData/Local/Mega Limited/MEGAsync/../MEGAsync/logs/MEGAsync.log"));
         assert_eq!(roots_for(onedrive).unwrap().len(), 1);
         assert_eq!(roots_for(mega).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn legacy_google_drive_is_not_drivefs() {
+        let id = "org.martyrdom.cloud.google-drive-sync-log";
+        assert!(permits(id, "Users/a/AppData/Local/Google/Drive/user_default/sync_log.log"));
+        assert!(!permits(id, "Users/a/AppData/Local/Google/DriveFS/user_default/sync_log.log"));
+        assert!(!permits(id, "Users/a/AppData/Local/Google/Drive/../DriveFS/user_default/sync_log.log"));
+        assert_eq!(roots_for(id).unwrap().len(), 1);
     }
 
     #[test]
