@@ -67,7 +67,9 @@ fn nested_source_companion_symlink_size_and_encrypted_are_rejected() {
     for name in ["Users/a/AppData/Roaming/rclone/nested/rclone.conf", "Users/a/AppData/Roaming/rclone/rclone.conf:ads",
         "Windows/System32/config/systemprofile/AppData/Roaming/rclone/rclone.conf"] {
         let (_dir, input) = fixture(b"[x]\ntype=local\n", name);
-        assert!(matches!(parse(&input, &AtomicBool::new(false)), Err(Error::Unsupported)));
+        let (stats, observations) = parse(&input, &AtomicBool::new(false)).unwrap();
+        assert_eq!((stats.artifacts, stats.bytes_read, stats.warnings), (0, 0, 1));
+        assert!(matches!(observations[0], Observation::Warning("UNSUPPORTED_RCLONE_SOURCE", _)));
     }
     let (_dir, mut input) = fixture(b"[x]\ntype=local\n", source());
     input.companions.push(input.staged_path.clone());

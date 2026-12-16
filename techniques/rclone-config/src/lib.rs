@@ -125,10 +125,16 @@ pub fn parse_with_limit(input: &Input, cancelled_flag: &AtomicBool, max_bytes: u
     cancelled(cancelled_flag)?;
     if !input.companions.is_empty() || input.metadata.contains_key("materialization") { return Err(Error::Unsupported); }
     let source = input.metadata.get("source_path").and_then(Value::as_str).ok_or(Error::Metadata)?;
-    if !admissible_source(source) { return Err(Error::Unsupported); }
-    if input.metadata.get("sourcePath").is_some_and(|s| s.as_str() != Some(source))
-        || input.metadata.get("basename").is_some_and(|s| s.as_str().is_none_or(|s| !s.eq_ignore_ascii_case("rclone.conf"))) {
+    if input.metadata.get("sourcePath").is_some_and(|s| s.as_str() != Some(source)) {
         return Err(Error::Metadata);
+    }
+    // The coarse manifest selector may route nested or service-profile
+    // lookalikes. Do not read staged bytes; emit one fixed warning and keep
+    // the invocation available for subsequent direct-user inputs.
+    if !admissible_source(source)
+        || input.metadata.get("basename").is_some_and(|s| s.as_str().is_none_or(|s| !s.eq_ignore_ascii_case("rclone.conf"))) {
+        return Ok((Stats { warnings: 1, ..Stats::default() },
+            vec![Observation::Warning("UNSUPPORTED_RCLONE_SOURCE", "Not a direct Windows-user rclone configuration; no staged file was read.")]));
     }
     let size = input.metadata.get("size").and_then(Value::as_u64).ok_or(Error::Metadata)?;
     if size > max_bytes { return Err(Error::InputLimit); }
