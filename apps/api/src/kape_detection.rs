@@ -11,6 +11,7 @@ use sha2::{Digest, Sha256};
 
 const CLINE: &str = include_str!("../kape-targets/Cline.tkape");
 const MIRC: &str = include_str!("../kape-targets/mIRC.tkape");
+const TELEGRAM: &str = include_str!("../kape-targets/Telegram.tkape");
 const ONEDRIVE: &str = include_str!("../kape-targets/OneDrive_Metadata.tkape");
 const MEGASYNC: &str = include_str!("../kape-targets/Megasync.tkape");
 const GOOGLE_DRIVE: &str = include_str!("../kape-targets/GoogleDrive_Metadata.tkape");
@@ -18,6 +19,7 @@ const KEEPASS: &str = include_str!("../kape-targets/Keepass.tkape");
 const KEEPASS_XC: &str = include_str!("../kape-targets/KeepassXC.tkape");
 const CLINE_SHA: &str = "9f07bf799b7e9f41d7f8167958c02dad2628bf561bc5841e9ed89df175f3263a";
 const MIRC_SHA: &str = "7888665f1c0b63f043339dd46d2785a724d0bceb6dd73ab0a3e524940d5cf8e4";
+const TELEGRAM_SHA: &str = "ab37126c2dc7d20d33a9b5d64158c9b268783d41e770fd4d3254d80d5ad57c27";
 const ONEDRIVE_SHA: &str = "59b7d8742235875fbbc57d633339f46c8a82447015200e43f5f17777e406bc35";
 const MEGASYNC_SHA: &str = "26d1102266e06b12ec339938188666da939349d5a04a54cd4ac2205f8be0e2d5";
 const GOOGLE_DRIVE_SHA: &str = "fe16dea88aaa3073b9347bce9c07ced50e55e67bc7779e7ab1fe3dd2728ff248";
@@ -125,6 +127,7 @@ fn pinned_masked_rule(source: &str, hash: &str, name: &str, extension: &str) -> 
 fn roots_for(technique_id: &str) -> Option<&'static [Root]> {
     static CLINE_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     static MIRC_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
+    static TELEGRAM_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     static ONEDRIVE_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     static MEGASYNC_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     static GOOGLE_DRIVE_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
@@ -138,6 +141,11 @@ fn roots_for(technique_id: &str) -> Option<&'static [Root]> {
             ["mIRC Chat Logs (Vista+)", "mIRC Chat Logs (2000/XP)"]
                 .into_iter()
                 .filter_map(|name| pinned_rule(MIRC, MIRC_SHA, name))
+                .collect()
+        })),
+        "org.martyrdom.chat.telegram-logs" => Some(TELEGRAM_ROOTS.get_or_init(|| {
+            pinned_rule(TELEGRAM, TELEGRAM_SHA, "Telegram app folder")
+                .into_iter()
                 .collect()
         })),
         "org.martyrdom.cloud.onedrive-odl" => Some(ONEDRIVE_ROOTS.get_or_init(|| {
@@ -252,6 +260,18 @@ mod tests {
         assert!(!permits(id, "Users/a/AppData/Roaming/IceChat/logs/channel.log"));
         assert!(!permits(id, "Users/a/AppData/Roaming/mIRC/logsx/channel.log"));
         assert_eq!(roots_for(id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn telegram_main_log_stays_under_app_folder_not_downloads() {
+        let id = "org.martyrdom.chat.telegram-logs";
+        assert!(permits(id, "Users/a/AppData/Roaming/Telegram Desktop/log.txt"));
+        assert!(permits(id, "D:/Users/a/AppData/Roaming/Telegram Desktop/log.txt"));
+        assert!(!permits(id, "Users/a/Downloads/Telegram Desktop/log.txt"));
+        assert!(!permits(id, "Users/a/AppData/Roaming/Telegram Desktop-Fake/log.txt"));
+        assert!(!permits(id, "Users/a/AppData/Roaming/Telegram Desktop/../Telegram Desktop/log.txt"));
+        assert!(pinned_rule(TELEGRAM, MIRC_SHA, "Telegram app folder").is_none());
+        assert_eq!(roots_for(id).unwrap().len(), 1);
     }
 
     #[test]
