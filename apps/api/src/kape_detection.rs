@@ -18,6 +18,7 @@ const GOOGLE_DRIVE: &str = include_str!("../kape-targets/GoogleDrive_Metadata.tk
 const KEEPASS: &str = include_str!("../kape-targets/Keepass.tkape");
 const KEEPASS_XC: &str = include_str!("../kape-targets/KeepassXC.tkape");
 const SYNCTHING: &str = include_str!("../kape-targets/Syncthing.tkape");
+const SKYPE: &str = include_str!("../kape-targets/Skype.tkape");
 const CLINE_SHA: &str = "9f07bf799b7e9f41d7f8167958c02dad2628bf561bc5841e9ed89df175f3263a";
 const MIRC_SHA: &str = "7888665f1c0b63f043339dd46d2785a724d0bceb6dd73ab0a3e524940d5cf8e4";
 const TELEGRAM_SHA: &str = "ab37126c2dc7d20d33a9b5d64158c9b268783d41e770fd4d3254d80d5ad57c27";
@@ -27,12 +28,14 @@ const GOOGLE_DRIVE_SHA: &str = "fe16dea88aaa3073b9347bce9c07ced50e55e67bc7779e7a
 const KEEPASS_SHA: &str = "feb782b9437a61ba561070a1b50ae98c8de854fc63aa5dea6f95ba4505df4961";
 const KEEPASS_XC_SHA: &str = "bbe8cd2279a75833796e999cb7f51823184b7f5a7c5f01c0710c8f8643791960";
 const SYNCTHING_SHA: &str = "29de87d593b97305ee6113aa389913c38ebb80f044c8cec17553f5b4ed2e8379";
+const SKYPE_SHA: &str = "aaf36fb9d50e910a3a648d52487546971f9a1ba17fc5cac33ccc695df8423e00";
 
 #[derive(Debug)]
 enum FileScope {
     Recursive,
     DirectAny,
     DirectSuffix(String),
+    DirectName(String),
 }
 
 #[derive(Debug)]
@@ -168,6 +171,47 @@ fn pinned_direct_rule(source: &str, hash: &str, name: &str) -> Option<Root> {
     found
 }
 
+// The selected classic Skype target has one wildcard profile directory and a
+// nonrecursive literal filename mask. Store/modern targets in the same tkape
+// are intentionally not accepted by the legacy main.db worker.
+fn pinned_exact_masked_rule(source: &str, hash: &str, name: &str, basename: &str) -> Option<Root> {
+    if basename != "main.db" || format!("{:x}", Sha256::digest(source.as_bytes())) != hash {
+        return None;
+    }
+    let normalized = source.replace("\r\n", "\n");
+    let mut found = None;
+    for block in normalized.split("\n    -\n") {
+        let fields = block.lines().filter_map(|line| {
+            line.strip_prefix("        ").and_then(|entry| entry.split_once(": "))
+        });
+        let mut selected = false;
+        let mut path = None;
+        let mut mask = None;
+        let mut recursive = false;
+        for (key, value) in fields {
+            match key {
+                "Name" if value == name => selected = true,
+                "Path" => path = Some(value),
+                "FileMask" => mask = Some(value),
+                "Recursive" => recursive = true,
+                _ => {}
+            }
+        }
+        if !selected {
+            continue;
+        }
+        if found.is_some() || recursive || mask != Some(basename) {
+            return None;
+        }
+        let root = root_from_path(path?, FileScope::DirectName(basename.into()))?;
+        if root.components.iter().filter(|component| component.as_str() == "*").count() != 1 {
+            return None;
+        }
+        found = Some(root);
+    }
+    found
+}
+
 fn roots_for(technique_id: &str) -> Option<&'static [Root]> {
     static CLINE_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     static MIRC_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
@@ -178,6 +222,7 @@ fn roots_for(technique_id: &str) -> Option<&'static [Root]> {
     static KEEPASS_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     static KEEPASS_XC_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     static SYNCTHING_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
+    static SKYPE_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     match technique_id {
         "org.martyrdom.chat.cline-task-history" => Some(CLINE_ROOTS.get_or_init(|| {
             pinned_rule(CLINE, CLINE_SHA, "Cline Tasks").into_iter().collect()
@@ -224,6 +269,11 @@ fn roots_for(technique_id: &str) -> Option<&'static [Root]> {
                 .into_iter()
                 .collect()
         })),
+        "org.martyrdom.chat.skype-classic" => Some(SKYPE_ROOTS.get_or_init(|| {
+            pinned_exact_masked_rule(SKYPE, SKYPE_SHA, "main.db Win7+", "main.db")
+                .into_iter()
+                .collect()
+        })),
         _ => None,
     }
 }
@@ -256,11 +306,13 @@ fn matches_root(root: &Root, path: &[String]) -> bool {
         FileScope::DirectAny => path.len() != root.components.len() + 1,
         FileScope::DirectSuffix(ext) => path.len() != root.components.len() + 1
             || !path.last().is_some_and(|name| name.len() > ext.len() && name.ends_with(ext)),
+        FileScope::DirectName(name) => path.len() != root.components.len() + 1
+            || !path.last().is_some_and(|actual| actual == name),
     } {
         return false;
     }
     root.components.iter().zip(path).all(|(expected, actual)| {
-        if expected == "%user%" {
+        if expected == "%user%" || expected == "*" {
             !actual.is_empty()
         } else {
             expected == actual
@@ -380,6 +432,22 @@ mod tests {
         assert!(!permits(id, "Users/a/AppData/Roaming/SyncTrazor/config.xml"));
         assert!(!permits(id, "Users/a/AppData/Local/Syncthing-copy/config.xml"));
         assert!(pinned_direct_rule(SYNCTHING, KEEPASS_SHA, "Syncthing Configuration and Certificates").is_none());
+        assert_eq!(roots_for(id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn skype_classic_only_accepts_direct_profile_main_db() {
+        let id = "org.martyrdom.chat.skype-classic";
+        assert!(permits(id, "Users/a/AppData/Roaming/Skype/profile/main.db"));
+        assert!(permits(id, "D:/Users/a/AppData/Roaming/Skype/profile/main.db"));
+        assert!(!permits(id, "Users/a/AppData/Roaming/Skype/main.db"));
+        assert!(!permits(id, "Users/a/AppData/Roaming/Skype/profile/nested/main.db"));
+        assert!(!permits(id, "Users/a/AppData/Roaming/Skype/profile/skype.db"));
+        assert!(!permits(id, "Users/a/AppData/Roaming/Skype/profile/main.db-wal"));
+        assert!(!permits(id, "Documents and Settings/a/Application Data/Skype/profile/main.db"));
+        assert!(!permits(id, "Users/a/AppData/Local/Packages/Microsoft.SkypeApp_x/LocalState/profile/main.db"));
+        assert!(!permits(id, "Users/a/AppData/Roaming/Skype-copy/profile/main.db"));
+        assert!(pinned_exact_masked_rule(SKYPE, CLINE_SHA, "main.db Win7+", "main.db").is_none());
         assert_eq!(roots_for(id).unwrap().len(), 1);
     }
 
