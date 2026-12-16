@@ -1,7 +1,7 @@
 # Pinned KapeFiles acquisition roots (experimental)
 
-`Cline.tkape`, `mIRC.tkape`, `OneDrive_Metadata.tkape`, `Megasync.tkape`,
-`GoogleDrive_Metadata.tkape`, `Keepass.tkape` and `KeepassXC.tkape` are
+`Cline.tkape`, `mIRC.tkape`, `Telegram.tkape`, `OneDrive_Metadata.tkape`,
+`Megasync.tkape`, `GoogleDrive_Metadata.tkape`, `Keepass.tkape` and `KeepassXC.tkape` are
 byte-for-byte copies of their namesakes in `Targets/Apps/` at KapeFiles revision
 `454c95aa23cff83f8a568589a6207b53e3b55f8b`. They are included solely
 for read-only acquisition-root matching of indexed evidence files; no KAPE
@@ -9,10 +9,11 @@ executable or `.mkape` module is bundled, downloaded or executed. The upstream
 MIT license and copyright notice are retained in `LICENSE`.
 
 The matcher accepts only the reviewed recursive `Cline Tasks`, mIRC user-log,
-`OneDrive User Profile`, `MegaSync Folder`, and **legacy** `Google Drive Backup
+`Telegram app folder`, `OneDrive User Profile`, `MegaSync Folder`, and **legacy** `Google Drive Backup
 and Sync Metadata` subtargets, pins their complete original bytes, and
 intersects target hits with the existing opt-in native worker selectors. The
-separate modern DriveFS rule is deliberately not selected by the legacy worker.
+separate modern DriveFS rule is deliberately not selected by the legacy worker;
+Telegram's downloaded-files rule is not selected by the main-log worker.
 Two separately reviewed nonrecursive `FileMask` targets admit only a direct
 `*.xml` user KeePass config or direct `*.ini` Local/Roaming KeePassXC config;
 the Program Files wildcard is not selected by the user-config worker. Other

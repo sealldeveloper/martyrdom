@@ -1558,12 +1558,13 @@ mod tests {
                 for size in [0, 4096, 5 * 1024 * 1024 * 1024] {
                     for (definition, matcher) in definitions.iter().zip(&matchers) {
                         // Pinned KAPE target intersections intentionally narrow
-                        // these seven former manifest-only matcher behaviors.
+                        // these eight former manifest-only matcher behaviors.
                         // Their acquisition-root contract is tested separately.
                         if matches!(
                             definition.manifest.id.as_str(),
                             "org.martyrdom.chat.cline-task-history"
                                 | "org.martyrdom.chat.mirc-logs"
+                                | "org.martyrdom.chat.telegram-logs"
                                 | "org.martyrdom.cloud.onedrive-odl"
                                 | "org.martyrdom.cloud.megasync-logs"
                                 | "org.martyrdom.cloud.google-drive-sync-log"
@@ -1610,6 +1611,13 @@ mod tests {
                 "martyrdom-mirc-logs",
                 "Users/a/AppData/Roaming/mIRC/logs/channel.log",
                 "Users/a/AppData/Roaming/IceChat/logs/channel.log",
+            ),
+            (
+                "telegram-logs",
+                "org.martyrdom.chat.telegram-logs",
+                "martyrdom-telegram-logs",
+                "Users/a/AppData/Roaming/Telegram Desktop/log.txt",
+                "Users/a/Downloads/Telegram Desktop/log.txt",
             ),
             (
                 "onedrive-odl",
