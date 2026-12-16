@@ -67,6 +67,36 @@ fn manifest_selects_primary_and_backup_login_json() {
 }
 
 #[test]
+fn fork_selectors_cover_artifacts_without_generic_browser_or_download_roots() {
+    let manifest: Value = serde_json::from_slice(
+        &std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("technique.json")).unwrap(),
+    ).unwrap();
+    let selectors = manifest["selectors"].as_array().unwrap();
+    let fork_roots = [
+        "/TorBrowser/Data/Browser/profile.default/",
+        "/AppData/Roaming/Mullvad/MullvadBrowser/Profiles/",
+        "/AppData/Roaming/LibreWolf/Profiles/",
+        "/.config/librewolf/librewolf/",
+        "/AppData/Roaming/Waterfox/Profiles/",
+        "/AppData/Roaming/Floorp/Profiles/",
+        "/AppData/Roaming/zen/Profiles/",
+    ];
+    for basename in ["places.sqlite", "cookies.sqlite", "logins.json", "prefs.js", "extensions.json"] {
+        for root in fork_roots {
+            assert!(selectors.iter().any(|selector| selector["basename"] == basename
+                && selector["pathContainsAny"].as_array().is_some_and(|paths| paths.iter().any(|path| path == root))),
+                "missing {basename} under {root}");
+        }
+    }
+    for selector in selectors {
+        if let Some(paths) = selector["pathContainsAny"].as_array() {
+            assert!(paths.iter().all(|path| path != "/Browser/" && path != "/Profiles/" && path != "/Downloads/" && path != "/MullvadBrowser/Data/Browser/profile.default/"));
+            assert!(paths.len() <= 32);
+        }
+    }
+}
+
+#[test]
 fn protocol_dispatches_dedicated_profile_artifacts_without_secret_leaks() {
     let temp = tempdir().unwrap();
     let profile = temp.path().join("Profiles").join("test.default");

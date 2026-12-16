@@ -11,6 +11,8 @@ use serde_json::{Map, Value, json};
 use zip::ZipArchive;
 
 use crate::{Artifact, ParseLimits, ParseResult, Provenance};
+#[cfg(test)]
+use crate::installed_xpi_path;
 
 const MAX_XPI_BYTES: u64 = 64 * 1024 * 1024;
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
@@ -19,46 +21,6 @@ const MAX_ITEMS: usize = 256;
 
 /// Only package files inside a Firefox profile's `extensions` directory are supported.
 /// This guard is repeated at dispatch, independent of the manifest selector.
-pub fn installed_xpi_path(source_path: &str) -> bool {
-    let normalized = source_path.replace('\\', "/");
-    let parts: Vec<&str> = normalized.split('/').collect();
-    let Some(extension_index) = parts
-        .iter()
-        .rposition(|p| p.eq_ignore_ascii_case("extensions"))
-    else {
-        return false;
-    };
-    if extension_index + 2 != parts.len()
-        || !parts[extension_index + 1]
-            .to_ascii_lowercase()
-            .ends_with(".xpi")
-    {
-        return false;
-    }
-    if parts[extension_index + 1].len() < 5 {
-        return false;
-    }
-    let profile_index = parts.iter().enumerate().find_map(|(index, part)| {
-        if part.eq_ignore_ascii_case("profiles")
-            && index >= 2
-            && parts[index - 1].eq_ignore_ascii_case("firefox")
-            && (parts[index - 2].eq_ignore_ascii_case("mozilla")
-                || parts[index - 2].eq_ignore_ascii_case("application support"))
-        {
-            Some(index + 1)
-        } else if part.eq_ignore_ascii_case(".mozilla")
-            && parts
-                .get(index + 1)
-                .is_some_and(|p| p.eq_ignore_ascii_case("firefox"))
-        {
-            Some(index + 2)
-        } else {
-            None
-        }
-    });
-    profile_index.is_some_and(|index| index + 1 == extension_index && !parts[index].is_empty())
-}
-
 pub fn parse_xpi(
     path: &Path,
     limits: &ParseLimits,

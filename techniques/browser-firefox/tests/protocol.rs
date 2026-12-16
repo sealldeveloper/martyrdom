@@ -8,6 +8,56 @@ use serde_json::{Value, json};
 use tempfile::tempdir;
 
 #[test]
+fn fork_profiles_are_labeled_from_source_not_spoofed_metadata() {
+    let temp = tempdir().unwrap();
+    let mut frames = vec![json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"forks"})];
+    let profiles = [
+        ("C:/Tor Browser/Browser/TorBrowser/Data/Browser/profile.default/prefs.js", "Tor Browser", "profile.default"),
+        ("C:/Users/Me/AppData/Roaming/Mullvad/MullvadBrowser/Profiles/54czqam8.default-release/prefs.js", "Mullvad Browser", "54czqam8.default-release"),
+        ("/opt/mullvad-browser/Browser/MullvadBrowser/Data/Browser/profile.default/prefs.js", "Firefox-family (unattributed)", ""),
+        ("C:/Users/A/AppData/Roaming/LibreWolf/Profiles/abc.default/prefs.js", "LibreWolf", "abc.default"),
+        ("/home/a/.waterfox/w.default/prefs.js", "Waterfox", "w.default"),
+        ("/home/a/.floorp/f.default/prefs.js", "Floorp", "f.default"),
+        ("/home/a/.zen/z.default/prefs.js", "Zen Browser", "z.default"),
+        ("/home/a/Downloads/prefs.js", "Firefox-family (unattributed)", ""),
+    ];
+    for (index, (source, _, _)) in profiles.iter().enumerate() {
+        let directory = temp.path().join(index.to_string());
+        std::fs::create_dir(&directory).unwrap();
+        let staged = directory.join("prefs.js");
+        std::fs::write(&staged, "user_pref(\"browser.startup.page\", 1);\n").unwrap();
+        let metadata = if profiles[index].1 == "Firefox-family (unattributed)" {
+            json!({"source_path":source})
+        } else {
+            json!({"source_path":source,"browser":"Mozilla Firefox"})
+        };
+        frames.push(json!({"type":"input","input_id":index.to_string(),"staged_path":staged,
+            "metadata":metadata}));
+    }
+    frames.push(json!({"type":"finish"}));
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-browser-firefox"))
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for frame in frames { writeln!(stdin, "{frame}").unwrap(); }
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let mut found = vec![false; profiles.len()];
+    for line in std::str::from_utf8(&output.stdout).unwrap().lines() {
+        let frame: Value = serde_json::from_str(line).unwrap();
+        if frame["type"] != "artifact" { continue }
+        let index: usize = frame["input_id"].as_str().unwrap().parse().unwrap();
+        let (_, expected_browser, expected_profile) = profiles[index];
+        assert_eq!(frame["artifact"]["attributes"]["browser"], expected_browser);
+        if !expected_profile.is_empty() {
+            assert_eq!(frame["artifact"]["attributes"]["profile"], expected_profile);
+        }
+        found[index] = true;
+    }
+    assert!(found.iter().all(|value| *value), "missing outputs: {found:?}");
+}
+
+#[test]
 fn malformed_databases_do_not_interrupt_later_inputs() {
     let temp = tempdir().unwrap();
     let mut frames =
