@@ -2,7 +2,7 @@
 
 `Cline.tkape`, `mIRC.tkape`, `Telegram.tkape`, `OneDrive_Metadata.tkape`,
 `Megasync.tkape`, `GoogleDrive_Metadata.tkape`, `Keepass.tkape`,
-`KeepassXC.tkape` and `Syncthing.tkape` are
+`KeepassXC.tkape`, `Syncthing.tkape` and `Skype.tkape` are
 byte-for-byte copies of their namesakes in `Targets/Apps/` at KapeFiles revision
 `454c95aa23cff83f8a568589a6207b53e3b55f8b`. They are included solely
 for read-only acquisition-root matching of indexed evidence files; no KAPE
@@ -20,7 +20,10 @@ Two separately reviewed nonrecursive `FileMask` targets admit only a direct
 the Program Files wildcard is not selected by the user-config worker. The
 unmasked `Syncthing Configuration and Certificates` target defaults to direct
 files only; its `config.xml` worker does not select nested files or SyncTrazor
-rules. Other subtargets and unreviewed KAPE rules are **not** parser claims.
+rules. Classic Skype selects only the direct `main.db` inside one Roaming
+`Skype/*/` profile; Store, XP, Chromium and `skype.db` target rules are not
+legacy-message parser inputs. Other subtargets and unreviewed KAPE rules are
+**not** parser claims.
 
 A hit is a path-shaped candidate, not proof of the original Windows drive, a live installation, a
 complete history or any recovered content. KAPE substitutes the selected
