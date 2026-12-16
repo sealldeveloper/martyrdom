@@ -1,0 +1,248 @@
+name: ci
+
+on:
+  workflow_dispatch:
+  push:
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  inventory:
+    runs-on: ubuntu-latest
+    outputs:
+      crates: ${{ steps.matrix.outputs.crates }}
+      techniques: ${{ steps.matrix.outputs.techniques }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m pip install 'jsonschema>=4.18,<5'
+      - name: Validate all technique manifests
+        run: python scripts/techniques.py validate
+      - name: Validate independent package inventory
+        run: |
+          python scripts/verify_packages.py list --group all
+          python scripts/verify_packages.py run --group all --action check --dry-run
+      - id: matrix
+        name: Build shard matrices from the repository inventory
+        shell: bash
+        run: |
+          echo "crates=$(python scripts/verify_packages.py matrix --group crates --shards 3)" >> "$GITHUB_OUTPUT"
+          echo "techniques=$(python scripts/verify_packages.py matrix --group techniques --shards 6)" >> "$GITHUB_OUTPUT"
+
+  api:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: apps/api
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/api
+      - name: Format
+        run: cargo fmt --all -- --check
+      - name: Test
+        run: cargo test --all-targets --locked
+
+  launcher:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/launcher
+      - name: Format, check, and test launcher
+        run: python scripts/verify_packages.py run --group launcher --action fmt --action check --action test
+
+  standalone-crates:
+    needs: inventory
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix: ${{ fromJSON(needs.inventory.outputs.crates) }}
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target/${{ matrix.label }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            .cargo-target/${{ matrix.label }}
+          key: rust-${{ runner.os }}-${{ matrix.label }}-${{ hashFiles('crates/**/Cargo.lock') }}
+          restore-keys: rust-${{ runner.os }}-${{ matrix.label }}-
+      - name: Show shard inventory
+        run: python scripts/verify_packages.py list --group crates --shard-index ${{ matrix.shard_index }} --shard-count ${{ matrix.shard_count }}
+      - name: Format, check, and test shard
+        run: python scripts/verify_packages.py run --group crates --shard-index ${{ matrix.shard_index }} --shard-count ${{ matrix.shard_count }} --action fmt --action check --action test
+
+  rust-techniques:
+    needs: inventory
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix: ${{ fromJSON(needs.inventory.outputs.techniques) }}
+    env:
+      CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target/${{ matrix.label }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+            .cargo-target/${{ matrix.label }}
+          key: rust-${{ runner.os }}-${{ matrix.label }}-${{ hashFiles('techniques/**/Cargo.lock') }}
+          restore-keys: rust-${{ runner.os }}-${{ matrix.label }}-
+      - name: Show shard inventory
+        run: python scripts/verify_packages.py list --group techniques --shard-index ${{ matrix.shard_index }} --shard-count ${{ matrix.shard_count }}
+      - name: Format, check, and test shard
+        run: python scripts/verify_packages.py run --group techniques --shard-index ${{ matrix.shard_index }} --shard-count ${{ matrix.shard_count }} --action fmt --action check --action test
+
+  portable-recovery-workers:
+    name: Portable recovery workers (${{ matrix.platform }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {os: windows-latest, platform: windows}
+          - {os: macos-latest, platform: macos}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: recovery-${{ runner.os }}-${{ hashFiles('techniques/**/Cargo.lock', 'crates/**/Cargo.lock') }}
+          restore-keys: recovery-${{ runner.os }}-
+      - name: Compile all targets and stage portable recovery workers
+        run: |
+          python -c "from pathlib import Path; Path('build').mkdir(exist_ok=True)"
+          python apps/desktop/scripts/check_recovery_workers.py --platform ${{ matrix.platform }} --output build/recovery-workers-${{ matrix.platform }}
+      - name: Upload recovery-worker gate report
+        uses: actions/upload-artifact@v4
+        with:
+          name: recovery-workers-${{ matrix.platform }}
+          path: build/recovery-workers-${{ matrix.platform }}/recovery-workers.json
+          if-no-files-found: error
+          retention-days: 14
+
+  desktop:
+    # Keep bundled DuckDB builds within hosted runner disk and memory limits.
+    env:
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_BUILD_JOBS: '2'
+      CARGO_INCREMENTAL: '0'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        working-directory: apps/desktop
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: apps/desktop
+      - name: Test native release and parity checkers
+        run: python -m unittest discover -s scripts -p 'test_*.py'
+      - name: Validate native production inventory (not release approval)
+        run: python scripts/check_native_parity.py
+      - name: Linux native window build dependencies
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev libgl1-mesa-dri xvfb xauth
+      - name: Format native desktop
+        run: cargo fmt -- --check
+      - name: Check native desktop
+        run: cargo check --locked --all-targets
+      - name: Build runnable native application
+        run: cargo build --locked --bin martyrdom-desktop
+      - name: Reject HTTP adapters and webview wrappers in desktop runtime
+        run: python scripts/assert_no_web_transport.py
+      - name: Test native desktop
+        run: cargo test --locked --all-targets
+      - name: Install software OpenGL for the Windows VM (test only)
+        if: runner.os == 'Windows'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: MINGW64
+          install: mingw-w64-x86_64-mesa
+          path-type: inherit
+      - name: Launch and reopen disposable workspace on Windows
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        run: |
+          # Run from the inherited Python distribution, with Mesa beside the test executable.
+          if test -f /mingw64/bin/opengl32.dll; then
+            cp /mingw64/bin/opengl32.dll target/debug/
+          fi
+          python scripts/check_native_window.py
+      - name: Launch and reopen disposable workspace on macOS
+        if: runner.os == 'macOS'
+        run: python scripts/check_native_window.py
+      - name: Launch and reopen disposable workspace on Linux
+        if: runner.os == 'Linux'
+        run: xvfb-run -a -s '-screen 0 1350x900x24' python scripts/check_native_window.py
+
+  web:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - run: npm ci
+      - run: npm test -- --run
+      - run: npm run build

@@ -20,6 +20,9 @@ coverage/
 # Rust
 target/
 
+# Generated native/CMake build products
+/build/
+
 # Runtime case data
 .martyrdom/
 cases/

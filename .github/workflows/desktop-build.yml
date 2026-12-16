@@ -1,11 +1,15 @@
-name: Build Martyrdom Desktop
+name: Build and release Martyrdom Desktop
 
 on:
+  push:
+    tags:
+      - 'v*'
   workflow_dispatch:
     inputs:
       version:
-        description: 'Optional version (e.g. 1.2.0). Blank uses apps/desktop/Cargo.toml.'
-        required: false
+        description: 'Release version (numeric SemVer core, for example 1.0.0)'
+        required: true
+        default: '1.0.0'
         type: string
 
 permissions:
@@ -15,18 +19,18 @@ jobs:
   build:
     name: ${{ matrix.platform }} (${{ matrix.arch }})
     runs-on: ${{ matrix.runner }}
-    timeout-minutes: 330
+    timeout-minutes: 360
     strategy:
       fail-fast: false
       matrix:
         include:
           - {runner: ubuntu-24.04, platform: linux, arch: x86_64}
           - {runner: ubuntu-24.04-arm, platform: linux, arch: aarch64}
-          - {runner: windows-2025, platform: windows, arch: x86_64}
-          - {runner: macos-15, platform: macos, arch: aarch64}
           - {runner: macos-15-intel, platform: macos, arch: x86_64}
+          - {runner: macos-15, platform: macos, arch: aarch64}
+          - {runner: windows-2025, platform: windows, arch: x86_64}
+          - {runner: windows-11-arm, platform: windows, arch: aarch64}
     env:
-      CARGO_BUILD_JOBS: '2'
       CARGO_PROFILE_RELEASE_DEBUG: '0'
       CARGO_PROFILE_RELEASE_STRIP: debuginfo
       CARGO_NET_RETRY: '5'
@@ -34,22 +38,174 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6
+      - uses: actions/setup-python@ece7cb06caefa5fff74198d8649806c4678c61a1 # v6.0.0
         with:
           python-version: '3.12'
-      - name: Install Linux build dependencies
+      - name: Resolve and validate version
+        id: version
+        shell: bash
+        env:
+          DISPATCH_VERSION: ${{ inputs.version }}
+        run: |
+          if [[ "$GITHUB_REF" == refs/tags/* ]]; then
+            version=${GITHUB_REF_NAME#v}
+          else
+            version=$DISPATCH_VERSION
+          fi
+          if [[ ! "$version" =~ ^(0|[1-9][0-9]{0,4})(\.(0|[1-9][0-9]{0,4})){2}$ ]]; then
+            echo "Version must be a numeric SemVer core such as 1.0.0" >&2
+            exit 1
+          fi
+          printf 'version=%s\n' "$version" >> "$GITHUB_OUTPUT"
+      - name: Install Linux build and packaging dependencies
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y build-essential pkg-config libssl-dev libwayland-dev libxkbcommon-dev libx11-dev libxcb1-dev libgl1-mesa-dev libgtk-3-dev libdbus-1-dev libasound2-dev desktop-file-utils squashfs-tools
+          sudo apt-get install -y \
+            appstream build-essential desktop-file-utils dpkg-dev flatpak flatpak-builder \
+            libasound2-dev libdbus-1-dev libfuse2 libgl1-mesa-dev libgtk-3-dev libssl-dev \
+            libwayland-dev libx11-dev libxcb1-dev libxkbcommon-dev ninja-build pkg-config \
+            lld pigz rpm squashfs-tools
+      # Run after installing pigz so the archive parity test cannot silently skip.
+      - name: Check cache keys and packaging commands before compilation
+        if: matrix.runner == 'ubuntu-24.04'
+        working-directory: apps/desktop/scripts
+        run: |
+          command -v pigz
+          python -B -m unittest -v test_ci_cache test_ci_package test_ci_metadata test_ci_trim test_build_native_workers test_package_native_release
+      - name: Install Linux Flatpak runtime and SDK
+        if: runner.os == 'Linux'
+        run: |
+          sudo flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+          sudo flatpak install --noninteractive flathub \
+            org.freedesktop.Platform//24.08 org.freedesktop.Sdk//24.08
       - name: Select native Rust toolchain
-        run: rustup update stable --no-self-update
+        run: rustup toolchain install stable --profile minimal --no-self-update
+      - name: Configure native compilation
+        id: compiler
+        run: python apps/desktop/scripts/ci_cache.py
+      # Default-branch manual builds seed subsequent tags. Do not upload a
+      # separate multi-GB cache for each tag; tags cannot share those entries.
+      # Downloaded crates survive compiler upgrades. A worker lockfile change
+      # must not cause another upload of the much larger compiled GUI cache.
+      - name: Reuse Cargo downloads
+        id: downloads
+        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: downloads-v1-${{ matrix.runner }}-${{ matrix.arch }}-${{ steps.compiler.outputs.gui }}-${{ hashFiles('techniques/*/Cargo.lock') }}
+          restore-keys: |
+            downloads-v1-${{ matrix.runner }}-${{ matrix.arch }}-
+      - name: Reuse compiled worker dependencies
+        id: worker-cache
+        if: runner.os != 'Windows' || steps.compiler.outputs.image-known == 'true'
+        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: ${{ env.MARTYRDOM_GUI_CARGO_CACHE }}/${{ matrix.platform }}/${{ matrix.arch }}/workers
+          key: workers-v1-${{ matrix.runner }}-${{ matrix.arch }}-${{ steps.compiler.outputs.worker-id }}-${{ hashFiles('techniques/*/Cargo.lock', 'techniques/*/Cargo.toml') }}
+          restore-keys: |
+            workers-v1-${{ matrix.runner }}-${{ matrix.arch }}-${{ steps.compiler.outputs.worker-id }}-
+      - name: Reuse compiled GUI dependencies
+        id: cargo-cache
+        if: runner.os != 'Windows' || steps.compiler.outputs.image-known == 'true'
+        uses: actions/cache/restore@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: ${{ env.MARTYRDOM_GUI_CARGO_CACHE }}/${{ matrix.platform }}/${{ matrix.arch }}/gui/release
+          key: desktop-v3-${{ matrix.runner }}-${{ matrix.arch }}-${{ steps.compiler.outputs.id }}-${{ steps.compiler.outputs.gui }}-${{ hashFiles('apps/api/Cargo.toml') }}
+          restore-keys: |
+            desktop-v3-${{ matrix.runner }}-${{ matrix.arch }}-${{ steps.compiler.outputs.id }}-
+      - name: Restore embedded worker metadata
+        if: runner.os == 'Linux' && steps.worker-cache.outputs.cache-matched-key != ''
+        continue-on-error: true # Missing metadata is rebuilt by Cargo.
+        run: python apps/desktop/scripts/ci_metadata.py restore ${{ matrix.arch }} --workers
+      - name: Restore embedded Rust metadata
+        if: runner.os == 'Linux' && steps.cargo-cache.outputs.cache-matched-key != ''
+        continue-on-error: true # Cargo rebuilds crates with missing metadata.
+        run: python apps/desktop/scripts/ci_metadata.py restore ${{ matrix.arch }}
       - name: Build and check native package
         id: package
         env:
+          MARTYRDOM_WORKER_CACHE: '1'
+          WORKER_CACHE_STATUS: ${{ steps.worker-cache.outputs.cache-hit == 'true' && 'exact' || steps.worker-cache.outputs.cache-matched-key && 'partial' || 'miss' }}
+          DOWNLOAD_CACHE_STATUS: ${{ steps.downloads.outputs.cache-hit == 'true' && 'exact' || steps.downloads.outputs.cache-matched-key && 'partial' || 'miss' }}
+          DESKTOP_CACHE_STATUS: ${{ steps.cargo-cache.outputs.cache-hit == 'true' && 'exact' || steps.cargo-cache.outputs.cache-matched-key && 'partial' || 'miss' }}
+          # Cargo fingerprints include the registry source path. Use the
+          # same home that actions/cache restored, even on custom images.
+          CARGO_HOME: ${{ steps.compiler.outputs.cargo-home }}
           RUSTUP_TOOLCHAIN: stable
-          BUILD_VERSION: ${{ inputs.version }}
+          BUILD_VERSION: ${{ steps.version.outputs.version }}
+          MARTYRDOM_PARALLEL_GZIP: ${{ runner.os == 'Linux' && '1' || '0' }}
+          MARTYRDOM_GUI_FAST: ${{ runner.os == 'Linux' && '1' || '0' }}
         run: python apps/desktop/scripts/ci_package.py ${{ matrix.platform }} ${{ matrix.arch }}
+      - name: Remove local outputs from worker cache
+        id: trim-workers
+        if: >-
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+          steps.worker-cache.outputs.cache-primary-key != '' &&
+          steps.worker-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: python apps/desktop/scripts/ci_trim.py --workers ${{ matrix.platform }} ${{ matrix.arch }}
+      - name: Remove duplicate Linux worker metadata
+        id: compact-workers
+        if: runner.os == 'Linux' && steps.trim-workers.outcome == 'success'
+        continue-on-error: true
+        run: python apps/desktop/scripts/ci_metadata.py compact ${{ matrix.arch }} --workers
+      - name: Save compiled worker dependencies
+        if: steps.trim-workers.outcome == 'success' && (runner.os != 'Linux' || steps.compact-workers.outcome == 'success')
+        continue-on-error: true
+        uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: ${{ env.MARTYRDOM_GUI_CARGO_CACHE }}/${{ matrix.platform }}/${{ matrix.arch }}/workers
+          key: ${{ steps.worker-cache.outputs.cache-primary-key }}
+      - name: Save Cargo downloads
+        if: >-
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+          steps.downloads.outputs.cache-primary-key != '' &&
+          steps.downloads.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: ${{ steps.downloads.outputs.cache-primary-key }}
+      # Tar may recurse into matched directories despite negative globs.
+      # Trim only the disposable target after the package has been staged.
+      - name: Prepare dependency-only cache
+        id: trim
+        if: >-
+          github.ref == format('refs/heads/{0}', github.event.repository.default_branch) &&
+          steps.cargo-cache.outputs.cache-primary-key != '' &&
+          steps.cargo-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        run: python apps/desktop/scripts/ci_trim.py ${{ matrix.platform }} ${{ matrix.arch }}
+      - name: Remove duplicate Rust metadata from Linux cache
+        id: compact
+        if: runner.os == 'Linux' && steps.trim.outcome == 'success'
+        continue-on-error: true
+        run: python apps/desktop/scripts/ci_metadata.py compact ${{ matrix.arch }}
+      - name: Save dependencies for future releases
+        if: steps.trim.outcome == 'success' && (runner.os != 'Linux' || steps.compact.outcome == 'success')
+        continue-on-error: true
+        uses: actions/cache/save@cdf6c1fa76f9f475f3d7449005a359c84ca0f306 # v5.0.3
+        with:
+          path: ${{ env.MARTYRDOM_GUI_CARGO_CACHE }}/${{ matrix.platform }}/${{ matrix.arch }}/gui/release
+          key: ${{ steps.cargo-cache.outputs.cache-primary-key }}
+      - name: Create Linux DEB, RPM, and Flatpak
+        if: runner.os == 'Linux'
+        env:
+          NAME: ${{ steps.package.outputs.name }}
+          VERSION: ${{ steps.version.outputs.version }}
+          ARCH: ${{ matrix.arch }}
+        run: |
+          python3 apps/desktop/packaging/package_linux.py \
+            --bundle build/Martyrdom --dist dist --name "$NAME" --version "$VERSION" --arch "$ARCH"
+          desktop-file-validate apps/desktop/packaging/org.martyrdom.Martyrdom.desktop
+          appstreamcli validate --no-net apps/desktop/packaging/org.martyrdom.Martyrdom.metainfo.xml
       - name: Create Linux AppImage
         if: runner.os == 'Linux'
         env:
@@ -70,26 +226,30 @@ jobs:
           echo "$tool_hash  appimagetool" | sha256sum -c -
           echo "$runtime_hash  runtime" | sha256sum -c -
           chmod +x appimagetool
-          mkdir AppDir
-          mv build/Martyrdom AppDir/usr
-          cp apps/desktop/assets/martyrdom-icon.png AppDir/martyrdom.png
-          printf '%s\n' '[Desktop Entry]' 'Type=Application' 'Name=Martyrdom' 'Exec=martyrdom-desktop' 'Icon=martyrdom' 'Categories=Utility;' 'Terminal=false' > AppDir/martyrdom.desktop
+          mkdir -p AppDir
+          cp -a build/Martyrdom AppDir/usr
+          cp apps/desktop/assets/martyrdom-icon.png AppDir/org.martyrdom.Martyrdom.png
+          cp apps/desktop/packaging/org.martyrdom.Martyrdom.desktop AppDir/martyrdom.desktop
+          sed -i 's/^Exec=.*/Exec=martyrdom-desktop/' AppDir/martyrdom.desktop
           printf '%s\n' '#!/bin/sh' 'exec "$APPDIR/usr/bin/martyrdom-desktop" "$@"' > AppDir/AppRun
           chmod +x AppDir/AppRun
           ./appimagetool --appimage-extract-and-run --runtime-file "$PWD/runtime" AppDir "dist/$NAME.AppImage"
           "dist/$NAME.AppImage" --appimage-extract >/dev/null
           test -x squashfs-root/usr/bin/martyrdom-desktop
           test -x squashfs-root/AppRun
-      - name: SHA-256 checksums
+      - name: Create per-package SHA-256 manifest
         shell: python
+        env:
+          NAME: ${{ steps.package.outputs.name }}
         run: |
           from pathlib import Path
-          import hashlib
-          files = sorted(Path('dist').iterdir())
-          with open('dist/SHA256SUMS', 'w', encoding='ascii', newline='\n') as out:
+          import hashlib, os
+          files = sorted(path for path in Path('dist').iterdir() if path.is_file())
+          destination = Path('dist') / f"SHA256SUMS-{os.environ['NAME']}"
+          with destination.open('w', encoding='ascii', newline='\n') as out:
               for path in files:
-                  with path.open('rb') as f:
-                      print(hashlib.file_digest(f, 'sha256').hexdigest(), path.name, sep='  ', file=out)
+                  with path.open('rb') as source:
+                      print(hashlib.file_digest(source, 'sha256').hexdigest(), path.name, sep='  ', file=out)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: ${{ steps.package.outputs.name }}
@@ -97,3 +257,58 @@ jobs:
           if-no-files-found: error
           compression-level: 0
           retention-days: 14
+
+  release:
+    name: Publish GitHub Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4.3.0
+        with:
+          path: downloads
+      - name: Collect uniquely named packages and create global checksums
+        shell: python
+        run: |
+          from pathlib import Path
+          import hashlib, shutil
+          source = Path('downloads')
+          root = Path('release')
+          root.mkdir()
+          packages = [path for path in source.rglob('*')
+                      if path.is_file() and not path.name.startswith('SHA256SUMS-')]
+          if not packages:
+              raise SystemExit('No release packages were downloaded')
+          names = [path.name for path in packages]
+          duplicates = sorted({name for name in names if names.count(name) > 1})
+          if duplicates:
+              raise SystemExit(f'Duplicate release package filenames: {duplicates}')
+          for path in packages:
+              # The runner downloads into the same workspace. Keep the original
+              # artifacts intact without writing a second copy of every bundle.
+              destination = root / path.name
+              try:
+                  destination.hardlink_to(path)
+              except OSError:
+                  shutil.copy2(path, destination)
+          from concurrent.futures import ThreadPoolExecutor
+          def checksum(path):
+              with path.open('rb') as handle:
+                  return hashlib.file_digest(handle, 'sha256').hexdigest()
+          files = sorted(root.iterdir())
+          # map preserves filename order regardless of completion order.
+          with ThreadPoolExecutor(max_workers=2) as pool, (root / 'SHA256SUMS').open('w', encoding='ascii', newline='\n') as out:
+              for path, digest in zip(files, pool.map(checksum, files), strict=True):
+                  print(digest, path.name, sep='  ', file=out)
+      - name: Publish immutable tag release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" release/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "Martyrdom ${GITHUB_REF_NAME#v}" \
+            --generate-notes \
+            --verify-tag
