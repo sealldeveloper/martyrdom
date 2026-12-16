@@ -8,6 +8,7 @@
   "mode": "file",
   "selectors": [
     { "basename": "places.sqlite", "pathContainsAny": ["/AppData/Roaming/Mozilla/Firefox/Profiles/", "/AppData/Local/Mozilla/Firefox/Profiles/", "/.mozilla/firefox/", "/Library/Application Support/Firefox/Profiles/"], "caseSensitive": false, "maximumBytes": 4294967296 },
+    { "basename": "places.sqlite", "pathContainsAny": ["/AppData/Roaming/Mozilla/SeaMonkey/Profiles/", "/.mozilla/seamonkey/", "/Library/Application Support/SeaMonkey/Profiles/", "/AppData/Roaming/Moonchild Productions/Pale Moon/Profiles/", "/.moonchild productions/pale moon/"], "caseSensitive": false, "maximumBytes": 4294967296 },
     { "basename": "downloads.sqlite", "pathContainsAny": ["/AppData/Roaming/Mozilla/Firefox/Profiles/", "/AppData/Local/Mozilla/Firefox/Profiles/", "/.mozilla/firefox/", "/Library/Application Support/Firefox/Profiles/"], "caseSensitive": false, "maximumBytes": 2147483648 },
     { "basename": "favicons.sqlite", "pathContainsAny": ["/AppData/Roaming/Mozilla/Firefox/Profiles/", "/AppData/Local/Mozilla/Firefox/Profiles/", "/.mozilla/firefox/", "/Library/Application Support/Firefox/Profiles/"], "caseSensitive": false, "maximumBytes": 1073741824 },
     { "basename": "cookies.sqlite", "pathContainsAny": ["/AppData/Roaming/Mozilla/Firefox/Profiles/", "/AppData/Local/Mozilla/Firefox/Profiles/", "/.mozilla/firefox/", "/Library/Application Support/Firefox/Profiles/"], "caseSensitive": false, "maximumBytes": 2147483648 },

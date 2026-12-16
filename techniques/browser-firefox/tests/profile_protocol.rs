@@ -97,6 +97,72 @@ fn fork_selectors_cover_artifacts_without_generic_browser_or_download_roots() {
 }
 
 #[test]
+fn seamonkey_and_pale_moon_select_only_documented_places_roots() {
+    let manifest: Value = serde_json::from_slice(
+        &std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("technique.json")).unwrap(),
+    ).unwrap();
+    let selectors = manifest["selectors"].as_array().unwrap();
+    let roots = [
+        "/AppData/Roaming/Mozilla/SeaMonkey/Profiles/",
+        "/.mozilla/seamonkey/",
+        "/Library/Application Support/SeaMonkey/Profiles/",
+        "/AppData/Roaming/Moonchild Productions/Pale Moon/Profiles/",
+        "/.moonchild productions/pale moon/",
+    ];
+    for root in roots {
+        let matching: Vec<_> = selectors.iter().filter(|selector| {
+            selector["pathContainsAny"].as_array().is_some_and(|paths| paths.iter().any(|path| path == root))
+        }).collect();
+        assert_eq!(matching.len(), 1, "{root}");
+        assert_eq!(matching[0]["basename"], "places.sqlite", "{root}");
+        assert_eq!(matching[0]["caseSensitive"], false, "{root}");
+    }
+    assert!(!selectors.iter().any(|selector| selector["pathContainsAny"].as_array()
+        .is_some_and(|paths| paths.iter().any(|path| path == "/Library/Application Support/Pale Moon/Profiles/"))));
+}
+
+#[test]
+fn seamonkey_and_pale_moon_places_emit_attributed_schema_gated_history() {
+    let temp = tempdir().unwrap();
+    let path = temp.path().join("places.sqlite");
+    sqlite(&path, "CREATE TABLE moz_places(id INTEGER PRIMARY KEY, url TEXT, title TEXT, visit_count INTEGER, last_visit_date INTEGER);
+        INSERT INTO moz_places VALUES(1,'https://example.test/sea','Sea',2,1700000000000000);");
+    let sources = [
+        ("SeaMonkey", "C:/Users/A/AppData/Roaming/Mozilla/SeaMonkey/Profiles/abc.default/places.sqlite"),
+        ("Pale Moon", "/home/a/.moonchild productions/pale moon/abc.default/places.sqlite"),
+    ];
+    let mut child = Command::new(env!("CARGO_BIN_EXE_martyrdom-browser-firefox"))
+        .stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    for frame in std::iter::once(json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"fork-places","config":{"maxArtifacts":100}}))
+        .chain(sources.iter().enumerate().map(|(i, (_, source))| json!({
+            "type":"input","input_id":format!("fork-{i}"),"staged_path":path,"companions":[],
+            "metadata":{"source_path":source}
+        })))
+        .chain(std::iter::once(json!({"type":"finish"}))) {
+        serde_json::to_writer(&mut stdin, &frame).unwrap();
+        stdin.write_all(b"\n").unwrap();
+    }
+    drop(stdin);
+    let output = child.wait_with_output().unwrap();
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let stdout = String::from_utf8(output.stdout).unwrap();
+    let frames: Vec<Value> = stdout.lines().map(|line| serde_json::from_str(line).unwrap()).collect();
+    assert!(!frames.iter().any(|frame| frame["type"] == "error"), "{stdout}");
+    for (i, (browser, source)) in sources.iter().enumerate() {
+        let artifact = frames.iter().find(|frame| frame["type"] == "artifact" && frame["input_id"] == format!("fork-{i}"))
+            .unwrap_or_else(|| panic!("missing fork {i} artifact: {stdout}"));
+        assert_eq!(artifact["artifact"]["type"], "web.history");
+        assert_eq!(artifact["artifact"]["attributes"]["browser"], *browser);
+        assert_eq!(artifact["artifact"]["attributes"]["browser_family"],
+            if *browser == "SeaMonkey" { "mozilla-suite" } else { "goanna" });
+        assert_eq!(artifact["artifact"]["attributes"]["profile_name"], "abc.default");
+        assert_eq!(artifact["artifact"]["attributes"]["source_path"], *source);
+        assert_timestamp_contract(&artifact["artifact"]);
+    }
+}
+
+#[test]
 fn protocol_dispatches_dedicated_profile_artifacts_without_secret_leaks() {
     let temp = tempdir().unwrap();
     let profile = temp.path().join("Profiles").join("test.default");
