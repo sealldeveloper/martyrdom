@@ -96,9 +96,15 @@ def main():
             if args.live_check:
                 def click_check():
                     shot = gui.capture(working, 'check-probe.png')
-                    button = gui.label(gui.words(shot, working, wide=True), 'check', 'for', 'updates', max_y=650)
-                    if button:
-                        gui.click(button)
+                    # Verify the fixed button rectangle before clicking it;
+                    # full-screen sparse OCR misses this small bordered label.
+                    crop = working / 'check-button.png'
+                    gui.run('magick', str(shot), '-crop', '126x28+28+130', '+repage',
+                            '-resize', '400%', '-colorspace', 'Gray', '-normalize',
+                            '-negate', str(crop))
+                    text = gui.run('tesseract', str(crop), 'stdout', '--psm', '7').lower()
+                    if ''.join(c for c in text if c.isalnum()) == 'checkforupdates':
+                        gui.click((90, 145))
                         return True
                     return False
                 gui.until(click_check, timeout=20)
