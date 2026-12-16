@@ -1558,7 +1558,7 @@ mod tests {
                 for size in [0, 4096, 5 * 1024 * 1024 * 1024] {
                     for (definition, matcher) in definitions.iter().zip(&matchers) {
                         // Pinned KAPE target intersections intentionally narrow
-                        // these eight former manifest-only matcher behaviors.
+                        // these nine former manifest-only matcher behaviors.
                         // Their acquisition-root contract is tested separately.
                         if matches!(
                             definition.manifest.id.as_str(),
@@ -1568,6 +1568,7 @@ mod tests {
                                 | "org.martyrdom.cloud.onedrive-odl"
                                 | "org.martyrdom.cloud.megasync-logs"
                                 | "org.martyrdom.cloud.google-drive-sync-log"
+                                | "org.martyrdom.cloud.syncthing-config"
                                 | "org.martyrdom.password.keepass2-config"
                                 | "org.martyrdom.password.keepassxc-state"
                         ) {
@@ -1639,6 +1640,13 @@ mod tests {
                 "martyrdom-google-drive-sync-log",
                 "Users/a/AppData/Local/Google/Drive/user_default/sync_log.log",
                 "Users/a/AppData/Local/Google/DriveFS/user_default/sync_log.log",
+            ),
+            (
+                "syncthing-config",
+                "org.martyrdom.cloud.syncthing-config",
+                "martyrdom-syncthing-config",
+                "Users/a/AppData/Local/Syncthing/config.xml",
+                "Users/a/AppData/Local/Syncthing/nested/config.xml",
             ),
             (
                 "keepass2-config",
