@@ -163,6 +163,12 @@ impl PreparedTechniqueMatcher<'_> {
         {
             return true;
         }
+        if !crate::kape_detection::permits(
+            &self.definition.manifest.id,
+            &file.normalized_relative_path,
+        ) {
+            return false;
+        }
         self.selectors.iter().any(|prepared| {
             let selector = prepared.raw;
             selector
@@ -1551,6 +1557,16 @@ mod tests {
             ] {
                 for size in [0, 4096, 5 * 1024 * 1024 * 1024] {
                     for (definition, matcher) in definitions.iter().zip(&matchers) {
+                        // The two pinned KAPE target intersections intentionally
+                        // narrow their former manifest-only matching behavior.
+                        // Their acquisition-root contract is tested separately.
+                        if matches!(
+                            definition.manifest.id.as_str(),
+                            "org.martyrdom.chat.cline-task-history"
+                                | "org.martyrdom.chat.mirc-logs"
+                        ) {
+                            continue;
+                        }
                         let expected = legacy_file_match(definition, path, relative, mime, size);
                         assert_eq!(
                             matcher.matches(&file, mime, size),
@@ -1569,6 +1585,39 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn pinned_kape_root_intersects_opt_in_manifest_selector() {
+        let root = tempdir().unwrap();
+        let cases = [
+            (
+                "cline-task-history",
+                "org.martyrdom.chat.cline-task-history",
+                "martyrdom-cline-task-history",
+                "Users/a/AppData/Roaming/Code/User/globalStorage/saoudrizwan.claude-dev/tasks/123/api_conversation_history.json",
+                "Users/a/AppData/Roaming/Code/User/globalStorage/other.claude-dev/tasks/123/api_conversation_history.json",
+            ),
+            (
+                "mirc-logs",
+                "org.martyrdom.chat.mirc-logs",
+                "martyrdom-mirc-logs",
+                "Users/a/AppData/Roaming/mIRC/logs/channel.log",
+                "Users/a/AppData/Roaming/IceChat/logs/channel.log",
+            ),
+        ];
+        for (package, id, executable, accepted, rejected) in cases {
+            write_manifest(root.path(), package, id, executable);
+            let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            let definition = catalog.definitions.get(id).unwrap();
+            // The deliberately broad synthetic selector matches both basenames;
+            // only the pinned KAPE acquisition root can separate them. The
+            // host path is intentionally unrelated to the source-relative path.
+            let host = Path::new("/tmp/evidence/unrelated.bin");
+            assert!(definition.matches_file_in_source(host, Path::new(accepted), "text/plain", 5));
+            assert!(!definition.matches_file_in_source(host, Path::new(rejected), "text/plain", 5));
+            fs::remove_dir_all(root.path().join(package)).unwrap();
         }
     }
 

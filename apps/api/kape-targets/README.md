@@ -1,0 +1,18 @@
+# Pinned KapeFiles acquisition roots (experimental)
+
+`Cline.tkape` and `mIRC.tkape` are byte-for-byte copies of
+`Targets/Apps/Cline.tkape` and `Targets/Apps/mIRC.tkape` at KapeFiles revision
+`454c95aa23cff83f8a568589a6207b53e3b55f8b`. They are included solely
+for read-only acquisition-root matching of indexed evidence files; no KAPE
+executable or `.mkape` module is bundled, downloaded or executed. The upstream
+MIT license and copyright notice are retained in `LICENSE`.
+
+The matcher accepts only the reviewed recursive `Cline Tasks` and mIRC user-log
+subtargets, pins their complete original bytes, and intersects target hits
+with the existing opt-in native worker selectors. Other Cline subtargets and
+unreviewed KAPE rules are **not** parser claims. A hit is a path-shaped
+candidate, not proof of the original Windows drive, a live installation, a
+complete history or any recovered content. Image/directory indices may omit
+Windows drive identity; caller-supplied root layout must be treated as an
+assumption, not as established provenance. The worker still independently
+validates its staged file and original source path before producing artifacts.
