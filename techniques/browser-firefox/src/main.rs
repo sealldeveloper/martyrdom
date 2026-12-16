@@ -407,9 +407,6 @@ fn main() {
 }
 
 fn enrich(artifact: &mut Artifact, metadata: &Map<String, Value>, companion_count: usize) {
-    artifact
-        .attributes
-        .insert("browser_family".into(), Value::String("firefox".into()));
     // A recognized on-disk profile identifies its fork more reliably than a
     // generic caller-supplied browser label. Explicit profile-root imports have
     // no trustworthy vendor identity unless the caller supplies one.
@@ -417,6 +414,12 @@ fn enrich(artifact: &mut Artifact, metadata: &Map<String, Value>, companion_coun
         .get("source_path")
         .and_then(Value::as_str)
         .and_then(browser_profile::infer);
+    let family = match inferred.as_ref().map(|profile| profile.browser) {
+        Some("SeaMonkey") => "mozilla-suite",
+        Some("Pale Moon") => "goanna",
+        _ => "firefox",
+    };
+    artifact.attributes.insert("browser_family".into(), Value::String(family.into()));
     artifact.attributes.insert(
         "browser".into(),
         inferred.as_ref().map(|profile| Value::String(profile.browser.into()))

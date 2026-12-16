@@ -8,14 +8,44 @@ pub struct BrowserProfile {
     pub path: String,
 }
 
+// Restrict the new fork roots to a plausible user home. A vendor path copied
+// into Downloads must not silently become evidence of an installed profile.
+// An image/mount prefix is allowed before Windows/macOS Users/<user>.
+fn credible_fork_home(prefix: &str, root: &str) -> bool {
+    let parts: Vec<_> = prefix.split('/').filter(|part| !part.is_empty()).collect();
+    if parts.iter().any(|part| part.eq_ignore_ascii_case("downloads")) {
+        return false;
+    }
+    let Some(user) = parts.last() else { return false };
+    if user.is_empty() || *user == "." || *user == ".." { return false; }
+    let parent = parts.get(parts.len().saturating_sub(2)).copied().unwrap_or_default();
+    if root.starts_with("/appdata/") || root.starts_with("/library/") {
+        return parent.eq_ignore_ascii_case("users");
+    }
+    // Linux roots require /home/<user> or /root, not an arbitrary
+    // directory whose name happens to include a browser's profile root.
+    (prefix.starts_with("/home/") && parent == "home" && parts.len() == 2)
+        || (prefix == "/root" && *user == "root")
+}
+
 pub fn infer(source_path: &str) -> Option<BrowserProfile> {
     let normalized = source_path.replace('\\', "/");
     let lower = normalized.to_ascii_lowercase();
+    // Never attribute a profile after a traversal component in the supplied
+    // source path. This is metadata, not a canonicalized filesystem path.
+    if normalized.split('/').any(|part| part == "." || part == "..") {
+        return None;
+    }
     // These roots are deliberately vendor-specific. The suffix must identify a
     // *single* profile directory, not just contain a browser name elsewhere.
     let roots: &[(&str, &str)] = &[
         ("/browser/torbrowser/data/browser/", "Tor Browser"),
         ("/appdata/roaming/mullvad/mullvadbrowser/profiles/", "Mullvad Browser"),
+        ("/appdata/roaming/mozilla/seamonkey/profiles/", "SeaMonkey"),
+        ("/.mozilla/seamonkey/", "SeaMonkey"),
+        ("/library/application support/seamonkey/profiles/", "SeaMonkey"),
+        ("/appdata/roaming/moonchild productions/pale moon/profiles/", "Pale Moon"),
+        ("/.moonchild productions/pale moon/", "Pale Moon"),
         ("/appdata/roaming/mozilla/firefox/profiles/", "Mozilla Firefox"),
         ("/appdata/local/mozilla/firefox/profiles/", "Mozilla Firefox"),
         ("/.mozilla/firefox/", "Mozilla Firefox"),
@@ -36,10 +66,23 @@ pub fn infer(source_path: &str) -> Option<BrowserProfile> {
     ];
     for (root, browser) in roots {
         let Some(start) = lower.find(root) else { continue };
+        if matches!(*browser, "SeaMonkey" | "Pale Moon")
+            && !credible_fork_home(&lower[..start], root)
+        {
+            continue;
+        }
         let profile_start = start + root.len();
         let tail = &normalized[profile_start..];
         let Some((name, _)) = tail.split_once('/') else { continue };
         if name.is_empty() || name == "." || name == ".." { continue }
+        // SeaMonkey and Pale Moon do not necessarily share Firefox's login,
+        // session or extension formats. Only a directly contained Places DB
+        // is identified automatically, and its parser checks the SQL schema.
+        if matches!(*browser, "SeaMonkey" | "Pale Moon")
+            && !tail[name.len()..].eq_ignore_ascii_case("/places.sqlite")
+        {
+            continue;
+        }
         if *browser == "Tor Browser" {
             if !name.eq_ignore_ascii_case("profile.default") { continue }
         }
@@ -78,6 +121,13 @@ mod tests {
             ("C:/Users/A/AppData/Roaming/zen/Profiles/abc.default/places.sqlite", "Zen Browser"),
             ("/home/a/.zen/abc.default/places.sqlite", "Zen Browser"),
             ("/home/a/.mozilla/firefox/abc.default/places.sqlite", "Mozilla Firefox"),
+            ("C:/Users/A/AppData/Roaming/Mozilla/SeaMonkey/Profiles/abc.default/places.sqlite", "SeaMonkey"),
+            ("/home/a/.mozilla/seamonkey/abc.default/places.sqlite", "SeaMonkey"),
+            ("/Users/a/Library/Application Support/SeaMonkey/Profiles/abc.default/places.sqlite", "SeaMonkey"),
+            ("C:/Users/A/AppData/Roaming/Moonchild Productions/Pale Moon/Profiles/abc.default/places.sqlite", "Pale Moon"),
+            ("/mnt/evidence/Users/A/AppData/Roaming/Moonchild Productions/Pale Moon/Profiles/abc.default/places.sqlite", "Pale Moon"),
+            ("/root/.moonchild productions/pale moon/abc.default/places.sqlite", "Pale Moon"),
+            ("/home/a/.moonchild productions/pale moon/abc.default/places.sqlite", "Pale Moon"),
         ] {
             let profile = infer(path).unwrap_or_else(|| panic!("{path}"));
             assert_eq!(profile.browser, browser, "{path}");
@@ -93,6 +143,20 @@ mod tests {
             "/home/a/.zen/places.sqlite",
             "/home/a/.zen/../places.sqlite",
             "/opt/Browser/MullvadBrowser/Data/Browser/profile.default/places.sqlite",
+            "/home/a/.mozilla/seamonkey/places.sqlite",
+            "/home/a/.mozilla/seamonkey/abc.default/cookies.sqlite",
+            "/home/a/.mozilla/seamonkey/abc.default/cache/places.sqlite",
+            "/home/a/.mozilla/seamonkey/../firefox/abc.default/places.sqlite",
+            "/home/a/.moonchild productions/pale moon/places.sqlite",
+            "/home/a/.moonchild productions/pale moon/abc.default/logins.json",
+            "C:/Users/A/AppData/Roaming/Moonchild Productions/Pale Moon/Profiles/abc.default/Downloads/places.sqlite",
+            "/Users/a/Library/Application Support/Pale Moon/Profiles/abc.default/places.sqlite",
+            "/home/a/Downloads/.mozilla/seamonkey/abc.default/places.sqlite",
+            "C:/Users/A/Downloads/AppData/Roaming/Mozilla/SeaMonkey/Profiles/abc.default/places.sqlite",
+            "/mnt/image/Downloads/Users/A/AppData/Roaming/Moonchild Productions/Pale Moon/Profiles/abc.default/places.sqlite",
+            "/home/a/Downloads/.moonchild productions/pale moon/abc.default/places.sqlite",
+            "/tmp/.mozilla/seamonkey/abc.default/places.sqlite",
+            "/Users/a/Downloads/Library/Application Support/SeaMonkey/Profiles/abc.default/places.sqlite",
         ] { assert!(infer(path).is_none(), "{path}"); }
     }
 
@@ -111,6 +175,8 @@ mod tests {
             "/home/a/.zen/extensions/a@b.xpi",
             "C:/Users/A/AppData/Roaming/Mullvad/MullvadBrowser/Profiles/54czqam8.default-release/Downloads/extensions/addon.xpi",
             "/opt/Browser/MullvadBrowser/Data/Browser/profile.default/extensions/a@b.xpi",
+            "/home/a/.mozilla/seamonkey/abc.default/extensions/a@b.xpi",
+            "/home/a/.moonchild productions/pale moon/abc.default/extensions/a@b.xpi",
         ] { assert!(!installed_xpi_path(path), "{path}"); }
     }
 }
