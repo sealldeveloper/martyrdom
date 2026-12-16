@@ -58,7 +58,8 @@ impl Field {
             "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder"
                 | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle"
                 | "app.filezilla_server_config" | "cloud.google_drive_sync_log_event"
-                | "cloud.megasync_log_level" | "chat.mirc_log_session")
+                | "cloud.megasync_log_level" | "chat.mirc_log_session"
+                | "chat.cline_message_structure")
             || artifact_display::skype_classic_row(row) {
             match self {
                 Source | Domain | Parser | Version | DataSource | File | Id => return "",
@@ -134,7 +135,8 @@ impl Layout {
             if matches!(kind, "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder"
                 | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle"
                 | "app.filezilla_server_config" | "cloud.google_drive_sync_log_event"
-                | "cloud.megasync_log_level" | "chat.mirc_log_session")
+                | "cloud.megasync_log_level" | "chat.mirc_log_session"
+                | "chat.cline_message_structure")
                 && matches!(field, Source | Domain | Parser | Version | DataSource | File | Id | Timestamp)
             {
                 continue;
@@ -470,6 +472,43 @@ mod tests {
                 assert!(!field.value(&row, &cells).contains("PRIVATE"));
             }
         }
+    }
+
+    #[test]
+    fn cline_saved_columns_hide_private_fields_and_forged_timestamp() {
+        const ID: &str = "org.martyrdom.chat.cline-task-history";
+        let mut row = ArtifactRecord {
+            id: "PRIVATE-ID".into(), case_id: "PRIVATE-CASE".into(),
+            data_source_id: "PRIVATE-SOURCE".into(), file_id: Some("PRIVATE-FILE".into()),
+            artifact_type: "chat.cline_message_structure".into(),
+            title: "PRIVATE-TITLE".into(), value: "PRIVATE-SECRET".into(),
+            source: "Users/PRIVATE-PROFILE/PRIVATE-TASK.json".into(),
+            timestamp: None, domain: Some("PRIVATE-DOMAIN".into()), parser_id: ID.into(),
+            parser_version: "PRIVATE-VERSION".into(),
+            provenance: serde_json::json!({"parser":ID,"techniqueId":ID,
+                "source":"PRIVATE-PROVENANCE"}),
+            details: serde_json::json!({"category":"communications","sensitivity":"private",
+                "attributes":{"message_ordinal":1,"role":"user","text_blocks":2,
+                    "tool_use_blocks":0,"tool_result_blocks":0,"other_blocks":1}}),
+        };
+        for mixed in [false, true] {
+            let cells = artifact_display::cells(&row, mixed);
+            assert_eq!(Title.value(&row, &cells), "Cline message structure (offline)");
+            assert_eq!(Value.value(&row, &cells), "user");
+            assert_eq!(Type.value(&row, &cells), "chat.cline_message_structure");
+            for field in [Source, Timestamp, Domain, Parser, Version, DataSource, File, Id] {
+                assert_eq!(field.value(&row, &cells), "", "{field:?} mixed={mixed}");
+            }
+            for field in [Display(0), Display(1), Display(2), Display(3)] {
+                assert!(!field.value(&row, &cells).contains("PRIVATE"));
+            }
+        }
+        row.timestamp = Some("2024-02-29T01:02:03Z".into());
+        row.details["attributes"]["message"] = serde_json::json!("PRIVATE-CONTENT");
+        let cells = artifact_display::cells(&row, false);
+        assert_eq!(Value.value(&row, &cells), "Unverified structure");
+        assert_eq!(Timestamp.value(&row, &cells), "");
+        assert!(!cells.join(" ").contains("PRIVATE"));
     }
 
     #[test]

@@ -287,6 +287,7 @@ pub(super) fn classify(kind: &str, platforms: &[String]) -> (&'static str, &'sta
         "app.filezilla_server_config" => (APPLICATIONS, "Stored transfer settings"),
         "chat.telegram_log_lifecycle" => (MAIL, "Application lifecycle logs"),
         "chat.mirc_log_session" => (MAIL, "Historical session headers"),
+        "chat.cline_message_structure" => (MAIL, "Offline message structures"),
         "cloud.dropbox_sync_root" => (FILES, "Cloud sync folders"),
         "cloud.dropbox_sync_event" => (FILES, "Cloud sync events"),
         "chat.message" | "chat.conversation" | "chat.contact" | "chat.attachment"
@@ -473,6 +474,15 @@ fn onedrive_code_events_are_cloud_storage_logs_not_completed_sync() {
     assert_eq!(classify("cloud.dropbox_sync_event", &[]), (FILES, "Cloud sync events"));
     assert_ne!(classify("cloud.onedrive_odl_record", &[]), classify("cloud.dropbox_sync_event", &[]));
     assert_ne!(classify("cloud.onedrive_odl_record", &[]), classify("chat.message", &[]));
+}
+
+#[test]
+fn cline_structural_messages_are_not_chat_transcripts_or_runtime_events() {
+    assert_eq!(classify("chat.cline_message_structure", &["windows".into()]),
+        (MAIL, "Offline message structures"));
+    assert_ne!(classify("chat.cline_message_structure", &[]), classify("chat.message", &[]));
+    assert_ne!(classify("chat.cline_message_structure", &[]),
+        classify("chat.telegram_log_lifecycle", &[]));
 }
 
 #[test]

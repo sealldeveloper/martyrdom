@@ -768,6 +768,48 @@ fn onedrive_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
     })
 }
 
+// Imported Cline transcript data is private. Even a forged or malformed row
+// of this type must never fall through to raw fields or a source-file link.
+pub(crate) fn cline_task_history_row(row: &ArtifactRecord) -> bool {
+    row.artifact_type == "chat.cline_message_structure"
+}
+
+struct ClineStructure<'a> {
+    ordinal: u64,
+    role: &'a str,
+    counts: [u64; 4],
+}
+
+fn cline_structure(row: &ArtifactRecord) -> Option<ClineStructure<'_>> {
+    const ID: &str = "org.martyrdom.chat.cline-task-history";
+    if !cline_task_history_row(row) || row.parser_id != ID
+        || row.provenance["parser"] != ID || row.provenance["techniqueId"] != ID
+        || row.details["category"] != "communications"
+        || row.details["sensitivity"] != "private" || row.timestamp.is_some() {
+        return None;
+    }
+    let attrs = row.details["attributes"].as_object()?;
+    if attrs.len() != 6 { return None; }
+    let ordinal = attrs.get("message_ordinal")?.as_u64().filter(|n| *n > 0)?;
+    let role = match attrs.get("role")?.as_str()? {
+        "user" => "user", "assistant" => "assistant", _ => return None,
+    };
+    let counts = ["text_blocks", "tool_use_blocks", "tool_result_blocks", "other_blocks"]
+        .map(|key| attrs.get(key).and_then(Value::as_u64))
+        .into_iter().collect::<Option<Vec<_>>>()?;
+    Some(ClineStructure { ordinal, role, counts: counts.try_into().ok()? })
+}
+
+fn cline_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    cline_task_history_row(row).then(|| {
+        if let Some(fields) = cline_structure(row) {
+            ["Cline message structure (offline)", fields.role, "Block counts in inspector", "No content or timestamp"]
+        } else {
+            ["Cline message structure (offline)", "Unverified structure", "", "No content or timestamp"]
+        }
+    })
+}
+
 // A historical mIRC user-log header is an un-zoned wall-clock observation,
 // not a chat transcript or UTC instant. Imported rows can forge message text,
 // identities, source paths and timestamps: project only verified worker shape.
@@ -1095,6 +1137,9 @@ fn skype_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
 }
 
 fn projected_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    if let Some(cells) = cline_cells(row) {
+        return Some(cells);
+    }
     if let Some(cells) = mirc_log_cells(row) {
         return Some(cells);
     }
@@ -1232,6 +1277,7 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
         "cloud.google_drive_sync_log_event" => schema("Evidence", "Level", "Code file", "Timestamp"),
         "cloud.megasync_log_level" => schema("Evidence", "Level", "UTC clock (no year)", "Assessment"),
         "chat.mirc_log_session" => schema("Evidence", "Event", "Device local clock (un-zoned)", "Clock basis"),
+        "chat.cline_message_structure" => schema("Evidence", "Role", "Block counts", "Assessment"),
         "cloud.syncthing_configured_folder" => schema("Evidence", "Folder mode", "Assessment", "Private fields"),
         "chat.telegram_log_lifecycle" => schema("Event", "Device local clock (un-zoned)", "Clock basis", "Assessment"),
         "cloud.dropbox_sync_root" => schema("Local sync folder", "Account type", "Assessment", "Source"),
@@ -1479,6 +1525,13 @@ fn macos_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
 }
 
 pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
+    if let Some(values) = cline_cells(row) {
+        return if mixed {
+            [&row.artifact_type, values[0], "", ""]
+        } else {
+            values
+        };
+    }
     if let Some(values) = mirc_log_cells(row) {
         return if mixed {
             [&row.artifact_type, values[0], "", ""]
@@ -2118,6 +2171,83 @@ fn telegram_lifecycle_projection_is_unzoned_and_never_falls_back_to_private_log_
         assert!(!source_line(ui, &row, true));
     });
     output.textures_delta.clear();
+}
+
+#[test]
+fn cline_structure_projects_only_verified_counts_and_never_exposes_content_or_time() {
+    use serde_json::json;
+    const ID: &str = "org.martyrdom.chat.cline-task-history";
+    assert_eq!(columns("chat.cline_message_structure"),
+        schema("Evidence", "Role", "Block counts", "Assessment"));
+    let mut row = ArtifactRecord {
+        id: "PRIVATE-ID".into(), case_id: "PRIVATE-CASE".into(),
+        data_source_id: "PRIVATE-DATA-SOURCE".into(), file_id: Some("PRIVATE-FILE-ID".into()),
+        artifact_type: "chat.cline_message_structure".into(),
+        title: "PRIVATE-TITLE".into(), value: "PRIVATE-SECRET".into(),
+        source: "Users/PRIVATE-PROFILE/AppData/Roaming/Code/User/globalStorage/PRIVATE-taskHistory.json".into(),
+        timestamp: None, domain: Some("PRIVATE-DOMAIN".into()),
+        parser_id: ID.into(), parser_version: "PRIVATE-VERSION".into(),
+        provenance: json!({"parser":ID, "techniqueId":ID, "source":"PRIVATE-PROVENANCE",
+            "recordPath":"PRIVATE-RECORD", "tool_name":"PRIVATE-TOOL"}),
+        details: json!({"category":"communications", "sensitivity":"private",
+            "attributes":{"message_ordinal":3, "role":"assistant", "text_blocks":2,
+                "tool_use_blocks":1, "tool_result_blocks":4, "other_blocks":0},
+            "message":"PRIVATE-CONTENT", "raw_metadata":"PRIVATE-METADATA"}),
+    };
+    assert!(cline_task_history_row(&row));
+    assert_eq!(cells(&row, false), ["Cline message structure (offline)", "assistant",
+        "Block counts in inspector", "No content or timestamp"]);
+    assert_eq!(cells(&row, true), ["chat.cline_message_structure", "Cline message structure (offline)", "", ""]);
+    assert_eq!(table_title(&row), "Cline message structure (offline)");
+    assert_eq!(table_value(&row), "assistant");
+    let summary = projected_summary(&row).unwrap().join("\n");
+    for field in ["Message ordinal (1-based): 3", "Role: assistant", "Text blocks: 2",
+        "Tool-use blocks: 1", "Tool-result blocks: 4", "Other blocks: 0"] {
+        assert!(summary.contains(field), "missing validated structural field {field}");
+    }
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        assert!(details(ui, &row, &mut RevealState::default()).is_none());
+        assert!(!source_line(ui, &row, true));
+    });
+    output.textures_delta.clear();
+    for shown in [summary, redacted_record(&row)] {
+        for forbidden in ["PRIVATE", "taskHistory.json", "recordPath", "raw_metadata", "2024-",
+            "timestamp:", "secret", "tool_name"] {
+            assert!(!shown.contains(forbidden), "Cline projection leaked {forbidden}: {shown}");
+        }
+    }
+    let valid = row.clone();
+    row.details["attributes"]["content"] = json!("PRIVATE-INJECTED-CONTENT");
+    assert_eq!(cells(&row, false)[1], "Unverified structure");
+    assert!(!redacted_record(&row).contains("PRIVATE-INJECTED-CONTENT"));
+    for (key, bad) in [
+        ("message_ordinal", json!(0)), ("message_ordinal", json!(1.5)),
+        ("message_ordinal", json!("1")), ("role", json!("system")),
+        ("text_blocks", json!(-1)), ("tool_use_blocks", json!(1.5)),
+        ("tool_result_blocks", json!("1")), ("other_blocks", json!(null)),
+    ] {
+        let mut forged = valid.clone();
+        forged.details["attributes"][key] = bad;
+        assert_eq!(cells(&forged, false)[1], "Unverified structure", "{key}");
+        assert!(!redacted_record(&forged).contains("PRIVATE"), "{key}");
+    }
+    for variant in 0..6 {
+        let mut forged = valid.clone();
+        match variant {
+            0 => forged.parser_id = "PRIVATE-FORGED-PARSER".into(),
+            1 => forged.provenance["parser"] = json!("PRIVATE-FORGED-PARSER"),
+            2 => forged.provenance["techniqueId"] = json!("PRIVATE-FORGED-TECHNIQUE"),
+            3 => forged.details["category"] = json!("PRIVATE-FORGED-CATEGORY"),
+            4 => forged.details["sensitivity"] = json!("PUBLIC"),
+            _ => forged.timestamp = Some("2024-02-29T01:02:03Z".into()),
+        }
+        assert!(cline_task_history_row(&forged));
+        assert_eq!(cells(&forged, false)[1], "Unverified structure", "variant {variant}");
+        let shown = redacted_record(&forged);
+        assert!(!shown.contains("PRIVATE") && !shown.contains("2024-"), "{shown}");
+        assert!(!shown.contains("Message ordinal"));
+    }
 }
 
 #[test]
@@ -3094,6 +3224,23 @@ fn redacted_json(value: &Value, context: SensitiveContext<'_>, path: &mut Vec<St
 }
 
 fn projected_summary(row: &ArtifactRecord) -> Option<Vec<String>> {
+    if cline_task_history_row(row) {
+        let mut lines = vec![
+            "Offline Cline task-history message structure only; not a complete conversation or proof of Windows runtime activity.".to_owned(),
+            "Message text, tool names, tool IDs, results, source path and raw metadata hidden. No timestamp inferred.".to_owned(),
+        ];
+        if let Some(fields) = cline_structure(row) {
+            lines.push(format!("Message ordinal (1-based): {}", fields.ordinal));
+            lines.push(format!("Role: {}", fields.role));
+            for (name, count) in ["Text blocks", "Tool-use blocks", "Tool-result blocks", "Other blocks"]
+                .into_iter().zip(fields.counts) {
+                lines.push(format!("{name}: {count}"));
+            }
+        } else {
+            lines.push("Unverified structural metadata; role, ordinal and counts hidden.".to_owned());
+        }
+        return Some(lines);
+    }
     if let Some([_, event, clock, _]) = mirc_log_cells(row) {
         let mut lines = vec![
             "Historical mIRC session-header marker from an offline user log; this is not a complete chat transcript or proof of a live connection.".to_owned(),
@@ -3282,7 +3429,8 @@ pub fn source_line(ui: &mut egui::Ui, row: &ArtifactRecord, can_open: bool) -> b
         "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder"
             | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle"
             | "app.filezilla_server_config" | "cloud.google_drive_sync_log_event"
-            | "cloud.megasync_log_level" | "chat.mirc_log_session")
+            | "cloud.megasync_log_level" | "chat.mirc_log_session"
+            | "chat.cline_message_structure")
         || skype_classic_row(row) {
         return false;
     }

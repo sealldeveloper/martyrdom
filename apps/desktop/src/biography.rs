@@ -279,6 +279,7 @@ mod tests {
             "app.teams_desktop_config", "chat.telegram_log_lifecycle",
             "app.filezilla_server_config", "cloud.google_drive_sync_log_event",
             "cloud.megasync_log_level", "chat.mirc_log_session",
+            "chat.cline_message_structure",
         ] {
             let artifact = forged_restricted_artifact(kind);
             for direct in [true, false] {
@@ -302,6 +303,29 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn cline_biography_link_never_exposes_content_or_infers_time() {
+        let mut row = forged_restricted_artifact("chat.cline_message_structure");
+        row.parser_id = "org.martyrdom.chat.cline-task-history".into();
+        row.provenance = json!({"parser":row.parser_id, "techniqueId":row.parser_id,
+            "source":"PRIVATE-TASK", "tool_name":"PRIVATE-TOOL"});
+        row.details = json!({"category":"communications", "sensitivity":"private",
+            "attributes":{"message_ordinal":1,"role":"assistant","text_blocks":2,
+                "tool_use_blocks":1,"tool_result_blocks":1,"other_blocks":0},
+            "content":"PRIVATE-CONTENT"});
+        for direct in [true, false] {
+            let link = artifact_link(&row, if direct { "Indexed file reference" } else { "Path match only" }, direct);
+            assert_eq!(link.time, None);
+            assert_eq!(link.inferred, !direct);
+            assert_eq!(link.record.as_deref(), Some(RESTRICTED_ARTIFACT_RECORD));
+            assert_eq!(link.label, "chat.cline_message_structure · Cline message structure (offline)");
+            let shown = format!("{}\n{}\n{}", link.label, link.reference, link.record.unwrap());
+            for private in ["PRIVATE", "/Users/person/", "+09:30", "2026-04-03", "message_ordinal"] {
+                assert!(!shown.contains(private), "Cline link exposed {private}: {shown}");
+            }
+        }
+    }
+
     #[test]
     fn mirc_biography_link_never_shows_private_channel_or_forces_utc_time() {
         let mut row = forged_restricted_artifact("chat.mirc_log_session");
@@ -475,6 +499,7 @@ fn restricted_artifact_title(kind: &str) -> Option<&'static str> {
         "cloud.google_drive_sync_log_event" => Some("Legacy Google Drive log event"),
         "cloud.megasync_log_level" => Some("MEGAsync log level marker"),
         "chat.mirc_log_session" => Some("mIRC historical session header"),
+        "chat.cline_message_structure" => Some("Cline message structure (offline)"),
         "cloud.syncthing_configured_folder" => Some("Syncthing folder declaration"),
         "security.keepass2_recent_vault" => Some("KeePass 2 recent vault reference"),
         "security.keepassxc_recent_vault" => Some("Last-active KeePassXC vault"),
@@ -589,7 +614,8 @@ pub fn run(core: &NativeCore, req: &Request) -> Result<History> {
                 || super::artifact_display::filezilla_client_row(&a)
                 || super::artifact_display::google_drive_sync_log_row(&a)
                 || super::artifact_display::megasync_log_row(&a)
-                || super::artifact_display::mirc_log_row(&a)) {
+                || super::artifact_display::mirc_log_row(&a)
+                || super::artifact_display::cline_task_history_row(&a)) {
                 continue;
             }
             let reason = if direct {
