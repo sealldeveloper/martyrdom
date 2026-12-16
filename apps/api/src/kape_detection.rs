@@ -20,6 +20,7 @@ const KEEPASS_XC: &str = include_str!("../kape-targets/KeepassXC.tkape");
 const SYNCTHING: &str = include_str!("../kape-targets/Syncthing.tkape");
 const SKYPE: &str = include_str!("../kape-targets/Skype.tkape");
 const FILEZILLA_CLIENT: &str = include_str!("../kape-targets/FileZillaClient.tkape");
+const MICROSOFT_TEAMS: &str = include_str!("../kape-targets/MicrosoftTeams.tkape");
 const CLINE_SHA: &str = "9f07bf799b7e9f41d7f8167958c02dad2628bf561bc5841e9ed89df175f3263a";
 const MIRC_SHA: &str = "7888665f1c0b63f043339dd46d2785a724d0bceb6dd73ab0a3e524940d5cf8e4";
 const TELEGRAM_SHA: &str = "ab37126c2dc7d20d33a9b5d64158c9b268783d41e770fd4d3254d80d5ad57c27";
@@ -31,6 +32,7 @@ const KEEPASS_XC_SHA: &str = "bbe8cd2279a75833796e999cb7f51823184b7f5a7c5f01c071
 const SYNCTHING_SHA: &str = "29de87d593b97305ee6113aa389913c38ebb80f044c8cec17553f5b4ed2e8379";
 const SKYPE_SHA: &str = "aaf36fb9d50e910a3a648d52487546971f9a1ba17fc5cac33ccc695df8423e00";
 const FILEZILLA_CLIENT_SHA: &str = "964138d93d9dd1facd7995878826e25193fb72a75d4a19100d6266acf487a428";
+const MICROSOFT_TEAMS_SHA: &str = "779d44c2e2af5a1679b31f213bd4cccef11fda3bb86087428d18296aba3aea5d";
 
 #[derive(Debug)]
 enum FileScope {
@@ -174,13 +176,29 @@ fn pinned_direct_rule(source: &str, hash: &str, name: &str) -> Option<Root> {
     found
 }
 
-// The selected classic Skype target has one wildcard profile directory and a
-// nonrecursive literal filename mask. Store/modern targets in the same tkape
-// are intentionally not accepted by the legacy main.db worker.
-fn pinned_exact_masked_rule(source: &str, hash: &str, name: &str, basename: &str) -> Option<Root> {
-    if basename != "main.db" || format!("{:x}", Sha256::digest(source.as_bytes())) != hash {
+// Only these reviewed nonrecursive exact masks are accepted. Classic Skype's
+// profile wildcard must be one directory; classic Teams has no wildcard and
+// is distinct from modern Store logs, Chromium caches and IndexedDB.
+fn pinned_exact_masked_rule(
+    source: &str,
+    hash: &str,
+    name: &str,
+    basename: &str,
+    wildcard_profile: bool,
+) -> Option<Root> {
+    if !matches!(
+        (basename, wildcard_profile),
+        ("main.db", true) | ("desktop-config.json", false)
+    )
+        || format!("{:x}", Sha256::digest(source.as_bytes())) != hash
+    {
         return None;
     }
+    let expected_mask = if wildcard_profile {
+        basename.to_owned()
+    } else {
+        format!("\"{basename}\"")
+    };
     let normalized = source.replace("\r\n", "\n");
     let mut found = None;
     for block in normalized.split("\n    -\n") {
@@ -203,11 +221,17 @@ fn pinned_exact_masked_rule(source: &str, hash: &str, name: &str, basename: &str
         if !selected {
             continue;
         }
-        if found.is_some() || recursive || mask != Some(basename) {
+        if found.is_some() || recursive || mask != Some(expected_mask.as_str()) {
             return None;
         }
         let root = root_from_path(path?, FileScope::DirectName(basename.into()))?;
-        if root.components.iter().filter(|component| component.as_str() == "*").count() != 1 {
+        if root
+            .components
+            .iter()
+            .filter(|component| component.as_str() == "*")
+            .count()
+            != usize::from(wildcard_profile)
+        {
             return None;
         }
         found = Some(root);
@@ -264,6 +288,7 @@ fn roots_for(technique_id: &str) -> Option<&'static [Root]> {
     static SYNCTHING_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     static SKYPE_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     static FILEZILLA_CLIENT_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
+    static MICROSOFT_TEAMS_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     match technique_id {
         "org.martyrdom.chat.cline-task-history" => Some(CLINE_ROOTS.get_or_init(|| {
             pinned_rule(CLINE, CLINE_SHA, "Cline Tasks").into_iter().collect()
@@ -311,12 +336,23 @@ fn roots_for(technique_id: &str) -> Option<&'static [Root]> {
                 .collect()
         })),
         "org.martyrdom.chat.skype-classic" => Some(SKYPE_ROOTS.get_or_init(|| {
-            pinned_exact_masked_rule(SKYPE, SKYPE_SHA, "main.db Win7+", "main.db")
+            pinned_exact_masked_rule(SKYPE, SKYPE_SHA, "main.db Win7+", "main.db", true)
                 .into_iter()
                 .collect()
         })),
         "org.martyrdom.transfer.filezilla-client" => Some(FILEZILLA_CLIENT_ROOTS.get_or_init(|| {
             pinned_filezilla_xml_rule().into_iter().collect()
+        })),
+        "org.martyrdom.chat.teams-desktop-config" => Some(MICROSOFT_TEAMS_ROOTS.get_or_init(|| {
+            pinned_exact_masked_rule(
+                MICROSOFT_TEAMS,
+                MICROSOFT_TEAMS_SHA,
+                "Microsoft Teams Config",
+                "desktop-config.json",
+                false,
+            )
+            .into_iter()
+            .collect()
         })),
         _ => None,
     }
@@ -495,7 +531,23 @@ mod tests {
         assert!(!permits(id, "Documents and Settings/a/Application Data/Skype/profile/main.db"));
         assert!(!permits(id, "Users/a/AppData/Local/Packages/Microsoft.SkypeApp_x/LocalState/profile/main.db"));
         assert!(!permits(id, "Users/a/AppData/Roaming/Skype-copy/profile/main.db"));
-        assert!(pinned_exact_masked_rule(SKYPE, CLINE_SHA, "main.db Win7+", "main.db").is_none());
+        assert!(pinned_exact_masked_rule(SKYPE, CLINE_SHA, "main.db Win7+", "main.db", true).is_none());
+        assert_eq!(roots_for(id).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn classic_teams_config_is_direct_and_not_a_store_or_cache() {
+        let id = "org.martyrdom.chat.teams-desktop-config";
+        assert!(permits(id, "Users/a/AppData/Roaming/Microsoft/Teams/desktop-config.json"));
+        assert!(permits(id, "D:/Users/a/AppData/Roaming/Microsoft/Teams/desktop-config.json"));
+        assert!(!permits(id, "Users/a/AppData/Roaming/Microsoft/Teams/nested/desktop-config.json"));
+        assert!(!permits(id, "Users/a/AppData/Roaming/Microsoft/Teams/desktop-config.json.bak"));
+        assert!(!permits(id, "Users/a/AppData/Roaming/Microsoft/Teams/IndexedDB/desktop-config.json"));
+        assert!(!permits(id, "Users/a/AppData/Roaming/Microsoft/Teams-fake/desktop-config.json"));
+        assert!(!permits(
+            id,
+            "Users/a/AppData/Local/Packages/MicrosoftTeams_8wekyb3d8bbwe/LocalCache/desktop-config.json"
+        ));
         assert_eq!(roots_for(id).unwrap().len(), 1);
     }
 

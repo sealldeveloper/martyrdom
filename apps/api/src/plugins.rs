@@ -1545,7 +1545,7 @@ mod tests {
                 for size in [0, 4096, 5 * 1024 * 1024 * 1024] {
                     for (definition, matcher) in definitions.iter().zip(&matchers) {
                         // Pinned KAPE target intersections intentionally narrow
-                        // these eleven former manifest-only matcher behaviors.
+                        // these twelve former manifest-only matcher behaviors.
                         // Their acquisition-root contract is tested separately.
                         if matches!(
                             definition.manifest.id.as_str(),
@@ -1558,6 +1558,7 @@ mod tests {
                                 | "org.martyrdom.cloud.google-drive-sync-log"
                                 | "org.martyrdom.cloud.syncthing-config"
                                 | "org.martyrdom.transfer.filezilla-client"
+                                | "org.martyrdom.chat.teams-desktop-config"
                                 | "org.martyrdom.password.keepass2-config"
                                 | "org.martyrdom.password.keepassxc-state"
                         ) {
@@ -1643,6 +1644,13 @@ mod tests {
                 "martyrdom-filezilla-client",
                 "Users/a/AppData/Roaming/FileZilla/sitemanager.xml",
                 "Users/a/AppData/Roaming/FileZilla/nested/sitemanager.xml",
+            ),
+            (
+                "teams-desktop-config",
+                "org.martyrdom.chat.teams-desktop-config",
+                "martyrdom-teams-desktop-config",
+                "Users/a/AppData/Roaming/Microsoft/Teams/desktop-config.json",
+                "Users/a/AppData/Roaming/Microsoft/Teams/nested/desktop-config.json",
             ),
             (
                 "syncthing-config",
