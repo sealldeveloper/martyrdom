@@ -82,9 +82,14 @@ fn opencode_log_ingests_only_direct_log_without_private_body_or_run_id() {
     let row = &artifacts.items[0];
     assert_eq!(row.parser_id, "org.martyrdom.chat.opencode-log");
     assert_eq!(row.timestamp.as_deref(), Some("2026-07-06T21:08:22.134Z"));
+    assert_eq!(row.details["category"], "chat");
+    assert_eq!(row.details["sensitivity"], "private");
     assert_eq!(row.details["attributes"]["level"], "INFO");
+    assert_eq!(row.provenance["parser"], "org.martyrdom.chat.opencode-log");
+    assert_eq!(row.provenance["techniqueId"], "org.martyrdom.chat.opencode-log");
     assert_eq!(row.provenance["source"], "opencode_v1_17_14_structured_log");
     assert_eq!(row.provenance["lineNumber"], 1);
+    assert_eq!(row.provenance["byteOffset"], 0);
     // The coordinator is allowed to retain the original evidence source path;
     // no worker-controlled title, value, details or provenance may carry a
     // message or run ID into a display projection.
