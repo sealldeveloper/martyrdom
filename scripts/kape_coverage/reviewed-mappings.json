@@ -119,6 +119,14 @@
       "scope": "partial",
       "reviewed_by": "Martyrdom mIRC logger source and historical real-format fixture audit",
       "evidence": "mirc-logs accepts only a bounded direct-child Windows user Roaming/mIRC/logs/*.log or legacy XP equivalent with validated historical session grammar and emits one static session-start marker with an unzoned local clock, never chat bodies, identities or a UTC instant. A hash-pinned 8152-byte W3C author-attributed historical mIRC log yielded one event; Linux NativeCore real-worker ingestion passed primary-only staging and artifact commit. Configurable log paths and formats, full chats, client version and native Windows execution remain unverified."
+    },
+    {
+      "definition": "Targets/Apps/Cline.tkape",
+      "definition_sha256": "9f07bf799b7e9f41d7f8167958c02dad2628bf561bc5841e9ed89df175f3263a",
+      "technique_id": "org.martyrdom.chat.cline-task-history",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom Cline v3.38.3 writer and pinned issue export audit",
+      "evidence": "cline-task-history reads only a bounded direct-child VS Code user globalStorage/saoudrizwan.claude-dev/tasks/<taskId>/api_conversation_history.json, emitting private message ordinals, user/assistant roles and content-block type counts without message text, tool inputs/results, IDs, source paths or timestamps. A hash-pinned 9455-byte Windows Cline 3.38.3 issue export yielded six structural messages in an opt-in worker test; its original on-disk path is not independently proven. The KAPE target's other task, settings, checkpoint and cache files, current Cline 4.x format, complete chats and native Windows execution remain unverified."
     }
   ]
 }
