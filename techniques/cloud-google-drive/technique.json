@@ -1,0 +1,41 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.cloud.google-drive",
+  "name": "Google Drive Activity",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": [
+    "martyrdom-cloud-google-drive"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "metadata_sqlite",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "mirror_sqlite",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "snapshot.db",
+      "pathContains": "Google",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    }
+  ],
+  "outputs": [
+    "drive.item",
+    "drive.parent",
+    "drive.cache",
+    "drive.account"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 64
+  }
+}

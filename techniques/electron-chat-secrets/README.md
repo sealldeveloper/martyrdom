@@ -179,7 +179,10 @@ operational summaries or screenshots.
   guessed. A selected LevelDB group emits an `app.credential` inventory row
   with `state=unsupported` and no value.
 - Zoom native `*.encks.db` databases are not Electron Chromium stores and are
-  not selected or decrypted.
+  not selected or decrypted. The separate, version-scoped
+  [`zoom-native-db`](../zoom-native-db/README.md) technique covers only supported
+  Windows `zoomus.enc.db` / `zoommeeting.enc.db` evidence; it does not decrypt
+  NativeChat `*.encks.db`.
 - Modern Teams variants whose data is outside a Chromium-compatible Electron
   profile are unsupported.
 - Element, Messenger, and arbitrary Electron roots are not selected in v1.

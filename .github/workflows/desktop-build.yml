@@ -1,0 +1,83 @@
+name: Publish verified desktop release
+on:
+  workflow_dispatch:
+    inputs:
+      run_id:
+        description: Successful full Build native artifacts run on this exact main commit
+        required: true
+        type: string
+permissions:
+  actions: read
+  contents: write
+concurrency: desktop-public-release
+jobs:
+  release:
+    if: github.ref == 'refs/heads/main' && github.repository == 'sealldeveloper/martyrdom'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RUN_ID: ${{ inputs.run_id }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify source revision and build results
+        run: |
+          set -euo pipefail
+          [[ "$RUN_ID" =~ ^[0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID" > run.json
+          jq -e --arg sha "$GITHUB_SHA" '.head_sha == $sha and .head_branch == "main" and .path == ".github/workflows/build-artifacts.yml" and .event == "workflow_dispatch" and .conclusion == "success"' run.json
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN_ID/jobs?per_page=100" | jq -e '(.jobs | length) == 6 and all(.jobs[]; .conclusion == "success")'
+      - uses: actions/download-artifact@v4
+        with:
+          run-id: ${{ inputs.run_id }}
+          github-token: ${{ github.token }}
+          pattern: Martyrdom-*
+          path: downloads
+      - name: Verify all six bundles and consolidate checksums
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import hashlib, os, pathlib, tomllib
+          P = pathlib.Path
+          version = tomllib.loads(P('apps/desktop/Cargo.toml').read_text())['package']['version']
+          if not P('CHANGELOG.md').read_text().startswith(f'# Martyrdom Desktop {version}\n'):
+              raise SystemExit('Changelog version mismatch')
+          out = P('release'); out.mkdir()
+          formats = {'linux': ['.deb','.rpm','.flatpak','.tar.gz','.AppImage'], 'macos': ['.dmg','.zip'], 'windows': ['.zip','-setup.exe']}
+          for platform, suffixes in formats.items():
+              for arch in ['x86_64','aarch64']:
+                  bundle = P('downloads') / f'Martyrdom-{platform}-{arch}'
+                  checks = dict(line.split('  ',1)[::-1] for line in (bundle / 'SHA256SUMS').read_text().splitlines())
+                  for suffix in suffixes:
+                      name = f'Martyrdom-{version}-{platform}-{arch}{suffix}'
+                      path = bundle / name
+                      with path.open('rb') as f:
+                          if not path.stat().st_size or hashlib.file_digest(f, 'sha256').hexdigest() != checks[name]:
+                              raise SystemExit(f'Invalid package: {name}')
+                      (out / name).hardlink_to(path)
+          with open(os.environ['GITHUB_ENV'], 'a') as env:
+              print(f'VERSION={version}', file=env)
+          PY
+          python apps/desktop/scripts/write_checksums.py release
+      - name: Stage, verify and publish the release
+        run: |
+          set -euo pipefail
+          tag="v$VERSION"
+          gh release create "$tag" --draft --target "$GITHUB_SHA" --title "Martyrdom $VERSION" --notes-file CHANGELOG.md release/*
+          id=$(gh release view "$tag" --json databaseId --jq .databaseId)
+          gh api "repos/$GITHUB_REPOSITORY/releases/$id" > assets.json
+          python - <<'PY'
+          import json, pathlib, hashlib
+          paths = list(pathlib.Path('release').iterdir())
+          assets = {a['name']: a for a in json.load(open('assets.json'))['assets']}
+          if len(assets) != len(paths):
+              raise SystemExit('Incomplete release')
+          for path in paths:
+              a = assets[path.name]
+              with path.open('rb') as f:
+                  if a['state'] != 'uploaded' or a['size'] != path.stat().st_size or a['digest'] != 'sha256:' + hashlib.file_digest(f, 'sha256').hexdigest():
+                      raise SystemExit(f'Bad upload: {path.name}')
+          PY
+          gh release edit "$tag" --draft=false --latest

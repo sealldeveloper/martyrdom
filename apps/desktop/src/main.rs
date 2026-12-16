@@ -106,8 +106,11 @@ use zeroize::Zeroize;
 mod biography;
 mod coverage;
 mod gallery;
+mod sessions;
+mod evidence_links;
 mod lab;
 mod snapshots;
+mod analysis_picker;
 mod technique_selection;
 type Result<T> = std::result::Result<T, String>;
 
@@ -1221,6 +1224,8 @@ enum Command {
     Lab(lab::Request),
     Snapshots(snapshots::Request),
     Biography(biography::Request),
+    Links(evidence_links::Request),
+    Sessions(sessions::Request),
     Gallery(gallery::Request),
     ListCases,
     PrepareUpdate(u64),
@@ -1337,6 +1342,8 @@ enum Event {
     Lab(lab::Request, Result<lab::Report>),
     Snapshots(snapshots::Request, Result<Vec<snapshots::Difference>>),
     Biography(biography::Request, Result<biography::History>),
+    Links(evidence_links::Request, Result<evidence_links::Report>),
+    Sessions(sessions::Request, Result<sessions::Report>),
     Gallery(gallery::Request, Result<gallery::Item>),
     Ready {
         image_tools: String,
@@ -1960,6 +1967,14 @@ fn run_core(
         .spawn(move || {
             for request in analysis_rx {
                 let result = match request {
+                    Command::Links(r) => {
+                        let result = evidence_links::run(&analysis_core, &r);
+                        Event::Links(r, result)
+                    }
+                    Command::Sessions(r) => {
+                        let result = sessions::run(&analysis_core, &r);
+                        Event::Sessions(r, result)
+                    }
                     Command::Gallery(r) => {
                         let result = gallery::run(&analysis_core, max_content_bytes, &r);
                         Event::Gallery(r, result)
@@ -2430,7 +2445,7 @@ fn run_core(
                 };
                 Event::Favicon(ticket, favicon_view::load(&core, &request))
             }
-            request @ (Command::Gallery(_)
+            request @ (Command::Links(_) | Command::Sessions(_) | Command::Gallery(_)
             | Command::Biography(_)
             | Command::Snapshots(_)
             | Command::Lab(_)) => {
@@ -2445,6 +2460,8 @@ fn run_core(
                     }
                 };
                 match request {
+                    Command::Links(r) => Event::Links(r, Err(message.into())),
+                    Command::Sessions(r) => Event::Sessions(r, Err(message.into())),
                     Command::Gallery(r) => Event::Gallery(r, Err(message.into())),
                     Command::Biography(r) => Event::Biography(r, Err(message.into())),
                     Command::Snapshots(r) => Event::Snapshots(r, Err(message.into())),
@@ -2668,6 +2685,8 @@ struct Desktop {
     coverage: coverage::Dashboard,
     snapshots: snapshots::Window,
     biography: biography::Window,
+    links: evidence_links::Workspace,
+    sessions: sessions::Workspace,
     gallery: gallery::Gallery,
     case_list: CaseListState,
     navigation: navigation::Navigation,
@@ -2832,6 +2851,7 @@ struct Desktop {
     new_source: bool,
     analysis_open: bool,
     analysis_source: Option<String>,
+    analysis_picker: analysis_picker::Picker,
     analysis_custom: bool,
     analysis_selection: Vec<String>,
     analysis_decrypt_logins: bool,
@@ -2842,6 +2862,8 @@ struct Desktop {
     analysis_chromium_keyring_password: String,
     analysis_chromium_key: String,
     analysis_decrypt_electron: bool,
+    analysis_decrypt_zoom: bool,
+    analysis_zoom_passphrase: String,
     analysis_electron_platform: String,
     analysis_electron_password: String,
     analysis_electron_keyring_password: String,
@@ -3007,6 +3029,8 @@ impl Desktop {
             coverage: coverage::Dashboard::default(),
             snapshots: snapshots::Window::default(),
             biography: biography::Window::default(),
+            links: evidence_links::Workspace::default(),
+            sessions: sessions::Workspace::default(),
             gallery: gallery::Gallery::default(),
             files: vec![],
             file_total: 0,
@@ -3094,6 +3118,7 @@ impl Desktop {
             new_source: false,
             analysis_open: false,
             analysis_source: None,
+            analysis_picker: Default::default(),
             analysis_custom: false,
             analysis_selection: Vec::new(),
             analysis_decrypt_logins: false,
@@ -3104,6 +3129,8 @@ impl Desktop {
             analysis_chromium_keyring_password: String::new(),
             analysis_chromium_key: String::new(),
             analysis_decrypt_electron: false,
+            analysis_decrypt_zoom: false,
+            analysis_zoom_passphrase: String::new(),
             analysis_electron_platform: "auto".into(),
             analysis_electron_password: String::new(),
             analysis_electron_keyring_password: String::new(),
@@ -3275,6 +3302,7 @@ impl Desktop {
         self.analysis_chromium_key.zeroize();
         self.analysis_chromium_platform.zeroize();
         self.analysis_chromium_platform.push_str("auto");
+        self.analysis_zoom_passphrase.zeroize();
         self.analysis_electron_password.zeroize();
         self.analysis_electron_keyring_password.zeroize();
         self.analysis_electron_key.zeroize();
@@ -5807,6 +5835,8 @@ impl Desktop {
                 Event::Lab(request, result) => self.lab.receive(request, result),
                 Event::Snapshots(request, result) => self.snapshots.receive(request, result),
                 Event::Biography(request, result) => self.biography.receive(request, result),
+                Event::Links(request, result) => self.links.receive(request, result),
+                Event::Sessions(request, result) => self.sessions.receive(request, result),
                 Event::Gallery(request, result) => self.gallery.receive(request, result),
                 Event::Preview { request, result }
                     if current_preview(
@@ -6056,6 +6086,16 @@ impl Desktop {
             .clicked()
         {
             self.mcp.open = true;
+            ui.close();
+        }
+        for (title, mode) in [("Browser downloads", evidence_links::Mode::Downloads), ("Cross-device correlation", evidence_links::Mode::Devices)] {
+            if ui.add_enabled(has_case, egui::Button::new(title)).clicked() {
+                self.links.mode = Some(mode);
+                ui.close();
+            }
+        }
+        if ui.add_enabled(has_case, egui::Button::new("Activity sessions")).clicked() {
+            self.sessions.open = true;
             ui.close();
         }
         if ui
@@ -7273,11 +7313,13 @@ impl Desktop {
                             {
                                 ui.close();
                                 self.analysis_source = Some(id.clone());
+                                self.analysis_picker = Default::default();
                                 self.analysis_selection.clear();
                                 self.analysis_custom = false;
                                 self.analysis_decrypt_logins = false;
                                 self.analysis_decrypt_chromium = false;
                                 self.analysis_decrypt_electron = false;
+                                self.analysis_decrypt_zoom = false;
                                 self.clear_analysis_secrets();
                                 #[cfg(debug_assertions)]
                                 if std::env::var_os("MARTYRDOM_GUI_UAT_RECOVERY_CONTROLS")
@@ -10724,48 +10766,34 @@ impl Desktop {
         let modal = egui::Modal::new(egui::Id::unique("run-analysis-modal"))
             .frame(egui::Frame::window(&ctx.global_style()).fill(theme::SUBTLE).inner_margin(15))
             .show(ctx, |ui| {
-                ui.set_width((ctx.content_rect().width() - 66.).min(648.));
-                ui.heading("Run analysis");
+                let reviewing = self.analysis_picker.reviewing;
+                let expanded = self.analysis_picker.expanded && !reviewing;
+                ui.set_width((ctx.content_rect().width() - 66.).min(if expanded { 1060. } else { 648. }));
+                ui.heading("Start analysis");
                 let name = if source.name.trim().is_empty() { &source.path } else { &source.name };
                 ui.add(egui::Label::new(format!("Source: {}", name.replace(['\n', '\r'], " "))).truncate()).on_hover_text(name.as_str());
                 ui.separator();
-                let (technique_ids, selected_count, secrets_ok, chromium_selected, electron_selected, aes_selected, dpapi_selected, wifi_recovery_selected, credential_recovery_selected, keepass_selected, keychain_selected, android_backup_selected, ios_backup_selected, efs_selected) = egui::ScrollArea::vertical()
-                    .id_salt(("analysis-form", &source.id))
+                let (technique_ids, selected_count, secrets_ok, chromium_selected, electron_selected, zoom_selected, aes_selected, dpapi_selected, wifi_recovery_selected, credential_recovery_selected, keepass_selected, keychain_selected, android_backup_selected, ios_backup_selected, efs_selected) = egui::ScrollArea::vertical()
+                    .id_salt(("analysis-form", &source.id, expanded, reviewing))
                     .max_height((ctx.content_rect().height() - 170.).clamp(100., 580.))
                     .auto_shrink([false, true]).show(ui, |ui| {
-                ui.label("The indexed source stays read-only. Plans, progress and results stay in this case.");
-                if source.kind == "memory-dump" { self.memory_options.ui(ui); }
-                let coverage = self.latest_techniques.as_deref().map(|jobs| coverage::SourceCoverage::new(&source, &self.techniques, jobs));
-                if let Some(c) = &coverage {
-                    ui.label(c.caption());
-                } else { ui.weak("Source coverage unavailable. Refresh the case before selecting missing techniques."); }
-                ui.horizontal_wrapped(|ui| {
-                    technique_selection::presets(ui, &self.techniques, &source.kind,
-                        &mut self.analysis_custom, &mut self.analysis_selection);
-                    if ui.add_enabled(coverage.as_ref().is_some_and(|c| !c.missing.is_empty()), egui::Button::new("Missing techniques"))
-                        .on_hover_text("Select never run, cancelled, failed or outdated techniques. Skipped and active techniques are excluded.").clicked()
-                        && let Some(c) = &coverage {
-                        self.analysis_custom = true;
-                        self.analysis_selection = c.missing.iter().copied().map(str::to_owned).collect();
-                    }
-                });
-                ui.small("Missing includes failed, cancelled and not yet run for the current version. Review the selection before starting.");
-                let custom = ui.checkbox(&mut self.analysis_custom, "Choose techniques explicitly");
-                if custom.gained_focus() { custom.scroll_to_me(None); }
-                if custom.changed() && self.analysis_custom && self.analysis_selection.is_empty() {
-                    self.analysis_selection = compatible.iter().filter(|item| item.4).map(|item| item.0.clone()).collect();
+                ui.weak("The source stays read-only. Plans, progress and results stay in this case.");
+                let (custom, panel) = self.analysis_picker.show(ui, &source, &self.techniques,
+                    self.latest_techniques.as_deref(), &mut self.analysis_selection);
+                self.analysis_custom = custom;
+                let focused = panel.map(|_| self.analysis_picker.focus.clone()).unwrap_or_default();
+                let focus = focused.as_str();
+                // Validation and deselection cleanup must also run with the editor closed.
+                let rect = panel.unwrap_or_else(|| egui::Rect::from_min_size(ui.cursor().min, egui::vec2(400., 1.)));
+                let mut editor = ui.new_child(egui::UiBuilder::new().max_rect(rect).id_salt(("module", focus)));
+                editor.set_clip_rect(editor.clip_rect().intersect(rect));
+                if panel.is_none() { editor.set_invisible(); }
+                egui::ScrollArea::vertical().id_salt("module-options").auto_shrink([false, false]).show(&mut editor, |ui| {
+                if panel.is_some() {
+                    self.analysis_picker.details(ui, &self.techniques, &source, self.latest_techniques.as_deref(), &mut self.analysis_selection);
                 }
-                if self.analysis_custom {
-                    ui.weak(format!("{} compatible techniques", compatible.len()));
-                    technique_selection::review(ui, &self.techniques, &source.kind, &mut self.analysis_selection);
-                    egui::ScrollArea::vertical().id_salt("analysis-techniques")
-                        .max_height((ctx.content_rect().height() - 420.).clamp(86., 260.))
-                        .auto_shrink([false, true]).show(ui, |ui| {
-                        technique_categories(ui, &source.id, &compatible, &mut self.analysis_selection);
-                    });
-                } else {
-                    ui.weak("Uses the default techniques for this source type.");
-                }
+                use analysis_picker::module::*;
+                if focus == MEMORY && source.kind == "memory-dump" { self.memory_options.ui(ui); }
                 let technique_ids = self.analysis_custom.then(|| technique_selection::runnable(
                     &self.techniques, &source.kind, &self.analysis_selection));
                 let selected_count = technique_ids.as_ref().map_or_else(
@@ -10775,6 +10803,8 @@ impl Desktop {
                 let chromium_selected = compatible.iter().any(|item| item.0 == "org.martyrdom.browser.chromium"
                     && if self.analysis_custom { self.analysis_selection.contains(&item.0) } else { item.4 });
                 let electron_selected = compatible.iter().any(|item| item.0 == "org.martyrdom.chat.electron-secrets"
+                    && if self.analysis_custom { self.analysis_selection.contains(&item.0) } else { item.4 });
+                let zoom_selected = compatible.iter().any(|item| item.0 == "org.martyrdom.chat.zoom-native-db"
                     && if self.analysis_custom { self.analysis_selection.contains(&item.0) } else { item.4 });
                 let aes_selected = compatible.iter().any(|item| item.0 == "org.martyrdom.crypto.aes-recovery"
                     && if self.analysis_custom { self.analysis_selection.contains(&item.0) } else { item.4 });
@@ -10800,9 +10830,9 @@ impl Desktop {
                     self.analysis_chromium_use_recovered_keychain_secret = false;
                     self.analysis_electron_use_recovered_keychain_secret = false;
                 }
-                if chromium_selected || electron_selected {
+                if (chromium_selected && focus == CHROMIUM) || (electron_selected && focus == ELECTRON) {
                     ui.separator();
-                    ui.horizontal(|ui| {
+                    ui.horizontal_wrapped(|ui| {
                         ui.label("Recovered macOS Safe Storage references");
                         if ui
                             .add_enabled(
@@ -10826,7 +10856,7 @@ impl Desktop {
                         ui.small("Choose a service/account reference below. Only the artifact ID is retained; the API resolves the classified field directly into transient worker memory.");
                     }
                 }
-                if windows_account_secrets_selected {
+                if windows_account_secrets_selected && focus == ACCOUNTS {
                     ui.separator();
                     ui.colored_label(
                         Color32::LIGHT_RED,
@@ -10834,7 +10864,7 @@ impl Desktop {
                     );
                     ui.small("Account-scoped values are associated by canonical SID. Machine-wide or identity-ambiguous values are kept separate rather than guessed onto an interactive user.");
                 }
-                if aes_selected {
+                if aes_selected && focus == AES {
                     ui.separator();
                     ui.colored_label(Color32::LIGHT_RED, "AES recovery publishes decrypted plaintext as restricted derived case content.");
                     ui.small("AES key and IV are not required to start analysis. Leave both blank to let this technique report a configuration failure for encrypted inputs.");
@@ -10861,9 +10891,32 @@ impl Desktop {
                             egui::TextEdit::store_state(ui.ctx(), iv_id, state);
                         }
                     });
-                } else {
+                } else if !aes_selected {
                     self.analysis_aes_key.zeroize();
                     self.analysis_aes_iv.zeroize();
+                }
+                if zoom_selected && focus == ZOOM {
+                    ui.separator();
+                    if ui.checkbox(&mut self.analysis_decrypt_zoom, "Recover Zoom Windows native databases (experimental)").changed()
+                        && !self.analysis_decrypt_zoom {
+                        self.analysis_zoom_passphrase.zeroize();
+                    }
+                    ui.small("Only zoomus.enc.db and zoommeeting.enc.db are eligible. Requires matching Zoom.us.ini and the version-specific CrewCrow 4000-iteration/1024-byte-page SQLCipher profile. Native *.encks.db and macOS are unsupported. Verified plaintext becomes restricted case evidence.");
+                    ui.small("For offline Windows DPAPI recovery, provide either the login password or one already-derived 20-byte prekey. NT hashes and DPAPI_SYSTEM values are not supported by this Zoom technique.");
+                    if self.analysis_decrypt_zoom {
+                        ui.label("Recovered Zoom database passphrase (44 Base64 ASCII characters; alternative to Windows DPAPI recovery)");
+                        let password_id = ui.make_persistent_id("zoom-native-analysis-passphrase");
+                        ui.add(egui::TextEdit::singleline(&mut self.analysis_zoom_passphrase)
+                            .id(password_id).password(true).desired_width(420.0)
+                            .hint_text("Exact Base64 ASCII plaintext unwrapped from win_osencrypt_key"));
+                        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), password_id) {
+                            state.clear_undoer();
+                            egui::TextEdit::store_state(ui.ctx(), password_id, state);
+                        }
+                    }
+                } else if !zoom_selected {
+                    self.analysis_decrypt_zoom = false;
+                    self.analysis_zoom_passphrase.zeroize();
                 }
                 let chromium_dpapi_target = chromium_selected
                     && self.analysis_decrypt_chromium
@@ -10871,9 +10924,13 @@ impl Desktop {
                 let electron_dpapi_target = electron_selected
                     && self.analysis_decrypt_electron
                     && matches!(self.analysis_electron_platform.as_str(), "auto" | "windows");
-                if dpapi_selected || wifi_recovery_selected || credential_recovery_selected
-                    || chromium_dpapi_target || electron_dpapi_target
-                {
+                let zoom_dpapi_target = zoom_selected && self.analysis_decrypt_zoom
+                    && self.analysis_zoom_passphrase.is_empty();
+                let shared_targets = [(DPAPI, dpapi_selected), (WIFI, wifi_recovery_selected),
+                    (CREDENTIALS, credential_recovery_selected), (CHROMIUM, chromium_dpapi_target),
+                    (ELECTRON, electron_dpapi_target), (ZOOM, zoom_dpapi_target)];
+                let show_shared = shared_targets.contains(&(focus, true));
+                if show_shared {
                     ui.separator();
                     ui.colored_label(Color32::LIGHT_RED, "DPAPI-backed recovery is an explicit offline credential-recovery action.");
                     ui.small("Recovery values are optional for starting analysis. Wi-Fi recovery can derive LocalSystem keys from a uniquely matched SYSTEM/SECURITY hive pair in the same image; otherwise a missing unlock value cannot decrypt. Successful recovery persists restricted evidence; raw master keys are never persisted or displayed.");
@@ -10893,14 +10950,14 @@ impl Desktop {
                             egui::TextEdit::store_state(ui.ctx(), text_id, state);
                         }
                     }
-                } else {
+                } else if !shared_targets.iter().any(|&(_, active)| active) {
                     self.analysis_dpapi_password.zeroize();
                     self.analysis_dpapi_nt_hash.zeroize();
                     self.analysis_dpapi_prekey.zeroize();
                     self.analysis_dpapi_system_machine_key.zeroize();
                     self.analysis_dpapi_system_user_key.zeroize();
                 }
-                if keepass_selected {
+                if keepass_selected && focus == KEEPASS {
                     ui.separator();
                     ui.colored_label(Color32::LIGHT_RED, "KeePass recovery persists recovered entry secrets as restricted case evidence.");
                     ui.small("Runs only on eligible KeePass files in the selected source. No password is required to start; encrypted files without a password or matching keyfile report MISSING_CREDENTIAL. An optional password is ephemeral and never saved.");
@@ -10912,10 +10969,10 @@ impl Desktop {
                         state.clear_undoer();
                         egui::TextEdit::store_state(ui.ctx(), password_id, state);
                     }
-                } else {
+                } else if !keepass_selected {
                     self.analysis_keepass_password.zeroize();
                 }
-                if keychain_selected {
+                if keychain_selected && focus == KEYCHAIN {
                     ui.separator();
                     ui.colored_label(Color32::LIGHT_RED, "macOS Keychain recovery persists recovered passwords as highly sensitive case evidence.");
                     ui.small("Supply at most one ephemeral legacy-keychain unlock value. If both are blank, a legacy keychain reports KEYCHAIN_LOCKED; modern Data Protection keychains remain metadata-only.");
@@ -10935,11 +10992,11 @@ impl Desktop {
                         state.clear_undoer();
                         egui::TextEdit::store_state(ui.ctx(), key_id, state);
                     }
-                } else {
+                } else if !keychain_selected {
                     self.analysis_keychain_password.zeroize();
                     self.analysis_keychain_master_key.zeroize();
                 }
-                if android_backup_selected {
+                if android_backup_selected && focus == ANDROID {
                     ui.separator();
                     ui.colored_label(Color32::LIGHT_RED, "Android ADB backup recovery publishes a restricted derived TAR for downstream analysis.");
                     ui.small("The password is optional for unencrypted backups and ephemeral when supplied.");
@@ -10951,10 +11008,10 @@ impl Desktop {
                         state.clear_undoer();
                         egui::TextEdit::store_state(ui.ctx(), password_id, state);
                     }
-                } else {
+                } else if !android_backup_selected {
                     self.analysis_android_backup_password.zeroize();
                 }
-                if ios_backup_selected {
+                if ios_backup_selected && focus == IOS {
                     ui.separator();
                     ui.colored_label(Color32::LIGHT_RED, "Encrypted iTunes/Finder backup recovery publishes a restricted logical TAR for downstream iLEAPP analysis.");
                     ui.small("The backup password is optional for starting the run, ephemeral, and never stored in the case. An encrypted backup cannot decrypt without it. The input must be a backup-directory ZIP with a .iosbackup.zip or .itunes-backup.zip suffix.");
@@ -10966,10 +11023,10 @@ impl Desktop {
                         state.clear_undoer();
                         egui::TextEdit::store_state(ui.ctx(), password_id, state);
                     }
-                } else {
+                } else if !ios_backup_selected {
                     self.analysis_ios_backup_password.zeroize();
                 }
-                if efs_selected {
+                if efs_selected && focus == EFS {
                     ui.separator();
                     ui.colored_label(Color32::LIGHT_RED, "Windows EFS recovery publishes decrypted plaintext as restricted derived case content.");
                     ui.small("Optionally supply an authorized unencrypted PKCS#8 PEM private key. Without it, this recovery technique cannot decrypt. A supplied key exists only for this run and is never saved in the plan.");
@@ -10981,10 +11038,10 @@ impl Desktop {
                         state.clear_undoer();
                         egui::TextEdit::store_state(ui.ctx(), key_id, state);
                     }
-                } else {
+                } else if !efs_selected {
                     self.analysis_efs_private_key_pem.zeroize();
                 }
-                if firefox_selected {
+                if firefox_selected && focus == FIREFOX {
                     ui.separator();
                     if ui.checkbox(&mut self.analysis_decrypt_logins, "Recover and persist Firefox saved-login values").changed()
                         && !self.analysis_decrypt_logins { self.analysis_password.zeroize(); }
@@ -11002,10 +11059,10 @@ impl Desktop {
                             egui::TextEdit::store_state(ui.ctx(), password_id, state);
                         }
                     }
-                } else {
+                } else if !firefox_selected {
                     self.analysis_password.zeroize();
                 }
-                if chromium_selected {
+                if chromium_selected && focus == CHROMIUM {
                     ui.separator();
                     if ui.checkbox(&mut self.analysis_decrypt_chromium, "Recover and persist Chromium protected values").changed()
                         && !self.analysis_decrypt_chromium {
@@ -11136,7 +11193,7 @@ impl Desktop {
                         }
                         }
                     }
-                } else {
+                } else if !chromium_selected {
                     self.analysis_chromium_use_recovered_keychain_secret = false;
                     self.analysis_chromium_secret_reference = None;
                     self.analysis_chromium_password.zeroize();
@@ -11145,7 +11202,7 @@ impl Desktop {
                     self.analysis_chromium_platform.zeroize();
                     self.analysis_chromium_platform.push_str("auto");
                 }
-                if electron_selected {
+                if electron_selected && focus == ELECTRON {
                     ui.separator();
                     if ui.checkbox(&mut self.analysis_decrypt_electron, "Recover and persist Chromium-compatible Electron chat secrets").changed()
                         && !self.analysis_decrypt_electron {
@@ -11273,7 +11330,7 @@ impl Desktop {
                         }
                         }
                     }
-                } else {
+                } else if !electron_selected {
                     self.analysis_electron_use_recovered_keychain_secret = false;
                     self.analysis_electron_secret_reference = None;
                     self.analysis_decrypt_electron = false;
@@ -11329,6 +11386,16 @@ impl Desktop {
                 let electron_linux_secrets_exclusive = self.analysis_electron_password.is_empty()
                     || self.analysis_electron_keyring_password.is_empty();
                 let electron_key_ok = analysis_master_key_valid(&self.analysis_electron_key);
+                let zoom_passphrase_ok = self.analysis_zoom_passphrase.is_empty()
+                    || self.analysis_zoom_passphrase.len() == 44
+                        && self.analysis_zoom_passphrase.ends_with('=')
+                        && self.analysis_zoom_passphrase.as_bytes()[..43].iter().all(|byte|
+                            byte.is_ascii_alphanumeric() || matches!(byte, b'+' | b'/'));
+                let zoom_dpapi_material_count = usize::from(!self.analysis_dpapi_password.is_empty())
+                    + usize::from(!self.analysis_dpapi_prekey.is_empty());
+                let zoom_material_ok = !zoom_selected || !self.analysis_decrypt_zoom
+                    || zoom_passphrase_ok && (!self.analysis_zoom_passphrase.is_empty()
+                        || zoom_dpapi_material_count == 1);
                 let electron_reference_ok = self.analysis_electron_secret_reference.as_ref().is_none_or(|id| {
                     !self.analysis_electron_use_recovered_keychain_secret
                         && self.analysis_electron_platform == "macos"
@@ -11400,52 +11467,73 @@ impl Desktop {
                 let ios_password_ok = analysis_secret_text_valid(&self.analysis_ios_backup_password);
                 let efs_private_key_ok = self.analysis_efs_private_key_pem.len() <= 65_536
                     && !self.analysis_efs_private_key_pem.contains('\0');
-                if !firefox_ok { ui.colored_label(Color32::LIGHT_RED, "Firefox password must be at most 1024 bytes with no NUL characters."); }
+                let pending = &mut self.analysis_picker.pending;
+                pending.clear();
+                let mut check = |id: &'static str, valid: bool| {
+                    if !valid && !pending.contains(&id) { pending.push(id); }
+                };
+                check(FIREFOX, firefox_ok);
+                check(CHROMIUM, chromium_password_ok && chromium_keyring_password_ok && chromium_linux_secrets_exclusive
+                    && chromium_key_ok && chromium_reference_ok && chromium_same_run_ok && chromium_dpapi_exclusive);
+                check(ELECTRON, electron_password_ok && electron_keyring_password_ok && electron_linux_secrets_exclusive
+                    && electron_key_ok && electron_reference_ok && electron_same_run_ok && electron_dpapi_exclusive);
+                check(ZOOM, zoom_passphrase_ok && zoom_material_ok);
+                check(AES, aes_key_ok && aes_iv_ok && aes_pair_ok);
+                for (id, active) in shared_targets {
+                    if active {
+                        check(id, dpapi_password_ok && dpapi_nt_hash_ok && dpapi_prekey_ok && dpapi_machine_ok
+                            && dpapi_user_ok);
+                    }
+                }
+                check(KEEPASS, keepass_password_ok);
+                check(KEYCHAIN, keychain_password_ok && keychain_key_ok && keychain_at_most_one);
+                check(ANDROID, android_password_ok);
+                check(IOS, ios_password_ok);
+                check(EFS, efs_private_key_ok);
+                check(MEMORY, self.memory_options.config(&source.kind, &technique_ids).is_none() || self.memory_options.valid());
+                if focus == FIREFOX && !firefox_ok { ui.colored_label(Color32::LIGHT_RED, "Firefox password must be at most 1024 bytes with no NUL characters."); }
+                if focus == CHROMIUM {
                 if !chromium_password_ok { ui.colored_label(Color32::LIGHT_RED, "Chromium Safe Storage secret must be at most 1024 bytes with no NUL characters."); }
                 if !chromium_keyring_password_ok { ui.colored_label(Color32::LIGHT_RED, "Chromium GNOME keyring password must be at most 1024 bytes with no NUL characters."); }
                 if !chromium_linux_secrets_exclusive { ui.colored_label(Color32::LIGHT_RED, "Supply either the Chromium Safe Storage secret or the GNOME keyring password, not both."); }
                 if !chromium_key_ok { ui.colored_label(Color32::LIGHT_RED, "Chromium profile key must be exactly 64 hexadecimal characters."); }
                 if !chromium_reference_ok { ui.colored_label(Color32::LIGHT_RED, "The selected Chromium Keychain reference is stale or conflicts with manual secret input; refresh and select it again."); }
                 if !chromium_same_run_ok { ui.colored_label(Color32::LIGHT_RED, "Chromium same-run Keychain handoff requires exactly one Keychain password or master key, macOS platform, protected-value recovery, and no other Chromium secret source."); }
+                }
+                if focus == ELECTRON {
                 if !electron_password_ok { ui.colored_label(Color32::LIGHT_RED, "Electron Safe Storage secret must be at most 1024 bytes with no NUL characters."); }
                 if !electron_keyring_password_ok { ui.colored_label(Color32::LIGHT_RED, "Electron GNOME keyring password must be at most 1024 bytes with no NUL characters."); }
                 if !electron_linux_secrets_exclusive { ui.colored_label(Color32::LIGHT_RED, "Supply either the Electron Safe Storage secret or the GNOME keyring password, not both."); }
                 if !electron_key_ok { ui.colored_label(Color32::LIGHT_RED, "Electron profile key must be exactly 64 hexadecimal characters."); }
                 if !electron_reference_ok { ui.colored_label(Color32::LIGHT_RED, "The selected Electron Keychain reference is stale or conflicts with manual secret input; refresh and select it again."); }
                 if !electron_same_run_ok { ui.colored_label(Color32::LIGHT_RED, "Electron same-run Keychain handoff requires exactly one Keychain password or master key, macOS platform, protected-value recovery, and no other Electron secret source."); }
-                if !aes_key_ok { ui.colored_label(Color32::LIGHT_RED, "AES key must be exactly 32, 48, or 64 hexadecimal characters when supplied."); }
-                if !aes_iv_ok { ui.colored_label(Color32::LIGHT_RED, "AES-CBC IV must be exactly 32 hexadecimal characters when supplied."); }
-                if !aes_pair_ok { ui.colored_label(Color32::LIGHT_RED, "Supply both AES key and IV, or leave both blank."); }
+                }
+                if focus == ZOOM && !zoom_passphrase_ok { ui.colored_label(Color32::LIGHT_RED, "Zoom database passphrase must be Base64 ASCII, at most 128 bytes."); }
+                if focus == ZOOM && !zoom_material_ok { ui.colored_label(Color32::LIGHT_RED, "Zoom recovery requires a recovered passphrase, or exactly one Windows login password or DPAPI prekey."); }
+                if focus == AES && !aes_key_ok { ui.colored_label(Color32::LIGHT_RED, "AES key must be exactly 32, 48, or 64 hexadecimal characters."); }
+                if focus == AES && !aes_iv_ok { ui.colored_label(Color32::LIGHT_RED, "AES-CBC IV must be exactly 32 hexadecimal characters."); }
+                if show_shared {
                 if !dpapi_password_ok { ui.colored_label(Color32::LIGHT_RED, "DPAPI password must be at most 1024 bytes with no NUL characters."); }
                 if !dpapi_nt_hash_ok { ui.colored_label(Color32::LIGHT_RED, "DPAPI NT hash must be exactly 32 hexadecimal characters."); }
                 if !dpapi_prekey_ok || !dpapi_machine_ok || !dpapi_user_ok { ui.colored_label(Color32::LIGHT_RED, "DPAPI prekeys and DPAPI_SYSTEM keys must be exactly 40 hexadecimal characters."); }
-                if !chromium_dpapi_exclusive { ui.colored_label(Color32::LIGHT_RED, "Chromium DPAPI values require platform Auto or Windows and cannot be combined with profile-key, Safe Storage, keyring, or Keychain handoff material."); }
-                if !electron_dpapi_exclusive { ui.colored_label(Color32::LIGHT_RED, "Electron DPAPI values require platform Auto or Windows and cannot be combined with profile-key, Safe Storage, keyring, or Keychain handoff material."); }
-                if !keepass_password_ok { ui.colored_label(Color32::LIGHT_RED, "KeePass password must be at most 1024 bytes with no NUL characters."); }
-                if !keychain_password_ok { ui.colored_label(Color32::LIGHT_RED, "Keychain password must be at most 1024 bytes with no NUL characters."); }
-                if !keychain_key_ok { ui.colored_label(Color32::LIGHT_RED, "Keychain master key must be exactly 48 hexadecimal characters."); }
-                if !keychain_at_most_one { ui.colored_label(Color32::LIGHT_RED, "Supply either a Keychain password or master key, not both."); }
-                if !android_password_ok { ui.colored_label(Color32::LIGHT_RED, "Android backup password must be at most 1024 bytes with no NUL characters."); }
-                if !ios_password_ok { ui.colored_label(Color32::LIGHT_RED, "iTunes/Finder backup password must be at most 1024 bytes with no NUL characters when supplied."); }
-                if !efs_private_key_ok { ui.colored_label(Color32::LIGHT_RED, "EFS private key must be no larger than 64 KiB and contain no NUL characters."); }
+                }
+                if focus == AES && !aes_pair_ok { ui.colored_label(Color32::LIGHT_RED, "Supply both AES key and IV, or leave both blank."); }
+                if focus == CHROMIUM && !chromium_dpapi_exclusive { ui.colored_label(Color32::LIGHT_RED, "Chromium DPAPI values require platform Auto or Windows and cannot be combined with profile-key, Safe Storage, keyring, or Keychain handoff material."); }
+                if focus == ELECTRON && !electron_dpapi_exclusive { ui.colored_label(Color32::LIGHT_RED, "Electron DPAPI values require platform Auto or Windows and cannot be combined with profile-key, Safe Storage, keyring, or Keychain handoff material."); }
+                if focus == KEEPASS && !keepass_password_ok { ui.colored_label(Color32::LIGHT_RED, "KeePass password must be at most 1024 bytes with no NUL characters."); }
+                if focus == KEYCHAIN && !keychain_password_ok { ui.colored_label(Color32::LIGHT_RED, "Keychain password must be at most 1024 bytes with no NUL characters."); }
+                if focus == KEYCHAIN && !keychain_key_ok { ui.colored_label(Color32::LIGHT_RED, "Keychain master key must be exactly 48 hexadecimal characters."); }
+                if focus == KEYCHAIN && !keychain_at_most_one { ui.colored_label(Color32::LIGHT_RED, "Supply either a Keychain password or master key, not both. Leave both empty for metadata-only inventory."); }
+                if focus == ANDROID && !android_password_ok { ui.colored_label(Color32::LIGHT_RED, "Android backup password must be at most 1024 bytes with no NUL characters."); }
+                if focus == IOS && !ios_password_ok { ui.colored_label(Color32::LIGHT_RED, "iTunes/Finder backup password must be at most 1024 bytes with no NUL characters."); }
+                if focus == EFS && !efs_private_key_ok { ui.colored_label(Color32::LIGHT_RED, "EFS private key must be no larger than 64 KiB and contain no NUL characters."); }
                 (
                     technique_ids,
                     selected_count,
-                    firefox_ok && chromium_password_ok && chromium_keyring_password_ok
-                        && chromium_linux_secrets_exclusive && chromium_key_ok
-                        && chromium_reference_ok && chromium_same_run_ok
-                        && electron_password_ok && electron_keyring_password_ok
-                        && electron_linux_secrets_exclusive && electron_key_ok
-                        && electron_reference_ok && electron_same_run_ok
-                        && aes_key_ok && aes_iv_ok && aes_pair_ok
-                        && dpapi_password_ok && dpapi_nt_hash_ok && dpapi_prekey_ok
-                        && dpapi_machine_ok && dpapi_user_ok
-                        && chromium_dpapi_exclusive && electron_dpapi_exclusive
-                        && keepass_password_ok && keychain_password_ok && keychain_key_ok
-                        && keychain_at_most_one && android_password_ok && ios_password_ok
-                        && efs_private_key_ok,
+                    pending.is_empty(),
                     chromium_selected,
                     electron_selected,
+                    zoom_selected,
                     aes_selected,
                     dpapi_selected,
                     wifi_recovery_selected,
@@ -11456,12 +11544,20 @@ impl Desktop {
                     ios_backup_selected,
                     efs_selected,
                 )
+                }).inner
                 }).inner;
                 ui.separator();
                 ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 28.), egui::Layout::right_to_left(Align::Center), |ui| {
                     let memory_config = self.memory_options.config(&source.kind, &technique_ids);
-                    if ui.add_enabled(selected_count > 0 && secrets_ok && !self.analysis_busy && (memory_config.is_none() || self.memory_options.valid()),
-                        egui::Button::new("Run analysis").fill(theme::PRIMARY)).clicked() {
+                    let needs_setup = self.analysis_picker.pending.len();
+                    let action = if reviewing && !secrets_ok { "Next required" } else { "Start analysis" };
+                    let can_continue = !reviewing || secrets_ok || !self.analysis_picker.pending.contains(&self.analysis_picker.focus.as_str());
+                    if ui.add_enabled(selected_count > 0 && !self.analysis_busy && can_continue,
+                        egui::Button::new(action).fill(theme::PRIMARY)).clicked() {
+                        if !secrets_ok {
+                            self.analysis_picker.configure_next();
+                            return;
+                        }
                         if let Some(case_id) = self.active_id() {
                             let firefox_primary_password = (!self.analysis_password.is_empty())
                                 .then(|| EphemeralSecret::new(std::mem::take(&mut self.analysis_password)));
@@ -11515,6 +11611,14 @@ impl Desktop {
                                 });
                             }
                             let mut analysis_secrets = Vec::new();
+                            if zoom_selected && self.analysis_decrypt_zoom && !self.analysis_zoom_passphrase.is_empty() {
+                                analysis_secrets.push(AnalysisSecretInput {
+                                    technique_id: "org.martyrdom.chat.zoom-native-db".into(),
+                                    slot: "passphrase".into(),
+                                    kind: AnalysisSecretKind::Password,
+                                    value: EphemeralSecret::new(std::mem::take(&mut self.analysis_zoom_passphrase)),
+                                });
+                            }
                             if chromium_selected
                                 && self.analysis_decrypt_chromium
                                 && !self.analysis_chromium_keyring_password.is_empty()
@@ -11561,8 +11665,10 @@ impl Desktop {
                             let electron_dpapi_target = electron_selected
                                 && self.analysis_decrypt_electron
                                 && matches!(self.analysis_electron_platform.as_str(), "auto" | "windows");
+                            let zoom_dpapi_target = zoom_selected && self.analysis_decrypt_zoom
+                                && self.analysis_zoom_passphrase.is_empty();
                             if dpapi_selected || wifi_recovery_selected || credential_recovery_selected
-                                || chromium_dpapi_target || electron_dpapi_target
+                                || chromium_dpapi_target || electron_dpapi_target || zoom_dpapi_target
                             {
                                 for (slot, kind, value) in [
                                     ("password", AnalysisSecretKind::Password, &mut self.analysis_dpapi_password),
@@ -11600,6 +11706,14 @@ impl Desktop {
                                         if chromium_dpapi_target {
                                             analysis_secrets.push(AnalysisSecretInput {
                                                 technique_id: "org.martyrdom.browser.chromium".into(),
+                                                slot: slot.into(),
+                                                kind,
+                                                value: secret.clone(),
+                                            });
+                                        }
+                                        if zoom_dpapi_target && matches!(slot, "password" | "prekeyHex") {
+                                            analysis_secrets.push(AnalysisSecretInput {
+                                                technique_id: "org.martyrdom.chat.zoom-native-db".into(),
                                                 slot: slot.into(),
                                                 kind,
                                                 value: secret.clone(),
@@ -11696,6 +11810,7 @@ impl Desktop {
                                 electron_decrypt_secrets,
                                 electron_platform,
                                 electron_use_recovered_keychain_secret,
+                                zoom_decrypt: zoom_selected.then_some(self.analysis_decrypt_zoom),
                             };
                             self.analysis_busy = self.dispatch(Command::StartAnalysis {
                                 case_id, source_id: source.id.clone(), input, memory_config,
@@ -11707,6 +11822,9 @@ impl Desktop {
                     if selected_count == 0 {
                         ui.colored_label(ui.visuals().warn_fg_color, "Select at least one compatible technique.");
                     } else {
+                        if needs_setup > 0 {
+                            ui.colored_label(ui.visuals().warn_fg_color, format!("{needs_setup} require setup"));
+                        }
                         ui.label(format!("Will run: {selected_count}"));
                     }
                 });
@@ -12529,6 +12647,7 @@ impl eframe::App for Desktop {
             self.compact_explorer = false;
         } else if escape && let Some(layer) = ctx.top_layer_id() {
             for (title, open) in [
+                ("Activity sessions", &mut self.sessions.open),
                 ("Advanced media gallery", &mut self.gallery.open),
                 ("File biography & evidence graph", &mut self.biography.open),
                 ("Snapshot comparison", &mut self.snapshots.open),
@@ -12696,6 +12815,14 @@ impl eframe::App for Desktop {
         self.workspace(ui);
         self.remember_menu();
         self.sync_favicon_selection();
+        if let Some(r) = self.links.show(&ctx, self.active_case.as_deref().filter(|_| self.sources_verified && self.deletion_pending.is_none()), self.source_filter.as_deref(), &self.sources)
+            && !self.dispatch(Command::Links(r.clone())) {
+            self.links.receive(r, Err("Analysis worker unavailable".into()));
+        }
+        if let Some(r) = self.sessions.show(&ctx, self.active_case.as_deref().filter(|_| self.sources_verified && self.deletion_pending.is_none()), self.source_filter.as_deref(), &self.sources)
+            && !self.dispatch(Command::Sessions(r.clone())) {
+            self.sessions.receive(r, Err("Analysis worker unavailable".into()));
+        }
         if let Some(file) = self
             .gallery
             .show(&ctx, self.active_case.as_deref(), &self.sources)
@@ -15053,10 +15180,6 @@ pub fn start_desktop(build_version: &'static str) -> eframe::Result {
     }
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
-            .with_icon(
-                eframe::icon_data::from_png_bytes(include_bytes!("../assets/martyrdom-icon.png"))
-                    .expect("embedded Martyrdom icon must be a valid PNG"),
-            )
             .with_title("Martyrdom")
             .with_inner_size([1350.0, 850.0])
             .with_min_inner_size([800.0, 520.0]),

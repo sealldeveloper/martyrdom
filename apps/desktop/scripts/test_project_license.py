@@ -8,6 +8,25 @@ import xml.etree.ElementTree as ET
 
 ROOT = Path(__file__).resolve().parents[3]
 LICENSE = 'GPL-3.0-only'
+# These imported packages retain their original license; do not silently
+# relicense them when updating the GPL desktop's distribution metadata.
+APACHE_PACKAGES = frozenset('''
+crates/martyrdom-app-records crates/martyrdom-recovery
+techniques/ai-chat-history techniques/audio-transcription techniques/bluetooth-history
+techniques/cloud-google-drive techniques/cloud-onedrive techniques/docker-artifacts
+techniques/dropbox-artifacts techniques/git-history techniques/leveldb-recovery
+techniques/ntfs-logfile techniques/office-autorecovery techniques/pdf-revision-recovery
+techniques/perceptual-hashing techniques/remote-access-artifacts techniques/sqlite-recovery
+techniques/torrent-artifacts techniques/vscode-history techniques/whatsapp-artifacts
+techniques/windows-notifications techniques/windows-phone-link techniques/windows-print-history
+techniques/windows-shadow-copies techniques/windows-sticky-notes techniques/wsl-artifacts
+techniques/zoom-native-db
+'''.split())
+
+
+def expected_license(manifest):
+    package = manifest.parent.relative_to(ROOT).as_posix()
+    return 'Apache-2.0' if package in APACHE_PACKAGES else LICENSE
 
 
 class ProjectLicenseMetadataTests(unittest.TestCase):
@@ -17,14 +36,14 @@ class ProjectLicenseMetadataTests(unittest.TestCase):
         self.assertGreater(len(manifests), 100)
         for manifest in manifests:
             with self.subTest(manifest=str(manifest.relative_to(ROOT))):
-                self.assertEqual(tomllib.loads(manifest.read_text())['package']['license'], LICENSE)
+                self.assertEqual(tomllib.loads(manifest.read_text())['package']['license'], expected_license(manifest))
 
     def test_technique_metadata_preserves_external_adapter_licenses(self):
         manifests = list(ROOT.glob('techniques/*/technique.json'))
         self.assertGreater(len(manifests), 90)
         for manifest in manifests:
             with self.subTest(manifest=str(manifest.relative_to(ROOT))):
-                self.assertTrue(json.loads(manifest.read_text())['license'].startswith(LICENSE))
+                self.assertTrue(json.loads(manifest.read_text())['license'].startswith(expected_license(manifest)))
         for adapter in ('android-aleapp', 'ios-ileapp'):
             metadata = json.loads((ROOT / 'techniques' / adapter / 'technique.json').read_text())
             self.assertIn('MIT', metadata['license'])

@@ -1,0 +1,43 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.git.history",
+  "name": "Git History",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": [
+    "martyrdom-git-history"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "pathContainsAny": [
+        ".git/logs/",
+        ".git/refs/",
+        ".git/objects/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "pathSuffix": ".git/HEAD",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "pathSuffix": ".git/packed-refs",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    }
+  ],
+  "outputs": [
+    "git.ref",
+    "git.reflog",
+    "git.object"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 64
+  }
+}

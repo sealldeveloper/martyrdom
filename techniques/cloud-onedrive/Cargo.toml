@@ -1,0 +1,9 @@
+[package]
+name = "martyrdom-cloud-onedrive"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[dependencies]
+serde_json = "1"
+martyrdom-app-records = { path = "../../crates/martyrdom-app-records" }

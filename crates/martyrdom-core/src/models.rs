@@ -280,6 +280,10 @@ pub struct CreateAnalysisRun {
     /// selected Keychain technique completes in this same run.
     #[serde(default)]
     pub electron_use_recovered_keychain_secret: bool,
+    /// Opt in to offline Zoom native database decryption. Inventory remains
+    /// available without recovery; recovered plaintext is restricted evidence.
+    #[serde(default)]
+    pub zoom_decrypt: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -308,6 +312,8 @@ pub struct AnalysisPlanRecord {
     pub electron_decrypt_secrets: bool,
     #[serde(default = "default_secret_platform")]
     pub electron_platform: String,
+    #[serde(default)]
+    pub zoom_decrypt: bool,
     pub replayable: bool,
     pub replay_block_reason: Option<String>,
     pub created_at: String,
@@ -985,13 +991,15 @@ mod tests {
             "chromiumPlatform": "linux",
             "chromiumUseRecoveredKeychainSecret": true,
             "electronPlatform": "macos",
-            "electronUseRecoveredKeychainSecret": true
+            "electronUseRecoveredKeychainSecret": true,
+            "zoomDecrypt": true
         }))
         .unwrap();
         assert_eq!(analysis.chromium_platform.as_deref(), Some("linux"));
         assert_eq!(analysis.electron_platform.as_deref(), Some("macos"));
         assert!(analysis.chromium_use_recovered_keychain_secret);
         assert!(analysis.electron_use_recovered_keychain_secret);
+        assert_eq!(analysis.zoom_decrypt, Some(true));
         assert_eq!(
             analysis.analysis_secret_references[0].artifact_id,
             "keychain-item"
@@ -1022,6 +1030,10 @@ mod tests {
         assert_eq!(legacy_plan.chromium_platform, "auto");
         assert!(!legacy_plan.electron_decrypt_secrets);
         assert_eq!(legacy_plan.electron_platform, "auto");
+        assert!(!legacy_plan.zoom_decrypt);
+        let mut zoom_plan = legacy_plan;
+        zoom_plan.zoom_decrypt = true;
+        assert_eq!(serde_json::to_value(&zoom_plan).unwrap()["zoomDecrypt"], true);
     }
 
     #[test]

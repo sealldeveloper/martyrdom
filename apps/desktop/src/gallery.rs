@@ -156,6 +156,7 @@ pub struct Gallery {
     location: bool,
     center: (f64, f64),
     radius: f64,
+    similar: Option<(String, u64)>,
     grouped: bool,
     duplicates: bool,
     pending: usize,
@@ -163,6 +164,7 @@ pub struct Gallery {
 }
 impl Gallery {
     fn reset_filters(&mut self) {
+        self.similar = None;
         self.filter.clear();
         self.location = false;
         self.center = (0., 0.);
@@ -264,11 +266,16 @@ impl Gallery {
                     ui.weak("0 km shows all geotagged items");
                 });
             }
+            if let Some((name,_))=&self.similar {
+                ui.label(format!("Similar to {name} · up to 8 differing dHash bits"));
+                if ui.button("Show all images").clicked(){self.similar=None;}
+            }
             ui.weak("Sorted by modified time. Similarity is a visual hint, not a duplicate verdict.");
             ui.separator();
             let q=self.filter.to_lowercase();
             let mut groups:Vec<Vec<(usize,&str)>>=vec![];
             for (i,(v,_)) in self.items.iter().enumerate(){
+                if let Some((_,reference))=&self.similar && !v.fingerprint.is_some_and(|f|(f^reference).count_ones()<=8){continue;}
                 if self.location && !v.gps.iter().any(|&p|self.radius==0. || within_km(p,self.center,self.radius)) {continue;}
                 if !q.is_empty() && ![&v.file.path,&v.info,&v.text,&v.digest].iter().any(|x|x.to_lowercase().contains(&q)){continue;}
                 if (self.grouped || self.duplicates) && let Some((g,label))=groups.iter_mut().find_map(|g| {
@@ -313,6 +320,16 @@ impl Gallery {
                                 if !v.text.is_empty(){
                                     egui::CollapsingHeader::new("Extracted text & samples")
                                         .id_salt((&v.file.id, i)).show(ui,|ui|{ui.label(&v.text);});
+                                }
+                                if let Some(hash)=v.fingerprint {
+                                    if let Some((_,reference))=&self.similar {
+                                        ui.label(format!("dHash · {} of 64 bits match",64-(hash^reference).count_ones()));
+                                    }
+                                    if ui.button("Find similar images").clicked(){
+                                        self.similar=Some((v.file.name.clone(),hash));
+                                        self.grouped=false;
+                                        self.duplicates=false;
+                                    }
                                 }
                                 if ui.button("File biography").clicked(){history=Some(v.file.clone());}
                             });

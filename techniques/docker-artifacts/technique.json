@@ -1,0 +1,58 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.docker.artifacts",
+  "name": "Docker Artifacts",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": [
+    "martyrdom-docker-artifacts"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "config.v2.json",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "hostconfig.json",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "pathSuffix": "-json.log",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "pathContains": "imagedb/content/sha256/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "containers.json",
+      "pathContains": "containers/storage/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "images.json",
+      "pathContains": "containers/storage/",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    }
+  ],
+  "outputs": [
+    "docker.container",
+    "docker.mount",
+    "docker.image",
+    "docker.log",
+    "docker.layer"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 768,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 64
+  }
+}

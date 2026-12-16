@@ -640,9 +640,12 @@ fn validate_analysis_secrets(
     inputs: Vec<AnalysisSecretInput>,
     selected: &[crate::plugins::TechniqueDefinition],
 ) -> AppResult<BTreeMap<String, BTreeMap<String, EphemeralSecret>>> {
-    if inputs.len() > 32 {
+    // Five full DPAPI consumers can each require five scoped values, plus
+    // Zoom's single recovery factor and other recovery slots. Keep a hard bound
+    // and the strict per-slot validation below.
+    if inputs.len() > 48 {
         return Err(AppError::BadRequest(
-            "analysisSecrets accepts at most 32 entries".into(),
+            "analysisSecrets accepts at most 48 entries".into(),
         ));
     }
     let selected_ids = selected
@@ -684,7 +687,8 @@ fn validate_analysis_secrets(
                 ("linuxKeyringPassword", AnalysisSecretKind::Password, None)
             }
             ("org.martyrdom.browser.chromium", "password")
-            | ("org.martyrdom.chat.electron-secrets", "password") => {
+            | ("org.martyrdom.chat.electron-secrets", "password")
+            | ("org.martyrdom.chat.zoom-native-db", "password") => {
                 ("dpapiPassword", AnalysisSecretKind::Password, None)
             }
             ("org.martyrdom.browser.chromium", "ntHashHex")
@@ -692,7 +696,8 @@ fn validate_analysis_secrets(
                 ("dpapiNtHashHex", AnalysisSecretKind::RawKeyHex, Some(&[16]))
             }
             ("org.martyrdom.browser.chromium", "prekeyHex")
-            | ("org.martyrdom.chat.electron-secrets", "prekeyHex") => {
+            | ("org.martyrdom.chat.electron-secrets", "prekeyHex")
+            | ("org.martyrdom.chat.zoom-native-db", "prekeyHex") => {
                 ("dpapiPrekeyHex", AnalysisSecretKind::RawKeyHex, Some(&[20]))
             }
             ("org.martyrdom.browser.chromium", "systemMachineKeyHex")
@@ -707,6 +712,9 @@ fn validate_analysis_secrets(
                 AnalysisSecretKind::RawKeyHex,
                 Some(&[20]),
             ),
+            ("org.martyrdom.chat.zoom-native-db", "passphrase") => {
+                ("zoomPassphrase", AnalysisSecretKind::Password, None)
+            }
             ("org.martyrdom.windows.dpapi-masterkeys", "password") => {
                 ("dpapiPassword", AnalysisSecretKind::Password, None)
             }
@@ -794,6 +802,19 @@ fn validate_analysis_secrets(
             )));
         }
         let value = input.value.expose();
+        if input.technique_id == "org.martyrdom.chat.zoom-native-db"
+            && input.slot == "passphrase"
+            && (value.len() != 44
+                || !value.as_bytes()[..43]
+                    .iter()
+                    .all(|byte| byte.is_ascii_alphanumeric() || matches!(*byte, b'+' | b'/'))
+                || !b"AEIMQUYcgkosw048".contains(&value.as_bytes()[42])
+                || value.as_bytes()[43] != b'=')
+        {
+            return Err(AppError::BadRequest(
+                "Zoom passphrase must be exactly 44 ASCII Base64 characters encoding 32 bytes".into(),
+            ));
+        }
         if let Some(lengths) = hex_lengths {
             let maximum_bytes = lengths.iter().copied().max().unwrap_or(0);
             if value.len() > maximum_bytes.saturating_mul(2) {
@@ -901,6 +922,35 @@ pub(crate) fn start_configured_analysis(
     let electron_selected = selected_techniques
         .iter()
         .any(|definition| definition.manifest.id == "org.martyrdom.chat.electron-secrets");
+    let zoom_selected = selected_techniques
+        .iter()
+        .any(|definition| definition.manifest.id == "org.martyrdom.chat.zoom-native-db");
+    let zoom_decrypt = input.zoom_decrypt.unwrap_or(false);
+    if input.zoom_decrypt.is_some() && !zoom_selected {
+        return Err(AppError::BadRequest(
+            "zoomDecrypt requires the Zoom native database technique to be selected".into(),
+        ));
+    }
+    let zoom_secrets = analysis_secrets_by_technique.get("org.martyrdom.chat.zoom-native-db");
+    if zoom_decrypt && zoom_secrets.is_none_or(BTreeMap::is_empty) {
+        return Err(AppError::BadRequest(
+            "zoomDecrypt requires exactly one Zoom passphrase, password, or prekeyHex analysis secret".into(),
+        ));
+    }
+    if let Some(secrets) = zoom_secrets {
+        if !zoom_decrypt {
+            return Err(AppError::BadRequest(
+                "Zoom analysis secrets require zoomDecrypt to be explicitly enabled".into(),
+            ));
+        }
+        // The Zoom worker supports one recovery factor per run. Do not quietly
+        // discard extra material or offer unsupported DPAPI slots.
+        if secrets.len() != 1 {
+            return Err(AppError::BadRequest(
+                "Zoom accepts exactly one of passphrase, password, or prekeyHex".into(),
+            ));
+        }
+    }
     let keychain_selected = selected_techniques
         .iter()
         .any(|definition| definition.manifest.id == "org.martyrdom.macos.keychain");
@@ -1463,6 +1513,13 @@ pub(crate) fn start_configured_analysis(
                 consumer_secrets,
                 electron_use_recovered_keychain_secret,
             )
+        } else if definition.manifest.id == "org.martyrdom.chat.zoom-native-db" {
+            TechniqueRunConfig::zoom(
+                zoom_decrypt,
+                analysis_secrets_by_technique
+                    .remove(&definition.manifest.id)
+                    .unwrap_or_default(),
+            )
         } else if let Some(secrets) = analysis_secrets_by_technique.remove(&definition.manifest.id)
         {
             TechniqueRunConfig::analysis_secrets(secrets)
@@ -1495,6 +1552,7 @@ pub(crate) fn start_configured_analysis(
         chromium_platform,
         electron_decrypt_secrets,
         electron_platform,
+        zoom_decrypt,
         replayable,
         replay_block_reason,
         created_at: timestamp,
@@ -1654,6 +1712,9 @@ pub(crate) fn retry_analysis_job_command(
     let electron_selected = technique_ids
         .iter()
         .any(|id| id == "org.martyrdom.chat.electron-secrets");
+    let zoom_selected = technique_ids
+        .iter()
+        .any(|id| id == "org.martyrdom.chat.zoom-native-db");
     start_analysis_command(
         state,
         case_id,
@@ -1676,6 +1737,7 @@ pub(crate) fn retry_analysis_job_command(
             electron_platform: (electron_selected && plan.electron_decrypt_secrets)
                 .then(|| plan.electron_platform.clone()),
             electron_use_recovered_keychain_secret: false,
+            zoom_decrypt: zoom_selected.then_some(plan.zoom_decrypt),
         },
     )
 }

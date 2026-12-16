@@ -8,6 +8,7 @@
 mod context;
 mod decode;
 mod leveldb;
+pub use leveldb::{LevelDbContainer, LevelDbResult, RawEntry, parse_history};
 mod model;
 mod parser;
 mod sqlite;

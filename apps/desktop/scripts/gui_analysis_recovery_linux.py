@@ -2,7 +2,7 @@
 """Real Linux/X11 acceptance for native recovery controls (synthetic only).
 
 Seeds the disposable ``seed_native_web_tree`` workspace, constructs a private
-nine-technique catalog from repository manifests/binaries, and drives the real
+ten-technique catalog from repository manifests/binaries, and drives the real
 native window. It opens a source's Analyse dialog, selects all compatible
 techniques, checks recovery labels, enters unique synthetic values into masked
 fields, and proves screenshots/OCR do not expose those values.
@@ -30,6 +30,7 @@ SEEDER = ROOT / "apps/api/target/debug/examples/seed_native_web_tree"
 PACKAGES = {
     "browser-chromium": "martyrdom-browser-chromium",
     "electron-chat-secrets": "martyrdom-electron-chat-secrets",
+    "zoom-native-db": "martyrdom-zoom-native-db",
     "keepass-recovery": "martyrdom-keepass-recovery",
     "macos-keychain": "martyrdom-macos-keychain",
     "windows-efs-recovery": "martyrdom-windows-efs-recovery",
@@ -40,6 +41,7 @@ PACKAGES = {
 }
 KEYCHAIN_MARKER = "UAT-Keychain-9437"
 EFS_MARKER = "UAT-EFS-Private-6281"
+ZOOM_MARKER = "Wm9vbS1VQVQtb25seS10ZXN0LWtleS0wMDAwMDAwMDE="
 BITLOCKER_MARKER = "000011-000022-000033-000044-000055-000066-000077-000088"
 
 
@@ -136,9 +138,9 @@ def open_analysis(app, working):
     source = point(app, working, "source", "alice browser source", x_max=255, y_min=140)
     run("xdotool", "mousemove", "--sync", str(source[0]), str(source[1]), "click", "3")
     gui.click(point(app, working, "analyse", "analyse", x_max=400, y_min=100, y_max=650))
-    point(app, working, "dialog", "run analysis", x_min=300, y_max=330)
-    all_compatible = point(app, working, "all-compatible", "all compatible",
-                           x_min=300, y_min=120, y_max=430)
+    point(app, working, "dialog", "start analysis", x_min=300, y_max=330)
+    all_compatible = point(app, working, "all-compatible", "every technique supported",
+                           x_min=300, y_min=120, y_max=600)
     focus_window()
     gui.click(all_compatible)
 
@@ -333,7 +335,17 @@ def exercise(app, working):
     # The keyring-password field is platform-conditional and is exercised by
     # the Chromium section above; macOS Electron correctly hides it.
     assert find(lower_lines, "electron safe storage source", x_min=300, y_min=80)
-    return shot, lower, same_run, bitlocker
+
+    zoom_option = scroll_to(app, working, "zoom windows native databases", x_min=300, y_min=80)
+    assert zoom_option, "native Zoom recovery opt-in missing"
+    gui.click((zoom_option[0], zoom_option[1] + 6))
+    zoom_field = scroll_to(app, working, "recovered zoom database passphrase", x_min=300, y_min=80)
+    gui.click((zoom_field[0] + 90, zoom_field[1] + 27))
+    type_text(ZOOM_MARKER)
+    zoom_shot, zoom_lines = snapshot(app, working, "zoom-recovery-opt-in.png")
+    assert find(zoom_lines, "zoom database passphrase", x_min=300, y_min=80), "Zoom passphrase control missing"
+    assert_masked(zoom_shot, working, ZOOM_MARKER)
+    return shot, lower, same_run, bitlocker, zoom_shot
 
 
 def archive(source, destination):
@@ -378,12 +390,13 @@ def main():
                 )
                 return result.stdout.strip() if result.returncode == 0 else None
             gui.until(window_ready, 50)
-            upper, lower, same_run, bitlocker = exercise(app, working)
+            upper, lower, same_run, bitlocker, zoom_shot = exercise(app, working)
             if args.evidence_dir:
                 archive(upper, args.evidence_dir / "linux-recovery-controls-upper.png")
                 archive(lower, args.evidence_dir / "linux-recovery-controls-lower.png")
                 archive(same_run, args.evidence_dir / "linux-keychain-same-run-handoff.png")
                 archive(bitlocker, args.evidence_dir / "linux-bitlocker-source-admission.png")
+                archive(zoom_shot, args.evidence_dir / "linux-zoom-native-recovery.png")
             print("PASS: native Analyse modal rendered selected recovery controls and masked "
                   "synthetic secrets (Linux/X11 synthetic fixture only)")
         except Exception:

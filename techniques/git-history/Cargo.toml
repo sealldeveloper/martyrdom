@@ -1,0 +1,12 @@
+[package]
+name = "martyrdom-git-history"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[dependencies]
+martyrdom-recovery = {path="../../crates/martyrdom-recovery"}
+serde_json = "1"
+flate2="1"
+sha1="0.10"
+chrono={version="0.4",default-features=false,features=["std"]}

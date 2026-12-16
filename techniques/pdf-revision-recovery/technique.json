@@ -1,0 +1,28 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.pdf.revisions",
+  "name": "PDF Revision Recovery",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": [
+    "martyrdom-pdf-revision-recovery"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "pdf",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    }
+  ],
+  "outputs": [
+    "pdf.revision",
+    "pdf.object"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 64
+  }
+}

@@ -1,0 +1,48 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.torrent.artifacts",
+  "name": "Torrent Artifacts",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": [
+    "martyrdom-torrent-artifacts"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "torrent",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "extension": "fastresume",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "extension": "resume",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "resume.dat",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "torrents.fastresume",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    }
+  ],
+  "outputs": [
+    "torrent.metadata",
+    "torrent.resume"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 64
+  }
+}

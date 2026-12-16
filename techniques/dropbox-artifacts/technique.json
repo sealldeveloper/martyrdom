@@ -1,0 +1,60 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.cloud.dropbox",
+  "name": "Dropbox Artifacts",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": [
+    "martyrdom-dropbox-artifacts"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "info.json",
+      "pathContains": "dropbox",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "filecache.db",
+      "pathContains": "dropbox",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "filecache.dbx",
+      "pathContains": "dropbox",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "sync_history.db",
+      "pathContains": "dropbox",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "aggregation.dbx",
+      "pathContains": "dropbox",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "pathContains": ".dropbox.cache/",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    }
+  ],
+  "outputs": [
+    "dropbox.account",
+    "dropbox.sync",
+    "dropbox.cache",
+    "dropbox.membership"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 64
+  }
+}

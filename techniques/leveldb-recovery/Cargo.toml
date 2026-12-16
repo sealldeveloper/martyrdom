@@ -1,0 +1,10 @@
+[package]
+name = "martyrdom-leveldb-recovery"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+
+[dependencies]
+serde_json = "1"
+martyrdom-recovery = { path = "../../crates/martyrdom-recovery" }
+martyrdom-browser-storage = { path = "../browser-storage" }

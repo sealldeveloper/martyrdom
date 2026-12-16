@@ -282,9 +282,14 @@ def build(catalog_root: Path | str, output: Path | str, platform: str, target: s
             except (OSError, subprocess.SubprocessError) as error:
                 raise BuildError(f"worker build failed to launch/complete for {program}: {error}") from error
             if result.returncode != 0:
-                # Avoid copying full Cargo logs (which may contain machine-private paths).
-                raise BuildError(f"worker build failed for {program} (exit {result.returncode}); "
-                                 f"inspect local build log: {log}")
+                # The runner deletes its scratch tree. Emit bounded diagnostics in CI
+                # rather than pointing users at a temporary file they cannot access.
+                if os.environ.get('GITHUB_ACTIONS') == 'true':
+                    with log.open('rb') as stream:
+                        stream.seek(max(0, log.stat().st_size - 16384))
+                        for line in stream.read().decode('utf-8', errors='replace').splitlines():
+                            print('cargo | ' + line, file=sys.stderr)
+                raise BuildError(f"worker build failed for {program} (exit {result.returncode})")
             if cargo_times is not None:
                 cargo_times.append(time.monotonic() - started)
             built = target_dir / target / "release" / filename

@@ -523,6 +523,25 @@ fn generic_analysis_secrets_are_validated_and_never_persisted() {
         core.start_analysis(&case.id, &source.id, keychain_inventory)
             .is_ok()
     );
+    let zoom_inventory: CreateAnalysisRun = serde_json::from_value(json!({
+        "techniqueIds":["org.martyrdom.chat.zoom-native-db"]
+    })).unwrap();
+    let zoom_inventory_started = core.start_analysis(&case.id, &source.id, zoom_inventory).unwrap();
+    wait_for_native_terminal(&core, &case.id, &zoom_inventory_started.job.id);
+    let zoom_passphrase_sentinel = format!("{}=", "A".repeat(43));
+    let zoom_recovery: CreateAnalysisRun = serde_json::from_value(json!({
+        "techniqueIds":["org.martyrdom.chat.zoom-native-db"],"zoomDecrypt":true,
+        "analysisSecrets":[{"techniqueId":"org.martyrdom.chat.zoom-native-db","slot":"passphrase","kind":"password","value":zoom_passphrase_sentinel}]
+    })).unwrap();
+    assert!(!format!("{zoom_recovery:?}").contains(&zoom_passphrase_sentinel));
+    let zoom_recovery_started = core.start_analysis(&case.id, &source.id, zoom_recovery).unwrap();
+    wait_for_native_terminal(&core, &case.id, &zoom_recovery_started.job.id);
+    let zoom_prekey_sentinel = "2C".repeat(20);
+    let zoom_prekey: CreateAnalysisRun = serde_json::from_value(json!({
+        "techniqueIds":["org.martyrdom.chat.zoom-native-db"],"zoomDecrypt":true,
+        "analysisSecrets":[{"techniqueId":"org.martyrdom.chat.zoom-native-db","slot":"prekeyHex","kind":"rawKeyHex","value":zoom_prekey_sentinel}]
+    })).unwrap();
+    let zoom_prekey_started = core.start_analysis(&case.id, &source.id, zoom_prekey).unwrap();
     let keyring_sentinel = "linux-keyring-secret-sentinel";
     let keyring: CreateAnalysisRun = serde_json::from_value(json!({
         "techniqueIds":["org.martyrdom.browser.chromium"],"chromiumPlatform":"linux",
@@ -572,6 +591,8 @@ fn generic_analysis_secrets_are_validated_and_never_persisted() {
         &keyring_started.job.id,
         &chromium_dpapi_started.job.id,
         &efs_started.job.id,
+        &zoom_recovery_started.job.id,
+        &zoom_prekey_started.job.id,
     ] {
         let replayable: i64 = connection
             .query_row(
@@ -593,7 +614,19 @@ fn generic_analysis_secrets_are_validated_and_never_persisted() {
     let reason = reason.unwrap();
     assert!(!reason.contains(&key_sentinel));
     assert!(!reason.contains(&iv_sentinel));
+    let zoom_inventory_decrypt: i64 = connection.query_row(
+        "SELECT zoom_decrypt FROM analysis_plans WHERE job_id=?",
+        [&zoom_inventory_started.job.id], |row| row.get(0)
+    ).unwrap();
+    let zoom_recovery_decrypt: i64 = connection.query_row(
+        "SELECT zoom_decrypt FROM analysis_plans WHERE job_id=?",
+        [&zoom_recovery_started.job.id], |row| row.get(0)
+    ).unwrap();
+    assert_eq!(zoom_inventory_decrypt, 0);
+    assert_eq!(zoom_recovery_decrypt, 1);
     let durable_text = durable_case_text(&connection, &case.id);
+    assert!(!durable_text.contains(&zoom_passphrase_sentinel));
+    assert!(!durable_text.contains(&zoom_prekey_sentinel));
     assert!(!durable_text.contains(&key_sentinel));
     assert!(!durable_text.contains(&iv_sentinel));
     assert!(!durable_text.contains(keyring_sentinel));

@@ -925,6 +925,116 @@ fn trusted_catalog_policy(
             "windows-mft",
             "martyrdom-windows-mft",
         ),
+        "org.martyrdom.windows.phone-link" => (
+            "Reads accessible Phone Link messages, calls, contacts, notifications and device records.",
+            false, "windows-phone-link", "martyrdom-windows-phone-link",
+        ),
+        "org.martyrdom.windows.sticky-notes" => (
+            "Reads modern and legacy Sticky Notes, including retained deletion markers.",
+            false, "windows-sticky-notes", "martyrdom-windows-sticky-notes",
+        ),
+        "org.martyrdom.docker.artifacts" => (
+            "Reads offline container metadata, image history, mounts and JSON logs.",
+            false, "docker-artifacts", "martyrdom-docker-artifacts",
+        ),
+        "org.martyrdom.windows.wsl" => (
+            "Reads WSL distribution registrations, configuration and virtual disk signatures.",
+            false, "wsl-artifacts", "martyrdom-wsl-artifacts",
+        ),
+        "org.martyrdom.bluetooth.history" => (
+            "Reads Windows, BlueZ and macOS Bluetooth device records.",
+            false, "bluetooth-history", "martyrdom-bluetooth-history",
+        ),
+        "org.martyrdom.git.history" => (
+            "Reads Git refs, reflogs and verified loose objects.",
+            false, "git-history", "martyrdom-git-history",
+        ),
+        "org.martyrdom.cloud.dropbox" => (
+            "Reads local Dropbox account, cache and accessible sync metadata.",
+            false, "dropbox-artifacts", "martyrdom-dropbox-artifacts",
+        ),
+        "org.martyrdom.torrent.artifacts" => (
+            "Parses BitTorrent metadata, info hashes and client resume records offline.",
+            false, "torrent-artifacts", "martyrdom-torrent-artifacts",
+        ),
+        "org.martyrdom.office.autorecovery" => (
+            "Inspects Office recovery and backup files for document text and metadata.",
+            false, "office-autorecovery", "martyrdom-office-autorecovery",
+        ),
+        "org.martyrdom.editor.history" => (
+            "Reads VS Code, Codium, VSCodium and Cursor local versions, backups and workspace history.",
+            false, "vscode-history", "martyrdom-vscode-history",
+        ),
+        "org.martyrdom.pdf.revisions" => (
+            "Identifies incremental PDF revisions, byte ranges and historical object changes.",
+            false, "pdf-revision-recovery", "martyrdom-pdf-revision-recovery",
+        ),
+        "org.martyrdom.audio.transcription" => (
+            "Transcribes media locally using FFmpeg, whisper-cli and a configured local model.",
+            false, "audio-transcription", "martyrdom-audio-transcription",
+        ),
+        "org.martyrdom.windows.print-history" => (
+            "Indexes spool content, shadow metadata and PrintService job events.",
+            false, "windows-print-history", "martyrdom-windows-print-history",
+        ),
+        "org.martyrdom.remote.activity" => (
+            "Reads local AnyDesk, TeamViewer and RustDesk connection and transfer log evidence.",
+            false, "remote-access-artifacts", "martyrdom-remote-access-artifacts",
+        ),
+        "org.martyrdom.windows.logfile" => (
+            "Parses intact NTFS log transactions and available filename index records.",
+            false, "ntfs-logfile", "martyrdom-ntfs-logfile",
+        ),
+        "org.martyrdom.cloud.google-drive" => (
+            "Reads DriveFS metadata, parent links and local cache references.",
+            false, "cloud-google-drive", "martyrdom-cloud-google-drive",
+        ),
+        "org.martyrdom.image.perceptual" => (
+            "Calculates 64-bit average, difference and perceptual hashes for raster images.",
+            false, "perceptual-hashing", "martyrdom-perceptual-hashing",
+        ),
+        "org.martyrdom.cloud.onedrive" => (
+            "Reads local OneDrive sync metadata, resource references and deletion records.",
+            false,
+            "cloud-onedrive",
+            "martyrdom-cloud-onedrive",
+        ),
+        "org.martyrdom.windows.notifications" => (
+            "Reads Windows notification previews, application identifiers and timestamps.",
+            false,
+            "windows-notifications",
+            "martyrdom-windows-notifications",
+        ),
+        "org.martyrdom.chat.whatsapp" => (
+            "Reads accessible WhatsApp chat, contact, call and media databases.",
+            false,
+            "whatsapp-artifacts",
+            "martyrdom-whatsapp-artifacts",
+        ),
+        "org.martyrdom.ai.history" => (
+            "Parses local ChatGPT and Claude conversation exports and Claude Code and Codex transcripts.",
+            false,
+            "ai-chat-history",
+            "martyrdom-ai-chat-history",
+        ),
+        "org.martyrdom.sqlite.recovery" => (
+            "Recovers table leaf records from committed SQLite WAL frames and intact freelist pages.",
+            false,
+            "sqlite-recovery",
+            "martyrdom-sqlite-recovery",
+        ),
+        "org.martyrdom.leveldb.recovery" => (
+            "Shows physical LevelDB value versions and deletion markers in logs and tables.",
+            false,
+            "leveldb-recovery",
+            "martyrdom-leveldb-recovery",
+        ),
+        "org.martyrdom.windows.shadow-copies" => (
+            "Reads VSS snapshots and preserved blocks in raw NTFS volume files.",
+            false,
+            "windows-shadow-copies",
+            "martyrdom-windows-shadow-copies",
+        ),
         "org.martyrdom.windows.usn" => (
             "Extracts bounded Windows NTFS USN change-journal evidence.",
             true,
@@ -1123,6 +1233,12 @@ fn trusted_catalog_policy(
             "electron-chat-secrets",
             "martyrdom-electron-chat-secrets",
         ),
+        "org.martyrdom.chat.zoom-native-db" => (
+            "Inspects exact same-user Windows Zoom native legacy encrypted databases and, with explicit profile and key-recovery opt-in, verifies and exports a restricted plaintext SQLite derivative. Other Zoom formats are unsupported.",
+            false,
+            "zoom-native-db",
+            "martyrdom-zoom-native-db",
+        ),
         "org.martyrdom.password.vault-inventory" => (
             "Identifies supported KeePass and Password Safe headers and explicitly labeled password-store candidates without extracting credentials or attempting decryption.",
             false,
@@ -1157,13 +1273,23 @@ fn catalog_category(id: &str) -> &'static str {
         id if id.starts_with("org.martyrdom.windows.") => "Windows",
         id if id.starts_with("org.martyrdom.linux.") => "Linux",
         id if id.starts_with("org.martyrdom.macos.") => "macOS",
+        "org.martyrdom.remote.activity" | "org.martyrdom.cloud.google-drive"
+        | "org.martyrdom.cloud.onedrive" | "org.martyrdom.ai.history" => "Recent Activity",
+        "org.martyrdom.image.perceptual" | "org.martyrdom.audio.transcription" => "Media",
+        "org.martyrdom.office.autorecovery" | "org.martyrdom.pdf.revisions" => "File Analysis",
+        "org.martyrdom.docker.artifacts" | "org.martyrdom.bluetooth.history"
+        | "org.martyrdom.git.history" | "org.martyrdom.cloud.dropbox"
+        | "org.martyrdom.torrent.artifacts" => "Recent Activity",
+        "org.martyrdom.editor.history" => "Recent Activity",
+        "org.martyrdom.chat.whatsapp" => "Communications",
         "org.martyrdom.mail.clients" => "Email",
         "org.martyrdom.chat.slack"
         | "org.martyrdom.chat.signal"
         | "org.martyrdom.chat.telegram"
         | "org.martyrdom.chat.discord"
         | "org.martyrdom.chat.teams"
-        | "org.martyrdom.chat.electron-secrets" => "Communications",
+        | "org.martyrdom.chat.electron-secrets"
+        | "org.martyrdom.chat.zoom-native-db" => "Communications",
         "org.martyrdom.password.vault-inventory"
         | "org.martyrdom.password.keepass-recovery"
         | "org.martyrdom.crypto.aes-recovery" => "Security",
@@ -1178,6 +1304,7 @@ fn catalog_category(id: &str) -> &'static str {
         "org.martyrdom.hash.lookup" => "Hash Analysis",
         "org.martyrdom.email.parser" | "org.martyrdom.email.headers" => "Email",
         "org.martyrdom.embedded.extraction" => "Embedded Files",
+        "org.martyrdom.sqlite.recovery" | "org.martyrdom.leveldb.recovery" => "Carving",
         "org.martyrdom.photorec.carver" => "Carving",
         "org.martyrdom.picture.analyzer" | "org.martyrdom.object.detection" => "Media",
         "org.martyrdom.keyword.search" => "Search",
@@ -1205,12 +1332,28 @@ fn technique_platform(id: &str) -> &'static str {
         id if id.starts_with("org.martyrdom.android.") => "android",
         "org.martyrdom.ios.ileapp" | "org.martyrdom.ios.backup-recovery" => "ios",
         "org.martyrdom.recent-activity"
+        | "org.martyrdom.chat.whatsapp"
+        | "org.martyrdom.cloud.onedrive"
+        | "org.martyrdom.cloud.google-drive"
+        | "org.martyrdom.remote.activity"
+        | "org.martyrdom.image.perceptual"
+        | "org.martyrdom.docker.artifacts"
+        | "org.martyrdom.bluetooth.history"
+        | "org.martyrdom.git.history"
+        | "org.martyrdom.cloud.dropbox"
+        | "org.martyrdom.torrent.artifacts"
+        | "org.martyrdom.office.autorecovery"
+        | "org.martyrdom.editor.history"
+        | "org.martyrdom.pdf.revisions"
+        | "org.martyrdom.audio.transcription"
+        | "org.martyrdom.ai.history"
         | "org.martyrdom.chat.slack"
         | "org.martyrdom.chat.signal"
         | "org.martyrdom.chat.telegram"
         | "org.martyrdom.chat.discord"
         | "org.martyrdom.chat.teams"
         | "org.martyrdom.chat.electron-secrets"
+        | "org.martyrdom.chat.zoom-native-db"
         | "org.martyrdom.password.vault-inventory"
         | "org.martyrdom.password.keepass-recovery"
         | "org.martyrdom.crypto.aes-recovery" => "cross-platform",
@@ -2222,6 +2365,12 @@ mod tests {
                 "electron-chat-secrets",
                 "org.martyrdom.chat.electron-secrets",
                 "martyrdom-electron-chat-secrets",
+                "Communications",
+            ),
+            (
+                "zoom-native-db",
+                "org.martyrdom.chat.zoom-native-db",
+                "martyrdom-zoom-native-db",
                 "Communications",
             ),
             (

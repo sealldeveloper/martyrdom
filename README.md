@@ -18,7 +18,9 @@ The supported application is the native Rust desktop in [`apps/desktop`](apps/de
 
 > Use Martyrdom only with evidence and systems you are authorized to examine. Source evidence is treated as read-only; recovered credentials and decrypted derivatives are sensitive case material.
 
-## Release 1.0.0
+## Release 1.0.1
+
+See the [changelog](CHANGELOG.md) for the new analysis workflow, 26 added techniques, desktop updates and packaging changes.
 
 Release builds are produced for Linux, Windows, and macOS on x86-64 and ARM64. Linux release assets include portable archives, AppImage, Flatpak, DEB, and RPM packages. Platform packaging is automated by [Build native artifacts](.github/workflows/build-artifacts.yml).
 
@@ -91,4 +93,4 @@ Do not commit real case databases, source images, recovered secrets, generated r
 
 ## License
 
-Copyright 2026 sealldeveloper. Licensed under the [GNU General Public License v3.0 only](LICENSE) (`GPL-3.0-only`). Third-party components and imported fixtures retain their respective licenses and notices. Previously published versions retain the license under which they were released.
+Copyright 2026 sealldeveloper. Licensed under the [GNU General Public License v3.0 only](LICENSE) (`GPL-3.0-only`). Third-party components, imported packages and fixtures retain their respective licenses and notices. See [Apache-2.0](LICENSE-APACHE) for packages marked as such in their manifests. Previously published versions retain the license under which they were released.

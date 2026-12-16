@@ -1,0 +1,51 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.ai.history",
+  "name": "AI Application History",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": [
+    "martyrdom-ai-chat-history"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "conversations.json",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "extension": "jsonl",
+      "pathContains": ".claude/projects/",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "extension": "jsonl",
+      "pathContains": ".codex/sessions/",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "extension": "jsonl",
+      "pathContains": ".codex/archived_sessions/",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "extension": "jsonl",
+      "basenamePrefix": "rollout-",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    }
+  ],
+  "outputs": [
+    "ai.message"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 64
+  }
+}
