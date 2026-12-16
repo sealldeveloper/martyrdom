@@ -687,6 +687,64 @@ fn sensitive_artifact(row: &ArtifactRecord) -> bool {
             && sensitive_record_kind(SensitiveContext::new(row).record_kind)
 }
 
+// OpenCode logs can contain prompts, credentials, tool output and run IDs.
+// Never use the imported title/value/path/raw JSON even for a malformed row.
+// A source timestamp is shown only after revalidating its canonical UTC grammar
+// and Gregorian date, the worker identity and the complete attribute shape.
+pub(crate) fn opencode_log_row(row: &ArtifactRecord) -> bool {
+    row.artifact_type == "chat.opencode_log_event"
+}
+
+struct OpenCodeLogFields<'a> {
+    timestamp: &'a str,
+    level: &'static str,
+    line_number: u64,
+}
+
+fn opencode_log_fields(row: &ArtifactRecord) -> Option<OpenCodeLogFields<'_>> {
+    const ID: &str = "org.martyrdom.chat.opencode-log";
+    if !opencode_log_row(row) || row.parser_id != ID
+        || row.provenance["parser"] != ID || row.provenance["techniqueId"] != ID
+        || row.provenance["source"] != "opencode_v1_17_14_structured_log"
+        || row.details["category"] != "chat" || row.details["sensitivity"] != "private" {
+        return None;
+    }
+    let attrs = row.details["attributes"].as_object()?;
+    if attrs.len() != 1 { return None; }
+    let level = match attrs.get("level")?.as_str()? {
+        "DEBUG" => "DEBUG", "INFO" => "INFO", "WARN" => "WARN", "ERROR" => "ERROR",
+        _ => return None,
+    };
+    let line_number = row.provenance["lineNumber"].as_u64()
+        .filter(|n| (1..=60_000).contains(n))?;
+    row.provenance["byteOffset"].as_u64()
+        .filter(|n| *n <= 16 * 1024 * 1024)?;
+    let timestamp = row.timestamp.as_deref()?.as_bytes();
+    if timestamp.len() != 24 || timestamp[23] != b'Z' { return None; }
+    let timestamp = row.timestamp.as_deref()?;
+    use chrono::Datelike;
+    let instant = chrono::DateTime::parse_from_rfc3339(timestamp).ok()?;
+    if instant.year() < 1970
+        || instant.to_rfc3339_opts(chrono::SecondsFormat::Millis, true) != timestamp {
+        return None;
+    }
+    Some(OpenCodeLogFields { timestamp, level, line_number })
+}
+
+pub(crate) fn opencode_log_header_time(row: &ArtifactRecord) -> Option<&str> {
+    opencode_log_fields(row).map(|fields| fields.timestamp)
+}
+
+fn opencode_log_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    opencode_log_row(row).then(|| {
+        if let Some(fields) = opencode_log_fields(row) {
+            ["OpenCode log header (experimental)", fields.level, "Log header only", fields.timestamp]
+        } else {
+            ["OpenCode log header (experimental)", "Unverified header", "", ""]
+        }
+    })
+}
+
 // Zoom's opt-in QoS JSONL contains a meeting number in its filename. Neither
 // that identifier nor arbitrary imported JSON/provenance may enter any display
 // surface. Check the entire worker output shape before showing *any* metric;
@@ -1233,6 +1291,9 @@ fn skype_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
 }
 
 fn projected_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    if let Some(cells) = opencode_log_cells(row) {
+        return Some(cells);
+    }
     if let Some(cells) = zoom_qos_cells(row) {
         return Some(cells);
     }
@@ -1304,6 +1365,9 @@ pub fn table_value(row: &ArtifactRecord) -> &str {
 }
 
 pub fn human(key: &str) -> String {
+    if key == "chat.opencode_log_event" {
+        return "OpenCode application log header".to_owned();
+    }
     let text = key
         .strip_prefix("os.")
         .unwrap_or(key)
@@ -1367,6 +1431,7 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
         "app.signal_profile" => schema("Application", "Key fields", "Assessment", "Source"),
         "app.filezilla_server_config" => schema("Evidence", "Saved in", "Protocol", "Endpoint"),
         "app.zoom_qos_observation" => schema("Evidence", "Assessment", "Raw clock", "Time basis"),
+        "chat.opencode_log_event" => schema("Evidence", "Severity", "Scope", "UTC log clock"),
         "app.teams_desktop_config" => [
             ("Application", ""),
             ("Assessment", ""),
@@ -1625,6 +1690,9 @@ fn macos_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
 }
 
 pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
+    if let Some(values) = opencode_log_cells(row) {
+        return if mixed { [&row.artifact_type, values[0], "", ""] } else { values };
+    }
     if let Some(values) = zoom_qos_cells(row) {
         return if mixed {
             [&row.artifact_type, values[0], "", ""]
@@ -2484,6 +2552,69 @@ fn megasync_log_uses_yearless_utc_clock_without_raw_or_inferred_instant() {
     row.timestamp = Some("2024-02-29T23:59:59Z".into());
     assert_eq!(cells(&row, false)[1], "");
     assert!(!redacted_record(&row).contains("2024"));
+}
+
+#[test]
+fn opencode_log_projection_shows_only_validated_header_without_private_body_or_run() {
+    use serde_json::json;
+    const ID: &str = "org.martyrdom.chat.opencode-log";
+    const TIME: &str = "2026-07-06T21:08:22.134Z";
+    assert_eq!(columns("chat.opencode_log_event"),
+        schema("Evidence", "Severity", "Scope", "UTC log clock"));
+    let mut row = ArtifactRecord {
+        id: "PRIVATE-ARTIFACT-ID".into(), case_id: "PRIVATE-CASE".into(),
+        data_source_id: "PRIVATE-SOURCE".into(), file_id: Some("PRIVATE-FILE".into()),
+        artifact_type: "chat.opencode_log_event".into(), title: "PRIVATE-PROMPT".into(),
+        value: "PRIVATE-TOOL-OUTPUT".into(),
+        source: "Users/PRIVATE-PROFILE/.local/share/opencode/log/opencode.log".into(),
+        timestamp: Some(TIME.into()), domain: Some("PRIVATE-DOMAIN".into()),
+        parser_id: ID.into(), parser_version: "PRIVATE-VERSION".into(),
+        provenance: json!({"parser":ID, "techniqueId":ID,
+            "source":"opencode_v1_17_14_structured_log", "lineNumber":3,
+            "byteOffset":128, "run":"PRIVATE-RUN-ID", "sourcePath":"PRIVATE-PATH"}),
+        details: json!({"category":"chat", "sensitivity":"private",
+            "attributes":{"level":"WARN"}, "body":"PRIVATE-BODY"}),
+    };
+    assert!(opencode_log_row(&row));
+    assert_eq!(human("chat.opencode_log_event"), "OpenCode application log header");
+    assert_eq!(cells(&row, false), ["OpenCode log header (experimental)", "WARN", "Log header only", TIME]);
+    assert_eq!(cells(&row, true), ["chat.opencode_log_event", "OpenCode log header (experimental)", "", ""]);
+    assert_eq!(table_title(&row), "OpenCode log header (experimental)");
+    assert_eq!(table_value(&row), "WARN");
+    assert_eq!(opencode_log_header_time(&row), Some(TIME));
+    for visible in [projected_summary(&row).unwrap().join("\n"), redacted_record(&row)] {
+        assert!(visible.contains("WARN"));
+        assert!(visible.contains(TIME));
+        assert!(visible.contains("Log line (1-based): 3"));
+        for private in ["PRIVATE", "sourcePath", "PRIVATE-RUN-ID", "BODY"] {
+            assert!(!visible.contains(private), "OpenCode projection leaked {private}: {visible}");
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        assert!(details(ui, &row, &mut RevealState::default()).is_none());
+        assert!(!source_line(ui, &row, true));
+    });
+    output.textures_delta.clear();
+    let valid = row.clone();
+    for invalid in ["2026-02-29T21:08:22.134Z", "2026-07-06T21:08:22.134+00:00",
+        "2026-07-06T21:08:22.134Z PRIVATE", "0000-07-06T21:08:22.134Z"] {
+        row.timestamp = Some(invalid.into());
+        assert_eq!(opencode_log_header_time(&row), None);
+        assert_eq!(table_value(&row), "Unverified header");
+        assert!(!redacted_record(&row).contains(invalid));
+    }
+    row = valid.clone();
+    row.details["attributes"]["prompt"] = json!("PRIVATE-INJECTED-PROMPT");
+    assert_eq!(table_value(&row), "Unverified header");
+    assert_eq!(opencode_log_header_time(&row), None);
+    assert!(!redacted_record(&row).contains("PRIVATE"));
+    row = valid.clone();
+    row.provenance["parser"] = json!("PRIVATE-PARSER");
+    assert_eq!(table_value(&row), "Unverified header");
+    row = valid;
+    row.provenance["byteOffset"] = json!(16_777_217);
+    assert_eq!(table_value(&row), "Unverified header");
 }
 
 #[test]
@@ -3407,6 +3538,20 @@ fn redacted_json(value: &Value, context: SensitiveContext<'_>, path: &mut Vec<St
 }
 
 fn projected_summary(row: &ArtifactRecord) -> Option<Vec<String>> {
+    if opencode_log_row(row) {
+        let mut lines = vec![
+            "Experimental OpenCode application-log header only; not a chat transcript, prompt, tool history or proof of completed activity.".to_owned(),
+            "Log body, run ID, arbitrary annotations and profile path hidden; native Windows runtime not validated.".to_owned(),
+        ];
+        if let Some(fields) = opencode_log_fields(row) {
+            lines.push(format!("UTC log timestamp: {}", fields.timestamp));
+            lines.push(format!("Severity: {}", fields.level));
+            lines.push(format!("Log line (1-based): {}", fields.line_number));
+        } else {
+            lines.push("Unverified log header; timestamp, severity and line hidden.".to_owned());
+        }
+        return Some(lines);
+    }
     if zoom_qos_row(row) {
         let mut lines = vec![
             "Experimental Zoom Autosave QoS observation from an offline log; no complete app-authored fixture or native Windows runtime validation.".to_owned(),
@@ -3627,7 +3772,8 @@ pub fn source_line(ui: &mut egui::Ui, row: &ArtifactRecord, can_open: bool) -> b
             | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle"
             | "app.filezilla_server_config" | "cloud.google_drive_sync_log_event"
             | "cloud.megasync_log_level" | "chat.mirc_log_session"
-            | "chat.cline_message_structure" | "app.zoom_qos_observation")
+            | "chat.cline_message_structure" | "app.zoom_qos_observation"
+            | "chat.opencode_log_event")
         || skype_classic_row(row) {
         return false;
     }

@@ -289,6 +289,7 @@ pub(super) fn classify(kind: &str, platforms: &[String]) -> (&'static str, &'sta
         "chat.telegram_log_lifecycle" => (MAIL, "Application lifecycle logs"),
         "chat.mirc_log_session" => (MAIL, "Historical session headers"),
         "chat.cline_message_structure" => (MAIL, "Offline message structures"),
+        "chat.opencode_log_event" => (MAIL, "Experimental application log headers"),
         "cloud.dropbox_sync_root" => (FILES, "Cloud sync folders"),
         "cloud.dropbox_sync_event" => (FILES, "Cloud sync events"),
         "chat.message" | "chat.conversation" | "chat.contact" | "chat.attachment"
@@ -518,6 +519,13 @@ fn filezilla_saved_servers_are_configuration_not_network_activity() {
     for kind in ["network.connection", "cloud.dropbox_sync_event", "chat.message"] {
         assert_ne!(classify("app.filezilla_server_config", &[]), classify(kind, &[]));
     }
+}
+
+#[test]
+fn opencode_log_header_is_not_a_chat_transcript() {
+    assert_eq!(classify("chat.opencode_log_event", &["windows".into()]),
+        (MAIL, "Experimental application log headers"));
+    assert_ne!(classify("chat.opencode_log_event", &[]), classify("chat.message", &[]));
 }
 
 #[test]

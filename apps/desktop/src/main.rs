@@ -585,6 +585,7 @@ fn linked_artifacts_on_page<'a>(
 fn linked_artifact_source_label(artifact: &ArtifactRecord) -> &str {
     if artifact_display::skype_classic_row(artifact)
         || artifact_display::zoom_qos_row(artifact)
+        || artifact_display::opencode_log_row(artifact)
         || artifact_display::filezilla_client_row(artifact)
         || artifact_display::mirc_log_row(artifact)
         || artifact_display::cline_task_history_row(artifact)
@@ -607,11 +608,14 @@ fn linked_artifact_source_label(artifact: &ArtifactRecord) -> &str {
 fn artifact_allows_source_navigation(row: &ArtifactRecord) -> bool {
     !artifact_display::cline_task_history_row(row)
         && !artifact_display::zoom_qos_row(row)
+        && !artifact_display::opencode_log_row(row)
 }
 
 fn artifact_header_time(row: &ArtifactRecord) -> Option<&str> {
     if artifact_display::cline_task_history_row(row) || artifact_display::zoom_qos_row(row) {
         None
+    } else if artifact_display::opencode_log_row(row) {
+        artifact_display::opencode_log_header_time(row)
     } else {
         row.timestamp.as_deref().filter(|time| !time.is_empty())
     }
@@ -12296,7 +12300,8 @@ mod tests {
             "cloud.syncthing_configured_folder", "security.keepass2_recent_vault",
             "chat.telegram_log_lifecycle", "cloud.google_drive_sync_log_event",
             "cloud.megasync_log_level", "chat.mirc_log_session",
-            "chat.cline_message_structure", "app.zoom_qos_observation"] {
+            "chat.cline_message_structure", "app.zoom_qos_observation",
+            "chat.opencode_log_event"] {
             assert_eq!(linked_artifact_source_label(&make(kind)), "[source path hidden]", "{kind}");
         }
         let mut skype = make("chat.message");
@@ -12304,6 +12309,31 @@ mod tests {
         assert_eq!(linked_artifact_source_label(&skype), "[source path hidden]");
         assert_eq!(linked_artifact_source_label(&make("bookmark")),
             "Users/private-user/AppData/Roaming/secret");
+    }
+
+    #[test]
+    fn opencode_log_link_hides_private_source_and_validates_header_clock() {
+        let id = "org.martyrdom.chat.opencode-log";
+        let mut row = ArtifactRecord {
+            id: "PRIVATE-ID".into(), case_id: "case".into(), data_source_id: "source".into(),
+            file_id: Some("file".into()), artifact_type: "chat.opencode_log_event".into(),
+            title: "PRIVATE-PROMPT".into(), value: "PRIVATE-RAW".into(),
+            source: "Users/PRIVATE-PROFILE/.local/share/opencode/log/opencode.log".into(),
+            timestamp: Some("2026-07-06T21:08:22.134Z".into()), domain: None,
+            parser_id: id.into(), parser_version: "0.1.0".into(),
+            provenance: serde_json::json!({"parser":id, "techniqueId":id,
+                "source":"opencode_v1_17_14_structured_log", "lineNumber":1, "byteOffset":0}),
+            details: serde_json::json!({"category":"chat", "sensitivity":"private",
+                "attributes":{"level":"INFO"}}),
+        };
+        assert_eq!(linked_artifact_source_label(&row), "[source path hidden]");
+        assert!(!super::artifact_allows_source_navigation(&row));
+        assert_eq!(super::artifact_header_time(&row), Some("2026-07-06T21:08:22.134Z"));
+        row.timestamp = Some("PRIVATE-FORGED-TIME".into());
+        assert_eq!(super::artifact_header_time(&row), None);
+        row.timestamp = Some("2026-07-06T21:08:22.134Z".into());
+        row.details["attributes"]["content"] = serde_json::json!("PRIVATE-PROMPT");
+        assert_eq!(super::artifact_header_time(&row), None);
     }
 
     #[test]

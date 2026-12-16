@@ -59,12 +59,14 @@ impl Field {
                 | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle"
                 | "app.filezilla_server_config" | "cloud.google_drive_sync_log_event"
                 | "cloud.megasync_log_level" | "chat.mirc_log_session"
-                | "chat.cline_message_structure" | "app.zoom_qos_observation")
+                | "chat.cline_message_structure" | "app.zoom_qos_observation"
+                | "chat.opencode_log_event")
             || artifact_display::skype_classic_row(row) {
             match self {
                 Source | Domain | Parser | Version | DataSource | File | Id => return "",
                 Timestamp => return if matches!(row.artifact_type.as_str(),
-                    "cloud.onedrive_odl_record" | "cloud.google_drive_sync_log_event")
+                    "cloud.onedrive_odl_record" | "cloud.google_drive_sync_log_event"
+                    | "chat.opencode_log_event")
                     || artifact_display::skype_classic_row(row) {
                     cells[3]
                 } else {
@@ -136,7 +138,8 @@ impl Layout {
                 | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle"
                 | "app.filezilla_server_config" | "cloud.google_drive_sync_log_event"
                 | "cloud.megasync_log_level" | "chat.mirc_log_session"
-                | "chat.cline_message_structure" | "app.zoom_qos_observation")
+                | "chat.cline_message_structure" | "app.zoom_qos_observation"
+                | "chat.opencode_log_event")
                 && matches!(field, Source | Domain | Parser | Version | DataSource | File | Id | Timestamp)
             {
                 continue;
@@ -587,6 +590,48 @@ mod tests {
         assert_eq!(Value.value(&valid, &cells), "WARN");
         assert_eq!(cells[2], "03/01-12:00:00.000001");
         assert_eq!(Timestamp.value(&valid, &cells), "");
+    }
+
+    #[test]
+    fn opencode_log_custom_columns_revalidate_utc_and_hide_raw_metadata() {
+        const ID: &str = "org.martyrdom.chat.opencode-log";
+        const TIME: &str = "2026-07-06T21:08:22.134Z";
+        let mut row = ArtifactRecord {
+            id: "PRIVATE-ARTIFACT-ID".into(), case_id: "PRIVATE-CASE".into(),
+            data_source_id: "PRIVATE-SOURCE-ID".into(), file_id: Some("PRIVATE-FILE".into()),
+            artifact_type: "chat.opencode_log_event".into(),
+            title: "PRIVATE-PROMPT".into(), value: "PRIVATE-RAW".into(),
+            source: "Users/PRIVATE-USER/.local/share/opencode/log/opencode.log".into(),
+            timestamp: Some(TIME.into()), domain: Some("PRIVATE-DOMAIN".into()),
+            parser_id: ID.into(), parser_version: "PRIVATE-VERSION".into(),
+            provenance: serde_json::json!({"parser":ID, "techniqueId":ID,
+                "source":"opencode_v1_17_14_structured_log", "lineNumber":1, "byteOffset":0,
+                "runId":"PRIVATE-RUN"}),
+            details: serde_json::json!({"category":"chat", "sensitivity":"private",
+                "attributes":{"level":"INFO"}, "body":"PRIVATE-CONTENT"}),
+        };
+        for mixed in [false, true] {
+            let cells = artifact_display::cells(&row, mixed);
+            assert_eq!(Type.value(&row, &cells), "chat.opencode_log_event");
+            assert_eq!(Title.value(&row, &cells), "OpenCode log header (experimental)");
+            assert_eq!(Value.value(&row, &cells), "INFO");
+            assert_eq!(Timestamp.value(&row, &cells), if mixed { "" } else { TIME });
+            for field in [Source, Domain, Parser, Version, DataSource, File, Id] {
+                assert_eq!(field.value(&row, &cells), "", "{field:?}, mixed={mixed}");
+            }
+            for field in [Display(0), Display(1), Display(2), Display(3)] {
+                assert!(!field.value(&row, &cells).contains("PRIVATE"));
+            }
+        }
+        row.timestamp = Some("PRIVATE-FORGED-TIME".into());
+        let cells = artifact_display::cells(&row, false);
+        assert_eq!(Value.value(&row, &cells), "Unverified header");
+        assert_eq!(Timestamp.value(&row, &cells), "");
+        row.timestamp = Some(TIME.into());
+        row.details["attributes"]["secret"] = serde_json::json!("PRIVATE-SECRET");
+        let cells = artifact_display::cells(&row, false);
+        assert_eq!(Value.value(&row, &cells), "Unverified header");
+        assert_eq!(Timestamp.value(&row, &cells), "");
     }
 
     #[test]

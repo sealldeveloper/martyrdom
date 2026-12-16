@@ -276,7 +276,8 @@ mod tests {
             "cloud.onedrive_odl_record", "cloud.syncthing_configured_folder",
             "security.keepass2_recent_vault", "security.keepassxc_recent_vault",
             "cloud.dropbox_sync_root", "cloud.dropbox_sync_event",
-            "app.teams_desktop_config", "app.zoom_qos_observation", "chat.telegram_log_lifecycle",
+            "app.teams_desktop_config", "app.zoom_qos_observation", "chat.opencode_log_event",
+            "chat.telegram_log_lifecycle",
             "app.filezilla_server_config", "cloud.google_drive_sync_log_event",
             "cloud.megasync_log_level", "chat.mirc_log_session",
             "chat.cline_message_structure",
@@ -303,6 +304,30 @@ mod tests {
             }
         }
     }
+    #[test]
+    fn opencode_biography_link_hides_even_valid_header_and_private_body() {
+        let mut row = forged_restricted_artifact("chat.opencode_log_event");
+        let id = "org.martyrdom.chat.opencode-log";
+        row.parser_id = id.into();
+        row.timestamp = Some("2026-07-06T21:08:22.134Z".into());
+        row.provenance = json!({"parser":id, "techniqueId":id,
+            "source":"opencode_v1_17_14_structured_log", "lineNumber":7,
+            "byteOffset":142, "runId":"PRIVATE-RUN"});
+        row.details = json!({"category":"chat", "sensitivity":"private",
+            "attributes":{"level":"ERROR"}, "message":"PRIVATE-CREDENTIAL"});
+        for direct in [true, false] {
+            let link = artifact_link(&row, if direct { "Indexed file reference" } else { "Path match only" }, direct);
+            assert_eq!(link.time, None);
+            assert_eq!(link.inferred, !direct);
+            assert_eq!(link.record.as_deref(), Some(RESTRICTED_ARTIFACT_RECORD));
+            assert_eq!(link.label, "chat.opencode_log_event · OpenCode log header (experimental)");
+            let shown = format!("{}\n{}\n{}", link.label, link.reference, link.record.unwrap());
+            for private in ["PRIVATE", "2026-07-06", "runId", "lineNumber", "ERROR"] {
+                assert!(!shown.contains(private), "OpenCode biography leaked {private}: {shown}");
+            }
+        }
+    }
+
     #[test]
     fn cline_biography_link_never_exposes_content_or_infers_time() {
         let mut row = forged_restricted_artifact("chat.cline_message_structure");
@@ -507,6 +532,7 @@ fn restricted_artifact_title(kind: &str) -> Option<&'static str> {
         "cloud.dropbox_sync_event" => Some("Dropbox sync event"),
         "app.teams_desktop_config" => Some("Classic Teams desktop settings"),
         "app.zoom_qos_observation" => Some("Zoom QoS sample (experimental)"),
+        "chat.opencode_log_event" => Some("OpenCode log header (experimental)"),
         "app.filezilla_server_config" => Some("FileZilla saved server setting"),
         "chat.telegram_log_lifecycle" => Some("Telegram log lifecycle"),
         _ => None,
@@ -617,7 +643,8 @@ pub fn run(core: &NativeCore, req: &Request) -> Result<History> {
                 || super::artifact_display::megasync_log_row(&a)
                 || super::artifact_display::mirc_log_row(&a)
                 || super::artifact_display::cline_task_history_row(&a)
-                || super::artifact_display::zoom_qos_row(&a)) {
+                || super::artifact_display::zoom_qos_row(&a)
+                || super::artifact_display::opencode_log_row(&a)) {
                 continue;
             }
             let reason = if direct {
