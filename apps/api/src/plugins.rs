@@ -1039,6 +1039,12 @@ fn trusted_catalog_policy(
             "mirc-logs",
             "martyrdom-mirc-logs",
         ),
+        "org.martyrdom.chat.cline-task-history" => (
+            "Inventories bounded offline Windows Cline task-history message structure only; structural records do not prove message content, task completion, network delivery, or UTC time. Native Windows build/runtime validation is pending.",
+            false,
+            "cline-task-history",
+            "martyrdom-cline-task-history",
+        ),
         "org.martyrdom.chat.skype-classic" => (
             "Extracts bounded private legacy Skype main.db message records from an offline Windows profile. Main-database snapshot only: no WAL completeness or modern Skype support. Optional message text may contain sensitive data despite heuristic filtering; no account credential columns or network access. Native Windows build/runtime validation is pending.",
             false,
@@ -1150,6 +1156,7 @@ fn catalog_category(id: &str) -> &'static str {
         | "org.martyrdom.chat.telegram"
         | "org.martyrdom.chat.telegram-logs"
         | "org.martyrdom.chat.mirc-logs"
+        | "org.martyrdom.chat.cline-task-history"
         | "org.martyrdom.chat.skype-classic"
         | "org.martyrdom.chat.discord"
         | "org.martyrdom.chat.teams"
@@ -1200,6 +1207,7 @@ fn technique_platform(id: &str) -> &'static str {
         | "org.martyrdom.chat.telegram-logs"
         | "org.martyrdom.chat.skype-classic"
         | "org.martyrdom.chat.mirc-logs"
+        | "org.martyrdom.chat.cline-task-history"
         | "org.martyrdom.transfer.filezilla-client"
         | "org.martyrdom.cloud.google-drive-sync-log"
         | "org.martyrdom.cloud.megasync-logs" => "windows",
@@ -2467,6 +2475,46 @@ mod tests {
         }
         let lookalike_id = "org.martyrdom.chat.mirc-logs-lookalike";
         write_manifest(root.path(), "mirc-logs", lookalike_id, "martyrdom-mirc-logs");
+        let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = lookalike.definitions.get(lookalike_id).unwrap();
+        assert_eq!(definition.category, "Other");
+        assert_eq!(technique_platform(lookalike_id), "unknown");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("Explicit selection is required"));
+    }
+
+    #[test]
+    fn cline_task_history_catalog_requires_exact_identity_and_explicit_windows_selection() {
+        let root = tempdir().unwrap();
+        let id = "org.martyrdom.chat.cline-task-history";
+        write_manifest(root.path(), "cline-task-history", id, "martyrdom-cline-task-history");
+        let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = catalog.definitions.get(id).unwrap();
+        assert_eq!(definition.category, "Communications");
+        assert_eq!(technique_platform(id), "windows");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("offline Windows Cline task-history message structure"));
+        assert!(definition.description.contains("structural records do not prove message content"));
+        assert!(definition.description.contains("Native Windows build/runtime validation is pending"));
+        assert!(!definition.description.contains("Explicit selection is required"));
+        assert!(catalog.resolve_selection(None, "disk-image").unwrap().is_empty());
+        assert_eq!(catalog.resolve_selection(Some(&[id.to_owned()]), "disk-image").unwrap().len(), 1);
+        fs::remove_dir_all(root.path().join("cline-task-history")).unwrap();
+
+        for (package, executable) in [
+            ("cline-task-history-lookalike", "martyrdom-cline-task-history"),
+            ("cline-task-history", "martyrdom-cline-task-history-lookalike"),
+        ] {
+            write_manifest(root.path(), package, id, executable);
+            let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            let definition = lookalike.definitions.get(id).unwrap();
+            assert!(!definition.enabled_by_default);
+            assert!(definition.description.contains("Explicit selection is required"));
+            assert!(!definition.description.contains("offline Windows Cline task-history message structure"));
+            fs::remove_dir_all(root.path().join(package)).unwrap();
+        }
+        let lookalike_id = "org.martyrdom.chat.cline-task-history-lookalike";
+        write_manifest(root.path(), "cline-task-history", lookalike_id, "martyrdom-cline-task-history");
         let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
         let definition = lookalike.definitions.get(lookalike_id).unwrap();
         assert_eq!(definition.category, "Other");
