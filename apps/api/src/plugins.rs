@@ -699,6 +699,19 @@ impl TechniqueCatalog {
                     .definitions
                     .get(&id)
                     .ok_or_else(|| AppError::BadRequest(format!("unknown technique id '{id}'")))?;
+                // A reserved sensitive parser ID must not be claimable by a
+                // different package or executable even with explicit opt-in.
+                if id == "org.martyrdom.chat.cline-task-history"
+                    && (definition
+                        .package_directory
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        != Some("cline-task-history")
+                        || definition.manifest.executable.len() != 1
+                        || definition.manifest.executable[0] != "martyrdom-cline-task-history")
+                {
+                    return Err(AppError::BadRequest("Cline technique package identity mismatch".into()));
+                }
                 if !definition.supports_source_kind(source_kind) {
                     return Err(AppError::BadRequest(format!(
                         "technique '{}' is catalogued but not runnable for source kind '{source_kind}' in this coordinator build",
@@ -2511,6 +2524,7 @@ mod tests {
             assert!(!definition.enabled_by_default);
             assert!(definition.description.contains("Explicit selection is required"));
             assert!(!definition.description.contains("offline Windows Cline task-history message structure"));
+            assert!(lookalike.resolve_selection(Some(&[id.to_owned()]), "disk-image").is_err());
             fs::remove_dir_all(root.path().join(package)).unwrap();
         }
         let lookalike_id = "org.martyrdom.chat.cline-task-history-lookalike";
