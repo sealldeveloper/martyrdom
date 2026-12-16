@@ -3,9 +3,10 @@ use aes::{
     cipher::{BlockEncrypt, KeyInit, generic_array::GenericArray},
 };
 use martyrdom_windows_efs_recovery::{CollectingSink, InputMessage, RecoveryConfig, recover_input};
-use rand::{SeedableRng, rngs::StdRng};
+use rand_chacha::ChaCha12Rng;
 use rsa::{
-    Pkcs1v15Encrypt, RsaPrivateKey, RsaPublicKey,
+    PrivateKey, PublicKey,
+    rand_core::SeedableRng,
     pkcs8::{EncodePrivateKey, LineEnding},
 };
 use serde_json::{Map, json};
@@ -27,8 +28,8 @@ struct SyntheticEfsFixture {
 }
 
 fn fixture() -> SyntheticEfsFixture {
-    let mut rng = StdRng::from_seed([0x45; 32]);
-    let key = RsaPrivateKey::new(&mut rng, 2048).unwrap();
+    let mut rng = ChaCha12Rng::from_seed([0x45; 32]);
+    let key = PrivateKey::new(&mut rng, 2048).unwrap();
     let pem = key.to_pkcs8_pem(LineEnding::LF).unwrap().to_string();
     let fek = [0x42; 32];
     let mut raw = vec![0u8; 48];
@@ -36,8 +37,8 @@ fn fixture() -> SyntheticEfsFixture {
     raw[4..8].copy_from_slice(&32u32.to_le_bytes());
     raw[8..12].copy_from_slice(&0x6610u32.to_le_bytes());
     raw[16..].copy_from_slice(&fek);
-    let mut enc = RsaPublicKey::from(&key)
-        .encrypt(&mut rng, Pkcs1v15Encrypt, &raw)
+    let mut enc = PublicKey::from(&key)
+        .pkcs1v15_encrypt_with_rng(&mut rng, &raw)
         .unwrap();
     enc.reverse();
     let thumb = vec![0x11; 20];
@@ -137,6 +138,15 @@ fn export_fixture(directory: &Path) {
         format!("{}\n", serde_json::to_string_pretty(&manifest).unwrap()),
     )
     .unwrap();
+}
+
+#[test]
+fn fixture_is_reproducible() {
+    let first = fixture();
+    let second = fixture();
+    assert_eq!(first.private_key_pkcs8_pem, second.private_key_pkcs8_pem);
+    assert_eq!(first.efs_attribute, second.efs_attribute);
+    assert_eq!(first.encrypted_data, second.encrypted_data);
 }
 
 #[test]

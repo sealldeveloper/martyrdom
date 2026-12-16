@@ -235,7 +235,7 @@ impl SearchIndex for TantivySearchIndex {
         let searcher = runtime.reader.searcher();
         let (total_hits, mut top_docs) = searcher.search(
             query.as_ref(),
-            &(Count, TopDocs::with_limit(page_size + 1).and_offset(offset)),
+            &(Count, TopDocs::with_limit(page_size + 1).and_offset(offset).order_by_score()),
         )?;
         cancellation.check()?;
         let has_more = top_docs.len() > page_size;

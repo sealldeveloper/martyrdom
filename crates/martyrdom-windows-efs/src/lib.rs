@@ -9,7 +9,7 @@ use aes::{
     Aes256,
     cipher::{BlockDecrypt, KeyInit, generic_array::GenericArray},
 };
-use rsa::{Pkcs1v15Encrypt, RsaPrivateKey, pkcs8::DecodePrivateKey, traits::PublicKeyParts};
+use rsa::{PrivateKey, pkcs8::DecodePrivateKey, traits::PublicKeyParts};
 use std::io::{Read, Write};
 use thiserror::Error;
 use zeroize::{Zeroize, Zeroizing};
@@ -142,9 +142,9 @@ pub fn unwrap_aes256_fek(
 ) -> Result<Zeroizing<[u8; 32]>, EfsError> {
     let key = if pem {
         let text = std::str::from_utf8(pkcs8).map_err(|_| EfsError::InvalidPrivateKey)?;
-        RsaPrivateKey::from_pkcs8_pem(text).map_err(|_| EfsError::InvalidPrivateKey)?
+        PrivateKey::from_pkcs8_pem(text).map_err(|_| EfsError::InvalidPrivateKey)?
     } else {
-        RsaPrivateKey::from_pkcs8_der(pkcs8).map_err(|_| EfsError::InvalidPrivateKey)?
+        PrivateKey::from_pkcs8_der(pkcs8).map_err(|_| EfsError::InvalidPrivateKey)?
     };
     if encrypted_fek_le.len() != key.size() {
         return Err(EfsError::FekUnwrap);
@@ -152,7 +152,7 @@ pub fn unwrap_aes256_fek(
     let mut reversed = Zeroizing::new(encrypted_fek_le.to_vec());
     reversed.reverse();
     let plain = key
-        .decrypt(Pkcs1v15Encrypt, &reversed)
+        .pkcs1v15_decrypt(&reversed)
         .map_err(|_| EfsError::FekUnwrap)?;
     let plain = Zeroizing::new(plain);
     if plain.len() != 48
@@ -221,14 +221,14 @@ pub fn decrypt_aes256<R: Read, W: Write>(
 mod tests {
     use super::*;
     use aes::cipher::{BlockEncrypt, KeyInit};
-    use rand::thread_rng;
+    use getrandom::SysRng;
     use rsa::{
-        RsaPublicKey,
+        PublicKey,
         pkcs8::{EncodePrivateKey, LineEnding},
     };
 
     fn fixture() -> (Vec<u8>, String, [u8; 32], Vec<u8>) {
-        let key = RsaPrivateKey::new(&mut thread_rng(), 2048).unwrap();
+        let key = PrivateKey::new(&mut SysRng, 2048).unwrap();
         let pem = key.to_pkcs8_pem(LineEnding::LF).unwrap().to_string();
         let fek = [0x42; 32];
         let mut raw = vec![0u8; 48];
@@ -236,8 +236,8 @@ mod tests {
         raw[4..8].copy_from_slice(&32u32.to_le_bytes());
         raw[8..12].copy_from_slice(&CALG_AES_256.to_le_bytes());
         raw[16..].copy_from_slice(&fek);
-        let mut enc = RsaPublicKey::from(&key)
-            .encrypt(&mut thread_rng(), Pkcs1v15Encrypt, &raw)
+        let mut enc = PublicKey::from(&key)
+            .pkcs1v15_encrypt(&raw)
             .unwrap();
         enc.reverse();
         let thumb = vec![0x11; 20];
@@ -302,13 +302,13 @@ mod tests {
     fn rejects_legacy_and_malformed_inputs() {
         let (meta, pem, _, _) = fixture();
         let d = parse_ddfs(&meta).unwrap();
-        let key = RsaPrivateKey::from_pkcs8_pem(&pem).unwrap();
+        let key = PrivateKey::from_pkcs8_pem(&pem).unwrap();
         let mut raw = vec![0u8; 48];
         raw[0..4].copy_from_slice(&8u32.to_le_bytes());
         raw[4..8].copy_from_slice(&8u32.to_le_bytes());
         raw[8..12].copy_from_slice(&0x6604u32.to_le_bytes());
-        let mut enc = RsaPublicKey::from(&key)
-            .encrypt(&mut thread_rng(), Pkcs1v15Encrypt, &raw)
+        let mut enc = PublicKey::from(&key)
+            .pkcs1v15_encrypt(&raw)
             .unwrap();
         enc.reverse();
         assert!(matches!(
