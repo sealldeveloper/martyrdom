@@ -11,8 +11,12 @@ use sha2::{Digest, Sha256};
 
 const CLINE: &str = include_str!("../kape-targets/Cline.tkape");
 const MIRC: &str = include_str!("../kape-targets/mIRC.tkape");
+const ONEDRIVE: &str = include_str!("../kape-targets/OneDrive_Metadata.tkape");
+const MEGASYNC: &str = include_str!("../kape-targets/Megasync.tkape");
 const CLINE_SHA: &str = "9f07bf799b7e9f41d7f8167958c02dad2628bf561bc5841e9ed89df175f3263a";
 const MIRC_SHA: &str = "7888665f1c0b63f043339dd46d2785a724d0bceb6dd73ab0a3e524940d5cf8e4";
+const ONEDRIVE_SHA: &str = "59b7d8742235875fbbc57d633339f46c8a82447015200e43f5f17777e406bc35";
+const MEGASYNC_SHA: &str = "26d1102266e06b12ec339938188666da939349d5a04a54cd4ac2205f8be0e2d5";
 
 #[derive(Debug)]
 struct Root {
@@ -69,6 +73,8 @@ fn pinned_rule(source: &str, hash: &str, name: &str) -> Option<Root> {
 fn roots_for(technique_id: &str) -> Option<&'static [Root]> {
     static CLINE_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     static MIRC_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
+    static ONEDRIVE_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
+    static MEGASYNC_ROOTS: OnceLock<Vec<Root>> = OnceLock::new();
     match technique_id {
         "org.martyrdom.chat.cline-task-history" => Some(CLINE_ROOTS.get_or_init(|| {
             pinned_rule(CLINE, CLINE_SHA, "Cline Tasks").into_iter().collect()
@@ -77,6 +83,16 @@ fn roots_for(technique_id: &str) -> Option<&'static [Root]> {
             ["mIRC Chat Logs (Vista+)", "mIRC Chat Logs (2000/XP)"]
                 .into_iter()
                 .filter_map(|name| pinned_rule(MIRC, MIRC_SHA, name))
+                .collect()
+        })),
+        "org.martyrdom.cloud.onedrive-odl" => Some(ONEDRIVE_ROOTS.get_or_init(|| {
+            pinned_rule(ONEDRIVE, ONEDRIVE_SHA, "OneDrive User Profile")
+                .into_iter()
+                .collect()
+        })),
+        "org.martyrdom.cloud.megasync-logs" => Some(MEGASYNC_ROOTS.get_or_init(|| {
+            pinned_rule(MEGASYNC, MEGASYNC_SHA, "MegaSync Folder")
+                .into_iter()
                 .collect()
         })),
         _ => None,
@@ -160,6 +176,20 @@ mod tests {
         assert!(!permits(id, "Users/a/AppData/Roaming/IceChat/logs/channel.log"));
         assert!(!permits(id, "Users/a/AppData/Roaming/mIRC/logsx/channel.log"));
         assert_eq!(roots_for(id).unwrap().len(), 2);
+    }
+
+    #[test]
+    fn cloud_sync_targets_match_only_pinned_user_roots() {
+        let onedrive = "org.martyrdom.cloud.onedrive-odl";
+        let mega = "org.martyrdom.cloud.megasync-logs";
+        assert!(permits(onedrive, "Users/a/AppData/Local/Microsoft/OneDrive/logs/Personal/x.odl"));
+        assert!(!permits(onedrive, "Users/a/AppData/Local/Microsoft/OneDriveOther/logs/Personal/x.odl"));
+        assert!(!permits(onedrive, "D:/Users/a/AppData/Local/Microsoft/OneDrive/logs/Personal/x.odl"));
+        assert!(permits(mega, "Users/a/AppData/Local/Mega Limited/MEGAsync/logs/MEGAsync.log"));
+        assert!(!permits(mega, "Users/a/AppData/Local/Mega Limited/MEGAsync-fake/logs/MEGAsync.log"));
+        assert!(!permits(mega, "Users/a/AppData/Local/Mega Limited/MEGAsync/../MEGAsync/logs/MEGAsync.log"));
+        assert_eq!(roots_for(onedrive).unwrap().len(), 1);
+        assert_eq!(roots_for(mega).unwrap().len(), 1);
     }
 
     #[test]
