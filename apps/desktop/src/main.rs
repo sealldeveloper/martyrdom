@@ -109,6 +109,7 @@ mod biography;
 mod coverage;
 mod gallery;
 mod sessions;
+mod investigation;
 mod evidence_links;
 mod lab;
 mod snapshots;
@@ -1227,6 +1228,7 @@ enum Command {
     Snapshots(snapshots::Request),
     Biography(biography::Request),
     Links(evidence_links::Request),
+    Investigation(investigation::Request),
     Sessions(sessions::Request),
     Gallery(gallery::Request),
     ListCases,
@@ -1345,6 +1347,7 @@ enum Event {
     Snapshots(snapshots::Request, Result<Vec<snapshots::Difference>>),
     Biography(biography::Request, Result<biography::History>),
     Links(evidence_links::Request, Result<evidence_links::Report>),
+    Investigation(investigation::Request, Result<investigation::Snapshot>),
     Sessions(sessions::Request, Result<sessions::Report>),
     Gallery(gallery::Request, Result<gallery::Item>),
     Ready {
@@ -1973,6 +1976,10 @@ fn run_core(
                         let result = evidence_links::run(&analysis_core, &r);
                         Event::Links(r, result)
                     }
+                    Command::Investigation(r) => {
+                        let result = investigation::load(&analysis_core, &r);
+                        Event::Investigation(r, result)
+                    }
                     Command::Sessions(r) => {
                         let result = sessions::run(&analysis_core, &r);
                         Event::Sessions(r, result)
@@ -2447,7 +2454,7 @@ fn run_core(
                 };
                 Event::Favicon(ticket, favicon_view::load(&core, &request))
             }
-            request @ (Command::Links(_) | Command::Sessions(_) | Command::Gallery(_)
+            request @ (Command::Investigation(_) | Command::Links(_) | Command::Sessions(_) | Command::Gallery(_)
             | Command::Biography(_)
             | Command::Snapshots(_)
             | Command::Lab(_)) => {
@@ -2463,6 +2470,7 @@ fn run_core(
                 };
                 match request {
                     Command::Links(r) => Event::Links(r, Err(message.into())),
+                    Command::Investigation(r) => Event::Investigation(r, Err(message.into())),
                     Command::Sessions(r) => Event::Sessions(r, Err(message.into())),
                     Command::Gallery(r) => Event::Gallery(r, Err(message.into())),
                     Command::Biography(r) => Event::Biography(r, Err(message.into())),
@@ -2688,6 +2696,7 @@ struct Desktop {
     snapshots: snapshots::Window,
     biography: biography::Window,
     links: evidence_links::Workspace,
+    investigation: investigation::Workspace,
     sessions: sessions::Workspace,
     gallery: gallery::Gallery,
     case_list: CaseListState,
@@ -3034,6 +3043,7 @@ impl Desktop {
             snapshots: snapshots::Window::default(),
             biography: biography::Window::default(),
             links: evidence_links::Workspace::default(),
+            investigation: investigation::Workspace::default(),
             sessions: sessions::Workspace::default(),
             gallery: gallery::Gallery::default(),
             files: vec![],
@@ -5842,6 +5852,7 @@ impl Desktop {
                 Event::Snapshots(request, result) => self.snapshots.receive(request, result),
                 Event::Biography(request, result) => self.biography.receive(request, result),
                 Event::Links(request, result) => self.links.receive(request, result),
+                Event::Investigation(request, result) => self.investigation.receive(request, result),
                 Event::Sessions(request, result) => self.sessions.receive(request, result),
                 Event::Gallery(request, result) => self.gallery.receive(request, result),
                 Event::Preview { request, result }
@@ -6099,6 +6110,10 @@ impl Desktop {
                 self.links.mode = Some(mode);
                 ui.close();
             }
+        }
+        if ui.add_enabled(has_case, egui::Button::new("Investigation techniques")).clicked() {
+            self.investigation.open = true;
+            ui.close();
         }
         if ui.add_enabled(has_case, egui::Button::new("Activity sessions")).clicked() {
             self.sessions.open = true;
@@ -12676,6 +12691,7 @@ impl eframe::App for Desktop {
             self.compact_explorer = false;
         } else if escape && let Some(layer) = ctx.top_layer_id() {
             for (title, open) in [
+                ("Investigation techniques", &mut self.investigation.open),
                 ("Activity sessions", &mut self.sessions.open),
                 ("Advanced media gallery", &mut self.gallery.open),
                 ("File biography & evidence graph", &mut self.biography.open),
@@ -12847,6 +12863,11 @@ impl eframe::App for Desktop {
         if let Some(r) = self.links.show(&ctx, self.active_case.as_deref().filter(|_| self.sources_verified && self.deletion_pending.is_none()), self.source_filter.as_deref(), &self.sources)
             && !self.dispatch(Command::Links(r.clone())) {
             self.links.receive(r, Err("Analysis worker unavailable".into()));
+        }
+        if let Some(r) = self.investigation.show(&ctx, self.active_case.as_deref().filter(|_| self.sources_verified && self.deletion_pending.is_none()), &self.sources,
+            if self.tab == ResultsTab::Artifacts { self.selected_artifact.as_deref() } else { self.selected_file.as_deref() })
+            && !self.dispatch(Command::Investigation(r.clone())) {
+            self.investigation.receive(r, Err("Analysis worker unavailable".into()));
         }
         if let Some(r) = self.sessions.show(&ctx, self.active_case.as_deref().filter(|_| self.sources_verified && self.deletion_pending.is_none()), self.source_filter.as_deref(), &self.sources)
             && !self.dispatch(Command::Sessions(r.clone())) {
