@@ -123,6 +123,8 @@ struct WorkerConfig {
     chromium_platform: Option<ChromiumPlatform>,
     chromium_safe_storage_password: Option<String>,
     chromium_master_key_hex: Option<String>,
+    chromium_v20_master_key_hex: Option<String>,
+    chromium_abe_key_hex: Option<String>,
     linux_keyring_password: Option<String>,
     dpapi_password: Option<String>,
     dpapi_nt_hash_hex: Option<String>,
@@ -327,6 +329,8 @@ struct StartSecrets {
     platform: ChromiumPlatform,
     safe_storage_password: Zeroizing<String>,
     master_key: Zeroizing<Vec<u8>>,
+    v20_master_key: Zeroizing<Vec<u8>>,
+    abe_key: Zeroizing<Vec<u8>>,
     linux_keyring_password: Zeroizing<String>,
     dpapi_password: Zeroizing<String>,
     dpapi_nt_hash: Zeroizing<Vec<u8>>,
@@ -342,6 +346,8 @@ impl Default for StartSecrets {
             platform: ChromiumPlatform::Auto,
             safe_storage_password: Zeroizing::new(String::new()),
             master_key: Zeroizing::new(Vec::new()),
+            v20_master_key: Zeroizing::new(Vec::new()),
+            abe_key: Zeroizing::new(Vec::new()),
             linux_keyring_password: Zeroizing::new(String::new()),
             dpapi_password: Zeroizing::new(String::new()),
             dpapi_nt_hash: Zeroizing::new(Vec::new()),
@@ -376,6 +382,16 @@ impl StartSecrets {
         } else {
             decode_master_key(master_key_hex.as_str())?
         };
+        let v20_master_key = decode_optional_fixed(
+            config.chromium_v20_master_key_hex,
+            32,
+            "chromiumV20MasterKeyHex must be exactly 64 hexadecimal characters",
+        )?;
+        let abe_key = decode_optional_fixed(
+            config.chromium_abe_key_hex,
+            32,
+            "chromiumAbeKeyHex must be exactly 64 hexadecimal characters",
+        )?;
         let linux_keyring_password =
             Zeroizing::new(config.linux_keyring_password.unwrap_or_default());
         if linux_keyring_password.len() > 1_024 || linux_keyring_password.contains('\0') {
@@ -422,6 +438,8 @@ impl StartSecrets {
             && (!password.is_empty()
                 || !linux_keyring_password.is_empty()
                 || !master_key.is_empty()
+                || !v20_master_key.is_empty()
+                || !abe_key.is_empty()
                 || has_dpapi)
         {
             return Err("Chromium decryption secrets require chromiumDecryptSecrets=true");
@@ -442,7 +460,10 @@ impl StartSecrets {
                 "chromiumSafeStoragePassword is not valid for the Windows Chromium platform",
             );
         }
-        if (!master_key.is_empty() || has_dpapi)
+        if (!master_key.is_empty()
+            || !v20_master_key.is_empty()
+            || !abe_key.is_empty()
+            || has_dpapi)
             && matches!(platform, ChromiumPlatform::Linux | ChromiumPlatform::Macos)
         {
             return Err(
@@ -456,6 +477,8 @@ impl StartSecrets {
                 platform,
                 safe_storage_password: password,
                 master_key: Zeroizing::new(master_key),
+                v20_master_key: Zeroizing::new(v20_master_key),
+                abe_key: Zeroizing::new(abe_key),
                 linux_keyring_password,
                 dpapi_password,
                 dpapi_nt_hash: Zeroizing::new(dpapi_nt_hash),
@@ -473,6 +496,9 @@ impl StartSecrets {
             safe_storage_password: (!self.safe_storage_password.is_empty())
                 .then_some(self.safe_storage_password.as_str()),
             master_key: (!self.master_key.is_empty()).then_some(self.master_key.as_slice()),
+            v20_master_key: (!self.v20_master_key.is_empty())
+                .then_some(self.v20_master_key.as_slice()),
+            abe_key: fixed_slice(&self.abe_key),
             dpapi: martyrdom_browser_chromium::ChromiumDpapiConfig {
                 password: (!self.dpapi_password.is_empty()).then_some(self.dpapi_password.as_str()),
                 nt_hash: fixed_slice(&self.dpapi_nt_hash),

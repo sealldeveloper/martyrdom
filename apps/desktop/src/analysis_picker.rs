@@ -8,9 +8,11 @@ pub mod module {
     pub const CHROMIUM: &str = "org.martyrdom.browser.chromium";
     pub const ELECTRON: &str = "org.martyrdom.chat.electron-secrets";
     pub const ZOOM: &str = "org.martyrdom.chat.zoom-native-db";
+    pub const DROPBOX_DBX: &str = "org.martyrdom.cloud.dropbox-dbx-recovery";
     pub const AES: &str = "org.martyrdom.crypto.aes-recovery";
     pub const DPAPI: &str = "org.martyrdom.windows.dpapi-masterkeys";
     pub const WIFI: &str = "org.martyrdom.windows.wifi-recovery";
+    pub const WIREGUARD: &str = "org.martyrdom.windows.wireguard-recovery";
     pub const CREDENTIALS: &str = "org.martyrdom.windows.credential-recovery";
     pub const KEEPASS: &str = "org.martyrdom.password.keepass-recovery";
     pub const KEYCHAIN: &str = "org.martyrdom.macos.keychain";
@@ -18,6 +20,11 @@ pub mod module {
     pub const IOS: &str = "org.martyrdom.ios.backup-recovery";
     pub const EFS: &str = "org.martyrdom.windows.efs-recovery";
     pub const ACCOUNTS: &str = "org.martyrdom.windows.account-secrets";
+    pub const WINSCP_RECOVERY: &str = "org.martyrdom.remote.winscp-recovery";
+    pub const MREMOTENG_RECOVERY: &str = "org.martyrdom.remote.mremoteng-recovery";
+    pub const RCLONE_RECOVERY: &str = "org.martyrdom.cloud.rclone-recovery";
+    pub const TELEGRAM_TDATA_RECOVERY: &str = "org.martyrdom.chat.telegram-tdata-recovery";
+    pub const WHATSAPP_CRYPT_RECOVERY: &str = "org.martyrdom.chat.whatsapp-crypt-recovery";
 }
 
 #[derive(Default, PartialEq, Eq, Clone, Copy)]

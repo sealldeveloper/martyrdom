@@ -301,7 +301,10 @@ fn is_secret_metadata_key(key: &str) -> bool {
         || key.ends_with("_omission_reason")
         || key.ends_with("_limit_bytes")
         || key.ends_with("_sha256")
-        || matches!(key, "password_type" | "token_type" | "confidential")
+        || matches!(
+            key,
+            "password_type" | "token_type" | "confidential" | "has_encrypted_password"
+        )
 }
 
 fn fail_closed_credential_artifact(artifact_type: &str) -> bool {
@@ -528,6 +531,52 @@ fn sensitive_field(context: SensitiveContext<'_>, path: &[&str], key: &str) -> b
             | "cachedcredential"
             | "vaultvalue"
             | "credentialvalue"
+            | "private_key"
+            | "preshared_key"
+            | "preshared_keys"
+            | "privatekey"
+            | "presharedkey"
+            | "presharedkeys"
+            | "proxy_password"
+            | "proxypassword"
+            | "tunnel_password"
+            | "tunnelpassword"
+            | "password2"
+            | "passphrase"
+            | "secret_access_key"
+            | "secretaccesskey"
+            | "access_key_id"
+            | "accesskeyid"
+            | "client_secret"
+            | "clientsecret"
+            | "service_account_credentials"
+            | "serviceaccountcredentials"
+            | "sas_url"
+            | "sasurl"
+            | "key_file_pass"
+            | "keyfilepass"
+            | "crypt_pass"
+            | "cryptpass"
+            | "key_pass"
+            | "keypass"
+            | "user_pass"
+            | "userpass"
+            | "api_key"
+            | "apikey"
+            | "app_key"
+            | "appkey"
+            | "application_key"
+            | "applicationkey"
+            | "ssh_key"
+            | "sshkey"
+            | "key_pem"
+            | "keypem"
+            | "auth_keys"
+            | "authkeys"
+            | "auth_key_hex"
+            | "authkeyhex"
+            | "auth_key"
+            | "authkey"
     ) {
         return true;
     }
@@ -551,6 +600,32 @@ fn sensitive_field(context: SensitiveContext<'_>, path: &[&str], key: &str) -> b
         return !credential_metadata_key(&metadata_key);
     }
     if context.artifact_type == "web.cookie" && key == "value" {
+        return true;
+    }
+    if context.artifact_type == "remote.saved_session"
+        && (matches!(key.as_str(), "pass" | "passphrase" | "password2")
+            || key.ends_with("_password")
+            || key.ends_with("_secret")
+            || key.ends_with("_passphrase")
+            || key.ends_with("_token"))
+    {
+        return true;
+    }
+    if context.artifact_type == "cloud.rclone_remote"
+        && (matches!(key.as_str(), "pass" | "key" | "password2" | "passphrase")
+            || key.ends_with("_secret")
+            || key.ends_with("_pass")
+            || key.ends_with("_password")
+            || key.ends_with("_token"))
+    {
+        return true;
+    }
+    if context.artifact_type == "chat.telegram_tdata"
+        && matches!(
+            key.as_str(),
+            "auth_keys" | "auth_key_hex" | "auth_key" | "local_key" | "passcode_key"
+        )
+    {
         return true;
     }
     if matches!(
@@ -731,6 +806,10 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
         "file.hash" => schema("File", "Known status", "SHA-256", "Source"),
         "file.type" => schema("File", "MIME type", "Identification", "Source"),
         "network.wifi" => schema("Network", "Configuration", "Parser", "Source"),
+        "network.vpn_config" => schema("Tunnel", "VPN client", "Peers", "Source"),
+        "remote.saved_session" => schema("Session", "Protocol", "Host", "State"),
+        "cloud.rclone_remote" => schema("Remote", "Type", "Endpoint", "State"),
+        "chat.telegram_tdata" => schema("Accounts", "Main DC", "Settings", "State"),
         "web.extension" => schema("Extension", "Version", "Profile", "Timestamp"),
         "web.permission" => schema("Origin", "Permission", "Profile", "Timestamp"),
         "web.preference" => schema("Preference", "Setting", "Profile", "Timestamp"),
@@ -1215,6 +1294,96 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
                 field("ssid").or_else(title).unwrap_or(file),
                 file,
                 row.parser_id.as_str(),
+            )
+        }
+        "network.vpn_config" => {
+            last = &row.source;
+            (
+                field("tunnel_name").or_else(title).unwrap_or(file),
+                field("vpn_client").unwrap_or("vpn"),
+                row.details["attributes"]["peer_count"]
+                    .as_u64()
+                    .map(|count| if count == 1 { "1 peer" } else { "multiple peers" })
+                    .unwrap_or(""),
+            )
+        }
+        "remote.saved_session" => {
+            last = field("decryption_state").unwrap_or("");
+            (
+                field("session_name")
+                    .or(field("name"))
+                    .or(field("host_name"))
+                    .or(field("hostname"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("fs_protocol")
+                    .or(field("protocol"))
+                    .or(field("application"))
+                    .or(field("client"))
+                    .unwrap_or(""),
+                field("host_name")
+                    .or(field("hostname"))
+                    .or(field("user_name"))
+                    .or(field("username"))
+                    .unwrap_or(""),
+            )
+        }
+        "cloud.rclone_remote" => {
+            last = field("decryption_state").unwrap_or("");
+            (
+                field("remote_name").or_else(title).unwrap_or(file),
+                field("remote_type").unwrap_or_else(|| {
+                    if a["config_encrypted"].as_bool() == Some(true) {
+                        "encrypted config"
+                    } else {
+                        ""
+                    }
+                }),
+                field("endpoint")
+                    .or(field("host"))
+                    .or(field("bucket"))
+                    .or(field("provider"))
+                    .or(field("remote"))
+                    .unwrap_or(""),
+            )
+        }
+        "chat.telegram_tdata" => {
+            last = field("decryption_state").unwrap_or("");
+            let accounts_fallback = match a["account_count"].as_u64() {
+                Some(0) => "0 accounts",
+                Some(1) => "1 account",
+                Some(_) => "Multiple accounts",
+                None => field("tdata_root").unwrap_or(file),
+            };
+            let main_dc = match a["accounts"][0]["main_dc_id"].as_i64() {
+                Some(1) => "DC 1",
+                Some(2) => "DC 2",
+                Some(3) => "DC 3",
+                Some(4) => "DC 4",
+                Some(5) => "DC 5",
+                Some(_) => "Custom DC",
+                None => "",
+            };
+            let settings_summary = match a["settings"]["parsed_setting_ids"]
+                .as_array()
+                .map(Vec::len)
+            {
+                Some(0) => "0 settings",
+                Some(1) => "1 setting",
+                Some(2) => "2 settings",
+                Some(3) => "3 settings",
+                Some(4) => "4 settings",
+                Some(5) => "5 settings",
+                Some(6) => "6 settings",
+                Some(7) => "7 settings",
+                Some(8) => "8 settings",
+                Some(_) => "Multiple settings",
+                None => "",
+            };
+            (
+                title().unwrap_or(accounts_fallback),
+                main_dc,
+                settings_summary,
             )
         }
         "web.extension" => (
@@ -2587,5 +2756,250 @@ mod secret_tests {
         state.select(Some(&a), 10);
         assert!(!state.apply(&old, reveal(&old, json!("STALE-SENTINEL"))));
         assert!(state.revealed_value("/attributes/value").is_none());
+    }
+
+    #[test]
+    fn wireguard_vpn_config_hides_declared_secrets_and_supports_one_field_reveal() {
+        let row = artifact(
+            "network.vpn_config",
+            "wireguard",
+            json!({
+                "vpn_client": "wireguard",
+                "tunnel_name": "corp0",
+                "private_key": REDACTED_VALUE,
+                "preshared_keys": REDACTED_VALUE,
+                "peer_count": 1,
+                "secret_fields": ["private_key", "preshared_keys"]
+            }),
+        );
+        let context = SensitiveContext::new(&row);
+        assert!(field_is_hidden(
+            context,
+            &["attributes"],
+            "private_key",
+            &row.details["attributes"]["private_key"],
+        ));
+        assert!(field_is_hidden(
+            context,
+            &["attributes"],
+            "preshared_keys",
+            &row.details["attributes"]["preshared_keys"],
+        ));
+        assert!(!field_is_hidden(
+            context,
+            &["attributes"],
+            "tunnel_name",
+            &row.details["attributes"]["tunnel_name"],
+        ));
+        let mut state = RevealState::default();
+        state.select(Some(&row), 3);
+        let req = state.request(&row, "/attributes/private_key".into()).unwrap();
+        assert!(state.apply(&req, reveal(&req, json!("WG-PRIVATE-SENTINEL"))));
+        assert_eq!(
+            state.revealed_value("/attributes/private_key"),
+            Some(&json!("WG-PRIVATE-SENTINEL"))
+        );
+        assert!(state.revealed_value("/attributes/preshared_keys").is_none());
+        assert!(!raw_record(&row).contains("WG-PRIVATE-SENTINEL"));
+    }
+
+    #[test]
+    fn remote_saved_session_and_rclone_remote_display_and_secret_masking() {
+        let winscp = artifact(
+            "remote.saved_session",
+            "WinSCP · SFTP · sftp.example.test:22 · alice · recovered",
+            json!({
+                "application": "WinSCP",
+                "session_name": "prod-sftp",
+                "fs_protocol": "SFTP",
+                "host_name": "sftp.example.test",
+                "port_number": 22,
+                "user_name": "alice",
+                "decryption_state": "recovered",
+                "password": REDACTED_VALUE,
+                "proxy_password": REDACTED_VALUE,
+                "secret_fields": ["password", "proxy_password"]
+            }),
+        );
+        assert_eq!(
+            columns("remote.saved_session").map(|(h, _)| h),
+            ["Session", "Protocol", "Host", "State"]
+        );
+        assert_eq!(
+            cells(&winscp, false),
+            ["prod-sftp", "SFTP", "sftp.example.test", "recovered"]
+        );
+        let ctx = SensitiveContext::new(&winscp);
+        assert!(field_is_hidden(
+            ctx,
+            &["attributes"],
+            "password",
+            &winscp.details["attributes"]["password"],
+        ));
+        assert!(field_is_hidden(
+            ctx,
+            &["attributes"],
+            "proxy_password",
+            &winscp.details["attributes"]["proxy_password"],
+        ));
+        assert!(!field_is_hidden(
+            ctx,
+            &["attributes"],
+            "host_name",
+            &winscp.details["attributes"]["host_name"],
+        ));
+
+        let mremoteng = artifact(
+            "remote.saved_session",
+            "mRemoteNG · RDP · dc01.example.test:3389 · admin · decrypted",
+            json!({
+                "client": "mRemoteNG",
+                "name": "dc01",
+                "protocol": "RDP",
+                "hostname": "dc01.example.test",
+                "port": 3389,
+                "username": "admin",
+                "has_encrypted_password": true,
+                "decryption_state": "decrypted",
+                "password": REDACTED_VALUE
+            }),
+        );
+        assert_eq!(
+            cells(&mremoteng, false),
+            ["dc01", "RDP", "dc01.example.test", "decrypted"]
+        );
+        let mctx = SensitiveContext::new(&mremoteng);
+        assert!(field_is_hidden(
+            mctx,
+            &["attributes"],
+            "password",
+            &mremoteng.details["attributes"]["password"],
+        ));
+        assert!(!field_is_hidden(
+            mctx,
+            &["attributes"],
+            "has_encrypted_password",
+            &mremoteng.details["attributes"]["has_encrypted_password"],
+        ));
+
+        let rclone = artifact(
+            "cloud.rclone_remote",
+            "s3 · s3.example.test · encrypted config · decrypted",
+            json!({
+                "remote_name": "prod-s3",
+                "remote_type": "s3",
+                "endpoint": "s3.example.test",
+                "config_encrypted": true,
+                "decryption_state": "decrypted",
+                "secret_access_key": REDACTED_VALUE,
+                "pass": REDACTED_VALUE,
+                "sas_url": REDACTED_VALUE
+            }),
+        );
+        assert_eq!(
+            columns("cloud.rclone_remote").map(|(h, _)| h),
+            ["Remote", "Type", "Endpoint", "State"]
+        );
+        assert_eq!(
+            cells(&rclone, false),
+            ["prod-s3", "s3", "s3.example.test", "decrypted"]
+        );
+        let rctx = SensitiveContext::new(&rclone);
+        for key in ["secret_access_key", "pass", "sas_url"] {
+            assert!(
+                field_is_hidden(rctx, &["attributes"], key, &rclone.details["attributes"][key]),
+                "{key} must be hidden"
+            );
+        }
+        assert!(!field_is_hidden(
+            rctx,
+            &["attributes"],
+            "endpoint",
+            &rclone.details["attributes"]["endpoint"],
+        ));
+
+        let mut reveal_state = RevealState::default();
+        reveal_state.select(Some(&rclone), 5);
+        let req = reveal_state
+            .request(&rclone, "/attributes/secret_access_key".into())
+            .unwrap();
+        assert!(reveal_state.apply(&req, reveal(&req, json!("RCLONE-SAK-SENTINEL"))));
+        assert_eq!(
+            reveal_state.revealed_value("/attributes/secret_access_key"),
+            Some(&json!("RCLONE-SAK-SENTINEL"))
+        );
+        assert!(reveal_state.revealed_value("/attributes/pass").is_none());
+        assert!(!raw_record(&rclone).contains("RCLONE-SAK-SENTINEL"));
+    }
+
+    #[test]
+    fn telegram_tdata_display_and_secret_masking() {
+        let mut tdata = artifact(
+            "chat.telegram_tdata",
+            "decrypted · DC 2 · 2 settings",
+            json!({
+                "decryption_state": "decrypted",
+                "tdf_version": 4016000,
+                "tdata_root": "Users/alice/AppData/Roaming/Telegram Desktop/tdata",
+                "account_count": 1,
+                "accounts": [{
+                    "data_name": "D877F783D5D3EF8C",
+                    "user_id": 123456789,
+                    "main_dc_id": 2
+                }],
+                "settings": {"parsed_setting_ids": ["dbiAutoStart", "dbiDownloadPath"]},
+                "auth_keys": REDACTED_VALUE,
+                "secret_fields": ["auth_keys"]
+            }),
+        );
+        tdata.title = "1 account (user 123456789)".into();
+        assert_eq!(
+            columns("chat.telegram_tdata").map(|(h, _)| h),
+            ["Accounts", "Main DC", "Settings", "State"]
+        );
+        assert_eq!(
+            cells(&tdata, false),
+            ["1 account (user 123456789)", "DC 2", "2 settings", "decrypted"]
+        );
+        let ctx = SensitiveContext::new(&tdata);
+        assert!(field_is_hidden(
+            ctx,
+            &["attributes"],
+            "auth_keys",
+            &tdata.details["attributes"]["auth_keys"],
+        ));
+        assert!(field_is_hidden(
+            ctx,
+            &["attributes", "auth_keys", "0"],
+            "auth_key_hex",
+            &json!("TG-AUTH-SENTINEL"),
+        ));
+        assert!(!field_is_hidden(
+            ctx,
+            &["attributes"],
+            "decryption_state",
+            &tdata.details["attributes"]["decryption_state"],
+        ));
+        assert!(!field_is_hidden(
+            ctx,
+            &["attributes"],
+            "tdata_root",
+            &tdata.details["attributes"]["tdata_root"],
+        ));
+
+        let mut reveal_state = RevealState::default();
+        reveal_state.select(Some(&tdata), 7);
+        let req = reveal_state
+            .request(&tdata, "/attributes/auth_keys".into())
+            .unwrap();
+        assert!(reveal_state.apply(
+            &req,
+            reveal(&req, json!([{"dc_id": 2, "auth_key_hex": "TG-AUTH-SENTINEL"}]))
+        ));
+        assert_eq!(
+            reveal_state.revealed_value("/attributes/auth_keys"),
+            Some(&json!([{"dc_id": 2, "auth_key_hex": "TG-AUTH-SENTINEL"}]))
+        );
+        assert!(!raw_record(&tdata).contains("TG-AUTH-SENTINEL"));
     }
 }

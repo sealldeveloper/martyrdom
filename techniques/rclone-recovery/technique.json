@@ -1,0 +1,29 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.cloud.rclone-recovery",
+  "name": "Rclone configuration and credential recovery",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-rclone-recovery"],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "rclone.conf",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "extension": "conf",
+      "pathContains": "rclone",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    }
+  ],
+  "outputs": ["cloud.rclone_remote"],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 16
+  }
+}

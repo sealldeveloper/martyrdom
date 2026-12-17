@@ -5,6 +5,8 @@
 //! v10/v11 require the exact Safe Storage/keyring secret. Windows v10/v11
 //! requires the already-unwrapped 32-byte profile key.
 
+use std::sync::atomic::AtomicBool;
+
 use aes::Aes128;
 use aes_gcm::{
     Aes256Gcm, Nonce,
@@ -19,7 +21,10 @@ use zeroize::Zeroizing;
 
 use crate::{
     InputMessage,
-    dpapi::{ChromiumDpapiConfig, DpapiProfileKeyFailure, recover_profile_key},
+    dpapi::{
+        ChromiumDpapiConfig, DpapiProfileKeyFailure, DpapiV20KeyFailure, recover_profile_key,
+        recover_v20_profile_key,
+    },
     linux_keyring::{ChromiumLinuxKeyringConfig, LinuxKeyringFailure, recover_safe_storage_secret},
 };
 
@@ -45,6 +50,8 @@ pub struct ChromiumDecryptConfig<'a> {
     pub platform: ChromiumPlatform,
     pub safe_storage_password: Option<&'a str>,
     pub master_key: Option<&'a [u8]>,
+    pub v20_master_key: Option<&'a [u8]>,
+    pub abe_key: Option<&'a [u8; 32]>,
     pub dpapi: ChromiumDpapiConfig<'a>,
     pub linux_keyring: ChromiumLinuxKeyringConfig<'a>,
 }
@@ -63,6 +70,7 @@ pub enum DecryptFailure {
     PlatformUnknown,
     SecretRequired,
     UnsupportedVersion,
+    AbeCngUnsupported,
     InvalidCiphertext,
     AuthenticationFailed,
     DpapiContextInvalid,
@@ -78,6 +86,7 @@ impl DecryptFailure {
             Self::PlatformUnknown => "platform_unknown",
             Self::SecretRequired => "secret_required",
             Self::UnsupportedVersion => "unsupported_version",
+            Self::AbeCngUnsupported => "abe_cng_unsupported",
             Self::InvalidCiphertext => "invalid_ciphertext",
             Self::AuthenticationFailed => "decryption_failed",
             Self::DpapiContextInvalid => "dpapi_context_invalid",
@@ -96,11 +105,15 @@ impl DecryptFailure {
             )),
             Self::SecretRequired => Some((
                 "CHROMIUM_DECRYPTION_SECRET_REQUIRED",
-                "Encrypted Chromium values were retained as metadata because the required Safe Storage/keyring secret or unwrapped Windows profile key was not supplied",
+                "Encrypted Chromium values were retained as metadata because the required Safe Storage/keyring secret or Windows profile/v20 key material was not supplied",
             )),
             Self::UnsupportedVersion => Some((
                 "CHROMIUM_DECRYPTION_UNSUPPORTED",
-                "Encrypted Chromium values use an unsupported envelope (including Windows DPAPI-only or app-bound v20 data)",
+                "Encrypted Chromium values use an unsupported envelope (including raw Windows DPAPI-only data or non-Windows v20 envelopes)",
+            )),
+            Self::AbeCngUnsupported => Some((
+                "CHROMIUM_ABE_CNG_UNSUPPORTED",
+                "Windows v20 App-Bound Encryption uses CNG/TPM key wrapping (flag 3), which cannot be decrypted offline from Local State and DPAPI alone; supply chromiumV20MasterKeyHex if recovered separately",
             )),
             Self::InvalidCiphertext => Some((
                 "CHROMIUM_DECRYPTION_INVALID",
@@ -143,11 +156,22 @@ pub struct PreparedDecryptor {
     safe_storage_key: Option<Zeroizing<Vec<u8>>>,
     linux_v10_key: Option<Zeroizing<Vec<u8>>>,
     gcm_cipher: Option<Aes256Gcm>,
+    v20_gcm_cipher: Option<Aes256Gcm>,
     dpapi_failure: Option<DecryptFailure>,
+    v20_failure: Option<DecryptFailure>,
 }
 
 impl PreparedDecryptor {
+    #[cfg(test)]
     pub fn new(input: &InputMessage, config: ChromiumDecryptConfig<'_>) -> Self {
+        Self::new_with_cancel(input, config, &AtomicBool::new(false))
+    }
+
+    pub fn new_with_cancel(
+        input: &InputMessage,
+        config: ChromiumDecryptConfig<'_>,
+        cancelled: &AtomicBool,
+    ) -> Self {
         let platform = match config.platform {
             ChromiumPlatform::Auto => infer_platform(input),
             ChromiumPlatform::Linux => ResolvedPlatform::Linux,
@@ -226,6 +250,41 @@ impl PreparedDecryptor {
         let gcm_cipher = master_key
             .as_deref()
             .and_then(|key| Aes256Gcm::new_from_slice(key).ok());
+        let mut v20_failure = None;
+        let v20_master_key = config
+            .v20_master_key
+            .filter(|key| supported_decrypt && key.len() == 32)
+            .map(|key| Zeroizing::new(key.to_vec()))
+            .or_else(|| {
+                if !supported_decrypt
+                    || platform != ResolvedPlatform::Windows
+                    || !config.dpapi.supplied()
+                {
+                    return None;
+                }
+                match recover_v20_profile_key(input, config.dpapi, config.abe_key, cancelled) {
+                    Ok(key) => Some(Zeroizing::new(key.to_vec())),
+                    Err(DpapiV20KeyFailure::NotConfigured) => None,
+                    Err(DpapiV20KeyFailure::CngUnsupported) => {
+                        v20_failure = Some(DecryptFailure::AbeCngUnsupported);
+                        None
+                    }
+                    Err(DpapiV20KeyFailure::RecoveryFailed) => {
+                        v20_failure = Some(DecryptFailure::DpapiRecoveryFailed);
+                        None
+                    }
+                    Err(
+                        DpapiV20KeyFailure::UnsafeCompanions
+                        | DpapiV20KeyFailure::InvalidLocalState,
+                    ) => {
+                        v20_failure = Some(DecryptFailure::DpapiContextInvalid);
+                        None
+                    }
+                }
+            });
+        let v20_gcm_cipher = v20_master_key
+            .as_deref()
+            .and_then(|key| Aes256Gcm::new_from_slice(key).ok());
         Self {
             // Yandex's documented profile layout does not establish compatibility
             // with Chrome's basic-store, keyring, or profile-key semantics. Retain
@@ -235,7 +294,9 @@ impl PreparedDecryptor {
             safe_storage_key,
             linux_v10_key,
             gcm_cipher,
+            v20_gcm_cipher,
             dpapi_failure: dpapi_failure.or(linux_keyring_failure),
+            v20_failure,
         }
     }
 
@@ -248,7 +309,13 @@ impl PreparedDecryptor {
         }
         let version = &encrypted[..3];
         if version == b"v20" {
-            return Err(DecryptFailure::UnsupportedVersion);
+            return match self.platform {
+                ResolvedPlatform::Windows => self.decrypt_v20_gcm(encrypted),
+                ResolvedPlatform::Unknown => Err(DecryptFailure::PlatformUnknown),
+                ResolvedPlatform::Linux | ResolvedPlatform::Macos => {
+                    Err(DecryptFailure::UnsupportedVersion)
+                }
+            };
         }
         if version != b"v10" && version != b"v11" {
             // Raw Windows DPAPI and any future envelope fail closed.
@@ -279,6 +346,24 @@ impl PreparedDecryptor {
         Ok(DecryptedValue {
             plaintext: Zeroizing::new(plaintext),
             method: "windows_aes256_gcm_examiner_key",
+            authenticated: true,
+        })
+    }
+
+    fn decrypt_v20_gcm(&self, encrypted: &[u8]) -> Result<DecryptedValue, DecryptFailure> {
+        let cipher = self
+            .v20_gcm_cipher
+            .as_ref()
+            .ok_or_else(|| self.v20_failure.unwrap_or(DecryptFailure::SecretRequired))?;
+        if encrypted.len() < 3 + 12 + 16 {
+            return Err(DecryptFailure::InvalidCiphertext);
+        }
+        let plaintext = cipher
+            .decrypt(Nonce::from_slice(&encrypted[3..15]), &encrypted[15..])
+            .map_err(|_| DecryptFailure::AuthenticationFailed)?;
+        Ok(DecryptedValue {
+            plaintext: Zeroizing::new(plaintext),
+            method: "windows_v20_abe_aes_256_gcm",
             authenticated: true,
         })
     }
@@ -468,6 +553,10 @@ mod tests {
         );
         assert_eq!(
             prepared.decrypt(b"v20app-bound").unwrap_err(),
+            DecryptFailure::PlatformUnknown
+        );
+        assert_eq!(
+            prepared.decrypt(b"DPAPIraw-envelope").unwrap_err(),
             DecryptFailure::UnsupportedVersion
         );
     }
@@ -481,9 +570,7 @@ mod tests {
                 enabled: true,
                 platform: ChromiumPlatform::Linux,
                 safe_storage_password: Some("zxqfb"),
-                master_key: None,
-                dpapi: ChromiumDpapiConfig::default(),
-                linux_keyring: ChromiumLinuxKeyringConfig::default(),
+                ..Default::default()
             },
         );
         assert_eq!(
@@ -645,11 +732,100 @@ mod tests {
         );
         assert_eq!(
             prepared.decrypt(b"v20app-bound").unwrap_err(),
-            DecryptFailure::UnsupportedVersion
+            DecryptFailure::SecretRequired
         );
         assert_eq!(
             prepared.decrypt(b"DPAPIraw-envelope").unwrap_err(),
             DecryptFailure::UnsupportedVersion
+        );
+        let linux_prepared = PreparedDecryptor::new(
+            &input("/home/alice/.config/chromium/Default/Login Data"),
+            ChromiumDecryptConfig {
+                enabled: true,
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            linux_prepared.decrypt(b"v20app-bound").unwrap_err(),
+            DecryptFailure::UnsupportedVersion
+        );
+    }
+
+    #[test]
+    fn decrypts_windows_v10_and_v20_independently_in_same_profile() {
+        let v10_key = [0x42_u8; 32];
+        let v20_key = [0x99_u8; 32];
+        let nonce10 = [0x11_u8; 12];
+        let nonce20 = [0x22_u8; 12];
+
+        let mut ct10 = b"v10".to_vec();
+        ct10.extend_from_slice(&nonce10);
+        ct10.extend_from_slice(
+            &Aes256Gcm::new_from_slice(&v10_key)
+                .unwrap()
+                .encrypt(Nonce::from_slice(&nonce10), b"classic-v10-secret".as_slice())
+                .unwrap(),
+        );
+
+        let mut ct20 = b"v20".to_vec();
+        ct20.extend_from_slice(&nonce20);
+        ct20.extend_from_slice(
+            &Aes256Gcm::new_from_slice(&v20_key)
+                .unwrap()
+                .encrypt(Nonce::from_slice(&nonce20), b"abe-v20-secret".as_slice())
+                .unwrap(),
+        );
+
+        let prepared = PreparedDecryptor::new(
+            &input(r"C:\Users\alice\AppData\Local\Google\Chrome\User Data\Default\Login Data"),
+            ChromiumDecryptConfig {
+                enabled: true,
+                master_key: Some(&v10_key),
+                v20_master_key: Some(&v20_key),
+                ..Default::default()
+            },
+        );
+
+        let val10 = prepared.decrypt(&ct10).unwrap();
+        assert_eq!(val10.plaintext.as_slice(), b"classic-v10-secret");
+        assert_eq!(val10.method, "windows_aes256_gcm_examiner_key");
+        assert!(val10.authenticated);
+
+        let val20 = prepared.decrypt(&ct20).unwrap();
+        assert_eq!(val20.plaintext.as_slice(), b"abe-v20-secret");
+        assert_eq!(val20.method, "windows_v20_abe_aes_256_gcm");
+        assert!(val20.authenticated);
+
+        // Short v20 envelope fails with InvalidCiphertext when key is configured.
+        assert_eq!(
+            prepared.decrypt(b"v20short").unwrap_err(),
+            DecryptFailure::InvalidCiphertext
+        );
+
+        // Tampered v20 ciphertext fails authentication.
+        let mut tampered20 = ct20.clone();
+        *tampered20.last_mut().unwrap() ^= 1;
+        assert_eq!(
+            prepared.decrypt(&tampered20).unwrap_err(),
+            DecryptFailure::AuthenticationFailed
+        );
+
+        // v10 key alone does not decrypt v20 and vice versa.
+        let v20_only = PreparedDecryptor::new(
+            &input(r"C:\Users\alice\AppData\Local\Google\Chrome\User Data\Default\Login Data"),
+            ChromiumDecryptConfig {
+                enabled: true,
+                v20_master_key: Some(&v20_key),
+                ..Default::default()
+            },
+        );
+        assert_eq!(
+            v20_only.decrypt(&ct10).unwrap_err(),
+            DecryptFailure::SecretRequired
+        );
+        assert_eq!(
+            v20_only.decrypt(&ct20).unwrap().plaintext.as_slice(),
+            b"abe-v20-secret"
         );
     }
 }

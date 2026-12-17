@@ -1,0 +1,234 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "mRemoteNG saved remote session and credential recovery",
+  "type": "object",
+  "required": [
+    "type",
+    "category",
+    "sensitivity",
+    "attributes",
+    "provenance"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "type": {
+      "const": "remote.saved_session"
+    },
+    "category": {
+      "const": "remote-access"
+    },
+    "timestamp": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sensitivity": {
+      "enum": [
+        "secret",
+        "private"
+      ]
+    },
+    "attributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "client",
+        "name",
+        "hostname",
+        "port",
+        "protocol",
+        "username",
+        "domain",
+        "description",
+        "putty_session",
+        "rd_gateway_hostname",
+        "folder_path",
+        "conf_version",
+        "encryption_engine",
+        "block_cipher_mode",
+        "kdf_iterations",
+        "full_file_encryption",
+        "has_encrypted_password",
+        "decryption_state",
+        "canary_verified"
+      ],
+      "properties": {
+        "client": {
+          "const": "mRemoteNG"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1024
+        },
+        "hostname": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1024
+        },
+        "port": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "protocol": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128
+        },
+        "username": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1024
+        },
+        "domain": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1024
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 4096
+        },
+        "putty_session": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1024
+        },
+        "rd_gateway_hostname": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1024
+        },
+        "folder_path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 4096
+        },
+        "conf_version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
+        },
+        "encryption_engine": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "block_cipher_mode": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "kdf_iterations": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 1,
+          "maximum": 2000000
+        },
+        "full_file_encryption": {
+          "type": "boolean"
+        },
+        "has_encrypted_password": {
+          "type": "boolean"
+        },
+        "decryption_state": {
+          "enum": [
+            "decrypted",
+            "no_password",
+            "secret_required",
+            "decryption_failed",
+            "unsupported_cipher"
+          ]
+        },
+        "canary_verified": {
+          "type": "boolean"
+        },
+        "password": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "secret_fields": {
+          "const": [
+            "password"
+          ]
+        },
+        "decryption_method": {
+          "enum": [
+            "mremoteng_aes256_gcm",
+            "mremoteng_legacy_aes128_cbc"
+          ]
+        },
+        "decryption_authenticated": {
+          "type": "boolean"
+        },
+        "password_source": {
+          "enum": [
+            "default_static_key",
+            "supplied_master_password"
+          ]
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "input_id",
+        "operation",
+        "parser",
+        "parser_version",
+        "sha256"
+      ],
+      "properties": {
+        "source": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "input_id": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "operation": {
+          "const": "offline mRemoteNG connection and credential recovery"
+        },
+        "parser": {
+          "const": "org.martyrdom.remote.mremoteng-recovery"
+        },
+        "parser_version": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    }
+  }
+}

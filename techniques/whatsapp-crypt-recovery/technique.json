@@ -1,0 +1,28 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.chat.whatsapp-crypt-recovery",
+  "name": "WhatsApp encrypted backup recovery (crypt14/crypt15)",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-whatsapp-crypt-recovery"],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "crypt14",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "extension": "crypt15",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    }
+  ],
+  "outputs": ["file.decrypted"],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 600,
+    "maxOutputMb": 64
+  }
+}

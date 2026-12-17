@@ -2993,9 +2993,13 @@ struct Desktop {
     analysis_chromium_password: String,
     analysis_chromium_keyring_password: String,
     analysis_chromium_key: String,
+    analysis_chromium_v20_key: String,
+    analysis_chromium_abe_key: String,
     analysis_decrypt_electron: bool,
     analysis_decrypt_zoom: bool,
     analysis_zoom_passphrase: String,
+    analysis_decrypt_dropbox: bool,
+    analysis_dropbox_dbx_key: String,
     analysis_electron_platform: String,
     analysis_electron_password: String,
     analysis_electron_keyring_password: String,
@@ -3013,6 +3017,14 @@ struct Desktop {
     analysis_android_backup_password: String,
     analysis_ios_backup_password: String,
     analysis_efs_private_key_pem: String,
+    analysis_winscp_master_password: String,
+    analysis_mremoteng_master_password: String,
+    analysis_rclone_config_password: String,
+    analysis_telegram_passcode: String,
+    analysis_telegram_recover_auth_keys: bool,
+    analysis_decrypt_whatsapp: bool,
+    analysis_whatsapp_e2ee_key: String,
+    analysis_whatsapp_key: String,
     analysis_keychain_candidates: Vec<KeychainSecretCandidate>,
     analysis_keychain_candidates_loading: bool,
     analysis_keychain_candidates_error: Option<String>,
@@ -3263,9 +3275,13 @@ impl Desktop {
             analysis_chromium_password: String::new(),
             analysis_chromium_keyring_password: String::new(),
             analysis_chromium_key: String::new(),
+            analysis_chromium_v20_key: String::new(),
+            analysis_chromium_abe_key: String::new(),
             analysis_decrypt_electron: false,
             analysis_decrypt_zoom: false,
             analysis_zoom_passphrase: String::new(),
+            analysis_decrypt_dropbox: false,
+            analysis_dropbox_dbx_key: String::new(),
             analysis_electron_platform: "auto".into(),
             analysis_electron_password: String::new(),
             analysis_electron_keyring_password: String::new(),
@@ -3283,6 +3299,14 @@ impl Desktop {
             analysis_android_backup_password: String::new(),
             analysis_ios_backup_password: String::new(),
             analysis_efs_private_key_pem: String::new(),
+            analysis_winscp_master_password: String::new(),
+            analysis_mremoteng_master_password: String::new(),
+            analysis_rclone_config_password: String::new(),
+            analysis_telegram_passcode: String::new(),
+            analysis_telegram_recover_auth_keys: false,
+            analysis_decrypt_whatsapp: false,
+            analysis_whatsapp_e2ee_key: String::new(),
+            analysis_whatsapp_key: String::new(),
             analysis_keychain_candidates: Vec::new(),
             analysis_keychain_candidates_loading: false,
             analysis_keychain_candidates_error: None,
@@ -3435,9 +3459,12 @@ impl Desktop {
         self.analysis_chromium_password.zeroize();
         self.analysis_chromium_keyring_password.zeroize();
         self.analysis_chromium_key.zeroize();
+        self.analysis_chromium_v20_key.zeroize();
+        self.analysis_chromium_abe_key.zeroize();
         self.analysis_chromium_platform.zeroize();
         self.analysis_chromium_platform.push_str("auto");
         self.analysis_zoom_passphrase.zeroize();
+        self.analysis_dropbox_dbx_key.zeroize();
         self.analysis_electron_password.zeroize();
         self.analysis_electron_keyring_password.zeroize();
         self.analysis_electron_key.zeroize();
@@ -3456,6 +3483,14 @@ impl Desktop {
         self.analysis_android_backup_password.zeroize();
         self.analysis_ios_backup_password.zeroize();
         self.analysis_efs_private_key_pem.zeroize();
+        self.analysis_winscp_master_password.zeroize();
+        self.analysis_mremoteng_master_password.zeroize();
+        self.analysis_rclone_config_password.zeroize();
+        self.analysis_telegram_passcode.zeroize();
+        self.analysis_telegram_recover_auth_keys = false;
+        self.analysis_decrypt_whatsapp = false;
+        self.analysis_whatsapp_e2ee_key.zeroize();
+        self.analysis_whatsapp_key.zeroize();
         self.clear_analysis_secret_references();
     }
 
@@ -3500,6 +3535,8 @@ impl Desktop {
                         &mut self.analysis_chromium_keyring_password,
                         &mut self.analysis_chromium_key,
                     );
+                    self.analysis_chromium_v20_key.zeroize();
+                    self.analysis_chromium_abe_key.zeroize();
                 }
             }
             "org.martyrdom.chat.electron-secrets" => {
@@ -3542,6 +3579,8 @@ impl Desktop {
                     self.analysis_chromium_password.zeroize();
                     self.analysis_chromium_keyring_password.zeroize();
                     self.analysis_chromium_key.zeroize();
+                    self.analysis_chromium_v20_key.zeroize();
+                    self.analysis_chromium_abe_key.zeroize();
                 }
             }
             "org.martyrdom.chat.electron-secrets" => {
@@ -7673,6 +7712,9 @@ impl Desktop {
                                 self.analysis_decrypt_chromium = false;
                                 self.analysis_decrypt_electron = false;
                                 self.analysis_decrypt_zoom = false;
+                                self.analysis_decrypt_dropbox = false;
+                                self.analysis_telegram_recover_auth_keys = false;
+                                self.analysis_decrypt_whatsapp = false;
                                 self.clear_analysis_secrets();
                                 #[cfg(debug_assertions)]
                                 if std::env::var_os("MARTYRDOM_GUI_UAT_RECOVERY_CONTROLS")
@@ -11365,7 +11407,7 @@ impl Desktop {
                 let name = if source.name.trim().is_empty() { &source.path } else { &source.name };
                 ui.add(egui::Label::new(format!("Source: {}", artifact_display::single_line_cow(name))).truncate()).on_hover_text(name.as_str());
                 ui.separator();
-                let (selected_count, secrets_ok, chromium_selected, electron_selected, zoom_selected, aes_selected, dpapi_selected, wifi_recovery_selected, credential_recovery_selected, keepass_selected, keychain_selected, android_backup_selected, ios_backup_selected, efs_selected) = egui::ScrollArea::vertical()
+                let (selected_count, secrets_ok, chromium_selected, electron_selected, zoom_selected, dropbox_dbx_selected, aes_selected, dpapi_selected, wifi_recovery_selected, wireguard_recovery_selected, credential_recovery_selected, keepass_selected, keychain_selected, android_backup_selected, ios_backup_selected, efs_selected, winscp_selected, mremoteng_selected, rclone_selected, telegram_tdata_selected, whatsapp_crypt_selected) = egui::ScrollArea::vertical()
                     .id_salt(("analysis-form", &source.id, expanded, reviewing))
                     .max_height((ctx.content_rect().height() - 170.).clamp(100., 580.))
                     .auto_shrink([false, true]).show(ui, |ui| {
@@ -11394,15 +11436,22 @@ impl Desktop {
                 let mut chromium_selected = false;
                 let mut electron_selected = false;
                 let mut zoom_selected = false;
+                let mut dropbox_dbx_selected = false;
                 let mut aes_selected = false;
                 let mut dpapi_selected = false;
                 let mut wifi_recovery_selected = false;
+                let mut wireguard_recovery_selected = false;
                 let mut credential_recovery_selected = false;
                 let mut keepass_selected = false;
                 let mut keychain_selected = false;
                 let mut android_backup_selected = false;
                 let mut ios_backup_selected = false;
                 let mut efs_selected = false;
+                let mut winscp_selected = false;
+                let mut mremoteng_selected = false;
+                let mut rclone_selected = false;
+                let mut telegram_tdata_selected = false;
+                let mut whatsapp_crypt_selected = false;
                 let mut windows_account_secrets_selected = false;
                 let mut memory_selected = false;
                 for t in &self.techniques {
@@ -11424,15 +11473,22 @@ impl Desktop {
                         CHROMIUM => chromium_selected = true,
                         ELECTRON => electron_selected = true,
                         ZOOM => zoom_selected = true,
+                        DROPBOX_DBX => dropbox_dbx_selected = true,
                         AES => aes_selected = true,
                         DPAPI => dpapi_selected = true,
                         WIFI => wifi_recovery_selected = true,
+                        WIREGUARD => wireguard_recovery_selected = true,
                         CREDENTIALS => credential_recovery_selected = true,
                         KEEPASS => keepass_selected = true,
                         KEYCHAIN => keychain_selected = true,
                         ANDROID => android_backup_selected = true,
                         IOS => ios_backup_selected = true,
                         EFS => efs_selected = true,
+                        WINSCP_RECOVERY => winscp_selected = true,
+                        MREMOTENG_RECOVERY => mremoteng_selected = true,
+                        RCLONE_RECOVERY => rclone_selected = true,
+                        TELEGRAM_TDATA_RECOVERY => telegram_tdata_selected = true,
+                        WHATSAPP_CRYPT_RECOVERY => whatsapp_crypt_selected = true,
                         ACCOUNTS => windows_account_secrets_selected = true,
                         MEMORY => memory_selected = true,
                         _ => {}
@@ -11540,6 +11596,29 @@ impl Desktop {
                     self.analysis_decrypt_zoom = false;
                     self.analysis_zoom_passphrase.zeroize();
                 }
+                if dropbox_dbx_selected && focus == DROPBOX_DBX {
+                    ui.separator();
+                    if ui.checkbox(&mut self.analysis_decrypt_dropbox, "Recover Dropbox encrypted databases (.dbx)").changed()
+                        && !self.analysis_decrypt_dropbox {
+                        self.analysis_dropbox_dbx_key.zeroize();
+                    }
+                    ui.small("Supports Windows Dropbox .dbx SQLite databases (filecache.dbx, config.dbx, aggregation.dbx, deleted.dbx, sigstore.dbx). Without recovery opt-in, only metadata inventory is recorded. Verified plaintext becomes restricted case evidence.");
+                    ui.small("Supply either a 64-hex raw SQLCipher key below or at least one shared User DPAPI factor (Windows login password, NT hash, or 20-byte prekey). Do not combine both.");
+                    if self.analysis_decrypt_dropbox {
+                        ui.label("Dropbox DBX raw key (64 hex)");
+                        let key_id = ui.make_persistent_id("dropbox-dbx-analysis-key");
+                        ui.add(egui::TextEdit::singleline(&mut self.analysis_dropbox_dbx_key)
+                            .id(key_id).password(true).desired_width(420.0)
+                            .hint_text("Optional 32-byte raw SQLCipher key; alternative to shared DPAPI"));
+                        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), key_id) {
+                            state.clear_undoer();
+                            egui::TextEdit::store_state(ui.ctx(), key_id, state);
+                        }
+                    }
+                } else if !dropbox_dbx_selected {
+                    self.analysis_decrypt_dropbox = false;
+                    self.analysis_dropbox_dbx_key.zeroize();
+                }
                 let chromium_dpapi_target = chromium_selected
                     && self.analysis_decrypt_chromium
                     && matches!(self.analysis_chromium_platform.as_str(), "auto" | "windows");
@@ -11548,14 +11627,18 @@ impl Desktop {
                     && matches!(self.analysis_electron_platform.as_str(), "auto" | "windows");
                 let zoom_dpapi_target = zoom_selected && self.analysis_decrypt_zoom
                     && self.analysis_zoom_passphrase.is_empty();
+                let dropbox_dpapi_target = dropbox_dbx_selected && self.analysis_decrypt_dropbox
+                    && self.analysis_dropbox_dbx_key.is_empty();
                 let shared_targets = [(DPAPI, dpapi_selected), (WIFI, wifi_recovery_selected),
+                    (WIREGUARD, wireguard_recovery_selected),
                     (CREDENTIALS, credential_recovery_selected), (CHROMIUM, chromium_dpapi_target),
-                    (ELECTRON, electron_dpapi_target), (ZOOM, zoom_dpapi_target)];
+                    (ELECTRON, electron_dpapi_target), (ZOOM, zoom_dpapi_target),
+                    (DROPBOX_DBX, dropbox_dpapi_target)];
                 let show_shared = shared_targets.contains(&(focus, true));
                 if show_shared {
                     ui.separator();
                     ui.colored_label(Color32::LIGHT_RED, "DPAPI-backed recovery is an explicit offline credential-recovery action.");
-                    ui.small("Recovery values are optional for starting analysis. Wi-Fi recovery can derive LocalSystem keys from a uniquely matched SYSTEM/SECURITY hive pair in the same image; otherwise a missing unlock value cannot decrypt. Successful recovery persists restricted evidence; raw master keys are never persisted or displayed.");
+                    ui.small("Recovery values are optional for starting analysis. Wi-Fi and WireGuard recovery can derive LocalSystem keys from a uniquely matched SYSTEM/SECURITY hive pair in the same image; otherwise a missing unlock value cannot decrypt. Successful recovery persists restricted evidence; raw master keys are never persisted or displayed.");
                     for (label, id, value, hint) in [
                         ("Windows login password", "dpapi-analysis-password", &mut self.analysis_dpapi_password, "Current profile password"),
                         ("NT hash (32 hexadecimal characters)", "dpapi-analysis-nt-hash", &mut self.analysis_dpapi_nt_hash, "16-byte NT hash"),
@@ -11663,6 +11746,105 @@ impl Desktop {
                 } else if !efs_selected {
                     self.analysis_efs_private_key_pem.zeroize();
                 }
+                if winscp_selected && focus == WINSCP_RECOVERY {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "WinSCP recovery persists recovered session credentials as restricted case evidence.");
+                    ui.small("Classic WinSCP obfuscation needs no password. Supply an optional ephemeral master password only when WinSCP master-password protection is enabled. Supplied values are never saved in the case.");
+                    ui.label("WinSCP master password (optional)");
+                    let password_id = ui.make_persistent_id("winscp-analysis-master-password");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_winscp_master_password)
+                        .id(password_id).password(true).desired_width(420.0)
+                        .hint_text("Leave blank for classic obfuscation or metadata-only recovery"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), password_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), password_id, state);
+                    }
+                } else if !winscp_selected {
+                    self.analysis_winscp_master_password.zeroize();
+                }
+                if mremoteng_selected && focus == MREMOTENG_RECOVERY {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "mRemoteNG recovery persists recovered connection credentials as restricted case evidence.");
+                    ui.small("The default mRemoteNG encryption key is tried automatically without a password. Supply an optional ephemeral master password only when a custom master password is set. Supplied values are never saved in the case.");
+                    ui.label("mRemoteNG master password (optional)");
+                    let password_id = ui.make_persistent_id("mremoteng-analysis-master-password");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_mremoteng_master_password)
+                        .id(password_id).password(true).desired_width(420.0)
+                        .hint_text("Leave blank to try the default mRemoteNG key"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), password_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), password_id, state);
+                    }
+                } else if !mremoteng_selected {
+                    self.analysis_mremoteng_master_password.zeroize();
+                }
+                if rclone_selected && focus == RCLONE_RECOVERY {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "Rclone recovery persists recovered remote credentials as restricted case evidence.");
+                    ui.small("Plaintext and obscured rclone.conf files need no password. Supply an optional ephemeral config password only for encrypted Rclone configurations. Supplied values are never saved in the case.");
+                    ui.label("Rclone config password (optional)");
+                    let password_id = ui.make_persistent_id("rclone-analysis-config-password");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_rclone_config_password)
+                        .id(password_id).password(true).desired_width(420.0)
+                        .hint_text("Leave blank for unencrypted rclone.conf files"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), password_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), password_id, state);
+                    }
+                } else if !rclone_selected {
+                    self.analysis_rclone_config_password.zeroize();
+                }
+                if telegram_tdata_selected && focus == TELEGRAM_TDATA_RECOVERY {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "Telegram tdata recovery persists recovered account metadata as restricted case evidence.");
+                    ui.small("The default empty passcode is tried automatically. Supply an optional ephemeral passcode only when the tdata directory is passcode-protected. Raw MTProto session auth keys remain withheld unless opted in below. Supplied values are never saved in the case.");
+                    ui.label("Telegram tdata passcode (optional)");
+                    let passcode_id = ui.make_persistent_id("telegram-tdata-analysis-passcode");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_telegram_passcode)
+                        .id(passcode_id).password(true).desired_width(420.0)
+                        .hint_text("Leave blank to try the default empty passcode"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), passcode_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), passcode_id, state);
+                    }
+                    ui.checkbox(&mut self.analysis_telegram_recover_auth_keys, "Recover Telegram MTProto session auth keys");
+                } else if !telegram_tdata_selected {
+                    self.analysis_telegram_passcode.zeroize();
+                    self.analysis_telegram_recover_auth_keys = false;
+                }
+                if whatsapp_crypt_selected && focus == WHATSAPP_CRYPT_RECOVERY {
+                    ui.separator();
+                    if ui.checkbox(&mut self.analysis_decrypt_whatsapp, "Recover WhatsApp encrypted backups (crypt14/crypt15)").changed()
+                        && !self.analysis_decrypt_whatsapp {
+                        self.analysis_whatsapp_e2ee_key.zeroize();
+                        self.analysis_whatsapp_key.zeroize();
+                    }
+                    ui.small("Without recovery opt-in, only backup header metadata is recorded. When opted in, supply either a 64-hex crypt15 E2EE key, a 64-hex raw AES key, or leave both blank to use a staged Android keyfile companion (key or encrypted_backup.key). Verified plaintext databases become restricted derived case evidence.");
+                    if self.analysis_decrypt_whatsapp {
+                        ui.label("WhatsApp crypt15 E2EE key (64 hex)");
+                        let e2ee_id = ui.make_persistent_id("whatsapp-crypt-analysis-e2ee-key");
+                        ui.add(egui::TextEdit::singleline(&mut self.analysis_whatsapp_e2ee_key)
+                            .id(e2ee_id).password(true).desired_width(420.0)
+                            .hint_text("Optional 32-byte E2EE root key for crypt15 backups"));
+                        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), e2ee_id) {
+                            state.clear_undoer();
+                            egui::TextEdit::store_state(ui.ctx(), e2ee_id, state);
+                        }
+                        ui.label("WhatsApp raw AES key (64 hex)");
+                        let raw_id = ui.make_persistent_id("whatsapp-crypt-analysis-raw-key");
+                        ui.add(egui::TextEdit::singleline(&mut self.analysis_whatsapp_key)
+                            .id(raw_id).password(true).desired_width(420.0)
+                            .hint_text("Optional 32-byte raw AES-256 key for crypt14 or pre-derived crypt15"));
+                        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), raw_id) {
+                            state.clear_undoer();
+                            egui::TextEdit::store_state(ui.ctx(), raw_id, state);
+                        }
+                    }
+                } else if !whatsapp_crypt_selected {
+                    self.analysis_decrypt_whatsapp = false;
+                    self.analysis_whatsapp_e2ee_key.zeroize();
+                    self.analysis_whatsapp_key.zeroize();
+                }
                 if firefox_selected && focus == FIREFOX {
                     ui.separator();
                     if ui.checkbox(&mut self.analysis_decrypt_logins, "Recover and persist Firefox saved-login values").changed()
@@ -11691,6 +11873,8 @@ impl Desktop {
                         self.analysis_chromium_password.zeroize();
                         self.analysis_chromium_keyring_password.zeroize();
                         self.analysis_chromium_key.zeroize();
+                        self.analysis_chromium_v20_key.zeroize();
+                        self.analysis_chromium_abe_key.zeroize();
                         self.analysis_chromium_platform.zeroize();
                         self.analysis_chromium_platform.push_str("auto");
                         self.analysis_chromium_secret_reference = None;
@@ -11760,16 +11944,22 @@ impl Desktop {
                                 }
                                 "macos" => {
                                     self.analysis_chromium_key.zeroize();
+                                    self.analysis_chromium_v20_key.zeroize();
+                                    self.analysis_chromium_abe_key.zeroize();
                                     self.analysis_chromium_keyring_password.zeroize();
                                 }
-                                "linux" => self.analysis_chromium_key.zeroize(),
+                                "linux" => {
+                                    self.analysis_chromium_key.zeroize();
+                                    self.analysis_chromium_v20_key.zeroize();
+                                    self.analysis_chromium_abe_key.zeroize();
+                                }
                                 _ => {}
                             }
                         }
                         match self.analysis_chromium_platform.as_str() {
                             "linux" => ui.small("Linux v10 basic-store values need no secret. Linux v11 accepts either the exact Safe Storage value or a legacy GNOME keyring password with one strict same-user .keyring companion."),
                             "macos" => ui.small("macOS Chromium profiles require the exact Safe Storage password. Historical CBC output is not authenticated."),
-                            "windows" => ui.small("Windows v10/v11 accepts either an already-unwrapped 32-byte AES profile key or the authorized ephemeral DPAPI recovery values below. App-bound v20 values remain unsupported."),
+                            "windows" => ui.small("Windows v10/v11 and v20 App-Bound Encryption accept already-unwrapped 32-byte AES profile keys or the authorized ephemeral DPAPI recovery values below (with matched SYSTEM/SECURITY hives for offline APPB)."),
                             _ => ui.small("Auto detects the platform from the evidence path and fails closed when it cannot. Provide only the secret appropriate to the source profile."),
                         };
                         if self.analysis_chromium_platform != "windows" {
@@ -11812,6 +12002,24 @@ impl Desktop {
                                 state.clear_undoer();
                                 egui::TextEdit::store_state(ui.ctx(), key_id, state);
                             }
+                            ui.label("Windows v20 profile key (optional; 64 hexadecimal characters)");
+                            let v20_id = ui.make_persistent_id("chromium-analysis-v20-key");
+                            ui.add(egui::TextEdit::singleline(&mut self.analysis_chromium_v20_key)
+                                .id(v20_id).password(true).desired_width(420.0)
+                                .hint_text("Unwrapped 32-byte v20 AES key (overrides APPB unwrapping)"));
+                            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), v20_id) {
+                                state.clear_undoer();
+                                egui::TextEdit::store_state(ui.ctx(), v20_id, state);
+                            }
+                            ui.label("Custom ABE Elevation Service key (optional; 64 hexadecimal characters)");
+                            let abe_id = ui.make_persistent_id("chromium-analysis-abe-key");
+                            ui.add(egui::TextEdit::singleline(&mut self.analysis_chromium_abe_key)
+                                .id(abe_id).password(true).desired_width(420.0)
+                                .hint_text("Optional 32-byte key for Edge, Brave, or custom Chromium ABE"));
+                            if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), abe_id) {
+                                state.clear_undoer();
+                                egui::TextEdit::store_state(ui.ctx(), abe_id, state);
+                            }
                         }
                         }
                     }
@@ -11821,6 +12029,8 @@ impl Desktop {
                     self.analysis_chromium_password.zeroize();
                     self.analysis_chromium_keyring_password.zeroize();
                     self.analysis_chromium_key.zeroize();
+                    self.analysis_chromium_v20_key.zeroize();
+                    self.analysis_chromium_abe_key.zeroize();
                     self.analysis_chromium_platform.zeroize();
                     self.analysis_chromium_platform.push_str("auto");
                 }
@@ -11973,6 +12183,8 @@ impl Desktop {
                 let chromium_key_ok = self.analysis_chromium_key.is_empty()
                     || self.analysis_chromium_key.len() == 64
                         && self.analysis_chromium_key.bytes().all(|byte| byte.is_ascii_hexdigit());
+                let chromium_v20_key_ok = analysis_master_key_valid(&self.analysis_chromium_v20_key);
+                let chromium_abe_key_ok = analysis_master_key_valid(&self.analysis_chromium_abe_key);
                 let dpapi_values_present = !self.analysis_dpapi_password.is_empty()
                     || !self.analysis_dpapi_nt_hash.is_empty()
                     || !self.analysis_dpapi_prekey.is_empty()
@@ -11984,6 +12196,8 @@ impl Desktop {
                         && self.analysis_chromium_password.is_empty()
                         && self.analysis_chromium_keyring_password.is_empty()
                         && self.analysis_chromium_key.is_empty()
+                        && self.analysis_chromium_v20_key.is_empty()
+                        && self.analysis_chromium_abe_key.is_empty()
                         && !dpapi_values_present
                         && self.analysis_keychain_candidates.iter().any(|candidate| {
                             candidate.artifact_id == *id && candidate.chromium_eligible
@@ -12000,6 +12214,8 @@ impl Desktop {
                         && self.analysis_chromium_password.is_empty()
                         && self.analysis_chromium_keyring_password.is_empty()
                         && self.analysis_chromium_key.is_empty()
+                        && self.analysis_chromium_v20_key.is_empty()
+                        && self.analysis_chromium_abe_key.is_empty()
                         && !dpapi_values_present;
                 let electron_password_ok = analysis_secret_text_valid(&self.analysis_electron_password);
                 let electron_keyring_password_ok = analysis_secret_text_valid(
@@ -12018,6 +12234,20 @@ impl Desktop {
                 let zoom_material_ok = !zoom_selected || !self.analysis_decrypt_zoom
                     || zoom_passphrase_ok && (!self.analysis_zoom_passphrase.is_empty()
                         || zoom_dpapi_material_count == 1);
+                let dropbox_dbx_key_ok = analysis_master_key_valid(&self.analysis_dropbox_dbx_key);
+                let dropbox_user_dpapi_present = !self.analysis_dpapi_password.is_empty()
+                    || !self.analysis_dpapi_nt_hash.is_empty()
+                    || !self.analysis_dpapi_prekey.is_empty();
+                let dropbox_material_exclusive = !dropbox_dbx_selected
+                    || !self.analysis_decrypt_dropbox
+                    || self.analysis_dropbox_dbx_key.is_empty()
+                    || !dropbox_user_dpapi_present;
+                let dropbox_material_ok = !dropbox_dbx_selected
+                    || !self.analysis_decrypt_dropbox
+                    || dropbox_dbx_key_ok
+                        && dropbox_material_exclusive
+                        && (!self.analysis_dropbox_dbx_key.is_empty()
+                            || dropbox_user_dpapi_present);
                 let electron_reference_ok = self.analysis_electron_secret_reference.as_ref().is_none_or(|id| {
                     !self.analysis_electron_use_recovered_keychain_secret
                         && self.analysis_electron_platform == "macos"
@@ -12089,6 +12319,16 @@ impl Desktop {
                 let ios_password_ok = analysis_secret_text_valid(&self.analysis_ios_backup_password);
                 let efs_private_key_ok = self.analysis_efs_private_key_pem.len() <= 65_536
                     && !self.analysis_efs_private_key_pem.contains('\0');
+                let winscp_password_ok = analysis_secret_text_valid(&self.analysis_winscp_master_password);
+                let mremoteng_password_ok = analysis_secret_text_valid(&self.analysis_mremoteng_master_password);
+                let rclone_password_ok = analysis_secret_text_valid(&self.analysis_rclone_config_password);
+                let telegram_passcode_ok = analysis_secret_text_valid(&self.analysis_telegram_passcode);
+                let whatsapp_e2ee_key_ok = analysis_master_key_valid(&self.analysis_whatsapp_e2ee_key);
+                let whatsapp_key_ok = analysis_master_key_valid(&self.analysis_whatsapp_key);
+                let whatsapp_keys_exclusive = !whatsapp_crypt_selected
+                    || !self.analysis_decrypt_whatsapp
+                    || self.analysis_whatsapp_e2ee_key.is_empty()
+                    || self.analysis_whatsapp_key.is_empty();
                 let pending = &mut self.analysis_picker.pending;
                 pending.clear();
                 let mut check = |id: &'static str, valid: bool| {
@@ -12096,10 +12336,12 @@ impl Desktop {
                 };
                 check(FIREFOX, firefox_ok);
                 check(CHROMIUM, chromium_password_ok && chromium_keyring_password_ok && chromium_linux_secrets_exclusive
-                    && chromium_key_ok && chromium_reference_ok && chromium_same_run_ok && chromium_dpapi_exclusive);
+                    && chromium_key_ok && chromium_v20_key_ok && chromium_abe_key_ok
+                    && chromium_reference_ok && chromium_same_run_ok && chromium_dpapi_exclusive);
                 check(ELECTRON, electron_password_ok && electron_keyring_password_ok && electron_linux_secrets_exclusive
                     && electron_key_ok && electron_reference_ok && electron_same_run_ok && electron_dpapi_exclusive);
                 check(ZOOM, zoom_passphrase_ok && zoom_material_ok);
+                check(DROPBOX_DBX, dropbox_dbx_key_ok && dropbox_material_exclusive && dropbox_material_ok);
                 check(AES, aes_key_ok && aes_iv_ok && aes_pair_ok);
                 for (id, active) in shared_targets {
                     if active {
@@ -12112,6 +12354,15 @@ impl Desktop {
                 check(ANDROID, android_password_ok);
                 check(IOS, ios_password_ok);
                 check(EFS, efs_private_key_ok);
+                check(WINSCP_RECOVERY, winscp_password_ok);
+                check(MREMOTENG_RECOVERY, mremoteng_password_ok);
+                check(RCLONE_RECOVERY, rclone_password_ok);
+                check(TELEGRAM_TDATA_RECOVERY, telegram_passcode_ok);
+                check(
+                    WHATSAPP_CRYPT_RECOVERY,
+                    !self.analysis_decrypt_whatsapp
+                        || (whatsapp_e2ee_key_ok && whatsapp_key_ok && whatsapp_keys_exclusive),
+                );
                 let memory_needed = source.kind == "memory-dump"
                     && (!self.analysis_custom || memory_selected);
                 check(MEMORY, !memory_needed || self.memory_options.valid());
@@ -12121,6 +12372,8 @@ impl Desktop {
                 if !chromium_keyring_password_ok { ui.colored_label(Color32::LIGHT_RED, "Chromium GNOME keyring password must be at most 1024 bytes with no NUL characters."); }
                 if !chromium_linux_secrets_exclusive { ui.colored_label(Color32::LIGHT_RED, "Supply either the Chromium Safe Storage secret or the GNOME keyring password, not both."); }
                 if !chromium_key_ok { ui.colored_label(Color32::LIGHT_RED, "Chromium profile key must be exactly 64 hexadecimal characters."); }
+                if !chromium_v20_key_ok { ui.colored_label(Color32::LIGHT_RED, "Chromium Windows v20 profile key must be exactly 64 hexadecimal characters."); }
+                if !chromium_abe_key_ok { ui.colored_label(Color32::LIGHT_RED, "Chromium custom ABE Elevation Service key must be exactly 64 hexadecimal characters."); }
                 if !chromium_reference_ok { ui.colored_label(Color32::LIGHT_RED, "The selected Chromium Keychain reference is stale or conflicts with manual secret input; refresh and select it again."); }
                 if !chromium_same_run_ok { ui.colored_label(Color32::LIGHT_RED, "Chromium same-run Keychain handoff requires exactly one Keychain password or master key, macOS platform, protected-value recovery, and no other Chromium secret source."); }
                 }
@@ -12134,6 +12387,9 @@ impl Desktop {
                 }
                 if focus == ZOOM && !zoom_passphrase_ok { ui.colored_label(Color32::LIGHT_RED, "Zoom database passphrase must be Base64 ASCII, at most 128 bytes."); }
                 if focus == ZOOM && !zoom_material_ok { ui.colored_label(Color32::LIGHT_RED, "Zoom recovery requires a recovered passphrase, or exactly one Windows login password or DPAPI prekey."); }
+                if focus == DROPBOX_DBX && !dropbox_dbx_key_ok { ui.colored_label(Color32::LIGHT_RED, "Dropbox DBX raw key must be exactly 64 hexadecimal characters."); }
+                if focus == DROPBOX_DBX && !dropbox_material_exclusive { ui.colored_label(Color32::LIGHT_RED, "Supply either a Dropbox DBX raw key or shared DPAPI values, not both."); }
+                if focus == DROPBOX_DBX && dropbox_dbx_key_ok && dropbox_material_exclusive && !dropbox_material_ok { ui.colored_label(Color32::LIGHT_RED, "Dropbox recovery requires either a 64-hex raw key or at least one shared User DPAPI factor (password, NT hash, or prekey)."); }
                 if focus == AES && !aes_key_ok { ui.colored_label(Color32::LIGHT_RED, "AES key must be exactly 32, 48, or 64 hexadecimal characters."); }
                 if focus == AES && !aes_iv_ok { ui.colored_label(Color32::LIGHT_RED, "AES-CBC IV must be exactly 32 hexadecimal characters."); }
                 if show_shared {
@@ -12151,21 +12407,37 @@ impl Desktop {
                 if focus == ANDROID && !android_password_ok { ui.colored_label(Color32::LIGHT_RED, "Android backup password must be at most 1024 bytes with no NUL characters."); }
                 if focus == IOS && !ios_password_ok { ui.colored_label(Color32::LIGHT_RED, "iTunes/Finder backup password must be at most 1024 bytes with no NUL characters."); }
                 if focus == EFS && !efs_private_key_ok { ui.colored_label(Color32::LIGHT_RED, "EFS private key must be no larger than 64 KiB and contain no NUL characters."); }
+                if focus == WINSCP_RECOVERY && !winscp_password_ok { ui.colored_label(Color32::LIGHT_RED, "WinSCP master password must be at most 1024 bytes with no NUL characters."); }
+                if focus == MREMOTENG_RECOVERY && !mremoteng_password_ok { ui.colored_label(Color32::LIGHT_RED, "mRemoteNG master password must be at most 1024 bytes with no NUL characters."); }
+                if focus == RCLONE_RECOVERY && !rclone_password_ok { ui.colored_label(Color32::LIGHT_RED, "Rclone config password must be at most 1024 bytes with no NUL characters."); }
+                if focus == TELEGRAM_TDATA_RECOVERY && !telegram_passcode_ok { ui.colored_label(Color32::LIGHT_RED, "Telegram tdata passcode must be at most 1024 bytes with no NUL characters."); }
+                if focus == WHATSAPP_CRYPT_RECOVERY && self.analysis_decrypt_whatsapp {
+                    if !whatsapp_e2ee_key_ok { ui.colored_label(Color32::LIGHT_RED, "WhatsApp crypt15 E2EE key must be exactly 64 hexadecimal characters."); }
+                    if !whatsapp_key_ok { ui.colored_label(Color32::LIGHT_RED, "WhatsApp raw AES key must be exactly 64 hexadecimal characters."); }
+                    if !whatsapp_keys_exclusive { ui.colored_label(Color32::LIGHT_RED, "Supply either a WhatsApp crypt15 E2EE key or a raw AES key, not both."); }
+                }
                 (
                     selected_count,
                     pending.is_empty(),
                     chromium_selected,
                     electron_selected,
                     zoom_selected,
+                    dropbox_dbx_selected,
                     aes_selected,
                     dpapi_selected,
                     wifi_recovery_selected,
+                    wireguard_recovery_selected,
                     credential_recovery_selected,
                     keepass_selected,
                     keychain_selected,
                     android_backup_selected,
                     ios_backup_selected,
                     efs_selected,
+                    winscp_selected,
+                    mremoteng_selected,
+                    rclone_selected,
+                    telegram_tdata_selected,
+                    whatsapp_crypt_selected,
                 )
                 }).inner
                 }).inner;
@@ -12251,6 +12523,45 @@ impl Desktop {
                                     value: EphemeralSecret::new(std::mem::take(&mut self.analysis_zoom_passphrase)),
                                 });
                             }
+                            let dropbox_raw_key_supplied = dropbox_dbx_selected
+                                && self.analysis_decrypt_dropbox
+                                && !self.analysis_dropbox_dbx_key.is_empty();
+                            if dropbox_raw_key_supplied {
+                                analysis_secrets.push(AnalysisSecretInput {
+                                    technique_id: "org.martyrdom.cloud.dropbox-dbx-recovery".into(),
+                                    slot: "dbxKeyHex".into(),
+                                    kind: AnalysisSecretKind::RawKeyHex,
+                                    value: EphemeralSecret::new(std::mem::take(
+                                        &mut self.analysis_dropbox_dbx_key,
+                                    )),
+                                });
+                            }
+                            if chromium_selected
+                                && self.analysis_decrypt_chromium
+                                && !self.analysis_chromium_v20_key.is_empty()
+                            {
+                                analysis_secrets.push(AnalysisSecretInput {
+                                    technique_id: "org.martyrdom.browser.chromium".into(),
+                                    slot: "v20MasterKeyHex".into(),
+                                    kind: AnalysisSecretKind::RawKeyHex,
+                                    value: EphemeralSecret::new(std::mem::take(
+                                        &mut self.analysis_chromium_v20_key,
+                                    )),
+                                });
+                            }
+                            if chromium_selected
+                                && self.analysis_decrypt_chromium
+                                && !self.analysis_chromium_abe_key.is_empty()
+                            {
+                                analysis_secrets.push(AnalysisSecretInput {
+                                    technique_id: "org.martyrdom.browser.chromium".into(),
+                                    slot: "abeKeyHex".into(),
+                                    kind: AnalysisSecretKind::RawKeyHex,
+                                    value: EphemeralSecret::new(std::mem::take(
+                                        &mut self.analysis_chromium_abe_key,
+                                    )),
+                                });
+                            }
                             if chromium_selected
                                 && self.analysis_decrypt_chromium
                                 && !self.analysis_chromium_keyring_password.is_empty()
@@ -12299,8 +12610,13 @@ impl Desktop {
                                 && matches!(self.analysis_electron_platform.as_str(), "auto" | "windows");
                             let zoom_dpapi_target = zoom_selected && self.analysis_decrypt_zoom
                                 && self.analysis_zoom_passphrase.is_empty();
-                            if dpapi_selected || wifi_recovery_selected || credential_recovery_selected
-                                || chromium_dpapi_target || electron_dpapi_target || zoom_dpapi_target
+                            let dropbox_dpapi_target = dropbox_dbx_selected
+                                && self.analysis_decrypt_dropbox
+                                && !dropbox_raw_key_supplied;
+                            if dpapi_selected || wifi_recovery_selected || wireguard_recovery_selected
+                                || credential_recovery_selected
+                                || chromium_dpapi_target || electron_dpapi_target
+                                || zoom_dpapi_target || dropbox_dpapi_target
                             {
                                 for (slot, kind, value) in [
                                     ("password", AnalysisSecretKind::Password, &mut self.analysis_dpapi_password),
@@ -12327,6 +12643,14 @@ impl Desktop {
                                                 value: secret.clone(),
                                             });
                                         }
+                                        if wireguard_recovery_selected {
+                                            analysis_secrets.push(AnalysisSecretInput {
+                                                technique_id: "org.martyrdom.windows.wireguard-recovery".into(),
+                                                slot: slot.into(),
+                                                kind,
+                                                value: secret.clone(),
+                                            });
+                                        }
                                         if credential_recovery_selected {
                                             analysis_secrets.push(AnalysisSecretInput {
                                                 technique_id: "org.martyrdom.windows.credential-recovery".into(),
@@ -12346,6 +12670,16 @@ impl Desktop {
                                         if zoom_dpapi_target && matches!(slot, "password" | "prekeyHex") {
                                             analysis_secrets.push(AnalysisSecretInput {
                                                 technique_id: "org.martyrdom.chat.zoom-native-db".into(),
+                                                slot: slot.into(),
+                                                kind,
+                                                value: secret.clone(),
+                                            });
+                                        }
+                                        if dropbox_dpapi_target
+                                            && matches!(slot, "password" | "ntHashHex" | "prekeyHex")
+                                        {
+                                            analysis_secrets.push(AnalysisSecretInput {
+                                                technique_id: "org.martyrdom.cloud.dropbox-dbx-recovery".into(),
                                                 slot: slot.into(),
                                                 kind,
                                                 value: secret.clone(),
@@ -12413,6 +12747,86 @@ impl Desktop {
                                         &mut self.analysis_efs_private_key_pem,
                                     )),
                                 });
+                            }
+                            if winscp_selected && !self.analysis_winscp_master_password.is_empty() {
+                                analysis_secrets.push(AnalysisSecretInput {
+                                    technique_id: "org.martyrdom.remote.winscp-recovery".into(),
+                                    slot: "winscpMasterPassword".into(),
+                                    kind: AnalysisSecretKind::Password,
+                                    value: EphemeralSecret::new(std::mem::take(
+                                        &mut self.analysis_winscp_master_password,
+                                    )),
+                                });
+                            }
+                            if mremoteng_selected
+                                && !self.analysis_mremoteng_master_password.is_empty()
+                            {
+                                analysis_secrets.push(AnalysisSecretInput {
+                                    technique_id: "org.martyrdom.remote.mremoteng-recovery".into(),
+                                    slot: "mremotengMasterPassword".into(),
+                                    kind: AnalysisSecretKind::Password,
+                                    value: EphemeralSecret::new(std::mem::take(
+                                        &mut self.analysis_mremoteng_master_password,
+                                    )),
+                                });
+                            }
+                            if rclone_selected && !self.analysis_rclone_config_password.is_empty() {
+                                analysis_secrets.push(AnalysisSecretInput {
+                                    technique_id: "org.martyrdom.cloud.rclone-recovery".into(),
+                                    slot: "rcloneConfigPassword".into(),
+                                    kind: AnalysisSecretKind::Password,
+                                    value: EphemeralSecret::new(std::mem::take(
+                                        &mut self.analysis_rclone_config_password,
+                                    )),
+                                });
+                            }
+                            if telegram_tdata_selected {
+                                if !self.analysis_telegram_passcode.is_empty() {
+                                    analysis_secrets.push(AnalysisSecretInput {
+                                        technique_id: "org.martyrdom.chat.telegram-tdata-recovery".into(),
+                                        slot: "telegramPasscode".into(),
+                                        kind: AnalysisSecretKind::Password,
+                                        value: EphemeralSecret::new(std::mem::take(
+                                            &mut self.analysis_telegram_passcode,
+                                        )),
+                                    });
+                                }
+                                if std::mem::take(&mut self.analysis_telegram_recover_auth_keys) {
+                                    analysis_secrets.push(AnalysisSecretInput {
+                                        technique_id: "org.martyrdom.chat.telegram-tdata-recovery".into(),
+                                        slot: "telegramRecoverAuthKeys".into(),
+                                        kind: AnalysisSecretKind::Text,
+                                        value: EphemeralSecret::new("true".into()),
+                                    });
+                                }
+                            }
+                            if whatsapp_crypt_selected && std::mem::take(&mut self.analysis_decrypt_whatsapp) {
+                                analysis_secrets.push(AnalysisSecretInput {
+                                    technique_id: "org.martyrdom.chat.whatsapp-crypt-recovery".into(),
+                                    slot: "whatsappDecrypt".into(),
+                                    kind: AnalysisSecretKind::Text,
+                                    value: EphemeralSecret::new("true".into()),
+                                });
+                                if !self.analysis_whatsapp_e2ee_key.is_empty() {
+                                    analysis_secrets.push(AnalysisSecretInput {
+                                        technique_id: "org.martyrdom.chat.whatsapp-crypt-recovery".into(),
+                                        slot: "whatsappE2eeKeyHex".into(),
+                                        kind: AnalysisSecretKind::RawKeyHex,
+                                        value: EphemeralSecret::new(std::mem::take(
+                                            &mut self.analysis_whatsapp_e2ee_key,
+                                        )),
+                                    });
+                                }
+                                if !self.analysis_whatsapp_key.is_empty() {
+                                    analysis_secrets.push(AnalysisSecretInput {
+                                        technique_id: "org.martyrdom.chat.whatsapp-crypt-recovery".into(),
+                                        slot: "whatsappKeyHex".into(),
+                                        kind: AnalysisSecretKind::RawKeyHex,
+                                        value: EphemeralSecret::new(std::mem::take(
+                                            &mut self.analysis_whatsapp_key,
+                                        )),
+                                    });
+                                }
                             }
                             let chromium_use_recovered_keychain_secret = chromium_selected
                                 && keychain_selected

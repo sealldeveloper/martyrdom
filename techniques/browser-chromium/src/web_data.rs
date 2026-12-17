@@ -32,7 +32,7 @@ pub(crate) fn parse_web_data(
     check_cancelled(cancelled)?;
     let (connection, schema, schema_version) = open(input)?;
     let context = browser_context(input);
-    let decryptor = PreparedDecryptor::new(input, decrypt);
+    let decryptor = PreparedDecryptor::new_with_cancel(input, decrypt, cancelled);
     let mut decryption_warnings = HashSet::new();
     let mut stats = ParseStats::default();
     let mut supported_table = false;

@@ -29,15 +29,22 @@ RECOVERY_PACKAGES = (
     "aes-recovery",
     "android-adb-backup-recovery",
     "browser-chromium",
+    "dropbox-dbx-recovery",
     "electron-chat-secrets",
     "ios-backup-recovery",
     "keepass-recovery",
     "macos-keychain",
+    "mremoteng-recovery",
+    "rclone-recovery",
+    "telegram-tdata-recovery",
+    "whatsapp-crypt-recovery",
     "windows-account-secrets",
     "windows-credential-recovery",
     "windows-dpapi-masterkeys",
     "windows-efs-recovery",
     "windows-wifi-recovery",
+    "windows-wireguard-recovery",
+    "winscp-recovery",
 )
 
 

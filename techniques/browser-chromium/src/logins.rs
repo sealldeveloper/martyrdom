@@ -45,7 +45,7 @@ pub(crate) fn parse_logins(
     }
 
     let context = browser_context(input);
-    let decryptor = PreparedDecryptor::new(input, decrypt);
+    let decryptor = PreparedDecryptor::new_with_cancel(input, decrypt, cancelled);
     let mut decryption_warnings = HashSet::new();
     parse_login_rows(
         &connection,

@@ -1,0 +1,79 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.cloud.dropbox-dbx-recovery",
+  "name": "Dropbox encrypted database recovery (.dbx)",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-dropbox-dbx-recovery"],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "filecache.dbx",
+      "pathContains": "Dropbox",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "config.dbx",
+      "pathContains": "Dropbox",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "aggregation.dbx",
+      "pathContains": "Dropbox",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "deleted.dbx",
+      "pathContains": "Dropbox",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "sigstore.dbx",
+      "pathContains": "Dropbox",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "filecache.dbx",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "config.dbx",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "aggregation.dbx",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "deleted.dbx",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "sigstore.dbx",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    }
+  ],
+  "outputs": ["file.decrypted"],
+  "network": false,
+  "limits": { "memoryMb": 512, "timeoutSeconds": 600, "maxOutputMb": 64 }
+}

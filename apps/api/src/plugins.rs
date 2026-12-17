@@ -1188,6 +1188,24 @@ fn trusted_catalog_policy(
             "Reads local AnyDesk, TeamViewer and RustDesk connection and transfer log evidence.",
             false, "remote-access-artifacts", "martyrdom-remote-access-artifacts",
         ),
+        "org.martyrdom.remote.winscp-recovery" => (
+            "Recovers WinSCP saved sessions and stored credentials from WinSCP.ini files and Windows NTUSER.DAT registry hives using classic de-obfuscation or an optional ephemeral master password.",
+            false,
+            "winscp-recovery",
+            "martyrdom-winscp-recovery",
+        ),
+        "org.martyrdom.remote.mremoteng-recovery" => (
+            "Recovers mRemoteNG saved connections and encrypted credentials from confCons.xml files using the default key or an optional ephemeral master password.",
+            false,
+            "mremoteng-recovery",
+            "martyrdom-mremoteng-recovery",
+        ),
+        "org.martyrdom.cloud.rclone-recovery" => (
+            "Recovers Rclone remote definitions and de-obscured credentials from plaintext or password-encrypted rclone.conf files using an optional ephemeral config password.",
+            false,
+            "rclone-recovery",
+            "martyrdom-rclone-recovery",
+        ),
         "org.martyrdom.windows.logfile" => (
             "Parses intact NTFS log transactions and available filename index records.",
             false, "ntfs-logfile", "martyrdom-ntfs-logfile",
@@ -1217,6 +1235,12 @@ fn trusted_catalog_policy(
             false,
             "whatsapp-artifacts",
             "martyrdom-whatsapp-artifacts",
+        ),
+        "org.martyrdom.chat.whatsapp-crypt-recovery" => (
+            "Inspects encrypted Android WhatsApp SQLite backups (crypt14/crypt15) and, with explicit recovery opt-in plus an ephemeral key or staged Android keyfile companion, verifies and exports a restricted plaintext SQLite derivative.",
+            false,
+            "whatsapp-crypt-recovery",
+            "martyrdom-whatsapp-crypt-recovery",
         ),
         "org.martyrdom.ai.history" => (
             "Parses local ChatGPT and Claude conversation exports and Claude Code and Codex transcripts.",
@@ -1380,6 +1404,12 @@ fn trusted_catalog_policy(
             "windows-wifi-recovery",
             "martyrdom-windows-wifi-recovery",
         ),
+        "org.martyrdom.windows.wireguard-recovery" => (
+            "Recovers an offline Windows WireGuard VPN tunnel configuration only after DPAPI master-key and blob authentication using explicitly supplied per-run recovery material or a matched SYSTEM/SECURITY hive pair.",
+            false,
+            "windows-wireguard-recovery",
+            "martyrdom-windows-wireguard-recovery",
+        ),
         "org.martyrdom.windows.credential-recovery" => (
             "Recovers bounded offline Windows Credential Manager and supported Web Password Vault values after exact same-principal DPAPI master-key authentication and strict same-directory Vault record grouping.",
             false,
@@ -1422,6 +1452,12 @@ fn trusted_catalog_policy(
             "telegram-artifacts",
             "martyrdom-telegram-artifacts",
         ),
+        "org.martyrdom.chat.telegram-tdata-recovery" => (
+            "Decrypts and parses Telegram Desktop tdata key_datas and validated same-tdata companion files using the default empty passcode or an optional ephemeral passcode; MTProto session auth keys remain withheld unless explicitly opted in.",
+            false,
+            "telegram-tdata-recovery",
+            "martyrdom-telegram-tdata-recovery",
+        ),
         "org.martyrdom.chat.discord" => (
             "Parses supported offline Discord data-package messages and channel metadata; references are not downloaded and account tokens are never extracted.",
             false,
@@ -1445,6 +1481,12 @@ fn trusted_catalog_policy(
             false,
             "zoom-native-db",
             "martyrdom-zoom-native-db",
+        ),
+        "org.martyrdom.cloud.dropbox-dbx-recovery" => (
+            "Inspects encrypted Windows Dropbox SQLite (.dbx) databases and, with explicit raw key or offline User DPAPI recovery material, verifies and exports a restricted plaintext SQLite derivative.",
+            false,
+            "dropbox-dbx-recovery",
+            "martyrdom-dropbox-dbx-recovery",
         ),
         "org.martyrdom.password.vault-inventory" => (
             "Identifies supported KeePass and Password Safe headers and explicitly labeled password-store candidates without extracting credentials or attempting decryption.",
@@ -1480,19 +1522,27 @@ fn catalog_category(id: &str) -> &'static str {
         id if id.starts_with("org.martyrdom.windows.") => "Windows",
         id if id.starts_with("org.martyrdom.linux.") => "Linux",
         id if id.starts_with("org.martyrdom.macos.") => "macOS",
-        "org.martyrdom.remote.activity" | "org.martyrdom.cloud.google-drive"
-        | "org.martyrdom.cloud.onedrive" | "org.martyrdom.ai.history" => "Recent Activity",
+        "org.martyrdom.remote.activity"
+        | "org.martyrdom.remote.winscp-recovery"
+        | "org.martyrdom.remote.mremoteng-recovery"
+        | "org.martyrdom.cloud.google-drive"
+        | "org.martyrdom.cloud.onedrive"
+        | "org.martyrdom.ai.history" => "Recent Activity",
         "org.martyrdom.image.perceptual" | "org.martyrdom.audio.transcription" => "Media",
         "org.martyrdom.office.autorecovery" | "org.martyrdom.pdf.revisions" => "File Analysis",
         "org.martyrdom.docker.artifacts" | "org.martyrdom.bluetooth.history"
         | "org.martyrdom.git.history" | "org.martyrdom.cloud.dropbox"
+        | "org.martyrdom.cloud.dropbox-dbx-recovery"
+        | "org.martyrdom.cloud.rclone-recovery"
         | "org.martyrdom.torrent.artifacts" => "Recent Activity",
         "org.martyrdom.editor.history" => "Recent Activity",
-        "org.martyrdom.chat.whatsapp" => "Communications",
+        "org.martyrdom.chat.whatsapp"
+        | "org.martyrdom.chat.whatsapp-crypt-recovery" => "Communications",
         "org.martyrdom.mail.clients" => "Email",
         "org.martyrdom.chat.slack"
         | "org.martyrdom.chat.signal"
         | "org.martyrdom.chat.telegram"
+        | "org.martyrdom.chat.telegram-tdata-recovery"
         | "org.martyrdom.chat.discord"
         | "org.martyrdom.chat.teams"
         | "org.martyrdom.chat.electron-secrets"
@@ -1533,13 +1583,16 @@ fn catalog_category(id: &str) -> &'static str {
 fn technique_platform(id: &str) -> &'static str {
     match id {
         id if id.starts_with("org.martyrdom.windows.") => "windows",
-        "org.martyrdom.ntfs.resident-recovery" => "windows",
+        "org.martyrdom.ntfs.resident-recovery"
+        | "org.martyrdom.remote.winscp-recovery"
+        | "org.martyrdom.remote.mremoteng-recovery" => "windows",
         id if id.starts_with("org.martyrdom.linux.") => "linux",
         id if id.starts_with("org.martyrdom.macos.") => "macos",
         id if id.starts_with("org.martyrdom.android.") => "android",
         "org.martyrdom.ios.ileapp" | "org.martyrdom.ios.backup-recovery" => "ios",
         "org.martyrdom.recent-activity"
         | "org.martyrdom.chat.whatsapp"
+        | "org.martyrdom.chat.whatsapp-crypt-recovery"
         | "org.martyrdom.cloud.onedrive"
         | "org.martyrdom.cloud.google-drive"
         | "org.martyrdom.remote.activity"
@@ -1548,6 +1601,8 @@ fn technique_platform(id: &str) -> &'static str {
         | "org.martyrdom.bluetooth.history"
         | "org.martyrdom.git.history"
         | "org.martyrdom.cloud.dropbox"
+        | "org.martyrdom.cloud.dropbox-dbx-recovery"
+        | "org.martyrdom.cloud.rclone-recovery"
         | "org.martyrdom.torrent.artifacts"
         | "org.martyrdom.office.autorecovery"
         | "org.martyrdom.editor.history"
@@ -1557,6 +1612,7 @@ fn technique_platform(id: &str) -> &'static str {
         | "org.martyrdom.chat.slack"
         | "org.martyrdom.chat.signal"
         | "org.martyrdom.chat.telegram"
+        | "org.martyrdom.chat.telegram-tdata-recovery"
         | "org.martyrdom.chat.discord"
         | "org.martyrdom.chat.teams"
         | "org.martyrdom.chat.electron-secrets"
@@ -1580,6 +1636,7 @@ fn execution_priority(id: &str) -> u8 {
     match id {
         "org.martyrdom.file.type" => 0,
         "org.martyrdom.chat.electron-secrets"
+        | "org.martyrdom.chat.whatsapp-crypt-recovery"
         | "org.martyrdom.android.adb-backup-recovery"
         | "org.martyrdom.ios.backup-recovery"
         | "org.martyrdom.windows.efs-recovery" => 5,
@@ -2693,6 +2750,55 @@ mod tests {
     }
 
     #[test]
+    fn batch1_recovery_modules_are_default_off_and_registered() {
+        let root = tempdir().unwrap();
+        for (package, id, executable, category, platform) in [
+            (
+                "windows-wireguard-recovery",
+                "org.martyrdom.windows.wireguard-recovery",
+                "martyrdom-windows-wireguard-recovery",
+                "Windows",
+                "windows",
+            ),
+            (
+                "dropbox-dbx-recovery",
+                "org.martyrdom.cloud.dropbox-dbx-recovery",
+                "martyrdom-dropbox-dbx-recovery",
+                "Recent Activity",
+                "cross-platform",
+            ),
+        ] {
+            write_manifest(root.path(), package, id, executable);
+            let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            let definition = catalog.definitions.get(id).unwrap();
+            assert_eq!(definition.category, category);
+            assert_eq!(technique_platform(id), platform);
+            assert!(!definition.enabled_by_default);
+            assert!(definition.supports_source_kind("directory"));
+            assert!(definition.supports_source_kind("disk-image"));
+            assert!(
+                !definition
+                    .description
+                    .contains("Explicit selection is required")
+            );
+            assert!(
+                catalog
+                    .resolve_selection(None, "disk-image")
+                    .unwrap()
+                    .is_empty()
+            );
+            assert_eq!(
+                catalog
+                    .resolve_selection(Some(&[id.to_owned()]), "disk-image")
+                    .unwrap()
+                    .len(),
+                1
+            );
+            fs::remove_dir_all(root.path().join(package)).unwrap();
+        }
+    }
+
+    #[test]
     fn chat_and_vault_lookalikes_do_not_inherit_identity_policy() {
         assert_eq!(catalog_category("org.martyrdom.chat.unreviewed"), "Other");
         assert_eq!(
@@ -3423,6 +3529,181 @@ mod tests {
                 "basenamePrefx": "Session_"
             }))
             .is_err()
+        );
+    }
+
+    #[test]
+    fn batch2_recovery_techniques_are_registered_default_off_with_expected_policy() {
+        let catalog = TechniqueCatalog::bundled().unwrap();
+        let summaries = catalog.summaries();
+        let defaults = catalog.resolve_selection(None, "directory").unwrap();
+
+        for (id, package, executable, category, platform) in [
+            (
+                "org.martyrdom.remote.winscp-recovery",
+                "winscp-recovery",
+                "martyrdom-winscp-recovery",
+                "Recent Activity",
+                "windows",
+            ),
+            (
+                "org.martyrdom.remote.mremoteng-recovery",
+                "mremoteng-recovery",
+                "martyrdom-mremoteng-recovery",
+                "Recent Activity",
+                "windows",
+            ),
+            (
+                "org.martyrdom.cloud.rclone-recovery",
+                "rclone-recovery",
+                "martyrdom-rclone-recovery",
+                "Recent Activity",
+                "cross-platform",
+            ),
+        ] {
+            let summary = summaries
+                .iter()
+                .find(|technique| technique.id == id)
+                .unwrap_or_else(|| panic!("missing technique {id}"));
+            assert!(!summary.enabled_by_default, "{id} must be default-off");
+            assert_eq!(summary.category, category);
+            assert_eq!(technique_platform(id), platform);
+            assert!(
+                !defaults.iter().any(|definition| definition.manifest.id == id),
+                "{id} must not be selected by default"
+            );
+            let def = catalog.definitions.get(id).unwrap();
+            assert_eq!(def.package_directory.file_name().unwrap(), package);
+            assert_eq!(def.manifest.executable, vec![executable.to_owned()]);
+            assert!(
+                catalog
+                    .resolve_selection(Some(&[id.into()]), "directory")
+                    .is_ok()
+            );
+            assert!(
+                catalog
+                    .resolve_selection(Some(&[id.into()]), "disk-image")
+                    .is_ok()
+            );
+        }
+
+        let winscp = catalog
+            .definitions
+            .get("org.martyrdom.remote.winscp-recovery")
+            .unwrap();
+        assert!(winscp.matches_file(
+            Path::new("Users/alice/AppData/Roaming/WinSCP.ini"),
+            "text/plain",
+            2048,
+        ));
+        assert!(winscp.matches_file(
+            Path::new("Users/alice/NTUSER.DAT"),
+            "application/octet-stream",
+            4096,
+        ));
+
+        let mremoteng = catalog
+            .definitions
+            .get("org.martyrdom.remote.mremoteng-recovery")
+            .unwrap();
+        assert!(mremoteng.matches_file(
+            Path::new("Users/alice/AppData/Roaming/mRemoteNG/confCons.xml"),
+            "application/xml",
+            2048,
+        ));
+
+        let rclone = catalog
+            .definitions
+            .get("org.martyrdom.cloud.rclone-recovery")
+            .unwrap();
+        assert!(rclone.matches_file(
+            Path::new("home/alice/.config/rclone/rclone.conf"),
+            "text/plain",
+            1024,
+        ));
+    }
+
+    #[test]
+    fn batch3_recovery_techniques_register_default_off_with_expected_metadata() {
+        let catalog = TechniqueCatalog::bundled().unwrap();
+        let summaries = catalog.summaries();
+        let defaults = catalog.resolve_selection(None, "directory").unwrap();
+
+        for (id, package, executable, category, platform) in [
+            (
+                "org.martyrdom.chat.telegram-tdata-recovery",
+                "telegram-tdata-recovery",
+                "martyrdom-telegram-tdata-recovery",
+                "Communications",
+                "cross-platform",
+            ),
+            (
+                "org.martyrdom.chat.whatsapp-crypt-recovery",
+                "whatsapp-crypt-recovery",
+                "martyrdom-whatsapp-crypt-recovery",
+                "Communications",
+                "cross-platform",
+            ),
+        ] {
+            let summary = summaries
+                .iter()
+                .find(|technique| technique.id == id)
+                .unwrap_or_else(|| panic!("missing technique {id}"));
+            assert!(!summary.enabled_by_default, "{id} must be default-off");
+            assert_eq!(summary.category, category);
+            assert_eq!(technique_platform(id), platform);
+            assert!(
+                !defaults.iter().any(|definition| definition.manifest.id == id),
+                "{id} must not be selected by default"
+            );
+            let def = catalog.definitions.get(id).unwrap();
+            assert_eq!(def.package_directory.file_name().unwrap(), package);
+            assert_eq!(def.manifest.executable, vec![executable.to_owned()]);
+            assert!(
+                catalog
+                    .resolve_selection(Some(&[id.into()]), "directory")
+                    .is_ok()
+            );
+            assert!(
+                catalog
+                    .resolve_selection(Some(&[id.into()]), "disk-image")
+                    .is_ok()
+            );
+        }
+
+        let telegram = catalog
+            .definitions
+            .get("org.martyrdom.chat.telegram-tdata-recovery")
+            .unwrap();
+        assert!(telegram.matches_file(
+            Path::new("Users/alice/AppData/Roaming/Telegram Desktop/tdata/key_datas"),
+            "application/octet-stream",
+            1024,
+        ));
+        assert!(telegram.matches_file_in_source(
+            Path::new("key_datas"),
+            Path::new("key_datas"),
+            "application/octet-stream",
+            1024,
+        ));
+
+        let whatsapp = catalog
+            .definitions
+            .get("org.martyrdom.chat.whatsapp-crypt-recovery")
+            .unwrap();
+        assert!(whatsapp.matches_file(
+            Path::new("sdcard/Android/media/com.whatsapp/WhatsApp/Databases/msgstore.db.crypt14"),
+            "application/octet-stream",
+            4096,
+        ));
+        assert!(whatsapp.matches_file(
+            Path::new("sdcard/Android/media/com.whatsapp/WhatsApp/Databases/wa.db.crypt15"),
+            "application/octet-stream",
+            4096,
+        ));
+        assert!(
+            execution_priority("org.martyrdom.chat.whatsapp-crypt-recovery")
+                < execution_priority("org.martyrdom.chat.whatsapp")
         );
     }
 }
