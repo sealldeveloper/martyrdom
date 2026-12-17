@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use std::{
     collections::BTreeMap,
     fs,
-    io::BufReader,
+    io::{BufReader, Read},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -65,11 +65,22 @@ pub fn parse_input(
     let mut stats = if name == "app_idle_stats.xml" || source.ends_with("/app_idle_stats.xml") {
         parse_idle(input, config, cancelled, sink)?
     } else {
-        let bytes = fs::read(&input.staged_path)?;
-        if !bytes.starts_with(b"ABX\0") {
+        let mut file = fs::File::open(&input.staged_path)?;
+        let mut magic = [0u8; 4];
+        if file.read_exact(&mut magic).is_err() || &magic != b"ABX\0" {
             return Err(PluginError::UnsupportedInput(
                 "expected Android ABX binary XML for AppOps input".into(),
             ));
+        }
+        let mut bytes = Vec::with_capacity(meta.len() as usize);
+        bytes.extend_from_slice(&magic);
+        file.take(config.max_input_bytes.saturating_sub(4) + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() as u64 > config.max_input_bytes {
+            return Err(PluginError::InputTooLarge {
+                actual: bytes.len() as u64,
+                limit: config.max_input_bytes,
+            });
         }
         let root = abx::parse(&bytes, config.max_nodes, config.max_depth)?;
         match root.name.as_str() {
@@ -139,6 +150,11 @@ fn parse_accesses(
                 let code = ival(op, "n");
                 let mode = ival(op, "m");
                 for (si, state) in op.children.iter().filter(|n| n.name == "st").enumerate() {
+                    let accessed = ival(state, "t");
+                    let rejected = ival(state, "r");
+                    if accessed.is_none() && rejected.is_none() {
+                        continue;
+                    }
                     let packed = ival(state, "n");
                     let mut base = Map::new();
                     base.insert("record_kind".into(), json!("access_state"));
@@ -167,38 +183,69 @@ fn parse_accesses(
                     insert_i(&mut base, "format_version", version);
                     base.insert("raw_state_attributes".into(), raw_attrs(state));
                     let path = format!("/app-ops/pkg[{pi}]/uid[{ui}]/op[{oi}]/st[{si}]");
-                    if let Some(t) = ival(state, "t") {
-                        let mut a = base.clone();
-                        a.insert("outcome".into(), json!("accessed"));
-                        a.insert("event_time_unix_millis".into(), json!(t));
-                        emit(
-                            input,
-                            config,
-                            sink,
-                            &mut s,
-                            state,
-                            "mobile.permission_access",
-                            timestamp(t),
-                            a,
-                            path.clone(),
-                        )?
-                    }
-                    if let Some(t) = ival(state, "r") {
-                        let mut a = base.clone();
-                        a.insert("outcome".into(), json!("rejected"));
-                        a.insert("event_time_unix_millis".into(), json!(t));
-                        a.remove("duration_millis");
-                        emit(
-                            input,
-                            config,
-                            sink,
-                            &mut s,
-                            state,
-                            "mobile.permission_access",
-                            timestamp(t),
-                            a,
-                            path.clone(),
-                        )?
+                    match (accessed, rejected) {
+                        (Some(t), Some(r)) => {
+                            let mut a = base.clone();
+                            a.insert("outcome".into(), json!("accessed"));
+                            a.insert("event_time_unix_millis".into(), json!(t));
+                            emit(
+                                input,
+                                config,
+                                sink,
+                                &mut s,
+                                state,
+                                "mobile.permission_access",
+                                timestamp(t),
+                                a,
+                                path.clone(),
+                            )?;
+                            base.insert("outcome".into(), json!("rejected"));
+                            base.insert("event_time_unix_millis".into(), json!(r));
+                            base.remove("duration_millis");
+                            emit(
+                                input,
+                                config,
+                                sink,
+                                &mut s,
+                                state,
+                                "mobile.permission_access",
+                                timestamp(r),
+                                base,
+                                path,
+                            )?;
+                        }
+                        (Some(t), None) => {
+                            base.insert("outcome".into(), json!("accessed"));
+                            base.insert("event_time_unix_millis".into(), json!(t));
+                            emit(
+                                input,
+                                config,
+                                sink,
+                                &mut s,
+                                state,
+                                "mobile.permission_access",
+                                timestamp(t),
+                                base,
+                                path,
+                            )?;
+                        }
+                        (None, Some(r)) => {
+                            base.insert("outcome".into(), json!("rejected"));
+                            base.insert("event_time_unix_millis".into(), json!(r));
+                            base.remove("duration_millis");
+                            emit(
+                                input,
+                                config,
+                                sink,
+                                &mut s,
+                                state,
+                                "mobile.permission_access",
+                                timestamp(r),
+                                base,
+                                path,
+                            )?;
+                        }
+                        (None, None) => unreachable!(),
                     }
                 }
             }
@@ -295,7 +342,7 @@ fn parse_idle(
     sink: &mut dyn ArtifactSink,
 ) -> Result<ParseStats, PluginError> {
     let file = fs::File::open(&input.staged_path)?;
-    let mut r = Reader::from_reader(BufReader::new(file));
+    let mut r = Reader::from_reader(BufReader::with_capacity(64 * 1024, file));
     r.config_mut().trim_text(true);
     let mut buf = Vec::new();
     let mut s = ParseStats::default();

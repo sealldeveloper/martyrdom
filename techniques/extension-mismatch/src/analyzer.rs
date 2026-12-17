@@ -109,7 +109,7 @@ pub fn analyze_input(
         && (evidence.is_empty() || generic_only || config.verify_metadata_detection);
     let mut local_candidates_found = false;
     if should_detect_locally {
-        let bytes = read_prefix(input, config, &cancelled, sink)?;
+        let bytes = read_prefix(input, staged_metadata.len(), config, &cancelled, sink)?;
         stats.bytes_read = bytes.len() as u64;
         let detected = detector::detect(&bytes);
         for item in detected.candidates {
@@ -178,29 +178,34 @@ pub fn analyze_input(
 
 fn read_prefix(
     input: &InputMessage,
+    staged_len: u64,
     config: &ParseConfig,
     cancelled: &AtomicBool,
     sink: &mut dyn ArtifactSink,
 ) -> Result<Vec<u8>, PluginError> {
     let mut file = File::open(&input.staged_path)?;
-    let declared_total = file.metadata().ok().map(|metadata| metadata.len());
-    let mut bytes = Vec::with_capacity(config.max_read_bytes.min(64 * 1024));
-    let mut chunk = vec![0_u8; config.read_chunk_bytes];
-    while bytes.len() < config.max_read_bytes {
+    let target = (staged_len as usize).min(config.max_read_bytes);
+    if target == 0 {
         check_cancelled(cancelled)?;
-        let remaining = config.max_read_bytes - bytes.len();
-        let read_length = remaining.min(chunk.len());
-        let read = file.read(&mut chunk[..read_length])?;
+        return Ok(Vec::new());
+    }
+    let mut bytes = vec![0_u8; target];
+    let mut written = 0usize;
+    let mut chunks = 0u64;
+    while written < target {
+        check_cancelled(cancelled)?;
+        let read_length = (target - written).min(config.read_chunk_bytes);
+        let read = file.read(&mut bytes[written..written + read_length])?;
         if read == 0 {
             break;
         }
-        bytes.extend_from_slice(&chunk[..read]);
-        sink.progress(
-            bytes.len() as u64,
-            declared_total,
-            "Inspecting file signature",
-        )?;
+        written += read;
+        chunks += 1;
+        if written < target || chunks > 1 {
+            sink.progress(written as u64, Some(staged_len), "Inspecting file signature")?;
+        }
     }
+    bytes.truncate(written);
     check_cancelled(cancelled)?;
     Ok(bytes)
 }

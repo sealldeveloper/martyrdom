@@ -10,8 +10,106 @@ use std::{
 };
 
 use martyrdom_browser_safari::{Artifact, PLUGIN_VERSION, ParseLimits, parse_input};
-use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
+
+const STDOUT_BUFFER_BYTES: usize = 64 * 1024;
+
+#[derive(Serialize)]
+struct ReadyFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    plugin_version: &'a str,
+}
+
+#[derive(Serialize)]
+struct ErrorFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_id: Option<&'a str>,
+    code: &'a str,
+    message: &'a str,
+    recoverable: bool,
+}
+
+#[derive(Serialize)]
+struct CompleteStats {
+    artifacts: usize,
+    warnings: usize,
+}
+
+#[derive(Serialize)]
+struct CompleteFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    stats: CompleteStats,
+}
+
+#[derive(Serialize)]
+struct ArtifactFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    artifact: &'a Artifact,
+}
+
+#[derive(Serialize)]
+struct WarningFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    code: &'a str,
+    message: &'a str,
+}
+
+#[derive(Serialize)]
+struct ProgressFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    completed: u64,
+    total: Option<u64>,
+    message: &'a str,
+}
+
+struct ProtocolOutput<W> {
+    writer: W,
+    encoded: Vec<u8>,
+}
+
+impl<W: Write> ProtocolOutput<W> {
+    fn new(writer: W) -> Self {
+        Self {
+            writer,
+            encoded: Vec::with_capacity(4096),
+        }
+    }
+
+    fn write_frame<T: Serialize>(&mut self, value: &T, flush: bool) {
+        self.encoded.clear();
+        if serde_json::to_writer(&mut self.encoded, value).is_ok() {
+            self.encoded.push(b'\n');
+            let _ = self.writer.write_all(&self.encoded);
+            if flush {
+                let _ = self.writer.flush();
+            }
+        }
+    }
+
+    fn frame<T: Serialize>(&mut self, value: &T) {
+        self.write_frame(value, false);
+    }
+
+    fn control<T: Serialize>(&mut self, value: &T) {
+        self.write_frame(value, true);
+    }
+
+    fn flush(&mut self) {
+        let _ = self.writer.flush();
+    }
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -65,17 +163,23 @@ fn main() {
     });
 
     let stdout = io::stdout();
-    let mut output = BufWriter::new(stdout.lock());
+    let mut output = ProtocolOutput::new(BufWriter::with_capacity(
+        STDOUT_BUFFER_BYTES,
+        stdout.lock(),
+    ));
     let mut started = false;
     let mut limits = ParseLimits::default();
     while let Ok(message) = receiver.recv() {
         let message = match message {
             Ok(message) => message,
             Err(error) => {
-                emit(
-                    &mut output,
-                    json!({"type":"error","code":"INVALID_MESSAGE","message":error,"recoverable":true}),
-                );
+                output.control(&ErrorFrame {
+                    kind: "error",
+                    input_id: None,
+                    code: "INVALID_MESSAGE",
+                    message: &error,
+                    recoverable: true,
+                });
                 continue;
             }
         };
@@ -84,10 +188,14 @@ fn main() {
                 protocol, config, ..
             } => {
                 if protocol != "martyrdom.plugin/v1" {
-                    emit(
-                        &mut output,
-                        json!({"type":"error","code":"UNSUPPORTED_PROTOCOL","message":format!("unsupported protocol {protocol}"),"recoverable":false}),
-                    );
+                    let message = format!("unsupported protocol {protocol}");
+                    output.control(&ErrorFrame {
+                        kind: "error",
+                        input_id: None,
+                        code: "UNSUPPORTED_PROTOCOL",
+                        message: &message,
+                        recoverable: false,
+                    });
                     continue;
                 }
                 limits = ParseLimits {
@@ -102,10 +210,10 @@ fn main() {
                 };
                 cancelled.store(false, Ordering::Relaxed);
                 started = true;
-                emit(
-                    &mut output,
-                    json!({"type":"ready","plugin_version":PLUGIN_VERSION}),
-                );
+                output.control(&ReadyFrame {
+                    kind: "ready",
+                    plugin_version: PLUGIN_VERSION,
+                });
             }
             Message::Input {
                 input_id,
@@ -114,10 +222,13 @@ fn main() {
                 metadata,
             } => {
                 if !started {
-                    emit(
-                        &mut output,
-                        json!({"type":"error","input_id":input_id,"code":"NOT_STARTED","message":"start must precede input","recoverable":true}),
-                    );
+                    output.control(&ErrorFrame {
+                        kind: "error",
+                        input_id: Some(&input_id),
+                        code: "NOT_STARTED",
+                        message: "start must precede input",
+                        recoverable: true,
+                    });
                     continue;
                 }
                 cancelled.store(false, Ordering::Relaxed);
@@ -126,39 +237,58 @@ fn main() {
                     &limits,
                     &cancelled,
                     |completed, total, message| {
-                        emit(
-                            &mut output,
-                            json!({"type":"progress","input_id":input_id,"completed":completed,"total":total,"message":message}),
-                        );
+                        output.control(&ProgressFrame {
+                            kind: "progress",
+                            input_id: &input_id,
+                            completed,
+                            total,
+                            message,
+                        });
                     },
                 );
                 match result {
                     Ok(mut parsed) => {
+                        let enrichment = PreparedEnrichment::new(&metadata, companions.len());
                         for artifact in &mut parsed.artifacts {
-                            enrich(artifact, &metadata, companions.len());
-                            emit(
-                                &mut output,
-                                json!({"type":"artifact","input_id":input_id,"artifact":artifact}),
-                            );
+                            enrichment.apply(artifact);
+                            output.frame(&ArtifactFrame {
+                                kind: "artifact",
+                                input_id: &input_id,
+                                artifact,
+                            });
                         }
                         for warning in &parsed.warnings {
-                            emit(
-                                &mut output,
-                                json!({"type":"warning","input_id":input_id,"code":warning.code,"message":warning.message}),
-                            );
+                            output.frame(&WarningFrame {
+                                kind: "warning",
+                                input_id: &input_id,
+                                code: &warning.code,
+                                message: &warning.message,
+                            });
                         }
-                        emit(
-                            &mut output,
-                            json!({"type":"complete","input_id":input_id,"stats":{"artifacts":parsed.artifacts.len(),"warnings":parsed.warnings.len()}}),
-                        );
+                        output.control(&CompleteFrame {
+                            kind: "complete",
+                            input_id: &input_id,
+                            stats: CompleteStats {
+                                artifacts: parsed.artifacts.len(),
+                                warnings: parsed.warnings.len(),
+                            },
+                        });
                     }
                     Err(error) => {
                         let cancelled_run = cancelled.load(Ordering::Relaxed)
                             || error.to_string().contains("cancelled");
-                        emit(
-                            &mut output,
-                            json!({"type":"error","input_id":input_id,"code":if cancelled_run {"CANCELLED"} else {"CORRUPT_OR_UNSUPPORTED_INPUT"},"message":error.to_string(),"recoverable":true}),
-                        );
+                        let message = error.to_string();
+                        output.control(&ErrorFrame {
+                            kind: "error",
+                            input_id: Some(&input_id),
+                            code: if cancelled_run {
+                                "CANCELLED"
+                            } else {
+                                "CORRUPT_OR_UNSUPPORTED_INPUT"
+                            },
+                            message: &message,
+                            recoverable: true,
+                        });
                     }
                 }
             }
@@ -166,51 +296,55 @@ fn main() {
             Message::Finish => break,
         }
     }
+    output.flush();
 }
 
+struct PreparedEnrichment {
+    fields: Vec<(&'static str, Value)>,
+}
+
+impl PreparedEnrichment {
+    fn new(metadata: &Map<String, Value>, companion_count: usize) -> Self {
+        let source_path = metadata_string(metadata, &["source_path", "sourcePath"]);
+        let profile = metadata_string(metadata, &["profile", "profile_name", "profileName"])
+            .or_else(|| source_path.as_deref().and_then(infer_safari_profile))
+            .unwrap_or_else(|| "Default".into());
+        let profile_path = metadata_string(
+            metadata,
+            &["profile_path", "profilePath", "source_root", "sourceRoot"],
+        )
+        .or_else(|| source_path.as_deref().and_then(infer_safari_profile_path));
+        let mut fields = Vec::with_capacity(8);
+        fields.push(("browser_family", Value::String("safari".into())));
+        fields.push(("browser", Value::String("Safari".into())));
+        fields.push(("profile", Value::String(profile.clone())));
+        fields.push(("profile_name", Value::String(profile)));
+        if let Some(profile_path) = profile_path {
+            fields.push(("profile_path", Value::String(profile_path)));
+        }
+        if let Some(source_path) = source_path {
+            fields.push(("source_path", Value::String(source_path)));
+        }
+        if let Some(value) = metadata
+            .get("browser_version")
+            .or_else(|| metadata.get("browserVersion"))
+        {
+            fields.push(("browser_version", value.clone()));
+        }
+        fields.push(("staged_companion_count", Value::from(companion_count)));
+        Self { fields }
+    }
+
+    fn apply(&self, artifact: &mut Artifact) {
+        for (key, value) in &self.fields {
+            artifact.attributes.insert((*key).into(), value.clone());
+        }
+    }
+}
+
+#[cfg(test)]
 fn enrich(artifact: &mut Artifact, metadata: &Map<String, Value>, companion_count: usize) {
-    artifact
-        .attributes
-        .insert("browser_family".into(), Value::String("safari".into()));
-    artifact
-        .attributes
-        .insert("browser".into(), Value::String("Safari".into()));
-    let source_path = metadata_string(metadata, &["source_path", "sourcePath"]);
-    let profile = metadata_string(metadata, &["profile", "profile_name", "profileName"])
-        .or_else(|| source_path.as_deref().and_then(infer_safari_profile))
-        .unwrap_or_else(|| "Default".into());
-    let profile_path = metadata_string(
-        metadata,
-        &["profile_path", "profilePath", "source_root", "sourceRoot"],
-    )
-    .or_else(|| source_path.as_deref().and_then(infer_safari_profile_path));
-    artifact
-        .attributes
-        .insert("profile".into(), Value::String(profile.clone()));
-    artifact
-        .attributes
-        .insert("profile_name".into(), Value::String(profile));
-    if let Some(profile_path) = profile_path {
-        artifact
-            .attributes
-            .insert("profile_path".into(), Value::String(profile_path));
-    }
-    if let Some(source_path) = source_path {
-        artifact
-            .attributes
-            .insert("source_path".into(), Value::String(source_path));
-    }
-    if let Some(value) = metadata
-        .get("browser_version")
-        .or_else(|| metadata.get("browserVersion"))
-    {
-        artifact
-            .attributes
-            .insert("browser_version".into(), value.clone());
-    }
-    artifact
-        .attributes
-        .insert("staged_companion_count".into(), json!(companion_count));
+    PreparedEnrichment::new(metadata, companion_count).apply(artifact);
 }
 
 fn metadata_string(metadata: &Map<String, Value>, keys: &[&str]) -> Option<String> {
@@ -262,6 +396,7 @@ fn infer_safari_profile_path(source_path: &str) -> Option<String> {
 mod tests {
     use super::*;
     use martyrdom_browser_safari::{Artifact, Provenance};
+    use serde_json::json;
 
     fn artifact() -> Artifact {
         Artifact {
@@ -327,9 +462,4 @@ mod tests {
     }
 }
 
-fn emit(output: &mut impl Write, value: Value) {
-    if serde_json::to_writer(&mut *output, &value).is_ok() {
-        let _ = output.write_all(b"\n");
-        let _ = output.flush();
-    }
-}
+

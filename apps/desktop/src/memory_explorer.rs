@@ -112,6 +112,21 @@ impl Request {
 }
 
 #[derive(Default)]
+struct TableCache {
+    kind_key: Option<(u64, &'static str)>,
+    kind_indices: Vec<usize>,
+    searchable: Option<Vec<String>>,
+    filter_key: Option<(u64, &'static str, String)>,
+    filtered: Vec<usize>,
+}
+
+impl TableCache {
+    fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+#[derive(Default)]
 pub struct Explorer {
     pub open: bool,
     pub source: String,
@@ -122,13 +137,27 @@ pub struct Explorer {
     pending: Option<Request>,
     discard_pending: bool,
     data: Snapshot,
+    snapshot_version: u64,
     error: Option<String>,
     last: Option<Instant>,
     selected: Option<usize>,
     filter: String,
+    table_cache: TableCache,
+    process_cache: memory_process::Cache,
+    compare_cache: memory_compare::CompareCache,
+    timeline_cache: memory_compare::TimelineCache,
+    related_cache: memory_related::RelatedCache,
 }
 
 impl Explorer {
+    fn clear_caches(&mut self) {
+        self.table_cache.clear();
+        self.process_cache.clear();
+        self.compare_cache.clear();
+        self.timeline_cache.clear();
+        self.related_cache.clear();
+    }
+
     pub fn failed(&mut self) {
         self.pending = None;
         self.error = Some("Could not request memory inventory. Refresh to retry.".into());
@@ -150,6 +179,8 @@ impl Explorer {
                     .and_then(|i| self.data.primary.get(i))
                     .and_then(|old| snapshot.primary.iter().position(|row| row.id == old.id));
                 self.data = snapshot;
+                self.snapshot_version = self.snapshot_version.wrapping_add(1);
+                self.clear_caches();
                 self.loaded = Some(request);
                 self.error = None;
             }
@@ -215,6 +246,8 @@ impl Explorer {
                     self.loaded = None;
                     self.discard_pending = self.pending.is_some();
                     self.data = Snapshot::default();
+                    self.snapshot_version = self.snapshot_version.wrapping_add(1);
+                    self.clear_caches();
                     self.selected = None;
                     self.error = None;
                     self.filter.clear();
@@ -234,21 +267,22 @@ impl Explorer {
                 if snapshot && rows.first().is_some_and(|r| r.artifact_type == "memory.overview" && r.details["attributes"]["partial"] == true) {
                     ui.colored_label(ui.visuals().warn_fg_color, "Partial snapshot: some process, module or service metadata was unavailable or filtered.");
                 }
+                let version = self.snapshot_version;
                 ui.push_id((case, &self.source, self.tab), |ui| {
                     match self.tab {
                         "Symbols" => memory_view::symbols(ui),
                         _ if self.loaded.is_none() => { ui.weak("Waiting for indexed results"); }
                         "Coverage" => coverage(ui, jobs, &self.source, rows, snapshot),
-                        "Processes" => memory_process::show(ui, rows, &mut self.selected),
-                        "Compare" => memory_compare::compare(ui, rows, &self.data.other),
-                        "Related evidence" => memory_related::related(ui, rows, &self.data.other),
-                        "Timeline" => if let Some(i) = memory_compare::timeline(ui, rows) {
+                        "Processes" => memory_process::show_cached(ui, rows, &mut self.selected, version, &mut self.process_cache),
+                        "Compare" => memory_compare::compare_cached(ui, rows, &self.data.other, version, &mut self.compare_cache),
+                        "Related evidence" => memory_related::related_cached(ui, rows, &self.data.other, version, &mut self.related_cache),
+                        "Timeline" => if let Some(i) = memory_compare::timeline_cached(ui, rows, version, &mut self.timeline_cache) {
                             self.selected = Some(i);
                             self.tab = "Processes";
                         },
                         "Overview" | "Map" => overview(ui, rows, self.tab == "Map"),
-                        label => if let Some((_, kind)) = TYPES.iter().find(|t| t.0 == label) {
-                            if let Some(i) = table(ui, rows, kind, &mut self.filter) {
+                        label => if let Some(&(_, kind)) = TYPES.iter().find(|t| t.0 == label) {
+                            if let Some(i) = table(ui, rows, kind, &mut self.filter, version, &mut self.table_cache) {
                                 self.selected = Some(i);
                                 self.tab = "Processes";
                             }
@@ -396,29 +430,59 @@ fn overview(ui: &mut egui::Ui, rows: &[ArtifactRecord], map_only: bool) {
 fn table(
     ui: &mut egui::Ui,
     rows: &[ArtifactRecord],
-    kind: &str,
+    kind: &'static str,
     filter: &mut String,
+    version: u64,
+    cache: &mut TableCache,
 ) -> Option<usize> {
     ui.add(egui::TextEdit::singleline(filter).hint_text("Filter records"));
+    if cache.kind_key != Some((version, kind)) {
+        cache.kind_indices.clear();
+        cache.kind_indices.extend(
+            rows.iter()
+                .enumerate()
+                .filter_map(|(i, r)| (r.artifact_type == kind).then_some(i)),
+        );
+        cache.searchable = None;
+        cache.filter_key = None;
+        cache.filtered.clear();
+        cache.kind_key = Some((version, kind));
+    }
     let needle = filter.trim().to_lowercase();
-    let matches: Vec<_> = rows
-        .iter()
-        .enumerate()
-        .filter(|(_, r)| {
-            r.artifact_type == kind
-                && (needle.is_empty()
-                    || artifact_display::redacted_record(r)
-                        .to_lowercase()
-                        .contains(&needle))
-        })
-        .collect();
+    let matches: &[usize] = if needle.is_empty() {
+        &cache.kind_indices
+    } else {
+        let needs_filter = cache
+            .filter_key
+            .as_ref()
+            .is_none_or(|(v, k, q)| *v != version || *k != kind || *q != needle);
+        if needs_filter {
+            let searchable = cache.searchable.get_or_insert_with(|| {
+                cache
+                    .kind_indices
+                    .iter()
+                    .map(|&i| artifact_display::redacted_record(&rows[i]).to_lowercase())
+                    .collect()
+            });
+            cache.filtered.clear();
+            cache.filtered.extend(
+                cache
+                    .kind_indices
+                    .iter()
+                    .zip(searchable.iter())
+                    .filter_map(|(&idx, text)| text.contains(&needle).then_some(idx)),
+            );
+            cache.filter_key = Some((version, kind, needle));
+        }
+        &cache.filtered
+    };
     if matches.is_empty() {
         ui.weak("No matching records. Check Coverage for technique status.");
         return None;
     }
     let mut open = None;
     let mut header = artifact_display::columns(kind);
-    let inventory = matches[0].1.details["attributes"]["backend"] == "memprocfs";
+    let inventory = rows[matches[0]].details["attributes"]["backend"] == "memprocfs";
     if inventory && kind == "memory.module" {
         header[1].0 = "PID";
         header[3].0 = "Reader";
@@ -432,7 +496,8 @@ fn table(
         }
     });
     egui::ScrollArea::vertical().show_rows(ui, 24., matches.len(), |ui, range| {
-        for &(index, row) in &matches[range] {
+        for &index in &matches[range] {
+            let row = &rows[index];
             ui.columns(4, |cols| {
                 let mut cells = artifact_display::cells(row, false).map(str::to_owned);
                 if inventory {

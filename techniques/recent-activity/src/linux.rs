@@ -35,7 +35,7 @@ pub fn parse_xbel(
     sink: &mut dyn ArtifactSink,
 ) -> Result<ParseStats, PluginError> {
     let file = File::open(&input.staged_path)?;
-    let mut reader = Reader::from_reader(BufReader::new(file));
+    let mut reader = Reader::from_reader(BufReader::with_capacity(64 * 1024, file));
     reader.config_mut().trim_text(true);
     let mut buffer = Vec::new();
     let mut depth = 0usize;
@@ -209,7 +209,7 @@ pub fn parse_shell_history(
     sink: &mut dyn ArtifactSink,
 ) -> Result<ParseStats, PluginError> {
     let file = File::open(&input.staged_path)?;
-    let mut reader = BufReader::new(file);
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
     let mut line = Vec::new();
     let mut line_number = 0u64;
     let mut pending_bash_time = None;
@@ -394,30 +394,40 @@ fn emit_shell(
 }
 
 pub(crate) fn redact_command(command: &str) -> String {
-    let lower = command.to_ascii_lowercase();
-    let sensitive = [
-        "password",
-        "passwd",
-        "token",
-        "secret",
-        "api_key",
-        "api-key",
-        "apikey",
-        "authorization",
-        "bearer ",
-        "private_key",
-        "private-key",
-        "aws_access_key",
-        "client_secret",
-        "begin private key",
-    ]
-    .iter()
-    .any(|needle| lower.contains(needle));
+    const NEEDLES: [&[u8]; 14] = [
+        b"password",
+        b"passwd",
+        b"token",
+        b"secret",
+        b"api_key",
+        b"api-key",
+        b"apikey",
+        b"authorization",
+        b"bearer ",
+        b"private_key",
+        b"private-key",
+        b"aws_access_key",
+        b"client_secret",
+        b"begin private key",
+    ];
+    let bytes = command.as_bytes();
+    let sensitive = NEEDLES
+        .iter()
+        .any(|needle| contains_ascii_ignore_case(bytes, needle));
     if sensitive {
         "[REDACTED: command contained a credential-like assignment]".into()
     } else {
         command.to_owned()
     }
+}
+
+fn contains_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.len() > haystack.len() {
+        return false;
+    }
+    haystack
+        .windows(needle.len())
+        .any(|window| window.eq_ignore_ascii_case(needle))
 }
 
 pub fn parse_os_release(
@@ -506,46 +516,82 @@ pub fn parse_dpkg_status(
     sink: &mut dyn ArtifactSink,
 ) -> Result<ParseStats, PluginError> {
     let file = File::open(&input.staged_path)?;
-    let reader = BufReader::new(file);
-    let mut fields = BTreeMap::<String, String>::new();
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut fields = BTreeMap::<&'static str, String>::new();
+    let mut in_stanza = false;
     let mut stats = ParseStats::default();
     let mut bytes = 0u64;
     let mut seen = HashSet::new();
-    for line in reader.lines() {
+    let mut line = String::with_capacity(512);
+    loop {
         check_cancelled(cancelled)?;
-        let line = line?;
-        bytes = bytes.saturating_add(line.len() as u64 + 1);
+        line.clear();
+        if reader.read_line(&mut line)? == 0 {
+            break;
+        }
+        let trimmed_line = line.trim_end_matches(['\r', '\n']);
+        bytes = bytes.saturating_add(trimmed_line.len() as u64 + 1);
         if bytes > config.max_input_bytes {
             return Err(PluginError::InputTooLarge {
                 actual: bytes,
                 limit: config.max_input_bytes,
             });
         }
-        if line.is_empty() {
-            emit_package(input, &mut fields, &mut seen, config, &mut stats, sink)?;
+        if trimmed_line.is_empty() {
+            emit_package(
+                input,
+                &mut fields,
+                in_stanza,
+                &mut seen,
+                config,
+                &mut stats,
+                sink,
+            )?;
             fields.clear();
+            in_stanza = false;
             continue;
         }
-        if line.starts_with(' ') {
+        if trimmed_line.starts_with(' ') {
             continue;
         }
-        if let Some((key, value)) = line.split_once(':') {
-            fields.insert(key.to_owned(), value.trim().to_owned());
+        if let Some((key, value)) = trimmed_line.split_once(':') {
+            in_stanza = true;
+            let static_key = match key {
+                "Status" => Some("Status"),
+                "Package" => Some("Package"),
+                "Architecture" => Some("Architecture"),
+                "Version" => Some("Version"),
+                "Maintainer" => Some("Maintainer"),
+                "Description" => Some("Description"),
+                _ => None,
+            };
+            if let Some(static_key) = static_key {
+                fields.insert(static_key, value.trim().to_owned());
+            }
         }
     }
-    emit_package(input, &mut fields, &mut seen, config, &mut stats, sink)?;
+    emit_package(
+        input,
+        &mut fields,
+        in_stanza,
+        &mut seen,
+        config,
+        &mut stats,
+        sink,
+    )?;
     Ok(stats)
 }
 
 fn emit_package(
     input: &InputMessage,
-    fields: &mut BTreeMap<String, String>,
+    fields: &mut BTreeMap<&'static str, String>,
+    in_stanza: bool,
     seen: &mut HashSet<String>,
     config: ParseConfig,
     stats: &mut ParseStats,
     sink: &mut dyn ArtifactSink,
 ) -> Result<(), PluginError> {
-    stats.records_seen += u64::from(!fields.is_empty());
+    stats.records_seen += u64::from(in_stanza);
     if fields.get("Status").map(String::as_str) != Some("install ok installed") {
         return Ok(());
     }

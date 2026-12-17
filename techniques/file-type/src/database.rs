@@ -11,8 +11,48 @@ pub const MAX_CUSTOM_SIGNATURES: usize = 256;
 pub const MAX_PATTERN_BYTES: usize = 1_024;
 
 #[derive(Debug, Clone)]
+pub(crate) struct RuleIndex {
+    pub offset0: Box<[Vec<usize>; 256]>,
+    pub non_offset0: Vec<usize>,
+    pub empty: bool,
+}
+
+impl RuleIndex {
+    fn build(rules: &[CompiledRule], custom: bool) -> Self {
+        let mut offset0: Box<[Vec<usize>; 256]> =
+            std::array::from_fn(|_| Vec::new()).into();
+        let mut non_offset0 = Vec::new();
+        let mut empty = true;
+        for (idx, rule) in rules.iter().enumerate() {
+            if rule.custom != custom {
+                continue;
+            }
+            empty = false;
+            if let Some(first_byte) = rule
+                .patterns
+                .iter()
+                .find(|pattern| pattern.offset == 0)
+                .map(|pattern| pattern.bytes[0])
+            {
+                offset0[first_byte as usize].push(idx);
+            } else {
+                non_offset0.push(idx);
+            }
+        }
+        Self {
+            offset0,
+            non_offset0,
+            empty,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 pub struct SignatureCatalog {
     pub(crate) rules: Vec<CompiledRule>,
+    pub(crate) builtin_index: RuleIndex,
+    pub(crate) custom_index: RuleIndex,
+    pub(crate) has_custom: bool,
 }
 
 #[derive(Debug, Clone)]
@@ -22,6 +62,7 @@ pub(crate) struct CompiledRule {
     pub description: String,
     pub confidence: u8,
     pub priority: i32,
+    pub total_pattern_bytes: usize,
     pub patterns: Vec<CompiledPattern>,
     pub database_name: String,
     pub database_version: String,
@@ -81,7 +122,14 @@ impl SignatureCatalog {
             )));
         }
         let rules = compile_rules(document.rules, &document.name, &document.version, false)?;
-        Ok(Self { rules })
+        let builtin_index = RuleIndex::build(&rules, false);
+        let custom_index = RuleIndex::build(&rules, true);
+        Ok(Self {
+            rules,
+            builtin_index,
+            custom_index,
+            has_custom: false,
+        })
     }
 
     pub fn with_custom_from_config(mut self, config: &Value) -> Result<Self, PluginError> {
@@ -103,6 +151,9 @@ impl SignatureCatalog {
             compile_rules(documents, "coordinator-custom", "run-config/v1", true)?;
         custom_rules.append(&mut self.rules);
         self.rules = custom_rules;
+        self.builtin_index = RuleIndex::build(&self.rules, false);
+        self.custom_index = RuleIndex::build(&self.rules, true);
+        self.has_custom = !self.custom_index.empty;
         Ok(self)
     }
 
@@ -229,12 +280,14 @@ fn compile_rules(
             }
             patterns.push(CompiledPattern { offset, bytes });
         }
+        let total_pattern_bytes = patterns.iter().map(|pattern| pattern.bytes.len()).sum();
         rules.push(CompiledRule {
             id: document.id,
             mime_type: document.mime_type.to_ascii_lowercase(),
             description: document.description,
             confidence: document.confidence,
             priority: document.priority,
+            total_pattern_bytes,
             patterns,
             database_name: database_name.to_owned(),
             database_version: database_version.to_owned(),

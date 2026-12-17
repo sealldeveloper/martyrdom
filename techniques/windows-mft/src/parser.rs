@@ -45,7 +45,7 @@ pub fn parse_input(
     if total < 48 {
         return Err(PluginError::Malformed("short FILE header".into()));
     }
-    let mut reader = BufReader::new(File::open(&input.staged_path)?);
+    let mut reader = BufReader::with_capacity(256 * 1024, File::open(&input.staged_path)?);
     let mut buf = vec![0; 48];
     reader.read_exact(&mut buf)?;
     let size = dword(&buf, 28) as u64;
@@ -214,8 +214,11 @@ fn decode(
                 {
                     return Err("invalid FILE_NAME size or namespace");
                 }
-                let units: Vec<_> = v[66..].chunks_exact(2).map(|p| word(p, 0)).collect();
-                names.push(json!({"attributeOffset":attr_offset,"filename":String::from_utf16_lossy(&units),"namespace":v[65],"parentFileReference":reference(quad(v,0)),"timestamps":times(&v[8..]),"flags":dword(v,56)}));
+                let filename: String =
+                    char::decode_utf16(v[66..].chunks_exact(2).map(|p| word(p, 0)))
+                        .map(|r| r.unwrap_or(char::REPLACEMENT_CHARACTER))
+                        .collect();
+                names.push(json!({"attributeOffset":attr_offset,"filename":filename,"namespace":v[65],"parentFileReference":reference(quad(v,0)),"timestamps":times(&v[8..]),"flags":dword(v,56)}));
             }
         }
         pos += len;

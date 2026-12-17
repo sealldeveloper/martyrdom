@@ -2,8 +2,8 @@ use martyrdom_windows_credential_recovery::{
     Artifact, ArtifactSink, InputMessage, PLUGIN_VERSION, ParseStats, PluginError, RecoveryConfig,
     recover_input,
 };
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     io::{self, BufRead, BufReader, BufWriter, Write},
     sync::{
@@ -16,6 +16,60 @@ use std::{
 const PROTOCOL: &str = "martyrdom.plugin/v1";
 const MAX_OUTPUT: u64 = 8 * 1024 * 1024;
 const MAX_FRAME: usize = 64 * 1024;
+const STDOUT_BUFFER_BYTES: usize = 64 * 1024;
+const MAX_RETAINED_ENCODED_BYTES: usize = 64 * 1024;
+
+#[derive(Serialize)]
+struct ReadyCapabilities {
+    authenticated_recovery: bool,
+    persistent_masterkey_bytes: bool,
+}
+
+#[derive(Serialize)]
+struct ReadyFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    plugin_version: &'a str,
+    capabilities: ReadyCapabilities,
+}
+
+#[derive(Serialize)]
+struct ErrorFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_id: Option<&'a str>,
+    code: &'a str,
+    message: &'a str,
+    recoverable: bool,
+}
+
+#[derive(Serialize)]
+struct ArtifactFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    artifact: Artifact,
+}
+
+#[derive(Serialize)]
+struct ProgressFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    completed: u64,
+    total: Option<u64>,
+    message: &'a str,
+}
+
+#[derive(Serialize)]
+struct CompleteFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    stats: &'a ParseStats,
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 enum Command {
@@ -84,34 +138,178 @@ fn run() -> Result<(), PluginError> {
         }
         let _ = rc.send(Inbound::End);
     });
-    let mut out = Output {
-        writer: BufWriter::new(io::stdout().lock()),
-        written: 0,
-    };
+    let stdout = io::stdout();
+    let mut out = Output::new(BufWriter::with_capacity(STDOUT_BUFFER_BYTES, stdout.lock()));
     let mut config = None;
     while let Ok(m) = rx.recv() {
-        match m{Inbound::Command(Command::Start{protocol,config:raw,..})=>{if protocol!=PROTOCOL{out.frame(&json!({"type":"error","code":"PROTOCOL_ERROR","message":"unsupported protocol","recoverable":false}))?;continue}match RecoveryConfig::from_json(&raw){Ok(c)=>{config=Some(c);out.frame(&json!({"type":"ready","plugin_version":PLUGIN_VERSION,"capabilities":{"authenticated_recovery":true,"persistent_masterkey_bytes":false}}))?},Err(e)=>{config=None;out.frame(&json!({"type":"error","code":e.code(),"message":e.to_string(),"recoverable":false}))?}}},Inbound::Command(Command::Input{input_id,object_id,staged_path,companions,metadata})=>{let Some(c)=config.as_ref()else{out.frame(&json!({"type":"error","input_id":input_id,"code":"INVALID_CONFIG","message":"valid start required","recoverable":false}))?;continue};let input=InputMessage{input_id:input_id.clone(),object_id,staged_path,companions,metadata};let(result,count)={let mut sink=Sink{input_id:&input_id,out:&mut out,count:0};let result=recover_input(&input,c,cancelled.clone(),&mut sink);(result,sink.count)};match result{Ok(s)=>out.frame(&json!({"type":"complete","input_id":input_id,"stats":s}))?,Err(e)=>{out.frame(&json!({"type":"error","input_id":input_id,"code":e.code(),"message":e.to_string(),"recoverable":e.recoverable()}))?;out.frame(&json!({"type":"complete","input_id":input_id,"stats":ParseStats{artifacts:count,warnings:1,cancelled:matches!(e,PluginError::Cancelled),..Default::default()}}))?}}},Inbound::Command(Command::Cancel)=>cancelled.store(true,Ordering::Relaxed),Inbound::Command(Command::Finish)|Inbound::End=>break,Inbound::Invalid=>out.frame(&json!({"type":"error","code":"PROTOCOL_ERROR","message":"invalid or oversized protocol frame","recoverable":false}))?}
+        match m {
+            Inbound::Command(Command::Start {
+                protocol,
+                config: raw,
+                ..
+            }) => {
+                if protocol != PROTOCOL {
+                    out.control(&ErrorFrame {
+                        kind: "error",
+                        input_id: None,
+                        code: "PROTOCOL_ERROR",
+                        message: "unsupported protocol",
+                        recoverable: false,
+                    })?;
+                    continue;
+                }
+                match RecoveryConfig::from_json(&raw) {
+                    Ok(c) => {
+                        config = Some(c);
+                        out.control(&ReadyFrame {
+                            kind: "ready",
+                            plugin_version: PLUGIN_VERSION,
+                            capabilities: ReadyCapabilities {
+                                authenticated_recovery: true,
+                                persistent_masterkey_bytes: false,
+                            },
+                        })?;
+                    }
+                    Err(e) => {
+                        config = None;
+                        let message = e.to_string();
+                        out.control(&ErrorFrame {
+                            kind: "error",
+                            input_id: None,
+                            code: e.code(),
+                            message: &message,
+                            recoverable: false,
+                        })?;
+                    }
+                }
+            }
+            Inbound::Command(Command::Input {
+                input_id,
+                object_id,
+                staged_path,
+                companions,
+                metadata,
+            }) => {
+                let Some(c) = config.as_ref() else {
+                    out.control(&ErrorFrame {
+                        kind: "error",
+                        input_id: Some(&input_id),
+                        code: "INVALID_CONFIG",
+                        message: "valid start required",
+                        recoverable: false,
+                    })?;
+                    continue;
+                };
+                let input = InputMessage {
+                    input_id: input_id.clone(),
+                    object_id,
+                    staged_path,
+                    companions,
+                    metadata,
+                };
+                let (result, count) = {
+                    let mut sink = Sink {
+                        input_id: &input_id,
+                        out: &mut out,
+                        count: 0,
+                    };
+                    let result = recover_input(&input, c, cancelled.clone(), &mut sink);
+                    (result, sink.count)
+                };
+                match result {
+                    Ok(s) => out.control(&CompleteFrame {
+                        kind: "complete",
+                        input_id: &input_id,
+                        stats: &s,
+                    })?,
+                    Err(e) => {
+                        let message = e.to_string();
+                        out.control(&ErrorFrame {
+                            kind: "error",
+                            input_id: Some(&input_id),
+                            code: e.code(),
+                            message: &message,
+                            recoverable: e.recoverable(),
+                        })?;
+                        let stats = ParseStats {
+                            artifacts: count,
+                            warnings: 1,
+                            cancelled: matches!(e, PluginError::Cancelled),
+                            ..Default::default()
+                        };
+                        out.control(&CompleteFrame {
+                            kind: "complete",
+                            input_id: &input_id,
+                            stats: &stats,
+                        })?;
+                    }
+                }
+            }
+            Inbound::Command(Command::Cancel) => cancelled.store(true, Ordering::Relaxed),
+            Inbound::Command(Command::Finish) | Inbound::End => break,
+            Inbound::Invalid => out.control(&ErrorFrame {
+                kind: "error",
+                input_id: None,
+                code: "PROTOCOL_ERROR",
+                message: "invalid or oversized protocol frame",
+                recoverable: false,
+            })?,
+        }
     }
-    Ok(())
+    out.flush()
 }
 struct Output<W> {
     writer: W,
+    encoded: Vec<u8>,
     written: u64,
 }
 impl<W: Write> Output<W> {
-    fn frame(&mut self, v: &Value) -> Result<(), PluginError> {
-        let mut b = serde_json::to_vec(v)?;
-        b.push(b'\n');
-        self.written = self
+    fn new(writer: W) -> Self {
+        Self {
+            writer,
+            encoded: Vec::with_capacity(4096),
+            written: 0,
+        }
+    }
+
+    fn write_frame<T: Serialize>(&mut self, v: &T, flush: bool) -> Result<(), PluginError> {
+        self.encoded.clear();
+        serde_json::to_writer(&mut self.encoded, v)?;
+        self.encoded.push(b'\n');
+        let next = self
             .written
-            .checked_add(b.len() as u64)
+            .checked_add(self.encoded.len() as u64)
             .ok_or(PluginError::OutputLimit(MAX_OUTPUT))?;
-        if self.written > MAX_OUTPUT {
+        if next > MAX_OUTPUT {
+            self.shrink_encoded();
             return Err(PluginError::OutputLimit(MAX_OUTPUT));
         }
-        self.writer.write_all(&b)?;
-        self.writer.flush()?;
+        self.writer.write_all(&self.encoded)?;
+        if flush {
+            self.writer.flush()?;
+        }
+        self.written = next;
+        self.shrink_encoded();
         Ok(())
+    }
+
+    fn shrink_encoded(&mut self) {
+        if self.encoded.capacity() > MAX_RETAINED_ENCODED_BYTES {
+            self.encoded.clear();
+            self.encoded.shrink_to(MAX_RETAINED_ENCODED_BYTES);
+        }
+    }
+
+    fn frame<T: Serialize>(&mut self, v: &T) -> Result<(), PluginError> {
+        self.write_frame(v, false)
+    }
+
+    fn control<T: Serialize>(&mut self, v: &T) -> Result<(), PluginError> {
+        self.write_frame(v, true)
+    }
+
+    fn flush(&mut self) -> Result<(), PluginError> {
+        self.writer.flush().map_err(PluginError::Io)
     }
 }
 struct Sink<'a, W> {
@@ -121,12 +319,21 @@ struct Sink<'a, W> {
 }
 impl<W: Write> ArtifactSink for Sink<'_, W> {
     fn artifact(&mut self, a: Artifact) -> Result<(), PluginError> {
-        self.out
-            .frame(&json!({"type":"artifact","input_id":self.input_id,"artifact":a}))?;
+        self.out.frame(&ArtifactFrame {
+            kind: "artifact",
+            input_id: self.input_id,
+            artifact: a,
+        })?;
         self.count += 1;
         Ok(())
     }
     fn progress(&mut self, c: u64, t: Option<u64>, m: &str) -> Result<(), PluginError> {
-        self.out.frame(&json!({"type":"progress","input_id":self.input_id,"completed":c,"total":t,"message":m}))
+        self.out.control(&ProgressFrame {
+            kind: "progress",
+            input_id: self.input_id,
+            completed: c,
+            total: t,
+            message: m,
+        })
     }
 }

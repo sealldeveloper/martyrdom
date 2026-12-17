@@ -1,4 +1,4 @@
-use std::{io::Cursor, sync::atomic::AtomicBool};
+use std::sync::atomic::AtomicBool;
 
 use plist::{Dictionary, Value as PlistValue};
 use serde_json::{Map, Value};
@@ -11,7 +11,7 @@ use crate::{
     util::{
         MAX_ARRAY_ITEM_CHARS, MAX_ARRAY_ITEMS, MAX_ATTRIBUTE_CHARS, check_cancel,
         context_object_id, enabled_context, insert_sanitized_url, normalized_source_path,
-        path_components, read_bounded, source_name, source_timestamp, truncate,
+        open_bounded_reader, path_components, source_name, source_timestamp, truncate,
     },
 };
 
@@ -37,8 +37,8 @@ pub(crate) fn parse(
             "Info.plist was not inside a Safari extension bundle".into(),
         ));
     };
-    let bytes = read_bounded(input, config, cancelled)?;
-    let root = PlistValue::from_reader(Cursor::new(bytes))
+    let reader = open_bounded_reader(input, config, cancelled)?;
+    let root = PlistValue::from_reader(reader)
         .map_err(|error| PluginError::MalformedPlist(format!("{}: {error}", source_name(input))))?;
     check_cancel(cancelled)?;
     let dictionary = root.as_dictionary().ok_or_else(|| {

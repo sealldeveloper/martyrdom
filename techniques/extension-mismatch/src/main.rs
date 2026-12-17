@@ -12,11 +12,72 @@ use martyrdom_extension_mismatch::{
     Artifact, ArtifactSink, InputMessage, PLUGIN_VERSION, ParseConfig, PluginError, Warning,
     analyze_input,
 };
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 const PROTOCOL: &str = "martyrdom.plugin/v1";
 const MAX_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
+const STDOUT_BUFFER_BYTES: usize = 64 * 1024;
+
+#[derive(Serialize)]
+struct ReadyFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    plugin_version: &'a str,
+}
+
+#[derive(Serialize)]
+struct ErrorFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_id: Option<&'a str>,
+    code: &'a str,
+    message: &'a str,
+    recoverable: bool,
+}
+
+#[derive(Serialize)]
+struct ErrorStats {
+    artifacts: u64,
+    warnings: u64,
+    cancelled: bool,
+}
+
+#[derive(Serialize)]
+struct CompleteErrorFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    stats: ErrorStats,
+}
+
+#[derive(Serialize)]
+struct ArtifactFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    artifact: Artifact,
+}
+
+#[derive(Serialize)]
+struct WarningFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    code: String,
+    message: String,
+}
+
+#[derive(Serialize)]
+struct ProgressFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    completed: u64,
+    total: Option<u64>,
+    message: &'a str,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -65,7 +126,10 @@ fn run() -> Result<(), PluginError> {
         .map_err(PluginError::Io)?;
 
     let stdout = io::stdout();
-    let mut output = ProtocolOutput::new(BufWriter::new(stdout.lock()), MAX_OUTPUT_BYTES);
+    let mut output = ProtocolOutput::new(
+        BufWriter::with_capacity(STDOUT_BUFFER_BYTES, stdout.lock()),
+        MAX_OUTPUT_BYTES,
+    );
     let mut config: Option<ParseConfig> = None;
 
     while let Ok(message) = receiver.recv() {
@@ -77,28 +141,35 @@ fn run() -> Result<(), PluginError> {
             }) => {
                 if protocol != PROTOCOL {
                     config = None;
-                    output.frame(&json!({
-                        "type":"error",
-                        "code":"PROTOCOL_ERROR",
-                        "message":format!("unsupported protocol {protocol:?}"),
-                        "recoverable":false
-                    }))?;
+                    let message = format!("unsupported protocol {protocol:?}");
+                    output.control(&ErrorFrame {
+                        kind: "error",
+                        input_id: None,
+                        code: "PROTOCOL_ERROR",
+                        message: &message,
+                        recoverable: false,
+                    })?;
                     continue;
                 }
                 cancelled.store(false, Ordering::Relaxed);
                 match ParseConfig::from_json(&requested) {
                     Ok(parsed) => {
                         config = Some(parsed);
-                        output.frame(&json!({"type":"ready","plugin_version":PLUGIN_VERSION}))?;
+                        output.control(&ReadyFrame {
+                            kind: "ready",
+                            plugin_version: PLUGIN_VERSION,
+                        })?;
                     }
                     Err(error) => {
                         config = None;
-                        output.frame(&json!({
-                            "type":"error",
-                            "code":error.code(),
-                            "message":error.to_string(),
-                            "recoverable":false
-                        }))?;
+                        let message = error.to_string();
+                        output.control(&ErrorFrame {
+                            kind: "error",
+                            input_id: None,
+                            code: error.code(),
+                            message: &message,
+                            recoverable: false,
+                        })?;
                     }
                 }
             }
@@ -110,13 +181,13 @@ fn run() -> Result<(), PluginError> {
                 metadata,
             }) => {
                 let Some(active_config) = config.as_ref() else {
-                    output.frame(&json!({
-                        "type":"error",
-                        "input_id":input_id,
-                        "code":"PROTOCOL_ERROR",
-                        "message":"a valid start message must precede input",
-                        "recoverable":false
-                    }))?;
+                    output.control(&ErrorFrame {
+                        kind: "error",
+                        input_id: Some(&input_id),
+                        code: "PROTOCOL_ERROR",
+                        message: "a valid start message must precede input",
+                        recoverable: false,
+                    })?;
                     continue;
                 };
                 let input = InputMessage {
@@ -133,28 +204,29 @@ fn run() -> Result<(), PluginError> {
                     (result, sink.artifacts, sink.warnings)
                 };
                 match result {
-                    Ok(stats) => output.frame(&Complete {
+                    Ok(stats) => output.control(&Complete {
                         input_id,
                         stats: stats.into(),
                         r#type: "complete",
                     })?,
                     Err(error) => {
-                        output.frame(&json!({
-                            "type":"error",
-                            "input_id":input_id,
-                            "code":error.code(),
-                            "message":error.to_string(),
-                            "recoverable":error.recoverable()
-                        }))?;
-                        output.frame(&json!({
-                            "type":"complete",
-                            "input_id":input_id,
-                            "stats":{
-                                "artifacts":emitted_artifacts,
-                                "warnings":emitted_warnings,
-                                "cancelled":matches!(error, PluginError::Cancelled)
-                            }
-                        }))?;
+                        let message = error.to_string();
+                        output.control(&ErrorFrame {
+                            kind: "error",
+                            input_id: Some(input_id),
+                            code: error.code(),
+                            message: &message,
+                            recoverable: error.recoverable(),
+                        })?;
+                        output.control(&CompleteErrorFrame {
+                            kind: "complete",
+                            input_id,
+                            stats: ErrorStats {
+                                artifacts: emitted_artifacts,
+                                warnings: emitted_warnings,
+                                cancelled: matches!(error, PluginError::Cancelled),
+                            },
+                        })?;
                     }
                 }
             }
@@ -163,12 +235,13 @@ fn run() -> Result<(), PluginError> {
             }
             Inbound::Command(Command::Finish) | Inbound::End => break,
             Inbound::Invalid(message) => {
-                output.frame(&json!({
-                    "type":"error",
-                    "code":"PROTOCOL_ERROR",
-                    "message":message,
-                    "recoverable":false
-                }))?;
+                output.control(&ErrorFrame {
+                    kind: "error",
+                    input_id: None,
+                    code: "PROTOCOL_ERROR",
+                    message: &message,
+                    recoverable: false,
+                })?;
             }
         }
     }
@@ -290,7 +363,11 @@ impl<W: Write> ProtocolOutput<W> {
         }
     }
 
-    fn frame(&mut self, value: &impl serde::Serialize) -> Result<(), PluginError> {
+    fn write_frame(
+        &mut self,
+        value: &impl serde::Serialize,
+        flush: bool,
+    ) -> Result<(), PluginError> {
         // Reuse ordinary frame storage, but don't pin an oversized message.
         let encoded = &mut self.encoded;
         if encoded.capacity() > 64 * 1024 {
@@ -307,9 +384,19 @@ impl<W: Write> ProtocolOutput<W> {
             return Err(PluginError::OutputLimit(self.limit));
         }
         self.writer.write_all(encoded)?;
-        self.writer.flush()?;
+        if flush {
+            self.writer.flush()?;
+        }
         self.written = next;
         Ok(())
+    }
+
+    fn frame(&mut self, value: &impl serde::Serialize) -> Result<(), PluginError> {
+        self.write_frame(value, false)
+    }
+
+    fn control(&mut self, value: &impl serde::Serialize) -> Result<(), PluginError> {
+        self.write_frame(value, true)
     }
 
     fn flush(&mut self) -> Result<(), PluginError> {
@@ -319,6 +406,7 @@ impl<W: Write> ProtocolOutput<W> {
 
 #[test]
 fn completion_matches_sorted_json_and_exact_output_limit() {
+    use serde_json::json;
     let input_id = "文\n\"";
     let stats = martyrdom_extension_mismatch::ParseStats {
         artifacts: 1,
@@ -376,27 +464,23 @@ impl<'a, W> ProtocolSink<'a, W> {
 }
 
 impl<W: Write> ArtifactSink for ProtocolSink<'_, W> {
-    fn artifact(&mut self, mut artifact: Artifact) -> Result<(), PluginError> {
-        // Move the existing attributes without rebuilding a second JSON map.
-        let attributes = std::mem::take(&mut artifact.attributes);
-        let mut frame = json!({
-            "type":"artifact",
-            "input_id":self.input_id,
-            "artifact":artifact
-        });
-        frame["artifact"]["attributes"] = Value::Object(attributes);
-        self.output.frame(&frame)?;
+    fn artifact(&mut self, artifact: Artifact) -> Result<(), PluginError> {
+        self.output.frame(&ArtifactFrame {
+            kind: "artifact",
+            input_id: self.input_id,
+            artifact,
+        })?;
         self.artifacts += 1;
         Ok(())
     }
 
     fn warning(&mut self, warning: Warning) -> Result<(), PluginError> {
-        self.output.frame(&json!({
-            "type":"warning",
-            "input_id":self.input_id,
-            "code":warning.code,
-            "message":warning.message
-        }))?;
+        self.output.frame(&WarningFrame {
+            kind: "warning",
+            input_id: self.input_id,
+            code: warning.code,
+            message: warning.message,
+        })?;
         self.warnings += 1;
         Ok(())
     }
@@ -407,12 +491,12 @@ impl<W: Write> ArtifactSink for ProtocolSink<'_, W> {
         total: Option<u64>,
         message: &str,
     ) -> Result<(), PluginError> {
-        self.output.frame(&json!({
-            "type":"progress",
-            "input_id":self.input_id,
-            "completed":completed,
-            "total":total,
-            "message":message
-        }))
+        self.output.control(&ProgressFrame {
+            kind: "progress",
+            input_id: self.input_id,
+            completed,
+            total,
+            message,
+        })
     }
 }

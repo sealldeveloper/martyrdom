@@ -1,8 +1,12 @@
 use std::{
     fs::File,
-    io::{Read, Seek, SeekFrom},
+    io::{Seek, SeekFrom},
     sync::atomic::{AtomicBool, Ordering},
 };
+#[cfg(not(unix))]
+use std::io::Read;
+#[cfg(unix)]
+use std::os::unix::fs::FileExt;
 
 use crate::model::{Analysis, ParseConfig, PluginError, ProtectionStatus};
 
@@ -146,29 +150,34 @@ fn parse_zip(
         return Err(malformed("ZIP central directory lies outside the archive"));
     }
 
+    let mut cd = vec![0u8; cd_size as usize];
+    read_exact_at(file, cd_offset, &mut cd)?;
+
     let mut analysis = Analysis::new("zip", version);
     analysis.evidence(eocd_abs, 22, config);
-    let mut pos = cd_offset;
+    let mut rel = 0usize;
     let mut encrypted = 0u64;
     let mut clear = 0u64;
     for _ in 0..entries {
         check_cancel(cancelled)?;
-        let mut fixed = [0u8; 46];
-        read_exact_at(file, pos, &mut fixed)?;
-        if le_u32(&fixed, 0) != Some(ZIP_CENTRAL) {
+        let pos = cd_offset + rel as u64;
+        let fixed = cd
+            .get(rel..rel + 46)
+            .ok_or_else(|| malformed(format!("unexpected end of archive at offset {pos}")))?;
+        if le_u32(fixed, 0) != Some(ZIP_CENTRAL) {
             return Err(malformed(format!(
                 "central directory entry signature missing at offset {pos}"
             )));
         }
-        let flags = u16_at(&fixed, 8)?;
-        let method = u16_at(&fixed, 10)?;
-        let compressed32 = u32_at(&fixed, 20)?;
-        let uncompressed32 = u32_at(&fixed, 24)?;
-        let name_len = u16_at(&fixed, 28)? as u64;
-        let extra_len = u16_at(&fixed, 30)? as u64;
-        let comment_len = u16_at(&fixed, 32)? as u64;
-        let disk_start = u16_at(&fixed, 34)?;
-        let local32 = u32_at(&fixed, 42)? as u64;
+        let flags = u16_at(fixed, 8)?;
+        let method = u16_at(fixed, 10)?;
+        let compressed32 = u32_at(fixed, 20)?;
+        let uncompressed32 = u32_at(fixed, 24)?;
+        let name_len = u16_at(fixed, 28)? as u64;
+        let extra_len = u16_at(fixed, 30)? as u64;
+        let comment_len = u16_at(fixed, 32)? as u64;
+        let disk_start = u16_at(fixed, 34)?;
+        let local32 = u32_at(fixed, 42)? as u64;
         let entry_end = pos
             .checked_add(46)
             .and_then(|v| v.checked_add(name_len))
@@ -185,10 +194,10 @@ fn parse_zip(
                 "ZIP extra field exceeds header limit".into(),
             ));
         }
-        let mut extra = vec![0u8; extra_len as usize];
-        read_exact_at(file, pos + 46 + name_len, &mut extra)?;
+        let extra_start = rel + 46 + name_len as usize;
+        let extra = &cd[extra_start..extra_start + extra_len as usize];
         let parsed_extra = parse_zip_extra(
-            &extra,
+            extra,
             pos + 46 + name_len,
             uncompressed32 == 0xffff_ffff,
             compressed32 == 0xffff_ffff,
@@ -231,9 +240,9 @@ fn parse_zip(
         } else {
             clear += 1;
         }
-        pos = entry_end;
+        rel = (entry_end - cd_offset) as usize;
     }
-    if pos != cd_end {
+    if cd_offset + rel as u64 != cd_end {
         return Err(malformed(
             "ZIP central directory size does not match parsed entries",
         ));
@@ -1265,6 +1274,18 @@ fn check_cancel(cancelled: &AtomicBool) -> Result<(), PluginError> {
         Ok(())
     }
 }
+#[cfg(unix)]
+fn read_exact_at(file: &mut File, offset: u64, buf: &mut [u8]) -> Result<(), PluginError> {
+    FileExt::read_exact_at(file, buf, offset).map_err(|e| {
+        if e.kind() == std::io::ErrorKind::UnexpectedEof {
+            malformed(format!("unexpected end of archive at offset {offset}"))
+        } else {
+            PluginError::Io(e)
+        }
+    })
+}
+
+#[cfg(not(unix))]
 fn read_exact_at(file: &mut File, offset: u64, buf: &mut [u8]) -> Result<(), PluginError> {
     file.seek(SeekFrom::Start(offset))?;
     file.read_exact(buf).map_err(|e| {

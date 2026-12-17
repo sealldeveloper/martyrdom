@@ -539,7 +539,7 @@ fn read_bytes(
     }
     let mut file = File::open(&input.staged_path)?;
     let mut bytes = Vec::with_capacity(metadata.len() as usize);
-    let mut buffer = [0_u8; 1024 * 1024];
+    let mut buffer = vec![0_u8; 64 * 1024];
     loop {
         if cancelled.load(std::sync::atomic::Ordering::Relaxed) {
             return Err(PluginError::Cancelled);

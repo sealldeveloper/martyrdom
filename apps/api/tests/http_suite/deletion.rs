@@ -1,5 +1,4 @@
 //! All state, evidence sentinels and HTTP calls are disposable/in-process.
-#![cfg(target_os = "linux")]
 use axum::{
     body::Body,
     http::{Method, Request, StatusCode},

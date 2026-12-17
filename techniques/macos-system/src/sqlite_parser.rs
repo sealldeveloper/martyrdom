@@ -24,16 +24,7 @@ pub fn parse_macports(
     sink: &mut dyn ArtifactSink,
 ) -> Result<ParseStats, PluginError> {
     check_cancelled(cancelled)?;
-    validate_sqlite_header(&input.staged_path)?;
-    let temporary = tempfile::Builder::new()
-        .prefix("martyrdom-macports-")
-        .tempdir()?;
-    let (database_path, bytes_read) =
-        prepare_sqlite_copy(input, temporary.path(), config, cancelled)?;
-    let connection = Connection::open_with_flags(
-        &database_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
+    let (_temporary, connection, bytes_read) = open_readonly_macports(input, config, cancelled)?;
     connection.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")?;
     let tables = table_names(&connection)?;
     if !tables.contains("ports") {
@@ -202,33 +193,89 @@ fn validate_sqlite_header(path: &Path) -> Result<(), PluginError> {
     }
     Ok(())
 }
-fn prepare_sqlite_copy(
+pub(crate) fn sqlite_immutable_uri(path: &Path) -> Option<String> {
+    let canonical = path.canonicalize().ok()?;
+    let text = canonical.to_str()?;
+    let mut uri = String::with_capacity(text.len() + 32);
+    uri.push_str("file:");
+    for ch in text.chars() {
+        match ch {
+            '%' => uri.push_str("%25"),
+            '?' => uri.push_str("%3F"),
+            '#' => uri.push_str("%23"),
+            '\\' if cfg!(windows) => uri.push('/'),
+            _ => uri.push(ch),
+        }
+    }
+    uri.push_str("?mode=ro&immutable=1");
+    Some(uri)
+}
+
+fn open_readonly_macports(
     input: &InputMessage,
-    directory: &Path,
     config: ParseConfig,
     cancelled: &AtomicBool,
-) -> Result<(PathBuf, u64), PluginError> {
-    check_cancelled(cancelled)?;
-    let target = directory.join("registry.db");
-    let mut total = copy_bounded(
-        &input.staged_path,
-        &target,
-        config.max_input_bytes,
-        cancelled,
+) -> Result<(Option<tempfile::TempDir>, Connection, u64), PluginError> {
+    let metadata = fs::symlink_metadata(&input.staged_path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(PluginError::Malformed(format!(
+            "SQLite component {} is not a regular file",
+            input.staged_path.display()
+        )));
+    }
+    if metadata.len() > config.max_input_bytes {
+        return Err(PluginError::InputTooLarge {
+            actual: metadata.len(),
+            limit: config.max_input_bytes,
+        });
+    }
+    validate_sqlite_header(&input.staged_path)?;
+    let companions = discover_wal_shm_companions(input, cancelled)?;
+    if companions.is_empty() {
+        if let Some(uri) = sqlite_immutable_uri(&input.staged_path) {
+            let connection = Connection::open_with_flags(
+                &uri,
+                OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                    | OpenFlags::SQLITE_OPEN_URI,
+            )?;
+            return Ok((None, connection, metadata.len()));
+        }
+    }
+    let temporary = tempfile::Builder::new()
+        .prefix("martyrdom-macports-")
+        .tempdir()?;
+    let (database_path, bytes_read) =
+        prepare_sqlite_copy(input, &companions, temporary.path(), config, cancelled)?;
+    let connection = Connection::open_with_flags(
+        &database_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
+    Ok((Some(temporary), connection, bytes_read))
+}
+
+fn discover_wal_shm_companions(
+    input: &InputMessage,
+    cancelled: &AtomicBool,
+) -> Result<Vec<(PathBuf, &'static str)>, PluginError> {
     let mut candidates = input.companions.clone();
     for suffix in ["-wal", "-shm"] {
         let mut name: OsString = input.staged_path.as_os_str().to_owned();
         name.push(suffix);
         candidates.push(PathBuf::from(name));
     }
+    let staged_canonical = input.staged_path.canonicalize().ok();
     let mut seen = HashSet::new();
+    let mut out = Vec::new();
     for candidate in candidates {
         check_cancelled(cancelled)?;
         let Ok(canonical) = candidate.canonicalize() else {
             continue;
         };
-        if !seen.insert(canonical.clone()) || canonical == input.staged_path {
+        if !seen.insert(canonical.clone())
+            || canonical == input.staged_path
+            || staged_canonical.as_ref() == Some(&canonical)
+        {
             continue;
         }
         let name = candidate
@@ -243,8 +290,30 @@ fn prepare_sqlite_copy(
         } else {
             continue;
         };
+        out.push((candidate, target_name));
+    }
+    Ok(out)
+}
+
+fn prepare_sqlite_copy(
+    input: &InputMessage,
+    companions: &[(PathBuf, &'static str)],
+    directory: &Path,
+    config: ParseConfig,
+    cancelled: &AtomicBool,
+) -> Result<(PathBuf, u64), PluginError> {
+    check_cancelled(cancelled)?;
+    let target = directory.join("registry.db");
+    let mut total = copy_bounded(
+        &input.staged_path,
+        &target,
+        config.max_input_bytes,
+        cancelled,
+    )?;
+    for (candidate, target_name) in companions {
+        check_cancelled(cancelled)?;
         let copied = copy_bounded(
-            &candidate,
+            candidate,
             &directory.join(target_name),
             config.max_input_bytes.saturating_sub(total),
             cancelled,

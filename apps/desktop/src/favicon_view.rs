@@ -1,6 +1,77 @@
 //! Local favicon reads only. Neither the page URL nor icon URL is used.
 use super::{ArtifactRecord, NativeCore, Result, egui, safe_preview};
+use std::borrow::Borrow;
+use std::collections::{HashMap, VecDeque};
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Weak};
+
+const MAX_THUMBNAILS: usize = 512;
+
+#[derive(Clone, PartialEq, Eq)]
+struct CacheKey {
+    case_id: String,
+    artifact_id: String,
+    source_id: String,
+    file_id: Option<String>,
+}
+
+impl CacheKey {
+    fn from_request(r: &Request) -> Self {
+        Self {
+            case_id: r.case_id.clone(),
+            artifact_id: r.artifact_id.clone(),
+            source_id: r.source_id.clone(),
+            file_id: r.file_id.clone(),
+        }
+    }
+}
+
+trait CacheKeyRef {
+    fn as_tuple(&self) -> (&str, &str, &str, Option<&str>);
+}
+
+impl CacheKeyRef for CacheKey {
+    fn as_tuple(&self) -> (&str, &str, &str, Option<&str>) {
+        (
+            &self.case_id,
+            &self.artifact_id,
+            &self.source_id,
+            self.file_id.as_deref(),
+        )
+    }
+}
+
+impl CacheKeyRef for (&str, &str, &str, Option<&str>) {
+    fn as_tuple(&self) -> (&str, &str, &str, Option<&str>) {
+        *self
+    }
+}
+
+impl<'a> Borrow<dyn CacheKeyRef + 'a> for CacheKey {
+    fn borrow(&self) -> &(dyn CacheKeyRef + 'a) {
+        self
+    }
+}
+
+impl Hash for CacheKey {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_tuple().hash(state);
+    }
+}
+
+impl PartialEq for dyn CacheKeyRef + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_tuple() == other.as_tuple()
+    }
+}
+
+impl Eq for dyn CacheKeyRef + '_ {}
+
+impl Hash for dyn CacheKeyRef + '_ {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.as_tuple().hash(state);
+    }
+}
 
 pub struct Request {
     case_id: String,
@@ -55,12 +126,43 @@ pub struct View {
     texture: Option<egui::TextureHandle>,
     error: Option<String>,
     pending_row: Option<Arc<Request>>,
-    thumbnails: Vec<(Arc<Request>, Option<egui::TextureHandle>)>,
+    thumbnails: HashMap<CacheKey, Option<egui::TextureHandle>>,
+    thumbnail_order: VecDeque<CacheKey>,
 }
 
 impl View {
     pub fn clear(&mut self) {
         *self = Self::default();
+    }
+
+    fn lookup_thumbnail(&self, row: &ArtifactRecord) -> Option<&Option<egui::TextureHandle>> {
+        if row.artifact_type != "web.favicon" {
+            return None;
+        }
+        let key: (&str, &str, &str, Option<&str>) = (
+            row.case_id.as_str(),
+            row.id.as_str(),
+            row.data_source_id.as_str(),
+            row.file_id.as_deref(),
+        );
+        let key_ref: &dyn CacheKeyRef = &key;
+        self.thumbnails.get(key_ref)
+    }
+
+    fn insert_thumbnail(&mut self, key: CacheKey, texture: Option<egui::TextureHandle>) {
+        if self.thumbnails.contains_key(&key) {
+            self.thumbnails.insert(key, texture);
+            return;
+        }
+        while self.thumbnails.len() >= MAX_THUMBNAILS {
+            if let Some(oldest) = self.thumbnail_order.pop_front() {
+                self.thumbnails.remove(&oldest);
+            } else {
+                break;
+            }
+        }
+        self.thumbnail_order.push_back(key.clone());
+        self.thumbnails.insert(key, texture);
     }
 
     // Each click owns a fresh allocation, so even identical A→B→A selections
@@ -84,7 +186,7 @@ impl View {
         let mut ticket = None;
         let texture = if self.current.as_ref().is_some_and(|r| r.matches(row)) {
             self.texture.as_ref()
-        } else if let Some((_, texture)) = self.thumbnails.iter().find(|(r, _)| r.matches(row)) {
+        } else if let Some(texture) = self.lookup_thumbnail(row) {
             texture.as_ref()
         } else {
             if self.pending_row.is_none() {
@@ -139,7 +241,7 @@ impl View {
             let texture = result
                 .ok()
                 .map(|img| ctx.load_texture("favicon row", img, egui::TextureOptions::LINEAR));
-            self.thumbnails.push((request, texture));
+            self.insert_thumbnail(CacheKey::from_request(&request), texture);
             ctx.request_repaint();
             return;
         }
@@ -172,11 +274,7 @@ impl View {
         }
         if self.current.is_none() {
             let ticket = self.begin(row);
-            self.texture = self
-                .thumbnails
-                .iter()
-                .find(|(r, _)| r.matches(row))
-                .and_then(|(_, t)| t.clone());
+            self.texture = self.lookup_thumbnail(row).and_then(|t| t.clone());
             if self.texture.is_none() {
                 ui.spinner();
                 return Some(ticket);

@@ -14,8 +14,9 @@ use crate::{
 #[derive(Debug, Clone)]
 struct BagValue {
     name: String,
-    data: Vec<u8>,
+    data_len: usize,
     offset: usize,
+    parsed: Option<ShellItem>,
 }
 
 #[derive(Debug, Clone)]
@@ -47,11 +48,12 @@ struct ShellItem {
 
 pub fn parse_shellbags(
     input: &InputMessage,
+    staged_len: u64,
     config: ParseConfig,
     cancelled: &AtomicBool,
     sink: &mut dyn ArtifactSink,
 ) -> Result<ParseStats, PluginError> {
-    let mut total_bytes = std::fs::metadata(&input.staged_path)?.len();
+    let mut total_bytes = staged_len;
     let mut builder = ParserBuilder::from_path(input.staged_path.clone());
     for companion in input
         .companions
@@ -60,8 +62,9 @@ pub fn parse_shellbags(
             path.file_name()
                 .and_then(|value| value.to_str())
                 .is_some_and(|name| {
-                    let name = name.to_ascii_lowercase();
-                    name.ends_with(".log1") || name.ends_with(".log2")
+                    name.len() >= 5
+                        && (name[name.len() - 5..].eq_ignore_ascii_case(".log1")
+                            || name[name.len() - 5..].eq_ignore_ascii_case(".log2"))
                 })
         })
         .take(2)
@@ -89,28 +92,37 @@ pub fn parse_shellbags(
     for key in ParserIterator::new(&registry) {
         check_cancelled(cancelled)?;
         stats.records_seen += 1;
-        let path = key.get_pretty_path().trim_start_matches('\\').to_owned();
-        let lower_path = path.to_ascii_lowercase();
-        if !is_bagmru_key(&lower_path) {
+        let raw_path = key.get_pretty_path();
+        let trimmed = raw_path.trim_start_matches('\\');
+        if !is_bagmru_key_ci(trimmed) {
             continue;
         }
+        let path = trimmed.to_owned();
+        let lower_path = path.to_ascii_lowercase();
         let mut values = Vec::new();
         let mut mru = HashMap::new();
         for value in key.value_iter() {
             let name = value.detail.value_name();
+            let is_mru = name.eq_ignore_ascii_case("MRUListEx");
+            let is_slot = !is_mru && name.bytes().all(|byte| byte.is_ascii_digit());
+            if !is_mru && !is_slot {
+                continue;
+            }
             let (content, _) = value.get_content();
             let CellValue::Binary(data) = content else {
                 continue;
             };
-            if name.eq_ignore_ascii_case("MRUListEx") {
+            if is_mru {
                 for (rank, index) in parse_mru_list_ex(&data).into_iter().enumerate() {
                     mru.insert(index, rank);
                 }
-            } else if name.bytes().all(|byte| byte.is_ascii_digit()) {
+            } else {
+                let parsed = parse_shell_item_list(&data, config.max_string_bytes);
                 values.push(BagValue {
                     name,
-                    data,
+                    data_len: data.len(),
                     offset: value.file_offset_absolute,
+                    parsed,
                 });
             }
         }
@@ -131,21 +143,23 @@ pub fn parse_shellbags(
     let mut components: HashMap<String, String> = HashMap::new();
     for key in &keys {
         for value in &key.values {
-            if let Some(item) = parse_shell_item_list(&value.data, config.max_string_bytes) {
-                if let Some(component) = item.component {
-                    components.insert(format!("{}\\{}", key.lower_path, value.name), component);
-                }
+            if let Some(component) = value.parsed.as_ref().and_then(|item| item.component.as_ref())
+            {
+                components.insert(
+                    format!("{}\\{}", key.lower_path, value.name),
+                    component.clone(),
+                );
             }
         }
     }
 
     let profile = profile_context(input);
-    for key in &keys {
+    for key in keys {
         check_cancelled(cancelled)?;
-        let base_path = logical_parent_path(key, &components);
-        for value in &key.values {
+        let base_path = logical_parent_path(&key, &components);
+        for value in key.values {
             check_cancelled(cancelled)?;
-            let Some(item) = parse_shell_item_list(&value.data, config.max_string_bytes) else {
+            let Some(item) = value.parsed else {
                 emit_warning(
                     "UNSUPPORTED_SHELL_ITEM",
                     format!("{}\\{} has no supported shell item", key.path, value.name),
@@ -220,7 +234,7 @@ pub fn parse_shellbags(
             attributes.insert(
                 "field_provenance".into(),
                 json!({
-                    "shell_item": {"registry_value_offset":value.offset,"byte_length":value.data.len()},
+                    "shell_item": {"registry_value_offset":value.offset,"byte_length":value.data_len},
                     "key": {"registry_key_offset":key.key_offset}
                 }),
             );
@@ -231,7 +245,7 @@ pub fn parse_shellbags(
                 Some("BagMRU-shell-item-list"),
             );
             prov.byte_offset = Some(value.offset as u64);
-            prov.byte_length = Some(value.data.len() as u64);
+            prov.byte_length = Some(value.data_len as u64);
             emit_artifact(
                 Artifact {
                     artifact_type: "os.folder_access".into(),
@@ -259,23 +273,23 @@ pub fn parse_shellbags(
     Ok(stats)
 }
 
-fn is_bagmru_key(path: &str) -> bool {
-    path == r"software\microsoft\windows\shell\bagmru"
-        || path.starts_with(r"software\microsoft\windows\shell\bagmru\")
-        || path == r"software\microsoft\windows\shellnoroam\bagmru"
-        || path.starts_with(r"software\microsoft\windows\shellnoroam\bagmru\")
-        || path == r"local settings\software\microsoft\windows\shell\bagmru"
-        || path.starts_with(r"local settings\software\microsoft\windows\shell\bagmru\")
-        || path == r"local settings\software\microsoft\windows\shellnoroam\bagmru"
-        || path.starts_with(r"local settings\software\microsoft\windows\shellnoroam\bagmru\")
-        || path == r"root\software\microsoft\windows\shell\bagmru"
-        || path.starts_with(r"root\software\microsoft\windows\shell\bagmru\")
-        || path == r"root\software\microsoft\windows\shellnoroam\bagmru"
-        || path.starts_with(r"root\software\microsoft\windows\shellnoroam\bagmru\")
-        || path == r"root\local settings\software\microsoft\windows\shell\bagmru"
-        || path.starts_with(r"root\local settings\software\microsoft\windows\shell\bagmru\")
-        || path == r"root\local settings\software\microsoft\windows\shellnoroam\bagmru"
-        || path.starts_with(r"root\local settings\software\microsoft\windows\shellnoroam\bagmru\")
+fn is_bagmru_key_ci(path: &str) -> bool {
+    const PREFIXES: &[&str] = &[
+        r"software\microsoft\windows\shell\bagmru",
+        r"software\microsoft\windows\shellnoroam\bagmru",
+        r"local settings\software\microsoft\windows\shell\bagmru",
+        r"local settings\software\microsoft\windows\shellnoroam\bagmru",
+        r"root\software\microsoft\windows\shell\bagmru",
+        r"root\software\microsoft\windows\shellnoroam\bagmru",
+        r"root\local settings\software\microsoft\windows\shell\bagmru",
+        r"root\local settings\software\microsoft\windows\shellnoroam\bagmru",
+    ];
+    PREFIXES.iter().any(|prefix| {
+        path.len() >= prefix.len()
+            && path.is_char_boundary(prefix.len())
+            && path[..prefix.len()].eq_ignore_ascii_case(prefix)
+            && (path.len() == prefix.len() || path.as_bytes()[prefix.len()] == b'\\')
+    })
 }
 
 fn logical_parent_path(key: &BagKey, components: &HashMap<String, String>) -> String {
@@ -288,15 +302,15 @@ fn logical_parent_path(key: &BagKey, components: &HashMap<String, String>) -> St
     if suffix.is_empty() {
         return String::new();
     }
-    let mut registry_parent = root.to_owned();
+    let mut registry_parent = String::with_capacity(key.lower_path.len());
+    registry_parent.push_str(root);
     let mut logical = String::new();
     for component in suffix.split('\\') {
-        let lookup = format!("{registry_parent}\\{component}");
-        if let Some(name) = components.get(&lookup) {
-            logical = join_shell_path(&logical, name);
-        }
         registry_parent.push('\\');
         registry_parent.push_str(component);
+        if let Some(name) = components.get(&registry_parent) {
+            logical = join_shell_path(&logical, name);
+        }
     }
     logical
 }

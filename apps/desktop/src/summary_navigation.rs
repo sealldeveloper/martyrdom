@@ -17,6 +17,36 @@ pub enum SummaryDestination {
     Accounts,
 }
 
+/// Zero-allocation check matching [`destination`] without cloning an artifact type.
+pub fn is_routable(
+    source_id: &str,
+    target_source: &str,
+    kind: &str,
+    object_id: Option<&str>,
+    filters: &[(String, String)],
+) -> bool {
+    if source_id.is_empty() || source_id != target_source || object_id.is_some() {
+        return false;
+    }
+    match (kind, filters) {
+        ("files" | "artifacts" | "accounts", []) => true,
+        ("artifacts", [filter]) => {
+            filter.0 == "artifactType"
+                && !filter.1.is_empty()
+                && filter.1.len() <= 256
+                && filter
+                    .1
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b'_'))
+        }
+        ("files", [filter]) => {
+            (filter.0 == "allocation" && filter.1 == "deleted")
+                || (filter.0 == "derived" && filter.1 == "true")
+        }
+        _ => false,
+    }
+}
+
 /// Validate a source-summary navigation target without relying on its display
 /// label. `source_id` must be the currently selected source in the active case.
 pub fn destination(
@@ -189,5 +219,51 @@ mod tests {
             None
         );
         assert_eq!(destination("A", "A", "sources", None, &[]), None);
+    }
+
+    #[test]
+    fn is_routable_matches_destination() {
+        let cases: &[(&str, &str, &str, Option<&str>, Vec<(String, String)>)] = &[
+            ("A", "A", "files", None, vec![]),
+            ("A", "A", "artifacts", None, vec![]),
+            ("A", "A", "accounts", None, vec![]),
+            (
+                "A",
+                "A",
+                "artifacts",
+                None,
+                vec![("artifactType".into(), "os.system_info".into())],
+            ),
+            (
+                "A",
+                "A",
+                "artifacts",
+                None,
+                vec![("artifactType".into(), "bad type".into())],
+            ),
+            (
+                "A",
+                "A",
+                "files",
+                None,
+                vec![("allocation".into(), "deleted".into())],
+            ),
+            (
+                "A",
+                "A",
+                "files",
+                None,
+                vec![("derived".into(), "true".into())],
+            ),
+            ("A", "B", "files", None, vec![]),
+            ("A", "A", "files", Some("obj"), vec![]),
+            ("A", "A", "sources", None, vec![]),
+        ];
+        for (source, target, kind, obj, filters) in cases {
+            assert_eq!(
+                is_routable(source, target, kind, *obj, filters),
+                destination(source, target, kind, *obj, filters).is_some()
+            );
+        }
     }
 }

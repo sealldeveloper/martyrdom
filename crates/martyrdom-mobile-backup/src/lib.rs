@@ -276,26 +276,24 @@ fn derive_sha1(
     output: &mut [u8],
     cancelled: &AtomicBool,
 ) -> Result<(), BackupError> {
+    let base_mac = <Hmac<Sha1> as Mac>::new_from_slice(password)
+        .map_err(|_| BackupError::AuthenticationFailed)?;
     let digest_bytes = 20_usize;
     for (block_index, destination) in output.chunks_mut(digest_bytes).enumerate() {
         check_cancelled(cancelled)?;
         let counter = u32::try_from(block_index + 1).map_err(|_| BackupError::WorkFactor)?;
-        let mut initial = Zeroizing::new(Vec::with_capacity(salt.len() + 4));
-        initial.extend_from_slice(salt);
-        initial.extend_from_slice(&counter.to_be_bytes());
-        let mut mac = <Hmac<Sha1> as Mac>::new_from_slice(password)
-            .map_err(|_| BackupError::AuthenticationFailed)?;
-        mac.update(&initial);
-        let mut actual = Zeroizing::new(mac.finalize().into_bytes().to_vec());
-        let mut derived = Zeroizing::new(actual.to_vec());
+        let mut mac = base_mac.clone();
+        mac.update(salt);
+        mac.update(&counter.to_be_bytes());
+        let mut actual = Zeroizing::new(<[u8; 20]>::from(mac.finalize().into_bytes()));
+        let mut derived = Zeroizing::new(*actual);
         for round in 1..rounds {
             if round % 1024 == 0 {
                 check_cancelled(cancelled)?;
             }
-            let mut mac = <Hmac<Sha1> as Mac>::new_from_slice(password)
-                .map_err(|_| BackupError::AuthenticationFailed)?;
-            mac.update(&actual);
-            actual = Zeroizing::new(mac.finalize().into_bytes().to_vec());
+            let mut mac = base_mac.clone();
+            mac.update(actual.as_ref());
+            *actual = mac.finalize().into_bytes().into();
             for (left, right) in derived.iter_mut().zip(actual.iter()) {
                 *left ^= *right;
             }
@@ -743,6 +741,24 @@ mod tests {
         let mut bounded = [0_u8; 20];
         derive_sha1(b"password", b"salt", 1, &mut bounded, &cancelled).unwrap();
         assert_eq!(bounded, output);
+
+        let mut multi_expected = [0_u8; 32];
+        pbkdf2::pbkdf2_hmac::<Sha1>(
+            b"passwordPASSWORDpassword",
+            b"saltSALTsaltSALTsaltSALTsaltSALTsalt",
+            4096,
+            &mut multi_expected,
+        );
+        let mut multi_actual = [0_u8; 32];
+        derive_sha1(
+            b"passwordPASSWORDpassword",
+            b"saltSALTsaltSALTsaltSALTsaltSALTsalt",
+            4096,
+            &mut multi_actual,
+            &cancelled,
+        )
+        .unwrap();
+        assert_eq!(multi_actual, multi_expected);
     }
 
     #[test]

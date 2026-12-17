@@ -149,6 +149,7 @@ pub fn parse_input(
         )?;
     }
 
+    let mut lower_buf = String::new();
     for line in &lines {
         check_cancelled(&cancelled)?;
         if stats.artifacts as usize >= config.max_records {
@@ -164,13 +165,16 @@ pub fn parse_input(
         if trimmed.is_empty() {
             continue;
         }
-        if kind == LogKind::Detection
-            && (is_detection_field_line(trimmed)
-                || explicit_detection(&trimmed.to_ascii_lowercase()))
-        {
+        if kind == LogKind::Detection && is_detection_field_line(trimmed) {
             continue;
         }
-        if let Some(classification) = classify_line(trimmed, kind) {
+        lower_buf.clear();
+        lower_buf.push_str(trimmed);
+        lower_buf.make_ascii_lowercase();
+        if kind == LogKind::Detection && explicit_detection(&lower_buf) {
+            continue;
+        }
+        if let Some(classification) = classify_line(&lower_buf, kind) {
             let (raw_message, timestamp) = split_timestamp(trimmed);
             let attributes = base_attributes(
                 classification.artifact_type,
@@ -223,9 +227,8 @@ struct Classification {
     status: Option<&'static str>,
 }
 
-fn classify_line(line: &str, kind: LogKind) -> Option<Classification> {
-    let lower = line.to_ascii_lowercase();
-    if explicit_detection(&lower) {
+fn classify_line(lower: &str, kind: LogKind) -> Option<Classification> {
+    if explicit_detection(lower) {
         return Some(Classification {
             artifact_type: "analysis.malware_finding",
             category: "analysis",
@@ -552,7 +555,9 @@ fn emit_artifact(
         },
         sensitivity: "private".into(),
     };
-    if serde_json::to_vec(&artifact)?.len() as u64 > MAX_ARTIFACT_BYTES {
+    let mut counter = CountingWriter(0);
+    serde_json::to_writer(&mut counter, &artifact)?;
+    if counter.0 as u64 > MAX_ARTIFACT_BYTES {
         return Err(PluginError::OutputLimit(MAX_ARTIFACT_BYTES));
     }
     sink.artifact(artifact)?;
@@ -793,6 +798,19 @@ fn warn(
     })?;
     stats.warnings += 1;
     Ok(())
+}
+
+struct CountingWriter(usize);
+
+impl std::io::Write for CountingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 fn check_cancelled(cancelled: &AtomicBool) -> Result<(), PluginError> {

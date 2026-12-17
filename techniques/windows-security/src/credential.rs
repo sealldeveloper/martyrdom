@@ -18,6 +18,7 @@ pub fn is_credential_metadata_path(lower_path: &str) -> bool {
 
 pub fn parse_credential_metadata_file(
     input: &InputMessage,
+    size: u64,
     config: ParseConfig,
     cancelled: &AtomicBool,
     sink: &mut dyn ArtifactSink,
@@ -26,7 +27,6 @@ pub fn parse_credential_metadata_file(
     let source = source_name(input).replace('\\', "/");
     let lower = source.to_ascii_lowercase();
     let file_name = source.rsplit('/').next().unwrap_or_default();
-    let size = std::fs::metadata(&input.staged_path)?.len();
     let mut stats = ParseStats::default();
     stats.records_seen = 1;
 
@@ -93,15 +93,17 @@ pub fn parse_credential_metadata_file(
 }
 
 fn sid_from_protect_path(path: &str) -> Option<String> {
-    let components = path.split('/').collect::<Vec<_>>();
-    let protect = components
-        .iter()
-        .position(|part| part.eq_ignore_ascii_case("Protect"))?;
-    let candidate = *components.get(protect + 1)?;
-    candidate
-        .to_ascii_uppercase()
-        .starts_with("S-1-")
-        .then(|| candidate.to_owned())
+    let mut iter = path.split('/');
+    while let Some(part) = iter.next() {
+        if part.eq_ignore_ascii_case("Protect") {
+            let candidate = iter.next()?;
+            return (candidate.len() >= 4
+                && candidate.is_char_boundary(4)
+                && candidate[..4].eq_ignore_ascii_case("S-1-"))
+            .then(|| candidate.to_owned());
+        }
+    }
+    None
 }
 
 fn truncate(value: &str, max: usize) -> String {

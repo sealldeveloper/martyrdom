@@ -129,14 +129,14 @@ pub fn recover_zip_backup<R: Read + Seek, W: Write>(
             .ok_or(BackupError::InvalidManifest)?,
         MAX_MANIFEST_DB,
     )?;
-    let mut plain_db = decrypt_cbc(&db_key, &encrypted_db)?;
+    let plain_db = decrypt_cbc(&db_key, encrypted_db)?;
     if !plain_db.starts_with(b"SQLite format 3\0") {
         return Err(BackupError::AuthenticationFailed);
     }
     let mut db_file = NamedTempFile::new()?;
     db_file.write_all(&plain_db)?;
     db_file.flush()?;
-    plain_db.zeroize();
+    drop(plain_db);
     let conn = Connection::open_with_flags(
         db_file.path(),
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -175,13 +175,13 @@ pub fn recover_zip_backup<R: Read + Seek, W: Write>(
         };
         let (file_key, expected_size) = parse_file_metadata(&metadata, &class_keys)?;
         let encrypted = read_member(&mut zip, index, options.max_output_bytes)?;
-        let mut plaintext = decrypt_cbc(&file_key, &encrypted)?;
+        let mut plaintext = decrypt_cbc(&file_key, encrypted)?;
         if let Some(size) = expected_size {
             let size = usize::try_from(size).map_err(|_| BackupError::ResourceLimit)?;
             if size > plaintext.len() {
-                plaintext.zeroize();
                 return Err(BackupError::InvalidManifest);
             }
+            plaintext[size..].zeroize();
             plaintext.truncate(size);
         }
         let mut header = tar::Header::new_gnu();
@@ -192,7 +192,7 @@ pub fn recover_zip_backup<R: Read + Seek, W: Write>(
         header.set_gid(0);
         header.set_cksum();
         tar.append_data(&mut header, &logical, plaintext.as_slice())?;
-        plaintext.zeroize();
+        drop(plaintext);
         recovered += 1;
     }
     tar.finish()?;
@@ -431,14 +431,19 @@ fn aes_key_unwrap(kek: &[u8], wrapped: &[u8]) -> Result<Vec<u8>, ()> {
     }
     Ok(r.into_iter().flatten().collect())
 }
-fn decrypt_cbc(key: &[u8], ciphertext: &[u8]) -> Result<Vec<u8>, BackupError> {
+fn decrypt_cbc(key: &[u8], ciphertext: Vec<u8>) -> Result<Zeroizing<Vec<u8>>, BackupError> {
     if key.len() != 32 || ciphertext.is_empty() || ciphertext.len() % 16 != 0 {
         return Err(BackupError::InvalidManifest);
     }
-    Aes256CbcDec::new_from_slices(key, &[0u8; 16])
+    let mut buffer = Zeroizing::new(ciphertext);
+    let plain_len = Aes256CbcDec::new_from_slices(key, &[0u8; 16])
         .map_err(|_| BackupError::InvalidManifest)?
-        .decrypt_padded_vec_mut::<Pkcs7>(ciphertext)
-        .map_err(|_| BackupError::AuthenticationFailed)
+        .decrypt_padded_mut::<Pkcs7>(&mut buffer)
+        .map_err(|_| BackupError::AuthenticationFailed)?
+        .len();
+    buffer[plain_len..].zeroize();
+    buffer.truncate(plain_len);
+    Ok(buffer)
 }
 
 fn validate_files_table(conn: &Connection) -> Result<(), BackupError> {

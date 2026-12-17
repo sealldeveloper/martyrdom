@@ -301,20 +301,27 @@ fn exif_coordinate(
 }
 
 fn find_xmp_packet(bytes: &[u8], limit: usize) -> Result<Option<(usize, &[u8])>, PluginError> {
-    let markers: [&[u8]; 3] = [b"<x:xmpmeta", b"<xmpmeta", b"<rdf:RDF"];
-    let Some((start, marker)) = markers
-        .iter()
-        .filter_map(|marker| find_bytes(bytes, marker).map(|offset| (offset, *marker)))
-        .min_by_key(|(offset, _)| *offset)
-    else {
+    let mut cursor = 0;
+    let mut found: Option<(usize, &[u8])> = None;
+    while let Some(rel) = bytes[cursor..].iter().position(|&b| b == b'<') {
+        let pos = cursor + rel;
+        let rest = &bytes[pos..];
+        if rest.starts_with(b"<x:xmpmeta") {
+            found = Some((pos, b"</x:xmpmeta>".as_slice()));
+            break;
+        }
+        if rest.starts_with(b"<xmpmeta") {
+            found = Some((pos, b"</xmpmeta>".as_slice()));
+            break;
+        }
+        if rest.starts_with(b"<rdf:RDF") {
+            found = Some((pos, b"</rdf:RDF>".as_slice()));
+            break;
+        }
+        cursor = pos + 1;
+    }
+    let Some((start, closing)) = found else {
         return Ok(None);
-    };
-    let closing: &[u8] = if marker == b"<rdf:RDF" {
-        b"</rdf:RDF>"
-    } else if marker == b"<xmpmeta" {
-        b"</xmpmeta>"
-    } else {
-        b"</x:xmpmeta>"
     };
     let search = &bytes[start..];
     let Some(relative_end) = find_bytes(search, closing) else {
@@ -333,9 +340,20 @@ fn find_xmp_packet(bytes: &[u8], limit: usize) -> Result<Option<(usize, &[u8])>,
 }
 
 fn find_bytes(haystack: &[u8], needle: &[u8]) -> Option<usize> {
-    haystack
-        .windows(needle.len())
-        .position(|window| window == needle)
+    let (&first, rest) = needle.split_first()?;
+    let mut offset = 0;
+    while offset + needle.len() <= haystack.len() {
+        let rel = haystack[offset..].iter().position(|&b| b == first)?;
+        let pos = offset + rel;
+        if pos + needle.len() > haystack.len() {
+            return None;
+        }
+        if &haystack[pos + 1..pos + needle.len()] == rest {
+            return Some(pos);
+        }
+        offset = pos + 1;
+    }
+    None
 }
 
 fn parse_xmp(packet: &[u8], metadata: &mut MediaMetadata) -> Result<(), PluginError> {

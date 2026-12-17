@@ -65,45 +65,52 @@ fn attributes(bits: u32) -> Vec<&'static str> {
 
 // Accept only a consistent whole-record state. A mixture of protected and
 // restored tails may be a torn write, not an export with fixups applied.
-fn fixup(b: &mut [u8], first: usize) -> Result<Value, &'static str> {
-    let usa = word(b, 4) as usize;
-    let count = word(b, 6) as usize;
+fn fixup_or_borrow(
+    raw: &[u8],
+    scratch: &mut Vec<u8>,
+    first: usize,
+) -> Result<(Value, bool), &'static str> {
+    let usa = word(raw, 4) as usize;
+    let count = word(raw, 6) as usize;
     if usa == 0 && count == 0 {
-        return Ok(json!({"status": "USA absent; integrity unverified"}));
+        return Ok((json!({"status": "USA absent; integrity unverified"}), false));
     }
     if count < 2 || usa < 40 || usa % 2 != 0 || usa + count * 2 > first {
         return Err("invalid update sequence array");
     }
     let sectors = count - 1;
-    let stride = b.len() / sectors;
-    if stride * sectors != b.len()
+    let stride = raw.len() / sectors;
+    if stride * sectors != raw.len()
         || !matches!(stride, 512 | 1024 | 2048 | 4096)
         || usa + count * 2 > stride - 2
     {
         return Err("invalid USA sector geometry");
     }
-    let marker = word(b, usa);
+    let marker = word(raw, usa);
     let mut protected = true;
     let mut restored = true;
     for i in 1..=sectors {
-        let tail = word(b, stride * i - 2);
+        let tail = word(raw, stride * i - 2);
         protected &= tail == marker;
-        restored &= tail == word(b, usa + 2 * i);
+        restored &= tail == word(raw, usa + 2 * i);
     }
-    let status = if restored {
-        "already fixed or identical"
+    let (status, mutated) = if restored {
+        ("already fixed or identical", false)
     } else if protected {
+        scratch.clear();
+        scratch.extend_from_slice(raw);
         for i in 1..=sectors {
-            b.copy_within(usa + i * 2..usa + i * 2 + 2, stride * i - 2);
+            scratch.copy_within(usa + i * 2..usa + i * 2 + 2, stride * i - 2);
         }
-        "fixups applied"
+        ("fixups applied", true)
     } else {
         return Err("USA mismatch; possible torn INDX buffer");
     };
-    Ok(
+    Ok((
         json!({"status": status, "relative_offset": usa, "count": count,
               "sequence": marker, "stride_bytes": stride}),
-    )
+        mutated,
+    ))
 }
 
 struct Entry<'a> {
@@ -133,7 +140,13 @@ impl<'a> Entry<'a> {
         })
     }
 
-    fn filename(&self, base: usize, pos: usize, slack: bool) -> Option<Value> {
+    fn filename(
+        &self,
+        base: usize,
+        pos: usize,
+        slack: bool,
+        units: &mut Vec<u16>,
+    ) -> Option<Value> {
         let k = self.key;
         k.get(..66)?;
         if k[64] == 0 || k.len() != 66 + 2 * k[64] as usize {
@@ -142,8 +155,9 @@ impl<'a> Entry<'a> {
         let namespace = ["POSIX", "Win32", "DOS", "Win32 and DOS"][..]
             .get(k[65] as usize)
             .copied()?;
-        let units: Vec<_> = k[66..].chunks_exact(2).map(|v| word(v, 0)).collect();
-        let name = String::from_utf16(&units);
+        units.clear();
+        units.extend(k[66..].chunks_exact(2).map(|v| word(v, 0)));
+        let name = String::from_utf16(units);
         let file = quad(self.bytes, 0);
         let parent = quad(k, 0);
         if slack
@@ -155,7 +169,7 @@ impl<'a> Entry<'a> {
             return None;
         }
         let invalid = name.is_err();
-        let filename = name.unwrap_or_else(|_| String::from_utf16_lossy(&units));
+        let filename = name.unwrap_or_else(|_| String::from_utf16_lossy(units));
         let bits = dword(k, 56);
         Some(json!({
             "source": if slack { "slack_candidate" } else { "index_entry" },
@@ -179,6 +193,8 @@ struct Preview {
     entries: Vec<Value>,
     slack: usize,
     limited: bool,
+    node_scratch: Vec<u8>,
+    utf16_scratch: Vec<u16>,
 }
 
 impl Preview {
@@ -199,16 +215,27 @@ impl Preview {
             return Err("invalid index header bounds");
         }
         let (first, used, end) = (h + first, h + used, h + allocated);
-        let mut b = input.get(..end).ok_or("truncated index node")?.to_vec();
-        let mut info = if root {
-            json!({"type": "INDEX_ROOT", "collation": dword(&b, 4),
-                   "index_buffer_bytes": dword(&b, 8), "clusters_per_buffer": b[12] as i8})
+        let raw = input.get(..end).ok_or("truncated index node")?;
+        let (mut info, use_scratch) = if root {
+            (
+                json!({"type": "INDEX_ROOT", "collation": dword(raw, 4),
+                       "index_buffer_bytes": dword(raw, 8), "clusters_per_buffer": raw[12] as i8}),
+                false,
+            )
         } else {
             if !end.is_power_of_two() || end < 512 {
                 return Err("invalid INDX buffer size");
             }
-            let usa = fixup(&mut b, first)?;
-            json!({"type": "INDX", "vcn": quad(&b, 16), "lsn": quad(&b, 8), "usa": usa})
+            let (usa, mutated) = fixup_or_borrow(raw, &mut self.node_scratch, first)?;
+            (
+                json!({"type": "INDX", "vcn": quad(raw, 16), "lsn": quad(raw, 8), "usa": usa}),
+                mutated,
+            )
+        };
+        let b: &[u8] = if use_scratch {
+            &self.node_scratch
+        } else {
+            raw
         };
         info["offset"] = json!(base);
         info["flags"] = json!(header[12]);
@@ -228,7 +255,7 @@ impl Preview {
                 pos += entry.bytes.len();
                 break;
             }
-            let Some(row) = entry.filename(base, pos, false) else {
+            let Some(row) = entry.filename(base, pos, false, &mut self.utf16_scratch) else {
                 break;
             };
             self.entries.push(row);
@@ -256,7 +283,7 @@ impl Preview {
                 break;
             }
             if let Some(entry) = Entry::read(&b[pos..])
-                && let Some(row) = entry.filename(base, pos, true)
+                && let Some(row) = entry.filename(base, pos, true, &mut self.utf16_scratch)
             {
                 self.entries.push(row);
                 self.slack += 1;

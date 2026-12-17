@@ -2,7 +2,18 @@ use martyrdom_recovery::{Result, run};
 use regex::bytes::Regex;
 use serde_json::json;
 use sha2::{Digest, Sha256};
-use std::collections::HashMap;
+use std::{collections::HashMap, sync::LazyLock};
+
+static RE_EOF: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"startxref\s+([0-9]{1,10})\s+%%EOF(?:\r\n|\n|\r)?").unwrap());
+static RE_PREV: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"/Prev\s+([0-9]{1,10})\b").unwrap());
+static RE_STREAM: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\d+\s+\d+\s+obj\s*<<[\s\S]{0,512}?/Type\s*/XRef\b").unwrap()
+});
+static RE_OBJ: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?m)^[ \t]*(\d{1,10})\s+(\d{1,5})\s+obj\b").unwrap());
+static RE_ENDOBJ: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\bendobj\b").unwrap());
+
 fn main() -> Result {
     run(|i| {
         if i.path.metadata()?.len() > 128 << 20 {
@@ -12,11 +23,11 @@ fn main() -> Result {
         if !b.starts_with(b"%PDF-") {
             return Err("Invalid PDF header".into());
         }
-        let eof = Regex::new(r"startxref\s+([0-9]{1,10})\s+%%EOF(?:\r\n|\n|\r)?")?;
-        let prev = Regex::new(r"/Prev\s+([0-9]{1,10})\b")?;
-        let stream = Regex::new(r"^\d+\s+\d+\s+obj\s*<<[\s\S]{0,512}?/Type\s*/XRef\b")?;
-        let obj = Regex::new(r"(?m)^[ \t]*(\d{1,10})\s+(\d{1,5})\s+obj\b")?;
-        let endobj = Regex::new(r"\bendobj\b")?;
+        let eof = &*RE_EOF;
+        let prev = &*RE_PREV;
+        let stream = &*RE_STREAM;
+        let obj = &*RE_OBJ;
+        let endobj = &*RE_ENDOBJ;
         let mut revisions = HashMap::new();
         let mut last = None;
         let mut boundary = 0;

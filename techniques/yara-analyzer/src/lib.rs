@@ -1,6 +1,7 @@
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     fs,
+    io::Read,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
     time::Duration,
@@ -320,8 +321,27 @@ impl Analyzer {
         &self.summary
     }
 
+    pub fn scanner(&self) -> Scanner<'_> {
+        let mut scanner = Scanner::new(&self.rules);
+        scanner
+            .set_timeout(self.limits.scan_timeout)
+            .max_matches_per_pattern(self.limits.max_matches_per_pattern);
+        scanner
+    }
+
     pub fn scan_input(
         &self,
+        input: &InputMessage,
+        cancelled: &AtomicBool,
+        sink: &mut dyn ArtifactSink,
+    ) -> Result<ScanStats, PluginError> {
+        let mut scanner = self.scanner();
+        self.scan_input_with_scanner(&mut scanner, input, cancelled, sink)
+    }
+
+    pub fn scan_input_with_scanner(
+        &self,
+        scanner: &mut Scanner<'_>,
         input: &InputMessage,
         cancelled: &AtomicBool,
         sink: &mut dyn ArtifactSink,
@@ -347,11 +367,7 @@ impl Analyzer {
                 limit: self.limits.max_file_bytes,
             });
         }
-        sink.progress(0, Some(size), "reading staged file")?;
-        let data = fs::read(&input.staged_path)?;
-        check_cancelled(cancelled)?;
-
-        if self.scan_mode == ScanMode::Executables && !is_executable(input, &data) {
+        if self.scan_mode == ScanMode::Executables && !is_executable_file(input)? {
             sink.progress(size, Some(size), "skipped non-executable file")?;
             return Ok(ScanStats {
                 bytes_scanned: 0,
@@ -360,8 +376,11 @@ impl Analyzer {
             });
         }
 
+        sink.progress(0, Some(size), "reading staged file")?;
+        let data = fs::read(&input.staged_path)?;
+        check_cancelled(cancelled)?;
+
         sink.progress(size, Some(size), "scanning compiled YARA rules")?;
-        let mut scanner = Scanner::new(&self.rules);
         scanner
             .set_timeout(self.limits.scan_timeout)
             .max_matches_per_pattern(self.limits.max_matches_per_pattern);
@@ -745,11 +764,11 @@ fn is_unallocated(input: &InputMessage) -> bool {
     })
 }
 
-fn is_executable(input: &InputMessage, data: &[u8]) -> bool {
-    if data.starts_with(b"MZ")
-        || data.starts_with(b"\x7fELF")
+fn has_executable_magic(header: &[u8]) -> bool {
+    header.starts_with(b"MZ")
+        || header.starts_with(b"\x7fELF")
         || matches!(
-            data.get(..4),
+            header.get(..4),
             Some(
                 [0xfe, 0xed, 0xfa, 0xce]
                     | [0xfe, 0xed, 0xfa, 0xcf]
@@ -759,9 +778,9 @@ fn is_executable(input: &InputMessage, data: &[u8]) -> bool {
                     | [0xbe, 0xba, 0xfe, 0xca]
             )
         )
-    {
-        return true;
-    }
+}
+
+fn has_executable_extension(input: &InputMessage) -> bool {
     let name = metadata_string(&input.metadata, &["name", "basename"])
         .or_else(|| {
             input
@@ -792,6 +811,23 @@ fn is_executable(input: &InputMessage, data: &[u8]) -> bool {
                     | "appimage"
             )
         })
+}
+
+fn is_executable_file(input: &InputMessage) -> Result<bool, PluginError> {
+    if has_executable_extension(input) {
+        return Ok(true);
+    }
+    let mut file = fs::File::open(&input.staged_path)?;
+    let mut header = [0u8; 4];
+    let mut read = 0usize;
+    while read < header.len() {
+        let count = file.read(&mut header[read..])?;
+        if count == 0 {
+            break;
+        }
+        read += count;
+    }
+    Ok(has_executable_magic(&header[..read]))
 }
 
 fn check_cancelled(cancelled: &AtomicBool) -> Result<(), PluginError> {

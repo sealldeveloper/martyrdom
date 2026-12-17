@@ -3,11 +3,11 @@ use crate::{
     Artifact, ArtifactSink, InputMessage, ParseConfig, ParseStats, PluginError, check_cancelled,
     emit,
     model::{input_basename, provenance, source_name},
-    sqlite::copy_database,
+    sqlite::open_readonly,
     warning,
 };
 use chrono::{DateTime, SecondsFormat, Utc};
-use rusqlite::{Connection, OpenFlags, types::ValueRef};
+use rusqlite::types::ValueRef;
 use serde_json::{Map, Value, json};
 use std::{
     collections::BTreeMap,
@@ -279,10 +279,8 @@ impl Parser<'_> {
     }
 
     fn database(&mut self, notifications: bool) -> Result<()> {
-        let dir = tempfile::tempdir()?;
-        let (path, bytes) = copy_database(self.input, dir.path(), self.config, self.cancelled)?;
+        let (_dir, db, bytes) = open_readonly(self.input, self.config, self.cancelled, false)?;
         self.stats.bytes_read = bytes;
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
         db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")?;
         let tables: &[(&str, &[&str])] = if notifications {
             &[

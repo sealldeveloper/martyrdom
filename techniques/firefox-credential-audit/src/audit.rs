@@ -1,6 +1,9 @@
 use std::{
     collections::BTreeSet,
-    fs,
+    ffi::OsString,
+    fs::{self, File},
+    io::Read,
+    path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -10,7 +13,7 @@ use base64::{Engine as _, engine::general_purpose::STANDARD};
 use cbc::cipher::{BlockDecryptMut, KeyIvInit, block_padding::NoPadding};
 use des::TdesEde3;
 use hmac::{Hmac, Mac};
-use rusqlite::{Connection, OpenFlags, OptionalExtension};
+use rusqlite::{Connection, OpenFlags, OptionalExtension, types::ValueRef};
 use serde::Deserialize;
 use serde_json::{Map, Value, json};
 use sha1::{Digest, Sha1};
@@ -124,15 +127,51 @@ pub fn audit_input(
 
 type AuditOutput = (Map<String, Value>, String, String, u64, Vec<Warning>);
 
+fn open_key4_readonly(path: &Path) -> Result<Connection, PluginError> {
+    let has_companion = ["-wal", "-shm"].iter().any(|suffix| {
+        let mut candidate: OsString = path.as_os_str().to_owned();
+        candidate.push(suffix);
+        PathBuf::from(candidate).exists()
+    });
+    if !has_companion
+        && let Some(uri) = sqlite_immutable_uri(path)
+    {
+        return Ok(Connection::open_with_flags(
+            uri,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_URI
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?);
+    }
+    Ok(Connection::open_with_flags(
+        path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?)
+}
+
+fn sqlite_immutable_uri(path: &Path) -> Option<String> {
+    let raw = path.to_str()?;
+    let mut encoded = String::with_capacity(raw.len() + 32);
+    encoded.push_str("file:");
+    for byte in raw.bytes() {
+        match byte {
+            b'?' => encoded.push_str("%3F"),
+            b'#' => encoded.push_str("%23"),
+            b'%' => encoded.push_str("%25"),
+            b'\\' if cfg!(windows) => encoded.push('/'),
+            _ => encoded.push(byte as char),
+        }
+    }
+    encoded.push_str("?mode=ro&immutable=1");
+    Some(encoded)
+}
+
 fn audit_key4(
     input: &InputMessage,
     config: &ParseConfig,
     cancelled: &AtomicBool,
 ) -> Result<AuditOutput, PluginError> {
-    let connection = Connection::open_with_flags(
-        &input.staged_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
+    let connection = open_key4_readonly(&input.staged_path)?;
     connection.pragma_update(None, "query_only", true)?;
     connection.busy_timeout(std::time::Duration::from_secs(2))?;
     let user_version = connection
@@ -199,19 +238,33 @@ fn audit_key4(
                 "key4.db nssPrivate row count exceeded 100000".into(),
             ));
         }
-        let wrapped: Option<Vec<u8>> = row.get(0)?;
-        let key_id: Option<Vec<u8>> = row.get(1)?;
-        if key_id.as_deref() != Some(CKA_ID) {
+        let key_id = match row.get_ref(1)? {
+            ValueRef::Blob(bytes) => Some(bytes),
+            ValueRef::Null => None,
+            _ => {
+                let _: Option<Vec<u8>> = row.get(1)?;
+                None
+            }
+        };
+        if key_id != Some(CKA_ID.as_slice()) {
             continue;
         }
         sdr_key_present = true;
+        let wrapped = match row.get_ref(0)? {
+            ValueRef::Blob(bytes) => Some(bytes),
+            ValueRef::Null => None,
+            _ => {
+                let _: Option<Vec<u8>> = row.get(0)?;
+                None
+            }
+        };
         let Some(wrapped) = wrapped else {
             continue;
         };
         if wrapped.len() > config.max_encrypted_field_bytes {
             continue;
         }
-        if let Ok(item) = decode_pbe_item(&wrapped) {
+        if let Ok(item) = decode_pbe_item(wrapped) {
             private_algorithms.insert(item.algorithm().to_owned());
             private_wrapper_supported |= pbe_supported(&item, config);
         }
@@ -286,8 +339,17 @@ fn audit_key4(
 
 fn audit_key3(input: &InputMessage, cancelled: &AtomicBool) -> Result<AuditOutput, PluginError> {
     check_cancel(cancelled)?;
-    let bytes = fs::read(&input.staged_path)?;
-    if bytes.len() < 60 {
+    let mut bytes = [0u8; 60];
+    let mut file = File::open(&input.staged_path)?;
+    let mut read = 0usize;
+    while read < bytes.len() {
+        let count = file.read(&mut bytes[read..])?;
+        if count == 0 {
+            break;
+        }
+        read += count;
+    }
+    if read < 60 {
         return Err(PluginError::Malformed(
             "legacy key3.db header was truncated".into(),
         ));
@@ -375,6 +437,7 @@ fn audit_logins(
     let mut valid = 0u64;
     let mut invalid = 0u64;
     let mut enc_types = BTreeSet::new();
+    let mut decode_buf = Vec::with_capacity(256);
     for login in &store.logins {
         check_cancel(cancelled)?;
         if let Some(value) = &login.enc_type {
@@ -393,11 +456,12 @@ fn audit_logins(
                 invalid += 1;
                 continue;
             }
-            match STANDARD
-                .decode(encrypted.trim())
+            decode_buf.clear();
+            let decoded = STANDARD
+                .decode_vec(encrypted.trim(), &mut decode_buf)
                 .ok()
-                .and_then(|bytes| decode_login_blob(&bytes).ok())
-            {
+                .and_then(|_| decode_login_blob(&decode_buf).ok());
+            match decoded {
                 Some(blob) => {
                     valid += 1;
                     algorithms.insert(blob.cipher.to_owned());
@@ -546,13 +610,14 @@ fn decrypt_pbe(item: &PbeItem, password: &[u8], global_salt: &[u8]) -> AnyResult
             let mut h = Sha1::new();
             h.update(global_salt);
             h.update(password);
-            let mut base = h.finalize().to_vec();
+            let mut base: [u8; 20] = h.finalize().into();
             let mut key =
                 pbkdf2::pbkdf2_hmac_array::<sha2::Sha256, 32>(&base, entry_salt, *iteration_count);
             base.zeroize();
-            let mut real_iv = Vec::with_capacity(16);
-            real_iv.extend_from_slice(&[0x04, 0x0e]);
-            real_iv.extend_from_slice(iv);
+            let mut real_iv = [0u8; 16];
+            real_iv[0] = 0x04;
+            real_iv[1] = 0x0e;
+            real_iv[2..].copy_from_slice(iv);
             let result = cbc_nopad::<Aes256CbcDec>(&key, &real_iv, ciphertext);
             key.zeroize();
             real_iv.zeroize();
@@ -572,20 +637,26 @@ fn moz_3des_key_iv(global_salt: &[u8], password: &[u8], entry_salt: &[u8]) -> ([
     let mut h = Sha1::new();
     h.update(global_salt);
     h.update(password);
-    let hp = h.finalize();
+    let mut hp: [u8; 20] = h.finalize().into();
     let mut padded = [0u8; 20];
     let n = entry_salt.len().min(20);
     padded[..n].copy_from_slice(&entry_salt[..n]);
     let mut h = Sha1::new();
     h.update(hp);
     h.update(entry_salt);
-    let chp = h.finalize();
-    let k1 = hmac_sha1(&chp, &[&padded, entry_salt]);
-    let temp = hmac_sha1(&chp, &[&padded]);
-    let k2 = hmac_sha1(&chp, &[&temp, entry_salt]);
+    hp.zeroize();
+    let mut chp: [u8; 20] = h.finalize().into();
+    let base_mac = <HmacSha1 as hmac::digest::KeyInit>::new_from_slice(&chp).expect("HMAC key");
+    chp.zeroize();
+    let mut k1 = hmac_sha1_from_base(&base_mac, &[&padded, entry_salt]);
+    let mut temp = hmac_sha1_from_base(&base_mac, &[&padded]);
+    let mut k2 = hmac_sha1_from_base(&base_mac, &[&temp, entry_salt]);
+    temp.zeroize();
     let mut combined = [0u8; 40];
     combined[..20].copy_from_slice(&k1);
     combined[20..].copy_from_slice(&k2);
+    k1.zeroize();
+    k2.zeroize();
     let mut key = [0u8; 24];
     key.copy_from_slice(&combined[..24]);
     let mut iv = [0u8; 8];
@@ -593,15 +664,12 @@ fn moz_3des_key_iv(global_salt: &[u8], password: &[u8], entry_salt: &[u8]) -> ([
     combined.zeroize();
     (key, iv)
 }
-fn hmac_sha1(key: &[u8], parts: &[&[u8]]) -> [u8; 20] {
-    let mut mac = <HmacSha1 as hmac::digest::KeyInit>::new_from_slice(key).expect("HMAC key");
+fn hmac_sha1_from_base(base: &HmacSha1, parts: &[&[u8]]) -> [u8; 20] {
+    let mut mac = base.clone();
     for part in parts {
         mac.update(part)
     }
-    let bytes = mac.finalize().into_bytes();
-    let mut result = [0u8; 20];
-    result.copy_from_slice(&bytes);
-    result
+    mac.finalize().into_bytes().into()
 }
 fn check_cancel(cancelled: &AtomicBool) -> Result<(), PluginError> {
     if cancelled.load(Ordering::Relaxed) {

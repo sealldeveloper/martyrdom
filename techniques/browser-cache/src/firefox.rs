@@ -155,6 +155,20 @@ pub fn parse_cache2_group(
         stats.warnings += 1;
     }
 
+    let base_metadata = input
+        .metadata
+        .iter()
+        .filter(|(key, _)| key.as_str() != "cacheGroup")
+        .map(|(key, value)| (key.clone(), value.clone()))
+        .collect();
+    let mut member_input = InputMessage {
+        input_id: input.input_id.clone(),
+        object_id: input.object_id.clone(),
+        staged_path: std::path::PathBuf::new(),
+        companions: input.companions.clone(),
+        metadata: base_metadata,
+    };
+
     for member in &group.entries {
         check_cancelled(cancelled)?;
         if stats.artifacts >= config.max_artifacts {
@@ -177,12 +191,10 @@ pub fn parse_cache2_group(
             stats.warnings += 1;
             continue;
         };
-        let mut member_input = input.clone();
-        member_input.staged_path = member.staged_path.clone();
-        member_input.metadata.insert(
-            "basename".into(),
-            Value::String(basename.to_ascii_uppercase()),
-        );
+        member_input.staged_path.clone_from(&member.staged_path);
+        member_input
+            .metadata
+            .insert("basename".into(), Value::String(basename));
         member_input.metadata.insert(
             "source_path".into(),
             Value::String(member.source_path.clone()),

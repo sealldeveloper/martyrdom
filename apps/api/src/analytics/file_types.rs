@@ -60,19 +60,27 @@ pub(super) fn classification(mime: &str) -> String {
     format!("{sql}ELSE '{OTHER}' END")
 }
 
-pub(super) fn load(
+pub(super) fn load_files_presence(
     connection: &duckdb::Connection,
     case: &str,
     source: Option<&str>,
     presence: &mut NavigationPresence,
 ) -> AppResult<()> {
-    // Group first so classification runs once per observed MIME.
+    // Group once by effective detected MIME so a single scan of `files`
+    // populates both navigation presence booleans and the file-type tree,
+    // while classification still runs only once per observed MIME.
     let mut stmt = connection.prepare(&format!(
-        "SELECT {}, mime, n FROM (
-            SELECT lower(detected_mime_type) AS mime, count(*) AS n FROM files
+        "SELECT {}, mime, n, deleted_n, notable_n, sensitive_n, browser_tag_n FROM (
+            SELECT CASE WHEN kind='file' AND detected_mime_type IS NOT NULL
+                        THEN lower(detected_mime_type) ELSE NULL END AS mime,
+                   count(*) AS n,
+                   count(*) FILTER (WHERE allocation='deleted') AS deleted_n,
+                   count(*) FILTER (WHERE tags_json <> '[]' AND tags_json LIKE '%\"Notable\"%') AS notable_n,
+                   count(*) FILTER (WHERE tags_json <> '[]' AND tags_json LIKE '%\"Sensitive\"%') AS sensitive_n,
+                   count(*) FILTER (WHERE tags_json <> '[]' AND tags_json LIKE '%\"Browser data\"%') AS browser_tag_n
+            FROM files
             WHERE case_id=? AND (? IS NULL OR data_source_id=?)
-              AND kind='file' AND detected_mime_type IS NOT NULL
-            GROUP BY lower(detected_mime_type)
+            GROUP BY 1
          ) AS observed ORDER BY mime",
         classification("mime")
     ))?;
@@ -86,11 +94,26 @@ pub(super) fn load(
         .collect();
     let mut rows = stmt.query(params![case, source, source])?;
     while let Some(row) = rows.next()? {
+        let count = row.get::<_, i64>(2)? as u64;
+        if count > 0 {
+            presence.files = true;
+        }
+        if row.get::<_, i64>(3)? > 0 {
+            presence.deleted = true;
+        }
+        if row.get::<_, i64>(4)? > 0 {
+            presence.notable = true;
+        }
+        if row.get::<_, i64>(5)? > 0 {
+            presence.sensitive = true;
+        }
+        if row.get::<_, i64>(6)? > 0 {
+            presence.browser_tag = true;
+        }
         let Some(label) = row.get::<_, Option<String>>(0)? else {
             continue;
         };
         if let Some(group) = groups.iter_mut().find(|g| g.label == label) {
-            let count = row.get::<_, i64>(2)? as u64;
             group.count += count;
             group.types.push((row.get(1)?, count));
         }

@@ -2,6 +2,7 @@
 use super::{ArtifactQuery, DataSourceRecord, FileRecord, NativeCore, Result, egui, lab};
 use image::{RgbaImage, imageops};
 use sha2::{Digest, Sha256};
+use std::collections::HashMap;
 
 #[derive(Clone, Debug)]
 pub struct Request {
@@ -13,7 +14,7 @@ pub struct Request {
 pub struct Item {
     file: FileRecord,
     digest: String,
-    image: RgbaImage,
+    image: Option<RgbaImage>,
     fingerprint: Option<u64>,
     text: String,
     info: String,
@@ -139,19 +140,35 @@ pub fn run(core: &NativeCore, cap: u64, r: &Request) -> Result<Item> {
     Ok(Item {
         file: f.clone(),
         digest,
-        image,
+        image: Some(image),
         fingerprint: hash,
         text,
         info,
         gps: metadata.gps,
     })
 }
+#[derive(Clone, PartialEq, Eq)]
+struct GroupsKey {
+    epoch: u64,
+    items_version: u64,
+    items_len: usize,
+    filter: String,
+    location: bool,
+    center_bits: (u64, u64),
+    radius_bits: u64,
+    grouped: bool,
+    duplicates: bool,
+    similar: Option<(String, u64)>,
+}
+
 #[derive(Default)]
 pub struct Gallery {
     pub open: bool,
     case: String,
     epoch: u64,
     items: Vec<(Item, Option<egui::TextureHandle>)>,
+    items_version: u64,
+    last_sources: Vec<(String, String)>,
     filter: String,
     location: bool,
     center: (f64, f64),
@@ -161,6 +178,8 @@ pub struct Gallery {
     duplicates: bool,
     pending: usize,
     error: String,
+    cached_groups_key: Option<GroupsKey>,
+    cached_groups: Vec<Vec<(usize, &'static str)>>,
 }
 impl Gallery {
     fn reset_filters(&mut self) {
@@ -175,6 +194,10 @@ impl Gallery {
     fn clear_collection(&mut self) {
         self.reset_filters();
         self.items.clear();
+        self.items_version = self.items_version.wrapping_add(1);
+        self.last_sources.clear();
+        self.cached_groups_key = None;
+        self.cached_groups.clear();
         self.epoch = self.epoch.wrapping_add(1);
         self.pending = 0;
         self.error.clear();
@@ -214,6 +237,8 @@ impl Gallery {
                 self.items.sort_by_cached_key(|(v, _)| {
                     super::biography::time_key(v.file.modified_at.as_deref())
                 });
+                self.items_version = self.items_version.wrapping_add(1);
+                self.cached_groups_key = None;
             }
         }
     }
@@ -231,11 +256,32 @@ impl Gallery {
                 ..Default::default()
             };
         }
-        self.items.retain(|(v, _)| {
-            sources
-                .iter()
-                .any(|s| s.id == v.file.data_source_id && s.case_id == case)
-        });
+        if !self.items.is_empty() {
+            let sources_unchanged = self.last_sources.len() == sources.len()
+                && self
+                    .last_sources
+                    .iter()
+                    .zip(sources.iter())
+                    .all(|((c, id), s)| c == &s.case_id && id == &s.id);
+            if !sources_unchanged {
+                let before = self.items.len();
+                self.items.retain(|(v, _)| {
+                    sources
+                        .iter()
+                        .any(|s| s.id == v.file.data_source_id && s.case_id == case)
+                });
+                if self.items.len() != before {
+                    self.items_version = self.items_version.wrapping_add(1);
+                    self.cached_groups_key = None;
+                }
+                self.last_sources.clear();
+                self.last_sources.extend(
+                    sources
+                        .iter()
+                        .map(|s| (s.case_id.clone(), s.id.clone())),
+                );
+            }
+        }
         if !self.open || case.is_empty() {
             return None;
         }
@@ -272,22 +318,83 @@ impl Gallery {
             }
             ui.weak("Sorted by modified time. Similarity is a visual hint, not a duplicate verdict.");
             ui.separator();
-            let q=self.filter.to_lowercase();
-            let mut groups:Vec<Vec<(usize,&str)>>=vec![];
-            for (i,(v,_)) in self.items.iter().enumerate(){
-                if let Some((_,reference))=&self.similar && !v.fingerprint.is_some_and(|f|(f^reference).count_ones()<=8){continue;}
-                if self.location && !v.gps.iter().any(|&p|self.radius==0. || within_km(p,self.center,self.radius)) {continue;}
-                if !q.is_empty() && ![&v.file.path,&v.info,&v.text,&v.digest].iter().any(|x|x.to_lowercase().contains(&q)){continue;}
-                if (self.grouped || self.duplicates) && let Some((g,label))=groups.iter_mut().find_map(|g| {
-                    let first=&self.items[g[0].0].0;
-                    if self.duplicates && first.digest!=v.digest {return None;}
-                    group(first,v).map(|label|(g,label))
-                }) {g.push((i,label));}
-                else {groups.push(vec![(i,"")]);}
+            let center_bits = (self.center.0.to_bits(), self.center.1.to_bits());
+            let radius_bits = self.radius.to_bits();
+            let cache_hit = self.cached_groups_key.as_ref().is_some_and(|k| {
+                k.epoch == self.epoch
+                    && k.items_version == self.items_version
+                    && k.items_len == self.items.len()
+                    && k.filter == self.filter
+                    && k.location == self.location
+                    && k.center_bits == center_bits
+                    && k.radius_bits == radius_bits
+                    && k.grouped == self.grouped
+                    && k.duplicates == self.duplicates
+                    && k.similar == self.similar
+            });
+            if !cache_hit {
+                let q = self.filter.to_lowercase();
+                let mut groups: Vec<Vec<(usize, &'static str)>> = vec![];
+                let mut digest_groups: HashMap<&str, usize> = HashMap::new();
+                for (i, (v, _)) in self.items.iter().enumerate() {
+                    if let Some((_, reference)) = &self.similar
+                        && !v.fingerprint.is_some_and(|f| (f ^ reference).count_ones() <= 8)
+                    {
+                        continue;
+                    }
+                    if self.location
+                        && !v
+                            .gps
+                            .iter()
+                            .any(|&p| self.radius == 0. || within_km(p, self.center, self.radius))
+                    {
+                        continue;
+                    }
+                    if !q.is_empty()
+                        && ![&v.file.path, &v.info, &v.text, &v.digest]
+                            .iter()
+                            .any(|x| x.to_lowercase().contains(&q))
+                    {
+                        continue;
+                    }
+                    if self.duplicates {
+                        if let Some(&group_idx) = digest_groups.get(v.digest.as_str()) {
+                            groups[group_idx].push((i, "Matching SHA-256"));
+                        } else {
+                            digest_groups.insert(v.digest.as_str(), groups.len());
+                            groups.push(vec![(i, "")]);
+                        }
+                    } else if self.grouped {
+                        if let Some((g, label)) = groups.iter_mut().find_map(|g| {
+                            let first = &self.items[g[0].0].0;
+                            group(first, v).map(|label| (g, label))
+                        }) {
+                            g.push((i, label));
+                        } else {
+                            groups.push(vec![(i, "")]);
+                        }
+                    } else {
+                        groups.push(vec![(i, "")]);
+                    }
+                }
+                self.cached_groups = groups;
+                self.cached_groups_key = Some(GroupsKey {
+                    epoch: self.epoch,
+                    items_version: self.items_version,
+                    items_len: self.items.len(),
+                    filter: self.filter.clone(),
+                    location: self.location,
+                    center_bits,
+                    radius_bits,
+                    grouped: self.grouped,
+                    duplicates: self.duplicates,
+                    similar: self.similar.clone(),
+                });
             }
             crate::theme::tool_results(ui, "gallery-results", |ui|{
                 if !self.error.is_empty(){ui.colored_label(ui.visuals().error_fg_color,&self.error);}
-                if !groups.iter().any(|g| !self.duplicates || g.len() >= 2) {
+                let has_results = self.cached_groups.iter().any(|g| !self.duplicates || g.len() >= 2);
+                if !has_results {
                     ui.vertical_centered(|ui| {
                         ui.add_space(18.);
                         if self.pending > 0 {
@@ -301,39 +408,48 @@ impl Gallery {
                             if ui.button("Reset filters").clicked() { self.reset_filters(); }
                         }
                     });
-                }
-                for g in groups {
-                    if self.duplicates && g.len()<2 {continue;}
-                    if self.grouped || self.duplicates {ui.strong(format!("Group · {}", crate::count_label(g.len() as u64, "item")));}
-                    for (i,label) in g {
-                        let (v,texture)=&mut self.items[i];
-                        let handle=texture.get_or_insert_with(||ctx.load_texture(&v.file.id,egui::ColorImage::from_rgba_unmultiplied([v.image.width() as usize,v.image.height() as usize],v.image.as_raw()),egui::TextureOptions::LINEAR));
-                        ui.horizontal(|ui|{
-                            let width = (ui.available_width() * 0.36).min(270.);
-                            ui.add(egui::Image::new(&*handle).max_width(width).max_height(240.));
-                            ui.vertical(|ui|{
-                                ui.add(egui::Label::new(egui::RichText::new(&v.file.name).strong()).wrap());
-                                if !label.is_empty() {ui.strong(label);}
-                                ui.label(&v.info);
-                                ui.label(v.file.modified_at.as_deref().unwrap_or("No modified time"));
-                                ui.add(egui::Label::new(egui::RichText::new(format!("SHA-256 · {}",v.digest)).monospace().size(12.)).wrap());
-                                if !v.text.is_empty(){
-                                    egui::CollapsingHeader::new("Extracted text & samples")
-                                        .id_salt((&v.file.id, i)).show(ui,|ui|{ui.label(&v.text);});
-                                }
-                                if let Some(hash)=v.fingerprint {
-                                    if let Some((_,reference))=&self.similar {
-                                        ui.label(format!("dHash · {} of 64 bits match",64-(hash^reference).count_ones()));
-                                    }
-                                    if ui.button("Find similar images").clicked(){
-                                        self.similar=Some((v.file.name.clone(),hash));
-                                        self.grouped=false;
-                                        self.duplicates=false;
-                                    }
-                                }
-                                if ui.button("File biography").clicked(){history=Some(v.file.clone());}
+                } else {
+                    for g in &self.cached_groups {
+                        if self.duplicates && g.len()<2 {continue;}
+                        if self.grouped || self.duplicates {ui.strong(format!("Group · {}", crate::count_label(g.len() as u64, "item")));}
+                        for &(i,label) in g {
+                            let (v,texture)=&mut self.items[i];
+                            let handle = texture.get_or_insert_with(|| {
+                                let color = if let Some(img) = v.image.take() {
+                                    let size = [img.width() as usize, img.height() as usize];
+                                    egui::ColorImage::from_rgba_unmultiplied(size, img.as_raw())
+                                } else {
+                                    egui::ColorImage::filled([1, 1], egui::Color32::TRANSPARENT)
+                                };
+                                ctx.load_texture(&v.file.id, color, egui::TextureOptions::LINEAR)
                             });
-                        });ui.separator();
+                            ui.horizontal(|ui|{
+                                let width = (ui.available_width() * 0.36).min(270.);
+                                ui.add(egui::Image::new(&*handle).max_width(width).max_height(240.));
+                                ui.vertical(|ui|{
+                                    ui.add(egui::Label::new(egui::RichText::new(&v.file.name).strong()).wrap());
+                                    if !label.is_empty() {ui.strong(label);}
+                                    ui.label(&v.info);
+                                    ui.label(v.file.modified_at.as_deref().unwrap_or("No modified time"));
+                                    ui.add(egui::Label::new(egui::RichText::new(format!("SHA-256 · {}",v.digest)).monospace().size(12.)).wrap());
+                                    if !v.text.is_empty(){
+                                        egui::CollapsingHeader::new("Extracted text & samples")
+                                            .id_salt((&v.file.id, i)).show(ui,|ui|{ui.label(&v.text);});
+                                    }
+                                    if let Some(hash)=v.fingerprint {
+                                        if let Some((_,reference))=&self.similar {
+                                            ui.label(format!("dHash · {} of 64 bits match",64-(hash^reference).count_ones()));
+                                        }
+                                        if ui.button("Find similar images").clicked(){
+                                            self.similar=Some((v.file.name.clone(),hash));
+                                            self.grouped=false;
+                                            self.duplicates=false;
+                                        }
+                                    }
+                                    if ui.button("File biography").clicked(){history=Some(v.file.clone());}
+                                });
+                            });ui.separator();
+                        }
                     }
                 }
             });

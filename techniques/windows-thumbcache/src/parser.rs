@@ -189,7 +189,6 @@ pub fn parse_input(
     let cache_description = cache_type_description(header.version, header.cache_type);
     let mut offset = header.first_entry_offset;
     let mut entry_index = 0u64;
-    let mut artifact_bytes = Vec::new();
 
     while offset < parse_end
         && header
@@ -380,9 +379,9 @@ pub fn parse_input(
             },
             sensitivity: "private".into(),
         };
-        artifact_bytes.clear();
-        serde_json::to_writer(&mut artifact_bytes, &artifact)?;
-        if artifact_bytes.len() as u64 > MAX_ARTIFACT_BYTES {
+        let mut counter = CountingWriter(0);
+        serde_json::to_writer(&mut counter, &artifact)?;
+        if counter.0 as u64 > MAX_ARTIFACT_BYTES {
             return Err(PluginError::OutputLimit(MAX_ARTIFACT_BYTES));
         }
         sink.artifact(artifact)?;
@@ -819,6 +818,19 @@ fn read_exact_at(
     file.seek_to(offset)?;
     file.read_exact(bytes)?;
     Ok(())
+}
+
+struct CountingWriter(usize);
+
+impl io::Write for CountingWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
 }
 
 fn check_cancelled(cancelled: &AtomicBool) -> Result<(), PluginError> {

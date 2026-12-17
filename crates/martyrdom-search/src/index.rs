@@ -9,7 +9,7 @@ use parking_lot::{Mutex, RwLock};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use tantivy::{
-    Index, IndexReader, ReloadPolicy, TantivyDocument, Term,
+    Index, IndexReader, IndexWriter, ReloadPolicy, TantivyDocument, Term,
     collector::{Count, TopDocs},
     directory::MmapDirectory,
     query::{BooleanQuery, Occur, PhraseQuery, Query, RegexQuery, TermQuery},
@@ -64,7 +64,7 @@ pub trait SearchIndex: Send + Sync {
 pub struct TantivySearchIndex {
     root: PathBuf,
     runtime: RwLock<Runtime>,
-    writer_gate: Mutex<()>,
+    writer_gate: Mutex<Option<IndexWriter>>,
 }
 
 struct Runtime {
@@ -156,7 +156,7 @@ impl TantivySearchIndex {
         Ok(Self {
             root,
             runtime: RwLock::new(runtime),
-            writer_gate: Mutex::new(()),
+            writer_gate: Mutex::new(None),
         })
     }
 }
@@ -169,41 +169,59 @@ impl SearchIndex for TantivySearchIndex {
     ) -> Result<IndexWriteReceipt> {
         validate_batch(batch)?;
         cancellation.check()?;
-        let _writer_guard = self.writer_gate.lock();
+        let mut writer_slot = self.writer_gate.lock();
+        let next_state = {
+            let runtime = self.runtime.read();
+            if batch.source_watermark == runtime.state.indexed_watermark
+                && runtime.state.last_batch_id.as_deref() == Some(batch.batch_id.as_str())
+            {
+                return Ok(IndexWriteReceipt {
+                    batch_id: batch.batch_id.clone(),
+                    documents_written: 0,
+                    index_generation: runtime.state.index_generation,
+                    indexed_watermark: runtime.state.indexed_watermark,
+                    duplicate: true,
+                });
+            }
+            if batch.source_watermark <= runtime.state.indexed_watermark {
+                return Err(SearchError::WatermarkRegression {
+                    incoming: batch.source_watermark,
+                    current: runtime.state.indexed_watermark,
+                });
+            }
+            let writer = match writer_slot.as_mut() {
+                Some(writer) => writer,
+                None => writer_slot.insert(runtime.index.writer(INDEX_WRITER_BYTES)?),
+            };
+            let write_result = (|| -> Result<()> {
+                for document in &batch.documents {
+                    cancellation.check()?;
+                    writer.delete_term(Term::from_field_text(
+                        runtime.fields.document_id,
+                        &document.document_id,
+                    ));
+                    writer.add_document(to_tantivy_document(runtime.fields, document))?;
+                }
+                cancellation.check()?;
+                writer.commit()?;
+                Ok(())
+            })();
+            if let Err(error) = write_result {
+                if let Some(mut writer) = writer_slot.take() {
+                    let _ = writer.rollback();
+                }
+                return Err(error);
+            }
+            runtime.reader.reload()?;
+            let mut next_state = runtime.state.clone();
+            next_state.index_generation += 1;
+            next_state.indexed_watermark = batch.source_watermark;
+            next_state.last_batch_id = Some(batch.batch_id.clone());
+            persist_state(&self.root, &next_state)?;
+            next_state
+        };
         let mut runtime = self.runtime.write();
-        if batch.source_watermark == runtime.state.indexed_watermark
-            && runtime.state.last_batch_id.as_deref() == Some(batch.batch_id.as_str())
-        {
-            return Ok(IndexWriteReceipt {
-                batch_id: batch.batch_id.clone(),
-                documents_written: 0,
-                index_generation: runtime.state.index_generation,
-                indexed_watermark: runtime.state.indexed_watermark,
-                duplicate: true,
-            });
-        }
-        if batch.source_watermark <= runtime.state.indexed_watermark {
-            return Err(SearchError::WatermarkRegression {
-                incoming: batch.source_watermark,
-                current: runtime.state.indexed_watermark,
-            });
-        }
-        let mut writer = runtime.index.writer(INDEX_WRITER_BYTES)?;
-        for document in &batch.documents {
-            cancellation.check()?;
-            writer.delete_term(Term::from_field_text(
-                runtime.fields.document_id,
-                &document.document_id,
-            ));
-            writer.add_document(to_tantivy_document(runtime.fields, document))?;
-        }
-        cancellation.check()?;
-        writer.commit()?;
-        runtime.reader.reload()?;
-        runtime.state.index_generation += 1;
-        runtime.state.indexed_watermark = batch.source_watermark;
-        runtime.state.last_batch_id = Some(batch.batch_id.clone());
-        persist_state(&self.root, &runtime.state)?;
+        runtime.state = next_state;
         Ok(IndexWriteReceipt {
             batch_id: batch.batch_id.clone(),
             documents_written: batch.documents.len(),
@@ -240,6 +258,8 @@ impl SearchIndex for TantivySearchIndex {
         cancellation.check()?;
         let has_more = top_docs.len() > page_size;
         top_docs.truncate(page_size);
+        let snippet_matcher = SnippetMatcher::new(&request.expression);
+        let snippet_chars = request.bounded_snippet_chars();
         let mut items = Vec::with_capacity(top_docs.len());
         for (score, address) in top_docs {
             cancellation.check()?;
@@ -248,7 +268,8 @@ impl SearchIndex for TantivySearchIndex {
                 runtime.fields,
                 &document,
                 score,
-                request,
+                &snippet_matcher,
+                snippet_chars,
                 &fields,
             )?);
         }
@@ -288,7 +309,7 @@ impl SearchIndex for TantivySearchIndex {
             ));
         }
         cancellation.check()?;
-        let _writer_guard = self.writer_gate.lock();
+        let mut writer_slot = self.writer_gate.lock();
         let previous_generation = self.runtime.read().state.index_generation;
         let generation = previous_generation + 1;
         let active_index = format!("index-{generation}-{}", Uuid::new_v4());
@@ -333,6 +354,7 @@ impl SearchIndex for TantivySearchIndex {
         }
         drop(writer);
         let mut runtime = self.runtime.write();
+        *writer_slot = None;
         let state = PersistentState {
             format_version: STATE_VERSION,
             active_index: active_index.clone(),
@@ -902,7 +924,8 @@ fn from_tantivy_document(
     fields: Fields,
     document: &TantivyDocument,
     score: f32,
-    request: &SearchRequest,
+    snippet_matcher: &SnippetMatcher,
+    snippet_chars: usize,
     selected_fields: &[SearchField],
 ) -> Result<SearchHit> {
     let document_id = required_text(document, fields.document_id, "document_id")?;
@@ -948,7 +971,7 @@ fn from_tantivy_document(
     for (field, text) in candidates {
         if selected_fields.contains(&field)
             && let Some(text) = text
-            && let Some(snippet) = make_snippet(field, text, request)
+            && let Some(snippet) = make_snippet(field, text, snippet_matcher, snippet_chars)
         {
             snippets.push(snippet);
             if snippets.len() == 3 {
@@ -990,38 +1013,65 @@ fn browser_from_document(fields: Fields, document: &TantivyDocument) -> Option<B
     }
 }
 
-fn make_snippet(field: SearchField, text: &str, request: &SearchRequest) -> Option<Snippet> {
-    let (start, end) = match &request.expression {
-        SearchExpression::Keyword { terms, .. } => terms
-            .iter()
-            .filter_map(|term| find_case_insensitive(text, term))
-            .min_by_key(|(start, _)| *start)?,
-        SearchExpression::Exact { phrase } => find_case_insensitive(text, phrase)?,
-        SearchExpression::Regex { pattern } => {
-            let expression = Regex::new(pattern).ok()?;
-            let matched = expression.find(text)?;
-            (matched.start(), matched.end())
-        }
-    };
-    Some(snippet_around(
-        field,
-        text,
-        start,
-        end,
-        request.bounded_snippet_chars(),
-    ))
+enum SnippetMatcher {
+    Keyword(Vec<Regex>),
+    Single(Option<Regex>),
 }
 
-fn find_case_insensitive(haystack: &str, needle: &str) -> Option<(usize, usize)> {
-    if needle.is_empty() {
-        return None;
+impl SnippetMatcher {
+    fn new(expression: &SearchExpression) -> Self {
+        match expression {
+            SearchExpression::Keyword { terms, .. } => {
+                let compiled = terms
+                    .iter()
+                    .filter(|term| !term.is_empty())
+                    .filter_map(|term| {
+                        regex::RegexBuilder::new(&regex::escape(term))
+                            .case_insensitive(true)
+                            .build()
+                            .ok()
+                    })
+                    .collect();
+                Self::Keyword(compiled)
+            }
+            SearchExpression::Exact { phrase } => {
+                let compiled = (!phrase.is_empty()).then(|| {
+                    regex::RegexBuilder::new(&regex::escape(phrase))
+                        .case_insensitive(true)
+                        .build()
+                        .ok()
+                });
+                Self::Single(compiled.flatten())
+            }
+            SearchExpression::Regex { pattern } => Self::Single(Regex::new(pattern).ok()),
+        }
     }
-    let expression = regex::RegexBuilder::new(&regex::escape(needle))
-        .case_insensitive(true)
-        .build()
-        .ok()?;
-    let matched = expression.find(haystack)?;
-    Some((matched.start(), matched.end()))
+
+    fn find(&self, text: &str) -> Option<(usize, usize)> {
+        match self {
+            Self::Keyword(patterns) => patterns
+                .iter()
+                .filter_map(|pattern| {
+                    let matched = pattern.find(text)?;
+                    Some((matched.start(), matched.end()))
+                })
+                .min_by_key(|(start, _)| *start),
+            Self::Single(pattern) => {
+                let matched = pattern.as_ref()?.find(text)?;
+                Some((matched.start(), matched.end()))
+            }
+        }
+    }
+}
+
+fn make_snippet(
+    field: SearchField,
+    text: &str,
+    matcher: &SnippetMatcher,
+    max_chars: usize,
+) -> Option<Snippet> {
+    let (start, end) = matcher.find(text)?;
+    Some(snippet_around(field, text, start, end, max_chars))
 }
 
 fn snippet_around(
@@ -1031,24 +1081,28 @@ fn snippet_around(
     match_end: usize,
     max_chars: usize,
 ) -> Snippet {
-    let match_start_char = text[..match_start].chars().count();
-    let match_end_char = text[..match_end].chars().count();
-    let total_chars = text.chars().count();
     let before = max_chars / 3;
-    let mut snippet_start_char = match_start_char.saturating_sub(before);
-    let snippet_end_char = (snippet_start_char + max_chars).min(total_chars);
-    if snippet_end_char - snippet_start_char < max_chars {
-        snippet_start_char = snippet_end_char.saturating_sub(max_chars);
+    let (mut start_byte, mut chars_before) = step_back_chars(text, match_start, before);
+    let after_budget = max_chars.saturating_sub(chars_before);
+    let (end_byte, chars_from_match) = step_forward_chars(text, match_start, after_budget);
+    let window_chars = chars_before + chars_from_match;
+    if window_chars < max_chars && start_byte > 0 {
+        let extra = max_chars - window_chars;
+        let (new_start, extra_chars) = step_back_chars(text, start_byte, extra);
+        start_byte = new_start;
+        chars_before += extra_chars;
     }
-    let start_byte = char_to_byte(text, snippet_start_char);
-    let end_byte = char_to_byte(text, snippet_end_char);
-    let mut snippet = text[start_byte..end_byte].to_owned();
-    let prefix = snippet_start_char > 0;
-    let suffix = snippet_end_char < total_chars;
+    let match_chars = text[match_start..match_end].chars().count();
+    let prefix = start_byte > 0;
+    let suffix = end_byte < text.len();
     let prefix_chars = usize::from(prefix);
+    let mut snippet = String::with_capacity(
+        (end_byte - start_byte) + usize::from(prefix) * 3 + usize::from(suffix) * 3,
+    );
     if prefix {
-        snippet.insert(0, '…');
+        snippet.push('…');
     }
+    snippet.push_str(&text[start_byte..end_byte]);
     if suffix {
         snippet.push('…');
     }
@@ -1056,10 +1110,36 @@ fn snippet_around(
         field,
         text: snippet,
         highlights: vec![TextRange {
-            start: match_start_char - snippet_start_char + prefix_chars,
-            end: match_end_char - snippet_start_char + prefix_chars,
+            start: chars_before + prefix_chars,
+            end: chars_before + match_chars + prefix_chars,
         }],
     }
+}
+
+fn step_back_chars(text: &str, from_byte: usize, count: usize) -> (usize, usize) {
+    if count == 0 || from_byte == 0 {
+        return (from_byte, 0);
+    }
+    let mut start = from_byte;
+    let mut stepped = 0;
+    for (byte_index, _) in text[..from_byte].char_indices().rev().take(count) {
+        start = byte_index;
+        stepped += 1;
+    }
+    (start, stepped)
+}
+
+fn step_forward_chars(text: &str, from_byte: usize, count: usize) -> (usize, usize) {
+    if count == 0 || from_byte == text.len() {
+        return (from_byte, 0);
+    }
+    let mut end = from_byte;
+    let mut stepped = 0;
+    for (offset, ch) in text[from_byte..].char_indices().take(count) {
+        end = from_byte + offset + ch.len_utf8();
+        stepped += 1;
+    }
+    (end, stepped)
 }
 
 fn floor_char_boundary(text: &str, mut index: usize) -> usize {
@@ -1074,12 +1154,6 @@ fn ceil_char_boundary(text: &str, mut index: usize) -> usize {
         index += 1;
     }
     index
-}
-
-fn char_to_byte(text: &str, character: usize) -> usize {
-    text.char_indices()
-        .nth(character)
-        .map_or(text.len(), |(index, _)| index)
 }
 
 fn required_text(document: &TantivyDocument, field: Field, name: &str) -> Result<String> {

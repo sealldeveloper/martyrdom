@@ -82,20 +82,32 @@ fn best_matching_rule<'a>(
     bytes: &[u8],
     custom: bool,
 ) -> Option<&'a CompiledRule> {
-    catalog
-        .rules
-        .iter()
-        .filter(|rule| rule.custom == custom && rule_matches(rule, bytes))
-        .max_by_key(|rule| {
-            (
-                rule.priority,
-                rule.confidence,
-                rule.patterns
-                    .iter()
-                    .map(|pattern| pattern.bytes.len())
-                    .sum::<usize>(),
-            )
-        })
+    if bytes.is_empty() {
+        return None;
+    }
+    let index = if custom {
+        if !catalog.has_custom {
+            return None;
+        }
+        &catalog.custom_index
+    } else {
+        if catalog.builtin_index.empty {
+            return None;
+        }
+        &catalog.builtin_index
+    };
+    let mut best: Option<((i32, u8, usize, usize), &'a CompiledRule)> = None;
+    let first_bucket = &index.offset0[bytes[0] as usize];
+    for &idx in first_bucket.iter().chain(index.non_offset0.iter()) {
+        let rule = &catalog.rules[idx];
+        if rule_matches(rule, bytes) {
+            let key = (rule.priority, rule.confidence, rule.total_pattern_bytes, idx);
+            if best.as_ref().is_none_or(|(best_key, _)| key > *best_key) {
+                best = Some((key, rule));
+            }
+        }
+    }
+    best.map(|(_, rule)| rule)
 }
 
 fn rule_matches(rule: &CompiledRule, bytes: &[u8]) -> bool {

@@ -574,7 +574,7 @@ fn add_leveldb_record_attributes(attributes: &mut Map<String, Value>, entry: &Ra
 
 fn leveldb_provenance(entry: &RawEntry) -> Provenance {
     Provenance {
-        source: entry.source.clone(),
+        source: entry.source.to_string(),
         table: None,
         rowid: None,
         schema_version: None,

@@ -1,7 +1,7 @@
 use std::{
     collections::HashSet,
     fs::File,
-    io::{Read, Seek, SeekFrom},
+    io::{BufReader, Read, Seek, SeekFrom},
     sync::atomic::AtomicBool,
 };
 
@@ -231,7 +231,7 @@ pub fn parse_blockfile(
             "Chromium blockfile is shorter than its 8192-byte header".into(),
         ));
     }
-    let mut file = File::open(&input.staged_path)?;
+    let mut file = BufReader::with_capacity(64 * 1024, File::open(&input.staged_path)?);
     let mut header = vec![0_u8; BLOCK_HEADER_SIZE as usize];
     file.read_exact(&mut header)?;
     let magic = le_u32(&header, 0)?;

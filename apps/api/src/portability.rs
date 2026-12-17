@@ -164,6 +164,7 @@ pub struct PortableAnalyticsSnapshot {
     pub files: Vec<FileRecord>,
     pub artifacts: Vec<ArtifactRecord>,
     pub watermark: u64,
+    pub artifacts_redacted: Option<Vec<bool>>,
 }
 
 #[derive(Debug, Clone)]
@@ -248,15 +249,31 @@ pub fn build_package(
         })
         .collect::<Vec<_>>();
     let mut secret_artifact_count = 0_u64;
-    let artifacts = analytics
-        .artifacts
-        .into_iter()
-        .map(|artifact| {
-            let (artifact, redacted) = sanitize_artifact(artifact);
-            secret_artifact_count += u64::from(redacted);
-            artifact
-        })
-        .collect::<Vec<_>>();
+    let pre_redacted = analytics
+        .artifacts_redacted
+        .filter(|flags| flags.len() == analytics.artifacts.len());
+    let artifacts = if let Some(flags) = pre_redacted {
+        analytics
+            .artifacts
+            .into_iter()
+            .zip(flags)
+            .map(|(artifact, already_redacted)| {
+                let (artifact, sensitive) = sanitize_artifact(artifact, Some(already_redacted));
+                secret_artifact_count += u64::from(sensitive);
+                artifact
+            })
+            .collect::<Vec<_>>()
+    } else {
+        analytics
+            .artifacts
+            .into_iter()
+            .map(|artifact| {
+                let (artifact, sensitive) = sanitize_artifact(artifact, None);
+                secret_artifact_count += u64::from(sensitive);
+                artifact
+            })
+            .collect::<Vec<_>>()
+    };
     let payload = PortableCasePayload {
         case: PortableCaseMetadata {
             id: control.case.id,
@@ -461,9 +478,23 @@ pub fn validate_and_remap_package(
     })
 }
 
+struct Sha256Writer(Sha256);
+
+impl std::io::Write for Sha256Writer {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
 pub fn payload_digest(payload: &PortableCasePayload) -> AppResult<String> {
-    let bytes = serde_json::to_vec(payload)?;
-    Ok(format!("{:x}", Sha256::digest(bytes)))
+    let mut writer = Sha256Writer(Sha256::new());
+    serde_json::to_writer(&mut writer, payload)?;
+    Ok(format!("{:x}", writer.0.finalize()))
 }
 
 fn validate_payload(payload: &PortableCasePayload) -> AppResult<()> {
@@ -705,7 +736,10 @@ fn validate_json(value: &Value, label: &str) -> AppResult<()> {
     Ok(())
 }
 
-fn sanitize_artifact(mut artifact: ArtifactRecord) -> (PortableArtifact, bool) {
+fn sanitize_artifact(
+    mut artifact: ArtifactRecord,
+    already_redacted: Option<bool>,
+) -> (PortableArtifact, bool) {
     let sensitivity = artifact
         .details
         .get("sensitivity")
@@ -717,8 +751,8 @@ fn sanitize_artifact(mut artifact: ArtifactRecord) -> (PortableArtifact, bool) {
         || sensitivity.contains("secret")
         || sensitivity.contains("sensitive")
         || sensitivity.contains("restricted");
-    let secret_fields_redacted =
-        crate::artifact_secrets::redact_artifact_for_generic_read(&mut artifact);
+    let secret_fields_redacted = already_redacted
+        .unwrap_or_else(|| crate::artifact_secrets::redact_artifact_for_generic_read(&mut artifact));
     let mut details = artifact.details;
     let mut provenance = artifact.provenance;
     sanitize_operational_paths(&mut details);
@@ -747,6 +781,30 @@ fn sanitize_artifact(mut artifact: ArtifactRecord) -> (PortableArtifact, bool) {
     )
 }
 
+fn is_operational_path_key(key: &str) -> bool {
+    const TARGETS: &[&[u8]] = &[
+        b"contentpath",
+        b"canonicalpath",
+        b"hostpath",
+        b"stagedpath",
+        b"sourceroot",
+        b"rootpath",
+        b"originalpath",
+    ];
+    TARGETS.iter().any(|target| {
+        let mut expected = target.iter().copied();
+        for byte in key.bytes() {
+            if matches!(byte, b'-' | b'_') {
+                continue;
+            }
+            if expected.next() != Some(byte.to_ascii_lowercase()) {
+                return false;
+            }
+        }
+        expected.next().is_none()
+    })
+}
+
 fn sanitize_operational_paths(value: &mut Value) {
     match value {
         Value::Array(values) => {
@@ -755,23 +813,9 @@ fn sanitize_operational_paths(value: &mut Value) {
             }
         }
         Value::Object(values) => {
-            let keys = values.keys().cloned().collect::<Vec<_>>();
-            for key in keys {
-                let normalized = key.to_ascii_lowercase().replace(['-', '_'], "");
-                if matches!(
-                    normalized.as_str(),
-                    "contentpath"
-                        | "canonicalpath"
-                        | "hostpath"
-                        | "stagedpath"
-                        | "sourceroot"
-                        | "rootpath"
-                        | "originalpath"
-                ) {
-                    values.remove(&key);
-                } else if let Some(child) = values.get_mut(&key) {
-                    sanitize_operational_paths(child);
-                }
+            values.retain(|key, _| !is_operational_path_key(key));
+            for child in values.values_mut() {
+                sanitize_operational_paths(child);
             }
         }
         _ => {}
@@ -779,13 +823,8 @@ fn sanitize_operational_paths(value: &mut Value) {
 }
 
 fn sanitize_host_path(value: String, redacted: &mut bool) -> String {
-    let normalized = value.replace('\\', "/");
-    if normalized.starts_with('/')
-        || normalized
-            .as_bytes()
-            .get(1)
-            .is_some_and(|byte| *byte == b':')
-    {
+    let bytes = value.as_bytes();
+    if matches!(bytes.first(), Some(b'/' | b'\\')) || matches!(bytes.get(1), Some(b':')) {
         *redacted = true;
         "[host path redacted from portable export]".into()
     } else {

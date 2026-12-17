@@ -31,16 +31,11 @@ pub fn parse_sqlite_store(
     sink: &mut dyn ArtifactSink,
 ) -> Result<ParseStats, PluginError> {
     check_cancelled(cancelled)?;
-    let (_temp, database) = copy_sqlite_group(
+    let (_temp, connection) = open_sqlite_readonly(
         input,
         validated.sqlite_wal.as_deref(),
         validated.sqlite_shm.as_deref(),
     )?;
-    let connection = Connection::open_with_flags(
-        &database,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|_| PluginError::CorruptDatabase)?;
     connection
         .execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")
         .map_err(|_| PluginError::CorruptDatabase)?;
@@ -74,6 +69,50 @@ pub fn parse_sqlite_store(
             "non-SQLite kind reached SQLite parser".into(),
         )),
     }
+}
+
+fn open_sqlite_readonly(
+    input: &InputMessage,
+    wal: Option<&Path>,
+    shm: Option<&Path>,
+) -> Result<(Option<TempDir>, Connection), PluginError> {
+    if wal.is_none()
+        && shm.is_none()
+        && let Some(uri) = sqlite_immutable_uri(&input.staged_path)
+    {
+        let connection = Connection::open_with_flags(
+            uri,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_URI
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|_| PluginError::CorruptDatabase)?;
+        return Ok((None, connection));
+    }
+    let (temp, database) = copy_sqlite_group(input, wal, shm)?;
+    let connection = Connection::open_with_flags(
+        &database,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|_| PluginError::CorruptDatabase)?;
+    Ok((Some(temp), connection))
+}
+
+fn sqlite_immutable_uri(path: &Path) -> Option<String> {
+    let raw = path.to_str()?;
+    let mut encoded = String::with_capacity(raw.len() + 32);
+    encoded.push_str("file:");
+    for byte in raw.bytes() {
+        match byte {
+            b'?' => encoded.push_str("%3F"),
+            b'#' => encoded.push_str("%23"),
+            b'%' => encoded.push_str("%25"),
+            b'\\' if cfg!(windows) => encoded.push('/'),
+            _ => encoded.push(byte as char),
+        }
+    }
+    encoded.push_str("?mode=ro&immutable=1");
+    Some(encoded)
 }
 
 fn copy_sqlite_group(
@@ -246,6 +285,9 @@ fn parse_cookies(
         .query([])
         .map_err(|_| PluginError::CorruptDatabase)?;
     let mut warned = HashSet::new();
+    let profile = profile_path(input, app);
+    let store = cookie_store(input);
+    let source = source_path(input);
     while let Some(row) = rows.next().map_err(|_| PluginError::CorruptDatabase)? {
         check_cancelled(cancelled)?;
         stats.records_seen += 1;
@@ -269,7 +311,7 @@ fn parse_cookies(
         let plaintext_bytes: Option<i64> = row.get(7).map_err(|_| PluginError::CorruptDatabase)?;
         let encrypted: Option<Vec<u8>> = row.get(8).map_err(|_| PluginError::CorruptDatabase)?;
         let encrypted_bytes: Option<i64> = row.get(9).map_err(|_| PluginError::CorruptDatabase)?;
-        let mut attributes = base_attributes(input, app, cookie_store(input));
+        let mut attributes = base_attributes(app, &profile, store);
         attributes.insert("host".into(), json!(host));
         attributes.insert("name".into(), json!(name));
         insert_text(
@@ -385,7 +427,7 @@ fn parse_cookies(
                 category: "data".into(),
                 timestamp: None,
                 attributes,
-                provenance: provenance(input, "cookies", Some(rowid), schema_version),
+                provenance: provenance(&source, "cookies", Some(rowid), schema_version),
                 sensitivity: if emitted { "secret" } else { "private" }.into(),
             },
             config,
@@ -440,6 +482,8 @@ fn parse_logins(
         .query([])
         .map_err(|_| PluginError::CorruptDatabase)?;
     let mut warned = HashSet::new();
+    let profile = profile_path(input, app);
+    let source = source_path(input);
     while let Some(row) = rows.next().map_err(|_| PluginError::CorruptDatabase)? {
         check_cancelled(cancelled)?;
         stats.records_seen += 1;
@@ -460,7 +504,7 @@ fn parse_logins(
         };
         let encrypted: Option<Vec<u8>> = row.get(5).map_err(|_| PluginError::CorruptDatabase)?;
         let encrypted_bytes: Option<i64> = row.get(6).map_err(|_| PluginError::CorruptDatabase)?;
-        let mut attributes = base_attributes(input, app, "login_data");
+        let mut attributes = base_attributes(app, &profile, "login_data");
         attributes.insert("record_kind".into(), json!("login"));
         attributes.insert("origin_url".into(), json!(origin));
         insert_text(
@@ -531,7 +575,7 @@ fn parse_logins(
                 category: "data".into(),
                 timestamp: None,
                 attributes,
-                provenance: provenance(input, "logins", Some(rowid), schema_version),
+                provenance: provenance(&source, "logins", Some(rowid), schema_version),
                 sensitivity: if emitted { "secret" } else { "private" }.into(),
             },
             config,
@@ -561,11 +605,11 @@ fn insert_bool(attributes: &mut Map<String, Value>, name: &str, value: Option<i6
     }
 }
 
-fn base_attributes(input: &InputMessage, app: App, store: &str) -> Map<String, Value> {
+fn base_attributes(app: App, profile: &str, store: &str) -> Map<String, Value> {
     let mut attributes = Map::new();
     attributes.insert("app".into(), json!(app.as_str()));
     attributes.insert("browser_family".into(), json!("electron_chromium"));
-    attributes.insert("profile_path".into(), json!(profile_path(input, app)));
+    attributes.insert("profile_path".into(), json!(profile));
     attributes.insert("source_store".into(), json!(store));
     attributes
 }
@@ -588,12 +632,12 @@ fn cookie_store(input: &InputMessage) -> &'static str {
 }
 
 fn provenance(
-    input: &InputMessage,
+    source: &str,
     table: &str,
     rowid: Option<i64>,
     schema_version: Option<i64>,
 ) -> Value {
-    json!({"source":source_path(input),"table":table,"rowid":rowid,"schemaVersion":schema_version,"parser":PLUGIN_ID,"parserVersion":PLUGIN_VERSION,"locator":"sqlite_row"})
+    json!({"source":source,"table":table,"rowid":rowid,"schemaVersion":schema_version,"parser":PLUGIN_ID,"parserVersion":PLUGIN_VERSION,"locator":"sqlite_row"})
 }
 
 fn record_failure(

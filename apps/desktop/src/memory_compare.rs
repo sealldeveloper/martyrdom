@@ -93,15 +93,55 @@ fn inventories(before: &[ArtifactRecord], after: &[ArtifactRecord]) -> [Inventor
     result
 }
 
+struct SectionDiff {
+    usable: [usize; 2],
+    skipped: [usize; 2],
+    differences: Option<Vec<(Key, [usize; 2])>>,
+}
+
+#[derive(Default)]
+pub(crate) struct CompareCache {
+    version: Option<u64>,
+    sections: Option<[SectionDiff; 4]>,
+}
+
+impl CompareCache {
+    pub(crate) fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+#[cfg(test)]
 pub fn compare(ui: &mut egui::Ui, before: &[ArtifactRecord], after: &[ArtifactRecord]) {
+    let mut cache = CompareCache::default();
+    compare_cached(ui, before, after, 0, &mut cache);
+}
+
+pub(crate) fn compare_cached(
+    ui: &mut egui::Ui,
+    before: &[ArtifactRecord],
+    after: &[ArtifactRecord],
+    version: u64,
+    cache: &mut CompareCache,
+) {
+    if cache.version != Some(version) || cache.sections.is_none() {
+        let sections = inventories(before, after).map(|inventory| SectionDiff {
+            usable: inventory.usable,
+            skipped: inventory.skipped,
+            differences: inventory.differences(),
+        });
+        cache.sections = Some(sections);
+        cache.version = Some(version);
+    }
+    let sections = cache.sections.as_ref().unwrap();
     let labels = ["Processes", "Modules", "Network", "Services"];
     egui::ScrollArea::vertical().id_salt("memory_compare").show(ui, |ui| {
         ui.label("Before and after: loaded record counts by metadata. Missing fields, repeated runs or incomplete captures can change counts. Differences do not prove creation or removal.");
         ui.weak("Confirm both dumps are from the same host and in capture order. Names and PIDs can be reused.");
-        for (label, inventory) in labels.into_iter().zip(inventories(before, after)) {
+        for (label, section) in labels.into_iter().zip(sections.iter()) {
             ui.separator();
-            let [a, b] = inventory.usable;
-            let [sa, sb] = inventory.skipped;
+            let [a, b] = section.usable;
+            let [sa, sb] = section.skipped;
             ui.horizontal_wrapped(|ui| {
                 ui.strong(label);
                 ui.label(format!("Comparable rows: {a} to {b}"));
@@ -109,7 +149,7 @@ pub fn compare(ui: &mut egui::Ui, before: &[ArtifactRecord], after: &[ArtifactRe
                     ui.label(format!("Incomplete rows skipped: {sa} to {sb}"));
                 }
             });
-            let Some(diff) = inventory.differences() else {
+            let Some(diff) = section.differences.as_deref() else {
                 ui.weak("Insufficient coverage: one or both inventories have no usable rows.");
                 continue;
             };
@@ -255,8 +295,35 @@ fn export_button(ui: &mut egui::Ui, data: &Timeline, rows: &[ArtifactRecord]) {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct TimelineCache {
+    version: Option<u64>,
+    data: Timeline,
+}
+
+impl TimelineCache {
+    pub(crate) fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+#[cfg(test)]
 pub fn timeline(ui: &mut egui::Ui, rows: &[ArtifactRecord]) -> Option<usize> {
-    let data = process_events(rows);
+    let mut cache = TimelineCache::default();
+    timeline_cached(ui, rows, 0, &mut cache)
+}
+
+pub(crate) fn timeline_cached(
+    ui: &mut egui::Ui,
+    rows: &[ArtifactRecord],
+    version: u64,
+    cache: &mut TimelineCache,
+) -> Option<usize> {
+    if cache.version != Some(version) {
+        cache.data = process_events(rows);
+        cache.version = Some(version);
+    }
+    let data = &cache.data;
     if data.processes == 0 {
         ui.weak("No process inventory loaded. Run process analysis to populate the timeline.");
         return None;
@@ -272,7 +339,7 @@ pub fn timeline(ui: &mut egui::Ui, rows: &[ArtifactRecord]) -> Option<usize> {
         ui.label("No usable process timestamps.");
         return None;
     }
-    export_button(ui, &data, rows);
+    export_button(ui, data, rows);
     let mut clicked = None;
     egui::ScrollArea::vertical()
         .id_salt("memory_timeline")

@@ -236,10 +236,13 @@ pub fn run_plugin(
             return Err(PluginError::DependencyUnavailable(reason.clone()));
         }
         Backend::Fake => {
-            let mut reader = BufReader::new(File::open(&input.staged_path)?);
-            while let Some(line) =
-                crate::normalize::read_bounded_line(&mut reader, config.max_row_bytes)?
-            {
+            let mut reader = BufReader::with_capacity(64 * 1024, File::open(&input.staged_path)?);
+            let mut line = Vec::with_capacity(4096);
+            while crate::normalize::read_bounded_line_into(
+                &mut reader,
+                config.max_row_bytes,
+                &mut line,
+            )? {
                 crate::normalize::check_runtime(cancelled, deadline)?;
                 let envelope: serde_json::Value = serde_json::from_slice(&line)?;
                 if envelope["plugin"] == plugin.name {

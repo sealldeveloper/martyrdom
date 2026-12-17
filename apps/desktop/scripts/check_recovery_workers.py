@@ -90,6 +90,7 @@ def run_gate(root: Path, output: Path, platform: str, cargo: Path, rustc: Path,
         environment = os.environ.copy()
         environment.update({
             "CARGO_INCREMENTAL": "0",
+            "CARGO_PROFILE_RELEASE_STRIP": "symbols",
             "CARGO_TARGET_DIR": str(target_dir),
             "RUSTC": str(rustc),
         })
@@ -104,11 +105,15 @@ def run_gate(root: Path, output: Path, platform: str, cargo: Path, rustc: Path,
                 raise GateError(f"duplicate recovery worker identity: {identifier} / {program}")
             seen_ids.add(identifier.casefold())
             seen_programs.add(program.casefold())
-            command = [str(cargo), "build", "--release", "--locked", "--all-targets",
-                       "--target", target, "--manifest-path", str(cargo_manifest)]
+            check_command = [str(cargo), "check", "--locked", "--all-targets",
+                             "--target", target, "--manifest-path", str(cargo_manifest)]
+            build_command = [str(cargo), "build", "--release", "--locked", "--bin", program,
+                             "--target", target, "--manifest-path", str(cargo_manifest)]
             print(f"checking native recovery worker: {directory}", flush=True)
             try:
-                subprocess.run(command, cwd=package, env=environment, check=True,
+                subprocess.run(check_command, cwd=package, env=environment, check=True,
+                               timeout=timeout_seconds)
+                subprocess.run(build_command, cwd=package, env=environment, check=True,
                                timeout=timeout_seconds)
             except (OSError, subprocess.SubprocessError) as error:
                 raise GateError(f"native recovery-worker build failed for {directory}: {error}") from error

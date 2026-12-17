@@ -124,11 +124,12 @@ pub fn parse(
         });
     }
 
+    let format_label = format!("dji_dat_{version}");
     let mut artifacts = Vec::with_capacity(points.len() + 1);
-    artifacts.push(flight_artifact(&source, version, &points));
+    artifacts.push(flight_artifact(&source, version, &format_label, &points));
     for point in &points {
         check_cancel(cancelled)?;
-        artifacts.push(point_artifact(&source, version, point));
+        artifacts.push(point_artifact(&source, &format_label, point));
     }
 
     Ok(ParsedDat {
@@ -219,40 +220,44 @@ fn normalize_dat_timestamp(date: u32, time: u32) -> Option<String> {
     ))
 }
 
-fn flight_artifact(source: &str, version: &str, points: &[TrackPoint]) -> Artifact {
-    let timestamps: Vec<&str> = points
-        .iter()
-        .filter_map(|point| point.timestamp.as_deref())
-        .collect();
-    let min_latitude = points
-        .iter()
-        .map(|point| point.latitude)
-        .fold(f64::INFINITY, f64::min);
-    let max_latitude = points
-        .iter()
-        .map(|point| point.latitude)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let min_longitude = points
-        .iter()
-        .map(|point| point.longitude)
-        .fold(f64::INFINITY, f64::min);
-    let max_longitude = points
-        .iter()
-        .map(|point| point.longitude)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let min_altitude = points
-        .iter()
-        .map(|point| point.altitude_msl_m)
-        .fold(f64::INFINITY, f64::min);
-    let max_altitude = points
-        .iter()
-        .map(|point| point.altitude_msl_m)
-        .fold(f64::NEG_INFINITY, f64::max);
-    let max_horizontal_speed = points.iter().map(horizontal_speed).fold(0.0_f64, f64::max);
-    let distance_m: f64 = points
-        .windows(2)
-        .map(|window| haversine_m(&window[0], &window[1]))
-        .sum();
+fn flight_artifact(
+    source: &str,
+    version: &str,
+    format_label: &str,
+    points: &[TrackPoint],
+) -> Artifact {
+    let mut timestamped_count = 0_usize;
+    let mut first_timestamp: Option<&str> = None;
+    let mut last_timestamp: Option<&str> = None;
+    let mut min_latitude = f64::INFINITY;
+    let mut max_latitude = f64::NEG_INFINITY;
+    let mut min_longitude = f64::INFINITY;
+    let mut max_longitude = f64::NEG_INFINITY;
+    let mut min_altitude = f64::INFINITY;
+    let mut max_altitude = f64::NEG_INFINITY;
+    let mut max_horizontal_speed = 0.0_f64;
+    let mut distance_m = 0.0_f64;
+    let mut previous: Option<&TrackPoint> = None;
+    for point in points {
+        if let Some(ts) = point.timestamp.as_deref() {
+            timestamped_count += 1;
+            if first_timestamp.is_none() {
+                first_timestamp = Some(ts);
+            }
+            last_timestamp = Some(ts);
+        }
+        min_latitude = min_latitude.min(point.latitude);
+        max_latitude = max_latitude.max(point.latitude);
+        min_longitude = min_longitude.min(point.longitude);
+        max_longitude = max_longitude.max(point.longitude);
+        min_altitude = min_altitude.min(point.altitude_msl_m);
+        max_altitude = max_altitude.max(point.altitude_msl_m);
+        max_horizontal_speed = max_horizontal_speed.max(horizontal_speed(point));
+        if let Some(prev) = previous {
+            distance_m += haversine_m(prev, point);
+        }
+        previous = Some(point);
+    }
 
     let mut attributes = Map::new();
     attributes.insert("vendor".into(), Value::String("DJI".into()));
@@ -260,12 +265,12 @@ fn flight_artifact(source: &str, version: &str, points: &[TrackPoint]) -> Artifa
     attributes.insert("dat_version".into(), Value::String(version.into()));
     attributes.insert("gps_record_type".into(), Value::String("0x0830".into()));
     attributes.insert("track_point_count".into(), json!(points.len()));
-    attributes.insert("timestamped_point_count".into(), json!(timestamps.len()));
-    if let Some(value) = timestamps.first() {
-        attributes.insert("started_at".into(), Value::String((*value).into()));
+    attributes.insert("timestamped_point_count".into(), json!(timestamped_count));
+    if let Some(value) = first_timestamp {
+        attributes.insert("started_at".into(), Value::String(value.into()));
     }
-    if let Some(value) = timestamps.last() {
-        attributes.insert("ended_at".into(), Value::String((*value).into()));
+    if let Some(value) = last_timestamp {
+        attributes.insert("ended_at".into(), Value::String(value.into()));
     }
     attributes.insert("min_latitude".into(), json!(min_latitude));
     attributes.insert("max_latitude".into(), json!(max_latitude));
@@ -287,13 +292,13 @@ fn flight_artifact(source: &str, version: &str, points: &[TrackPoint]) -> Artifa
     Artifact {
         artifact_type: "drone.flight".into(),
         category: "data".into(),
-        timestamp: timestamps.first().map(|value| (*value).into()),
+        timestamp: first_timestamp.map(str::to_owned),
         attributes,
         provenance: Provenance {
             source: source.into(),
             parser: PLUGIN_ID.into(),
             parser_version: PLUGIN_VERSION.into(),
-            format: format!("dji_dat_{version}"),
+            format: format_label.into(),
             byte_offset: Some(if version == "V3" { 256 } else { 128 }),
             byte_length: None,
             record_type: Some(GPS_RECORD_TYPE),
@@ -313,7 +318,7 @@ fn flight_artifact(source: &str, version: &str, points: &[TrackPoint]) -> Artifa
     }
 }
 
-fn point_artifact(source: &str, version: &str, point: &TrackPoint) -> Artifact {
+fn point_artifact(source: &str, format_label: &str, point: &TrackPoint) -> Artifact {
     let horizontal_speed = horizontal_speed(point);
     let mut attributes = Map::new();
     attributes.insert(
@@ -349,7 +354,7 @@ fn point_artifact(source: &str, version: &str, point: &TrackPoint) -> Artifact {
             source: source.into(),
             parser: PLUGIN_ID.into(),
             parser_version: PLUGIN_VERSION.into(),
-            format: format!("dji_dat_{version}"),
+            format: format_label.into(),
             byte_offset: Some(point.offset as u64),
             byte_length: Some(point.length as u64),
             record_type: Some(GPS_RECORD_TYPE),
@@ -384,24 +389,33 @@ fn haversine_m(left: &TrackPoint, right: &TrackPoint) -> f64 {
     2.0 * EARTH_RADIUS_M * a.sqrt().asin()
 }
 
+const DJI_CRC_TABLE: [u16; 256] = {
+    let mut table = [0_u16; 256];
+    let mut index = 0;
+    while index < 256 {
+        let mut value = index as u16;
+        let mut bit = 0;
+        while bit < 8 {
+            value = if value & 1 != 0 {
+                (value >> 1) ^ 0x8408
+            } else {
+                value >> 1
+            };
+            bit += 1;
+        }
+        table[index] = value;
+        index += 1;
+    }
+    table
+};
+
 pub fn dji_crc(bytes: &[u8]) -> u16 {
     let mut crc = 0x3692_u16;
-    for byte in bytes {
-        let index = (*byte ^ crc as u8) as u16;
-        crc = (crc >> 8) ^ crc_table_value(index);
+    for &byte in bytes {
+        let index = (byte ^ crc as u8) as usize;
+        crc = (crc >> 8) ^ DJI_CRC_TABLE[index];
     }
     crc
-}
-
-fn crc_table_value(mut value: u16) -> u16 {
-    for _ in 0..8 {
-        value = if value & 1 != 0 {
-            (value >> 1) ^ 0x8408
-        } else {
-            value >> 1
-        };
-    }
-    value
 }
 
 #[cfg(test)]

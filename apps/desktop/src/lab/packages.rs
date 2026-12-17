@@ -84,20 +84,21 @@ fn xml(kind: Reader, data: &[u8]) -> Result<Vec<String>> {
     let mut parser = quick_xml::Reader::from_reader(data);
     parser.config_mut().expand_empty_elements = true;
     let mut out = Vec::new();
-    let mut tags = Vec::<String>::new();
+    let mut depth: usize = 0;
     let (mut vertices, mut triangles, mut total) = (0, 0, 0);
     let mut capture = None;
     let mut value = String::new();
     loop {
         match parser.read_event()? {
             Event::Start(node) => {
-                if tags.len() >= 128 || node.len() > 65536 {
+                if depth >= 128 || node.len() > 65536 {
                     return Err("XML nesting or tag limit".into());
                 }
-                let tag = std::str::from_utf8(node.local_name().as_ref())?.to_owned();
+                let local = node.local_name();
+                let tag = std::str::from_utf8(local.as_ref())?;
                 let selected = match kind {
                     Reader::Document => matches!(
-                        tag.as_str(),
+                        tag,
                         "creator"
                             | "lastModifiedBy"
                             | "created"
@@ -119,7 +120,7 @@ fn xml(kind: Reader, data: &[u8]) -> Result<Vec<String>> {
                             | "date"
                     ),
                     Reader::Book => matches!(
-                        tag.as_str(),
+                        tag,
                         "title"
                             | "creator"
                             | "identifier"
@@ -134,7 +135,7 @@ fn xml(kind: Reader, data: &[u8]) -> Result<Vec<String>> {
                             | "last-position"
                             | "highlight"
                     ),
-                    Reader::Model => match tag.as_str() {
+                    Reader::Model => match tag {
                         "vertex" => {
                             vertices += 1;
                             false
@@ -148,9 +149,10 @@ fn xml(kind: Reader, data: &[u8]) -> Result<Vec<String>> {
                     },
                     _ => false,
                 };
-                tags.push(tag.clone());
+                depth += 1;
                 if selected && capture.is_none() {
-                    value = tag.clone();
+                    value.clear();
+                    value.push_str(tag);
                     for attr in node.attributes().take(64) {
                         let attr = attr?;
                         let key = attr.key.local_name();
@@ -173,17 +175,17 @@ fn xml(kind: Reader, data: &[u8]) -> Result<Vec<String>> {
                                 | "timestamp"
                         ) {
                             let raw = std::str::from_utf8(&attr.value)?;
-                            value.push_str(&format!(
-                                " {name}={}",
-                                quick_xml::escape::unescape(raw)?
-                            ));
+                            value.push(' ');
+                            value.push_str(name);
+                            value.push('=');
+                            value.push_str(&quick_xml::escape::unescape(raw)?);
                         }
                     }
-                    if matches!(tag.as_str(), "model" | "object" | "item") {
+                    if matches!(tag, "model" | "object" | "item") {
                         total += value.len();
                         out.push(std::mem::take(&mut value));
                     } else {
-                        capture = Some(tags.len());
+                        capture = Some(depth);
                         value.push(' ');
                     }
                 }
@@ -206,7 +208,7 @@ fn xml(kind: Reader, data: &[u8]) -> Result<Vec<String>> {
                 value.push_str(&quick_xml::escape::unescape(&encoded)?);
             }
             Event::End(_) => {
-                if capture == Some(tags.len()) {
+                if capture == Some(depth) {
                     capture = None;
                     value.truncate(value.trim_end().len());
                     if value.len() >= 4096 {
@@ -215,7 +217,7 @@ fn xml(kind: Reader, data: &[u8]) -> Result<Vec<String>> {
                     total += value.len();
                     out.push(std::mem::take(&mut value));
                 }
-                tags.pop().ok_or("Unbalanced XML")?;
+                depth = depth.checked_sub(1).ok_or("Unbalanced XML")?;
             }
             Event::DocType(_) => return Err("DTD not supported".into()),
             Event::Eof => break,
@@ -226,7 +228,7 @@ fn xml(kind: Reader, data: &[u8]) -> Result<Vec<String>> {
             return Ok(out);
         }
     }
-    if !tags.is_empty() {
+    if depth != 0 {
         return Err("Truncated XML".into());
     }
     if vertices > 0 || triangles > 0 {

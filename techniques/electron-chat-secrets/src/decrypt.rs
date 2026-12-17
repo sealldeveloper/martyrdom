@@ -111,10 +111,10 @@ enum ResolvedPlatform {
 pub struct PreparedDecryptor {
     enabled: bool,
     platform: ResolvedPlatform,
-    safe_storage_key: Option<Zeroizing<Vec<u8>>>,
+    safe_storage_key: Option<Zeroizing<[u8; 16]>>,
     safe_storage_failure: Option<DecryptFailure>,
-    linux_v10_key: Option<Zeroizing<Vec<u8>>>,
-    master_key: Option<Zeroizing<Vec<u8>>>,
+    linux_v10_key: Option<Zeroizing<[u8; 16]>>,
+    master_cipher: Option<Aes256Gcm>,
     master_key_failure: Option<DecryptFailure>,
     master_key_method: &'static str,
 }
@@ -147,32 +147,30 @@ impl PreparedDecryptor {
         let safe_storage_key = match platform {
             ResolvedPlatform::Linux => secrets
                 .safe_storage_password()
-                .map(|password| {
-                    Zeroizing::new(derive_key(password.as_bytes(), LINUX_ITERATIONS).to_vec())
-                })
+                .map(|password| derive_key(password.as_bytes(), LINUX_ITERATIONS))
                 .or_else(|| {
                     recovered_safe_storage
                         .as_deref()
-                        .map(|secret| Zeroizing::new(derive_key(secret, LINUX_ITERATIONS).to_vec()))
+                        .map(|secret| derive_key(secret, LINUX_ITERATIONS))
                 }),
-            ResolvedPlatform::Macos => secrets.safe_storage_password().map(|password| {
-                Zeroizing::new(derive_key(password.as_bytes(), MAC_ITERATIONS).to_vec())
-            }),
+            ResolvedPlatform::Macos => secrets
+                .safe_storage_password()
+                .map(|password| derive_key(password.as_bytes(), MAC_ITERATIONS)),
             _ => None,
         };
         let linux_v10_key = (platform == ResolvedPlatform::Linux)
-            .then(|| Zeroizing::new(derive_key(LINUX_V10_PASSWORD, LINUX_ITERATIONS).to_vec()));
-        let (master_key, master_key_failure, master_key_method) =
+            .then(|| derive_key(LINUX_V10_PASSWORD, LINUX_ITERATIONS));
+        let (master_cipher, master_key_failure, master_key_method) =
             if let Some(key) = secrets.master_key().filter(|key| key.len() == 32) {
                 (
-                    Some(Zeroizing::new(key.to_vec())),
+                    Aes256Gcm::new_from_slice(key).ok(),
                     None,
                     "electron_profile_aes256_gcm_examiner_key",
                 )
             } else if platform == ResolvedPlatform::Windows && secrets.dpapi().supplied() {
                 match recover_profile_key(input, secrets.dpapi()) {
                     Ok(key) => (
-                        Some(Zeroizing::new(key.to_vec())),
+                        Aes256Gcm::new_from_slice(key.as_slice()).ok(),
                         None,
                         "windows_dpapi_local_state_aes256_gcm",
                     ),
@@ -202,7 +200,7 @@ impl PreparedDecryptor {
             safe_storage_key,
             safe_storage_failure,
             linux_v10_key,
-            master_key,
+            master_cipher,
             master_key_failure,
             master_key_method,
         }
@@ -226,21 +224,28 @@ impl PreparedDecryptor {
             ResolvedPlatform::Windows => self.decrypt_profile_gcm(encrypted),
             ResolvedPlatform::Linux if version == b"v10" => decrypt_cbc(
                 encrypted,
-                self.linux_v10_key.as_deref().expect("Linux v10 key"),
+                self.linux_v10_key
+                    .as_ref()
+                    .expect("Linux v10 key")
+                    .as_slice(),
                 "linux_v10_basic_store_aes128_cbc",
             ),
             ResolvedPlatform::Linux => decrypt_cbc(
                 encrypted,
-                self.safe_storage_key.as_deref().ok_or_else(|| {
-                    self.safe_storage_failure
-                        .unwrap_or(DecryptFailure::SecretRequired)
-                })?,
+                self.safe_storage_key
+                    .as_ref()
+                    .map(|key| key.as_slice())
+                    .ok_or_else(|| {
+                        self.safe_storage_failure
+                            .unwrap_or(DecryptFailure::SecretRequired)
+                    })?,
                 "linux_v11_keyring_secret_aes128_cbc",
             ),
             ResolvedPlatform::Macos => decrypt_cbc(
                 encrypted,
                 self.safe_storage_key
-                    .as_deref()
+                    .as_ref()
+                    .map(|key| key.as_slice())
                     .ok_or(DecryptFailure::SecretRequired)?,
                 "macos_safe_storage_aes128_cbc",
             ),
@@ -264,29 +269,23 @@ impl PreparedDecryptor {
     }
 
     fn decrypt_profile_gcm(&self, encrypted: &[u8]) -> Result<DecryptedValue, DecryptFailure> {
-        if self.master_key.is_none() {
+        let Some(cipher) = self.master_cipher.as_ref() else {
             return Err(self
                 .master_key_failure
                 .unwrap_or(DecryptFailure::SecretRequired));
-        }
-        decrypt_gcm(
-            encrypted,
-            self.master_key.as_ref().map(|key| key.as_slice()),
-            self.master_key_method,
-        )
+        };
+        decrypt_gcm(encrypted, cipher, self.master_key_method)
     }
 }
 
 fn decrypt_gcm(
     encrypted: &[u8],
-    key: Option<&[u8]>,
+    cipher: &Aes256Gcm,
     method: &'static str,
 ) -> Result<DecryptedValue, DecryptFailure> {
-    let key = key.ok_or(DecryptFailure::SecretRequired)?;
-    if key.len() != 32 || encrypted.len() < 3 + 12 + 16 {
+    if encrypted.len() < 3 + 12 + 16 {
         return Err(DecryptFailure::InvalidCiphertext);
     }
-    let cipher = Aes256Gcm::new_from_slice(key).map_err(|_| DecryptFailure::InvalidCiphertext)?;
     let plaintext = cipher
         .decrypt(Nonce::from_slice(&encrypted[3..15]), &encrypted[15..])
         .map_err(|_| DecryptFailure::AuthenticationFailed)?;
@@ -317,9 +316,9 @@ fn decrypt_cbc(
     })
 }
 
-fn derive_key(password: &[u8], iterations: u32) -> [u8; 16] {
-    let mut key = [0_u8; 16];
-    pbkdf2_hmac::<Sha1>(password, SALT, iterations, &mut key);
+fn derive_key(password: &[u8], iterations: u32) -> Zeroizing<[u8; 16]> {
+    let mut key = Zeroizing::new([0_u8; 16]);
+    pbkdf2_hmac::<Sha1>(password, SALT, iterations, &mut *key);
     key
 }
 

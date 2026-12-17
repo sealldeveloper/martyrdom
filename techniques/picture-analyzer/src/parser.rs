@@ -11,7 +11,7 @@ use serde_json::{Map, Number, Value};
 
 use crate::{
     exif_metadata,
-    format::{ImageFormat, inspect},
+    format::{self, ImageFormat, inspect},
     iptc,
     metadata::MetadataResult,
     model::{
@@ -305,38 +305,99 @@ fn read_bounded(
     cancelled: &AtomicBool,
     sink: &mut dyn ArtifactSink,
 ) -> Result<Vec<u8>, PluginError> {
-    let capacity = usize::try_from(size).map_err(|_| PluginError::InputTooLarge {
-        actual: size,
-        limit: config.max_input_bytes,
-    })?;
-    let mut output = Vec::with_capacity(capacity);
+    const HEADER_PROBE_LEN: usize = 64;
+    const READ_CHUNK: usize = 256 * 1024;
+
     let mut file = File::open(&input.staged_path)?;
-    let mut buffer = vec![0u8; 256 * 1024];
-    let mut next_progress = config.progress_interval_bytes;
-    loop {
+    let mut header = [0u8; HEADER_PROBE_LEN];
+    let mut header_len = 0usize;
+    let mut eof_reached = false;
+    while header_len < header.len() {
         check_cancelled(cancelled)?;
-        let count = match file.read(&mut buffer) {
-            Ok(0) => break,
-            Ok(count) => count,
+        match file.read(&mut header[header_len..]) {
+            Ok(0) => {
+                eof_reached = true;
+                break;
+            }
+            Ok(count) => header_len += count,
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
             Err(error) => return Err(PluginError::Io(error)),
-        };
-        output.extend_from_slice(&buffer[..count]);
-        if output.len() as u64 > config.max_input_bytes {
-            return Err(PluginError::InputTooLarge {
-                actual: output.len() as u64,
-                limit: config.max_input_bytes,
-            });
-        }
-        if output.len() >= next_progress {
-            sink.progress(
-                output.len() as u64,
-                Some(size),
-                "Reading bounded image input",
-            )?;
-            next_progress = next_progress.saturating_add(config.progress_interval_bytes);
         }
     }
+    if header_len as u64 > config.max_input_bytes {
+        return Err(PluginError::InputTooLarge {
+            actual: header_len as u64,
+            limit: config.max_input_bytes,
+        });
+    }
+    let needs_more_ftyp = !eof_reached
+        && header_len == HEADER_PROBE_LEN
+        && &header[4..8] == b"ftyp"
+        && u32::from_be_bytes([header[0], header[1], header[2], header[3]]) > header_len as u32;
+    if !needs_more_ftyp && format::detect(&header[..header_len]).is_none() {
+        return Err(PluginError::UnsupportedInput(
+            "file signature is not a supported image container".into(),
+        ));
+    }
+
+    let capacity = usize::try_from(size)
+        .map_err(|_| PluginError::InputTooLarge {
+            actual: size,
+            limit: config.max_input_bytes,
+        })?
+        .max(header_len);
+    let mut output = vec![0u8; capacity];
+    output[..header_len].copy_from_slice(&header[..header_len]);
+    let mut pos = header_len;
+    let mut next_progress = config.progress_interval_bytes;
+    if pos >= next_progress {
+        sink.progress(pos as u64, Some(size), "Reading bounded image input")?;
+        next_progress = next_progress.saturating_add(config.progress_interval_bytes);
+    }
+
+    if !eof_reached {
+        loop {
+            check_cancelled(cancelled)?;
+            if pos == output.len() {
+                if pos as u64 >= config.max_input_bytes {
+                    let mut probe = [0u8; 1];
+                    match file.read(&mut probe) {
+                        Ok(0) => break,
+                        Ok(_) => {
+                            return Err(PluginError::InputTooLarge {
+                                actual: (pos as u64).saturating_add(1),
+                                limit: config.max_input_bytes,
+                            });
+                        }
+                        Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                        Err(error) => return Err(PluginError::Io(error)),
+                    }
+                }
+                let max_remaining = (config.max_input_bytes - pos as u64) as usize;
+                let extra = READ_CHUNK.min(max_remaining);
+                output.resize(pos + extra, 0);
+            }
+            let end = (pos + READ_CHUNK).min(output.len());
+            let count = match file.read(&mut output[pos..end]) {
+                Ok(0) => break,
+                Ok(count) => count,
+                Err(error) if error.kind() == ErrorKind::Interrupted => continue,
+                Err(error) => return Err(PluginError::Io(error)),
+            };
+            pos += count;
+            if pos as u64 > config.max_input_bytes {
+                return Err(PluginError::InputTooLarge {
+                    actual: pos as u64,
+                    limit: config.max_input_bytes,
+                });
+            }
+            if pos >= next_progress {
+                sink.progress(pos as u64, Some(size), "Reading bounded image input")?;
+                next_progress = next_progress.saturating_add(config.progress_interval_bytes);
+            }
+        }
+    }
+    output.truncate(pos);
     Ok(output)
 }
 

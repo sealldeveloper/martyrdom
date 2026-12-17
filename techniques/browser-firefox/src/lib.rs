@@ -220,6 +220,17 @@ fn parse_history(
             column_expr(&places, "p", "guid"),
             column_expr(&places, "p", "last_visit_date"),
         );
+        let provenance_columns = selected_columns(&[
+            (&visits, "visit_date"),
+            (&visits, "visit_type"),
+            (&visits, "from_visit"),
+            (&visits, "session"),
+            (&visits, "source"),
+            (&places, "url"),
+            (&places, "title"),
+            (&places, "guid"),
+            (&places, "last_visit_date"),
+        ]);
         let mut statement = connection.prepare(&sql)?;
         let mut rows = statement.query([])?;
         let mut completed = 0_u64;
@@ -288,17 +299,7 @@ fn parse_history(
                     table: "moz_historyvisits+moz_places".into(),
                     rowid: json!(visit_id),
                     schema_version,
-                    columns: selected_columns(&[
-                        (&visits, "visit_date"),
-                        (&visits, "visit_type"),
-                        (&visits, "from_visit"),
-                        (&visits, "session"),
-                        (&visits, "source"),
-                        (&places, "url"),
-                        (&places, "title"),
-                        (&places, "guid"),
-                        (&places, "last_visit_date"),
-                    ]),
+                    columns: provenance_columns.clone(),
                 },
                 sensitivity: "private".into(),
             });
@@ -319,6 +320,12 @@ fn parse_history(
             column_expr(&places, "moz_places", "title"),
             column_expr(&places, "moz_places", "guid")
         );
+        let provenance_columns = selected_columns(&[
+            (&places, "url"),
+            (&places, "title"),
+            (&places, "last_visit_date"),
+            (&places, "guid"),
+        ]);
         let mut statement = connection.prepare(&sql)?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
@@ -362,12 +369,7 @@ fn parse_history(
                     table: "moz_places".into(),
                     rowid: json!(place_id),
                     schema_version,
-                    columns: selected_columns(&[
-                        (&places, "url"),
-                        (&places, "title"),
-                        (&places, "last_visit_date"),
-                        (&places, "guid"),
-                    ]),
+                    columns: provenance_columns.clone(),
                 },
                 sensitivity: "private".into(),
             });
@@ -426,6 +428,16 @@ fn parse_bookmarks(
         )
         .unwrap_or_default()
         .max(0) as u64;
+    let provenance_columns = selected_columns(&[
+        (&bookmarks, "title"),
+        (&bookmarks, "parent"),
+        (&bookmarks, "position"),
+        (&bookmarks, "dateAdded"),
+        (&bookmarks, "lastModified"),
+        (&bookmarks, "guid"),
+        (&bookmarks, "fk"),
+        (&places, "url"),
+    ]);
     let mut statement = connection.prepare(&sql)?;
     let mut rows = statement.query([])?;
     let mut completed = 0_u64;
@@ -487,16 +499,7 @@ fn parse_bookmarks(
                 },
                 rowid: json!(id),
                 schema_version,
-                columns: selected_columns(&[
-                    (&bookmarks, "title"),
-                    (&bookmarks, "parent"),
-                    (&bookmarks, "position"),
-                    (&bookmarks, "dateAdded"),
-                    (&bookmarks, "lastModified"),
-                    (&bookmarks, "guid"),
-                    (&bookmarks, "fk"),
-                    (&places, "url"),
-                ]),
+                columns: provenance_columns.clone(),
             },
             sensitivity: "private".into(),
         });
@@ -549,6 +552,13 @@ fn parse_downloads(
         column_expr(&annos, "a", "dateAdded"),
         column_expr(&annos, "a", "lastModified"),
     );
+    let provenance_columns = selected_columns(&[
+        (&annos, "content"),
+        (&annos, "dateAdded"),
+        (&annos, "lastModified"),
+        (&attrs, "name"),
+        (&places, "url"),
+    ]);
     let mut statement = connection.prepare(&sql)?;
     let mut rows = statement.query([])?;
     let mut completed = 0_u64;
@@ -626,13 +636,7 @@ fn parse_downloads(
                 table: "moz_annos+moz_anno_attributes+moz_places".into(),
                 rowid: json!(annotation_id),
                 schema_version,
-                columns: selected_columns(&[
-                    (&annos, "content"),
-                    (&annos, "dateAdded"),
-                    (&annos, "lastModified"),
-                    (&attrs, "name"),
-                    (&places, "url"),
-                ]),
+                columns: provenance_columns.clone(),
             },
             sensitivity: "private".into(),
         });
@@ -707,6 +711,23 @@ fn parse_modern_favicons(
         column_expr(&mappings, "m", "expire_ms"),
         data_size_expr(&icons, "i"),
     );
+    let provenance_columns = qualified_selected_columns(&[
+        (&icons, "moz_icons", "id"),
+        (&icons, "moz_icons", "icon_url"),
+        (&icons, "moz_icons", "fixed_icon_url_hash"),
+        (&icons, "moz_icons", "width"),
+        (&icons, "moz_icons", "height"),
+        (&icons, "moz_icons", "root"),
+        (&icons, "moz_icons", "color"),
+        (&icons, "moz_icons", "expire_ms"),
+        (&icons, "moz_icons", "flags"),
+        (&icons, "moz_icons", "data"),
+        (&mappings, "moz_icons_to_pages", "page_id"),
+        (&mappings, "moz_icons_to_pages", "icon_id"),
+        (&mappings, "moz_icons_to_pages", "expire_ms"),
+        (&pages, "moz_pages_w_icons", "id"),
+        (&pages, "moz_pages_w_icons", "page_url"),
+    ]);
     let mut statement = connection.prepare(&sql)?;
     let mut rows = statement.query([])?;
     let mut completed = 0_u64;
@@ -798,23 +819,7 @@ fn parse_modern_favicons(
                     .map(|page_id| json!({"page_id":page_id,"icon_id":icon_id}))
                     .unwrap_or_else(|| json!(icon_id)),
                 schema_version,
-                columns: qualified_selected_columns(&[
-                    (&icons, "moz_icons", "id"),
-                    (&icons, "moz_icons", "icon_url"),
-                    (&icons, "moz_icons", "fixed_icon_url_hash"),
-                    (&icons, "moz_icons", "width"),
-                    (&icons, "moz_icons", "height"),
-                    (&icons, "moz_icons", "root"),
-                    (&icons, "moz_icons", "color"),
-                    (&icons, "moz_icons", "expire_ms"),
-                    (&icons, "moz_icons", "flags"),
-                    (&icons, "moz_icons", "data"),
-                    (&mappings, "moz_icons_to_pages", "page_id"),
-                    (&mappings, "moz_icons_to_pages", "icon_id"),
-                    (&mappings, "moz_icons_to_pages", "expire_ms"),
-                    (&pages, "moz_pages_w_icons", "id"),
-                    (&pages, "moz_pages_w_icons", "page_url"),
-                ]),
+                columns: provenance_columns.clone(),
             },
             sensitivity: "private".into(),
         });
@@ -850,6 +855,18 @@ fn parse_standalone_modern_favicons(
         column_expr(icons, "i", "expire_ms"),
         data_size_expr(icons, "i"),
     );
+    let provenance_columns = qualified_selected_columns(&[
+        (icons, "moz_icons", "id"),
+        (icons, "moz_icons", "icon_url"),
+        (icons, "moz_icons", "fixed_icon_url_hash"),
+        (icons, "moz_icons", "width"),
+        (icons, "moz_icons", "height"),
+        (icons, "moz_icons", "root"),
+        (icons, "moz_icons", "color"),
+        (icons, "moz_icons", "expire_ms"),
+        (icons, "moz_icons", "flags"),
+        (icons, "moz_icons", "data"),
+    ]);
     let mut statement = connection.prepare(&sql)?;
     let mut rows = statement.query([])?;
     let mut completed = 0_u64;
@@ -910,18 +927,7 @@ fn parse_standalone_modern_favicons(
                 table: "moz_icons".into(),
                 rowid: json!(icon_id),
                 schema_version,
-                columns: qualified_selected_columns(&[
-                    (icons, "moz_icons", "id"),
-                    (icons, "moz_icons", "icon_url"),
-                    (icons, "moz_icons", "fixed_icon_url_hash"),
-                    (icons, "moz_icons", "width"),
-                    (icons, "moz_icons", "height"),
-                    (icons, "moz_icons", "root"),
-                    (icons, "moz_icons", "color"),
-                    (icons, "moz_icons", "expire_ms"),
-                    (icons, "moz_icons", "flags"),
-                    (icons, "moz_icons", "data"),
-                ]),
+                columns: provenance_columns.clone(),
             },
             sensitivity: "private".into(),
         });
@@ -1003,6 +1009,18 @@ fn parse_legacy_favicons(
         )
         .unwrap_or_default()
         .max(0) as u64;
+    let provenance_columns = qualified_selected_columns(&[
+        (&favicons, "moz_favicons", "id"),
+        (&favicons, "moz_favicons", "url"),
+        (&favicons, "moz_favicons", "mime_type"),
+        (&favicons, "moz_favicons", "expiration"),
+        (&favicons, "moz_favicons", "guid"),
+        (&favicons, "moz_favicons", "width"),
+        (&favicons, "moz_favicons", "data"),
+        (&places, "moz_places", "id"),
+        (&places, "moz_places", "url"),
+        (&places, "moz_places", "favicon_id"),
+    ]);
     let mut statement = connection.prepare(&sql)?;
     let mut rows = statement.query([])?;
     let mut completed = 0_u64;
@@ -1067,18 +1085,7 @@ fn parse_legacy_favicons(
                     .map(|place_id| json!({"place_id":place_id,"favicon_id":favicon_id}))
                     .unwrap_or_else(|| json!(favicon_id)),
                 schema_version,
-                columns: qualified_selected_columns(&[
-                    (&favicons, "moz_favicons", "id"),
-                    (&favicons, "moz_favicons", "url"),
-                    (&favicons, "moz_favicons", "mime_type"),
-                    (&favicons, "moz_favicons", "expiration"),
-                    (&favicons, "moz_favicons", "guid"),
-                    (&favicons, "moz_favicons", "width"),
-                    (&favicons, "moz_favicons", "data"),
-                    (&places, "moz_places", "id"),
-                    (&places, "moz_places", "url"),
-                    (&places, "moz_places", "favicon_id"),
-                ]),
+                columns: provenance_columns.clone(),
             },
             sensitivity: "private".into(),
         });

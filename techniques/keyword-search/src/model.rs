@@ -171,17 +171,35 @@ pub fn basename(input: &InputMessage) -> String {
 }
 
 pub fn bounded_text(value: &str, max_bytes: usize) -> String {
+    bounded_text_with_truncation(value, max_bytes).0
+}
+
+pub(crate) fn bounded_text_with_truncation(value: &str, max_bytes: usize) -> (String, bool) {
+    let has_control = if value.is_ascii() {
+        value
+            .bytes()
+            .any(|b| b.is_ascii_control() && !matches!(b, b'\t' | b'\n' | b'\r'))
+    } else {
+        value
+            .chars()
+            .any(|c| c.is_control() && !matches!(c, '\t' | '\n' | '\r'))
+    };
+    if !has_control && value.len() <= max_bytes {
+        return (value.to_owned(), false);
+    }
     let mut output = String::with_capacity(value.len().min(max_bytes));
+    let mut truncated = false;
     for character in value.chars() {
         let character = if character.is_control() && !matches!(character, '\t' | '\n' | '\r') {
-            '�'
+            char::REPLACEMENT_CHARACTER
         } else {
             character
         };
         if output.len() + character.len_utf8() > max_bytes {
+            truncated = true;
             break;
         }
         output.push(character);
     }
-    output
+    (output, truncated)
 }

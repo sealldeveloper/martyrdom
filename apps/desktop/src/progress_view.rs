@@ -7,7 +7,9 @@ use martyrdom_api::{
     native::NativeProgress,
 };
 use std::{
-    collections::HashMap,
+    borrow::Cow,
+    collections::{HashMap, HashSet},
+    hash::{Hash, Hasher},
     time::{Duration, Instant},
 };
 
@@ -102,6 +104,37 @@ impl Snapshot {
     }
 }
 
+struct CachedCoverage {
+    case: String,
+    source_id: String,
+    sources_ptr: usize,
+    sources_len: usize,
+    techniques_ptr: usize,
+    techniques_len: usize,
+    latest_ptr: usize,
+    latest_len: usize,
+    latest_fp: u64,
+    caption: Option<String>,
+}
+
+struct CachedDock {
+    case: String,
+    source: Option<String>,
+    jobs_ptr: usize,
+    jobs_len: usize,
+    jobs_fp: u64,
+    sources_ptr: usize,
+    sources_len: usize,
+    sources_fp: u64,
+    with_details: bool,
+    current_idx: Option<usize>,
+    active: usize,
+    parent_count: usize,
+    sorted_parents: Vec<usize>,
+    parent_has_children: Vec<bool>,
+    visible_children: Vec<Vec<usize>>,
+}
+
 #[derive(Default)]
 pub(super) struct ProgressView {
     pub(super) open: bool,
@@ -114,6 +147,201 @@ pub(super) struct ProgressView {
     history: bool,
     jobs_tab: bool,
     page: usize,
+    dock_cache: Option<CachedDock>,
+    coverage_cache: Option<CachedCoverage>,
+}
+
+fn jobs_dock_fingerprint(case: &str, jobs: &[JobRecord]) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    jobs.len().hash(&mut h);
+    for (idx, j) in jobs.iter().enumerate() {
+        if j.case_id == case {
+            idx.hash(&mut h);
+            j.id.hash(&mut h);
+            j.data_source_id.hash(&mut h);
+            j.parent_job_id.hash(&mut h);
+            j.status.hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+fn sources_dock_fingerprint(case: &str, sources: &[DataSourceRecord]) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    sources.len().hash(&mut h);
+    for (idx, s) in sources.iter().enumerate() {
+        if s.case_id == case {
+            idx.hash(&mut h);
+            s.id.hash(&mut h);
+            s.kind.hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+fn latest_coverage_fingerprint(case: &str, source_id: &str, latest: &[JobRecord]) -> u64 {
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    latest.len().hash(&mut h);
+    for j in latest {
+        if j.case_id == case && j.data_source_id == source_id && j.parent_job_id.is_some() {
+            j.technique_id.hash(&mut h);
+            j.technique_version.hash(&mut h);
+            j.status.hash(&mut h);
+        }
+    }
+    h.finish()
+}
+
+fn job_priority(j: &JobRecord) -> u8 {
+    match j.status.as_str() {
+        "running" => 0,
+        "queued" => 1,
+        _ => 2,
+    }
+}
+
+fn child_priority(j: &JobRecord) -> u8 {
+    match j.status.as_str() {
+        "running" => 0,
+        "failed" => 1,
+        "queued" => 2,
+        _ => 3,
+    }
+}
+
+fn build_dock_cache(
+    case: &str,
+    source: Option<&str>,
+    sources: &[DataSourceRecord],
+    jobs: &[JobRecord],
+    jobs_fp: u64,
+    sources_fp: u64,
+    with_details: bool,
+) -> CachedDock {
+    let source_ids = (source.is_none() && sources.len() >= 64 && jobs.len() >= 64).then(|| {
+        sources
+            .iter()
+            .filter(|s| s.case_id == case)
+            .map(|s| s.id.as_str())
+            .collect::<HashSet<_>>()
+    });
+    let selected_present = std::cell::OnceCell::new();
+    let in_case = |id: &str| sources.iter().any(|s| s.case_id == case && s.id == id);
+
+    let mut active = 0usize;
+    let mut parent_count = 0usize;
+    let mut current_idx = None;
+    let mut current_prio = u8::MAX;
+    let mut sorted_parents = Vec::new();
+
+    for (idx, j) in jobs.iter().enumerate() {
+        if j.case_id != case || j.parent_job_id.is_some() {
+            continue;
+        }
+        let allowed = match source {
+            Some(id) => id == j.data_source_id && *selected_present.get_or_init(|| in_case(id)),
+            None => source_ids.as_ref().map_or_else(
+                || in_case(&j.data_source_id),
+                |ids| ids.contains(j.data_source_id.as_str()),
+            ),
+        };
+        if !allowed {
+            continue;
+        }
+        parent_count += 1;
+        let prio = job_priority(j);
+        if prio < 2 {
+            active += 1;
+        }
+        if prio < current_prio {
+            current_prio = prio;
+            current_idx = Some(idx);
+        }
+        if with_details {
+            sorted_parents.push(idx);
+        }
+    }
+
+    let mut parent_has_children = Vec::new();
+    let mut visible_children = Vec::new();
+    if with_details && !sorted_parents.is_empty() {
+        sorted_parents.sort_by_key(|&idx| job_priority(&jobs[idx]));
+        let visible = active.max(1).min(sorted_parents.len());
+        let mut by_parent: HashMap<(&str, &str), Vec<usize>> =
+            HashMap::with_capacity(sorted_parents.len());
+        for &p_idx in &sorted_parents[..visible] {
+            let p = &jobs[p_idx];
+            by_parent
+                .entry((p.data_source_id.as_str(), p.id.as_str()))
+                .or_default();
+        }
+        let mut has_child_keys: HashSet<(&str, &str)> = HashSet::new();
+        for (idx, j) in jobs.iter().enumerate() {
+            if j.case_id == case
+                && let Some(parent_id) = j.parent_job_id.as_deref()
+            {
+                let key = (j.data_source_id.as_str(), parent_id);
+                has_child_keys.insert(key);
+                if let Some(list) = by_parent.get_mut(&key) {
+                    list.push(idx);
+                }
+            }
+        }
+        for list in by_parent.values_mut() {
+            list.sort_by_key(|&idx| child_priority(&jobs[idx]));
+        }
+        parent_has_children = sorted_parents
+            .iter()
+            .map(|&p_idx| {
+                let p = &jobs[p_idx];
+                has_child_keys.contains(&(p.data_source_id.as_str(), p.id.as_str()))
+            })
+            .collect();
+        visible_children = sorted_parents[..visible]
+            .iter()
+            .map(|&p_idx| {
+                let p = &jobs[p_idx];
+                by_parent
+                    .get(&(p.data_source_id.as_str(), p.id.as_str()))
+                    .cloned()
+                    .unwrap_or_default()
+            })
+            .collect();
+    }
+
+    CachedDock {
+        case: case.to_owned(),
+        source: source.map(str::to_owned),
+        jobs_ptr: jobs.as_ptr() as usize,
+        jobs_len: jobs.len(),
+        jobs_fp,
+        sources_ptr: sources.as_ptr() as usize,
+        sources_len: sources.len(),
+        sources_fp,
+        with_details,
+        current_idx,
+        active,
+        parent_count,
+        sorted_parents,
+        parent_has_children,
+        visible_children,
+    }
+}
+
+fn build_technique_map<'a>(techniques: &'a [TechniqueSummary]) -> HashMap<&'a str, &'a str> {
+    let mut map = HashMap::with_capacity(techniques.len());
+    for t in techniques {
+        map.entry(t.id.as_str()).or_insert(t.name.as_str());
+    }
+    map
+}
+
+fn build_source_map<'a>(sources: &'a [DataSourceRecord]) -> HashMap<&'a str, &'a str> {
+    let mut map = HashMap::with_capacity(sources.len());
+    for s in sources {
+        map.entry(s.id.as_str()).or_insert(s.name.as_str());
+    }
+    map
 }
 
 fn progress_counts(processed: u64, total: Option<u64>) -> (f32, String) {
@@ -182,6 +410,52 @@ impl ProgressView {
         }
     }
 
+    fn cached_coverage_caption(
+        &mut self,
+        case: &str,
+        source_id: &str,
+        sources: &[DataSourceRecord],
+        techniques: &[TechniqueSummary],
+        latest: &[JobRecord],
+    ) -> Option<&str> {
+        let latest_fp = latest_coverage_fingerprint(case, source_id, latest);
+        let hit = self.coverage_cache.as_ref().is_some_and(|c| {
+            c.case == case
+                && c.source_id == source_id
+                && c.sources_ptr == sources.as_ptr() as usize
+                && c.sources_len == sources.len()
+                && c.techniques_ptr == techniques.as_ptr() as usize
+                && c.techniques_len == techniques.len()
+                && c.latest_ptr == latest.as_ptr() as usize
+                && c.latest_len == latest.len()
+                && c.latest_fp == latest_fp
+        });
+        if !hit {
+            let caption = sources
+                .iter()
+                .find(|s| s.case_id == case && s.id == source_id)
+                .and_then(|s| {
+                    let coverage = super::coverage::SourceCoverage::new(s, techniques, latest);
+                    (coverage.total > 0).then(|| coverage.caption())
+                });
+            self.coverage_cache = Some(CachedCoverage {
+                case: case.to_owned(),
+                source_id: source_id.to_owned(),
+                sources_ptr: sources.as_ptr() as usize,
+                sources_len: sources.len(),
+                techniques_ptr: techniques.as_ptr() as usize,
+                techniques_len: techniques.len(),
+                latest_ptr: latest.as_ptr() as usize,
+                latest_len: latest.len(),
+                latest_fp,
+                caption,
+            });
+        }
+        self.coverage_cache
+            .as_ref()
+            .and_then(|c| c.caption.as_deref())
+    }
+
     pub(super) fn dock(
         &mut self,
         ui: &mut egui::Ui,
@@ -194,57 +468,33 @@ impl ProgressView {
         enabled: bool,
         can_retry: bool,
     ) -> (Option<Request>, Option<super::Command>) {
-        // For large unfiltered histories, avoid scanning the entire catalog
-        // for every parent. Keep the index local to this frame and case.
-        let source_ids = (source.is_none() && sources.len() >= 64 && jobs.len() >= 64).then(|| {
-            sources
-                .iter()
-                .filter(|s| s.case_id == case)
-                .map(|s| s.id.as_str())
-                .collect::<std::collections::HashSet<_>>()
+        let jobs_fp = jobs_dock_fingerprint(case, jobs);
+        let sources_fp = sources_dock_fingerprint(case, sources);
+        let need_rebuild = self.dock_cache.as_ref().is_none_or(|c| {
+            c.case != case
+                || c.source.as_deref() != source
+                || c.jobs_ptr != jobs.as_ptr() as usize
+                || c.jobs_len != jobs.len()
+                || c.jobs_fp != jobs_fp
+                || c.sources_ptr != sources.as_ptr() as usize
+                || c.sources_len != sources.len()
+                || c.sources_fp != sources_fp
+                || (self.open && !c.with_details)
         });
-        // For a single source every matching parent needs the same catalog check.
-        // Keep it lazy and frame-local so a missing or removed source stays hidden.
-        let selected_present = std::cell::OnceCell::new();
-        let in_case = |id: &str| sources.iter().any(|s| s.case_id == case && s.id == id);
-        let parents = jobs.iter().filter(|j| {
-            j.case_id == case
-                && j.parent_job_id.is_none()
-                && match source {
-                    Some(id) => {
-                        id == j.data_source_id && *selected_present.get_or_init(|| in_case(id))
-                    }
-                    None => source_ids.as_ref().map_or_else(
-                        || in_case(&j.data_source_id),
-                        |ids| ids.contains(j.data_source_id.as_str()),
-                    ),
-                }
-        });
-        let priority = |j: &&JobRecord| match j.status.as_str() {
-            "running" => 0,
-            "queued" => 1,
-            _ => 2,
+        if need_rebuild {
+            self.dock_cache = Some(build_dock_cache(
+                case, source, sources, jobs, jobs_fp, sources_fp, self.open,
+            ));
+        }
+        let (current_idx, active, parent_count) = {
+            let cache = self.dock_cache.as_ref().expect("dock cache populated");
+            (cache.current_idx, cache.active, cache.parent_count)
         };
-        // The collapsed dock needs only the first job in stable priority order.
-        let mut active = 0usize;
-        let mut parent_count = 0usize;
-        let mut details_jobs = Vec::new();
-        let collecting_history = self.open && self.history;
-        let Some(current) = parents
-            .clone()
-            .inspect(|job| {
-                parent_count += 1;
-                let live = matches!(job.status.as_str(), "running" | "queued");
-                active += usize::from(live);
-                if collecting_history || (self.open && live) {
-                    details_jobs.push(*job);
-                }
-            })
-            .min_by_key(priority)
-        else {
+        let Some(current_idx) = current_idx else {
             self.clear();
             return (None, None);
         };
+        let current = &jobs[current_idx];
         let mut action = None;
         let mut request = None;
         egui::Panel::bottom("analysis-summary")
@@ -282,7 +532,9 @@ impl ProgressView {
                     if ui.available_width() > 570. {
                         let name = source_label(sources, &current.data_source_id);
                         ui.add_sized([190., 20.], egui::Label::new(single_line(name)).truncate())
-                            .on_hover_text(name);
+                            .on_hover_ui(|ui| {
+                                ui.label(name);
+                            });
                     }
                     let total = current.total.filter(|&n| n > 0);
                     let (fraction, text) = progress_counts(current.processed, total);
@@ -317,13 +569,17 @@ impl ProgressView {
                         };
                         meter
                             .interact(egui::Sense::click())
-                            .on_hover_text(message)
+                            .on_hover_ui(|ui| {
+                                ui.label(message);
+                            })
                             .clicked()
                     } else {
                         false
                     };
                     ui.add(egui::Label::new(egui::RichText::new(&text).size(12.)).truncate())
-                        .on_hover_text(text);
+                        .on_hover_ui(|ui| {
+                            ui.label(&text);
+                        });
                     if toggled {
                         if self.open {
                             self.clear();
@@ -334,59 +590,60 @@ impl ProgressView {
                 });
             });
         if self.open {
+            if self.dock_cache.as_ref().is_none_or(|c| !c.with_details) {
+                self.dock_cache = Some(build_dock_cache(
+                    case, source, sources, jobs, jobs_fp, sources_fp, true,
+                ));
+            }
+            let dock_cache = self
+                .dock_cache
+                .take()
+                .expect("dock cache populated for details");
             let mut details = |ui: &mut egui::Ui| {
-                let visible = active.max(1);
-                let previous = parent_count - visible;
+                let visible = active.max(1).min(dock_cache.sorted_parents.len());
+                let previous = parent_count.saturating_sub(visible);
                 ui.spacing_mut().item_spacing.y = 3.;
                 let header = ui.horizontal(|ui| {
                     ui.selectable_value(&mut self.history, false, "Current");
-                    let label = if previous == 0 {
-                        "History".to_owned()
+                    let label: Cow<'_, str> = if previous == 0 {
+                        Cow::Borrowed("History")
                     } else {
-                        format!("History ({previous})")
+                        Cow::Owned(format!("History ({previous})"))
                     };
-                    ui.selectable_value(&mut self.history, true, label)
+                    ui.selectable_value(&mut self.history, true, label.as_ref())
                         .on_hover_text(
                             "Previous attempts and all recorded jobs and technique runs",
                         );
                     if !self.history
                         && visible == 1
                         && let Some(latest) = latest
-                        && let Some(s) = sources
-                            .iter()
-                            .find(|s| s.case_id == case && s.id == current.data_source_id)
+                        && let Some(caption) = self.cached_coverage_caption(
+                            case,
+                            &current.data_source_id,
+                            sources,
+                            techniques,
+                            latest,
+                        )
                     {
-                        let coverage = super::coverage::SourceCoverage::new(s, techniques, latest);
-                        if coverage.total > 0 {
-                            ui.separator();
-                            let caption = coverage.caption();
-                            ui.add(egui::Label::new(&caption).truncate())
-                                .on_hover_text(&caption);
-                        }
+                        ui.separator();
+                        ui.add(egui::Label::new(caption).truncate())
+                            .on_hover_ui(|ui| {
+                                ui.label(caption);
+                            });
                     }
                     // Only Current needs the child scan, including on a tab change.
                     let single = !self.history && visible == 1;
-                    let standalone = single && !has_children(jobs, case, current);
+                    let standalone = single && !dock_cache.parent_has_children[0];
                     if single && !standalone {
                         ui.separator();
                         ui.add(egui::Label::new(single_line(&current.message)).truncate())
-                            .on_hover_text(&current.message);
+                            .on_hover_ui(|ui| {
+                                ui.label(&current.message);
+                            });
                     }
                     standalone
                 });
                 let standalone = header.inner;
-                // Resolve after tab clicks. The common single-current view needs
-                // neither a second scan nor a sort of completed attempts.
-                let parents = if !self.history && visible == 1 {
-                    std::slice::from_ref(&current)
-                } else {
-                    if (self.history && !collecting_history) || details_jobs.is_empty() {
-                        details_jobs.clear();
-                        details_jobs.extend(parents.clone());
-                    }
-                    details_jobs.sort_by_key(priority);
-                    details_jobs.as_slice()
-                };
                 ui.separator();
                 egui::ScrollArea::vertical()
                     .id_salt((
@@ -399,25 +656,43 @@ impl ProgressView {
                     .min_scrolled_height(36.)
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        // Build only for long histories, after the tab click is applied.
-                        let children =
-                            (self.history && previous >= 128).then(|| child_keys(jobs, case));
+                        let visible_children_count: usize = if self.history {
+                            0
+                        } else {
+                            dock_cache.visible_children.iter().map(Vec::len).sum()
+                        };
+                        let total_rows = if self.history {
+                            dock_cache.sorted_parents.len().saturating_sub(visible)
+                        } else {
+                            visible + visible_children_count
+                        };
+                        let src_map = (total_rows > 8).then(|| build_source_map(sources));
+                        let tech_map =
+                            (visible_children_count > 8).then(|| build_technique_map(techniques));
                         let mut attempt = |ui: &mut egui::Ui, job: &JobRecord, analysis: bool| {
                             let show_details = standalone;
                             let error_id = ui.scope_id().with(("attempt-error", &job.id));
                             let mut expanded =
                                 ui.data(|d| d.get_temp::<bool>(error_id).unwrap_or(false));
                             ui.horizontal_wrapped(|ui| {
-                                let name = source_label(sources, &job.data_source_id);
+                                let name = source_label_indexed(
+                                    sources,
+                                    src_map.as_ref(),
+                                    &job.data_source_id,
+                                );
                                 let width = (ui.available_width() * 0.36).min(320.);
                                 let label = egui::Label::new(
                                     egui::RichText::new(single_line(name)).strong(),
                                 )
                                 .truncate();
                                 if show_details {
-                                    ui.add(label).on_hover_text(name);
+                                    ui.add(label).on_hover_ui(|ui| {
+                                        ui.label(name);
+                                    });
                                 } else {
-                                    ui.add_sized([width, 20.], label).on_hover_text(name);
+                                    ui.add_sized([width, 20.], label).on_hover_ui(|ui| {
+                                        ui.label(name);
+                                    });
                                 }
                                 if self.history || visible > 1 || show_details {
                                     ui.label(&job.status);
@@ -470,7 +745,9 @@ impl ProgressView {
                                         let text = egui::RichText::new(first)
                                             .color(ui.visuals().error_fg_color);
                                         ui.add(egui::Label::new(text).truncate())
-                                            .on_hover_text(err);
+                                            .on_hover_ui(|ui| {
+                                                ui.label(err);
+                                            });
                                     }
                                 } else if self.history || visible > 1 {
                                     let short = single_line(&job.message);
@@ -478,7 +755,9 @@ impl ProgressView {
                                         egui::Label::new(egui::RichText::new(short).small())
                                             .truncate(),
                                     )
-                                    .on_hover_text(&job.message);
+                                    .on_hover_ui(|ui| {
+                                        ui.label(&job.message);
+                                    });
                                 }
                             });
                             if show_details {
@@ -497,63 +776,42 @@ impl ProgressView {
                             }
                         };
                         if self.history {
-                            if visible < parents.len() {
+                            if visible < dock_cache.sorted_parents.len() {
                                 ui.strong("Previous attempts");
-                                for job in &parents[visible..] {
-                                    let analysis = children.as_ref().map_or_else(
-                                        || has_children(jobs, case, job),
-                                        |keys| {
-                                            keys.contains(&(
-                                                job.data_source_id.as_str(),
-                                                job.id.as_str(),
-                                            ))
-                                        },
-                                    );
+                                for (offset, &p_idx) in
+                                    dock_cache.sorted_parents[visible..].iter().enumerate()
+                                {
+                                    let job = &jobs[p_idx];
+                                    let analysis = dock_cache.parent_has_children[visible + offset];
                                     attempt(ui, job, analysis);
                                 }
                                 ui.separator();
                             }
                         } else {
-                            let visible_parents = &parents[..visible];
-                            // Direct scans are cheaper for small, dense lists.
-                            let mut grouped = (visible >= 16 && jobs.len() >= 512)
-                                .then(|| group_children(jobs, case, visible_parents));
-                            for parent in visible_parents {
+                            for (p_pos, &p_idx) in
+                                dock_cache.sorted_parents[..visible].iter().enumerate()
+                            {
+                                let parent = &jobs[p_idx];
                                 if standalone {
                                     // The header already established this job has no children.
                                     attempt(ui, parent, false);
                                     continue;
                                 }
-                                let mut scanned;
-                                let children = if let Some(groups) = &mut grouped {
-                                    // Sort in place; repeated parents share the same stable order.
-                                    groups
-                                        .get_mut(&(
-                                            parent.data_source_id.as_str(),
-                                            parent.id.as_str(),
-                                        ))
-                                        .expect("every visible parent has a group")
-                                } else {
-                                    scanned = jobs
-                                        .iter()
-                                        .filter(|j| {
-                                            j.case_id == case
-                                                && j.data_source_id == parent.data_source_id
-                                                && j.parent_job_id.as_ref() == Some(&parent.id)
-                                        })
-                                        .collect();
-                                    &mut scanned
-                                };
+                                let children = &dock_cache.visible_children[p_pos];
                                 attempt(ui, parent, !children.is_empty());
-                                children.sort_by_key(|j| match j.status.as_str() {
-                                    "running" => 0,
-                                    "failed" => 1,
-                                    "queued" => 2,
-                                    _ => 3,
-                                });
-                                for (i, child) in children.iter().enumerate() {
+                                for (i, &c_idx) in children.iter().enumerate() {
+                                    let child = &jobs[c_idx];
                                     let run = self.data.as_ref().and_then(|s| s.run_for(&child.id));
-                                    current_row(ui, child, run, techniques, sources, i);
+                                    current_row_indexed(
+                                        ui,
+                                        child,
+                                        run,
+                                        techniques,
+                                        sources,
+                                        tech_map.as_ref(),
+                                        src_map.as_ref(),
+                                        i,
+                                    );
                                 }
                             }
                         }
@@ -596,6 +854,9 @@ impl ProgressView {
                     .min_size(110.)
                     .max_size(height)
                     .show(ui, details);
+            }
+            if self.open {
+                self.dock_cache = Some(dock_cache);
             }
         }
         (request, action)
@@ -657,27 +918,30 @@ impl ProgressView {
                 if ui.add_enabled(self.page + 1 < pages, egui::Button::new("Next")).clicked() { self.page += 1; }
             });
             let start = self.page * PAGE;
+            let end = count.min(start + PAGE);
+            let tech_map = (end - start > 8).then(|| build_technique_map(techniques));
+            let src_map = (end - start > 8).then(|| build_source_map(sources));
             ui.vertical(|ui| {
-                for index in start..count.min(start + PAGE) {
+                for index in start..end {
                     if self.jobs_tab {
                         let job = &records.jobs[index];
-                        egui::CollapsingHeader::new(summary(job.technique_id.as_deref(), techniques, &job.status, job.processed, job.total, job.warning_count, job.error.is_some()))
+                        egui::CollapsingHeader::new(summary_indexed(job.technique_id.as_deref(), techniques, tech_map.as_ref(), &job.status, job.processed, job.total, job.warning_count, job.error.is_some()))
                             .wrap_mode(egui::TextWrapMode::Wrap)
                             .id_salt((case, "job", &job.id)).show(ui, |ui| {
-                                job_details(ui, job, sources);
+                                job_details_indexed(ui, job, sources, src_map.as_ref());
                             });
                     } else {
                         let run = &records.runs[index];
                         let job = snapshot.job_for(run);
-                        egui::CollapsingHeader::new(summary(Some(&run.technique_id), techniques, &run.status, run.processed, job.and_then(|j| j.total), run.warning_count, run.error.is_some()))
+                        egui::CollapsingHeader::new(summary_indexed(Some(&run.technique_id), techniques, tech_map.as_ref(), &run.status, run.processed, job.and_then(|j| j.total), run.warning_count, run.error.is_some()))
                             .wrap_mode(egui::TextWrapMode::Wrap)
                             .id_salt((case, "run", &run.id)).show(ui, |ui| {
                                 ui.label(format!("{} · {} · {}", run.technique_id, run.technique_version, crate::count_label(run.artifact_count, "artifact")));
-                                ui.small(format!("Source: {} ({}) · Run: {}", source_label(sources, &run.data_source_id), run.data_source_id, run.id));
+                                ui.small(format!("Source: {} ({}) · Run: {}", source_label_indexed(sources, src_map.as_ref(), &run.data_source_id), run.data_source_id, run.id));
                                 times(ui, &run.created_at, run.started_at.as_deref(), run.completed_at.as_deref());
                                 diagnostics(ui, run.warning_count, &run.message, run.error.as_deref());
                                 ui.separator();
-                                if let Some(job) = job { job_details(ui, job, sources); }
+                                if let Some(job) = job { job_details_indexed(ui, job, sources, src_map.as_ref()); }
                                 else { ui.label(format!("Matching job unavailable in this snapshot: {}", run.job_id)); }
                             });
                     }
@@ -699,6 +963,7 @@ impl ProgressView {
     }
 }
 
+#[cfg(test)]
 fn group_children<'a>(
     jobs: &'a [JobRecord],
     case: &str,
@@ -719,6 +984,7 @@ fn group_children<'a>(
     groups
 }
 
+#[cfg(test)]
 fn has_children(jobs: &[JobRecord], case: &str, job: &JobRecord) -> bool {
     jobs.iter().any(|child| {
         child.case_id == case
@@ -727,6 +993,7 @@ fn has_children(jobs: &[JobRecord], case: &str, job: &JobRecord) -> bool {
     })
 }
 
+#[cfg(test)]
 fn child_keys<'a>(
     jobs: &'a [JobRecord],
     case: &str,
@@ -749,6 +1016,34 @@ fn source_label<'a>(sources: &'a [DataSourceRecord], id: &'a str) -> &'a str {
         .map_or(id, |s| s.name.as_str())
 }
 
+fn source_label_indexed<'a>(
+    sources: &'a [DataSourceRecord],
+    map: Option<&HashMap<&str, &'a str>>,
+    id: &'a str,
+) -> &'a str {
+    if let Some(map) = map {
+        map.get(id).copied().unwrap_or(id)
+    } else {
+        source_label(sources, id)
+    }
+}
+
+fn technique_label_indexed<'a>(
+    techniques: &'a [TechniqueSummary],
+    map: Option<&HashMap<&str, &'a str>>,
+    id: &'a str,
+) -> &'a str {
+    if let Some(map) = map {
+        map.get(id).copied().unwrap_or(id)
+    } else {
+        techniques
+            .iter()
+            .find(|t| t.id == id)
+            .map_or(id, |t| t.name.as_str())
+    }
+}
+
+#[cfg(test)]
 fn current_row(
     ui: &mut egui::Ui,
     job: &JobRecord,
@@ -757,13 +1052,25 @@ fn current_row(
     sources: &[DataSourceRecord],
     index: usize,
 ) {
+    current_row_indexed(ui, job, run, techniques, sources, None, None, index);
+}
+
+#[allow(clippy::too_many_arguments)]
+fn current_row_indexed(
+    ui: &mut egui::Ui,
+    job: &JobRecord,
+    run: Option<&ModuleRunRecord>,
+    techniques: &[TechniqueSummary],
+    sources: &[DataSourceRecord],
+    tech_map: Option<&HashMap<&str, &str>>,
+    src_map: Option<&HashMap<&str, &str>>,
+    index: usize,
+) {
     use super::theme;
-    let name = job.technique_id.as_deref().map_or("Worker", |id| {
-        techniques
-            .iter()
-            .find(|t| t.id == id)
-            .map_or(id, |t| t.name.as_str())
-    });
+    let name = job
+        .technique_id
+        .as_deref()
+        .map_or("Worker", |id| technique_label_indexed(techniques, tech_map, id));
     let color = match job.status.as_str() {
         "failed" => ui.visuals().error_fg_color,
         "running" => theme::ACCENT,
@@ -796,11 +1103,15 @@ fn current_row(
                         egui::Layout::left_to_right(egui::Align::Center),
                         |ui| {
                             ui.set_min_width(w);
-                            ui.add(
+                            let resp = ui.add(
                                 egui::Label::new(egui::RichText::new(single_line(text)).color(c))
                                     .truncate(),
-                            )
-                            .on_hover_text(text);
+                            );
+                            if !text.is_empty() {
+                                resp.on_hover_ui(|ui| {
+                                    ui.label(text);
+                                });
+                            }
                         },
                     );
                 };
@@ -833,10 +1144,10 @@ fn current_row(
                         theme::SECONDARY,
                     );
                 }
-                let findings = match run.map(|r| r.artifact_count) {
-                    Some(1) => "1 finding".to_owned(),
-                    Some(n) => format!("{n} findings"),
-                    None => String::new(),
+                let findings: Cow<'_, str> = match run.map(|r| r.artifact_count) {
+                    Some(1) => Cow::Borrowed("1 finding"),
+                    Some(n) => Cow::Owned(format!("{n} findings")),
+                    None => Cow::Borrowed(""),
                 };
                 cell(ui, 100., &findings, theme::SECONDARY);
                 if job.warning_count > 0 {
@@ -854,14 +1165,18 @@ fn current_row(
                 } else {
                     theme::SECONDARY
                 };
-                ui.add(
+                let msg_resp = ui.add(
                     egui::Label::new(egui::RichText::new(single_line(message)).color(ink))
                         .truncate(),
-                )
-                .on_hover_text(message);
+                );
+                if !message.is_empty() {
+                    msg_resp.on_hover_ui(|ui| {
+                        ui.label(message);
+                    });
+                }
             })
             .body(|ui| {
-                job_details(ui, job, sources);
+                job_details_indexed(ui, job, sources, src_map);
                 if let Some(r) = run {
                     diagnostics(ui, r.warning_count, &r.message, r.error.as_deref());
                 }
@@ -872,6 +1187,7 @@ fn current_row(
         });
 }
 
+#[cfg(test)]
 fn summary(
     id: Option<&str>,
     techniques: &[TechniqueSummary],
@@ -881,16 +1197,32 @@ fn summary(
     warnings: u64,
     error: bool,
 ) -> String {
-    let name = id.map_or("Job", |id| {
-        techniques
-            .iter()
-            .find(|t| t.id == id)
-            .map_or(id, |t| t.name.as_str())
-    });
-    let total = total.map_or_else(|| "?".into(), |t| t.to_string());
-    let mut label = format!("{name} · {status} · {processed} / {total}");
+    summary_indexed(id, techniques, None, status, processed, total, warnings, error)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn summary_indexed(
+    id: Option<&str>,
+    techniques: &[TechniqueSummary],
+    tech_map: Option<&HashMap<&str, &str>>,
+    status: &str,
+    processed: u64,
+    total: Option<u64>,
+    warnings: u64,
+    error: bool,
+) -> String {
+    use std::fmt::Write;
+    let name = id.map_or("Job", |id| technique_label_indexed(techniques, tech_map, id));
+    let mut label = String::with_capacity(name.len() + status.len() + 48);
+    let _ = write!(label, "{name} · {status} · {processed} / ");
+    match total {
+        Some(t) => {
+            let _ = write!(label, "{t}");
+        }
+        None => label.push('?'),
+    }
     if warnings > 0 {
-        label.push_str(&format!(" · warnings: {warnings}"));
+        let _ = write!(label, " · warnings: {warnings}");
     }
     if error {
         label.push_str(" · error");
@@ -898,11 +1230,16 @@ fn summary(
     label
 }
 
-fn job_details(ui: &mut egui::Ui, job: &JobRecord, sources: &[DataSourceRecord]) {
+fn job_details_indexed(
+    ui: &mut egui::Ui,
+    job: &JobRecord,
+    sources: &[DataSourceRecord],
+    src_map: Option<&HashMap<&str, &str>>,
+) {
     ui.label(format!("Job: {} · {} · {}", job.id, job.status, job.phase));
     ui.small(format!(
         "Source: {} ({})",
-        source_label(sources, &job.data_source_id),
+        source_label_indexed(sources, src_map, &job.data_source_id),
         job.data_source_id
     ));
     if let Some(parent) = &job.parent_job_id {

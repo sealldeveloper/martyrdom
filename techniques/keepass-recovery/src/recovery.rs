@@ -1,6 +1,6 @@
 use std::{
     fs::File,
-    io::Read,
+    io::{BufReader, Read, Seek, SeekFrom},
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -38,7 +38,7 @@ pub fn recover_input(
     let mut header = vec![0u8; (size.min(1024 * 1024)) as usize];
     database.read_exact(&mut header)?;
     let version = validate_header(&header)?;
-    drop(database);
+    drop(header);
     check(cancelled)?;
 
     let mut key = DatabaseKey::new();
@@ -53,9 +53,10 @@ pub fn recover_input(
             .map_err(|_| PluginError::AuthenticationFailed)?;
         keyfile_holder = Some(keyfile);
     }
-    let mut database_file = open_regular(&input.staged_path, config.max_input_bytes)?;
-    let db =
-        Database::open(&mut database_file, key).map_err(|_| PluginError::AuthenticationFailed)?;
+    database.seek(SeekFrom::Start(0))?;
+    let mut database_reader = BufReader::with_capacity(64 * 1024, database);
+    let db = Database::open(&mut database_reader, key)
+        .map_err(|_| PluginError::AuthenticationFailed)?;
     check(cancelled)?;
     let actual_version = match db.config.version {
         DatabaseVersion::KDB3(minor) => format!("3.{minor}"),

@@ -180,6 +180,20 @@ pub fn parse_history(
             column_expr(&items, "i", "domain_expansion"),
             column_expr(&items, "i", "status_code"),
         );
+        let provenance_columns = selected_columns(&[
+            (&visits, "visit_time"),
+            (&visits, "load_successful"),
+            (&visits, "http_non_get"),
+            (&visits, "synthetic"),
+            (&visits, "redirect_source"),
+            (&visits, "redirect_destination"),
+            (&visits, "origin"),
+            (&items, "url"),
+            (&items, "title"),
+            (&items, "visit_count"),
+            (&items, "domain_expansion"),
+            (&items, "status_code"),
+        ]);
         let mut statement = connection.prepare(&sql)?;
         let mut rows = statement.query([])?;
         let mut completed = 0_u64;
@@ -238,20 +252,7 @@ pub fn parse_history(
                     table: "history_visits+history_items".into(),
                     rowid: json!(visit_id),
                     schema_version,
-                    columns: selected_columns(&[
-                        (&visits, "visit_time"),
-                        (&visits, "load_successful"),
-                        (&visits, "http_non_get"),
-                        (&visits, "synthetic"),
-                        (&visits, "redirect_source"),
-                        (&visits, "redirect_destination"),
-                        (&visits, "origin"),
-                        (&items, "url"),
-                        (&items, "title"),
-                        (&items, "visit_count"),
-                        (&items, "domain_expansion"),
-                        (&items, "status_code"),
-                    ]),
+                    columns: provenance_columns.clone(),
                 },
                 sensitivity: "private".into(),
             });
@@ -272,6 +273,12 @@ pub fn parse_history(
             column_expr(&items, "history_items", "visit_count"),
             column_expr(&items, "history_items", "domain_expansion"),
         );
+        let provenance_columns = selected_columns(&[
+            (&items, "url"),
+            (&items, "title"),
+            (&items, "visit_count"),
+            (&items, "domain_expansion"),
+        ]);
         let mut statement = connection.prepare(&sql)?;
         let mut rows = statement.query([])?;
         while let Some(row) = rows.next()? {
@@ -299,12 +306,7 @@ pub fn parse_history(
                     table: "history_items".into(),
                     rowid: json!(id),
                     schema_version,
-                    columns: selected_columns(&[
-                        (&items, "url"),
-                        (&items, "title"),
-                        (&items, "visit_count"),
-                        (&items, "domain_expansion"),
-                    ]),
+                    columns: provenance_columns.clone(),
                 },
                 sensitivity: "private".into(),
             });

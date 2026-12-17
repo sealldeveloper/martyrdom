@@ -9,7 +9,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
     fs::{self, File},
-    io::{BufReader, Read},
+    io::{BufReader, BufWriter, Read, Write},
     path::PathBuf,
     sync::{
         Arc,
@@ -134,15 +134,17 @@ pub fn recover_input(
         &source_path,
         config.output_name.as_deref(),
     )?;
+    let mut writer = HashingBufWriter::with_capacity(128 * 1024, &mut target.file);
     let result = decrypt_aes256(
         BufReader::with_capacity(128 * 1024, File::open(&input.staged_path)?),
-        &mut target.file,
+        &mut writer,
         allocation,
         logical_size,
         &fek,
         || cancelled.load(Ordering::Relaxed),
     );
     if let Err(error) = result {
+        drop(writer);
         target.discard();
         if cancelled.load(Ordering::Relaxed) {
             return Err(PluginError::Cancelled);
@@ -150,9 +152,17 @@ pub fn recover_input(
         return Err(PluginError::Recovery(error.to_string()));
     }
     if cancelled.load(Ordering::Relaxed) {
+        drop(writer);
         target.discard();
         return Err(PluginError::Cancelled);
     }
+    let digest_bytes = match writer.finish() {
+        Ok(bytes) => bytes,
+        Err(error) => {
+            target.discard();
+            return Err(error.into());
+        }
+    };
     sink.progress(
         allocation,
         Some(allocation),
@@ -161,17 +171,7 @@ pub fn recover_input(
     let relative_path = target.relative_path.clone();
     let name = target.name.clone();
     let final_path = target.commit()?;
-    let mut output = File::open(&final_path)?;
-    let mut hasher = Sha256::new();
-    let mut buf = [0u8; 65536];
-    loop {
-        let n = output.read(&mut buf)?;
-        if n == 0 {
-            break;
-        }
-        hasher.update(&buf[..n]);
-    }
-    let digest = hex::encode(hasher.finalize());
+    let digest = hex::encode(digest_bytes);
     let source = input
         .metadata
         .get("source_path")
@@ -237,5 +237,36 @@ fn input_logical_size(input: &InputMessage, config: &RecoveryConfig) -> Result<u
                 "metadata.logical_size is required when config.logicalSize is absent".into(),
             )
         }),
+    }
+}
+
+struct HashingBufWriter<W: Write> {
+    inner: BufWriter<W>,
+    hasher: Sha256,
+}
+
+impl<W: Write> HashingBufWriter<W> {
+    fn with_capacity(capacity: usize, inner: W) -> Self {
+        Self {
+            inner: BufWriter::with_capacity(capacity, inner),
+            hasher: Sha256::new(),
+        }
+    }
+
+    fn finish(mut self) -> std::io::Result<[u8; 32]> {
+        self.inner.flush()?;
+        Ok(self.hasher.finalize().into())
+    }
+}
+
+impl<W: Write> Write for HashingBufWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let written = self.inner.write(buf)?;
+        self.hasher.update(&buf[..written]);
+        Ok(written)
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
     }
 }

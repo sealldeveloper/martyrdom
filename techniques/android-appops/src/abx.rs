@@ -243,7 +243,10 @@ impl Parser<'_> {
     }
 }
 fn decode_modified_utf8(b: &[u8]) -> Result<String, String> {
-    let mut out = Vec::<u16>::new();
+    if b.iter().all(|&byte| byte != 0 && byte < 0x80) {
+        return Ok(String::from_utf8(b.to_vec()).expect("ASCII bytes are valid UTF-8"));
+    }
+    let mut out = Vec::<u16>::with_capacity(b.len());
     let mut i = 0;
     while i < b.len() {
         let x = b[i];

@@ -1,4 +1,4 @@
-use std::fmt;
+use std::{fmt, io};
 
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -66,8 +66,30 @@ impl BatchId {
         Ok(id)
     }
 
+    pub fn from_checksum(
+        run_id: impl Into<String>,
+        batch_sequence: u64,
+        checksum: impl Into<String>,
+    ) -> Result<Self> {
+        Self::new(run_id, batch_sequence, checksum)
+    }
+
     pub fn for_payload(run_id: impl Into<String>, sequence: u64, payload: &[u8]) -> Result<Self> {
         Self::new(run_id, sequence, blake3::hash(payload).to_hex().to_string())
+    }
+
+    /// Streams canonical JSON serialization directly into BLAKE3 using an 8 KiB
+    /// stack buffer, producing the exact same checksum as `for_payload` on
+    /// `serde_json::to_vec(payload)` without allocating the serialized buffer.
+    pub fn for_json<T: Serialize + ?Sized>(
+        run_id: impl Into<String>,
+        sequence: u64,
+        payload: &T,
+    ) -> Result<Self> {
+        let mut writer = BufferedBlake3Writer::new();
+        serde_json::to_writer(&mut writer, payload)?;
+        let checksum = writer.finalize().to_hex().to_string();
+        Self::from_checksum(run_id, sequence, checksum)
     }
 
     pub fn idempotency_key(&self) -> String {
@@ -108,6 +130,31 @@ pub struct AnalyticsBatch {
 
 impl AnalyticsBatch {
     #[allow(clippy::too_many_arguments)]
+    pub fn for_checksum(
+        run_id: impl Into<String>,
+        sequence: u64,
+        checksum: impl Into<String>,
+        case_id: impl Into<String>,
+        source_id: impl Into<String>,
+        job_id: impl Into<String>,
+        record_kind: impl Into<String>,
+        row_count: u64,
+        summary: Value,
+    ) -> Result<Self> {
+        let batch = Self {
+            id: BatchId::from_checksum(run_id, sequence, checksum)?,
+            case_id: case_id.into(),
+            source_id: source_id.into(),
+            job_id: job_id.into(),
+            record_kind: record_kind.into(),
+            row_count,
+            summary,
+        };
+        batch.validate()?;
+        Ok(batch)
+    }
+
+    #[allow(clippy::too_many_arguments)]
     pub fn for_payload(
         run_id: impl Into<String>,
         sequence: u64,
@@ -121,6 +168,31 @@ impl AnalyticsBatch {
     ) -> Result<Self> {
         let batch = Self {
             id: BatchId::for_payload(run_id, sequence, payload)?,
+            case_id: case_id.into(),
+            source_id: source_id.into(),
+            job_id: job_id.into(),
+            record_kind: record_kind.into(),
+            row_count,
+            summary,
+        };
+        batch.validate()?;
+        Ok(batch)
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn for_json<T: Serialize + ?Sized>(
+        run_id: impl Into<String>,
+        sequence: u64,
+        payload: &T,
+        case_id: impl Into<String>,
+        source_id: impl Into<String>,
+        job_id: impl Into<String>,
+        record_kind: impl Into<String>,
+        row_count: u64,
+        summary: Value,
+    ) -> Result<Self> {
+        let batch = Self {
+            id: BatchId::for_json(run_id, sequence, payload)?,
             case_id: case_id.into(),
             source_id: source_id.into(),
             job_id: job_id.into(),
@@ -546,4 +618,123 @@ fn validate_json_size(name: &str, value: &impl Serialize, maximum: usize) -> Res
 fn digest_part(hasher: &mut blake3::Hasher, bytes: &[u8]) {
     hasher.update(&(bytes.len() as u64).to_be_bytes());
     hasher.update(bytes);
+}
+
+struct BufferedBlake3Writer {
+    hasher: blake3::Hasher,
+    buf: [u8; 8 * 1024],
+    len: usize,
+}
+
+impl BufferedBlake3Writer {
+    fn new() -> Self {
+        Self {
+            hasher: blake3::Hasher::new(),
+            buf: [0u8; 8 * 1024],
+            len: 0,
+        }
+    }
+
+    fn finalize(mut self) -> blake3::Hash {
+        if self.len > 0 {
+            self.hasher.update(&self.buf[..self.len]);
+            self.len = 0;
+        }
+        self.hasher.finalize()
+    }
+}
+
+impl io::Write for BufferedBlake3Writer {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        if bytes.len() >= self.buf.len() - self.len {
+            if self.len > 0 {
+                self.hasher.update(&self.buf[..self.len]);
+                self.len = 0;
+            }
+            if bytes.len() >= self.buf.len() {
+                self.hasher.update(bytes);
+                return Ok(bytes.len());
+            }
+        }
+        self.buf[self.len..self.len + bytes.len()].copy_from_slice(bytes);
+        self.len += bytes.len();
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        if self.len > 0 {
+            self.hasher.update(&self.buf[..self.len]);
+            self.len = 0;
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn streaming_json_checksum_matches_materialized_payload_across_buffer_boundaries() {
+        for count in [0usize, 1, 37, 250, 1200] {
+            let rows: Vec<Value> = (0..count)
+                .map(|index| {
+                    serde_json::json!({
+                        "id": format!("file-{index:06}"),
+                        "path": format!("dir/{index}/sample-name-{}.bin", "x".repeat(index % 19)),
+                        "size": index as u64 * 17,
+                        "tags": if index % 7 == 0 { vec!["Notable"] } else { Vec::<&str>::new() },
+                    })
+                })
+                .collect();
+            let payload = ("file-batch-v1", "case-1", "source-1", "job-1", 3u64, rows);
+            let bytes = serde_json::to_vec(&payload).unwrap();
+            let from_bytes = BatchId::for_payload("job-1", 3, &bytes).unwrap();
+            let from_stream = BatchId::for_json("job-1", 3, &payload).unwrap();
+            assert_eq!(from_stream, from_bytes);
+            assert_eq!(
+                BatchId::from_checksum("job-1", 3, from_bytes.checksum.clone()).unwrap(),
+                from_bytes
+            );
+
+            let batch_bytes = AnalyticsBatch::for_payload(
+                "job-1",
+                3,
+                &bytes,
+                "case-1",
+                "source-1",
+                "job-1",
+                "files",
+                count as u64,
+                serde_json::json!({"files": count}),
+            )
+            .unwrap();
+            let batch_stream = AnalyticsBatch::for_json(
+                "job-1",
+                3,
+                &payload,
+                "case-1",
+                "source-1",
+                "job-1",
+                "files",
+                count as u64,
+                serde_json::json!({"files": count}),
+            )
+            .unwrap();
+            let batch_checksum = AnalyticsBatch::for_checksum(
+                "job-1",
+                3,
+                from_stream.checksum.clone(),
+                "case-1",
+                "source-1",
+                "job-1",
+                "files",
+                count as u64,
+                serde_json::json!({"files": count}),
+            )
+            .unwrap();
+            assert_eq!(batch_stream, batch_bytes);
+            assert_eq!(batch_checksum, batch_bytes);
+        }
+    }
 }

@@ -650,58 +650,73 @@ struct WindowsSystemIdentity {
 
 impl WindowsSystemIdentity {
     fn observe(&mut self, key: &CellKeyNode, lower_path: &str) {
-        let values = key_values(key);
         if lower_path == "select" || lower_path.ends_with(r"\select") {
+            let values = key_values(key);
             self.current_control_set =
                 registry_u64(&values, "Current").and_then(|value| u32::try_from(value).ok());
             return;
         }
+        let kind = if lower_path.ends_with(r"\control\session manager\environment") {
+            0
+        } else if lower_path.ends_with(r"\control\computername\computername") {
+            1
+        } else if lower_path.ends_with(r"\control\productoptions") {
+            2
+        } else {
+            return;
+        };
         let Some(control_set) = control_set_number(lower_path) else {
             return;
         };
+        let values = key_values(key);
         let identity = self.control_sets.entry(control_set).or_default();
         identity
             .byte_offset
             .get_or_insert(key.file_offset_absolute as u64);
-        if lower_path.ends_with(r"\control\session manager\environment") {
-            insert_registry_string(
-                &mut identity.attributes,
-                &values,
-                "PROCESSOR_ARCHITECTURE",
-                "architecture",
-            );
-            insert_registry_string(
-                &mut identity.attributes,
-                &values,
-                "PROCESSOR_IDENTIFIER",
-                "processor_identifier",
-            );
-            insert_registry_string(
-                &mut identity.attributes,
-                &values,
-                "NUMBER_OF_PROCESSORS",
-                "processor_count",
-            );
-        } else if lower_path.ends_with(r"\control\computername\computername") {
-            insert_registry_string(
-                &mut identity.attributes,
-                &values,
-                "ComputerName",
-                "hostname",
-            );
-        } else if lower_path.ends_with(r"\control\productoptions") {
-            insert_registry_string(
-                &mut identity.attributes,
-                &values,
-                "ProductType",
-                "product_type",
-            );
-            insert_registry_string(
-                &mut identity.attributes,
-                &values,
-                "ProductSuite",
-                "product_suite",
-            );
+        match kind {
+            0 => {
+                insert_registry_string(
+                    &mut identity.attributes,
+                    &values,
+                    "PROCESSOR_ARCHITECTURE",
+                    "architecture",
+                );
+                insert_registry_string(
+                    &mut identity.attributes,
+                    &values,
+                    "PROCESSOR_IDENTIFIER",
+                    "processor_identifier",
+                );
+                insert_registry_string(
+                    &mut identity.attributes,
+                    &values,
+                    "NUMBER_OF_PROCESSORS",
+                    "processor_count",
+                );
+            }
+            1 => {
+                insert_registry_string(
+                    &mut identity.attributes,
+                    &values,
+                    "ComputerName",
+                    "hostname",
+                );
+            }
+            2 => {
+                insert_registry_string(
+                    &mut identity.attributes,
+                    &values,
+                    "ProductType",
+                    "product_type",
+                );
+                insert_registry_string(
+                    &mut identity.attributes,
+                    &values,
+                    "ProductSuite",
+                    "product_suite",
+                );
+            }
+            _ => unreachable!(),
         }
     }
 

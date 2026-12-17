@@ -1,8 +1,12 @@
 //! Allowlisted Chromium extension profile state. Never serialize unknown settings (which
 //! commonly contain authentication, OAuth and extension-private preference material).
-use std::sync::atomic::AtomicBool;
+use std::{fmt, sync::atomic::AtomicBool};
 
 use chrono::{DateTime, SecondsFormat, TimeZone, Utc};
+use serde::{
+    Deserialize, Deserializer,
+    de::{IgnoredAny, MapAccess, SeqAccess, Visitor},
+};
 use serde_json::{Map, Value};
 
 use crate::{
@@ -11,13 +15,113 @@ use crate::{
         Warning,
     },
     util::{
-        check_cancel, context_object_id, normalized_source_path, path_components, read_bounded,
-        source_name,
+        check_cancel, context_object_id, normalized_source_path, open_bounded_reader,
+        path_components, source_name,
     },
 };
 
 const MAX_EXTENSION_RECORDS: usize = 10_000;
 const MAX_PERMISSIONS: usize = 256;
+
+struct ExtensionsSettingsOnly(Option<Map<String, Value>>);
+
+impl<'de> Deserialize<'de> for ExtensionsSettingsOnly {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct RootVisitor;
+        impl<'de> Visitor<'de> for RootVisitor {
+            type Value = ExtensionsSettingsOnly;
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("Chromium Preferences JSON")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut settings = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "extensions" {
+                        let section: ExtensionsSectionOnly = map.next_value()?;
+                        settings = section.0;
+                    } else {
+                        let _: IgnoredAny = map.next_value()?;
+                    }
+                }
+                Ok(ExtensionsSettingsOnly(settings))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(ExtensionsSettingsOnly(None))
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(ExtensionsSettingsOnly(None))
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(ExtensionsSettingsOnly(None))
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(ExtensionsSettingsOnly(None))
+            }
+            fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(ExtensionsSettingsOnly(None))
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(ExtensionsSettingsOnly(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(ExtensionsSettingsOnly(None))
+            }
+        }
+        deserializer.deserialize_any(RootVisitor)
+    }
+}
+
+struct ExtensionsSectionOnly(Option<Map<String, Value>>);
+
+impl<'de> Deserialize<'de> for ExtensionsSectionOnly {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct SectionVisitor;
+        impl<'de> Visitor<'de> for SectionVisitor {
+            type Value = ExtensionsSectionOnly;
+            fn expecting(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+                formatter.write_str("Chromium extensions section")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut settings = None;
+                while let Some(key) = map.next_key::<String>()? {
+                    if key == "settings" {
+                        let value: Value = map.next_value()?;
+                        if let Value::Object(object) = value {
+                            settings = Some(object);
+                        }
+                    } else {
+                        let _: IgnoredAny = map.next_value()?;
+                    }
+                }
+                Ok(ExtensionsSectionOnly(settings))
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(ExtensionsSectionOnly(None))
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(ExtensionsSectionOnly(None))
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(ExtensionsSectionOnly(None))
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(ExtensionsSectionOnly(None))
+            }
+            fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(ExtensionsSectionOnly(None))
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(ExtensionsSectionOnly(None))
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(ExtensionsSectionOnly(None))
+            }
+        }
+        deserializer.deserialize_any(SectionVisitor)
+    }
+}
 
 pub(crate) fn parse(
     input: &InputMessage,
@@ -26,20 +130,18 @@ pub(crate) fn parse(
 ) -> Result<(Vec<Artifact>, Vec<Warning>), PluginError> {
     let source = normalized_source_path(input);
     let (profile, profile_path, browser) = profile_location(&source)?;
-    let bytes = read_bounded(input, config, cancelled)?;
-    let root: Value = serde_json::from_slice(&bytes).map_err(|error| {
+    let reader = open_bounded_reader(input, config, cancelled)?;
+    let parsed: ExtensionsSettingsOnly = serde_json::from_reader(reader).map_err(|error| {
         PluginError::MalformedManifest(format!("invalid Chromium profile state: {error}"))
     })?;
     check_cancel(cancelled)?;
-    let settings = root
-        .pointer("/extensions/settings")
-        .and_then(Value::as_object);
-    let Some(settings) = settings else {
+    let Some(settings) = parsed.0 else {
         return Ok((Vec::new(), Vec::new()));
     };
+    let provenance_source = source_name(input);
     let mut artifacts = Vec::new();
     let mut warnings = Vec::new();
-    for (id, value) in settings {
+    for (id, value) in &settings {
         check_cancel(cancelled)?;
         if !valid_id(id) {
             continue;
@@ -159,7 +261,7 @@ pub(crate) fn parse(
             timestamp: None,
             attributes,
             provenance: Provenance {
-                source: source_name(input),
+                source: provenance_source.clone(),
                 format: "chromium-extension-profile-preferences-json".into(),
                 json_pointer: Some(pointer),
                 plist_paths: None,

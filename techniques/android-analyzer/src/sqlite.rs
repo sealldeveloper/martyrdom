@@ -1,4 +1,11 @@
-use std::{collections::BTreeMap, time::Duration};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 
 use rusqlite::{Connection, OpenFlags, types::ValueRef};
 use serde_json::Value;
@@ -18,8 +25,24 @@ pub struct TableSchema {
 pub type Schema = BTreeMap<String, TableSchema>;
 
 pub fn open(input: &InputMessage) -> Result<(Connection, Schema, Option<i64>), PluginError> {
-    let connection = Connection::open_with_flags(&input.staged_path, READ_ONLY)
-        .map_err(|error| PluginError::CorruptDatabase(error.to_string()))?;
+    let metadata = fs::symlink_metadata(&input.staged_path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(PluginError::UnsupportedInput(format!(
+            "{} is not a regular non-symlink file",
+            input.staged_path.display()
+        )));
+    }
+    validate_sqlite_header(&input.staged_path)?;
+    let immutable = !has_wal_shm_or_journal_companions(input);
+    let connection = if let Some(uri) = sqlite_uri(&input.staged_path, immutable) {
+        Connection::open_with_flags(&uri, READ_ONLY)
+    } else {
+        Connection::open_with_flags(
+            &input.staged_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+    }
+    .map_err(|error| PluginError::CorruptDatabase(error.to_string()))?;
     connection.busy_timeout(Duration::from_secs(5))?;
     connection.pragma_update(None, "query_only", true)?;
     connection.pragma_update(None, "trusted_schema", false)?;
@@ -29,6 +52,72 @@ pub fn open(input: &InputMessage) -> Result<(Connection, Schema, Option<i64>), P
         .pragma_query_value(None, "user_version", |row| row.get::<_, i64>(0))
         .ok();
     Ok((connection, schema, version))
+}
+
+fn validate_sqlite_header(path: &Path) -> Result<(), PluginError> {
+    let mut file = fs::File::open(path)?;
+    let mut header = [0_u8; 16];
+    file.read_exact(&mut header)
+        .map_err(|_| PluginError::CorruptDatabase("input is shorter than a SQLite header".into()))?;
+    if &header != b"SQLite format 3\0" {
+        return Err(PluginError::CorruptDatabase(
+            "input does not have a SQLite 3 header".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn has_wal_shm_or_journal_companions(input: &InputMessage) -> bool {
+    for companion in &input.companions {
+        let Some(name) = companion.file_name().and_then(|value| value.to_str()) else {
+            continue;
+        };
+        let lower = name.to_ascii_lowercase();
+        if lower.ends_with("-wal")
+            || lower.ends_with(".wal")
+            || lower.ends_with("-shm")
+            || lower.ends_with(".shm")
+            || lower.ends_with("-journal")
+        {
+            return true;
+        }
+    }
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut candidate: OsString = input.staged_path.as_os_str().to_owned();
+        candidate.push(suffix);
+        if fs::symlink_metadata(PathBuf::from(candidate)).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
+fn sqlite_uri(path: &Path, immutable: bool) -> Option<String> {
+    let canonical = path.canonicalize().ok()?;
+    let text = canonical.to_str()?;
+    #[cfg(windows)]
+    let text = text.strip_prefix(r"\\?\").unwrap_or(text);
+    let mut uri = String::with_capacity(text.len() + 32);
+    uri.push_str("file:");
+    #[cfg(windows)]
+    if text.as_bytes().get(1) == Some(&b':') {
+        uri.push('/');
+    }
+    for ch in text.chars() {
+        match ch {
+            '%' => uri.push_str("%25"),
+            '?' => uri.push_str("%3F"),
+            '#' => uri.push_str("%23"),
+            '\\' if cfg!(windows) => uri.push('/'),
+            _ => uri.push(ch),
+        }
+    }
+    if immutable {
+        uri.push_str("?mode=ro&immutable=1");
+    } else {
+        uri.push_str("?mode=ro");
+    }
+    Some(uri)
 }
 
 pub fn table<'a>(schema: &'a Schema, candidates: &[&str]) -> Option<&'a TableSchema> {

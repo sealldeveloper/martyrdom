@@ -52,14 +52,14 @@ pub(crate) fn read_prefix(
     let limit = usize::try_from(opened.len())
         .unwrap_or(usize::MAX)
         .min(max_bytes);
-    let mut bytes = Vec::with_capacity(limit);
-    let mut buffer = [0_u8; 4096];
-    while bytes.len() < limit {
+    let mut bytes = vec![0_u8; limit];
+    let mut filled = 0_usize;
+    while filled < limit {
         check_cancelled(cancelled)?;
-        let count = (limit - bytes.len()).min(buffer.len());
-        match file.read(&mut buffer[..count]) {
+        let chunk_end = (filled + 64 * 1024).min(limit);
+        match file.read(&mut bytes[filled..chunk_end]) {
             Ok(0) => return Err(PluginError::InputChanged),
-            Ok(read) => bytes.extend_from_slice(&buffer[..read]),
+            Ok(read) => filled += read,
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
             Err(error) => return Err(PluginError::Io(error)),
         }

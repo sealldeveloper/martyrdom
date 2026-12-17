@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -100,6 +101,8 @@ def validate(techniques: Iterable[Technique]) -> None:
 
 def cargo(techniques: Iterable[Technique], arguments: list[str], dry_run: bool = False) -> None:
     failures: list[str] = []
+    env = os.environ.copy()
+    env.setdefault("CARGO_TARGET_DIR", str(ROOT / "target" / "techniques"))
     for technique in techniques:
         if not technique.has_cargo:
             print(f"SKIP {technique.identifier}: no Cargo.toml")
@@ -108,7 +111,7 @@ def cargo(techniques: Iterable[Technique], arguments: list[str], dry_run: bool =
         print(f"RUN  {technique.identifier}: {' '.join(command)}", flush=True)
         if dry_run:
             continue
-        result = subprocess.run(command, cwd=technique.directory, check=False)
+        result = subprocess.run(command, cwd=technique.directory, env=env, check=False)
         if result.returncode:
             failures.append(technique.identifier)
     if failures:

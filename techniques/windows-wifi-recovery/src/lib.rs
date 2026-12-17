@@ -11,6 +11,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     fs::File,
     io::Read,
     path::{Path, PathBuf},
@@ -216,11 +217,7 @@ pub fn recover_input(
 ) -> Result<ParseStats, PluginError> {
     check(&cancelled)?;
     let source = source_path(input)?;
-    if !source
-        .replace('\\', "/")
-        .to_ascii_lowercase()
-        .contains("/microsoft/wlansvc/profiles/interfaces/")
-    {
+    if !path_contains_ci(&source, "/microsoft/wlansvc/profiles/interfaces/") {
         return Err(PluginError::InvalidContext);
     }
     let bytes = read_bounded(&input.staged_path, config.max_input_bytes)?;
@@ -543,30 +540,43 @@ fn text_field(n: Node<'_, '_>, name: &str) -> Result<Option<String>, PluginError
     }
     Ok(Some(s.to_owned()))
 }
-fn decode_text(b: &[u8]) -> Result<String, PluginError> {
+fn decode_text(b: &[u8]) -> Result<Cow<'_, str>, PluginError> {
     if b.starts_with(&[0xff, 0xfe]) || b.starts_with(&[0xfe, 0xff]) {
         if b.len() % 2 != 0 {
             return Err(PluginError::Malformed);
         }
         let le = b[0] == 0xff;
-        String::from_utf16(
-            &b[2..]
-                .chunks_exact(2)
-                .map(|p| {
-                    if le {
-                        u16::from_le_bytes([p[0], p[1]])
-                    } else {
-                        u16::from_be_bytes([p[0], p[1]])
-                    }
-                })
-                .collect::<Vec<_>>(),
-        )
-        .map_err(|_| PluginError::Malformed)
+        let payload = &b[2..];
+        let mut out = String::with_capacity(payload.len() / 2);
+        let iter = payload.chunks_exact(2).map(|p| {
+            if le {
+                u16::from_le_bytes([p[0], p[1]])
+            } else {
+                u16::from_be_bytes([p[0], p[1]])
+            }
+        });
+        for decoded in char::decode_utf16(iter) {
+            out.push(decoded.map_err(|_| PluginError::Malformed)?);
+        }
+        Ok(Cow::Owned(out))
     } else {
         std::str::from_utf8(b.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(b))
-            .map(str::to_owned)
+            .map(Cow::Borrowed)
             .map_err(|_| PluginError::Malformed)
     }
+}
+fn path_contains_ci(path: &str, needle_lower: &str) -> bool {
+    let hay = path.as_bytes();
+    let needle = needle_lower.as_bytes();
+    if needle.is_empty() || hay.len() < needle.len() {
+        return false;
+    }
+    hay.windows(needle.len()).any(|window| {
+        window.iter().zip(needle.iter()).all(|(&h, &n)| {
+            let norm = if h == b'\\' { b'/' } else { h.to_ascii_lowercase() };
+            norm == n
+        })
+    })
 }
 fn companion_source_path<'a>(value: &'a Value, staged: &Path, index: usize) -> Option<&'a str> {
     if let Some(paths) = value.as_object() {
@@ -580,41 +590,52 @@ fn companion_source_path<'a>(value: &'a Value, staged: &Path, index: usize) -> O
     value.as_array()?.get(index)?.as_str()
 }
 fn masterkey_context(path: &str) -> Option<(String, String)> {
-    let p = path
-        .replace('\\', "/")
-        .split('/')
-        .filter(|v| !v.is_empty())
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    let protect = p.iter().position(|v| v.eq_ignore_ascii_case("Protect"))?;
-    let sid = p.get(protect + 1)?.clone();
-    if !valid_sid(&sid) {
-        return None;
+    let mut iter = path.split(['/', '\\']).filter(|v| !v.is_empty());
+    while let Some(part) = iter.next() {
+        if part.eq_ignore_ascii_case("Protect") {
+            let sid = iter.next()?;
+            if !valid_sid(sid) {
+                return None;
+            }
+            let first = iter.next()?;
+            let name = match iter.next() {
+                None => first,
+                Some(second) => {
+                    if !first.eq_ignore_ascii_case("User") || iter.next().is_some() {
+                        return None;
+                    }
+                    second
+                }
+            };
+            return Some((sid.to_owned(), normalize_guid(name)?));
+        }
     }
-    let tail = &p[protect + 2..];
-    let name = if tail.len() == 1 {
-        &tail[0]
-    } else if tail.len() == 2 && tail[0].eq_ignore_ascii_case("User") {
-        &tail[1]
-    } else {
-        return None;
-    };
-    Some((sid, normalize_guid(name)?))
+    None
 }
 fn valid_sid(s: &str) -> bool {
-    let p = s.split('-').collect::<Vec<_>>();
-    p.len() >= 4
-        && p[0] == "S"
-        && p[1..]
-            .iter()
-            .all(|x| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit()))
+    let mut parts = s.split('-');
+    if parts.next() != Some("S") {
+        return false;
+    }
+    let mut count = 0usize;
+    for part in parts {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        count += 1;
+    }
+    count >= 3
 }
 fn normalize_guid(v: &str) -> Option<String> {
     let v = v.trim_matches(|c| c == '{' || c == '}');
-    let g = v.split('-').collect::<Vec<_>>();
-    (g.iter().map(|x| x.len()).eq([8, 4, 4, 4, 12])
-        && g.iter().all(|x| x.bytes().all(|b| b.is_ascii_hexdigit())))
-    .then(|| v.to_ascii_lowercase())
+    let mut groups = v.split('-');
+    for expected_len in [8usize, 4, 4, 4, 12] {
+        let group = groups.next()?;
+        if group.len() != expected_len || !group.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return None;
+        }
+    }
+    groups.next().is_none().then(|| v.to_ascii_lowercase())
 }
 fn map_crypto(e: DpapiCryptoError) -> PluginError {
     match e {

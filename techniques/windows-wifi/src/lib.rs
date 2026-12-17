@@ -2,6 +2,7 @@ use roxmltree::{Document, Node, ParsingOptions};
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     fs::{self, OpenOptions},
     io::Read,
     path::Path,
@@ -68,7 +69,8 @@ pub fn audit_file_limited(
             return Err("input changed during open");
         }
     }
-    let mut bytes = Vec::new();
+    let prealloc = usize::try_from(opened.len()).unwrap_or(0).min(limit);
+    let mut bytes = Vec::with_capacity(prealloc);
     file.take((limit + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|_| "cannot read staged input")?;
@@ -218,26 +220,28 @@ fn text_field(node: Node<'_, '_>, name: &str) -> Result<Option<String>, &'static
     Ok(Some(value.trim().to_owned()))
 }
 
-fn decode(bytes: &[u8]) -> Result<String, &'static str> {
+fn decode(bytes: &[u8]) -> Result<Cow<'_, str>, &'static str> {
     if bytes.starts_with(&[0xff, 0xfe]) || bytes.starts_with(&[0xfe, 0xff]) {
         if bytes.len() % 2 != 0 {
             return Err("odd UTF-16 input length");
         }
         let little = bytes[0] == 0xff;
-        let units: Vec<u16> = bytes[2..]
-            .chunks_exact(2)
-            .map(|pair| {
-                if little {
-                    u16::from_le_bytes([pair[0], pair[1]])
-                } else {
-                    u16::from_be_bytes([pair[0], pair[1]])
-                }
-            })
-            .collect();
-        String::from_utf16(&units).map_err(|_| "invalid UTF-16 input")
+        let payload = &bytes[2..];
+        let mut out = String::with_capacity(payload.len() / 2);
+        let iter = payload.chunks_exact(2).map(|pair| {
+            if little {
+                u16::from_le_bytes([pair[0], pair[1]])
+            } else {
+                u16::from_be_bytes([pair[0], pair[1]])
+            }
+        });
+        for decoded in char::decode_utf16(iter) {
+            out.push(decoded.map_err(|_| "invalid UTF-16 input")?);
+        }
+        Ok(Cow::Owned(out))
     } else {
         std::str::from_utf8(bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes))
-            .map(str::to_owned)
+            .map(Cow::Borrowed)
             .map_err(|_| "input must be UTF-8 or BOM-marked UTF-16")
     }
 }

@@ -225,6 +225,8 @@ pub(crate) fn read_strings_page(
         matches.extend(extract(
             &slice.bytes,
             read_start,
+            logical_start,
+            logical_end,
             query.minimum_length,
             *encoding,
         ));
@@ -267,13 +269,14 @@ pub(crate) fn read_strings_page(
     if skip > matches.len() {
         return Err(cursor_error());
     }
-    let end = matches.len().min(skip + query.page_size);
-    let mut items = matches[skip..end].to_vec();
+    let total_matches = matches.len();
+    let end = total_matches.min(skip + query.page_size);
+    let mut items: Vec<ExtractedString> = matches.drain(skip..end).collect();
     for item in &mut items {
         item.truncated |= item.byte_offset.saturating_add(item.byte_length as u64) >= read_end
             && read_end < slice.total;
     }
-    let next_cursor = if end < matches.len() {
+    let next_cursor = if end < total_matches {
         Some(cursor(logical_start, end, slice.total, &digest))
     } else if logical_end < slice.total {
         Some(cursor(logical_end, 0, slice.total, &digest))
@@ -344,6 +347,8 @@ fn decode(bytes: &[u8], pos: usize, encoding: StringEncoding) -> Option<(char, u
 fn extract(
     bytes: &[u8],
     base: u64,
+    logical_start: u64,
+    logical_end: u64,
     minimum: usize,
     encoding: StringEncoding,
 ) -> Vec<ExtractedString> {
@@ -358,31 +363,45 @@ fn extract(
         let mut pos = alignment;
         let stride = if alignments.len() == 2 { 2 } else { 1 };
         while pos < bytes.len() {
-            if decode(bytes, pos, encoding).is_none() {
+            let Some((first_char, first_width)) = decode(bytes, pos, encoding) else {
                 pos += stride;
                 continue;
-            }
+            };
             let begin = pos;
-            let mut text = String::new();
-            let mut count = 0usize;
-            while let Some((character, width)) = decode(bytes, pos, encoding) {
-                if count < MAXIMUM_CHARACTERS {
-                    text.push(character);
-                }
+            let byte_offset = base + begin as u64;
+            if byte_offset >= logical_end {
+                break;
+            }
+            let mut count = 1usize;
+            pos += first_width;
+            while let Some((_, width)) = decode(bytes, pos, encoding) {
                 count += 1;
                 pos += width;
             }
-            if count >= minimum {
-                let scripts = detect_scripts(&text);
-                output.push(ExtractedString {
-                    byte_offset: base + begin as u64,
-                    byte_length: pos - begin,
-                    text,
-                    encoding,
-                    scripts,
-                    truncated: count > MAXIMUM_CHARACTERS,
-                });
+            if count < minimum || byte_offset < logical_start {
+                continue;
             }
+            let mut text = String::with_capacity(count.min(MAXIMUM_CHARACTERS));
+            text.push(first_char);
+            let mut cursor = begin + first_width;
+            let mut materialized = 1usize;
+            while materialized < MAXIMUM_CHARACTERS && cursor < pos {
+                let Some((character, width)) = decode(bytes, cursor, encoding) else {
+                    break;
+                };
+                text.push(character);
+                cursor += width;
+                materialized += 1;
+            }
+            let scripts = detect_scripts(&text);
+            output.push(ExtractedString {
+                byte_offset,
+                byte_length: pos - begin,
+                text,
+                encoding,
+                scripts,
+                truncated: count > MAXIMUM_CHARACTERS,
+            });
         }
     }
     output

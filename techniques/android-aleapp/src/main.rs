@@ -11,13 +11,121 @@ use std::{
 
 use martyrdom_android_aleapp::{
     AdapterConfig, Artifact, ArtifactSink, BackendInfo, DerivedFile, InputMessage, PLUGIN_VERSION,
-    PluginError, Warning, analyze_input, probe_backend,
+    PluginError, RunStats, Warning, analyze_input, probe_backend,
 };
-use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 
 const PROTOCOL: &str = "martyrdom.plugin/v1";
 const MAX_PROTOCOL_OUTPUT_BYTES: u64 = 512 * 1024 * 1024;
+const STDOUT_BUFFER_BYTES: usize = 64 * 1024;
+const MAX_RETAINED_ENCODED_BYTES: usize = 64 * 1024;
+
+#[derive(Serialize)]
+struct Capabilities<'a> {
+    backend: &'static str,
+    native_available: bool,
+    backend_version: Option<&'a str>,
+    backend_sha256: Option<&'a str>,
+    backend_source: Option<&'static str>,
+    input_types: [&'static str; 4],
+    html_report: bool,
+    tsv_normalization: bool,
+    timeline_normalization: bool,
+    network: bool,
+    requires_network_sandbox: bool,
+    decrypts_evidence: bool,
+    accepts_passwords: bool,
+    writes_evidence: bool,
+    external_license: &'static str,
+}
+
+#[derive(Serialize)]
+struct ReadyFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    plugin_version: &'a str,
+    capabilities: Capabilities<'a>,
+}
+
+#[derive(Serialize)]
+struct ErrorFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_id: Option<&'a str>,
+    code: &'a str,
+    message: &'a str,
+    recoverable: bool,
+}
+
+#[derive(Serialize)]
+struct CompleteFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    stats: &'a RunStats,
+}
+
+#[derive(Serialize)]
+struct ErrorStats {
+    artifacts: u64,
+    derived_files: u64,
+    warnings: u64,
+    tsv_rows: u64,
+    timeline_rows: u64,
+    report_bytes: u64,
+    report_files: u64,
+    backend_exit_code: i32,
+    cancelled: bool,
+}
+
+#[derive(Serialize)]
+struct CompleteErrorFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    stats: ErrorStats,
+}
+
+#[derive(Serialize)]
+struct ArtifactFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    artifact: Artifact,
+}
+
+#[derive(Serialize)]
+struct DerivedFileFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    path: PathBuf,
+    relative_path: String,
+    name: String,
+    relationship: String,
+    size: u64,
+}
+
+#[derive(Serialize)]
+struct WarningFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    code: String,
+    message: String,
+}
+
+#[derive(Serialize)]
+struct ProgressFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    completed: u64,
+    total: Option<u64>,
+    message: &'a str,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -70,7 +178,10 @@ fn run() -> Result<(), PluginError> {
         .spawn(move || read_commands(sender, reader_cancelled))?;
 
     let stdout = io::stdout();
-    let mut output = ProtocolOutput::new(BufWriter::new(stdout.lock()), MAX_PROTOCOL_OUTPUT_BYTES);
+    let mut output = ProtocolOutput::new(
+        BufWriter::with_capacity(STDOUT_BUFFER_BYTES, stdout.lock()),
+        MAX_PROTOCOL_OUTPUT_BYTES,
+    );
     let mut active: Option<ActiveRun> = None;
 
     while let Ok(message) = receiver.recv() {
@@ -81,11 +192,14 @@ fn run() -> Result<(), PluginError> {
                 config: requested,
             }) => {
                 if protocol != PROTOCOL {
-                    output.frame(&json!({
-                        "type":"error","code":"PROTOCOL_ERROR",
-                        "message":format!("unsupported protocol {protocol:?}"),
-                        "recoverable":false
-                    }))?;
+                    let message = format!("unsupported protocol {protocol:?}");
+                    output.control(&ErrorFrame {
+                        kind: "error",
+                        input_id: None,
+                        code: "PROTOCOL_ERROR",
+                        message: &message,
+                        recoverable: false,
+                    })?;
                     continue;
                 }
                 cancelled.store(false, Ordering::Relaxed);
@@ -93,27 +207,31 @@ fn run() -> Result<(), PluginError> {
                     .and_then(|config| probe_backend(&config).map(|backend| (config, backend)))
                 {
                     Ok((config, backend)) => {
-                        output.frame(&json!({
-                            "type":"ready",
-                            "plugin_version":PLUGIN_VERSION,
-                            "capabilities":{
-                                "backend":"ALEAPP",
-                                "native_available":backend.is_some(),
-                                "backend_version":backend.as_ref().map(|value| &value.version),
-                                "backend_sha256":backend.as_ref().map(|value| &value.sha256),
-                                "backend_source":backend.as_ref().map(|value| value.source),
-                                "input_types":["fs","zip","tar","gz"],
-                                "html_report":true,
-                                "tsv_normalization":true,
-                                "timeline_normalization":true,
-                                "network":false,
-                                "requires_network_sandbox":true,
-                                "decrypts_evidence":false,
-                                "accepts_passwords":false,
-                                "writes_evidence":false,
-                                "external_license":"MIT (ALEAPP; supplied separately)"
-                            }
-                        }))?;
+                        output.control(&ReadyFrame {
+                            kind: "ready",
+                            plugin_version: PLUGIN_VERSION,
+                            capabilities: Capabilities {
+                                backend: "ALEAPP",
+                                native_available: backend.is_some(),
+                                backend_version: backend
+                                    .as_ref()
+                                    .map(|value| value.version.as_str()),
+                                backend_sha256: backend
+                                    .as_ref()
+                                    .map(|value| value.sha256.as_str()),
+                                backend_source: backend.as_ref().map(|value| value.source),
+                                input_types: ["fs", "zip", "tar", "gz"],
+                                html_report: true,
+                                tsv_normalization: true,
+                                timeline_normalization: true,
+                                network: false,
+                                requires_network_sandbox: true,
+                                decrypts_evidence: false,
+                                accepts_passwords: false,
+                                writes_evidence: false,
+                                external_license: "MIT (ALEAPP; supplied separately)",
+                            },
+                        })?;
                         active = Some(ActiveRun {
                             run_id,
                             config,
@@ -122,10 +240,14 @@ fn run() -> Result<(), PluginError> {
                     }
                     Err(error) => {
                         active = None;
-                        output.frame(&json!({
-                            "type":"error","code":error.code(),
-                            "message":error.to_string(),"recoverable":false
-                        }))?;
+                        let message = error.to_string();
+                        output.control(&ErrorFrame {
+                            kind: "error",
+                            input_id: None,
+                            code: error.code(),
+                            message: &message,
+                            recoverable: false,
+                        })?;
                     }
                 }
             }
@@ -137,24 +259,38 @@ fn run() -> Result<(), PluginError> {
                 metadata,
             }) => {
                 let Some(active) = active.as_ref() else {
-                    output.frame(&json!({
-                        "type":"error","input_id":input_id,"code":"PROTOCOL_ERROR",
-                        "message":"a successful start must precede input","recoverable":false
-                    }))?;
+                    output.control(&ErrorFrame {
+                        kind: "error",
+                        input_id: Some(&input_id),
+                        code: "PROTOCOL_ERROR",
+                        message: "a successful start must precede input",
+                        recoverable: false,
+                    })?;
                     continue;
                 };
                 let Some(backend) = active.backend.as_ref() else {
-                    output.frame(&json!({
-                        "type":"error","input_id":input_id,"code":"BACKEND_UNAVAILABLE",
-                        "message":"ALEAPP was not packaged beside the worker and no absolute backendExecutable or MARTYRDOM_ALEAPP path was configured",
-                        "recoverable":true
-                    }))?;
-                    output.frame(&json!({
-                        "type":"complete","input_id":input_id,
-                        "stats":{"artifacts":0,"derived_files":0,"warnings":0,
-                                 "tsv_rows":0,"timeline_rows":0,"report_bytes":0,
-                                 "report_files":0,"backend_exit_code":-1,"cancelled":false}
-                    }))?;
+                    output.control(&ErrorFrame {
+                        kind: "error",
+                        input_id: Some(&input_id),
+                        code: "BACKEND_UNAVAILABLE",
+                        message: "ALEAPP was not packaged beside the worker and no absolute backendExecutable or MARTYRDOM_ALEAPP path was configured",
+                        recoverable: true,
+                    })?;
+                    output.control(&CompleteErrorFrame {
+                        kind: "complete",
+                        input_id: &input_id,
+                        stats: ErrorStats {
+                            artifacts: 0,
+                            derived_files: 0,
+                            warnings: 0,
+                            tsv_rows: 0,
+                            timeline_rows: 0,
+                            report_bytes: 0,
+                            report_files: 0,
+                            backend_exit_code: -1,
+                            cancelled: false,
+                        },
+                    })?;
                     continue;
                 };
                 let input = InputMessage {
@@ -177,23 +313,35 @@ fn run() -> Result<(), PluginError> {
                     (result, sink.artifacts, sink.derived_files, sink.warnings)
                 };
                 match result {
-                    Ok(stats) => output.frame(&json!({
-                        "type":"complete","input_id":input_id,"stats":stats
-                    }))?,
+                    Ok(stats) => output.control(&CompleteFrame {
+                        kind: "complete",
+                        input_id: &input_id,
+                        stats: &stats,
+                    })?,
                     Err(error) => {
-                        output.frame(&json!({
-                            "type":"error","input_id":input_id,"code":error.code(),
-                            "message":error.to_string(),"recoverable":error.recoverable()
-                        }))?;
-                        output.frame(&json!({
-                            "type":"complete","input_id":input_id,
-                            "stats":{"artifacts":emitted_artifacts,
-                                     "derived_files":emitted_derived_files,
-                                     "warnings":emitted_warnings,
-                                     "tsv_rows":0,"timeline_rows":0,"report_bytes":0,
-                                     "report_files":0,"backend_exit_code":-1,
-                                     "cancelled":matches!(error,PluginError::Cancelled)}
-                        }))?;
+                        let message = error.to_string();
+                        output.control(&ErrorFrame {
+                            kind: "error",
+                            input_id: Some(&input_id),
+                            code: error.code(),
+                            message: &message,
+                            recoverable: error.recoverable(),
+                        })?;
+                        output.control(&CompleteErrorFrame {
+                            kind: "complete",
+                            input_id: &input_id,
+                            stats: ErrorStats {
+                                artifacts: emitted_artifacts,
+                                derived_files: emitted_derived_files,
+                                warnings: emitted_warnings,
+                                tsv_rows: 0,
+                                timeline_rows: 0,
+                                report_bytes: 0,
+                                report_files: 0,
+                                backend_exit_code: -1,
+                                cancelled: matches!(error, PluginError::Cancelled),
+                            },
+                        })?;
                     }
                 }
             }
@@ -201,10 +349,13 @@ fn run() -> Result<(), PluginError> {
                 cancelled.store(true, Ordering::Relaxed);
             }
             Inbound::Command(Command::Finish) | Inbound::End => break,
-            Inbound::Invalid(message) => output.frame(&json!({
-                "type":"error","code":"PROTOCOL_ERROR","message":message,
-                "recoverable":false
-            }))?,
+            Inbound::Invalid(message) => output.control(&ErrorFrame {
+                kind: "error",
+                input_id: None,
+                code: "PROTOCOL_ERROR",
+                message: &message,
+                recoverable: false,
+            })?,
         }
     }
     output.flush()?;
@@ -246,6 +397,7 @@ fn read_commands(sender: mpsc::Sender<Inbound>, cancelled: Arc<AtomicBool>) {
 
 struct ProtocolOutput<W> {
     writer: W,
+    encoded: Vec<u8>,
     written: u64,
     limit: u64,
 }
@@ -254,25 +406,40 @@ impl<W: Write> ProtocolOutput<W> {
     fn new(writer: W, limit: u64) -> Self {
         Self {
             writer,
+            encoded: Vec::with_capacity(4096),
             written: 0,
             limit,
         }
     }
 
-    fn frame(&mut self, value: &Value) -> Result<(), PluginError> {
-        let mut encoded = serde_json::to_vec(value)?;
-        encoded.push(b'\n');
+    fn write_frame<T: Serialize>(&mut self, value: &T, flush: bool) -> Result<(), PluginError> {
+        self.encoded.clear();
+        serde_json::to_writer(&mut self.encoded, value)?;
+        self.encoded.push(b'\n');
         let next = self
             .written
-            .checked_add(encoded.len() as u64)
+            .checked_add(self.encoded.len() as u64)
             .ok_or(PluginError::ProtocolOutputLimit(self.limit))?;
         if next > self.limit {
             return Err(PluginError::ProtocolOutputLimit(self.limit));
         }
-        self.writer.write_all(&encoded)?;
-        self.writer.flush()?;
+        self.writer.write_all(&self.encoded)?;
+        if self.encoded.capacity() > MAX_RETAINED_ENCODED_BYTES {
+            self.encoded = Vec::with_capacity(4096);
+        }
+        if flush {
+            self.writer.flush()?;
+        }
         self.written = next;
         Ok(())
+    }
+
+    fn frame<T: Serialize>(&mut self, value: &T) -> Result<(), PluginError> {
+        self.write_frame(value, false)
+    }
+
+    fn control<T: Serialize>(&mut self, value: &T) -> Result<(), PluginError> {
+        self.write_frame(value, true)
     }
 
     fn flush(&mut self) -> Result<(), PluginError> {
@@ -302,28 +469,36 @@ impl<'a, W: Write> ProtocolSink<'a, W> {
 
 impl<W: Write> ArtifactSink for ProtocolSink<'_, W> {
     fn artifact(&mut self, artifact: Artifact) -> Result<(), PluginError> {
-        self.output.frame(&json!({
-            "type":"artifact","input_id":self.input_id,"artifact":artifact
-        }))?;
+        self.output.frame(&ArtifactFrame {
+            kind: "artifact",
+            input_id: self.input_id,
+            artifact,
+        })?;
         self.artifacts += 1;
         Ok(())
     }
 
     fn derived_file(&mut self, file: DerivedFile) -> Result<(), PluginError> {
-        self.output.frame(&json!({
-            "type":"derived_file","input_id":self.input_id,
-            "path":file.path,"relative_path":file.relative_path,"name":file.name,
-            "relationship":file.relationship,"size":file.size
-        }))?;
+        self.output.frame(&DerivedFileFrame {
+            kind: "derived_file",
+            input_id: self.input_id,
+            path: file.path,
+            relative_path: file.relative_path,
+            name: file.name,
+            relationship: file.relationship,
+            size: file.size,
+        })?;
         self.derived_files += 1;
         Ok(())
     }
 
     fn warning(&mut self, warning: Warning) -> Result<(), PluginError> {
-        self.output.frame(&json!({
-            "type":"warning","input_id":self.input_id,
-            "code":warning.code,"message":warning.message
-        }))?;
+        self.output.frame(&WarningFrame {
+            kind: "warning",
+            input_id: self.input_id,
+            code: warning.code,
+            message: warning.message,
+        })?;
         self.warnings += 1;
         Ok(())
     }
@@ -334,9 +509,12 @@ impl<W: Write> ArtifactSink for ProtocolSink<'_, W> {
         total: Option<u64>,
         message: &str,
     ) -> Result<(), PluginError> {
-        self.output.frame(&json!({
-            "type":"progress","input_id":self.input_id,
-            "completed":completed,"total":total,"message":message
-        }))
+        self.output.control(&ProgressFrame {
+            kind: "progress",
+            input_id: self.input_id,
+            completed,
+            total,
+            message,
+        })
     }
 }

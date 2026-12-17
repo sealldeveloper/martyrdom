@@ -13,7 +13,7 @@
 //! cargo build --manifest-path techniques/browser-chromium/Cargo.toml
 //! cargo build --manifest-path techniques/macos-keychain/Cargo.toml
 //! cargo build --manifest-path techniques/windows-efs-recovery/Cargo.toml
-//! cargo test --manifest-path apps/api/Cargo.toml --test recovery_worker_e2e -- --ignored
+//! cargo test --manifest-path apps/api/Cargo.toml --test native_suite recovery_worker_e2e -- --ignored
 
 #[cfg(unix)]
 mod unix {

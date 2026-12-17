@@ -265,12 +265,32 @@ fn fields(ui: &mut egui::Ui, values: &Value, keys: &[(&str, &str)]) {
     }
 }
 
+#[derive(Default)]
+pub(crate) struct Cache {
+    tree_version: Option<u64>,
+    valid_scope: bool,
+    tree: Option<Tree>,
+    visible_key: Option<(u64, String, bool)>,
+    visible: Vec<(usize, usize)>,
+    inspector_key: Option<(u64, usize, bool)>,
+    inspector_links: Vec<usize>,
+}
+
+impl Cache {
+    pub(crate) fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
 fn inspector(
     ui: &mut egui::Ui,
     rows: &[ArtifactRecord],
     tree: &Tree,
     i: usize,
     tab: &mut usize,
+    version: u64,
+    inspector_key: &mut Option<(u64, usize, bool)>,
+    inspector_links: &mut Vec<usize>,
 ) -> Option<usize> {
     let row = &rows[i];
     ui.strong(label(row));
@@ -325,22 +345,25 @@ fn inspector(
                 ui.weak("No unique process ID for this snapshot.");
                 return None;
             }
-            let links: Vec<_> = rows
-                .iter()
-                .filter(|r| {
-                    matches!(r.artifact_type.as_str(), "memory.module" | "memory.service")
+            if *inspector_key != Some((version, i, true)) {
+                inspector_links.clear();
+                inspector_links.extend(rows.iter().enumerate().filter_map(|(j, r)| {
+                    (matches!(r.artifact_type.as_str(), "memory.module" | "memory.service")
                         && r.case_id == row.case_id
                         && r.data_source_id == row.data_source_id
                         && attrs(r)["backend"] == "memprocfs"
-                        && number(&attrs(r)["pid"]) == pid
-                })
-                .collect();
+                        && number(&attrs(r)["pid"]) == pid)
+                        .then_some(j)
+                }));
+                *inspector_key = Some((version, i, true));
+            }
             ui.weak(format!(
                 "{} records linked by PID in this snapshot",
-                links.len()
+                inspector_links.len()
             ));
-            scroll.show_rows(ui, 24., links.len(), |ui, range| {
-                for record in &links[range] {
+            scroll.show_rows(ui, 24., inspector_links.len(), |ui, range| {
+                for &j in &inspector_links[range] {
+                    let record = &rows[j];
                     let (kind, key) = if record.artifact_type == "memory.module" {
                         ("Module", "module_name")
                     } else {
@@ -353,13 +376,16 @@ fn inspector(
             });
         }
         2 => {
-            let links = tree.connections(rows, i);
+            if *inspector_key != Some((version, i, false)) {
+                *inspector_links = tree.connections(rows, i);
+                *inspector_key = Some((version, i, false));
+            }
             ui.weak(format!(
                 "{} candidate connections by unique PID in loaded records",
-                links.len()
+                inspector_links.len()
             ));
-            scroll.show_rows(ui, 26., links.len(), |ui, range| {
-                for &j in &links[range] {
+            scroll.show_rows(ui, 26., inspector_links.len(), |ui, range| {
+                for &j in &inspector_links[range] {
                     let a = attrs(&rows[j]);
                     let text = |key: &str| scalar(&a[key]).unwrap_or_else(|| "?".into());
                     let endpoint = |host: &str, port: &str| {
@@ -438,25 +464,50 @@ fn inspector(
     jump
 }
 
+#[cfg(test)]
 pub fn show(ui: &mut egui::Ui, rows: &[ArtifactRecord], selected: &mut Option<usize>) {
+    let mut cache = Cache::default();
+    show_cached(ui, rows, selected, 0, &mut cache);
+}
+
+pub(crate) fn show_cached(
+    ui: &mut egui::Ui,
+    rows: &[ArtifactRecord],
+    selected: &mut Option<usize>,
+    version: u64,
+    cache: &mut Cache,
+) {
     let Some(first) = rows.first() else {
         *selected = None;
         ui.weak("No memory inventory loaded.");
         return;
     };
-    if rows.len() > MAX_ROWS
-        || first.data_source_id.is_empty()
-        || rows
-            .iter()
-            .any(|row| row.data_source_id != first.data_source_id || row.case_id != first.case_id)
-    {
+    if cache.tree_version != Some(version) {
+        let valid = rows.len() <= MAX_ROWS
+            && !first.data_source_id.is_empty()
+            && !rows
+                .iter()
+                .any(|row| row.data_source_id != first.data_source_id || row.case_id != first.case_id);
+        cache.valid_scope = valid;
+        cache.tree = valid.then(|| Tree::new(rows));
+        cache.tree_version = Some(version);
+        cache.visible_key = None;
+        cache.visible.clear();
+        cache.inspector_key = None;
+        cache.inspector_links.clear();
+    }
+    if !cache.valid_scope {
         *selected = None;
         ui.label(format!(
             "Select one dump with at most {MAX_ROWS} loaded records."
         ));
         return;
     }
-    let tree = Tree::new(rows);
+    let Some(tree) = cache.tree.as_ref() else {
+        *selected = None;
+        ui.weak("No process records loaded. Check process inventory coverage.");
+        return;
+    };
     if tree.order.is_empty() {
         *selected = None;
         ui.weak("No process records loaded. Check process inventory coverage.");
@@ -485,13 +536,27 @@ pub fn show(ui: &mut egui::Ui, rows: &[ArtifactRecord], selected: &mut Option<us
             view.terminated = false;
         }
     });
-    let mut visible = view.visible(rows, &tree);
+    let use_all = view.query.trim().is_empty() && !view.terminated;
+    if !use_all {
+        let needs_filter = cache.visible_key.as_ref().is_none_or(|(v, q, t)| {
+            *v != version || *q != view.query || *t != view.terminated
+        });
+        if needs_filter {
+            cache.visible = view.visible(rows, tree);
+            cache.visible_key = Some((version, view.query.clone(), view.terminated));
+        }
+    }
+    let visible_slice: &[(usize, usize)] = if use_all {
+        &tree.order
+    } else {
+        &cache.visible
+    };
     ui.weak(format!(
         "{} of {} processes · links inferred from loaded PIDs",
-        visible.len(),
+        visible_slice.len(),
         tree.order.len()
     ));
-    let Some(&(first_visible, _)) = visible.first() else {
+    let Some(&(first_visible, _)) = visible_slice.first() else {
         *selected = None;
         ui.weak("No matching processes.");
         view.previous = None;
@@ -499,7 +564,7 @@ pub fn show(ui: &mut egui::Ui, rows: &[ArtifactRecord], selected: &mut Option<us
         return;
     };
     let current = selected
-        .filter(|i| visible.iter().any(|(j, _)| j == i))
+        .filter(|i| visible_slice.iter().any(|(j, _)| j == i))
         .unwrap_or(first_visible);
     *selected = Some(current);
     let panel = if ui.available_width() >= 610. {
@@ -516,7 +581,18 @@ pub fn show(ui: &mut egui::Ui, rows: &[ArtifactRecord], selected: &mut Option<us
     };
     let jump = panel
         .resizable(true)
-        .show(ui, |ui| inspector(ui, rows, &tree, current, &mut view.tab))
+        .show(ui, |ui| {
+            inspector(
+                ui,
+                rows,
+                tree,
+                current,
+                &mut view.tab,
+                version,
+                &mut cache.inspector_key,
+                &mut cache.inspector_links,
+            )
+        })
         .inner;
     let mut scroll = egui::ScrollArea::vertical()
         .id_salt(id.with("list"))
@@ -524,9 +600,13 @@ pub fn show(ui: &mut egui::Ui, rows: &[ArtifactRecord], selected: &mut Option<us
     if let Some(target) = jump {
         view.query.clear();
         view.terminated = false;
-        visible = tree.order;
         *selected = Some(target);
     }
+    let visible: &[(usize, usize)] = if jump.is_some() || use_all {
+        &tree.order
+    } else {
+        &cache.visible
+    };
     if (jump.is_some() || incoming)
         && let Some(pos) = visible.iter().position(|&(i, _)| Some(i) == *selected)
     {

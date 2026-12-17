@@ -260,6 +260,12 @@ fn parse_explicit_session_table(
         quote_identifier(table),
         where_parts.join(" AND ")
     );
+    let provenance_columns: Vec<String> = identity
+        .provenance_columns()
+        .into_iter()
+        .chain(std::iter::once(url_column.to_owned()))
+        .chain(fields.iter().cloned())
+        .collect();
     let mut statement = connection
         .prepare(&sql)
         .with_context(|| format!("prepare explicit Safari session mapping for {table}"))?;
@@ -329,12 +335,7 @@ fn parse_explicit_session_table(
                 table: table.to_owned(),
                 rowid: identity_value.provenance,
                 schema_version,
-                columns: identity
-                    .provenance_columns()
-                    .into_iter()
-                    .chain(std::iter::once(url_column.to_owned()))
-                    .chain(fields.iter().cloned())
-                    .collect(),
+                columns: provenance_columns.clone(),
             },
             sensitivity: "private".into(),
         });
@@ -476,6 +477,16 @@ fn parse_generic_favicon_tables(
             select_list.join(","),
             quote_identifier(table)
         );
+        let provenance_columns: Vec<String> = identity
+            .provenance_columns()
+            .into_iter()
+            .chain(selected.iter().cloned())
+            .chain(
+                blob_columns
+                    .iter()
+                    .map(|column| format!("length({column})")),
+            )
+            .collect();
         let mut statement = connection.prepare(&sql)?;
         let mut rows = statement.query([])?;
         let mut scanned = 0_usize;
@@ -559,16 +570,7 @@ fn parse_generic_favicon_tables(
                     table: table.clone(),
                     rowid: identity_value.provenance,
                     schema_version,
-                    columns: identity
-                        .provenance_columns()
-                        .into_iter()
-                        .chain(selected.iter().cloned())
-                        .chain(
-                            blob_columns
-                                .iter()
-                                .map(|column| format!("length({column})")),
-                        )
-                        .collect(),
+                    columns: provenance_columns.clone(),
                 },
                 sensitivity: "private".into(),
             });
@@ -667,6 +669,26 @@ fn parse_legacy_webpage_icons(
         quote_identifier(&info_icon_id),
         data_join
     );
+    let provenance_columns: Vec<String> = identity
+        .provenance_columns()
+        .into_iter()
+        .chain([
+            format!("PageURL.{page_url}"),
+            format!("PageURL.{page_icon_id}"),
+            info_url
+                .as_ref()
+                .map(|column| format!("IconInfo.{column}"))
+                .unwrap_or_else(|| "IconInfo.url(absent)".into()),
+            stamp
+                .as_ref()
+                .map(|column| format!("IconInfo.{column}"))
+                .unwrap_or_else(|| "IconInfo.stamp(absent)".into()),
+            data_column
+                .as_ref()
+                .map(|column| format!("length(IconData.{column})"))
+                .unwrap_or_else(|| "IconData.data(absent)".into()),
+        ])
+        .collect();
     let mut statement = connection.prepare(&sql)?;
     let mut rows = statement.query([])?;
     let mut result = ParseResult::default();
@@ -732,26 +754,7 @@ fn parse_legacy_webpage_icons(
                 table: "PageURL+IconInfo+IconData".into(),
                 rowid: identity_value.provenance,
                 schema_version,
-                columns: identity
-                    .provenance_columns()
-                    .into_iter()
-                    .chain([
-                        format!("PageURL.{page_url}"),
-                        format!("PageURL.{page_icon_id}"),
-                        info_url
-                            .as_ref()
-                            .map(|column| format!("IconInfo.{column}"))
-                            .unwrap_or_else(|| "IconInfo.url(absent)".into()),
-                        stamp
-                            .as_ref()
-                            .map(|column| format!("IconInfo.{column}"))
-                            .unwrap_or_else(|| "IconInfo.stamp(absent)".into()),
-                        data_column
-                            .as_ref()
-                            .map(|column| format!("length(IconData.{column})"))
-                            .unwrap_or_else(|| "IconData.data(absent)".into()),
-                    ])
-                    .collect(),
+                columns: provenance_columns.clone(),
             },
             sensitivity: "private".into(),
         });

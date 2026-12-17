@@ -1077,8 +1077,8 @@ fn parse_sam(
         }
         let path = clean_key_path(&key);
         let lower = path.to_ascii_lowercase();
-        let values = key_values(&key);
         if path_ends(&lower, r"sam\domains\account") || path_ends(&lower, r"domains\account") {
+            let values = key_values(&key);
             if let Some((CellValue::Binary(v), offset)) = get_value(&values, "V") {
                 if v.len() >= 12 {
                     let tail = &v[v.len() - 12..];
@@ -1120,10 +1120,12 @@ fn parse_sam(
             let dt = key_timestamp(&key, Some(source));
             out.names.insert(username.to_ascii_lowercase(), dt);
         } else if let Some(rid) = sam_user_rid(&lower) {
+            let values = key_values(&key);
             if let Some(user) = parse_sam_user(input, &key, &path, rid, &values, config)? {
                 out.users.push(user);
             }
         } else if let Some(rid) = sam_alias_rid(&lower) {
+            let values = key_values(&key);
             if let Some((CellValue::Binary(c), offset)) = get_value(&values, "C") {
                 if let Some(group) = parse_group(input, &key, &path, rid, c, *offset, config) {
                     out.groups.push(group);
@@ -1461,8 +1463,13 @@ fn parse_software(
         }
         let path = clean_key_path(&key);
         let lower = path.to_ascii_lowercase();
+        let is_crypto = path_ends(&lower, r"microsoft\cryptography");
+        let sid = profile_sid(&path, &lower);
+        if !is_crypto && sid.is_none() {
+            continue;
+        }
         let values = key_values(&key);
-        if path_ends(&lower, r"microsoft\cryptography") {
+        if is_crypto {
             if let Some((v, off)) = get_value(&values, "MachineGuid") {
                 if let Some(guid) = cell_string(v, config.max_text_bytes) {
                     out.machine_guid = Some(
@@ -1480,7 +1487,7 @@ fn parse_software(
                 }
             }
         }
-        if let Some(sid) = profile_sid(&path, &lower) {
+        if let Some(sid) = sid {
             let times = snapshot_profile_times(&key);
             out.profiles.push(profile_from_values(
                 input, &key, &path, sid, &values, &times, config,
@@ -1507,32 +1514,39 @@ fn parse_system(
         }
         let path = clean_key_path(&key);
         let lower = path.to_ascii_lowercase();
+        let is_select = path_ends(&lower, "select");
+        let control = if lower.ends_with(r"\control\computername\computername")
+            || lower.ends_with(r"\control\computername\activecomputername")
+        {
+            control_set_number(&lower)
+        } else {
+            None
+        };
+        if !is_select && control.is_none() {
+            continue;
+        }
         let values = key_values(&key);
-        if path_ends(&lower, "select") {
+        if is_select {
             out.current_control_set =
                 value_u64(&values, "Current").and_then(|v| u32::try_from(v).ok());
         }
-        if lower.ends_with(r"\control\computername\computername")
-            || lower.ends_with(r"\control\computername\activecomputername")
-        {
-            if let Some(control) = control_set_number(&lower) {
-                if let Some((value, off)) = get_value(&values, "ComputerName") {
-                    if let Some(name) = cell_string(value, config.max_text_bytes) {
-                        out.names.insert(
-                            control,
-                            (
-                                name,
-                                source_ref(
-                                    input,
-                                    "SYSTEM",
-                                    &path,
-                                    Some("ComputerName"),
-                                    &key,
-                                    Some(*off),
-                                ),
+        if let Some(control) = control {
+            if let Some((value, off)) = get_value(&values, "ComputerName") {
+                if let Some(name) = cell_string(value, config.max_text_bytes) {
+                    out.names.insert(
+                        control,
+                        (
+                            name,
+                            source_ref(
+                                input,
+                                "SYSTEM",
+                                &path,
+                                Some("ComputerName"),
+                                &key,
+                                Some(*off),
                             ),
-                        );
-                    }
+                        ),
+                    );
                 }
             }
         }

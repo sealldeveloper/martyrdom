@@ -40,6 +40,51 @@ fn numeric_release(data: &[u8]) -> Option<&str> {
     parts.next().is_none().then_some(release)
 }
 
+#[inline]
+fn word_has_byte(word: u64, splat: u64) -> u64 {
+    let xored = word ^ splat;
+    xored.wrapping_sub(0x0101_0101_0101_0101) & !xored & 0x8080_8080_8080_8080
+}
+
+#[inline]
+fn find_byte_swar(haystack: &[u8], needle: u8) -> Option<usize> {
+    let splat = u64::from_le_bytes([needle; 8]);
+    let mut offset = 0;
+    let mut blocks = haystack.chunks_exact(32);
+    for block in &mut blocks {
+        let m0 = word_has_byte(u64::from_le_bytes(block[0..8].try_into().unwrap()), splat);
+        let m1 = word_has_byte(u64::from_le_bytes(block[8..16].try_into().unwrap()), splat);
+        let m2 = word_has_byte(u64::from_le_bytes(block[16..24].try_into().unwrap()), splat);
+        let m3 = word_has_byte(u64::from_le_bytes(block[24..32].try_into().unwrap()), splat);
+        if (m0 | m1 | m2 | m3) != 0 {
+            if m0 != 0 {
+                return Some(offset + (m0.trailing_zeros() >> 3) as usize);
+            }
+            if m1 != 0 {
+                return Some(offset + 8 + (m1.trailing_zeros() >> 3) as usize);
+            }
+            if m2 != 0 {
+                return Some(offset + 16 + (m2.trailing_zeros() >> 3) as usize);
+            }
+            return Some(offset + 24 + (m3.trailing_zeros() >> 3) as usize);
+        }
+        offset += 32;
+    }
+    let mut chunks = blocks.remainder().chunks_exact(8);
+    for chunk in &mut chunks {
+        let m = word_has_byte(u64::from_le_bytes(chunk.try_into().unwrap()), splat);
+        if m != 0 {
+            return Some(offset + (m.trailing_zeros() >> 3) as usize);
+        }
+        offset += 8;
+    }
+    chunks
+        .remainder()
+        .iter()
+        .position(|&b| b == needle)
+        .map(|i| offset + i)
+}
+
 fn release(reader: impl Read) -> Option<String> {
     let mut input = reader.take(SCAN);
     let mut buf = vec![0; 256 * 1024];
@@ -52,7 +97,7 @@ fn release(reader: impl Read) -> Option<String> {
         }
         let end = carry + n;
         let mut bytes = &buf[..end];
-        while let Some(i) = bytes.iter().position(|&b| b == b'L') {
+        while let Some(i) = find_byte_swar(bytes, b'L') {
             if let Some(candidate) = numeric_release(&bytes[i..]) {
                 if hint.as_deref().is_some_and(|old| old != candidate) {
                     return None;

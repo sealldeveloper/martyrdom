@@ -22,44 +22,24 @@ pub fn scan(bytes: &[u8], out: &mut Vec<Finding>) {
     let mut signature = None;
     let mut encoded = None;
     let mut visual = None;
-    for plane in 0..=2 {
+    'planes: for plane in 0..=2 {
         for &(name, order) in ORDERS {
+            if signature.is_some() && encoded.is_some() && visual.is_some() {
+                break 'planes;
+            }
             if (!alpha && order.contains(&3)) || (gray && name != "R" && name != "A") {
                 continue;
             }
             let label = if gray && name == "R" { "luma" } else { name };
             if signature.is_none() || encoded.is_none() {
-                let mut checks = [Check::default(), Check::default()];
-                let mut byte = 0u8;
-                let mut count = 0;
-                for pixel in &pixels {
-                    for &channel in order {
-                        byte = (byte << 1) | ((pixel[channel] >> plane) & 1);
-                        count += 1;
-                        if count != 8 {
-                            continue;
-                        }
-                        count = 0;
-                        for (i, check) in checks.iter_mut().enumerate() {
-                            let (value, bits) = if i == 0 {
-                                (byte, "MSB-first")
-                            } else {
-                                (byte.reverse_bits(), "LSB-first")
-                            };
-                            let (kind, run) = check.observe(value);
-                            if let Some(kind) = kind {
-                                signature.get_or_insert_with(|| {
-                                    format!(
-                                        "{kind} file signature in {label} LSB plane {plane}, {bits}"
-                                    )
-                                });
-                            }
-                            if run {
-                                encoded.get_or_insert_with(|| format!("Diverse Base64-like run in {label} LSB plane {plane}, {bits}"));
-                            }
-                        }
-                    }
-                }
+                scan_order_bits(
+                    &pixels,
+                    order,
+                    plane,
+                    label,
+                    &mut signature,
+                    &mut encoded,
+                );
             }
             if order.len() == 1 && visual.is_none() && structured(&pixels, width, order[0], plane) {
                 visual = Some(format!(
@@ -193,6 +173,150 @@ impl Check {
     }
 }
 
+#[inline(always)]
+fn observe_byte(
+    byte: u8,
+    checks: &mut [Check; 2],
+    label: &str,
+    plane: u8,
+    signature: &mut Option<String>,
+    encoded: &mut Option<String>,
+) -> bool {
+    for (i, check) in checks.iter_mut().enumerate() {
+        let (value, bits) = if i == 0 {
+            (byte, "MSB-first")
+        } else {
+            (byte.reverse_bits(), "LSB-first")
+        };
+        let (kind, run) = check.observe(value);
+        if let Some(kind) = kind {
+            signature.get_or_insert_with(|| {
+                format!("{kind} file signature in {label} LSB plane {plane}, {bits}")
+            });
+        }
+        if run {
+            encoded.get_or_insert_with(|| {
+                format!("Diverse Base64-like run in {label} LSB plane {plane}, {bits}")
+            });
+        }
+    }
+    signature.is_some() && encoded.is_some()
+}
+
+fn scan_order_bits(
+    pixels: &[[u8; 4]],
+    order: &[usize],
+    plane: u8,
+    label: &str,
+    signature: &mut Option<String>,
+    encoded: &mut Option<String>,
+) {
+    let mut checks = [Check::default(), Check::default()];
+    match order {
+        &[c0] => {
+            for chunk in pixels.chunks_exact(8) {
+                let byte = (((chunk[0][c0] >> plane) & 1) << 7)
+                    | (((chunk[1][c0] >> plane) & 1) << 6)
+                    | (((chunk[2][c0] >> plane) & 1) << 5)
+                    | (((chunk[3][c0] >> plane) & 1) << 4)
+                    | (((chunk[4][c0] >> plane) & 1) << 3)
+                    | (((chunk[5][c0] >> plane) & 1) << 2)
+                    | (((chunk[6][c0] >> plane) & 1) << 1)
+                    | ((chunk[7][c0] >> plane) & 1);
+                if observe_byte(byte, &mut checks, label, plane, signature, encoded) {
+                    break;
+                }
+            }
+        }
+        &[c0, c1, c2, c3] => {
+            for chunk in pixels.chunks_exact(2) {
+                let p0 = chunk[0];
+                let p1 = chunk[1];
+                let byte = (((p0[c0] >> plane) & 1) << 7)
+                    | (((p0[c1] >> plane) & 1) << 6)
+                    | (((p0[c2] >> plane) & 1) << 5)
+                    | (((p0[c3] >> plane) & 1) << 4)
+                    | (((p1[c0] >> plane) & 1) << 3)
+                    | (((p1[c1] >> plane) & 1) << 2)
+                    | (((p1[c2] >> plane) & 1) << 1)
+                    | ((p1[c3] >> plane) & 1);
+                if observe_byte(byte, &mut checks, label, plane, signature, encoded) {
+                    break;
+                }
+            }
+        }
+        &[c0, c1, c2] => {
+            let chunks = pixels.chunks_exact(8);
+            let remainder = chunks.remainder();
+            for chunk in chunks {
+                let b0 = (((chunk[0][c0] >> plane) & 1) << 7)
+                    | (((chunk[0][c1] >> plane) & 1) << 6)
+                    | (((chunk[0][c2] >> plane) & 1) << 5)
+                    | (((chunk[1][c0] >> plane) & 1) << 4)
+                    | (((chunk[1][c1] >> plane) & 1) << 3)
+                    | (((chunk[1][c2] >> plane) & 1) << 2)
+                    | (((chunk[2][c0] >> plane) & 1) << 1)
+                    | ((chunk[2][c1] >> plane) & 1);
+                if observe_byte(b0, &mut checks, label, plane, signature, encoded) {
+                    return;
+                }
+                let b1 = (((chunk[2][c2] >> plane) & 1) << 7)
+                    | (((chunk[3][c0] >> plane) & 1) << 6)
+                    | (((chunk[3][c1] >> plane) & 1) << 5)
+                    | (((chunk[3][c2] >> plane) & 1) << 4)
+                    | (((chunk[4][c0] >> plane) & 1) << 3)
+                    | (((chunk[4][c1] >> plane) & 1) << 2)
+                    | (((chunk[4][c2] >> plane) & 1) << 1)
+                    | ((chunk[5][c0] >> plane) & 1);
+                if observe_byte(b1, &mut checks, label, plane, signature, encoded) {
+                    return;
+                }
+                let b2 = (((chunk[5][c1] >> plane) & 1) << 7)
+                    | (((chunk[5][c2] >> plane) & 1) << 6)
+                    | (((chunk[6][c0] >> plane) & 1) << 5)
+                    | (((chunk[6][c1] >> plane) & 1) << 4)
+                    | (((chunk[6][c2] >> plane) & 1) << 3)
+                    | (((chunk[7][c0] >> plane) & 1) << 2)
+                    | (((chunk[7][c1] >> plane) & 1) << 1)
+                    | ((chunk[7][c2] >> plane) & 1);
+                if observe_byte(b2, &mut checks, label, plane, signature, encoded) {
+                    return;
+                }
+            }
+            let mut byte = 0u8;
+            let mut count = 0;
+            for pixel in remainder {
+                for &channel in &[c0, c1, c2] {
+                    byte = (byte << 1) | ((pixel[channel] >> plane) & 1);
+                    count += 1;
+                    if count == 8 {
+                        count = 0;
+                        if observe_byte(byte, &mut checks, label, plane, signature, encoded) {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+        _ => {
+            let mut byte = 0u8;
+            let mut count = 0;
+            for pixel in pixels {
+                for &channel in order {
+                    byte = (byte << 1) | ((pixel[channel] >> plane) & 1);
+                    count += 1;
+                    if count == 8 {
+                        count = 0;
+                        if observe_byte(byte, &mut checks, label, plane, signature, encoded) {
+                            return;
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
 // Require edges in both directions, mostly contiguous regions, and almost no
 // corresponding changes in other bits. Balance or entropy alone is not evidence.
 fn structured(pixels: &[[u8; 4]], w: usize, c: usize, plane: u8) -> bool {
@@ -202,27 +326,37 @@ fn structured(pixels: &[[u8; 4]], w: usize, c: usize, plane: u8) -> bool {
     }
     let mask = 1 << plane;
     let mut ones = 0;
-    let mut edges = [0usize; 2];
+    let mut edges_x = 0usize;
+    let mut edges_y = 0usize;
     let mut isolated = 0;
     for y in 1..h {
+        let prev_row = &pixels[(y - 1) * w..y * w];
+        let curr_row = &pixels[y * w..(y + 1) * w];
+        let mut left = curr_row[0][c];
         for x in 1..w {
-            let i = y * w + x;
-            let v = pixels[i][c];
+            let v = curr_row[x][c];
             ones += usize::from(v & mask != 0);
-            for (axis, j) in [i - 1, i - w].into_iter().enumerate() {
-                let diff = v ^ pixels[j][c];
-                if diff & mask != 0 {
-                    edges[axis] += 1;
-                    isolated += usize::from(diff == mask);
-                }
+            let diff_x = v ^ left;
+            if diff_x & mask != 0 {
+                edges_x += 1;
+                isolated += usize::from(diff_x == mask);
             }
+            let diff_y = v ^ prev_row[x][c];
+            if diff_y & mask != 0 {
+                edges_y += 1;
+                isolated += usize::from(diff_y == mask);
+            }
+            left = v;
         }
     }
     let n = (w - 1) * (h - 1);
     let minority = ones.min(n - ones);
     minority * 25 >= n
-        && edges.iter().all(|&e| e >= 24 && e * 4 < minority * 3)
-        && isolated * 100 >= 98 * (edges[0] + edges[1])
+        && edges_x >= 24
+        && edges_x * 4 < minority * 3
+        && edges_y >= 24
+        && edges_y * 4 < minority * 3
+        && isolated * 100 >= 98 * (edges_x + edges_y)
 }
 
 #[cfg(test)]

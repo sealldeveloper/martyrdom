@@ -196,13 +196,41 @@ impl Member {
     }
 
     pub(super) fn stage(&self, target: &Path, length: u64) -> AppResult<()> {
+        if length > self.size {
+            return Err(AppError::Conflict(
+                "short read or changed AD1 source".into(),
+            ));
+        }
+        if identity(&self.image)? != self.stamp {
+            return Err(AppError::Conflict(
+                "short read or changed AD1 source".into(),
+            ));
+        }
         let mut output = open_staging_target(target)?;
         let result = (|| -> AppResult<()> {
-            let mut offset = 0;
-            while offset < length {
-                let count = (length - offset).min(MAX_FILE_PREFIX_BYTES as u64);
-                output.write_all(&self.read(offset, count)?)?;
-                offset += count;
+            if length > 0 {
+                let mut image =
+                    crate::ad1::OpenImage::open(&self.image).map_err(AppError::Unavailable)?;
+                let written = image.stream_chunks(
+                    self.entry_offset,
+                    0,
+                    length,
+                    |chunk| {
+                        output.write_all(chunk)?;
+                        Ok(())
+                    },
+                    AppError::Unavailable,
+                )?;
+                if written != length {
+                    return Err(AppError::Conflict(
+                        "short read or changed AD1 source".into(),
+                    ));
+                }
+            }
+            if identity(&self.image)? != self.stamp {
+                return Err(AppError::Conflict(
+                    "short read or changed AD1 source".into(),
+                ));
             }
             output.flush()?;
             if output.metadata()?.len() != length || !prefix_target_matches_handle(&output, target)?

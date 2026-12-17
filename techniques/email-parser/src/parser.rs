@@ -1,9 +1,12 @@
 use std::{
+    borrow::Cow,
     fs::File,
     io::Read,
     path::Path,
     sync::{Arc, atomic::AtomicBool},
 };
+
+const PROBE_BYTES: usize = 64 * 1024;
 
 use crate::{
     Artifact, CompoundFormat, CompoundMailAdapter, InputMessage, NoCompoundMailAdapter,
@@ -69,7 +72,8 @@ pub fn parse_input_with_adapter(
 ) -> Result<ParseStats, PluginError> {
     check_cancel(&cancelled)?;
     sink.progress(0, None, "Reading email container")?;
-    let bytes = read_bounded(&input.staged_path, config.max_input_bytes, &cancelled)?;
+    let (mut reader, mut bytes, declared_len, reached_eof) =
+        open_and_probe(&input.staged_path, config.max_input_bytes, &cancelled)?;
     let source = normalized_source_path(input);
     let detected = detect_format(&bytes, &source)?;
 
@@ -93,8 +97,36 @@ pub fn parse_input_with_adapter(
             sink.progress(1, Some(1), "Recognized proprietary email container")?;
             Ok(stats)
         }
-        DetectedFormat::Eml => parse_eml(input, &bytes, &source, config, cancelled, sink),
-        DetectedFormat::Mbox => parse_mbox(input, &bytes, &source, config, cancelled, sink),
+        DetectedFormat::Eml => {
+            if declared_len > config.max_message_bytes {
+                return Err(PluginError::MessageTooLarge {
+                    actual: declared_len,
+                    limit: config.max_message_bytes,
+                });
+            }
+            if !reached_eof {
+                read_remainder(
+                    &mut reader,
+                    &mut bytes,
+                    declared_len,
+                    config.max_input_bytes,
+                    &cancelled,
+                )?;
+            }
+            parse_eml(input, &bytes, &source, config, cancelled, sink)
+        }
+        DetectedFormat::Mbox => {
+            if !reached_eof {
+                read_remainder(
+                    &mut reader,
+                    &mut bytes,
+                    declared_len,
+                    config.max_input_bytes,
+                    &cancelled,
+                )?;
+            }
+            parse_mbox(input, &bytes, &source, config, cancelled, sink)
+        }
     }
 }
 
@@ -253,20 +285,54 @@ fn detect_format(bytes: &[u8], source: &str) -> Result<DetectedFormat, PluginErr
     )))
 }
 
-fn read_bounded(
+fn open_and_probe(
     path: &Path,
     limit: u64,
     cancelled: &Arc<AtomicBool>,
-) -> Result<Vec<u8>, PluginError> {
+) -> Result<(std::io::Take<File>, Vec<u8>, u64, bool), PluginError> {
     let metadata = std::fs::metadata(path)?;
-    if metadata.len() > limit {
+    let declared_len = metadata.len();
+    if declared_len > limit {
         return Err(PluginError::InputTooLarge {
-            actual: metadata.len(),
+            actual: declared_len,
             limit,
         });
     }
-    let mut bytes = Vec::with_capacity(metadata.len().min(limit) as usize);
+    let probe_cap = (declared_len as usize).min(PROBE_BYTES).min(limit as usize);
+    let mut probe = Vec::with_capacity(probe_cap);
     let mut reader = File::open(path)?.take(limit + 1);
+    let mut chunk = [0u8; 16 * 1024];
+    let mut reached_eof = false;
+    while probe.len() < PROBE_BYTES {
+        check_cancel(cancelled)?;
+        let want = (PROBE_BYTES - probe.len()).min(chunk.len());
+        let read = reader.read(&mut chunk[..want])?;
+        if read == 0 {
+            reached_eof = true;
+            break;
+        }
+        probe.extend_from_slice(&chunk[..read]);
+        if probe.len() as u64 > limit {
+            return Err(PluginError::InputTooLarge {
+                actual: probe.len() as u64,
+                limit,
+            });
+        }
+    }
+    Ok((reader, probe, declared_len, reached_eof))
+}
+
+fn read_remainder(
+    reader: &mut std::io::Take<File>,
+    bytes: &mut Vec<u8>,
+    declared_len: u64,
+    limit: u64,
+    cancelled: &Arc<AtomicBool>,
+) -> Result<(), PluginError> {
+    let target = declared_len.min(limit) as usize;
+    if target > bytes.len() {
+        bytes.reserve(target - bytes.len());
+    }
     let mut chunk = [0u8; 64 * 1024];
     loop {
         check_cancel(cancelled)?;
@@ -282,7 +348,7 @@ fn read_bounded(
             });
         }
     }
-    Ok(bytes)
+    Ok(())
 }
 
 #[derive(Debug)]
@@ -330,22 +396,36 @@ fn split_mbox(bytes: &[u8]) -> Result<Vec<MboxEntry>, PluginError> {
 }
 
 fn looks_like_mbox_separator(line: &[u8]) -> bool {
+    if !line.starts_with(b"From ") || line.len() > 4096 {
+        return false;
+    }
     let Ok(line) = std::str::from_utf8(line) else {
         return false;
     };
-    if !line.starts_with("From ") || line.len() > 4096 {
+    let mut parts = line.split_whitespace();
+    let _from = parts.next();
+    let Some(sender) = parts.next() else {
+        return false;
+    };
+    if sender.contains(':') {
         return false;
     }
-    let parts = line.split_whitespace().collect::<Vec<_>>();
-    parts.len() >= 6
-        && !parts[1].contains(':')
-        && parts.iter().skip(2).any(|part| {
+    let mut count = 2usize;
+    let mut has_time = false;
+    for part in parts {
+        count += 1;
+        if !has_time {
             let colon_count = part.bytes().filter(|byte| *byte == b':').count();
-            colon_count == 2
+            if colon_count == 2
                 && part
                     .bytes()
                     .all(|byte| byte.is_ascii_digit() || byte == b':')
-        })
+            {
+                has_time = true;
+            }
+        }
+    }
+    count >= 6 && has_time
 }
 
 fn parse_envelope(line: &[u8]) -> (Option<String>, Option<String>) {
@@ -360,8 +440,8 @@ fn parse_envelope(line: &[u8]) -> (Option<String>, Option<String>) {
     }
 }
 
-fn unquote_mboxrd(bytes: &[u8]) -> Vec<u8> {
-    let mut output = Vec::with_capacity(bytes.len());
+fn unquote_mboxrd(bytes: &[u8]) -> Cow<'_, [u8]> {
+    let mut output: Option<Vec<u8>> = None;
     let mut line_start = 0usize;
     while line_start < bytes.len() {
         let line_end = bytes[line_start..]
@@ -372,13 +452,21 @@ fn unquote_mboxrd(bytes: &[u8]) -> Vec<u8> {
         let line = &bytes[line_start..line_end];
         let leading = line.iter().take_while(|byte| **byte == b'>').count();
         if leading > 0 && line[leading..].starts_with(b"From ") {
-            output.extend_from_slice(&line[1..]);
-        } else {
-            output.extend_from_slice(line);
+            let buffer = output.get_or_insert_with(|| {
+                let mut buffer = Vec::with_capacity(bytes.len());
+                buffer.extend_from_slice(&bytes[..line_start]);
+                buffer
+            });
+            buffer.extend_from_slice(&line[1..]);
+        } else if let Some(buffer) = output.as_mut() {
+            buffer.extend_from_slice(line);
         }
         line_start = line_end;
     }
-    output
+    match output {
+        Some(buffer) => Cow::Owned(buffer),
+        None => Cow::Borrowed(bytes),
+    }
 }
 
 fn looks_like_rfc5322(bytes: &[u8]) -> bool {
@@ -474,7 +562,7 @@ mod tests {
         assert_eq!(entries.len(), 2);
         let first = unquote_mboxrd(&bytes[entries[0].message_start..entries[0].message_end]);
         assert!(
-            String::from_utf8(first)
+            std::str::from_utf8(&first)
                 .unwrap()
                 .contains("\nFrom escaped\n")
         );

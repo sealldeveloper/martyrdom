@@ -53,18 +53,8 @@ pub fn parse(
     stats: &mut ParseStats,
 ) -> Result<(), PluginError> {
     check_cancelled(&cancelled)?;
-    validate_header(&input.staged_path)?;
-    let temporary = tempfile::Builder::new()
-        .prefix("martyrdom-activities-")
-        .tempdir()?;
-    let copied_path =
-        prepare_read_only_copy(input, temporary.path(), config, cancelled.clone(), stats)?;
-
-    let mut connection = Connection::open_with_flags(
-        &copied_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
-    .map_err(|error| PluginError::Sqlite(error.to_string()))?;
+    let (_temporary, mut connection) =
+        open_readonly_database(input, config, cancelled.clone(), stats)?;
     let progress_cancelled = cancelled.clone();
     connection
         .progress_handler(
@@ -111,21 +101,77 @@ fn validate_header(path: &Path) -> Result<(), PluginError> {
     Ok(())
 }
 
-fn prepare_read_only_copy(
+fn open_readonly_database(
     input: &InputMessage,
-    directory: &Path,
     config: &ParseConfig,
     cancelled: Arc<AtomicBool>,
     stats: &mut ParseStats,
-) -> Result<PathBuf, PluginError> {
-    let target = directory.join("ActivitiesCache.db");
-    let main_bytes = copy_bounded(
-        &input.staged_path,
-        &target,
-        config.max_input_bytes,
-        cancelled.clone(),
+) -> Result<(Option<tempfile::TempDir>, Connection), PluginError> {
+    let metadata = std::fs::symlink_metadata(&input.staged_path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(PluginError::Malformed(format!(
+            "SQLite evidence component {} is not a regular file",
+            input.staged_path.display()
+        )));
+    }
+    if metadata.len() > config.max_input_bytes {
+        return Err(PluginError::InputTooLarge {
+            actual: metadata.len(),
+            limit: config.max_input_bytes,
+        });
+    }
+    validate_header(&input.staged_path)?;
+    let companions = discover_wal_shm_companions(input);
+    if companions.is_empty() {
+        if let Some(uri) = sqlite_immutable_uri(&input.staged_path) {
+            let connection = Connection::open_with_flags(
+                &uri,
+                OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                    | OpenFlags::SQLITE_OPEN_URI,
+            )
+            .map_err(|error| PluginError::Sqlite(error.to_string()))?;
+            return Ok((None, connection));
+        }
+    }
+    let temporary = tempfile::Builder::new()
+        .prefix("martyrdom-activities-")
+        .tempdir()?;
+    let copied_path = prepare_read_only_copy(
+        input,
+        &companions,
+        temporary.path(),
+        config,
+        cancelled,
+        stats,
     )?;
-    let mut total = main_bytes;
+    let connection = Connection::open_with_flags(
+        &copied_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|error| PluginError::Sqlite(error.to_string()))?;
+    Ok((Some(temporary), connection))
+}
+
+fn sqlite_immutable_uri(path: &Path) -> Option<String> {
+    let canonical = path.canonicalize().ok()?;
+    let text = canonical.to_str()?;
+    let mut uri = String::with_capacity(text.len() + 32);
+    uri.push_str("file:");
+    for ch in text.chars() {
+        match ch {
+            '%' => uri.push_str("%25"),
+            '?' => uri.push_str("%3F"),
+            '#' => uri.push_str("%23"),
+            '\\' if cfg!(windows) => uri.push('/'),
+            _ => uri.push(ch),
+        }
+    }
+    uri.push_str("?mode=ro&immutable=1");
+    Some(uri)
+}
+
+fn discover_wal_shm_companions(input: &InputMessage) -> Vec<(PathBuf, &'static str)> {
     let mut candidates = input.companions.clone();
     let mut wal_name: OsString = input.staged_path.as_os_str().to_owned();
     wal_name.push("-wal");
@@ -133,12 +179,17 @@ fn prepare_read_only_copy(
     let mut shm_name: OsString = input.staged_path.as_os_str().to_owned();
     shm_name.push("-shm");
     candidates.push(PathBuf::from(shm_name));
+    let staged_canonical = input.staged_path.canonicalize().ok();
     let mut seen = HashSet::new();
+    let mut out = Vec::new();
     for candidate in candidates {
         let Ok(canonical) = candidate.canonicalize() else {
             continue;
         };
-        if !seen.insert(canonical.clone()) || canonical == input.staged_path {
+        if !seen.insert(canonical.clone())
+            || canonical == input.staged_path
+            || staged_canonical.as_ref() == Some(&canonical)
+        {
             continue;
         }
         let lower_name = candidate
@@ -157,9 +208,31 @@ fn prepare_read_only_copy(
         } else {
             continue;
         };
+        out.push((candidate, target_name));
+    }
+    out
+}
+
+fn prepare_read_only_copy(
+    input: &InputMessage,
+    companions: &[(PathBuf, &'static str)],
+    directory: &Path,
+    config: &ParseConfig,
+    cancelled: Arc<AtomicBool>,
+    stats: &mut ParseStats,
+) -> Result<PathBuf, PluginError> {
+    let target = directory.join("ActivitiesCache.db");
+    let main_bytes = copy_bounded(
+        &input.staged_path,
+        &target,
+        config.max_input_bytes,
+        cancelled.clone(),
+    )?;
+    let mut total = main_bytes;
+    for (candidate, target_name) in companions {
         let remaining = config.max_input_bytes.saturating_sub(total);
         let copied = copy_bounded(
-            &candidate,
+            candidate,
             &directory.join(target_name),
             remaining,
             cancelled.clone(),

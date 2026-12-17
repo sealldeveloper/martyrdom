@@ -16,6 +16,7 @@
 mod registry_grid;
 
 use std::collections::{HashMap, HashSet};
+use std::sync::Arc;
 
 use eframe::egui::{self, Color32};
 use martyrdom_api::{NativeCore, models::FileRecord};
@@ -261,13 +262,17 @@ pub struct RegistryView {
     catalog: CatalogState,
     selected_locator: Option<HiveLocator>,
     initial_file_id: Option<String>,
-    opened: Option<HiveOpenResponse>,
+    opened: Option<Arc<HiveOpenResponse>>,
     open_pending: Option<Request>,
     open_error: Option<String>,
     selected_key: Option<RegistryKeySummary>,
     selected_value: Option<(String, u64)>,
     branches: HashMap<String, Branch>,
+    flattened_tree: Vec<TreeRow>,
+    tree_dirty: bool,
     values: PageState<RegistryValue>,
+    values_version: u128,
+    grid_cache: registry_grid::GridCache,
     search: PageState<RegistrySearchHit>,
     search_query: Option<(String, SearchScope)>,
     search_draft: String,
@@ -344,7 +349,11 @@ impl RegistryView {
             selected_key: None,
             selected_value: None,
             branches: HashMap::new(),
+            flattened_tree: Vec::new(),
+            tree_dirty: true,
             values: PageState::default(),
+            values_version: 0,
+            grid_cache: registry_grid::GridCache::default(),
             search: PageState::default(),
             search_query: None,
             search_draft: String::new(),
@@ -377,6 +386,19 @@ impl RegistryView {
         self.cancellation.clone()
     }
 
+    fn mark_tree_dirty(&mut self) {
+        self.tree_dirty = true;
+    }
+
+    fn mark_values_changed(&mut self) {
+        self.values_version = self.values_version.wrapping_add(1);
+        self.grid_cache.clear();
+    }
+
+    fn expanded_branch_count(&self) -> usize {
+        self.branches.values().filter(|b| b.expanded).count()
+    }
+
     pub fn clear(&mut self) {
         self.cancellation.cancel();
         // Never reset the generation, including when the view is closed and
@@ -386,8 +408,10 @@ impl RegistryView {
             .checked_add(1)
             .expect("registry request ID exhausted");
         let generation = self.generation;
+        let values_version = self.values_version.wrapping_add(1);
         *self = Self::new();
         self.generation = generation;
+        self.values_version = values_version;
     }
 
     pub fn select_scope(
@@ -508,7 +532,10 @@ impl RegistryView {
         self.selected_key = None;
         self.selected_value = None;
         self.branches.clear();
+        self.flattened_tree.clear();
+        self.mark_tree_dirty();
         self.values = PageState::default();
+        self.mark_values_changed();
         self.search = PageState::default();
         self.search_query = None;
         self.open_hive()
@@ -566,6 +593,7 @@ impl RegistryView {
         self.navigation_selected();
         self.selected_value = None;
         self.values = PageState::default();
+        self.mark_values_changed();
         self.load_values(None)
     }
 
@@ -585,7 +613,10 @@ impl RegistryView {
         }
         let branch = self.branches.entry(path.to_owned()).or_default();
         branch.expanded = !branch.expanded;
-        if branch.expanded && branch.page.page.is_none() && branch.page.pending.is_none() {
+        let should_load =
+            branch.expanded && branch.page.page.is_none() && branch.page.pending.is_none();
+        self.mark_tree_dirty();
+        if should_load {
             return self.load_keys(path, None, false);
         }
         None
@@ -632,6 +663,7 @@ impl RegistryView {
         branch.page.pending = Some(request.clone());
         branch.page.error = None;
         branch.append = append;
+        self.mark_tree_dirty();
         Some(request)
     }
 
@@ -677,7 +709,10 @@ impl RegistryView {
         self.navigation_reset();
         self.catalog = CatalogState::default();
         self.branches.clear();
+        self.flattened_tree.clear();
+        self.mark_tree_dirty();
         self.values = PageState::default();
+        self.mark_values_changed();
         self.search = PageState::default();
         let mut requests = Vec::new();
         if let Some(request) = self.load_catalog(None) {
@@ -845,12 +880,15 @@ impl RegistryView {
                             && opened.root.provenance.hive_kind == opened.metadata.hive_kind =>
                     {
                         self.selected_key = Some(opened.root.clone());
-                        self.opened = Some(opened);
+                        self.opened = Some(Arc::new(opened));
                         self.navigation_selected();
                         self.open_error = None;
                         self.selected_value = None;
                         self.branches.clear();
+                        self.flattened_tree.clear();
+                        self.mark_tree_dirty();
                         self.values = PageState::default();
+                        self.mark_values_changed();
                         self.search = PageState::default();
                         if let Some(request) = self.load_values(None) {
                             followups.push(request);
@@ -895,6 +933,7 @@ impl RegistryView {
                                     || existing.items.len() + page.items.len() > MAX_TREE_ROWS
                                 {
                                     branch.page.error = Some("Registry key snapshot changed or the bounded tree limit was reached; refresh this branch.".into());
+                                    self.mark_tree_dirty();
                                     followups.extend(self.navigation_reply(request));
                                     return followups;
                                 }
@@ -916,6 +955,7 @@ impl RegistryView {
                     }
                     Err(error) => branch.page.error = Some(error),
                 }
+                self.mark_tree_dirty();
                 followups.extend(self.navigation_reply(request));
             }
             Operation::Values(query) if self.values.pending.as_ref() == Some(request) => {
@@ -938,6 +978,7 @@ impl RegistryView {
                             .map(|value| (value.name.clone(), value.cell.offset.0));
                         self.values.page = Some(page);
                         self.values.error = None;
+                        self.mark_values_changed();
                     }
                     Ok(_) => self.values.error = Some(
                         "Value response exceeded its limit or had mismatched evidence provenance."
@@ -1408,7 +1449,11 @@ impl RegistryView {
                 ));
             }
         });
+        let expanded_before = self.expanded_branch_count();
         self.navigation_ui(ui, &mut actions);
+        if self.expanded_branch_count() != expanded_before {
+            self.mark_tree_dirty();
+        }
         ui.horizontal_wrapped(|ui| {
             let width = (ui.available_width() - 340.0).clamp(145.0, 400.0);
             let find = ui.input_mut(|i| i.consume_key(egui::Modifiers::COMMAND, egui::Key::F));
@@ -1517,15 +1562,26 @@ impl RegistryView {
     }
 
     fn show_tree(&mut self, ui: &mut egui::Ui, actions: &mut Vec<Action>) {
-        let rows = self.tree_rows();
+        enum TreeAction {
+            Toggle(String),
+            Select(String),
+            More(String),
+            Retry(String),
+        }
+
+        if self.tree_dirty {
+            self.flattened_tree = self.tree_rows();
+            self.tree_dirty = false;
+        }
+        let mut pending_actions: Vec<TreeAction> = Vec::new();
         egui::ScrollArea::vertical()
             .id_salt("registry-key-tree")
             .min_scrolled_height(165.0)
             .max_height(ui.available_height().max(175.))
-            .show_rows(ui, 30.0, rows.len(), |ui, range| {
+            .show_rows(ui, 30.0, self.flattened_tree.len(), |ui, range| {
                 ui.spacing_mut().interact_size.y = 30.0;
                 let indent_limit = ui.available_width() * 0.3;
-                for row in &rows[range] {
+                for row in &self.flattened_tree[range] {
                     match row {
                         TreeRow::Key(key, depth) => {
                             ui.horizontal(|ui| {
@@ -1552,9 +1608,7 @@ impl RegistryView {
                                         })
                                         .clicked()
                                     {
-                                        if let Some(request) = self.toggle_key(&key.path) {
-                                            actions.push(Action::Request(request));
-                                        }
+                                        pending_actions.push(TreeAction::Toggle(key.path.clone()));
                                     }
                                 } else {
                                     ui.allocate_space(egui::Vec2::splat(16.0));
@@ -1596,16 +1650,11 @@ impl RegistryView {
                                             .truncate(),
                                     )
                                     .on_hover_text(format!("{}\n{keys} · {values}", key.path));
-                                if response.clicked()
-                                    && let Some(request) = self.select_key(&key.path)
-                                {
-                                    actions.push(Action::Request(request));
+                                if response.clicked() {
+                                    pending_actions.push(TreeAction::Select(key.path.clone()));
                                 }
-                                if response.double_clicked()
-                                    && key.subkey_count.0 > 0
-                                    && let Some(request) = self.toggle_key(&key.path)
-                                {
-                                    actions.push(Action::Request(request));
+                                if response.double_clicked() && key.subkey_count.0 > 0 {
+                                    pending_actions.push(TreeAction::Toggle(key.path.clone()));
                                 }
                                 response.context_menu(|ui| {
                                     if ui.button("Copy key path").clicked() {
@@ -1621,9 +1670,7 @@ impl RegistryView {
                                             .button(if expanded { "Collapse" } else { "Expand" })
                                             .clicked()
                                     {
-                                        if let Some(request) = self.toggle_key(&key.path) {
-                                            actions.push(Action::Request(request));
-                                        }
+                                        pending_actions.push(TreeAction::Toggle(key.path.clone()));
                                         ui.close();
                                     }
                                 });
@@ -1633,9 +1680,7 @@ impl RegistryView {
                             ui.horizontal(|ui| {
                                 ui.add_space((*depth as f32 * 11.0).min(indent_limit));
                                 if ui.button("Load more child keys").clicked() {
-                                    if let Some(request) = self.more_keys(path) {
-                                        actions.push(Action::Request(request));
-                                    }
+                                    pending_actions.push(TreeAction::More(path.clone()));
                                 }
                             });
                         }
@@ -1653,9 +1698,7 @@ impl RegistryView {
                                     )
                                     .on_hover_text(error);
                                     if retry {
-                                        if let Some(request) = self.retry_keys(path) {
-                                            actions.push(Action::Request(request));
-                                        }
+                                        pending_actions.push(TreeAction::Retry(path.clone()));
                                     }
                                 } else {
                                     ui.spinner();
@@ -1666,6 +1709,17 @@ impl RegistryView {
                     }
                 }
             });
+        for action in pending_actions {
+            let request = match action {
+                TreeAction::Toggle(path) => self.toggle_key(&path),
+                TreeAction::Select(path) => self.select_key(&path),
+                TreeAction::More(path) => self.more_keys(&path),
+                TreeAction::Retry(path) => self.retry_keys(&path),
+            };
+            if let Some(request) = request {
+                actions.push(Action::Request(request));
+            }
+        }
         if self.total_tree_items() >= MAX_TREE_ROWS {
             ui.colored_label(
                 WARNING,
@@ -1691,7 +1745,7 @@ impl RegistryView {
             .search
             .page
             .as_ref()
-            .map(|page| page.items.clone())
+            .map(|page| page.items.as_slice())
             .unwrap_or_default();
         if hits.is_empty()
             && self.search.pending.is_none()
@@ -1705,6 +1759,8 @@ impl RegistryView {
             ui.weak("No matches. Try another term or search scope.");
             return;
         }
+        let hive_kind = self.opened.as_ref().map(|opened| opened.metadata.hive_kind);
+        let mut clicked_hit: Option<usize> = None;
         egui::ScrollArea::vertical()
             .id_salt("registry-search-results")
             .min_scrolled_height(165.0)
@@ -1712,11 +1768,7 @@ impl RegistryView {
             .show_rows(ui, 30.0, hits.len(), |ui, range| {
                 for (index, hit) in hits.iter().enumerate().take(range.end).skip(range.start) {
                     let matched = if hit.value.as_ref().is_some_and(|value| {
-                        restriction_reason(
-                            self.opened.as_ref().map(|opened| opened.metadata.hive_kind),
-                            value,
-                        )
-                        .is_some()
+                        restriction_reason(hive_kind, value).is_some()
                     }) {
                         "Content restricted by policy"
                     } else {
@@ -1736,12 +1788,15 @@ impl RegistryView {
                         .on_hover_text(&text)
                         .clicked()
                     {
-                        if let Some(request) = self.select_search_hit(index) {
-                            actions.push(Action::Request(request));
-                        }
+                        clicked_hit = Some(index);
                     }
                 }
             });
+        if let Some(index) = clicked_hit
+            && let Some(request) = self.select_search_hit(index)
+        {
+            actions.push(Action::Request(request));
+        }
         if self.search.page.as_ref().is_some_and(|page| {
             page.previous_cursor.is_some()
                 || page.next_cursor.is_some()

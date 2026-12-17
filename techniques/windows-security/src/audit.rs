@@ -21,12 +21,12 @@ pub fn is_audit_policy_csv(name: &str, path: &str) -> bool {
 
 pub fn parse_audit_policy_csv(
     input: &InputMessage,
+    size: u64,
     config: ParseConfig,
     cancelled: &AtomicBool,
     sink: &mut dyn ArtifactSink,
 ) -> Result<ParseStats, PluginError> {
     const MAX_AUDIT_CSV_BYTES: u64 = 16 * 1024 * 1024;
-    let size = std::fs::metadata(&input.staged_path)?.len();
     let limit = config.max_input_bytes.min(MAX_AUDIT_CSV_BYTES);
     if size > limit {
         return Err(PluginError::InputTooLarge {
@@ -35,11 +35,20 @@ pub fn parse_audit_policy_csv(
         });
     }
     let mut reader = ReaderBuilder::new()
+        .buffer_capacity(64 * 1024)
         .flexible(true)
         .trim(csv::Trim::All)
         .from_reader(File::open(&input.staged_path)?);
     let headers = reader.headers()?.clone();
     let normalized = headers.iter().map(normalize_header).collect::<Vec<_>>();
+    let idx_subcategory = column_index(&normalized, &["subcategory", "subcategoryname"]);
+    let idx_guid = column_index(&normalized, &["subcategoryguid", "guid"]);
+    let idx_inclusion = column_index(&normalized, &["inclusionsetting", "inclusion"]);
+    let idx_exclusion = column_index(&normalized, &["exclusionsetting", "exclusion"]);
+    let idx_raw_setting = column_index(&normalized, &["settingvalue", "setting"]);
+    let idx_machine = column_index(&normalized, &["machinename"]);
+    let idx_policy_target = column_index(&normalized, &["policytarget"]);
+    let truncated_source = truncate(&source_name(input), config.max_text_bytes);
     let mut stats = ParseStats {
         bytes_read: size,
         ..ParseStats::default()
@@ -51,11 +60,11 @@ pub fn parse_audit_policy_csv(
         }
         stats.records_seen += 1;
         let record = result?;
-        let subcategory = field(&record, &normalized, &["subcategory", "subcategoryname"]);
-        let guid = field(&record, &normalized, &["subcategoryguid", "guid"]);
-        let inclusion = field(&record, &normalized, &["inclusionsetting", "inclusion"]);
-        let exclusion = field(&record, &normalized, &["exclusionsetting", "exclusion"]);
-        let raw_setting = field(&record, &normalized, &["settingvalue", "setting"]);
+        let subcategory = field_at(&record, idx_subcategory);
+        let guid = field_at(&record, idx_guid);
+        let inclusion = field_at(&record, idx_inclusion);
+        let exclusion = field_at(&record, idx_exclusion);
+        let raw_setting = field_at(&record, idx_raw_setting);
         if [subcategory, guid, inclusion, exclusion, raw_setting]
             .iter()
             .all(|value| value.is_none())
@@ -67,7 +76,6 @@ pub fn parse_audit_policy_csv(
         let line = position
             .map(|value| value.line())
             .unwrap_or(stats.records_seen + 1);
-        let source = source_name(input);
         let mut attributes = Map::new();
         attributes.insert(
             "policy_kind".into(),
@@ -75,18 +83,18 @@ pub fn parse_audit_policy_csv(
         );
         attributes.insert(
             "source_path".into(),
-            Value::String(truncate(&source, config.max_text_bytes)),
+            Value::String(truncated_source.clone()),
         );
         put(
             &mut attributes,
             "machine_name",
-            field(&record, &normalized, &["machinename"]),
+            field_at(&record, idx_machine),
             config.max_text_bytes,
         );
         put(
             &mut attributes,
             "policy_target",
-            field(&record, &normalized, &["policytarget"]),
+            field_at(&record, idx_policy_target),
             config.max_text_bytes,
         );
         put(
@@ -156,12 +164,15 @@ fn normalize_header(value: &str) -> String {
         .collect()
 }
 
-fn field<'a>(record: &'a StringRecord, headers: &[String], names: &[&str]) -> Option<&'a str> {
-    let index = headers
+fn column_index(headers: &[String], names: &[&str]) -> Option<usize> {
+    headers
         .iter()
-        .position(|header| names.iter().any(|name| header == name))?;
+        .position(|header| names.iter().any(|name| header == name))
+}
+
+fn field_at<'a>(record: &'a StringRecord, index: Option<usize>) -> Option<&'a str> {
     record
-        .get(index)
+        .get(index?)
         .map(str::trim)
         .filter(|value| !value.is_empty())
 }

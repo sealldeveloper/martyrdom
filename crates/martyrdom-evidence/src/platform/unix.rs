@@ -220,7 +220,13 @@ pub(crate) fn enumerate_directory(
         }
 
         let name = OsString::from_vec(bytes.to_vec());
-        let type_hint = entry_type_hint(&directory.0, &name);
+        let type_hint = match entry.file_type() {
+            fs::FileType::Directory => DirectoryEntryTypeHint::Directory,
+            fs::FileType::RegularFile => DirectoryEntryTypeHint::RegularFile,
+            fs::FileType::Symlink => DirectoryEntryTypeHint::Symlink,
+            fs::FileType::Unknown => entry_type_hint(&directory.0, &name),
+            _ => DirectoryEntryTypeHint::Other,
+        };
         entries.push(EvidenceDirectoryEntry { name, type_hint });
     }
 

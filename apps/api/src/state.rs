@@ -2,7 +2,7 @@ use std::{
     collections::HashSet,
     fs::{File, OpenOptions},
     path::Path,
-    sync::Arc,
+    sync::{Arc, OnceLock},
 };
 
 use martyrdom_outbox::{CommitCoordinator, RunConsistency};
@@ -14,8 +14,10 @@ use crate::{
     control::{DynControlStore, SqliteControlStore, now},
     error::{AppError, AppResult},
     events::{DynEventBus, EventBus},
+    favicon::FaviconCache,
     image_content::TskImageContentReader,
     ingest::IngestService,
+    models::ArtifactDeclarationFacet,
     plugins::TechniqueCatalog,
     registry::{RegistryApiService, build_registry_service},
 };
@@ -24,12 +26,15 @@ use crate::{
 pub struct AppState {
     pub config: Arc<Config>,
     pub control: DynControlStore,
+    pub(crate) sqlite_control: Arc<SqliteControlStore>,
     pub analytics: DynAnalyticsStore,
     pub events: DynEventBus,
     pub techniques: Arc<TechniqueCatalog>,
     pub ingest: IngestService,
     pub deletion: Arc<crate::deletion::DeletionService>,
     pub(crate) image_content: Arc<TskImageContentReader>,
+    pub(crate) favicon_cache: Arc<FaviconCache>,
+    pub(crate) artifact_declaration_facets: Arc<OnceLock<Vec<ArtifactDeclarationFacet>>>,
     registry: Arc<RegistryApiService>,
     _instance_locks: Arc<Vec<File>>,
 }
@@ -39,23 +44,27 @@ impl AppState {
         config.prepare()?;
         let instance_locks = Arc::new(acquire_instance_locks(&config)?);
         let config = Arc::new(config);
-        let control: DynControlStore = Arc::new(SqliteControlStore::new(&config.control_db));
+        let sqlite_control = Arc::new(SqliteControlStore::new(&config.control_db));
+        let control: DynControlStore = sqlite_control.clone();
         control.initialize()?;
         let analytics: DynAnalyticsStore =
             Arc::new(DuckDbAnalyticsStore::new(&config.analytics_db));
         analytics.initialize()?;
+        let favicon_cache = Arc::new(FaviconCache::new());
         // Recovery precedes outbox receipts, result reconciliation, event
         // dispatch, and derived replay: none may resurrect a deleted scope.
         crate::image_representation::recover_owned_conversions(&config.data_dir)?;
         let deletion = Arc::new(crate::deletion::DeletionService::new(
             config.clone(),
+            sqlite_control.clone(),
             analytics.clone(),
+            favicon_cache.clone(),
         )?);
         deletion.recover()?;
         reconcile_file_batch_outbox(&control, &analytics, &config.control_db)?;
         // Exclusive instance locks fence previous coordinators. No new work
         // can start until bootstrap returns, and committed batches are durable.
-        SqliteControlStore::new(&config.control_db).interrupt_orphaned_jobs()?;
+        sqlite_control.interrupt_orphaned_jobs()?;
         let mut durable_module_runs = Vec::new();
         let mut durable_sources = Vec::new();
         for case in control.list_cases()? {
@@ -98,13 +107,6 @@ impl AppState {
             ));
         }
         let techniques = Arc::new(TechniqueCatalog::discover(&technique_roots)?);
-        let ingest = IngestService::new(
-            control.clone(),
-            analytics.clone(),
-            events.clone(),
-            config.clone(),
-        )
-        .with_activity(deletion.activity.clone());
         let image_content = Arc::new(TskImageContentReader::with_programs(
             config.data_dir.clone(),
             config
@@ -118,6 +120,14 @@ impl AppState {
                 .map(|program| program.as_os_str().to_owned())
                 .unwrap_or_else(|| "fls".into()),
         ));
+        let ingest = IngestService::new(
+            control.clone(),
+            analytics.clone(),
+            events.clone(),
+            config.clone(),
+            image_content.clone(),
+        )
+        .with_activity(deletion.activity.clone());
         let registry = Arc::new(build_registry_service(
             analytics.clone(),
             control.clone(),
@@ -127,12 +137,15 @@ impl AppState {
         Ok(Self {
             config,
             control,
+            sqlite_control,
             analytics,
             events,
             techniques,
             ingest,
             deletion,
             image_content,
+            favicon_cache,
+            artifact_declaration_facets: Arc::new(OnceLock::new()),
             registry,
             _instance_locks: instance_locks,
         })

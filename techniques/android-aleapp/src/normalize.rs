@@ -1,12 +1,14 @@
 use std::{
     collections::{BTreeSet, HashMap},
+    ffi::OsString,
     fs,
+    io::Read,
     path::{Path, PathBuf},
     sync::atomic::{AtomicBool, Ordering},
 };
 
 use chrono::{DateTime, Datelike, NaiveDateTime, TimeZone, Utc};
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, OpenFlags, types::ValueRef};
 use serde_json::{Map, Value, json};
 use walkdir::WalkDir;
 
@@ -237,9 +239,14 @@ fn parse_tsv(
     let mut reader = csv::ReaderBuilder::new()
         .delimiter(b'\t')
         .flexible(true)
+        .buffer_capacity(64 * 1024)
         .from_path(path)?;
     let raw_headers = reader.headers()?.clone();
     let headers = unique_headers(raw_headers.iter());
+    let secret_headers = headers
+        .iter()
+        .map(|header| is_secret_header(header))
+        .collect::<Vec<_>>();
     let artifact_type = classify_artifact(&artifact_name, &headers);
     if artifact_type == "mobile.android.artifact" && !config.normalize_generic_tsv {
         return Ok(());
@@ -284,7 +291,7 @@ fn parse_tsv(
             if raw.is_empty() {
                 continue;
             }
-            if is_secret_header(header) {
+            if secret_headers[index] {
                 fields.insert(header.clone(), Value::String("[REDACTED]".into()));
                 redacted.insert(header.clone());
                 continue;
@@ -309,8 +316,8 @@ fn parse_tsv(
         );
         attributes.insert("source_tsv".into(), Value::String(report_relative.clone()));
         attributes.insert("row_number".into(), json!(record_index + 2));
-        attributes.insert("fields".into(), Value::Object(fields.clone()));
         promote_fields(&fields, &mut attributes);
+        attributes.insert("fields".into(), Value::Object(fields));
         if let Some((name, raw)) = timestamp_field {
             attributes.insert("timestamp_column".into(), Value::String(name));
             attributes.insert("raw_timestamp".into(), raw);
@@ -364,7 +371,11 @@ fn parse_timeline(
     sink: &mut impl ArtifactSink,
     stats: &mut RunStats,
 ) -> Result<(), PluginError> {
-    let size = fs::metadata(path)?.len();
+    let metadata = fs::symlink_metadata(path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(PluginError::SymlinkInput(path.display().to_string()));
+    }
+    let size = metadata.len();
     if size > config.max_timeline_bytes {
         sink.warning(Warning {
             code: "TIMELINE_LIMIT".into(),
@@ -378,12 +389,22 @@ fn parse_timeline(
         stats.warnings += 1;
         return Ok(());
     }
+    validate_sqlite_header(path)?;
     let report_relative = relative_string(output_root, path)?;
     let flags = OpenFlags::SQLITE_OPEN_READ_ONLY
         | OpenFlags::SQLITE_OPEN_NO_MUTEX
         | OpenFlags::SQLITE_OPEN_URI;
-    let connection = Connection::open_with_flags(path, flags)?;
+    let immutable = !has_adjacent_journal_files(path);
+    let connection = if let Some(uri) = sqlite_uri(path, immutable) {
+        Connection::open_with_flags(&uri, flags)?
+    } else {
+        Connection::open_with_flags(
+            path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?
+    };
     connection.pragma_update(None, "query_only", true)?;
+    connection.pragma_update(None, "trusted_schema", false)?;
     let exists: bool = connection.query_row(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='data')",
         [],
@@ -425,26 +446,45 @@ fn parse_timeline(
             stats.warnings += 1;
             continue;
         }
-        let Some(datalist) = row.get::<_, Option<String>>(4)? else {
-            sink.warning(Warning {
-                code: "MALFORMED_TIMELINE_ROW".into(),
-                message: format!(
-                    "{} row {} has a null JSON payload and was skipped",
-                    report_relative, rowid
-                ),
-            })?;
-            stats.warnings += 1;
-            continue;
-        };
-        let parsed: Value = match serde_json::from_str(&datalist) {
-            Ok(value) => value,
-            Err(error) => {
+        let parsed: Value = match row.get_ref(4)? {
+            ValueRef::Null => {
                 sink.warning(Warning {
                     code: "MALFORMED_TIMELINE_ROW".into(),
-                    message: format!("{} row {} was skipped: {error}", report_relative, rowid),
+                    message: format!(
+                        "{} row {} has a null JSON payload and was skipped",
+                        report_relative, rowid
+                    ),
                 })?;
                 stats.warnings += 1;
                 continue;
+            }
+            ValueRef::Text(bytes) => match serde_json::from_slice(bytes) {
+                Ok(value) => value,
+                Err(error) => {
+                    sink.warning(Warning {
+                        code: "MALFORMED_TIMELINE_ROW".into(),
+                        message: format!("{} row {} was skipped: {error}", report_relative, rowid),
+                    })?;
+                    stats.warnings += 1;
+                    continue;
+                }
+            },
+            _ => {
+                let datalist = row.get::<_, String>(4)?;
+                match serde_json::from_str(&datalist) {
+                    Ok(value) => value,
+                    Err(error) => {
+                        sink.warning(Warning {
+                            code: "MALFORMED_TIMELINE_ROW".into(),
+                            message: format!(
+                                "{} row {} was skipped: {error}",
+                                report_relative, rowid
+                            ),
+                        })?;
+                        stats.warnings += 1;
+                        continue;
+                    }
+                }
             }
         };
         let mut fields = match parsed {
@@ -457,8 +497,8 @@ fn parse_timeline(
         let mut attributes = base_attributes(input);
         attributes.insert("activity".into(), Value::String(activity));
         attributes.insert("raw_timestamp".into(), Value::String(raw_key.clone()));
-        attributes.insert("fields".into(), Value::Object(fields.clone()));
         promote_fields(&normalized_fields(&fields), &mut attributes);
+        attributes.insert("fields".into(), Value::Object(fields));
         if !redacted.is_empty() {
             attributes.insert(
                 "redacted_columns".into(),
@@ -495,6 +535,58 @@ fn parse_timeline(
         stats.warnings += 1;
     }
     Ok(())
+}
+
+fn validate_sqlite_header(path: &Path) -> Result<(), PluginError> {
+    let mut file = fs::File::open(path)?;
+    let mut header = [0_u8; 16];
+    if file.read_exact(&mut header).is_err() || &header != b"SQLite format 3\0" {
+        return Err(rusqlite::Error::SqliteFailure(
+            rusqlite::ffi::Error::new(rusqlite::ffi::SQLITE_NOTADB),
+            Some("input does not have a SQLite 3 header".into()),
+        )
+        .into());
+    }
+    Ok(())
+}
+
+fn has_adjacent_journal_files(path: &Path) -> bool {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut candidate: OsString = path.as_os_str().to_owned();
+        candidate.push(suffix);
+        if fs::symlink_metadata(PathBuf::from(candidate)).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
+fn sqlite_uri(path: &Path, immutable: bool) -> Option<String> {
+    let canonical = path.canonicalize().ok()?;
+    let text = canonical.to_str()?;
+    #[cfg(windows)]
+    let text = text.strip_prefix(r"\\?\").unwrap_or(text);
+    let mut uri = String::with_capacity(text.len() + 32);
+    uri.push_str("file:");
+    #[cfg(windows)]
+    if text.as_bytes().get(1) == Some(&b':') {
+        uri.push('/');
+    }
+    for ch in text.chars() {
+        match ch {
+            '%' => uri.push_str("%25"),
+            '?' => uri.push_str("%3F"),
+            '#' => uri.push_str("%23"),
+            '\\' if cfg!(windows) => uri.push('/'),
+            _ => uri.push(ch),
+        }
+    }
+    if immutable {
+        uri.push_str("?mode=ro&immutable=1");
+    } else {
+        uri.push_str("?mode=ro");
+    }
+    Some(uri)
 }
 
 fn unique_headers<'a>(headers: impl Iterator<Item = &'a str>) -> Vec<String> {

@@ -84,7 +84,7 @@ pub fn inspect(bytes: &[u8], max_xmp_bytes: usize) -> Option<ContainerInfo> {
     Some(info)
 }
 
-fn detect(bytes: &[u8]) -> Option<ImageFormat> {
+pub(crate) fn detect(bytes: &[u8]) -> Option<ImageFormat> {
     if bytes.starts_with(&[0xff, 0xd8, 0xff]) {
         return Some(ImageFormat::Jpeg);
     }

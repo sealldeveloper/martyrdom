@@ -11,11 +11,12 @@ use chrono::{DateTime, Utc};
 use serde_json::json;
 
 use crate::{
-    model::{InputMessage, ParseConfig, ParseStats, PluginError},
+    model::{InputMessage, ParseConfig, ParseStats, PluginError, source_name},
     parser::{Emitter, artifact_for_region, base_attributes, validate_regular_file},
 };
 
 const RECORD_SIZE: usize = 384;
+const READER_BUFFER_CAPACITY: usize = 64 * 1024;
 
 pub fn parse(
     input: &InputMessage,
@@ -26,7 +27,9 @@ pub fn parse(
     stats: &mut ParseStats,
 ) -> Result<(), PluginError> {
     let size = validate_regular_file(input, config)?;
-    let mut reader = BufReader::new(File::open(&input.staged_path)?);
+    let source = source_name(input);
+    let mut reader =
+        BufReader::with_capacity(READER_BUFFER_CAPACITY, File::open(&input.staged_path)?);
     let mut record = [0u8; RECORD_SIZE];
     let mut index = 0u64;
     loop {
@@ -57,7 +60,7 @@ pub fn parse(
             break;
         }
         emitter.seen_record(stats)?;
-        parse_record(input, kind, index, &record, emitter, stats)?;
+        parse_record(input, &source, kind, index, &record, emitter, stats)?;
         index += 1;
     }
     stats.bytes_read = size;
@@ -66,6 +69,7 @@ pub fn parse(
 
 fn parse_record(
     input: &InputMessage,
+    source: &str,
     kind: &str,
     index: u64,
     b: &[u8; RECORD_SIZE],
@@ -93,7 +97,7 @@ fn parse_record(
     } else {
         None
     };
-    let mut a = base_attributes("os.login_session", input);
+    let mut a = base_attributes("os.login_session", source);
     a.insert("database".into(), json!(kind));
     a.insert("record_index".into(), json!(index.to_string()));
     a.insert("record_type_code".into(), json!(record_type.to_string()));
@@ -136,6 +140,7 @@ fn parse_record(
         input,
         artifact_for_region(
             input,
+            source,
             "os.login_session",
             "glibc utmp",
             format!("record:{index}"),

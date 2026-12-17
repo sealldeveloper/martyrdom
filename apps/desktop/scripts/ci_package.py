@@ -22,6 +22,16 @@ import package_native_release as packaging
 BITLOCKER_PACKAGE_PLATFORMS = frozenset({'linux'})
 TSK_WORKER_NAME = 'martyrdom-tsk-worker'
 TSK_BRIDGE_NAME = 'libmartyrdom_tsk_bridge.so'
+VENDOR_ARTIFACTS = (
+    'lib/libtsk.so.23.0.1',
+    'lib/libbde.so.1.0.0',
+    'include/nlohmann/json.hpp',
+    'share/doc/martyrdom-tsk-bridge/SOURCE_INVENTORY.tsv',
+)
+
+
+def _vendor_prefix_ready(vendor_prefix):
+    return all((vendor_prefix / relative).is_file() for relative in VENDOR_ARTIFACTS)
 
 
 def set_version(desktop, version):
@@ -71,28 +81,39 @@ def stage_linux_bitlocker_runtime(root, build, bundle, binary_dir, cargo, *, car
     # The GUI has already finished. Cargo can reuse matching release dependencies
     # without concurrent target writers; differing features/versions rebuild normally.
     worker_target = cargo_target if cargo_target is not None else build / 'tsk-worker'
-    build_environment = {
-        **os.environ,
-        'MARTYRDOM_VENDOR_PREFIX': str(vendor_prefix),
-    }
-    subprocess.run(['bash', bridge_source / 'vendor/build.sh'], env=build_environment, check=True)
-    subprocess.run(['cmake', '-S', bridge_source, '-B', bridge_build, '-G', 'Ninja',
-                    '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_SKIP_RPATH=ON',
-                    '-DMARTYRDOM_REQUIRE_NATIVE_BACKEND=ON',
-                    f'-DMARTYRDOM_VENDOR_PREFIX={vendor_prefix}'], check=True)
-    subprocess.run(['cmake', '--build', bridge_build, '--parallel',
-                    os.environ.get('CARGO_BUILD_JOBS', '2')], check=True)
-    runtime_environment = {
-        **os.environ,
-        'LD_LIBRARY_PATH': _prepend_path(bridge_build,
-                                         _prepend_path(vendor_prefix / 'lib',
-                                                       os.environ.get('LD_LIBRARY_PATH', ''))),
-    }
-    subprocess.run(['ctest', '--test-dir', bridge_build, '--output-on-failure'],
-                   env=runtime_environment, check=True)
-    subprocess.run([cargo, 'fetch', '--locked', '--manifest-path', worker_manifest], check=True)
-    subprocess.run([cargo, 'build', '--locked', '--release', '--features', 'native-tsk',
-                    '--manifest-path', worker_manifest, '--target-dir', worker_target], check=True)
+
+    def build_bridge():
+        if not _vendor_prefix_ready(vendor_prefix):
+            build_environment = {
+                **os.environ,
+                'MARTYRDOM_VENDOR_PREFIX': str(vendor_prefix),
+            }
+            subprocess.run(['bash', bridge_source / 'vendor/build.sh'], env=build_environment, check=True)
+        subprocess.run(['cmake', '-S', bridge_source, '-B', bridge_build, '-G', 'Ninja',
+                        '-DCMAKE_BUILD_TYPE=Release', '-DCMAKE_SKIP_RPATH=ON',
+                        '-DMARTYRDOM_REQUIRE_NATIVE_BACKEND=ON',
+                        f'-DMARTYRDOM_VENDOR_PREFIX={vendor_prefix}'], check=True)
+        subprocess.run(['cmake', '--build', bridge_build, '--parallel',
+                        os.environ.get('CARGO_BUILD_JOBS', '2')], check=True)
+        runtime_environment = {
+            **os.environ,
+            'LD_LIBRARY_PATH': _prepend_path(bridge_build,
+                                             _prepend_path(vendor_prefix / 'lib',
+                                                           os.environ.get('LD_LIBRARY_PATH', ''))),
+        }
+        subprocess.run(['ctest', '--test-dir', bridge_build, '--output-on-failure'],
+                       env=runtime_environment, check=True)
+
+    def build_worker():
+        subprocess.run([cargo, 'fetch', '--locked', '--manifest-path', worker_manifest], check=True)
+        subprocess.run([cargo, 'build', '--locked', '--release', '--features', 'native-tsk',
+                        '--manifest-path', worker_manifest, '--target-dir', worker_target], check=True)
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        bridge_job = pool.submit(build_bridge)
+        worker_job = pool.submit(build_worker)
+        bridge_job.result()
+        worker_job.result()
 
     worker = binary_dir / TSK_WORKER_NAME
     real_worker = binary_dir / (TSK_WORKER_NAME + '-real')
@@ -325,7 +346,7 @@ def main(platform, arch):
     desktop = root / 'apps/desktop'
     catalog = root / 'techniques'
     build, dist = root / 'build', root / 'dist'
-    build.mkdir()
+    build.mkdir(exist_ok=True)
     dist.mkdir()
     version = set_version(desktop, os.environ.get('BUILD_VERSION', ''))
     name = f'Martyrdom-{version}-{platform}-{arch}'
@@ -381,12 +402,25 @@ def main(platform, arch):
     packaging.stage(gui, catalog, binaries, bundle, platform)
     stage_project_license(root, bundle, platform)
     binary_dir = bundle / {'linux': 'bin', 'windows': '.', 'macos': 'Contents/MacOS'}[platform]
+
+    def stage_volatility():
+        bundle_volatility.stage(platform, arch, binary_dir)
+        verify_volatility(binary_dir, platform)
+
+    tasks = [
+        (bundle_memprocfs.stage, (platform, arch, binary_dir), {}),
+        (stage_volatility, (), {}),
+    ]
     if platform in BITLOCKER_PACKAGE_PLATFORMS:
-        stage_linux_bitlocker_runtime(root, build, bundle, binary_dir, cargo,
-                                      cargo_target=gui_target_dir(build, platform, arch))
-    bundle_memprocfs.stage(platform, arch, binary_dir)
-    bundle_volatility.stage(platform, arch, binary_dir)
-    verify_volatility(binary_dir, platform)
+        tasks.insert(0, (
+            stage_linux_bitlocker_runtime,
+            (root, build, bundle, binary_dir, cargo),
+            {'cargo_target': gui_target_dir(build, platform, arch)},
+        ))
+    with ThreadPoolExecutor(max_workers=len(tasks)) as pool:
+        futures = [pool.submit(fn, *args, **kwargs) for fn, args, kwargs in tasks]
+        for future in futures:
+            future.result()
     staged = finish_phase('Staging and runtime checks', linked, summary)
     if platform == 'macos':
         info = bundle / 'Contents/Info.plist'

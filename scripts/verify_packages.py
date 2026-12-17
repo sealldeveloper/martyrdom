@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import subprocess
 import sys
 import tomllib
@@ -85,13 +86,15 @@ def command_for(package: Package, action: str, locked: bool) -> list[str]:
 
 def run(packages: Sequence[Package], actions: Sequence[str], locked: bool, dry_run: bool) -> None:
     failures: list[str] = []
+    env = os.environ.copy()
+    env.setdefault("CARGO_TARGET_DIR", str(ROOT / "target" / "packages"))
     for package in packages:
         for action in actions:
             command = command_for(package, action, locked)
             print(f"RUN  {package.relative_path}: {' '.join(command)}", flush=True)
             if dry_run:
                 continue
-            result = subprocess.run(command, cwd=package.directory, check=False)
+            result = subprocess.run(command, cwd=package.directory, env=env, check=False)
             if result.returncode:
                 failures.append(f"{package.relative_path}:{action}")
                 break

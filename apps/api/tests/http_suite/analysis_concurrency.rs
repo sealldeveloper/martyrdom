@@ -1,5 +1,4 @@
 //! Finite scheduler regressions using disposable, barrier-controlled processes.
-#![cfg(all(unix, feature = "http"))]
 
 use axum::{
     body::Body,

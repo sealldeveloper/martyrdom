@@ -42,10 +42,14 @@ pub fn analyze(
             if read == 0 {
                 break;
             }
-            for byte in &buffer[..read] {
-                histogram[*byte as usize] += 1;
+            let mut region_histogram = [0_u64; 256];
+            for &byte in &buffer[..read] {
+                region_histogram[byte as usize] += 1;
             }
-            let region_entropy = shannon_entropy(&buffer[..read]);
+            for (global, &local) in histogram.iter_mut().zip(&region_histogram) {
+                *global += local;
+            }
+            let region_entropy = entropy_from_histogram(&region_histogram, read as u64);
             if region_entropy >= config.minimum_entropy {
                 high_entropy_regions += 1;
                 if reported_regions.len() < config.max_reported_regions {
@@ -116,6 +120,7 @@ fn sample_ranges(file_size: u64, config: &ParseConfig) -> Vec<ByteRange> {
     ranges
 }
 
+#[cfg(test)]
 pub fn shannon_entropy(bytes: &[u8]) -> f64 {
     if bytes.is_empty() {
         return 0.0;

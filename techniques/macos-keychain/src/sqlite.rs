@@ -40,20 +40,47 @@ pub fn parse(
     sink: &mut dyn ArtifactSink,
 ) -> Result<ParseStats, PluginError> {
     validate_header(&input.staged_path)?;
-    let dir = tempfile::Builder::new()
-        .prefix("martyrdom-macos-keychain-")
-        .tempdir()?;
-    let (db, total) = copy_database(input, dir.path(), config, &cancelled)?;
-    let mut conn = open(&db, &cancelled)?;
-    let blob_conn = open(&db, &cancelled)?;
+    let companions = collect_companions(input, &cancelled)?;
+    let (_dir, mut conn, blob_conn, total) = if companions.is_empty()
+        && let Some(uri) = sqlite_immutable_uri(&input.staged_path)
+    {
+        let meta = std::fs::symlink_metadata(&input.staged_path)?;
+        if meta.file_type().is_symlink() || !meta.is_file() {
+            return Err(PluginError::Malformed(format!(
+                "SQLite component {} is not a regular file",
+                input.staged_path.display()
+            )));
+        }
+        if meta.len() > config.max_input_bytes {
+            return Err(PluginError::InputTooLarge {
+                actual: meta.len(),
+                limit: config.max_input_bytes,
+            });
+        }
+        let conn = open_immutable(&uri, &cancelled)?;
+        let blob_conn = open_immutable(&uri, &cancelled)?;
+        (None, conn, blob_conn, meta.len())
+    } else {
+        let dir = tempfile::Builder::new()
+            .prefix("martyrdom-macos-keychain-")
+            .tempdir()?;
+        let (db, total) = copy_database(input, &companions, dir.path(), config, &cancelled)?;
+        let conn = open(&db, &cancelled)?;
+        let blob_conn = open(&db, &cancelled)?;
+        (Some(dir), conn, blob_conn, total)
+    };
     let mut stats = ParseStats {
         bytes_read: total,
         ..Default::default()
     };
+    let all_tables = list_tables(&conn)?;
     let mut supported = 0;
     for &(wanted, artifact_type, item_class) in TABLES {
         check_cancelled(&cancelled)?;
-        let Some(table) = find_table(&conn, wanted)? else {
+        let Some(table) = all_tables
+            .iter()
+            .find(|name| name.eq_ignore_ascii_case(wanted))
+        else {
             continue;
         };
         supported += 1;
@@ -61,7 +88,7 @@ pub fn parse(
             &mut conn,
             &blob_conn,
             input,
-            &table,
+            table,
             artifact_type,
             item_class,
             config,
@@ -90,11 +117,41 @@ fn open(path: &Path, cancelled: &Arc<AtomicBool>) -> Result<Connection, PluginEr
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
+    configure_connection(&mut c, cancelled)?;
+    Ok(c)
+}
+fn open_immutable(uri: &str, cancelled: &Arc<AtomicBool>) -> Result<Connection, PluginError> {
+    let mut c = Connection::open_with_flags(
+        uri,
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    configure_connection(&mut c, cancelled)?;
+    Ok(c)
+}
+fn configure_connection(c: &mut Connection, cancelled: &Arc<AtomicBool>) -> Result<(), PluginError> {
     let flag = cancelled.clone();
     c.progress_handler(10_000, Some(move || flag.load(Ordering::Relaxed)))?;
     c.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")
         .map_err(|e| sqlite_error(e, cancelled))?;
-    Ok(c)
+    Ok(())
+}
+fn sqlite_immutable_uri(path: &Path) -> Option<String> {
+    let raw = path.to_str()?;
+    let mut encoded = String::with_capacity(raw.len() + 32);
+    encoded.push_str("file:");
+    for byte in raw.bytes() {
+        match byte {
+            b'?' => encoded.push_str("%3F"),
+            b'#' => encoded.push_str("%23"),
+            b'%' => encoded.push_str("%25"),
+            b'\\' if cfg!(windows) => encoded.push('/'),
+            _ => encoded.push(byte as char),
+        }
+    }
+    encoded.push_str("?mode=ro&immutable=1");
+    Some(encoded)
 }
 #[allow(clippy::too_many_arguments)]
 fn parse_table(
@@ -141,10 +198,10 @@ fn parse_table(
             return Err(PluginError::RecordLimit(config.max_records));
         }
         let rowid: i64 = row.get(0)?;
-        let mut vals = BTreeMap::new();
+        let mut vals = BTreeMap::<&str, Value>::new();
         for (idx, name) in selected.iter().enumerate() {
             if let Some(v) = safe_value(name, row.get_ref(idx + 1)?) {
-                vals.insert((*name).to_string(), v);
+                vals.insert(*name, v);
             }
         }
         let data_len = if has_data {
@@ -273,19 +330,19 @@ fn integer_ref(v: ValueRef<'_>) -> Option<i64> {
         _ => None,
     }
 }
-fn text_attr(out: &mut Map<String, Value>, v: &BTreeMap<String, Value>, src: &str, dst: &str) {
+fn text_attr(out: &mut Map<String, Value>, v: &BTreeMap<&str, Value>, src: &str, dst: &str) {
     if let Some(x) = v.get(src).and_then(Value::as_str) {
         out.insert(dst.into(), json!(x));
     }
 }
-fn int_attr(out: &mut Map<String, Value>, v: &BTreeMap<String, Value>, src: &str, dst: &str) {
+fn int_attr(out: &mut Map<String, Value>, v: &BTreeMap<&str, Value>, src: &str, dst: &str) {
     if let Some(x) = v.get(src) {
         out.insert(dst.into(), x.clone());
     }
 }
 fn time_attr(
     out: &mut Map<String, Value>,
-    v: &BTreeMap<String, Value>,
+    v: &BTreeMap<&str, Value>,
     src: &str,
     dst: &str,
 ) -> Option<String> {
@@ -338,19 +395,10 @@ fn validate_header(p: &Path) -> Result<(), PluginError> {
     }
     Ok(())
 }
-fn copy_database(
+fn collect_companions(
     input: &InputMessage,
-    dir: &Path,
-    config: ParseConfig,
     cancelled: &AtomicBool,
-) -> Result<(PathBuf, u64), PluginError> {
-    let target = dir.join("keychain-2.db");
-    let mut total = copy_bounded(
-        &input.staged_path,
-        &target,
-        config.max_input_bytes,
-        cancelled,
-    )?;
+) -> Result<Vec<(PathBuf, &'static str)>, PluginError> {
     let mut candidates = input.companions.clone();
     for suffix in ["-wal", "-shm"] {
         let mut p: OsString = input.staged_path.as_os_str().to_owned();
@@ -359,6 +407,7 @@ fn copy_database(
     }
     let primary = input.staged_path.canonicalize()?;
     let mut seen = HashSet::new();
+    let mut found = Vec::new();
     for p in candidates {
         check_cancelled(cancelled)?;
         let Ok(canon) = p.canonicalize() else {
@@ -379,8 +428,28 @@ fn copy_database(
         } else {
             continue;
         };
+        found.push((p, out));
+    }
+    Ok(found)
+}
+fn copy_database(
+    input: &InputMessage,
+    companions: &[(PathBuf, &'static str)],
+    dir: &Path,
+    config: ParseConfig,
+    cancelled: &AtomicBool,
+) -> Result<(PathBuf, u64), PluginError> {
+    let target = dir.join("keychain-2.db");
+    let mut total = copy_bounded(
+        &input.staged_path,
+        &target,
+        config.max_input_bytes,
+        cancelled,
+    )?;
+    for (p, out) in companions {
+        check_cancelled(cancelled)?;
         let copied = copy_bounded(
-            &p,
+            p,
             &dir.join(out),
             config.max_input_bytes.saturating_sub(total),
             cancelled,
@@ -427,17 +496,15 @@ fn copy_bounded(
     w.flush()?;
     Ok(n)
 }
-fn find_table(c: &Connection, wanted: &str) -> Result<Option<String>, PluginError> {
+fn list_tables(c: &Connection) -> Result<Vec<String>, PluginError> {
     let mut s =
         c.prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name LIMIT 2048")?;
     let mut r = s.query([])?;
+    let mut tables = Vec::new();
     while let Some(row) = r.next()? {
-        let n: String = row.get(0)?;
-        if n.eq_ignore_ascii_case(wanted) {
-            return Ok(Some(n));
-        }
+        tables.push(row.get(0)?);
     }
-    Ok(None)
+    Ok(tables)
 }
 fn columns(c: &Connection, t: &str) -> Result<Vec<String>, PluginError> {
     let mut s = c.prepare(&format!("PRAGMA table_info({})", quote(t)))?;

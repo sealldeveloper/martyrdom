@@ -1,6 +1,6 @@
 use martyrdom_windows_licensing::{MAX_BYTES, audit_file_limited};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     io::{self, BufRead, BufReader, BufWriter, Read, Write},
     path::PathBuf,
@@ -13,6 +13,84 @@ use std::{
 };
 const FRAME_LIMIT: u64 = 64 * 1024;
 const OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
+const STDOUT_BUFFER_BYTES: usize = 64 * 1024;
+const MAX_RETAINED_ENCODED_BYTES: usize = 64 * 1024;
+
+#[derive(Serialize)]
+struct ReadyFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    plugin_version: &'a str,
+}
+
+#[derive(Serialize)]
+struct ErrorFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_id: Option<&'a str>,
+    code: &'a str,
+    message: &'a str,
+    recoverable: bool,
+}
+
+#[derive(Serialize)]
+struct ArtifactFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    artifact: Value,
+}
+
+#[derive(Serialize)]
+struct WarningFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    code: &'a str,
+    message: &'a str,
+}
+
+#[derive(Serialize)]
+struct OkStats {
+    artifacts: usize,
+    warnings: u8,
+}
+
+#[derive(Serialize)]
+struct ErrStats {
+    artifacts: usize,
+    cancelled: bool,
+}
+
+#[derive(Serialize)]
+struct CompleteFrame<'a, S: Serialize> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    stats: S,
+}
+
+#[derive(Default)]
+struct CountingWriter(usize);
+
+impl Write for CountingWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn serialized_len<T: Serialize>(value: &T) -> io::Result<usize> {
+    let mut counter = CountingWriter::default();
+    serde_json::to_writer(&mut counter, value)?;
+    Ok(counter.0)
+}
+
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
 enum Command {
@@ -43,19 +121,53 @@ enum Inbound {
 }
 struct Output<W> {
     writer: W,
+    encoded: Vec<u8>,
     bytes: usize,
 }
 impl<W: Write> Output<W> {
-    fn frame(&mut self, value: Value) -> io::Result<()> {
-        let mut bytes = serde_json::to_vec(&value)?;
-        bytes.push(b'\n');
-        if bytes.len() > OUTPUT_LIMIT.saturating_sub(self.bytes) {
+    fn new(writer: W) -> Self {
+        Self {
+            writer,
+            encoded: Vec::with_capacity(4096),
+            bytes: 0,
+        }
+    }
+
+    fn write_frame<T: Serialize>(&mut self, value: &T, flush: bool) -> io::Result<()> {
+        self.encoded.clear();
+        serde_json::to_writer(&mut self.encoded, value)?;
+        self.encoded.push(b'\n');
+        let len = self.encoded.len();
+        if len > OUTPUT_LIMIT.saturating_sub(self.bytes) {
+            self.shrink_encoded();
             return Err(io::Error::other("output limit"));
         }
-        self.writer.write_all(&bytes)?;
-        self.writer.flush()?;
-        self.bytes += bytes.len();
+        self.writer.write_all(&self.encoded)?;
+        if flush {
+            self.writer.flush()?;
+        }
+        self.bytes += len;
+        self.shrink_encoded();
         Ok(())
+    }
+
+    fn shrink_encoded(&mut self) {
+        if self.encoded.capacity() > MAX_RETAINED_ENCODED_BYTES {
+            self.encoded.clear();
+            self.encoded.shrink_to(MAX_RETAINED_ENCODED_BYTES);
+        }
+    }
+
+    fn frame<T: Serialize>(&mut self, value: &T) -> io::Result<()> {
+        self.write_frame(value, false)
+    }
+
+    fn control<T: Serialize>(&mut self, value: &T) -> io::Result<()> {
+        self.write_frame(value, true)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.writer.flush()
     }
 }
 fn config_limit(value: &Value) -> Option<usize> {
@@ -87,8 +199,9 @@ fn run() -> io::Result<()> {
         .spawn(move || {
             let stdin = io::stdin();
             let mut reader = BufReader::new(stdin.lock());
+            let mut line = Vec::with_capacity(1024);
             loop {
-                let mut line = Vec::new();
+                line.clear();
                 match reader
                     .by_ref()
                     .take(FRAME_LIMIT + 1)
@@ -120,10 +233,7 @@ fn run() -> io::Result<()> {
             let _ = sender.send(Inbound::End);
         })?;
     let stdout = io::stdout();
-    let mut out = Output {
-        writer: BufWriter::new(stdout.lock()),
-        bytes: 0,
-    };
+    let mut out = Output::new(BufWriter::with_capacity(STDOUT_BUFFER_BYTES, stdout.lock()));
     let mut active = None;
     while let Ok(inbound) = receiver.recv() {
         match inbound {
@@ -138,9 +248,18 @@ fn run() -> io::Result<()> {
                     None
                 };
                 if active.is_some() {
-                    out.frame(json!({"type":"ready","plugin_version":env!("CARGO_PKG_VERSION")}))?;
+                    out.control(&ReadyFrame {
+                        kind: "ready",
+                        plugin_version: env!("CARGO_PKG_VERSION"),
+                    })?;
                 } else {
-                    out.frame(json!({"type":"error","code":"INVALID_CONFIG","message":"unsupported protocol or maxInputBytes","recoverable":false}))?;
+                    out.control(&ErrorFrame {
+                        kind: "error",
+                        input_id: None,
+                        code: "INVALID_CONFIG",
+                        message: "unsupported protocol or maxInputBytes",
+                        recoverable: false,
+                    })?;
                 }
             }
             Inbound::Command(Command::Input {
@@ -151,7 +270,13 @@ fn run() -> io::Result<()> {
                 metadata,
             }) => {
                 let Some(limit) = active else {
-                    out.frame(json!({"type":"error","code":"PROTOCOL_ERROR","message":"start required","recoverable":false}))?;
+                    out.control(&ErrorFrame {
+                        kind: "error",
+                        input_id: None,
+                        code: "PROTOCOL_ERROR",
+                        message: "start required",
+                        recoverable: false,
+                    })?;
                     continue;
                 };
                 if input_id.len() > 256 || input_id.chars().any(char::is_control) {
@@ -182,29 +307,65 @@ fn run() -> io::Result<()> {
                                     .as_array()
                                     .is_some_and(Vec::is_empty)
                         });
-                        let required = artifacts
-                            .iter()
-                            .map(|a| serde_json::to_vec(a).map(|b| b.len() + input_id.len() + 128))
-                            .collect::<std::result::Result<Vec<_>, _>>()?
-                            .iter()
-                            .sum::<usize>();
-                        if required + 64 * 1024 > OUTPUT_LIMIT.saturating_sub(out.bytes) {
-                            out.frame(json!({"type":"error","code":"OUTPUT_LIMIT","message":"run output budget exhausted","recoverable":false}))?;
+                        let mut required = 0usize;
+                        for artifact in &artifacts {
+                            required = required
+                                .saturating_add(serialized_len(artifact)?)
+                                .saturating_add(input_id.len())
+                                .saturating_add(128);
+                        }
+                        if required.saturating_add(64 * 1024)
+                            > OUTPUT_LIMIT.saturating_sub(out.bytes)
+                        {
+                            out.control(&ErrorFrame {
+                                kind: "error",
+                                input_id: None,
+                                code: "OUTPUT_LIMIT",
+                                message: "run output budget exhausted",
+                                recoverable: false,
+                            })?;
                             return Err(io::Error::other("output budget"));
                         }
                         for artifact in artifacts {
-                            out.frame(
-                                json!({"type":"artifact","input_id":input_id,"artifact":artifact}),
-                            )?;
+                            out.frame(&ArtifactFrame {
+                                kind: "artifact",
+                                input_id: &input_id,
+                                artifact,
+                            })?;
                         }
                         if dirty {
-                            out.frame(json!({"type":"warning","input_id":input_id,"code":"DIRTY_HIVE_WITHOUT_LOGS","message":"original hive sequence numbers differ and no transaction logs were supplied; recovered configuration may be stale"}))?;
+                            out.frame(&WarningFrame {
+                                kind: "warning",
+                                input_id: &input_id,
+                                code: "DIRTY_HIVE_WITHOUT_LOGS",
+                                message: "original hive sequence numbers differ and no transaction logs were supplied; recovered configuration may be stale",
+                            })?;
                         }
-                        out.frame(json!({"type":"complete","input_id":input_id,"stats":{"artifacts":count,"warnings":u8::from(dirty)}}))?;
+                        out.control(&CompleteFrame {
+                            kind: "complete",
+                            input_id: &input_id,
+                            stats: OkStats {
+                                artifacts: count,
+                                warnings: u8::from(dirty),
+                            },
+                        })?;
                     }
                     Err(message) => {
-                        out.frame(json!({"type":"error","input_id":input_id,"code":"LICENSING_INPUT_REJECTED","message":message,"recoverable":true}))?;
-                        out.frame(json!({"type":"complete","input_id":input_id,"stats":{"artifacts":0,"cancelled":cancelled.load(Ordering::Relaxed)}}))?;
+                        out.control(&ErrorFrame {
+                            kind: "error",
+                            input_id: Some(&input_id),
+                            code: "LICENSING_INPUT_REJECTED",
+                            message,
+                            recoverable: true,
+                        })?;
+                        out.control(&CompleteFrame {
+                            kind: "complete",
+                            input_id: &input_id,
+                            stats: ErrStats {
+                                artifacts: 0,
+                                cancelled: cancelled.load(Ordering::Relaxed),
+                            },
+                        })?;
                     }
                 }
             }
@@ -212,9 +373,15 @@ fn run() -> io::Result<()> {
             Inbound::Command(Command::Finish) | Inbound::End => break,
             Inbound::Invalid => {
                 active = None;
-                out.frame(json!({"type":"error","code":"PROTOCOL_ERROR","message":"invalid or oversized frame","recoverable":false}))?;
+                out.control(&ErrorFrame {
+                    kind: "error",
+                    input_id: None,
+                    code: "PROTOCOL_ERROR",
+                    message: "invalid or oversized frame",
+                    recoverable: false,
+                })?;
             }
         }
     }
-    Ok(())
+    out.flush()
 }

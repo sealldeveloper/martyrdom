@@ -216,7 +216,7 @@ pub fn search_accounts(
                 .as_deref()
                 .is_none_or(|host| summary.hosts.iter().any(|candidate| candidate.id == host))
     });
-    accounts.sort_by(|left, right| account_sort_key(left).cmp(&account_sort_key(right)));
+    accounts.sort_by(|left, right| cmp_accounts(left, right));
     let total = accounts.len() as u64;
     let scope = ProjectionCursor {
         version: CURSOR_VERSION,
@@ -233,8 +233,11 @@ pub fn search_accounts(
     };
     if let Some(encoded) = query.cursor.as_deref() {
         let cursor = decode_cursor(encoded, &scope)?;
-        let after = (cursor.after_key, cursor.after_id);
-        accounts.retain(|account| account_sort_key(account) > after.clone());
+        accounts.retain(|account| {
+            cmp_ascii_ignore_case(account.summary.display_name(), &cursor.after_key)
+                .then_with(|| account.summary.id.cmp(&cursor.after_id))
+                .is_gt()
+        });
     }
     let limit = query.limit.clamp(1, martyrdom_accounts::MAX_PAGE_LIMIT) as usize;
     let has_more = accounts.len() > limit;
@@ -362,8 +365,7 @@ pub fn list_account_attributes(
         }
     }
     attributes.sort_by(|left, right| {
-        (left.name.to_ascii_lowercase(), left.id.as_str())
-            .cmp(&(right.name.to_ascii_lowercase(), right.id.as_str()))
+        cmp_ascii_ignore_case(&left.name, &right.name).then_with(|| left.id.cmp(&right.id))
     });
     let total = attributes.len() as u64;
     let scope = ProjectionCursor {
@@ -382,8 +384,9 @@ pub fn list_account_attributes(
     if let Some(encoded) = query.cursor.as_deref() {
         let cursor = decode_cursor(encoded, &scope)?;
         attributes.retain(|attribute| {
-            (attribute.name.to_ascii_lowercase(), attribute.id.clone())
-                > (cursor.after_key.clone(), cursor.after_id.clone())
+            cmp_ascii_ignore_case(&attribute.name, &cursor.after_key)
+                .then_with(|| attribute.id.cmp(&cursor.after_id))
+                .is_gt()
         });
     }
     let limit = query.limit.clamp(1, martyrdom_accounts::MAX_PAGE_LIMIT) as usize;
@@ -488,21 +491,24 @@ pub fn list_account_associations(
                 evidence_by_file.entry(file_id.clone()).or_insert(artifact);
             }
         }
+        let file_ids: Vec<&str> = evidence_by_file.keys().map(String::as_str).collect();
+        let file_identities = load_file_identities(connection, case_id, &file_ids)?;
         for (file_id, artifact) in evidence_by_file {
-            if let Some((name, path, source_id)) =
-                load_file_identity(connection, case_id, &file_id)?
-            {
+            if let Some((name, path, source_id)) = file_identities.get(&file_id) {
                 associations.push(AssociatedObject {
                     id: file_id,
                     kind: AssociationKind::File,
-                    label: name,
+                    label: name.clone(),
                     object_type: "file".into(),
-                    path: Some(path),
+                    path: Some(path.clone()),
                     observed_at: None,
                     host: host_from_artifact(artifact, &account.summary.hosts),
                     data_source: DataSourceRef {
                         id: source_id.clone(),
-                        name: source_names.get(&source_id).cloned().unwrap_or(source_id),
+                        name: source_names
+                            .get(source_id)
+                            .cloned()
+                            .unwrap_or_else(|| source_id.clone()),
                     },
                     provenance: exact_provenance(artifact),
                 });
@@ -891,43 +897,27 @@ fn build_source_summary_inner(
         incomplete_reasons,
     };
 
-    let (files, directories, allocated, deleted, unallocated, artifacts, derived_files) =
-        connection.query_row(
-            &format!(
-                "SELECT
-                    COALESCE(SUM(CASE WHEN kind='file' THEN 1 ELSE 0 END),0),
-                    COALESCE(SUM(CASE WHEN kind='directory' THEN 1 ELSE 0 END),0),
-                    COALESCE(SUM(CASE WHEN allocation='allocated' THEN 1 ELSE 0 END),0),
-                    COALESCE(SUM(CASE WHEN allocation='deleted' THEN 1 ELSE 0 END),0),
-                    COALESCE(SUM(CASE WHEN allocation='unallocated' THEN 1 ELSE 0 END),0),
-                    (SELECT COUNT(*) FROM artifacts WHERE case_id=? AND data_source_id=? AND {}),
-                    COALESCE(SUM(CASE WHEN COALESCE(derivation_depth,0)>0 THEN 1 ELSE 0 END),0)
-                 FROM files WHERE case_id=? AND data_source_id=?",
-                CURRENT_VISIBLE_ARTIFACT_PREDICATE
-            ),
-            params![case_id, source.id, case_id, source.id],
-            |row| {
-                Ok((
-                    nonnegative(row.get(0)?),
-                    nonnegative(row.get(1)?),
-                    nonnegative(row.get(2)?),
-                    nonnegative(row.get(3)?),
-                    nonnegative(row.get(4)?),
-                    nonnegative(row.get(5)?),
-                    nonnegative(row.get(6)?),
-                ))
-            },
-        )?;
-    let counts = FileCounts {
-        files: DecimalCount(files),
-        directories: DecimalCount(directories),
-        allocated: DecimalCount(allocated),
-        deleted: DecimalCount(deleted),
-        unallocated: DecimalCount(unallocated),
-        slack: DecimalCount(0),
-        artifacts: DecimalCount(artifacts),
-        derived_files: DecimalCount(derived_files),
-    };
+    let (files, directories, allocated, deleted, unallocated, derived_files) = connection.query_row(
+        "SELECT
+            COALESCE(SUM(CASE WHEN kind='file' THEN 1 ELSE 0 END),0),
+            COALESCE(SUM(CASE WHEN kind='directory' THEN 1 ELSE 0 END),0),
+            COALESCE(SUM(CASE WHEN allocation='allocated' THEN 1 ELSE 0 END),0),
+            COALESCE(SUM(CASE WHEN allocation='deleted' THEN 1 ELSE 0 END),0),
+            COALESCE(SUM(CASE WHEN allocation='unallocated' THEN 1 ELSE 0 END),0),
+            COALESCE(SUM(CASE WHEN COALESCE(derivation_depth,0)>0 THEN 1 ELSE 0 END),0)
+         FROM files WHERE case_id=? AND data_source_id=?",
+        params![case_id, source.id],
+        |row| {
+            Ok((
+                nonnegative(row.get(0)?),
+                nonnegative(row.get(1)?),
+                nonnegative(row.get(2)?),
+                nonnegative(row.get(3)?),
+                nonnegative(row.get(4)?),
+                nonnegative(row.get(5)?),
+            ))
+        },
+    )?;
 
     let file_types = file_type_facet(connection, case_id, &source.id, limit)?;
     let operating_systems = operating_system_facet(connection, case_id, source, limit)?;
@@ -942,7 +932,17 @@ fn build_source_summary_inner(
         artifact_type_facet(connection, case_id, &source.id, "os.%", limit, false)?;
     let browsers = browser_facet(connection, case_id, &source.id, limit)?;
     let ingest_modules = ingest_module_facet(runs, &source.id, limit);
-    let timeline = timeline_summary(connection, case_id, &source.id)?;
+    let (timeline, artifacts) = timeline_summary(connection, case_id, &source.id)?;
+    let counts = FileCounts {
+        files: DecimalCount(files),
+        directories: DecimalCount(directories),
+        allocated: DecimalCount(allocated),
+        deleted: DecimalCount(deleted),
+        unallocated: DecimalCount(unallocated),
+        slack: DecimalCount(0),
+        artifacts: DecimalCount(artifacts),
+        derived_files: DecimalCount(derived_files),
+    };
     let notable_results = notable_facet(connection, case_id, &source.id, limit)?;
     let host_name = operating_systems
         .items
@@ -1565,9 +1565,22 @@ fn credential_metadata_field(name: &str) -> bool {
     )
 }
 
+fn borrow_json_value(row: &duckdb::Row<'_>, column: usize) -> duckdb::Result<Value> {
+    let value = row.get_ref(column)?;
+    let owned;
+    let json = match value.as_str() {
+        Ok(text) => text,
+        Err(_) => {
+            owned = row.get::<_, String>(column)?;
+            &owned
+        }
+    };
+    Ok(serde_json::from_str(json).unwrap_or_default())
+}
+
 fn map_projection_artifact(row: &duckdb::Row<'_>) -> duckdb::Result<ProjectionArtifact> {
-    let details: String = row.get(7)?;
-    let provenance: String = row.get(10)?;
+    let details = borrow_json_value(row, 7)?;
+    let provenance = borrow_json_value(row, 10)?;
     Ok(ProjectionArtifact {
         id: row.get(0)?,
         data_source_id: row.get(1)?,
@@ -1576,10 +1589,10 @@ fn map_projection_artifact(row: &duckdb::Row<'_>) -> duckdb::Result<ProjectionAr
         title: row.get(4)?,
         source: row.get(5)?,
         timestamp: row.get(6)?,
-        details: serde_json::from_str(&details).unwrap_or_default(),
+        details,
         parser_id: row.get(8)?,
         parser_version: row.get(9)?,
-        provenance: serde_json::from_str(&provenance).unwrap_or_default(),
+        provenance,
     })
 }
 
@@ -1753,7 +1766,7 @@ fn account_summary(
             .summary
             .artifact_count
             .cmp(&left.summary.artifact_count)
-            .then_with(|| account_sort_key(left).cmp(&account_sort_key(right)))
+            .then_with(|| cmp_accounts(left, right))
     });
     let total = ranked.len() as u64;
     let other_count = ranked
@@ -1974,7 +1987,7 @@ fn timeline_summary(
     connection: &Connection,
     case_id: &str,
     source_id: &str,
-) -> AppResult<TimelineSummary> {
+) -> AppResult<(TimelineSummary, u64)> {
     let (earliest, latest, count, undated) = connection.query_row(
         &format!(
             "SELECT MIN(event_timestamp),MAX(event_timestamp),COUNT(*),COALESCE(SUM(CASE WHEN event_timestamp IS NULL THEN 1 ELSE 0 END),0) \
@@ -1988,20 +2001,23 @@ fn timeline_summary(
             nonnegative(row.get(3)?),
         )),
     )?;
-    Ok(TimelineSummary {
-        earliest,
-        latest,
-        event_count: DecimalCount(count.saturating_sub(undated)),
-        undated_count: DecimalCount(undated),
-        precision: if count == 0 {
-            TimelinePrecision::Unknown
-        } else if undated == 0 {
-            TimelinePrecision::Exact
-        } else {
-            TimelinePrecision::Mixed
+    Ok((
+        TimelineSummary {
+            earliest,
+            latest,
+            event_count: DecimalCount(count.saturating_sub(undated)),
+            undated_count: DecimalCount(undated),
+            precision: if count == 0 {
+                TimelinePrecision::Unknown
+            } else if undated == 0 {
+                TimelinePrecision::Exact
+            } else {
+                TimelinePrecision::Mixed
+            },
+            navigation: Some(navigation("timeline", source_id, Vec::new())),
         },
-        navigation: Some(navigation("timeline", source_id, Vec::new())),
-    })
+        count,
+    ))
 }
 
 fn notable_facet(
@@ -2256,6 +2272,17 @@ fn source_names(sources: &[DataSourceRecord]) -> HashMap<String, String> {
         .collect()
 }
 
+fn cmp_ascii_ignore_case(left: &str, right: &str) -> std::cmp::Ordering {
+    left.bytes()
+        .map(|byte| byte.to_ascii_lowercase())
+        .cmp(right.bytes().map(|byte| byte.to_ascii_lowercase()))
+}
+
+fn cmp_accounts(left: &AccountAggregate, right: &AccountAggregate) -> std::cmp::Ordering {
+    cmp_ascii_ignore_case(left.summary.display_name(), right.summary.display_name())
+        .then_with(|| left.summary.id.cmp(&right.summary.id))
+}
+
 fn account_sort_key(account: &AccountAggregate) -> (String, String) {
     (
         account.summary.display_name().to_ascii_lowercase(),
@@ -2286,19 +2313,40 @@ fn decode_cursor(encoded: &str, scope: &ProjectionCursor) -> AppResult<Projectio
     Ok(cursor)
 }
 
-fn load_file_identity(
+fn load_file_identities(
     connection: &Connection,
     case_id: &str,
-    file_id: &str,
-) -> AppResult<Option<(String, String, String)>> {
-    use duckdb::OptionalExt;
-    Ok(connection
-        .query_row(
-            "SELECT name,relative_path,data_source_id FROM files WHERE case_id=? AND id=?",
-            params![case_id, file_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
-        .optional()?)
+    file_ids: &[&str],
+) -> AppResult<HashMap<String, (String, String, String)>> {
+    let mut identities = HashMap::with_capacity(file_ids.len());
+    for chunk in file_ids.chunks(256) {
+        let placeholders = std::iter::repeat_n("?", chunk.len())
+            .collect::<Vec<_>>()
+            .join(",");
+        let sql = format!(
+            "SELECT id,name,relative_path,data_source_id FROM files \
+             WHERE case_id=? AND id IN ({placeholders})"
+        );
+        let mut values = Vec::with_capacity(1 + chunk.len());
+        values.push(DuckValue::Text(case_id.to_owned()));
+        values.extend(chunk.iter().map(|id| DuckValue::Text((*id).to_owned())));
+        let mut statement = connection.prepare(&sql)?;
+        let rows = statement.query_map(params_from_iter(values), |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                (
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, String>(3)?,
+                ),
+            ))
+        })?;
+        for row in rows {
+            let (id, identity) = row?;
+            identities.insert(id, identity);
+        }
+    }
+    Ok(identities)
 }
 
 fn summary_token(source: &DataSourceRecord, runs: &[ModuleRunRecord], watermark: u64) -> String {

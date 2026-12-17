@@ -1,7 +1,8 @@
 use std::{
     cell::OnceCell,
-    collections::{BTreeMap, HashSet},
+    collections::{BTreeMap, HashMap, HashSet},
     fs,
+    ops::Range,
     path::{Component, Path, PathBuf},
 };
 
@@ -91,27 +92,65 @@ pub struct TechniqueDefinition {
 pub(crate) struct PreparedFileMatch {
     normalized_path: String,
     folded_path: OnceCell<String>,
-    normalized_relative_path: String,
+    normalized_relative_path: Option<String>,
     relative_depth: usize,
-    extension: Option<String>,
+    basename_start: usize,
+    extension_range: Option<Range<usize>>,
 }
 
 impl PreparedFileMatch {
     pub(crate) fn new(path: &Path, source_relative_path: &Path) -> Self {
         let normalized_path = normalize_evidence_path(path);
-        let normalized_relative_path = normalize_evidence_path(source_relative_path);
-        let relative_depth = path_depth(&normalized_relative_path);
-        let basename = normalized_path.rsplit('/').next().unwrap_or_default();
-        let extension = Path::new(basename)
-            .extension()
-            .map(|value| value.to_string_lossy().into_owned());
+        let normalized_relative_path = if path == source_relative_path {
+            None
+        } else {
+            Some(normalize_evidence_path(source_relative_path))
+        };
+        let relative_depth = path_depth(
+            normalized_relative_path
+                .as_deref()
+                .unwrap_or(&normalized_path),
+        );
+        let basename_start = normalized_path.rfind('/').map_or(0, |index| index + 1);
+        let basename = &normalized_path[basename_start..];
+        let extension_range = if matches!(basename, "" | "." | "..") {
+            None
+        } else {
+            basename.rfind('.').and_then(|dot| {
+                if dot == 0 {
+                    None
+                } else {
+                    Some((basename_start + dot + 1)..normalized_path.len())
+                }
+            })
+        };
         Self {
             normalized_path,
             folded_path: OnceCell::new(),
             normalized_relative_path,
             relative_depth,
-            extension,
+            basename_start,
+            extension_range,
         }
+    }
+
+    #[inline]
+    fn basename(&self) -> &str {
+        &self.normalized_path[self.basename_start..]
+    }
+
+    #[inline]
+    fn extension(&self) -> Option<&str> {
+        self.extension_range
+            .as_ref()
+            .map(|range| &self.normalized_path[range.clone()])
+    }
+
+    #[inline]
+    fn relative_path(&self) -> &str {
+        self.normalized_relative_path
+            .as_deref()
+            .unwrap_or(&self.normalized_path)
     }
 }
 
@@ -125,6 +164,172 @@ struct PreparedSelector<'a> {
 pub(crate) struct PreparedTechniqueMatcher<'a> {
     definition: &'a TechniqueDefinition,
     selectors: Vec<PreparedSelector<'a>>,
+}
+
+pub(crate) struct PreparedCatalogMatcher<'m, 'd> {
+    matchers: &'m [PreparedTechniqueMatcher<'d>],
+    by_basename: HashMap<String, Vec<usize>>,
+    by_extension: HashMap<String, Vec<usize>>,
+    by_mime: HashMap<String, Vec<usize>>,
+    fallback: Vec<usize>,
+}
+
+impl<'m, 'd> PreparedCatalogMatcher<'m, 'd> {
+    pub(crate) fn new(matchers: &'m [PreparedTechniqueMatcher<'d>]) -> Self {
+        let mut by_basename: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_extension: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut by_mime: HashMap<String, Vec<usize>> = HashMap::new();
+        let mut fallback = Vec::new();
+
+        for (index, matcher) in matchers.iter().enumerate() {
+            let needs_fallback = matcher.selectors.iter().any(|selector| {
+                selector.raw.basename.is_none()
+                    && selector.raw.extension.is_none()
+                    && selector.raw.mime_type.is_none()
+            });
+            if needs_fallback {
+                fallback.push(index);
+                continue;
+            }
+            for selector in &matcher.selectors {
+                if let Some(basename) = selector.raw.basename.as_deref() {
+                    by_basename
+                        .entry(basename.to_ascii_lowercase())
+                        .or_default()
+                        .push(index);
+                } else if let Some(extension) = selector.raw.extension.as_deref() {
+                    by_extension
+                        .entry(extension.to_ascii_lowercase())
+                        .or_default()
+                        .push(index);
+                } else if let Some(mime_type) = selector.raw.mime_type.as_deref() {
+                    by_mime
+                        .entry(mime_type.to_ascii_lowercase())
+                        .or_default()
+                        .push(index);
+                }
+            }
+            if matcher.definition.manifest.id == "org.martyrdom.browser.cache" {
+                by_basename
+                    .entry("index".to_owned())
+                    .or_default()
+                    .push(index);
+                by_basename
+                    .entry("_cache_map_".to_owned())
+                    .or_default()
+                    .push(index);
+            }
+        }
+
+        for bucket in by_basename.values_mut() {
+            bucket.dedup();
+        }
+        for bucket in by_extension.values_mut() {
+            bucket.dedup();
+        }
+        for bucket in by_mime.values_mut() {
+            bucket.dedup();
+        }
+
+        Self {
+            matchers,
+            by_basename,
+            by_extension,
+            by_mime,
+            fallback,
+        }
+    }
+
+    pub(crate) fn matching_indices_into(
+        &self,
+        file: &PreparedFileMatch,
+        mime_type: &str,
+        size: u64,
+        output: &mut Vec<usize>,
+    ) {
+        output.clear();
+        let lists: [&[usize]; 4] = [
+            self.fallback.as_slice(),
+            lookup_folded(&self.by_basename, file.basename()).map_or(&[], Vec::as_slice),
+            file.extension()
+                .and_then(|extension| lookup_folded(&self.by_extension, extension))
+                .map_or(&[], Vec::as_slice),
+            lookup_folded(&self.by_mime, mime_type).map_or(&[], Vec::as_slice),
+        ];
+
+        let mut non_empty = 0usize;
+        let mut only_index = 0usize;
+        for (slot, list) in lists.iter().enumerate() {
+            if !list.is_empty() {
+                non_empty += 1;
+                only_index = slot;
+            }
+        }
+        if non_empty == 0 {
+            return;
+        }
+        if non_empty == 1 {
+            for &index in lists[only_index] {
+                if self.matchers[index].matches(file, mime_type, size) {
+                    output.push(index);
+                }
+            }
+            return;
+        }
+
+        let mut positions = [0_usize; 4];
+        loop {
+            let mut next: Option<usize> = None;
+            for slot in 0..4 {
+                if let Some(&candidate) = lists[slot].get(positions[slot]) {
+                    next = Some(match next {
+                        Some(current) => current.min(candidate),
+                        None => candidate,
+                    });
+                }
+            }
+            let Some(index) = next else {
+                break;
+            };
+            for slot in 0..4 {
+                if lists[slot].get(positions[slot]) == Some(&index) {
+                    positions[slot] += 1;
+                }
+            }
+            if self.matchers[index].matches(file, mime_type, size) {
+                output.push(index);
+            }
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn matching_indices(
+        &self,
+        file: &PreparedFileMatch,
+        mime_type: &str,
+        size: u64,
+    ) -> Vec<usize> {
+        let mut output = Vec::new();
+        self.matching_indices_into(file, mime_type, size, &mut output);
+        output
+    }
+}
+
+fn lookup_folded<'a, V>(map: &'a HashMap<String, V>, key: &str) -> Option<&'a V> {
+    if !key.bytes().any(|byte| byte.is_ascii_uppercase()) {
+        return map.get(key);
+    }
+    let mut stack = [0_u8; 256];
+    if key.len() <= stack.len() {
+        for (dst, &src) in stack[..key.len()].iter_mut().zip(key.as_bytes()) {
+            *dst = src.to_ascii_lowercase();
+        }
+        let folded = std::str::from_utf8(&stack[..key.len()]).ok()?;
+        map.get(folded)
+    } else {
+        let folded = key.to_ascii_lowercase();
+        map.get(folded.as_str())
+    }
 }
 
 impl PreparedTechniqueMatcher<'_> {
@@ -152,11 +357,11 @@ impl PreparedTechniqueMatcher<'_> {
         size: u64,
         folded: bool,
     ) -> bool {
-        let basename = file.normalized_path.rsplit('/').next().unwrap_or_default();
+        let basename = file.basename();
         if self.definition.manifest.id == "org.martyrdom.browser.cache"
             && matches_firefox_grouped_cache_primary(
                 &file.normalized_path,
-                &file.normalized_relative_path,
+                file.relative_path(),
                 basename,
                 size,
             )
@@ -165,7 +370,7 @@ impl PreparedTechniqueMatcher<'_> {
         }
         if !crate::kape_detection::permits(
             &self.definition.manifest.id,
-            &file.normalized_relative_path,
+            file.relative_path(),
         ) {
             return false;
         }
@@ -193,7 +398,7 @@ impl PreparedTechniqueMatcher<'_> {
                     .extension
                     .as_deref()
                     .map(|expected| {
-                        file.extension.as_deref().is_some_and(|actual| {
+                        file.extension().is_some_and(|actual| {
                             literal_eq(actual, expected, selector.case_sensitive)
                         })
                     })
@@ -316,14 +521,16 @@ fn matches_firefox_grouped_cache_primary(
     if size > MAX_GROUP_PRIMARY_BYTES {
         return false;
     }
-    let basename = basename.to_ascii_lowercase();
-    let relative = normalized_relative_path
-        .trim_start_matches('/')
-        .to_ascii_lowercase();
-    let is_cache2 =
-        basename == "index" && (relative == "index" || relative.ends_with("/cache2/index"));
-    let is_legacy = basename == "_cache_map_"
-        && (relative == "_cache_map_" || relative.ends_with("/cache/_cache_map_"));
+    if !basename.eq_ignore_ascii_case("index") && !basename.eq_ignore_ascii_case("_cache_map_") {
+        return false;
+    }
+    let relative = normalized_relative_path.trim_start_matches('/');
+    let is_cache2 = basename.eq_ignore_ascii_case("index")
+        && (relative.eq_ignore_ascii_case("index")
+            || literal_ends_with(relative, "/cache2/index", false));
+    let is_legacy = basename.eq_ignore_ascii_case("_cache_map_")
+        && (relative.eq_ignore_ascii_case("_cache_map_")
+            || literal_ends_with(relative, "/cache/_cache_map_", false));
     if !is_cache2 && !is_legacy {
         return false;
     }
@@ -2023,6 +2230,81 @@ mod tests {
                     literal_contains(&file.normalized_path, &normalized, false),
                     "ASCII-folded substring changed {literal:?} on {path:?}",
                 );
+            }
+        }
+    }
+
+    #[test]
+    fn prepared_catalog_matcher_matches_linear_scan_across_bundled_catalog() {
+        let catalog = TechniqueCatalog::bundled().unwrap();
+        let definitions = catalog.definitions.values().collect::<Vec<_>>();
+        let matchers = definitions
+            .iter()
+            .map(|definition| definition.prepared_matcher())
+            .collect::<Vec<_>>();
+        let indexed = PreparedCatalogMatcher::new(&matchers);
+
+        let paths = [
+            (
+                r"Users\A\AppData\Local\Google\Chrome\User Data\Default\History",
+                r"Users\A\AppData\Local\Google\Chrome\User Data\Default\History",
+            ),
+            (
+                "/home/a/.config/chromium/Default/Sessions/Session_123",
+                "Sessions/Session_123",
+            ),
+            (
+                "/home/a/.mozilla/firefox/x.default/PLACES.SQLITE",
+                "PLACES.SQLITE",
+            ),
+            (
+                "/home/a/.cache/mozilla/firefox/x.default/cache2/INDEX",
+                "cache2/INDEX",
+            ),
+            ("/evidence/Cache/_CACHE_MAP_", "_CACHE_MAP_"),
+            ("/Users/a/Library/Safari/History.db", "History.db"),
+            ("/evidence/Windows/System32/config/NTUSER.DAT", "NTUSER.DAT"),
+            (
+                "/evidence/Windows/Prefetch/CMD.EXE-1234.PF",
+                "CMD.EXE-1234.PF",
+            ),
+            (
+                "/evidence/Windows/System32/winevt/Logs/Security.evtx",
+                "Security.evtx",
+            ),
+            ("/evidence/Documents/report.PDF", "report.PDF"),
+            ("/evidence/café/𝄞.jpg", "café/𝄞.jpg"),
+            ("/evidence/Default/History/", "History/"),
+            ("/evidence/.bashrc", ".bashrc"),
+            ("/evidence/..foo", "..foo"),
+            ("/evidence/foo.", "foo."),
+            ("/evidence/device/FIRMWARE.rom", "FIRMWARE.rom"),
+        ];
+
+        for (path, relative) in paths {
+            let file = PreparedFileMatch::new(Path::new(path), Path::new(relative));
+            for mime in [
+                "application/octet-stream",
+                "image/PNG",
+                "text/plain",
+                "APPLICATION/PDF",
+                "application/x-sqlite3",
+                "application/zip",
+            ] {
+                for size in [0, 4096, 5 * 1024 * 1024 * 1024] {
+                    let expected = matchers
+                        .iter()
+                        .enumerate()
+                        .filter_map(|(idx, matcher)| {
+                            matcher.matches(&file, mime, size).then_some(idx)
+                        })
+                        .collect::<Vec<_>>();
+                    let actual = indexed.matching_indices(&file, mime, size);
+                    assert_eq!(
+                        actual, expected,
+                        "PreparedCatalogMatcher mismatch for path={path:?} relative={relative:?} mime={mime:?} size={size}"
+                    );
+                }
             }
         }
     }

@@ -49,11 +49,33 @@ fn allowed(package: &str, key: &str) -> bool {
         }
         _ => return false,
     };
-    let key = key.to_ascii_lowercase();
-    fields.split_whitespace().any(|field| field == key)
+    fields
+        .split_whitespace()
+        .any(|field| field.eq_ignore_ascii_case(key))
+}
+fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    if h.len() < n.len() {
+        return false;
+    }
+    let first = n[0];
+    let first_upper = first.to_ascii_uppercase();
+    let mut i = 0;
+    let limit = h.len() - n.len();
+    while i <= limit {
+        let b = h[i];
+        if (b == first || b == first_upper) && h[i..i + n.len()].eq_ignore_ascii_case(n) {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 fn embedded_secret(value: &str) -> bool {
-    let lower = value.to_ascii_lowercase();
     [
         "password=",
         "passwd=",
@@ -63,11 +85,10 @@ fn embedded_secret(value: &str) -> bool {
         "-----begin ",
     ]
     .iter()
-    .any(|marker| lower.contains(marker))
+    .any(|marker| contains_ascii_ignore_case(value, marker))
         || value
-            .split('@')
-            .next()
-            .is_some_and(|prefix| value.contains('@') && prefix.contains(':'))
+            .split_once('@')
+            .is_some_and(|(prefix, _)| prefix.contains(':'))
 }
 fn provenance(
     source: &str,
@@ -172,9 +193,13 @@ fn emit_package(
     let status = fields.get("status");
     // opkg Status is a three-token want/error/state tuple, not a substring.
     let installed = status.is_some_and(|value| {
-        let parts: Vec<_> = value.split_whitespace().collect();
-        parts.len() == 3
-            && ["unknown", "install", "deinstall", "purge", "hold"].contains(&parts[0])
+        let mut parts = value.split_whitespace();
+        let (Some(p0), Some(p1), Some(p2), None) =
+            (parts.next(), parts.next(), parts.next(), parts.next())
+        else {
+            return false;
+        };
+        ["unknown", "install", "deinstall", "purge", "hold"].contains(&p0)
             && [
                 "ok",
                 "reinstreq",
@@ -186,8 +211,8 @@ fn emit_package(
                 "prefer",
                 "obsolete",
             ]
-            .contains(&parts[1])
-            && parts[2] == "installed"
+            .contains(&p1)
+            && p2 == "installed"
     });
     let values = json!({"platform":"linux","name":name,"package_name":name,"package_manager":"opkg",
         "version":fields.get("version"),"architecture":fields.get("architecture"),"package_status":status,
@@ -400,9 +425,9 @@ pub fn audit_file_limited(
             return Err("input identity changed");
         }
     }
-    let identity = file.try_clone().map_err(|_| "cannot clone input handle")?;
-    let mut bytes = Vec::new();
-    file.take((limit + 1) as u64)
+    let mut bytes = Vec::with_capacity(opened.len().min(limit as u64) as usize);
+    (&file)
+        .take((limit + 1) as u64)
         .read_to_end(&mut bytes)
         .map_err(|_| "cannot read input")?;
     if bytes.len() > limit || bytes.len() as u64 != opened.len() {
@@ -437,7 +462,7 @@ pub fn audit_file_limited(
     } else {
         return Err("unsupported OpenWrt source path");
     };
-    let after = identity.metadata().map_err(|_| "cannot restat input")?;
+    let after = file.metadata().map_err(|_| "cannot restat input")?;
     if after.len() != opened.len() || after.modified().ok() != opened.modified().ok() {
         return Err("input changed during parsing");
     }

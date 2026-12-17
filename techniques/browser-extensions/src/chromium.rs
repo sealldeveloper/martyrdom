@@ -10,7 +10,7 @@ use crate::{
     util::{
         MAX_ARRAY_ITEM_CHARS, MAX_ARRAY_ITEMS, MAX_ATTRIBUTE_CHARS, bounded_strings, check_cancel,
         context_object_id, enabled_context, eq_ignore_ascii, insert_sanitized_url, insert_strings,
-        metadata_string, normalized_source_path, path_components, read_bounded, source_name,
+        metadata_string, normalized_source_path, open_bounded_reader, path_components, source_name,
         source_timestamp, truncate,
     },
 };
@@ -22,8 +22,8 @@ pub(crate) fn parse(
 ) -> Result<ParsedExtension, PluginError> {
     let source_path = normalized_source_path(input);
     let location = chromium_location(&source_path)?;
-    let bytes = read_bounded(input, config, cancelled)?;
-    let root: Value = serde_json::from_slice(&bytes).map_err(|error| {
+    let reader = open_bounded_reader(input, config, cancelled)?;
+    let root: Value = serde_json::from_reader(reader).map_err(|error| {
         PluginError::MalformedManifest(format!("{}: {error}", source_name(input)))
     })?;
     check_cancel(cancelled)?;

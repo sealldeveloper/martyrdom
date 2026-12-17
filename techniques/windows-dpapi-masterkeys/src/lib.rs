@@ -387,43 +387,54 @@ fn source_path(input: &InputMessage) -> String {
         .unwrap_or_else(|| input.staged_path.to_string_lossy().into_owned())
 }
 fn profile_context(path: &str) -> Option<(String, String)> {
-    let parts = path
-        .replace('\\', "/")
-        .split('/')
-        .filter(|v| !v.is_empty())
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    let protect = parts
-        .iter()
-        .position(|v| v.eq_ignore_ascii_case("Microsoft"))?;
-    if !parts.get(protect + 1)?.eq_ignore_ascii_case("Protect") || parts.len() != protect + 4 {
-        return None;
+    let mut iter = path.split(['/', '\\']).filter(|v| !v.is_empty());
+    while let Some(part) = iter.next() {
+        if part.eq_ignore_ascii_case("Microsoft") {
+            let protect = iter.next()?;
+            let sid = iter.next()?;
+            let guid_raw = iter.next()?;
+            if !protect.eq_ignore_ascii_case("Protect") || iter.next().is_some() {
+                return None;
+            }
+            validate_sid(sid)?;
+            let guid = normalize_guid(guid_raw)?;
+            return Some((sid.to_owned(), guid));
+        }
     }
-    let sid = parts.get(protect + 2)?.clone();
-    validate_sid(&sid)?;
-    let guid = normalize_guid(parts.get(protect + 3)?)?;
-    Some((sid, guid))
+    None
 }
 fn validate_sid(sid: &str) -> Option<()> {
-    let p = sid.split('-').collect::<Vec<_>>();
-    (p.len() >= 4
-        && p[0] == "S"
-        && p[1..]
-            .iter()
-            .all(|x| !x.is_empty() && x.bytes().all(|b| b.is_ascii_digit())))
-    .then_some(())
+    let mut parts = sid.split('-');
+    if parts.next() != Some("S") {
+        return None;
+    }
+    let mut count = 0usize;
+    for part in parts {
+        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        count += 1;
+    }
+    (count >= 3).then_some(())
 }
 fn looks_like_guid(value: &str) -> bool {
-    normalize_guid(value).is_some()
+    is_valid_guid_slice(value.trim_matches(|c| c == '{' || c == '}'))
+}
+fn is_valid_guid_slice(v: &str) -> bool {
+    let mut groups = v.split('-');
+    for expected_len in [8usize, 4, 4, 4, 12] {
+        let Some(group) = groups.next() else {
+            return false;
+        };
+        if group.len() != expected_len || !group.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return false;
+        }
+    }
+    groups.next().is_none()
 }
 fn normalize_guid(value: &str) -> Option<String> {
     let v = value.trim_matches(|c| c == '{' || c == '}');
-    let groups = v.split('-').collect::<Vec<_>>();
-    (groups.iter().map(|g| g.len()).eq([8, 4, 4, 4, 12])
-        && groups
-            .iter()
-            .all(|g| g.bytes().all(|b| b.is_ascii_hexdigit())))
-    .then(|| v.to_ascii_lowercase())
+    is_valid_guid_slice(v).then(|| v.to_ascii_lowercase())
 }
 
 #[cfg(test)]

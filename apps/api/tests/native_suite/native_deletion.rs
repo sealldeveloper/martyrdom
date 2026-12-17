@@ -1,5 +1,4 @@
 //! Native deletion exercises disposable case data; evidence originals are sentinels.
-#![cfg(target_os = "linux")]
 
 use std::path::PathBuf;
 

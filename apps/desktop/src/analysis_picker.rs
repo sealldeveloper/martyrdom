@@ -1,6 +1,6 @@
 use super::{DataSourceRecord, JobRecord, TechniqueSummary, coverage::SourceCoverage, theme};
 use eframe::egui::{self, Button, ScrollArea, Ui};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 pub mod module {
     pub const MEMORY: &str = "org.martyrdom.volatility";
@@ -29,6 +29,17 @@ enum Choice {
     Custom,
 }
 
+struct CachedCoverage {
+    source_case_id: String,
+    source_id: String,
+    source_kind: String,
+    catalog_len: usize,
+    jobs_ptr: usize,
+    jobs_len: usize,
+    missing: Vec<String>,
+    caption: String,
+}
+
 #[derive(Default)]
 pub struct Picker {
     pub expanded: bool,
@@ -39,6 +50,25 @@ pub struct Picker {
     pub focus: String,
     pub pending: Vec<&'static str>,
     pub reviewing: bool,
+    coverage_cache: Option<CachedCoverage>,
+}
+
+fn contains_ignore_case(
+    haystack: &str,
+    needle: &str,
+    needle_non_ascii_lower: Option<&str>,
+) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    if let Some(lower) = needle_non_ascii_lower {
+        haystack.to_lowercase().contains(lower)
+    } else {
+        haystack
+            .as_bytes()
+            .windows(needle.len())
+            .any(|w| w.eq_ignore_ascii_case(needle.as_bytes()))
+    }
 }
 
 fn set(ids: &mut Vec<String>, id: &str, enabled: bool) {
@@ -57,100 +87,231 @@ impl Picker {
         }
     }
 
-    pub fn show(&mut self, ui: &mut Ui, source: &DataSourceRecord, catalog: &[TechniqueSummary],
-                jobs: Option<&[JobRecord]>, ids: &mut Vec<String>) -> (bool, Option<egui::Rect>) {
-        let items: Vec<_> = catalog.iter().filter(|t| t.supported_source_kinds.contains(&source.kind)).collect();
-        let coverage = jobs.map(|j| SourceCoverage::new(source, catalog, j));
-        let defaults = || items.iter().filter(|t| t.enabled_by_default).map(|t| t.id.clone()).collect::<Vec<_>>();
+    pub fn show(
+        &mut self,
+        ui: &mut Ui,
+        source: &DataSourceRecord,
+        catalog: &[TechniqueSummary],
+        jobs: Option<&[JobRecord]>,
+        ids: &mut Vec<String>,
+    ) -> (bool, Option<egui::Rect>) {
         let custom = self.choice != Choice::Defaults;
         if self.reviewing {
             ui.horizontal_wrapped(|ui| {
-                if ui.button("Back to selection").clicked() { self.reviewing = false; }
+                if ui.button("Back to selection").clicked() {
+                    self.reviewing = false;
+                }
                 if self.pending.is_empty() {
                     ui.strong("Configuration complete. Start analysis when ready.");
                 } else {
-                    ui.colored_label(ui.visuals().warn_fg_color, format!("{} still need configuration", self.pending.len()));
+                    ui.colored_label(
+                        ui.visuals().warn_fg_color,
+                        format!("{} still need configuration", self.pending.len()),
+                    );
                 }
             });
             ui.horizontal_wrapped(|ui| {
                 for &id in &self.pending {
-                    let name = catalog.iter().find(|t| t.id == id).map_or(id, |t| t.name.as_str());
+                    let name = catalog
+                        .iter()
+                        .find(|t| t.id == id)
+                        .map_or(id, |t| t.name.as_str());
                     ui.selectable_value(&mut self.focus, id.to_owned(), name);
                 }
             });
             ui.separator();
             let h = (ui.ctx().content_rect().height() - 340.).clamp(200., 425.);
-            return (custom, Some(ui.allocate_space(egui::vec2(ui.available_width(), h)).1));
+            return (
+                custom,
+                Some(ui.allocate_space(egui::vec2(ui.available_width(), h)).1),
+            );
         }
+        let items: Vec<_> = catalog
+            .iter()
+            .filter(|t| t.supported_source_kinds.contains(&source.kind))
+            .collect();
         if !self.expanded {
+            if let Some(j) = jobs {
+                let jobs_ptr = j.as_ptr() as usize;
+                let jobs_len = j.len();
+                let cache_hit = self.coverage_cache.as_ref().is_some_and(|c| {
+                    c.source_case_id == source.case_id
+                        && c.source_id == source.id
+                        && c.source_kind == source.kind
+                        && c.catalog_len == catalog.len()
+                        && c.jobs_ptr == jobs_ptr
+                        && c.jobs_len == jobs_len
+                });
+                if !cache_hit {
+                    let cov = SourceCoverage::new(source, catalog, j);
+                    let caption = cov.caption();
+                    let missing = cov.missing.into_iter().map(str::to_owned).collect();
+                    self.coverage_cache = Some(CachedCoverage {
+                        source_case_id: source.case_id.clone(),
+                        source_id: source.id.clone(),
+                        source_kind: source.kind.clone(),
+                        catalog_len: catalog.len(),
+                        jobs_ptr,
+                        jobs_len,
+                        missing,
+                        caption,
+                    });
+                }
+            } else {
+                self.coverage_cache = None;
+            }
             ui.strong("Which techniques should run?");
-            let missing = coverage.as_ref().map(|c| c.missing.len());
+            let default_count = items.iter().filter(|t| t.enabled_by_default).count();
+            let missing = self.coverage_cache.as_ref().map(|c| c.missing.len());
             let help = match missing {
                 None => "Refresh the case to load coverage.",
                 Some(0) => "No gaps. Active and skipped techniques are excluded.",
                 _ => "Never run, outdated, failed or cancelled.",
             };
             for (choice, title, hint, count) in [
-                (Choice::Defaults, "Source defaults", "Use the standard selection for this source type.", Some(defaults().len())),
+                (
+                    Choice::Defaults,
+                    "Source defaults",
+                    "Use the standard selection for this source type.",
+                    Some(default_count),
+                ),
                 (Choice::Missing, "Missing techniques", help, missing),
-                (Choice::Compatible, "All compatible", "Run every technique supported by this source.", Some(items.len())),
-                (Choice::Custom, "Custom selection", "Browse categories and choose individual techniques.", None),
+                (
+                    Choice::Compatible,
+                    "All compatible",
+                    "Run every technique supported by this source.",
+                    Some(items.len()),
+                ),
+                (
+                    Choice::Custom,
+                    "Custom selection",
+                    "Browse categories and choose individual techniques.",
+                    None,
+                ),
             ] {
                 let active = self.choice == choice;
                 let enabled = choice == Choice::Custom || count.unwrap_or(0) > 0;
-                let frame = egui::Frame::new().inner_margin(10).corner_radius(5)
-                    .fill(if active { theme::SELECTED } else { theme::SURFACE })
-                    .stroke((1., if active { theme::ACCENT } else { theme::BORDER }));
+                let frame = egui::Frame::new()
+                    .inner_margin(10)
+                    .corner_radius(5)
+                    .fill(if active {
+                        theme::SELECTED
+                    } else {
+                        theme::SURFACE
+                    })
+                    .stroke((
+                        1.,
+                        if active {
+                            theme::ACCENT
+                        } else {
+                            theme::BORDER
+                        },
+                    ));
                 let row = frame.show(ui, |ui| {
-                    ui.add_enabled_ui(enabled, |ui| ui.horizontal(|ui| {
-                        let click = ui.radio(active, egui::RichText::new(title).strong()).clicked();
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            ui.colored_label(theme::ACCENT, count.map_or_else(|| if choice == Choice::Custom { ">".to_owned() } else { String::new() }, |n| n.to_string()));
-                            ui.add(egui::Label::new(hint).truncate()).on_hover_text(hint);
-                        });
-                        click
-                    }).inner).inner
+                    ui.add_enabled_ui(enabled, |ui| {
+                        ui.horizontal(|ui| {
+                            let click = ui
+                                .radio(active, egui::RichText::new(title).strong())
+                                .clicked();
+                            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                                ui.colored_label(
+                                    theme::ACCENT,
+                                    count.map_or_else(
+                                        || {
+                                            if choice == Choice::Custom {
+                                                ">".to_owned()
+                                            } else {
+                                                String::new()
+                                            }
+                                        },
+                                        |n| n.to_string(),
+                                    ),
+                                );
+                                ui.add(egui::Label::new(hint).truncate())
+                                    .on_hover_text(hint);
+                            });
+                            click
+                        })
+                        .inner
+                    })
+                    .inner
                 });
                 let hit = row.response.interact(egui::Sense::click());
-                if enabled && hit.hovered() { ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand); }
+                if enabled && hit.hovered() {
+                    ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                }
                 if enabled && (hit.clicked() || row.inner) {
                     match choice {
                         Choice::Defaults => ids.clear(),
-                        Choice::Missing => *ids = coverage.as_ref().unwrap().missing.iter().map(|s| s.to_string()).collect(),
-                        Choice::Compatible => *ids = items.iter().map(|t| t.id.clone()).collect(),
+                        Choice::Missing => {
+                            if let Some(c) = &self.coverage_cache {
+                                *ids = c.missing.clone();
+                            }
+                        }
+                        Choice::Compatible => {
+                            *ids = items.iter().map(|t| t.id.clone()).collect();
+                        }
                         Choice::Custom => {
-                            if self.choice == Choice::Defaults { *ids = defaults(); }
+                            if self.choice == Choice::Defaults {
+                                *ids = items
+                                    .iter()
+                                    .filter(|t| t.enabled_by_default)
+                                    .map(|t| t.id.clone())
+                                    .collect();
+                            }
                             self.expanded = true;
                         }
                     }
                     self.choice = choice;
                 }
             }
-            if let Some(c) = coverage { ui.weak(c.caption()); }
+            if let Some(c) = &self.coverage_cache {
+                ui.weak(&c.caption);
+            }
         } else {
             return (true, self.workbench(ui, &items, ids));
         }
         (self.choice != Choice::Defaults, None)
     }
 
-    fn workbench(&mut self, ui: &mut Ui, items: &[&TechniqueSummary],
-                 ids: &mut Vec<String>) -> Option<egui::Rect> {
+    fn workbench(
+        &mut self,
+        ui: &mut Ui,
+        items: &[&TechniqueSummary],
+        ids: &mut Vec<String>,
+    ) -> Option<egui::Rect> {
         let mut groups = BTreeMap::new();
-        for t in items { *groups.entry(&t.category).or_insert(0usize) += 1; }
+        for t in items {
+            *groups.entry(&t.category).or_insert(0usize) += 1;
+        }
         let width = ui.available_width();
         let compact = width < 940.;
         let stacked = width < 670.;
         let height = (ui.ctx().content_rect().height() - 340.).clamp(160., 395.);
         let panel_width = (width * 0.44).clamp(340., 470.);
         ui.horizontal_wrapped(|ui| {
-            if ui.button("Back to presets").clicked() { self.expanded = false; }
-            ui.add(egui::TextEdit::singleline(&mut self.query).desired_width(230.).hint_text("Search techniques"));
+            if ui.button("Back to presets").clicked() {
+                self.expanded = false;
+            }
+            ui.add(
+                egui::TextEdit::singleline(&mut self.query)
+                    .desired_width(230.)
+                    .hint_text("Search techniques"),
+            );
             ui.checkbox(&mut self.selected_only, "Selected only");
             if compact {
-                egui::ComboBox::from_id_salt("analysis-category").selected_text(self.category.as_deref().unwrap_or("All compatible")).show_ui(ui, |ui| {
-                    ui.selectable_value(&mut self.category, None, "All compatible");
-                    for name in groups.keys() { ui.selectable_value(&mut self.category, Some((*name).clone()), name.as_str()); }
-                });
+                egui::ComboBox::from_id_salt("analysis-category")
+                    .selected_text(self.category.as_deref().unwrap_or("All compatible"))
+                    .show_ui(ui, |ui| {
+                        ui.selectable_value(&mut self.category, None, "All compatible");
+                        for name in groups.keys() {
+                            ui.selectable_value(
+                                &mut self.category,
+                                Some((*name).clone()),
+                                name.as_str(),
+                            );
+                        }
+                    });
             }
         });
         ui.separator();
@@ -160,52 +321,121 @@ impl Picker {
                 ui.vertical(|ui| {
                     ui.set_width(175.);
                     ui.strong("Categories");
-                    ScrollArea::vertical().id_salt("categories").max_height(height).show(ui, |ui| {
-                        ui.selectable_value(&mut self.category, None, format!("All compatible  {}", items.len()));
-                        for (name, count) in groups {
-                            if ui.add(Button::selectable(self.category.as_ref() == Some(name), format!("{name}  {count}")).truncate()).on_hover_text(name).clicked() {
-                                self.category = Some(name.clone());
+                    ScrollArea::vertical()
+                        .id_salt("categories")
+                        .max_height(height)
+                        .show(ui, |ui| {
+                            ui.selectable_value(
+                                &mut self.category,
+                                None,
+                                format!("All compatible  {}", items.len()),
+                            );
+                            for (name, count) in groups {
+                                if ui
+                                    .add(
+                                        Button::selectable(
+                                            self.category.as_ref() == Some(name),
+                                            format!("{name}  {count}"),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .on_hover_text(name)
+                                    .clicked()
+                                {
+                                    self.category = Some(name.clone());
+                                }
                             }
-                        }
-                    });
+                        });
                 });
                 ui.separator();
             }
             ui.vertical(|ui| {
-                ui.set_width(if stacked { width } else { width - panel_width - if compact { 26. } else { 220. } });
-                let q = self.query.trim().to_lowercase();
-                let visible: Vec<_> = items.iter().copied().filter(|t| {
-                    self.category.as_ref().is_none_or(|c| c == &t.category)
-                        && (!self.selected_only || ids.contains(&t.id))
-                        && (q.is_empty() || t.name.to_lowercase().contains(&q) || t.id.to_lowercase().contains(&q))
-                }).collect();
+                ui.set_width(if stacked {
+                    width
+                } else {
+                    width - panel_width - if compact { 26. } else { 220. }
+                });
+                let q = self.query.trim();
+                let q_non_ascii_lower = (!q.is_empty() && !q.is_ascii()).then(|| q.to_lowercase());
+                let visible: Vec<_> = {
+                    let selected_set: Option<HashSet<&str>> = self
+                        .selected_only
+                        .then(|| ids.iter().map(String::as_str).collect());
+                    items
+                        .iter()
+                        .copied()
+                        .filter(|t| {
+                            self.category.as_ref().is_none_or(|c| c == &t.category)
+                                && selected_set
+                                    .as_ref()
+                                    .is_none_or(|set| set.contains(t.id.as_str()))
+                                && (q.is_empty()
+                                    || contains_ignore_case(&t.name, q, q_non_ascii_lower.as_deref())
+                                    || contains_ignore_case(&t.id, q, q_non_ascii_lower.as_deref()))
+                        })
+                        .collect()
+                };
                 ui.horizontal_wrapped(|ui| {
                     ui.strong(format!("{} techniques", visible.len()));
-                    for (label, value) in [("Select visible", true), ("Clear visible", false)] {
-                        if ui.link(label).clicked() { for t in &visible { set(ids, &t.id, value); } }
+                    if ui.link("Select visible").clicked() {
+                        let to_add: Vec<String> = {
+                            let existing: HashSet<&str> = ids.iter().map(String::as_str).collect();
+                            visible
+                                .iter()
+                                .filter(|t| !existing.contains(t.id.as_str()))
+                                .map(|t| t.id.clone())
+                                .collect()
+                        };
+                        ids.extend(to_add);
+                    }
+                    if ui.link("Clear visible").clicked() {
+                        let to_remove: HashSet<&str> =
+                            visible.iter().map(|t| t.id.as_str()).collect();
+                        ids.retain(|id| !to_remove.contains(id.as_str()));
                     }
                 });
-                if visible.is_empty() { ui.weak("No matches. Change the search or filters."); }
+                if visible.is_empty() {
+                    ui.weak("No matches. Change the search or filters.");
+                }
                 if !visible.iter().any(|t| t.id == self.focus) {
                     self.focus = visible.first().map(|t| t.id.clone()).unwrap_or_default();
                 }
-                ScrollArea::vertical().id_salt(("techniques", &self.category, &q, self.selected_only)).max_height(if stacked { 125. } else { height }).show(ui, |ui| {
-                    for t in visible {
-                        ui.horizontal(|ui| {
-                            let mut checked = ids.contains(&t.id);
-                            if ui.checkbox(&mut checked, "").changed() {
-                                set(ids, &t.id, checked);
-                                self.focus = t.id.clone();
-                            }
-                            if self.pending.contains(&t.id.as_str()) {
-                                ui.colored_label(ui.visuals().warn_fg_color, "!").on_hover_text("Configuration required");
-                            }
-                            if ui.add(Button::selectable(self.focus == t.id, &t.name).truncate()).on_hover_text(&t.name).clicked() {
-                                self.focus = t.id.clone();
+                let row_height = ui.spacing().interact_size.y;
+                let mut toggled: Option<(&str, bool)> = None;
+                {
+                    let selected_set: HashSet<&str> = ids.iter().map(String::as_str).collect();
+                    ScrollArea::vertical()
+                        .id_salt(("techniques", &self.category, q, self.selected_only))
+                        .max_height(if stacked { 125. } else { height })
+                        .show_rows(ui, row_height, visible.len(), |ui, range| {
+                            for &t in &visible[range] {
+                                ui.horizontal(|ui| {
+                                    let mut checked = selected_set.contains(t.id.as_str());
+                                    if ui.checkbox(&mut checked, "").changed() {
+                                        toggled = Some((t.id.as_str(), checked));
+                                        self.focus = t.id.clone();
+                                    }
+                                    if self.pending.contains(&t.id.as_str()) {
+                                        ui.colored_label(ui.visuals().warn_fg_color, "!")
+                                            .on_hover_text("Configuration required");
+                                    }
+                                    if ui
+                                        .add(
+                                            Button::selectable(self.focus == t.id, &t.name)
+                                                .truncate(),
+                                        )
+                                        .on_hover_text(&t.name)
+                                        .clicked()
+                                    {
+                                        self.focus = t.id.clone();
+                                    }
+                                });
                             }
                         });
-                    }
-                });
+                }
+                if let Some((id, checked)) = toggled {
+                    set(ids, id, checked);
+                }
             });
             if !stacked {
                 ui.separator();
@@ -219,24 +449,43 @@ impl Picker {
         detail
     }
 
-    pub fn details(&self, ui: &mut Ui, catalog: &[TechniqueSummary], source: &DataSourceRecord,
-                   jobs: Option<&[JobRecord]>, ids: &mut Vec<String>) {
-        let Some(t) = catalog.iter().find(|t| t.id == self.focus) else { return; };
+    pub fn details(
+        &self,
+        ui: &mut Ui,
+        catalog: &[TechniqueSummary],
+        source: &DataSourceRecord,
+        jobs: Option<&[JobRecord]>,
+        ids: &mut Vec<String>,
+    ) {
+        let Some(t) = catalog.iter().find(|t| t.id == self.focus) else {
+            return;
+        };
         ui.strong(&t.name);
         ui.weak(format!("{}  ·  v{}", t.category, t.version));
         if self.pending.contains(&t.id.as_str()) {
             ui.colored_label(ui.visuals().warn_fg_color, "Configuration required");
         }
-        if !self.reviewing { ui.label(&t.description); }
+        if !self.reviewing {
+            ui.label(&t.description);
+        }
         ui.separator();
-        let status = jobs.map_or("Unavailable", |jobs| jobs.iter().find(|j| {
-            j.case_id == source.case_id && j.data_source_id == source.id && j.parent_job_id.is_some()
-                && j.technique_id.as_ref() == Some(&t.id) && j.technique_version.as_ref() == Some(&t.version)
-        }).map_or("Not run", |j| j.status.as_str()));
+        let status = jobs.map_or("Unavailable", |jobs| {
+            jobs.iter()
+                .find(|j| {
+                    j.case_id == source.case_id
+                        && j.data_source_id == source.id
+                        && j.parent_job_id.is_some()
+                        && j.technique_id.as_ref() == Some(&t.id)
+                        && j.technique_version.as_ref() == Some(&t.version)
+                })
+                .map_or("Not run", |j| j.status.as_str())
+        });
         ui.label(format!("Current version: {status}"));
         if !self.reviewing {
             let mut enabled = ids.contains(&t.id);
-            if ui.checkbox(&mut enabled, "Include in analysis").changed() { set(ids, &t.id, enabled); }
+            if ui.checkbox(&mut enabled, "Include in analysis").changed() {
+                set(ids, &t.id, enabled);
+            }
         }
     }
 }

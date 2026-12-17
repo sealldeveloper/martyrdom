@@ -824,7 +824,9 @@ impl OsAccountsView {
                         source.as_deref().unwrap_or("all case sources")
                     );
                     ui.add(egui::Label::new(&label).truncate())
-                        .on_hover_text(format!("Case: {case}\n{label}"));
+                        .on_hover_ui(|ui| {
+                            ui.label(format!("Case: {case}\n{label}"));
+                        });
                 }
             });
             if details_were_visible && !self.compact_details {
@@ -882,15 +884,14 @@ impl OsAccountsView {
                     )
                     .truncate(),
                 )
-                .on_hover_text(format!(
-                    "Case: {case}\nSource: {}",
-                    source.as_deref().unwrap_or("all")
-                ));
+                .on_hover_ui(|ui| {
+                    ui.label(format!(
+                        "Case: {case}\nSource: {}",
+                        source.as_deref().unwrap_or("all")
+                    ));
+                });
             });
         }
-        let guidance = format!(
-            "Search is limited to {MAX_SEARCH_BYTES} UTF-8 bytes; pages contain at most {MAX_PAGE_LIMIT} accounts."
-        );
         ui.horizontal_wrapped(|ui| {
             if !compact {
                 ui.label("Search accounts");
@@ -901,7 +902,11 @@ impl OsAccountsView {
                         .desired_width((ui.available_width() - 133.).clamp(90., 280.))
                         .hint_text("Login, SID, UID, realm, host…"),
                 )
-                .on_hover_text(&guidance);
+                .on_hover_ui(|ui| {
+                    ui.label(format!(
+                        "Search is limited to {MAX_SEARCH_BYTES} UTF-8 bytes; pages contain at most {MAX_PAGE_LIMIT} accounts."
+                    ));
+                });
             let submit = ui.button("Search").clicked()
                 || (input.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)));
             if submit {
@@ -1016,23 +1021,29 @@ impl OsAccountsView {
                                     row.set_selected(
                                         self.selected_id.as_ref() == Some(&account.id),
                                     );
-                                    for value in [
-                                        account
-                                            .login_name
-                                            .clone()
-                                            .unwrap_or_else(|| account.display_name().to_string()),
-                                        realm_name(account).to_owned(),
-                                        format!("{:?}", account.status),
-                                        account.file_count.to_string(),
-                                        account.artifact_count.to_string(),
-                                    ] {
+                                    let login = account
+                                        .login_name
+                                        .as_deref()
+                                        .unwrap_or_else(|| account.display_name());
+                                    let realm = realm_name(account);
+                                    let status = account_status_label(account.status);
+                                    let mut file_buf = [0u8; 20];
+                                    let file_count =
+                                        format_u64(account.file_count, &mut file_buf);
+                                    let mut art_buf = [0u8; 20];
+                                    let artifact_count =
+                                        format_u64(account.artifact_count, &mut art_buf);
+                                    for value in [login, realm, status, file_count, artifact_count]
+                                    {
                                         row.col(|ui| {
                                             ui.add(
-                                                egui::Label::new(&value)
+                                                egui::Label::new(value)
                                                     .selectable(false)
                                                     .truncate(),
                                             )
-                                            .on_hover_text(value);
+                                            .on_hover_ui(|ui| {
+                                                ui.label(value);
+                                            });
                                         });
                                     }
                                     if row.response().clicked() {
@@ -1217,6 +1228,10 @@ impl OsAccountsView {
                 } else {
                     116.
                 };
+                let row_height = ui.spacing().interact_size.y.max(
+                    ui.text_style_height(&egui::TextStyle::Button)
+                        + ui.spacing().button_padding.y * 2.0,
+                );
                 egui::ScrollArea::vertical()
                     .id_salt((
                         "account-credentials-list",
@@ -1224,18 +1239,25 @@ impl OsAccountsView {
                         &self.credentials.cursor,
                     ))
                     .max_height(list_height)
-                    .show(ui, |ui| {
-                        for credential in &page.items {
+                    .show_rows(ui, row_height, page.items.len(), |ui, range| {
+                        for credential in &page.items[range] {
                             let label = credential_summary_label(credential);
                             let response = ui
-                                .selectable_label(
-                                    self.selected_credential_id.as_ref() == Some(&credential.id),
-                                    label,
+                                .add(
+                                    egui::Button::selectable(
+                                        self.selected_credential_id.as_ref()
+                                            == Some(&credential.id),
+                                        label,
+                                    )
+                                    .min_size(egui::vec2(0.0, row_height))
+                                    .truncate(),
                                 )
-                                .on_hover_text(format!(
-                                    "{} · {}",
-                                    credential.data_source.name, credential.sensitivity
-                                ));
+                                .on_hover_ui(|ui| {
+                                    ui.label(format!(
+                                        "{} · {}",
+                                        credential.data_source.name, credential.sensitivity
+                                    ));
+                                });
                             if response.clicked() {
                                 selected = Some(credential.id.clone());
                             }
@@ -1436,6 +1458,32 @@ fn realm_name(account: &AccountSummary) -> &str {
         .unwrap_or("Unknown realm")
 }
 
+fn account_status_label(status: martyrdom_accounts::AccountStatus) -> &'static str {
+    use martyrdom_accounts::AccountStatus;
+    match status {
+        AccountStatus::Active => "Active",
+        AccountStatus::Disabled => "Disabled",
+        AccountStatus::Locked => "Locked",
+        AccountStatus::Expired => "Expired",
+        AccountStatus::Deleted => "Deleted",
+        AccountStatus::Merged => "Merged",
+        AccountStatus::Unknown => "Unknown",
+    }
+}
+
+fn format_u64(mut n: u64, buf: &mut [u8; 20]) -> &str {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&buf[i..]).unwrap()
+}
+
 fn field(ui: &mut egui::Ui, label: &str, value: impl std::fmt::Display) {
     let value = value.to_string();
     if value.is_empty() || value == "Not recorded" {
@@ -1451,7 +1499,7 @@ fn field(ui: &mut egui::Ui, label: &str, value: impl std::fmt::Display) {
                 ui.add(egui::Label::new(egui::RichText::new(label).weak()).wrap());
             },
         );
-        ui.add(egui::Label::new(value.to_string()).selectable(true).wrap());
+        ui.add(egui::Label::new(value).selectable(true).wrap());
     });
 }
 
@@ -1720,9 +1768,15 @@ fn credential_secret_eye_button(
     revealed: bool,
     enabled: bool,
 ) -> egui::Response {
-    let label = format!("{} {field_name}", if revealed { "Hide" } else { "Reveal" });
+    let action_word = if revealed { "Hide" } else { "Reveal" };
     let (rect, response) = ui.allocate_exact_size(egui::vec2(24., 24.), egui::Sense::click());
-    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label.clone()));
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            enabled,
+            format!("{action_word} {field_name}"),
+        )
+    });
     let visuals = ui.style().interact_selectable(&response, revealed);
     if revealed || response.hovered() || response.has_focus() {
         ui.painter().rect(
@@ -1752,7 +1806,9 @@ fn credential_secret_eye_button(
             egui::Stroke::new(1.4, color),
         );
     }
-    response.on_hover_text(label)
+    response.on_hover_ui(|ui| {
+        ui.label(format!("{action_word} {field_name}"));
+    })
 }
 
 fn credential_secret_field_ui(
@@ -1796,10 +1852,12 @@ fn credential_secret_field_ui(
                 if let Some(secret) = revealed
                     && ui
                         .small_button(format!("Copy {}", descriptor.name))
-                        .on_hover_text(format!(
-                            "Copy the revealed {} value to the system clipboard",
-                            descriptor.name
-                        ))
+                        .on_hover_ui(|ui| {
+                            ui.label(format!(
+                                "Copy the revealed {} value to the system clipboard",
+                                descriptor.name
+                            ));
+                        })
                         .clicked()
                 {
                     ui.ctx().copy_text(credential_secret_text(secret, true));

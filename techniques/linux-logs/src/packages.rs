@@ -17,7 +17,7 @@ struct Stamp {
     source: Value,
 }
 impl Stamp {
-    fn parse(raw: &str, line: &LineRecord, c: ParseConfig) -> Option<Self> {
+    fn parse(raw: &str, line: &LineRecord<'_>, c: ParseConfig) -> Option<Self> {
         if raw.len() > 48 {
             return None;
         }
@@ -57,12 +57,39 @@ fn token(s: &str) -> bool {
             .all(|b| b.is_ascii_alphanumeric() || b".+-_:~^".contains(&b))
 }
 fn action(word: &str) -> Option<&'static str> {
-    match word.trim_end_matches(':').to_ascii_lowercase().as_str() {
-        "install" | "installed" | "installing" | "reinstall" | "reinstalled" => Some("install"),
-        "upgrade" | "upgraded" | "upgrading" | "update" | "updated" | "downgrade"
-        | "downgraded" | "downgrading" => Some("update"),
-        "remove" | "removed" | "purge" | "purging" | "erased" => Some("remove"),
-        _ => None,
+    let word = word.trim_end_matches(':');
+    if [
+        "install",
+        "installed",
+        "installing",
+        "reinstall",
+        "reinstalled",
+    ]
+    .iter()
+    .any(|candidate| word.eq_ignore_ascii_case(candidate))
+    {
+        Some("install")
+    } else if [
+        "upgrade",
+        "upgraded",
+        "upgrading",
+        "update",
+        "updated",
+        "downgrade",
+        "downgraded",
+        "downgrading",
+    ]
+    .iter()
+    .any(|candidate| word.eq_ignore_ascii_case(candidate))
+    {
+        Some("update")
+    } else if ["remove", "removed", "purge", "purging", "erased"]
+        .iter()
+        .any(|candidate| word.eq_ignore_ascii_case(candidate))
+    {
+        Some("remove")
+    } else {
+        None
     }
 }
 fn framed(text: &str) -> Option<(&str, &str)> {
@@ -123,8 +150,9 @@ impl History {
     pub fn parse(
         &mut self,
         input: &InputMessage,
+        source: &str,
         manager: &str,
-        line: &LineRecord,
+        line: &LineRecord<'_>,
         c: ParseConfig,
         emitter: &mut Emitter<'_>,
         stats: &mut ParseStats,
@@ -134,7 +162,7 @@ impl History {
             if !token(name) || !token(version) {
                 return Ok(());
             }
-            let mut a = base_attributes(TYPE, input);
+            let mut a = base_attributes(TYPE, source);
             a.extend([
                 ("manager".into(), json!(manager)),
                 ("package".into(), json!(name)),
@@ -149,6 +177,7 @@ impl History {
             ]);
             let mut artifact = artifact_for_line(
                 input,
+                source,
                 TYPE,
                 &format!("{manager} log"),
                 line,
@@ -208,11 +237,17 @@ impl History {
             let Some(verb) = fields.next() else {
                 return Ok(());
             };
-            let args: Vec<_> = fields.take(4).collect();
+            let mut args_buf = [""; 4];
+            let mut args_len = 0usize;
+            for item in fields.take(4) {
+                args_buf[args_len] = item;
+                args_len += 1;
+            }
+            let args = &args_buf[..args_len];
             if !args.iter().all(|s| token(s) || *s == "<none>") {
                 return Ok(());
             }
-            let mut a = base_attributes(DPKG, input);
+            let mut a = base_attributes(DPKG, source);
             a.insert("manager".into(), json!(manager));
             a.insert("timestamp_raw".into(), json!(stamp.raw));
             a.insert("timestamp_basis".into(), json!(stamp.basis));
@@ -220,7 +255,7 @@ impl History {
                 "field_provenance".into(),
                 json!({"record":line_provenance(line,"record"),"timestamp":stamp.source}),
             );
-            match (verb, args.as_slice()) {
+            match (verb, args) {
                 (
                     "install" | "upgrade" | "remove" | "purge" | "configure" | "trigproc"
                     | "disappear",
@@ -256,7 +291,16 @@ impl History {
             }
             return emitter.artifact(
                 input,
-                artifact_for_line(input, DPKG, "dpkg log", line, stamp.utc, a, "internal"),
+                artifact_for_line(
+                    input,
+                    source,
+                    DPKG,
+                    "dpkg log",
+                    line,
+                    stamp.utc,
+                    a,
+                    "internal",
+                ),
                 stats,
             );
         }

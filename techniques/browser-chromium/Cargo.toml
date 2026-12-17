@@ -24,7 +24,7 @@ hmac = "0.12"
 martyrdom-linux-keyrings = { path = "../../crates/martyrdom-linux-keyrings" }
 martyrdom-windows-dpapi = { path = "../../crates/martyrdom-windows-dpapi" }
 pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
-rusqlite = { version = "0.38", features = ["bundled"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha1 = "0.10"

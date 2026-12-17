@@ -2,7 +2,7 @@ use std::{
     fs::{File, OpenOptions},
     io::{Read, Write},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
 };
 
 use martyrdom_evidence::{
@@ -503,22 +503,94 @@ impl RegistryEvidenceProvider for RegistryApiEvidenceProvider {
     }
 }
 
-/// Compatibility wrapper retaining its historical name. The previous cache
-/// keyed parsed hives *only* by a locator; reusing it after a path replacement
-/// could present stale source bytes and silently bypass fresh evidence checks.
-/// Until a cache key includes verified pinned primary + companion content
-/// identities, every navigation request reopens and reparses the hive. This
-/// intentionally costs I/O/CPU (up to the bounded hive and log sizes) on each
-/// page, but keeps stale locators out of the trusted response path.
+const REGISTRY_CACHE_CAPACITY: usize = 2;
+
+#[derive(Clone, PartialEq, Eq)]
+struct RegistryCacheKey {
+    locator: HiveLocator,
+    verified_snapshot_token: [u8; 32],
+    limits: RegistryLimits,
+}
+
+struct SingleEvidenceProvider {
+    evidence: Mutex<Option<HiveEvidence>>,
+}
+
+impl SingleEvidenceProvider {
+    fn new(evidence: Option<HiveEvidence>) -> Self {
+        Self {
+            evidence: Mutex::new(evidence),
+        }
+    }
+}
+
+impl RegistryEvidenceProvider for SingleEvidenceProvider {
+    fn load_hive(
+        &self,
+        _locator: &HiveLocator,
+        cancellation: &CancellationToken,
+    ) -> Result<Option<HiveEvidence>, ProviderError> {
+        if cancellation.is_cancelled() {
+            return Err(ProviderError::new("cancelled"));
+        }
+        Ok(self
+            .evidence
+            .lock()
+            .map_err(|_| ProviderError::new("registry-single-evidence-poisoned"))?
+            .take())
+    }
+}
+
+fn verified_snapshot_token(evidence: &HiveEvidence) -> [u8; 32] {
+    let mut hasher = Sha256::new();
+    let mut hash_blob = |tag: &[u8], blob: &EvidenceBlob| {
+        hasher.update(tag);
+        let id = &blob.identity;
+        for field in [
+            id.locator.case_id.as_str(),
+            id.locator.data_source_id.as_str(),
+            id.locator.file_id.as_str(),
+            id.object_id.as_deref().unwrap_or(""),
+            match id.allocation {
+                EvidenceAllocation::Allocated => "allocated",
+                EvidenceAllocation::Derived => "derived",
+            },
+            id.display_name.as_str(),
+            id.source_path.as_str(),
+            id.sha256.as_deref().unwrap_or(""),
+        ] {
+            hasher.update((field.len() as u64).to_le_bytes());
+            hasher.update(field.as_bytes());
+        }
+        hasher.update(id.byte_length.0.to_le_bytes());
+        hasher.update((blob.bytes.len() as u64).to_le_bytes());
+        hasher.update(&blob.bytes);
+    };
+    hash_blob(b"primary", &evidence.primary);
+    if let Some(log1) = &evidence.log1 {
+        hash_blob(b"log1", log1);
+    }
+    if let Some(log2) = &evidence.log2 {
+        hash_blob(b"log2", log2);
+    }
+    hasher.finalize().into()
+}
+
+/// Bounded verified-snapshot LRU cache of parsed registry hives. Every request
+/// still verifies source ownership, pinned handles, symlinks, root integrity,
+/// and primary + companion identities/bytes via `RegistryApiEvidenceProvider`
+/// before checking the cache, so stale or tampered evidence is never served.
 #[derive(Clone)]
 pub struct RegistryCacheStore {
-    parser: Arc<BinaryRegistryStore<RegistryApiEvidenceProvider>>,
+    provider: RegistryApiEvidenceProvider,
+    cache: Arc<Mutex<Vec<(RegistryCacheKey, Arc<IndexedRegistryHive>)>>>,
 }
 
 impl RegistryCacheStore {
     pub fn new(provider: RegistryApiEvidenceProvider) -> Self {
         Self {
-            parser: Arc::new(BinaryRegistryStore::new(provider)),
+            provider,
+            cache: Arc::new(Mutex::new(Vec::with_capacity(REGISTRY_CACHE_CAPACITY))),
         }
     }
 }
@@ -530,7 +602,52 @@ impl RegistryHiveStore for RegistryCacheStore {
         limits: &RegistryLimits,
         cancellation: &CancellationToken,
     ) -> martyrdom_registry_view::Result<Option<Arc<IndexedRegistryHive>>> {
-        self.parser.open_hive(locator, limits, cancellation)
+        cancellation.check()?;
+        let evidence = self
+            .provider
+            .load_hive(locator, cancellation)
+            .map_err(|error| {
+                if error.code == "cancelled" {
+                    RegistryError::Cancelled
+                } else {
+                    RegistryError::Provider { code: error.code }
+                }
+            })?;
+        let Some(evidence) = evidence else {
+            // Preserve BinaryRegistryStore locator/limit validation errors.
+            return BinaryRegistryStore::new(SingleEvidenceProvider::new(None)).open_hive(
+                locator,
+                limits,
+                cancellation,
+            );
+        };
+        cancellation.check()?;
+        let key = RegistryCacheKey {
+            locator: locator.clone(),
+            verified_snapshot_token: verified_snapshot_token(&evidence),
+            limits: limits.clone(),
+        };
+        if let Ok(mut entries) = self.cache.lock()
+            && let Some(position) = entries.iter().position(|(cached_key, _)| *cached_key == key)
+        {
+            let entry = entries.remove(position);
+            let hive = Arc::clone(&entry.1);
+            entries.push(entry);
+            return Ok(Some(hive));
+        }
+        let parsed = BinaryRegistryStore::new(SingleEvidenceProvider::new(Some(evidence)))
+            .open_hive(locator, limits, cancellation)?;
+        if let Some(hive) = &parsed
+            && let Ok(mut entries) = self.cache.lock()
+        {
+            if let Some(position) = entries.iter().position(|(cached_key, _)| *cached_key == key) {
+                entries.remove(position);
+            } else if entries.len() >= REGISTRY_CACHE_CAPACITY {
+                entries.remove(0);
+            }
+            entries.push((key, Arc::clone(hive)));
+        }
+        Ok(parsed)
     }
 }
 

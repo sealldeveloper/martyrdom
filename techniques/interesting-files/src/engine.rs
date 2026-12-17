@@ -1,4 +1,5 @@
 use std::{
+    cell::OnceCell,
     collections::HashMap,
     path::Path,
     sync::{
@@ -64,8 +65,13 @@ impl ArtifactSink for CollectingSink {
 
 struct InputFacts<'a> {
     source_path: String,
+    source_path_lower: OnceCell<String>,
+    source_path_ascii_lower: OnceCell<String>,
     name: String,
+    name_lower: OnceCell<String>,
+    name_ascii_lower: OnceCell<String>,
     extension: Option<String>,
+    extension_lower: OnceCell<String>,
     kind: String,
     size: Option<u64>,
     modified_at: Option<DateTime<Utc>>,
@@ -74,6 +80,41 @@ struct InputFacts<'a> {
     known_status: String,
     metadata: &'a Map<String, Value>,
     artifacts: Vec<&'a Map<String, Value>>,
+}
+
+impl InputFacts<'_> {
+    fn source_path_lower(&self) -> &str {
+        self.source_path_lower.get_or_init(|| {
+            bounded_text(&self.source_path, HARD_MAX_EVALUATED_STRING_BYTES).to_lowercase()
+        })
+    }
+
+    fn source_path_ascii_lower(&self) -> &str {
+        self.source_path_ascii_lower.get_or_init(|| {
+            bounded_text(&self.source_path, HARD_MAX_EVALUATED_STRING_BYTES).to_ascii_lowercase()
+        })
+    }
+
+    fn name_lower(&self) -> &str {
+        self.name_lower.get_or_init(|| {
+            bounded_text(&self.name, HARD_MAX_EVALUATED_STRING_BYTES).to_lowercase()
+        })
+    }
+
+    fn name_ascii_lower(&self) -> &str {
+        self.name_ascii_lower.get_or_init(|| {
+            bounded_text(&self.name, HARD_MAX_EVALUATED_STRING_BYTES).to_ascii_lowercase()
+        })
+    }
+
+    fn extension_lower(&self) -> &str {
+        self.extension_lower.get_or_init(|| {
+            self.extension
+                .as_deref()
+                .map(|ext| bounded_text(ext, HARD_MAX_EVALUATED_STRING_BYTES).to_lowercase())
+                .unwrap_or_default()
+        })
+    }
 }
 
 struct RuleMatch<'a> {
@@ -254,10 +295,36 @@ fn condition_matches(
 ) -> bool {
     match condition {
         CompiledCondition::Text { field, matcher } => match field {
-            TextField::Path => text_matches(matcher, Some(&facts.source_path)),
-            TextField::Name => text_matches(matcher, Some(&facts.name)),
-            TextField::Extension => text_matches(matcher, facts.extension.as_deref()),
-            TextField::Kind => text_matches(matcher, Some(&facts.kind)),
+            TextField::Path => text_matches_with_cache(
+                matcher,
+                Some(&facts.source_path),
+                || facts.source_path_lower(),
+                || facts.source_path_ascii_lower(),
+            ),
+            TextField::Name => text_matches_with_cache(
+                matcher,
+                Some(&facts.name),
+                || facts.name_lower(),
+                || facts.name_ascii_lower(),
+            ),
+            TextField::Extension => match facts.extension.as_deref() {
+                None => false,
+                Some(ext) => {
+                    let ext_bounded = bounded_text(ext, HARD_MAX_EVALUATED_STRING_BYTES);
+                    text_matches_with_cache(
+                        matcher,
+                        Some(ext),
+                        || facts.extension_lower(),
+                        || ext_bounded.as_ref(),
+                    )
+                }
+            },
+            TextField::Kind => text_matches_with_cache(
+                matcher,
+                Some(&facts.kind),
+                || &facts.kind,
+                || &facts.kind,
+            ),
             TextField::Mime => facts
                 .mime_types
                 .iter()
@@ -306,21 +373,104 @@ fn text_matches(matcher: &TextMatcher, actual: Option<&str>) -> bool {
                     text_equals(&actual, expected, *case_sensitive)
                 }
                 TextMatcher::Contains(expected, case_sensitive) => {
-                    text_contains(&actual, expected, *case_sensitive)
+                    if *case_sensitive {
+                        actual.contains(expected.as_str())
+                    } else {
+                        actual.to_lowercase().contains(expected.as_str())
+                    }
                 }
                 TextMatcher::StartsWith(expected, case_sensitive) => {
-                    text_starts_with(&actual, expected, *case_sensitive)
+                    if *case_sensitive {
+                        actual.starts_with(expected.as_str())
+                    } else {
+                        actual.to_lowercase().starts_with(expected.as_str())
+                    }
                 }
                 TextMatcher::EndsWith(expected, case_sensitive) => {
-                    text_ends_with(&actual, expected, *case_sensitive)
+                    if *case_sensitive {
+                        actual.ends_with(expected.as_str())
+                    } else {
+                        actual.to_lowercase().ends_with(expected.as_str())
+                    }
                 }
                 TextMatcher::Regex(regex) => regex.is_match(&actual),
-                TextMatcher::In(expected, case_sensitive) => expected
-                    .iter()
-                    .any(|value| text_equals(&actual, value, *case_sensitive)),
+                TextMatcher::In(expected, case_sensitive) => {
+                    if *case_sensitive {
+                        expected.contains(actual.as_ref())
+                    } else if actual.bytes().all(|b| !b.is_ascii_uppercase()) {
+                        expected.contains(actual.as_ref())
+                    } else {
+                        expected.contains(&actual.to_ascii_lowercase())
+                    }
+                }
                 TextMatcher::ComponentEquals(expected, case_sensitive) => actual
                     .split(['/', '\\'])
                     .any(|component| text_equals(component, expected, *case_sensitive)),
+                TextMatcher::Exists => true,
+            }
+        }
+    }
+}
+
+fn text_matches_with_cache<'a>(
+    matcher: &TextMatcher,
+    actual: Option<&str>,
+    lower: impl FnOnce() -> &'a str,
+    ascii_lower: impl FnOnce() -> &'a str,
+) -> bool {
+    match matcher {
+        TextMatcher::Exists => actual.is_some(),
+        _ => {
+            let Some(actual) = actual else {
+                return false;
+            };
+            match matcher {
+                TextMatcher::Equals(expected, case_sensitive) => {
+                    let actual = bounded_text(actual, HARD_MAX_EVALUATED_STRING_BYTES);
+                    text_equals(&actual, expected, *case_sensitive)
+                }
+                TextMatcher::Contains(expected, case_sensitive) => {
+                    if *case_sensitive {
+                        let actual = bounded_text(actual, HARD_MAX_EVALUATED_STRING_BYTES);
+                        actual.contains(expected.as_str())
+                    } else {
+                        lower().contains(expected.as_str())
+                    }
+                }
+                TextMatcher::StartsWith(expected, case_sensitive) => {
+                    if *case_sensitive {
+                        let actual = bounded_text(actual, HARD_MAX_EVALUATED_STRING_BYTES);
+                        actual.starts_with(expected.as_str())
+                    } else {
+                        lower().starts_with(expected.as_str())
+                    }
+                }
+                TextMatcher::EndsWith(expected, case_sensitive) => {
+                    if *case_sensitive {
+                        let actual = bounded_text(actual, HARD_MAX_EVALUATED_STRING_BYTES);
+                        actual.ends_with(expected.as_str())
+                    } else {
+                        lower().ends_with(expected.as_str())
+                    }
+                }
+                TextMatcher::Regex(regex) => {
+                    let actual = bounded_text(actual, HARD_MAX_EVALUATED_STRING_BYTES);
+                    regex.is_match(&actual)
+                }
+                TextMatcher::In(expected, case_sensitive) => {
+                    if *case_sensitive {
+                        let actual = bounded_text(actual, HARD_MAX_EVALUATED_STRING_BYTES);
+                        expected.contains(actual.as_ref())
+                    } else {
+                        expected.contains(ascii_lower())
+                    }
+                }
+                TextMatcher::ComponentEquals(expected, case_sensitive) => {
+                    let actual = bounded_text(actual, HARD_MAX_EVALUATED_STRING_BYTES);
+                    actual
+                        .split(['/', '\\'])
+                        .any(|component| text_equals(component, expected, *case_sensitive))
+                }
                 TextMatcher::Exists => true,
             }
         }
@@ -408,30 +558,6 @@ fn text_equals(actual: &str, expected: &str, case_sensitive: bool) -> bool {
         actual == expected
     } else {
         actual.eq_ignore_ascii_case(expected)
-    }
-}
-
-fn text_contains(actual: &str, expected: &str, case_sensitive: bool) -> bool {
-    if case_sensitive {
-        actual.contains(expected)
-    } else {
-        actual.to_lowercase().contains(&expected.to_lowercase())
-    }
-}
-
-fn text_starts_with(actual: &str, expected: &str, case_sensitive: bool) -> bool {
-    if case_sensitive {
-        actual.starts_with(expected)
-    } else {
-        actual.to_lowercase().starts_with(&expected.to_lowercase())
-    }
-}
-
-fn text_ends_with(actual: &str, expected: &str, case_sensitive: bool) -> bool {
-    if case_sensitive {
-        actual.ends_with(expected)
-    } else {
-        actual.to_lowercase().ends_with(&expected.to_lowercase())
     }
 }
 
@@ -644,8 +770,13 @@ impl<'a> InputFacts<'a> {
         (
             Self {
                 source_path,
+                source_path_lower: OnceCell::new(),
+                source_path_ascii_lower: OnceCell::new(),
                 name,
+                name_lower: OnceCell::new(),
+                name_ascii_lower: OnceCell::new(),
                 extension,
+                extension_lower: OnceCell::new(),
                 kind,
                 size,
                 modified_at,

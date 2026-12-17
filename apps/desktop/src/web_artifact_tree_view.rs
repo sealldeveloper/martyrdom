@@ -7,7 +7,8 @@
 //! Categories route through the existing bounded file/artifact page queries;
 //! parsed artifacts and their original evidence files are separate actions.
 
-use std::collections::{BTreeMap, HashSet};
+use std::borrow::Cow;
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use eframe::egui::{self, Color32, RichText};
 use martyrdom_api::models::{ArtifactQuery, FileQuery, WebArtifactProfile, WebArtifactTree};
@@ -55,10 +56,46 @@ pub struct WebTreeUiOutcome {
     pub selected: Option<BrowserSelection>,
 }
 
+#[derive(Debug, Clone, Copy)]
+enum BrowserMark {
+    Firefox,
+    Edge,
+    Opera,
+    Brave,
+    Chromium,
+    Chrome,
+    Safari,
+    Other,
+}
+
+impl BrowserMark {
+    fn from_name(name: &str) -> Self {
+        let lower = name.to_ascii_lowercase();
+        if lower.contains("firefox") {
+            Self::Firefox
+        } else if lower.contains("edge") {
+            Self::Edge
+        } else if lower.contains("opera") {
+            Self::Opera
+        } else if lower.contains("brave") {
+            Self::Brave
+        } else if lower.contains("chromium") {
+            Self::Chromium
+        } else if lower.contains("chrome") {
+            Self::Chrome
+        } else if lower.contains("safari") {
+            Self::Safari
+        } else {
+            Self::Other
+        }
+    }
+}
+
 #[derive(Debug)]
 struct BrowserGroup {
     family: String,
     name: String,
+    mark: BrowserMark,
     profile_indices: Vec<usize>,
     artifact_count: u64,
     evidence_count: u64,
@@ -190,6 +227,7 @@ impl CheckedTree {
             let group = by_browser.entry(key).or_insert_with(|| BrowserGroup {
                 family: profile.browser_family.clone(),
                 name: profile.browser_name.clone(),
+                mark: BrowserMark::from_name(&profile.browser_name),
                 profile_indices: Vec::new(),
                 artifact_count: 0,
                 evidence_count: 0,
@@ -224,8 +262,12 @@ pub struct WebArtifactTreeView {
     generation: u128,
     pending: Option<WebArtifactTreeRequest>,
     snapshot: Option<CheckedTree>,
-    expanded_groups: HashSet<GroupKey>,
+    expanded_groups: HashMap<String, HashSet<String>>,
     expanded_profiles: HashSet<String>,
+    flat_rows: Vec<Row>,
+    flat_rows_dirty: bool,
+    cached_expanded_groups_len: usize,
+    cached_expanded_profiles_len: usize,
     selected: Option<(String, String, bool)>,
     error: Option<String>,
 }
@@ -265,6 +307,10 @@ impl WebArtifactTreeView {
         self.snapshot = None;
         self.expanded_groups.clear();
         self.expanded_profiles.clear();
+        self.flat_rows.clear();
+        self.flat_rows_dirty = true;
+        self.cached_expanded_groups_len = 0;
+        self.cached_expanded_profiles_len = 0;
         self.selected = None;
         self.error = None;
     }
@@ -333,21 +379,25 @@ impl WebArtifactTreeView {
             Ok(snapshot) => {
                 self.expanded_profiles
                     .retain(|id| snapshot.response.profiles.iter().any(|p| &p.id == id));
-                self.expanded_groups.retain(|key| {
-                    snapshot
-                        .groups
-                        .iter()
-                        .any(|group| key.0 == group.family && key.1 == group.name)
-                });
-                if self.snapshot.is_none() {
-                    self.expanded_groups.extend(
+                self.expanded_groups.retain(|family, names| {
+                    names.retain(|name| {
                         snapshot
                             .groups
                             .iter()
-                            .map(|group| (group.family.clone(), group.name.clone())),
-                    );
+                            .any(|group| family == &group.family && name == &group.name)
+                    });
+                    !names.is_empty()
+                });
+                if self.snapshot.is_none() {
+                    for group in &snapshot.groups {
+                        self.expanded_groups
+                            .entry(group.family.clone())
+                            .or_default()
+                            .insert(group.name.clone());
+                    }
                 }
                 self.snapshot = Some(snapshot);
+                self.flat_rows_dirty = true;
                 // Revalidate the latest click, including clicks during refresh.
                 if let Some((profile, category, evidence)) = self.selected.take() {
                     let _ = self.select_category(&profile, &category, evidence);
@@ -485,28 +535,66 @@ impl WebArtifactTreeView {
             return result;
         }
 
-        let mut rows = Vec::new();
-        for (group_index, group) in snapshot.groups.iter().enumerate() {
-            rows.push(Row::Group(group_index));
-            if !self
-                .expanded_groups
-                .contains(&(group.family.clone(), group.name.clone()))
-            {
-                continue;
-            }
-            for &profile_index in &group.profile_indices {
-                rows.push(Row::Profile(profile_index));
-                let profile = &snapshot.response.profiles[profile_index];
-                if self.expanded_profiles.contains(&profile.id) {
-                    rows.extend(
-                        (0..profile.categories.len())
-                            .map(|category| Row::Category(profile_index, category)),
-                    );
+        let scroll_id = egui::Id::new(("native-browser-profile-tree", self.scope()));
+        let expanded_groups_count: usize = self.expanded_groups.values().map(HashSet::len).sum();
+        if self.flat_rows_dirty
+            || expanded_groups_count != self.cached_expanded_groups_len
+            || self.expanded_profiles.len() != self.cached_expanded_profiles_len
+        {
+            self.flat_rows.clear();
+            let snapshot = self.snapshot.as_ref().expect("snapshot checked above");
+            for (group_index, group) in snapshot.groups.iter().enumerate() {
+                self.flat_rows.push(Row::Group(group_index));
+                let is_expanded = self
+                    .expanded_groups
+                    .get(group.family.as_str())
+                    .is_some_and(|names| names.contains(group.name.as_str()));
+                if !is_expanded {
+                    continue;
+                }
+                for &profile_index in &group.profile_indices {
+                    self.flat_rows.push(Row::Profile(profile_index));
+                    let profile = &snapshot.response.profiles[profile_index];
+                    if self.expanded_profiles.contains(&profile.id) {
+                        self.flat_rows.extend(
+                            (0..profile.categories.len())
+                                .map(|category| Row::Category(profile_index, category)),
+                        );
+                    }
                 }
             }
+            self.flat_rows_dirty = false;
+            self.cached_expanded_groups_len = expanded_groups_count;
+            self.cached_expanded_profiles_len = self.expanded_profiles.len();
         }
+
+        let source_names: Option<HashMap<&str, &str>> =
+            (sidebar && sources.len() > 8).then(|| {
+                let mut map = HashMap::with_capacity(sources.len());
+                for s in sources {
+                    let trimmed = s.name.trim();
+                    let label = if trimmed.is_empty() {
+                        s.id.as_str()
+                    } else {
+                        trimmed
+                    };
+                    map.entry(s.id.as_str()).or_insert(label);
+                }
+                map
+            });
+
         let mut clicked: Option<(String, String, bool)> = None;
-        let scroll_id = egui::Id::new(("native-browser-profile-tree", self.scope()));
+        let Self {
+            snapshot,
+            expanded_groups,
+            expanded_profiles,
+            flat_rows,
+            flat_rows_dirty,
+            selected,
+            ..
+        } = self;
+        let snapshot = snapshot.as_ref().expect("snapshot checked above");
+        let rows = flat_rows.as_slice();
         let mut draw = |ui: &mut egui::Ui, range: std::ops::Range<usize>| {
             ui.spacing_mut().interact_size.y = 28.0;
             let compact = ui.available_width() < 440.0;
@@ -514,8 +602,9 @@ impl WebArtifactTreeView {
                 match row {
                     Row::Group(index) => {
                         let group = &snapshot.groups[*index];
-                        let key = (group.family.clone(), group.name.clone());
-                        let expanded = self.expanded_groups.contains(&key);
+                        let expanded = expanded_groups
+                            .get(group.family.as_str())
+                            .is_some_and(|names| names.contains(group.name.as_str()));
                         let label = format!(
                             "{} · {}",
                             group.name,
@@ -526,59 +615,104 @@ impl WebArtifactTreeView {
                             super::grouped_count(group.artifact_count),
                             super::count_label(group.evidence_count, "evidence file")
                         );
-                        if tree_header(
-                            ui,
-                            expanded,
-                            &label,
-                            &counts,
-                            compact,
-                            Some(group.name.to_ascii_lowercase()),
-                        )
-                        .on_hover_text(format!("{label}\n{counts}"))
-                        .clicked()
+                        if tree_header(ui, expanded, &label, &counts, compact, Some(group.mark))
+                            .on_hover_ui(|ui| {
+                                ui.label(format!("{label}\n{counts}"));
+                            })
+                            .clicked()
                         {
                             if expanded {
-                                self.expanded_groups.remove(&key);
+                                let remove_family = if let Some(names) =
+                                    expanded_groups.get_mut(group.family.as_str())
+                                {
+                                    names.remove(group.name.as_str());
+                                    names.is_empty()
+                                } else {
+                                    false
+                                };
+                                if remove_family {
+                                    expanded_groups.remove(group.family.as_str());
+                                }
                             } else {
-                                self.expanded_groups.insert(key);
+                                expanded_groups
+                                    .entry(group.family.clone())
+                                    .or_default()
+                                    .insert(group.name.clone());
                             }
+                            *flat_rows_dirty = true;
                         }
                     }
                     Row::Profile(index) => {
                         let profile = &snapshot.response.profiles[*index];
-                        let expanded = self.expanded_profiles.contains(&profile.id);
+                        let expanded = expanded_profiles.contains(&profile.id);
                         ui.horizontal(|ui| {
                             ui.add_space(12.0);
-                            let label = if sidebar && sources.len() > 1 {
-                                let source = sources
-                                    .iter()
-                                    .find(|s| s.id == profile.data_source_id)
-                                    .map(|s| s.name.trim())
-                                    .filter(|s| !s.is_empty())
-                                    .unwrap_or(&profile.data_source_id);
-                                format!("{} · {}", profile.profile_name, source)
+                            let label: Cow<'_, str> = if sidebar && sources.len() > 1 {
+                                let source = if let Some(map) = &source_names {
+                                    map.get(profile.data_source_id.as_str())
+                                        .copied()
+                                        .unwrap_or(profile.data_source_id.as_str())
+                                } else {
+                                    sources
+                                        .iter()
+                                        .find(|s| s.id == profile.data_source_id)
+                                        .map(|s| s.name.trim())
+                                        .filter(|s| !s.is_empty())
+                                        .unwrap_or(&profile.data_source_id)
+                                };
+                                Cow::Owned(format!("{} · {}", profile.profile_name, source))
                             } else if sidebar {
-                                profile.profile_name.clone()
+                                Cow::Borrowed(profile.profile_name.as_str())
                             } else {
-                                format!("{} · {}", profile.profile_name, profile.data_source_id)
-                            };
-                            let counts = format!(
-                                "{} parsed · {}",
-                                super::grouped_count(profile.artifact_count),
-                                super::count_label(profile.evidence_count, "evidence file")
-                            );
-                            if tree_header(ui, expanded, &label, &counts, compact, None)
-                                .on_hover_text(format!(
-                                    "{label}\n{}\n{}\n{counts}",
-                                    profile.profile_path, profile.data_source_id
+                                Cow::Owned(format!(
+                                    "{} · {}",
+                                    profile.profile_name, profile.data_source_id
                                 ))
-                                .clicked()
+                            };
+                            let counts = if compact {
+                                None
+                            } else {
+                                Some(format!(
+                                    "{} parsed · {}",
+                                    super::grouped_count(profile.artifact_count),
+                                    super::count_label(profile.evidence_count, "evidence file")
+                                ))
+                            };
+                            if tree_header(
+                                ui,
+                                expanded,
+                                label.as_ref(),
+                                counts.as_deref().unwrap_or(""),
+                                compact,
+                                None,
+                            )
+                            .on_hover_ui(|ui| {
+                                let hover_counts = counts.as_deref().map_or_else(
+                                    || {
+                                        Cow::Owned(format!(
+                                            "{} parsed · {}",
+                                            super::grouped_count(profile.artifact_count),
+                                            super::count_label(
+                                                profile.evidence_count,
+                                                "evidence file"
+                                            )
+                                        ))
+                                    },
+                                    Cow::Borrowed,
+                                );
+                                ui.label(format!(
+                                    "{label}\n{}\n{}\n{hover_counts}",
+                                    profile.profile_path, profile.data_source_id
+                                ));
+                            })
+                            .clicked()
                             {
                                 if expanded {
-                                    self.expanded_profiles.remove(&profile.id);
+                                    expanded_profiles.remove(&profile.id);
                                 } else {
-                                    self.expanded_profiles.insert(profile.id.clone());
+                                    expanded_profiles.insert(profile.id.clone());
                                 }
+                                *flat_rows_dirty = true;
                             }
                         });
                     }
@@ -593,34 +727,84 @@ impl WebArtifactTreeView {
                             supported_web_category(&category.web_category)
                                 && category.evidence_count > 0
                         };
-                        let active = self.selected.as_ref().is_some_and(|selection| {
+                        let active = selected.as_ref().is_some_and(|selection| {
                             selection.0 == profile.id
                                 && selection.1 == category.id
                                 && selection.2 == !parsed
                         });
                         ui.horizontal(|ui| {
-                                ui.add_space(if sidebar { 16. } else { 30. });
-                                let has_files = parsed && category.evidence_count > 0;
-                                let action = if sidebar { 44. } else { 108. };
-                                let width = (ui.available_width() - if has_files { action + ui.spacing().item_spacing.x + 2. } else { 0. }).max(20.);
-                                let counts = format!("{} parsed · {} evidence", super::grouped_count(category.artifact_count), super::grouped_count(category.evidence_count));
-                                let suffix = if !available && !parsed { "Unsupported".into() } else if compact {
-                                    if parsed { category.artifact_count.to_string() } else { category.evidence_count.to_string() }
-                                } else { counts.clone() };
-                                let button = egui::Button::selectable(active, &category.label)
-                                    .right_text(RichText::new(suffix).size(12.)).truncate();
-                                let response = ui.add_enabled_ui(available, |ui| ui.add_sized([width, 28.0], button)).inner;
-                                if response.on_hover_text(format!("{} · {} · {}\n{}\n{counts}", profile.browser_name, profile.profile_name, category.label, profile.profile_path)).clicked() {
-                                    clicked = Some((profile.id.clone(), category.id.clone(), !parsed));
+                            ui.add_space(if sidebar { 16. } else { 30. });
+                            let has_files = parsed && category.evidence_count > 0;
+                            let action = if sidebar { 44. } else { 108. };
+                            let width = (ui.available_width()
+                                - if has_files {
+                                    action + ui.spacing().item_spacing.x + 2.
+                                } else {
+                                    0.
+                                })
+                            .max(20.);
+                            let suffix: Cow<'_, str> = if !available && !parsed {
+                                Cow::Borrowed("Unsupported")
+                            } else if compact {
+                                Cow::Owned(if parsed {
+                                    category.artifact_count.to_string()
+                                } else {
+                                    category.evidence_count.to_string()
+                                })
+                            } else {
+                                Cow::Owned(format!(
+                                    "{} parsed · {} evidence",
+                                    super::grouped_count(category.artifact_count),
+                                    super::grouped_count(category.evidence_count)
+                                ))
+                            };
+                            let button = egui::Button::selectable(active, &category.label)
+                                .right_text(RichText::new(suffix.as_ref()).size(12.))
+                                .truncate();
+                            let response = ui
+                                .add_enabled_ui(available, |ui| ui.add_sized([width, 28.0], button))
+                                .inner;
+                            if response
+                                .on_hover_ui(|ui| {
+                                    ui.label(format!(
+                                        "{} · {} · {}\n{}\n{} parsed · {} evidence",
+                                        profile.browser_name,
+                                        profile.profile_name,
+                                        category.label,
+                                        profile.profile_path,
+                                        super::grouped_count(category.artifact_count),
+                                        super::grouped_count(category.evidence_count)
+                                    ));
+                                })
+                                .clicked()
+                            {
+                                clicked = Some((profile.id.clone(), category.id.clone(), !parsed));
+                            }
+                            if has_files {
+                                let evidence_available =
+                                    supported_web_category(&category.web_category);
+                                if ui
+                                    .add_enabled_ui(evidence_available, |ui| {
+                                        ui.add_sized(
+                                            [action, 28.],
+                                            egui::Button::new(if sidebar {
+                                                "Files"
+                                            } else {
+                                                "Source files"
+                                            })
+                                            .truncate(),
+                                        )
+                                    })
+                                    .inner
+                                    .on_hover_text(
+                                        "View the original indexed evidence files for this category",
+                                    )
+                                    .clicked()
+                                {
+                                    clicked = Some((profile.id.clone(), category.id.clone(), true));
                                 }
-                                if has_files {
-                                    let evidence_available = supported_web_category(&category.web_category);
-                                    if ui.add_enabled_ui(evidence_available, |ui| ui.add_sized([action, 28.], egui::Button::new(if sidebar { "Files" } else { "Source files" }).truncate())).inner
-                                        .on_hover_text("View the original indexed evidence files for this category").clicked() {
-                                        clicked = Some((profile.id.clone(), category.id.clone(), true));
-                                    }
-                                }
-                            });
+                            }
+                        });
                     }
                 }
             }
@@ -666,7 +850,7 @@ impl WebArtifactTreeView {
 }
 
 // Native vector marks: browser menus never resolve remote assets.
-fn browser_icon(p: &egui::Painter, c: egui::Pos2, name: &str) {
+fn browser_icon(p: &egui::Painter, c: egui::Pos2, mark: BrowserMark) {
     use egui::{Color32 as C, vec2};
     let rgb = C::from_rgb;
     let blue = rgb(48, 142, 245);
@@ -678,55 +862,62 @@ fn browser_icon(p: &egui::Painter, c: egui::Pos2, name: &str) {
             egui::Stroke::NONE,
         ));
     };
-    if name.contains("firefox") {
-        p.circle_filled(c, 7.5, rgb(255, 98, 20));
-        p.circle_filled(c + vec2(-1., 0.), 4.8, rgb(109, 63, 225));
-        triangle(
-            vec2(-7., -6.),
-            vec2(-1., -2.),
-            vec2(-6., 1.),
-            rgb(255, 175, 35),
-        );
-        triangle(
-            vec2(1., -8.),
-            vec2(7., -3.),
-            vec2(5., 3.),
-            rgb(255, 206, 47),
-        );
-    } else if name.contains("edge") {
-        p.circle_filled(c, 7.5, blue);
-        p.circle_filled(c + vec2(2., -1.), 5.5, rgb(24, 213, 173));
-        p.circle_filled(c + vec2(2., 1.), 3.5, rgb(17, 73, 153));
-    } else if name.contains("opera") {
-        p.circle_stroke(c, 5.8, (3.2, red));
-    } else if name.contains("brave") {
-        p.circle_filled(c, 7., rgb(255, 88, 16));
-        triangle(vec2(-4., -3.), vec2(4., -3.), vec2(0., 5.), C::WHITE);
-    } else if name.contains("chrome") || name.contains("chromium") {
-        let colors = if name.contains("chromium") {
-            [blue, rgb(131, 200, 255), rgb(33, 88, 182)]
-        } else {
-            [red, rgb(255, 199, 25), rgb(41, 181, 92)]
-        };
-        for (i, color) in colors.into_iter().enumerate() {
-            let mut points = vec![c];
-            points.extend((0..=8).map(|j| {
-                c + egui::Vec2::angled(((i * 8 + j) as f32 * 15. - 150.).to_radians()) * 7.6
-            }));
-            p.add(egui::Shape::convex_polygon(
-                points,
-                color,
-                egui::Stroke::NONE,
-            ));
+    match mark {
+        BrowserMark::Firefox => {
+            p.circle_filled(c, 7.5, rgb(255, 98, 20));
+            p.circle_filled(c + vec2(-1., 0.), 4.8, rgb(109, 63, 225));
+            triangle(
+                vec2(-7., -6.),
+                vec2(-1., -2.),
+                vec2(-6., 1.),
+                rgb(255, 175, 35),
+            );
+            triangle(
+                vec2(1., -8.),
+                vec2(7., -3.),
+                vec2(5., 3.),
+                rgb(255, 206, 47),
+            );
         }
-        p.circle_filled(c, 3.9, C::WHITE);
-        p.circle_filled(c, 3., blue);
-    } else {
-        p.circle_filled(c, 7.5, blue);
-        if name.contains("safari") {
+        BrowserMark::Edge => {
+            p.circle_filled(c, 7.5, blue);
+            p.circle_filled(c + vec2(2., -1.), 5.5, rgb(24, 213, 173));
+            p.circle_filled(c + vec2(2., 1.), 3.5, rgb(17, 73, 153));
+        }
+        BrowserMark::Opera => {
+            p.circle_stroke(c, 5.8, (3.2, red));
+        }
+        BrowserMark::Brave => {
+            p.circle_filled(c, 7., rgb(255, 88, 16));
+            triangle(vec2(-4., -3.), vec2(4., -3.), vec2(0., 5.), C::WHITE);
+        }
+        BrowserMark::Chrome | BrowserMark::Chromium => {
+            let colors = if matches!(mark, BrowserMark::Chromium) {
+                [blue, rgb(131, 200, 255), rgb(33, 88, 182)]
+            } else {
+                [red, rgb(255, 199, 25), rgb(41, 181, 92)]
+            };
+            for (i, color) in colors.into_iter().enumerate() {
+                let mut points = vec![c];
+                points.extend((0..=8).map(|j| {
+                    c + egui::Vec2::angled(((i * 8 + j) as f32 * 15. - 150.).to_radians()) * 7.6
+                }));
+                p.add(egui::Shape::convex_polygon(
+                    points,
+                    color,
+                    egui::Stroke::NONE,
+                ));
+            }
+            p.circle_filled(c, 3.9, C::WHITE);
+            p.circle_filled(c, 3., blue);
+        }
+        BrowserMark::Safari => {
+            p.circle_filled(c, 7.5, blue);
             triangle(vec2(-1., -1.), vec2(5., -5.), vec2(1., 1.), red);
             triangle(vec2(-1., -1.), vec2(-5., 5.), vec2(1., 1.), C::WHITE);
-        } else {
+        }
+        BrowserMark::Other => {
+            p.circle_filled(c, 7.5, blue);
             for v in [vec2(6., 0.), vec2(0., 6.)] {
                 p.line_segment([c - v, c + v], (1., C::WHITE));
             }
@@ -741,17 +932,17 @@ fn tree_header(
     label: &str,
     counts: &str,
     compact: bool,
-    browser: Option<String>,
+    browser: Option<BrowserMark>,
 ) -> egui::Response {
     let profile = browser.is_none();
     let arrow = egui::Atom::paint(
         [if browser.is_some() { 32. } else { 10. }, 16.0],
         move |ui, args| {
-            if let Some(name) = &browser {
+            if let Some(mark) = browser {
                 browser_icon(
                     ui.painter(),
                     args.rect.right_center() - egui::vec2(8., 0.),
-                    name,
+                    mark,
                 );
             }
             let rotation = if expanded {

@@ -1,6 +1,70 @@
 //! Read-only activity exports. XML references are never resolved.
 use super::Result;
 use quick_xml::events::Event;
+use std::borrow::Cow;
+
+fn intern_xml_tag(name: &str) -> Cow<'static, str> {
+    match name {
+        // Captured text fields
+        "ele" => Cow::Borrowed("ele"),
+        "time" => Cow::Borrowed("time"),
+        "hr" => Cow::Borrowed("hr"),
+        "cad" => Cow::Borrowed("cad"),
+        "name" => Cow::Borrowed("name"),
+        "Time" => Cow::Borrowed("Time"),
+        "Id" => Cow::Borrowed("Id"),
+        "LatitudeDegrees" => Cow::Borrowed("LatitudeDegrees"),
+        "LongitudeDegrees" => Cow::Borrowed("LongitudeDegrees"),
+        "AltitudeMeters" => Cow::Borrowed("AltitudeMeters"),
+        "DistanceMeters" => Cow::Borrowed("DistanceMeters"),
+        "TotalTimeSeconds" => Cow::Borrowed("TotalTimeSeconds"),
+        "Calories" => Cow::Borrowed("Calories"),
+        "Cadence" => Cow::Borrowed("Cadence"),
+        "Speed" => Cow::Borrowed("Speed"),
+        "Value" => Cow::Borrowed("Value"),
+        // Record elements
+        "trkpt" => Cow::Borrowed("trkpt"),
+        "wpt" => Cow::Borrowed("wpt"),
+        "rtept" => Cow::Borrowed("rtept"),
+        "Activity" => Cow::Borrowed("Activity"),
+        "Lap" => Cow::Borrowed("Lap"),
+        "Trackpoint" => Cow::Borrowed("Trackpoint"),
+        "Record" => Cow::Borrowed("Record"),
+        "Workout" => Cow::Borrowed("Workout"),
+        "ActivitySummary" => Cow::Borrowed("ActivitySummary"),
+        "ExportDate" => Cow::Borrowed("ExportDate"),
+        // Common structural/parent elements in GPX, TCX, and Apple Health
+        "gpx" => Cow::Borrowed("gpx"),
+        "trk" => Cow::Borrowed("trk"),
+        "trkseg" => Cow::Borrowed("trkseg"),
+        "rte" => Cow::Borrowed("rte"),
+        "metadata" => Cow::Borrowed("metadata"),
+        "extensions" => Cow::Borrowed("extensions"),
+        "TrackPointExtension" => Cow::Borrowed("TrackPointExtension"),
+        "TrainingCenterDatabase" => Cow::Borrowed("TrainingCenterDatabase"),
+        "Activities" => Cow::Borrowed("Activities"),
+        "Track" => Cow::Borrowed("Track"),
+        "Position" => Cow::Borrowed("Position"),
+        "HeartRateBpm" => Cow::Borrowed("HeartRateBpm"),
+        "AverageHeartRateBpm" => Cow::Borrowed("AverageHeartRateBpm"),
+        "MaximumHeartRateBpm" => Cow::Borrowed("MaximumHeartRateBpm"),
+        "Intensity" => Cow::Borrowed("Intensity"),
+        "TriggerMethod" => Cow::Borrowed("TriggerMethod"),
+        "Creator" => Cow::Borrowed("Creator"),
+        "Author" => Cow::Borrowed("Author"),
+        "Build" => Cow::Borrowed("Build"),
+        "Version" => Cow::Borrowed("Version"),
+        "HealthData" => Cow::Borrowed("HealthData"),
+        "Me" => Cow::Borrowed("Me"),
+        "MetadataEntry" => Cow::Borrowed("MetadataEntry"),
+        "WorkoutEvent" => Cow::Borrowed("WorkoutEvent"),
+        "WorkoutStatistics" => Cow::Borrowed("WorkoutStatistics"),
+        "WorkoutRoute" => Cow::Borrowed("WorkoutRoute"),
+        "FileReference" => Cow::Borrowed("FileReference"),
+        "Correlation" => Cow::Borrowed("Correlation"),
+        other => Cow::Owned(other.to_owned()),
+    }
+}
 
 pub(super) fn read(data: &[u8]) -> Result<Vec<String>> {
     if data.get(8..12) == Some(b".FIT") {
@@ -8,7 +72,7 @@ pub(super) fn read(data: &[u8]) -> Result<Vec<String>> {
     }
     let mut reader = quick_xml::Reader::from_reader(data);
     reader.config_mut().expand_empty_elements = true;
-    let mut stack = Vec::<String>::new();
+    let mut stack = Vec::<Cow<'static, str>>::new();
     let mut out = vec![];
     let mut format = String::new();
     let mut size = 0;
@@ -73,20 +137,20 @@ pub(super) fn read(data: &[u8]) -> Result<Vec<String>> {
                                 | "appleExerciseTime"
                         ) {
                             let value = String::from_utf8_lossy(&attr.value);
-                            row.push_str(&format!(
-                                " · {key}={}",
-                                value.chars().take(256).collect::<String>()
-                            ));
+                            row.push_str(" · ");
+                            row.push_str(key.as_ref());
+                            row.push('=');
+                            row.extend(value.chars().take(256));
                         }
                     }
                     out.push(row);
                 }
-                stack.push(name.to_owned());
+                stack.push(intern_xml_tag(name));
             }
             Event::Text(text) => {
                 if let Some(field) = stack.last() {
                     if matches!(
-                        field.as_str(),
+                        field.as_ref(),
                         "ele"
                             | "time"
                             | "hr"
@@ -105,15 +169,19 @@ pub(super) fn read(data: &[u8]) -> Result<Vec<String>> {
                             | "Value"
                     ) {
                         let value = text.decode().map_err(|e| e.to_string())?;
-                        let label = if field == "Value" && stack.len() > 1 {
-                            &stack[stack.len() - 2]
+                        let label: &str = if field.as_ref() == "Value" && stack.len() > 1 {
+                            stack[stack.len() - 2].as_ref()
                         } else {
-                            field
+                            field.as_ref()
                         };
-                        out.push(format!(
-                            "  {label} · {}",
-                            value.trim().chars().take(512).collect::<String>()
-                        ));
+                        let trimmed = value.trim();
+                        let mut line =
+                            String::with_capacity(2 + label.len() + 5 + trimmed.len().min(512));
+                        line.push_str("  ");
+                        line.push_str(label);
+                        line.push_str(" · ");
+                        line.extend(trimmed.chars().take(512));
+                        out.push(line);
                     }
                 }
             }
@@ -153,17 +221,31 @@ fn take<'a>(input: &mut &'a [u8], n: usize) -> Result<&'a [u8]> {
     *input = tail;
     Ok(head)
 }
+const CRC16_TABLE: [u16; 256] = {
+    let mut table = [0u16; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut crc = i as u16;
+        let mut bit = 0;
+        while bit < 8 {
+            crc = if crc & 1 != 0 {
+                (crc >> 1) ^ 0xa001
+            } else {
+                crc >> 1
+            };
+            bit += 1;
+        }
+        table[i] = crc;
+        i += 1;
+    }
+    table
+};
+
 fn crc(data: &[u8]) -> u16 {
     let mut sum = 0u16;
     for &byte in data {
-        sum ^= byte as u16;
-        for _ in 0..8 {
-            sum = if sum & 1 != 0 {
-                (sum >> 1) ^ 0xa001
-            } else {
-                sum >> 1
-            };
-        }
+        let idx = ((sum ^ u16::from(byte)) & 0xff) as usize;
+        sum = (sum >> 8) ^ CRC16_TABLE[idx];
     }
     sum
 }

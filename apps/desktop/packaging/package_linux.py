@@ -271,17 +271,18 @@ def main() -> None:
             print(f"Linux package and verification: {suffix} | {time.monotonic() - started:.1f}s", flush=True)
         return output
 
-    package(make_deb, "deb", deb_arch)
     if Path(args.name).name != args.name or not can_overlap_packages(bundle, dist):
+        package(make_deb, "deb", deb_arch)
         package(make_rpm, "rpm", rpm_arch)
         package(make_flatpak, "flatpak", flatpak_arch)
         return
 
     # Actions uploads dist/* even on failure. Publish the Flatpak only after
-    # both independent builders and their verification commands succeed.
+    # DEB, RPM, and Flatpak builds and their verification commands all succeed.
     with tempfile.TemporaryDirectory(dir=dist.parent, prefix=".flatpak-") as stage:
         with ThreadPoolExecutor(max_workers=1) as pool:
             pending = pool.submit(package, make_flatpak, "flatpak", flatpak_arch, Path(stage))
+            package(make_deb, "deb", deb_arch)
             package(make_rpm, "rpm", rpm_arch)
             verified = pending.result()
         verified.replace(dist / verified.name)

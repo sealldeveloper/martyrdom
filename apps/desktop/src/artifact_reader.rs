@@ -1,6 +1,7 @@
 use super::{ArtifactQuery, ArtifactRecord, NativeCore, Page, Result, egui, safe_preview};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 pub fn history(
     core: &NativeCore,
@@ -82,13 +83,30 @@ fn count_lines(core: &NativeCore, row: &ArtifactRecord, cap: u64) -> Result<Stri
 
 pub enum Preview {
     Text(String),
-    Image(egui::ColorImage),
+    Image(Option<egui::ColorImage>),
 }
+
+#[derive(PartialEq, Eq)]
+struct GalleyKey {
+    text_len: usize,
+    wrap_width_bits: u32,
+    pixels_per_point_bits: u32,
+    dark_mode: bool,
+    font_size_bits: u32,
+    text_color: egui::Color32,
+}
+
+struct CachedGalley {
+    key: GalleyKey,
+    galley: Arc<egui::Galley>,
+}
+
 #[derive(Default)]
 pub struct Reader {
     pub key: Option<(u64, String)>,
     pub result: Option<Result<Preview>>,
     texture: Option<egui::TextureHandle>,
+    galley: Option<CachedGalley>,
 }
 impl Reader {
     pub fn show(&mut self, ui: &mut egui::Ui, row: &ArtifactRecord, generation: u64) -> bool {
@@ -99,29 +117,63 @@ impl Reader {
             ui.spinner();
             return true;
         }
-        match &self.result {
+        let mut retry = false;
+        match &mut self.result {
             None => {
                 ui.spinner();
             }
             Some(Err(e)) => {
-                ui.weak(e);
+                ui.weak(e.as_str());
                 if ui.button("Retry preview").clicked() {
-                    self.result = None;
-                    return true;
+                    retry = true;
                 }
             }
             Some(Ok(Preview::Text(text))) => {
-                ui.add(egui::Label::new(text).wrap().selectable(true));
+                let wrap_width = ui.available_width().max(1.0);
+                let font = egui::TextStyle::Body.resolve(ui.style());
+                let text_color = ui.visuals().text_color();
+                let key = GalleyKey {
+                    text_len: text.len(),
+                    wrap_width_bits: wrap_width.to_bits(),
+                    pixels_per_point_bits: ui.ctx().pixels_per_point().to_bits(),
+                    dark_mode: ui.visuals().dark_mode,
+                    font_size_bits: font.size.to_bits(),
+                    text_color,
+                };
+                let hit = self
+                    .galley
+                    .as_ref()
+                    .is_some_and(|cached| cached.key == key && cached.galley.text() == text.as_str());
+                if !hit {
+                    let job =
+                        egui::text::LayoutJob::simple(text.clone(), font, text_color, wrap_width);
+                    let galley = ui.painter().layout_job(job);
+                    self.galley = Some(CachedGalley { key, galley });
+                }
+                if let Some(cached) = &self.galley {
+                    ui.add(egui::Label::new(cached.galley.clone()).selectable(true));
+                }
             }
             Some(Ok(Preview::Image(img))) => {
-                let tex = self.texture.get_or_insert_with(|| {
-                    ui.ctx()
-                        .load_texture("Attachment", img.clone(), egui::TextureOptions::LINEAR)
-                });
-                let [w, h] = tex.resolution();
-                let scale = (ui.available_width() / w as f32).min(1.);
-                ui.image((tex.id(), egui::vec2(w as f32, h as f32) * scale));
+                if let Some(color) = img.take() {
+                    self.texture = Some(ui.ctx().load_texture(
+                        "Attachment",
+                        color,
+                        egui::TextureOptions::LINEAR,
+                    ));
+                }
+                if let Some(tex) = &self.texture {
+                    let [w, h] = tex.resolution();
+                    let scale = (ui.available_width() / w as f32).min(1.);
+                    ui.image((tex.id(), egui::vec2(w as f32, h as f32) * scale));
+                }
             }
+        }
+        if retry {
+            self.result = None;
+            self.texture = None;
+            self.galley = None;
+            return true;
         }
         ui.separator();
         false
@@ -231,9 +283,11 @@ fn decode(bytes: &[u8], row: &ArtifactRecord) -> Result<Preview> {
                 returned_mime: mime,
             })
     {
-        return Ok(Preview::Image(egui::ColorImage::from_rgba_unmultiplied(
-            [img.width as usize, img.height as usize],
-            &img.rgba,
+        return Ok(Preview::Image(Some(
+            egui::ColorImage::from_rgba_unmultiplied(
+                [img.width as usize, img.height as usize],
+                &img.rgba,
+            ),
         )));
     }
     if let Ok(text) = std::str::from_utf8(data)

@@ -87,17 +87,26 @@ pub(crate) fn parse(input: &InputMessage, config: ParseConfig, flag: &AtomicBool
     check_cancel(flag)?;
     let text = std::str::from_utf8(&bytes).map_err(|_| PluginError::MalformedInput("OneDrive diagnostics must be UTF-8".into()))?
         .trim_start_matches('\u{feff}');
-    if !text.lines().any(|s| s.trim() == "Sync Diagnostics - Sync Progress")
-        || text.lines().filter(|s| s.trim() == "Diagnostic Report").count() != 1 {
-        return Err(PluginError::MalformedInput("OneDrive diagnostics report markers missing or repeated".into()));
-    }
+    let mut saw_progress_marker = false;
+    let mut report_markers = 0usize;
     let mut utc = None;
     let mut metrics = Map::new();
     let mut in_report = false;
     for line in text.lines() {
         check_cancel(flag)?;
         let line = line.trim();
-        if line == "Diagnostic Report" { in_report = true; continue; }
+        if line == "Sync Diagnostics - Sync Progress" {
+            saw_progress_marker = true;
+            continue;
+        }
+        if line == "Diagnostic Report" {
+            report_markers += 1;
+            if report_markers > 1 {
+                return Err(PluginError::MalformedInput("OneDrive diagnostics report markers missing or repeated".into()));
+            }
+            in_report = true;
+            continue;
+        }
         if !in_report { continue; }
         if let Some(value) = line.strip_prefix("UtcNow:") {
             let value = value.trim();
@@ -115,6 +124,9 @@ pub(crate) fn parse(input: &InputMessage, config: ParseConfig, flag: &AtomicBool
             let number: u64 = value.parse().map_err(|_| PluginError::MalformedInput("OneDrive diagnostics counter overflows".into()))?;
             metrics.insert(field.into(), Value::from(number));
         }
+    }
+    if !saw_progress_marker || report_markers != 1 {
+        return Err(PluginError::MalformedInput("OneDrive diagnostics report markers missing or repeated".into()));
     }
     let utc = utc.ok_or_else(|| PluginError::MalformedInput("OneDrive diagnostics missing UtcNow".into()))?;
     if metrics.is_empty() { return Err(PluginError::MalformedInput("OneDrive diagnostics missing recognized status counters".into())); }

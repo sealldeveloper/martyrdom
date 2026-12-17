@@ -86,15 +86,7 @@ pub fn parse(
     cancelled: Arc<AtomicBool>,
     sink: &mut dyn ArtifactSink,
 ) -> Result<ParseStats, PluginError> {
-    validate_header(&input.staged_path)?;
-    let dir = tempfile::Builder::new()
-        .prefix("martyrdom-macos-activity-")
-        .tempdir()?;
-    let (db, total) = copy_database(input, dir.path(), config, &cancelled)?;
-    let mut conn = Connection::open_with_flags(
-        &db,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
+    let (_dir, mut conn, total) = open_readonly(input, config, &cancelled, true)?;
     let progress_cancelled = cancelled.clone();
     conn.progress_handler(
         10_000,
@@ -229,8 +221,110 @@ fn validate_header(path: &Path) -> Result<(), PluginError> {
     }
     Ok(())
 }
-pub(crate) fn copy_database(
+pub(crate) fn open_readonly(
     input: &InputMessage,
+    config: ParseConfig,
+    cancelled: &AtomicBool,
+    check_header: bool,
+) -> Result<(Option<tempfile::TempDir>, Connection, u64), PluginError> {
+    let m = std::fs::symlink_metadata(&input.staged_path)?;
+    if m.file_type().is_symlink() || !m.is_file() {
+        return Err(PluginError::Malformed(format!(
+            "SQLite component {} is not a regular file",
+            input.staged_path.display()
+        )));
+    }
+    if m.len() > config.max_input_bytes {
+        return Err(PluginError::InputTooLarge {
+            actual: m.len(),
+            limit: config.max_input_bytes,
+        });
+    }
+    if check_header {
+        validate_header(&input.staged_path)?;
+    }
+    let companions = discover_wal_shm_companions(input, cancelled)?;
+    if companions.is_empty() {
+        if let Some(uri) = sqlite_immutable_uri(&input.staged_path) {
+            let conn = Connection::open_with_flags(
+                &uri,
+                OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                    | OpenFlags::SQLITE_OPEN_URI,
+            )?;
+            return Ok((None, conn, m.len()));
+        }
+    }
+    let dir = tempfile::Builder::new()
+        .prefix("martyrdom-macos-activity-")
+        .tempdir()?;
+    let (db, total) = copy_database_with_companions(input, &companions, dir.path(), config, cancelled)?;
+    let conn = Connection::open_with_flags(
+        &db,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    Ok((Some(dir), conn, total))
+}
+
+fn sqlite_immutable_uri(path: &Path) -> Option<String> {
+    let canonical = path.canonicalize().ok()?;
+    let text = canonical.to_str()?;
+    let mut uri = String::with_capacity(text.len() + 32);
+    uri.push_str("file:");
+    for ch in text.chars() {
+        match ch {
+            '%' => uri.push_str("%25"),
+            '?' => uri.push_str("%3F"),
+            '#' => uri.push_str("%23"),
+            '\\' if cfg!(windows) => uri.push('/'),
+            _ => uri.push(ch),
+        }
+    }
+    uri.push_str("?mode=ro&immutable=1");
+    Some(uri)
+}
+
+fn discover_wal_shm_companions(
+    input: &InputMessage,
+    cancelled: &AtomicBool,
+) -> Result<Vec<(PathBuf, &'static str)>, PluginError> {
+    let mut candidates = input.companions.clone();
+    for suffix in ["-wal", "-shm"] {
+        let mut p: OsString = input.staged_path.as_os_str().to_owned();
+        p.push(suffix);
+        candidates.push(PathBuf::from(p));
+    }
+    let staged_canon = input.staged_path.canonicalize().unwrap_or_default();
+    let mut seen = HashSet::new();
+    let mut out = Vec::new();
+    for p in candidates {
+        check_cancelled(cancelled)?;
+        let Ok(canon) = p.canonicalize() else {
+            continue;
+        };
+        if !seen.insert(canon.clone()) || canon == staged_canon {
+            continue;
+        }
+        let n = p
+            .file_name()
+            .and_then(|x| x.to_str())
+            .unwrap_or("")
+            .to_ascii_lowercase();
+        let target = if n.ends_with("-wal") {
+            "evidence.db-wal"
+        } else if n.ends_with("-shm") {
+            "evidence.db-shm"
+        } else {
+            continue;
+        };
+        out.push((p, target));
+    }
+    Ok(out)
+}
+
+fn copy_database_with_companions(
+    input: &InputMessage,
+    companions: &[(PathBuf, &'static str)],
     dir: &Path,
     config: ParseConfig,
     cancelled: &AtomicBool,
@@ -242,37 +336,10 @@ pub(crate) fn copy_database(
         config.max_input_bytes,
         cancelled,
     )?;
-    let mut candidates = input.companions.clone();
-    for suffix in ["-wal", "-shm"] {
-        let mut p: OsString = input.staged_path.as_os_str().to_owned();
-        p.push(suffix);
-        candidates.push(PathBuf::from(p));
-    }
-    let mut seen = HashSet::new();
-    for p in candidates {
+    for (p, out) in companions {
         check_cancelled(cancelled)?;
-        let Ok(canon) = p.canonicalize() else {
-            continue;
-        };
-        if !seen.insert(canon.clone())
-            || canon == input.staged_path.canonicalize().unwrap_or_default()
-        {
-            continue;
-        }
-        let n = p
-            .file_name()
-            .and_then(|x| x.to_str())
-            .unwrap_or("")
-            .to_ascii_lowercase();
-        let out = if n.ends_with("-wal") {
-            "evidence.db-wal"
-        } else if n.ends_with("-shm") {
-            "evidence.db-shm"
-        } else {
-            continue;
-        };
         let copied = copy_bounded(
-            &p,
+            p,
             &dir.join(out),
             config.max_input_bytes.saturating_sub(total),
             cancelled,

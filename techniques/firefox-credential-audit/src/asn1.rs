@@ -103,29 +103,29 @@ pub fn decode_pbe_item(bytes: &[u8]) -> Result<PbeItem> {
     bail!("unsupported NSS PBE algorithm")
 }
 
-enum Der {
-    Sequence(Vec<Der>),
-    OctetString(Vec<u8>),
-    Oid(Vec<u8>),
-    Integer(Vec<u8>),
+enum Der<'a> {
+    Sequence(Vec<Der<'a>>),
+    OctetString(&'a [u8]),
+    Oid(&'a [u8]),
+    Integer(&'a [u8]),
     Other,
 }
-impl Der {
-    fn as_sequence(&self) -> Result<&[Der]> {
+impl<'a> Der<'a> {
+    fn as_sequence(&self) -> Result<&[Der<'a>]> {
         if let Self::Sequence(v) = self {
             Ok(v)
         } else {
             bail!("expected DER SEQUENCE")
         }
     }
-    fn as_octets(&self) -> Result<&[u8]> {
+    fn as_octets(&self) -> Result<&'a [u8]> {
         if let Self::OctetString(v) = self {
             Ok(v)
         } else {
             bail!("expected DER OCTET STRING")
         }
     }
-    fn as_oid(&self) -> Result<&[u8]> {
+    fn as_oid(&self) -> Result<&'a [u8]> {
         if let Self::Oid(v) = self {
             Ok(v)
         } else {
@@ -142,12 +142,12 @@ impl Der {
         Ok(bytes.iter().fold(0u32, |v, b| (v << 8) | u32::from(*b)))
     }
 }
-fn child<'a>(items: &'a [Der], index: usize, context: &str) -> Result<&'a Der> {
+fn child<'a, 'b>(items: &'a [Der<'b>], index: usize, context: &str) -> Result<&'a Der<'b>> {
     items
         .get(index)
         .ok_or_else(|| anyhow!("missing DER element {index} in {context}"))
 }
-fn parse_one(reader: &mut der::SliceReader<'_>) -> Result<Der> {
+fn parse_one<'a>(reader: &mut der::SliceReader<'a>) -> Result<Der<'a>> {
     use der::{Decode, Reader};
     let header = der::Header::decode(reader).map_err(|e| anyhow!(e.to_string()))?;
     let body = reader
@@ -162,13 +162,13 @@ fn parse_one(reader: &mut der::SliceReader<'_>) -> Result<Der> {
             }
             Ok(Der::Sequence(values))
         }
-        der::Tag::OctetString => Ok(Der::OctetString(body.to_vec())),
-        der::Tag::ObjectIdentifier => Ok(Der::Oid(body.to_vec())),
-        der::Tag::Integer => Ok(Der::Integer(body.to_vec())),
+        der::Tag::OctetString => Ok(Der::OctetString(body)),
+        der::Tag::ObjectIdentifier => Ok(Der::Oid(body)),
+        der::Tag::Integer => Ok(Der::Integer(body)),
         _ => Ok(Der::Other),
     }
 }
-fn parse_der(bytes: &[u8]) -> Result<Der> {
+fn parse_der<'a>(bytes: &'a [u8]) -> Result<Der<'a>> {
     let mut reader = der::SliceReader::new(bytes).map_err(|e| anyhow!(e.to_string()))?;
     let parsed = parse_one(&mut reader)?;
     if !reader.is_finished() {

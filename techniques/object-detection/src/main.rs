@@ -9,13 +9,68 @@ use std::{
 };
 
 use martyrdom_object_detection::{
-    DetectionEngine, InputMessage, PLUGIN_VERSION, ParseConfig, PluginError,
+    Artifact, DetectionEngine, InputMessage, PLUGIN_VERSION, ParseConfig, ParseStats, PluginError,
 };
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 const PROTOCOL: &str = "martyrdom.plugin/v1";
 const MAX_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
+const STDOUT_BUFFER_BYTES: usize = 64 * 1024;
+const RETAINED_ENCODE_CAPACITY: usize = 64 * 1024;
+
+#[derive(Serialize)]
+struct ReadyFrame {
+    #[serde(rename = "type")]
+    frame_type: &'static str,
+    plugin_version: &'static str,
+}
+
+#[derive(Serialize)]
+struct ErrorFrame<'a> {
+    #[serde(rename = "type")]
+    frame_type: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_id: Option<&'a str>,
+    code: &'a str,
+    message: &'a str,
+    recoverable: bool,
+}
+
+#[derive(Serialize)]
+struct CompleteFrame<'a> {
+    #[serde(rename = "type")]
+    frame_type: &'static str,
+    input_id: &'a str,
+    stats: &'a ParseStats,
+}
+
+#[derive(Serialize)]
+struct ArtifactFrame<'a> {
+    #[serde(rename = "type")]
+    frame_type: &'static str,
+    input_id: &'a str,
+    artifact: &'a Artifact,
+}
+
+#[derive(Serialize)]
+struct WarningFrame<'a> {
+    #[serde(rename = "type")]
+    frame_type: &'static str,
+    input_id: &'a str,
+    code: &'a str,
+    message: &'a str,
+}
+
+#[derive(Serialize)]
+struct ProgressFrame<'a> {
+    #[serde(rename = "type")]
+    frame_type: &'static str,
+    input_id: &'a str,
+    completed: u64,
+    total: u64,
+    message: &'a str,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -64,7 +119,10 @@ fn run() -> Result<(), PluginError> {
         .map_err(PluginError::Io)?;
 
     let stdout = io::stdout();
-    let mut output = ProtocolOutput::new(BufWriter::new(stdout.lock()), MAX_OUTPUT_BYTES);
+    let mut output = ProtocolOutput::new(
+        BufWriter::with_capacity(STDOUT_BUFFER_BYTES, stdout.lock()),
+        MAX_OUTPUT_BYTES,
+    );
     let mut engine: Option<DetectionEngine> = None;
     let mut pending = Vec::new();
 
@@ -89,17 +147,21 @@ fn run() -> Result<(), PluginError> {
                 {
                     Ok(active) => {
                         engine = Some(active);
-                        output.frame(&json!({
-                            "type":"ready",
-                            "plugin_version":PLUGIN_VERSION
-                        }))?;
+                        output.control_frame(&ReadyFrame {
+                            frame_type: "ready",
+                            plugin_version: PLUGIN_VERSION,
+                        })?;
                     }
-                    Err(error) => output.frame(&json!({
-                        "type":"error",
-                        "code":error.code(),
-                        "message":error.to_string(),
-                        "recoverable":false
-                    }))?,
+                    Err(error) => {
+                        let message = error.to_string();
+                        output.control_frame(&ErrorFrame {
+                            frame_type: "error",
+                            input_id: None,
+                            code: error.code(),
+                            message: &message,
+                            recoverable: false,
+                        })?;
+                    }
                 }
             }
             Inbound::Command(Command::Input {
@@ -161,42 +223,42 @@ fn flush_pending<W: Write>(
     let inputs = std::mem::take(pending);
     let outcomes = engine.process_batch(inputs, cancelled);
     for outcome in outcomes {
-        output.frame(&json!({
-            "type":"progress",
-            "input_id":outcome.input_id,
-            "completed":outcome.stats.bytes_read,
-            "total":outcome.stats.bytes_read,
-            "message":"Local object detection batch completed"
-        }))?;
+        output.control_frame(&ProgressFrame {
+            frame_type: "progress",
+            input_id: &outcome.input_id,
+            completed: outcome.stats.bytes_read,
+            total: outcome.stats.bytes_read,
+            message: "Local object detection batch completed",
+        })?;
         for warning in outcome.warnings {
-            output.frame(&json!({
-                "type":"warning",
-                "input_id":outcome.input_id,
-                "code":warning.code,
-                "message":warning.message
-            }))?;
+            output.data_frame(&WarningFrame {
+                frame_type: "warning",
+                input_id: &outcome.input_id,
+                code: &warning.code,
+                message: &warning.message,
+            })?;
         }
         for artifact in outcome.artifacts {
-            output.frame(&json!({
-                "type":"artifact",
-                "input_id":outcome.input_id,
-                "artifact":artifact
-            }))?;
+            output.data_frame(&ArtifactFrame {
+                frame_type: "artifact",
+                input_id: &outcome.input_id,
+                artifact: &artifact,
+            })?;
         }
         if let Some(error) = outcome.error {
-            output.frame(&json!({
-                "type":"error",
-                "input_id":outcome.input_id,
-                "code":error.code,
-                "message":error.message,
-                "recoverable":error.recoverable
-            }))?;
+            output.control_frame(&ErrorFrame {
+                frame_type: "error",
+                input_id: Some(&outcome.input_id),
+                code: &error.code,
+                message: &error.message,
+                recoverable: error.recoverable,
+            })?;
         }
-        output.frame(&json!({
-            "type":"complete",
-            "input_id":outcome.input_id,
-            "stats":outcome.stats
-        }))?;
+        output.control_frame(&CompleteFrame {
+            frame_type: "complete",
+            input_id: &outcome.input_id,
+            stats: &outcome.stats,
+        })?;
     }
     Ok(())
 }
@@ -237,6 +299,7 @@ fn read_commands(sender: mpsc::Sender<Inbound>, cancelled: Arc<AtomicBool>) {
 
 struct ProtocolOutput<W> {
     writer: W,
+    encoded: Vec<u8>,
     written: u64,
     limit: u64,
 }
@@ -245,44 +308,67 @@ impl<W: Write> ProtocolOutput<W> {
     fn new(writer: W, limit: u64) -> Self {
         Self {
             writer,
+            encoded: Vec::with_capacity(4096),
             written: 0,
             limit,
         }
     }
 
-    fn frame(&mut self, value: &Value) -> Result<(), PluginError> {
-        let mut encoded = serde_json::to_vec(value)?;
-        encoded.push(b'\n');
+    fn write_frame<T: Serialize>(&mut self, value: &T, flush: bool) -> Result<(), PluginError> {
+        self.encoded.clear();
+        serde_json::to_writer(&mut self.encoded, value)?;
+        self.encoded.push(b'\n');
         let next = self
             .written
-            .checked_add(encoded.len() as u64)
+            .checked_add(self.encoded.len() as u64)
             .ok_or(PluginError::OutputLimit(self.limit))?;
         if next > self.limit {
+            self.trim_buffer();
             return Err(PluginError::OutputLimit(self.limit));
         }
-        self.writer.write_all(&encoded)?;
-        self.writer.flush()?;
+        let result = self.writer.write_all(&self.encoded);
+        self.trim_buffer();
+        result?;
+        if flush {
+            self.writer.flush()?;
+        }
         self.written = next;
         Ok(())
     }
 
+    fn control_frame<T: Serialize>(&mut self, value: &T) -> Result<(), PluginError> {
+        self.write_frame(value, true)
+    }
+
+    fn data_frame<T: Serialize>(&mut self, value: &T) -> Result<(), PluginError> {
+        self.write_frame(value, false)
+    }
+
+    fn trim_buffer(&mut self) {
+        self.encoded.clear();
+        if self.encoded.capacity() > RETAINED_ENCODE_CAPACITY {
+            self.encoded.shrink_to(RETAINED_ENCODE_CAPACITY);
+        }
+    }
+
     fn protocol_error(&mut self, message: &str) -> Result<(), PluginError> {
-        self.frame(&json!({
-            "type":"error",
-            "code":"PROTOCOL_ERROR",
-            "message":message,
-            "recoverable":false
-        }))
+        self.control_frame(&ErrorFrame {
+            frame_type: "error",
+            input_id: None,
+            code: "PROTOCOL_ERROR",
+            message,
+            recoverable: false,
+        })
     }
 
     fn protocol_error_for(&mut self, input_id: &str, message: &str) -> Result<(), PluginError> {
-        self.frame(&json!({
-            "type":"error",
-            "input_id":input_id,
-            "code":"PROTOCOL_ERROR",
-            "message":message,
-            "recoverable":false
-        }))
+        self.control_frame(&ErrorFrame {
+            frame_type: "error",
+            input_id: Some(input_id),
+            code: "PROTOCOL_ERROR",
+            message,
+            recoverable: false,
+        })
     }
 
     fn flush(&mut self) -> Result<(), PluginError> {

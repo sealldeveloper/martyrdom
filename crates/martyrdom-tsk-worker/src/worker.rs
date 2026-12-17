@@ -1,5 +1,5 @@
 use std::{
-    io::{self, BufRead, Write},
+    io::{self, BufRead, BufWriter, Write},
     panic::{AssertUnwindSafe, catch_unwind},
     sync::{
         Arc, Mutex,
@@ -40,7 +40,7 @@ pub fn run_stdio(backend: Box<dyn SourceBackend>) -> io::Result<()> {
         .spawn(move || read_stdin(input_tx))?;
 
     let stdout = io::stdout();
-    let mut output = stdout.lock();
+    let mut output = BufWriter::with_capacity(64 * 1024, stdout.lock());
     run_event_loop(backend, input_rx, &mut output)
 }
 

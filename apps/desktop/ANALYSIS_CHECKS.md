@@ -20,7 +20,7 @@ From `apps/desktop`, build the standalone worker before running the opt-in coord
 
 ```sh
 (cd ../../techniques/browser-firefox && cargo build --offline --locked && cargo test --offline --locked --test protocol malformed_databases_do_not_interrupt_later_inputs)
-(cd ../api && cargo test --offline --locked --no-default-features --test native_firefox_recovery -- --ignored --nocapture)
+(cd ../api && cargo test --offline --locked --no-default-features --test native_suite native_firefox_recovery -- --ignored --nocapture)
 ```
 
 ## Unsupported disk recovery
@@ -28,7 +28,7 @@ From `apps/desktop`, build the standalone worker before running the opt-in coord
 With `tsk_loaddb` installed, run this from `apps/desktop`. A blank 4 KiB image must fail with a filesystem diagnostic and no findings. A directory must then import successfully in the same disposable case with only one ingest slot available. Neither import may leave an active job.
 
 ```sh
-(cd ../api && cargo test --offline --locked --no-default-features --test native_disk_failure -- --ignored)
+(cd ../api && cargo test --offline --locked --no-default-features --test native_suite native_disk_failure -- --ignored)
 ```
 
 ## Acceptance checks

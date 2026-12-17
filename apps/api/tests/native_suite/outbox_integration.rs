@@ -1,8 +1,8 @@
 use std::sync::Arc;
 
 use martyrdom_api::{
+    AppState,
     analytics::{AnalyticsStore, DuckDbAnalyticsStore, OutboxAnalyticsAdapter},
-    api::AppState,
     config::Config,
     control::{ControlStore, SqliteControlStore},
     events::EventBus,

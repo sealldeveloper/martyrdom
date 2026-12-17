@@ -103,8 +103,8 @@ pub fn parse(
         }
         (None, None) => return Err(PluginError::KeychainLocked),
     };
-    let key_map = if let Some(db_key) = key.as_deref() {
-        let keys = unwrap_symmetric_keys(&bytes, &tables, db_key, config, cancelled)?;
+    let key_map = if let Some(db_key) = key.as_ref() {
+        let keys = unwrap_symmetric_keys(&bytes, &tables, db_key.as_slice(), config, cancelled)?;
         if keys.is_empty() {
             return Err(PluginError::KeychainLocked);
         }
@@ -300,12 +300,12 @@ fn unlock_with_password(
     tables: &[Table],
     password: &str,
     cancelled: &AtomicBool,
-) -> Result<Zeroizing<Vec<u8>>, PluginError> {
+) -> Result<Zeroizing<[u8; 24]>, PluginError> {
     check_cancelled(cancelled)?;
     let blob = db_blob(bytes, tables)?;
-    let mut master = Zeroizing::new(vec![0u8; 24]);
-    pbkdf2_hmac::<Sha1>(password.as_bytes(), get(blob, 44, 20)?, 1000, &mut master);
-    unlock_with_blob(blob, &master)
+    let mut master = Zeroizing::new([0u8; 24]);
+    pbkdf2_hmac::<Sha1>(password.as_bytes(), get(blob, 44, 20)?, 1000, &mut *master);
+    unlock_with_blob(blob, master.as_slice())
 }
 
 fn unlock_with_master(
@@ -313,12 +313,12 @@ fn unlock_with_master(
     tables: &[Table],
     master: &[u8],
     cancelled: &AtomicBool,
-) -> Result<Zeroizing<Vec<u8>>, PluginError> {
+) -> Result<Zeroizing<[u8; 24]>, PluginError> {
     check_cancelled(cancelled)?;
     unlock_with_blob(db_blob(bytes, tables)?, master)
 }
 
-fn unlock_with_blob(blob: &[u8], master: &[u8]) -> Result<Zeroizing<Vec<u8>>, PluginError> {
+fn unlock_with_blob(blob: &[u8], master: &[u8]) -> Result<Zeroizing<[u8; 24]>, PluginError> {
     let crypto = usize::try_from(be_u32(blob, 8)?)
         .map_err(|_| malformed("DB blob crypto offset overflow"))?;
     let total =
@@ -332,7 +332,9 @@ fn unlock_with_blob(blob: &[u8], master: &[u8]) -> Result<Zeroizing<Vec<u8>>, Pl
     if plain.len() < 24 {
         return Err(PluginError::KeychainLocked);
     }
-    Ok(Zeroizing::new(plain[..24].to_vec()))
+    let mut out = Zeroizing::new([0u8; 24]);
+    out.copy_from_slice(&plain[..24]);
+    Ok(out)
 }
 
 fn unwrap_symmetric_keys(
@@ -341,7 +343,7 @@ fn unwrap_symmetric_keys(
     db_key: &[u8],
     config: ParseConfig,
     cancelled: &AtomicBool,
-) -> Result<BTreeMap<[u8; 20], Zeroizing<Vec<u8>>>, PluginError> {
+) -> Result<BTreeMap<[u8; 20], Zeroizing<[u8; 24]>>, PluginError> {
     let table = tables
         .iter()
         .find(|table| table.id == TABLE_SYMMETRIC_KEY)
@@ -392,16 +394,19 @@ fn unwrap_symmetric_keys(
         if first.len() < 32 {
             continue;
         }
-        let mut reversed = Zeroizing::new(first[..32].to_vec());
+        let mut reversed = Zeroizing::new([0u8; 32]);
+        reversed.copy_from_slice(&first[..32]);
         reversed.reverse();
-        let second = match decrypt_3des(db_key, get(body, 16, 8)?, &reversed) {
+        let second = match decrypt_3des(db_key, get(body, 16, 8)?, reversed.as_slice()) {
             Ok(value) => value,
             Err(_) => continue,
         };
         if second.len() != 28 {
             continue;
         }
-        result.insert(label, Zeroizing::new(second[4..].to_vec()));
+        let mut unwrapped = Zeroizing::new([0u8; 24]);
+        unwrapped.copy_from_slice(&second[4..28]);
+        result.insert(label, unwrapped);
         if result.len() as u64 > config.max_records {
             return Err(PluginError::RecordLimit(config.max_records));
         }
@@ -414,7 +419,7 @@ fn parse_password_table(
     bytes: &[u8],
     table: Table,
     internet: bool,
-    keys: Option<&BTreeMap<[u8; 20], Zeroizing<Vec<u8>>>>,
+    keys: Option<&BTreeMap<[u8; 20], Zeroizing<[u8; 24]>>>,
     input: &InputMessage,
     config: ParseConfig,
     cancelled: &AtomicBool,
@@ -490,7 +495,7 @@ fn parse_password_table(
                 let mut label = [0u8; 20];
                 label.copy_from_slice(&ssgp[..20]);
                 if let Some(key) = keys.get(&label) {
-                    match decrypt_3des(key, &ssgp[20..28], &ssgp[28..]) {
+                    match decrypt_3des(key.as_slice(), &ssgp[20..28], &ssgp[28..]) {
                         Ok(secret) if secret.len() <= MAX_SECRET_BYTES => {
                             attrs.insert("decryption_state".into(), json!("decrypted"));
                             attrs.insert(

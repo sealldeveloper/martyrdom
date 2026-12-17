@@ -67,6 +67,7 @@ def _path_chain(spelling: str) -> tuple[Path, ...]:
 
 def safe_existing(value: Path | str, label: str, *, directory: bool = False) -> Path:
     path = absolute_path(value, label)
+    final_mode = 0
     for ancestor in _path_chain(str(path)):
         try:
             metadata = ancestor.lstat()
@@ -76,8 +77,9 @@ def safe_existing(value: Path | str, label: str, *, directory: bool = False) -> 
             raise PackagingError(f"{label}: symlink forbidden (including reparse points): {ancestor}")
         if ancestor != path and not stat.S_ISDIR(metadata.st_mode):
             raise PackagingError(f"{label}: non-directory ancestor: {ancestor}")
-    mode = path.lstat().st_mode
-    if not (stat.S_ISDIR(mode) if directory else stat.S_ISREG(mode)):
+        if ancestor == path:
+            final_mode = metadata.st_mode
+    if not (stat.S_ISDIR(final_mode) if directory else stat.S_ISREG(final_mode)):
         raise PackagingError(f"{label}: expected {'directory' if directory else 'regular file'}: {path}")
     return path
 

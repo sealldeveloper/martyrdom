@@ -390,6 +390,26 @@ struct GeoSourceStamp {
     artifact_count: u64,
 }
 
+struct ContentTextCache {
+    text: Arc<str>,
+    had_invalid_utf8: bool,
+}
+
+impl ContentTextCache {
+    fn from_bytes(bytes: &[u8]) -> Self {
+        match std::str::from_utf8(bytes) {
+            Ok(valid) => Self {
+                text: Arc::from(valid),
+                had_invalid_utf8: false,
+            },
+            Err(_) => Self {
+                text: Arc::from(String::from_utf8_lossy(bytes).into_owned()),
+                had_invalid_utf8: true,
+            },
+        }
+    }
+}
+
 fn retain_current_folders(
     folders: &mut HashMap<(String, Option<String>), SourceExplorer>,
     previous: &[DataSourceRecord],
@@ -583,6 +603,21 @@ where
 }
 
 fn same_source_catalog(ids: &[String], sources: &[DataSourceRecord], case_id: &str) -> bool {
+    let mut matched = 0usize;
+    let mut ordered = true;
+    let mut prev: Option<&str> = None;
+    for source in sources.iter().filter(|source| source.case_id == case_id) {
+        let id = source.id.as_str();
+        if prev.is_some_and(|p| p >= id) || ids.get(matched).map(String::as_str) != Some(id) {
+            ordered = false;
+            break;
+        }
+        prev = Some(id);
+        matched += 1;
+    }
+    if ordered && matched == ids.len() {
+        return true;
+    }
     let mut actual: Vec<_> = sources
         .iter()
         .filter(|source| source.case_id == case_id)
@@ -960,10 +995,20 @@ fn highlighted_hex_row(
     selection: Option<hex_selection::Selection>,
     row_start: usize,
 ) -> egui::text::LayoutJob {
+    const HEX_UPPER: &[u8; 16] = b"0123456789ABCDEF";
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum HexStyle {
+        Normal,
+        Selected,
+        Manual,
+        Muted,
+        Accent,
+    }
+
     let mut job = egui::text::LayoutJob::default();
-    // Fixed address, hex cells, separators, then one section per ASCII byte.
+    // Fixed address, hex cells, separators, and ASCII bytes (coalesced by style).
     job.text.reserve(70 + chunk.len());
-    job.sections.reserve(20 + chunk.len());
+    job.sections.reserve(12);
     let normal = egui::TextFormat {
         font_id: egui::TextStyle::Monospace.resolve(ui.style()),
         color: ui.visuals().text_color(),
@@ -987,70 +1032,110 @@ fn highlighted_hex_row(
         color: theme::ACCENT,
         ..normal.clone()
     };
-    let address_selected =
-        selection.is_some_and(|s| s.contains(hex_selection::Pane::Offset, row_start));
-    job.append(
-        &format!("{offset:016X}"),
-        0.0,
-        if address_selected {
-            manual.clone()
-        } else {
-            accent.clone()
-        },
-    );
-    job.append("  ", 0.0, normal.clone());
-    for column in 0..16 {
-        if let Some(byte) = chunk.get(column) {
-            let absolute = offset.checked_add(column as u64);
-            let format = if selection
-                .is_some_and(|s| s.contains(hex_selection::Pane::Hex, row_start + column))
+    let mut run_style: Option<HexStyle> = None;
+    let mut run_buf = [0u8; 96];
+    let mut run_len = 0usize;
+    let flush = |job: &mut egui::text::LayoutJob,
+                 style: &mut Option<HexStyle>,
+                 buf: &[u8; 96],
+                 len: &mut usize| {
+        if let Some(current) = style.take()
+            && *len > 0
+        {
+            let format = match current {
+                HexStyle::Normal => normal.clone(),
+                HexStyle::Selected => selected.clone(),
+                HexStyle::Manual => manual.clone(),
+                HexStyle::Muted => muted.clone(),
+                HexStyle::Accent => accent.clone(),
+            };
+            job.append(std::str::from_utf8(&buf[..*len]).unwrap(), 0.0, format);
+            *len = 0;
+        }
+    };
+    {
+        let mut push = |style: HexStyle, bytes: &[u8]| {
+            if bytes.is_empty() {
+                return;
+            }
+            if run_style != Some(style) || run_len + bytes.len() > run_buf.len() {
+                flush(&mut job, &mut run_style, &run_buf, &mut run_len);
+                run_style = Some(style);
+            }
+            run_buf[run_len..run_len + bytes.len()].copy_from_slice(bytes);
+            run_len += bytes.len();
+        };
+
+        let mut offset_buf = [0u8; 16];
+        for (i, slot) in offset_buf.iter_mut().enumerate() {
+            let shift = (15 - i) * 4;
+            *slot = HEX_UPPER[((offset >> shift) & 0xF) as usize];
+        }
+        let address_selected =
+            selection.is_some_and(|s| s.contains(hex_selection::Pane::Offset, row_start));
+        push(
+            if address_selected {
+                HexStyle::Manual
+            } else {
+                HexStyle::Accent
+            },
+            &offset_buf,
+        );
+        push(HexStyle::Normal, b"  ");
+        for column in 0..16 {
+            if let Some(byte) = chunk.get(column) {
+                let absolute = offset.checked_add(column as u64);
+                let style = if selection
+                    .is_some_and(|s| s.contains(hex_selection::Pane::Hex, row_start + column))
+                {
+                    HexStyle::Manual
+                } else if absolute.is_some_and(|value| {
+                    found
+                        .as_ref()
+                        .is_some_and(|m| (m.start..=m.end).contains(&value))
+                }) {
+                    HexStyle::Selected
+                } else if *byte == 0 {
+                    HexStyle::Muted
+                } else {
+                    HexStyle::Normal
+                };
+                let cell = hex_cell(*byte, HEX_UPPER);
+                push(style, &cell);
+            } else {
+                push(HexStyle::Normal, b"   ");
+            }
+            if column == 7 {
+                push(HexStyle::Normal, b" ");
+            }
+        }
+        push(HexStyle::Muted, b" | ");
+        for (index, byte) in chunk.iter().enumerate() {
+            let absolute = offset.checked_add(index as u64);
+            let style = if selection
+                .is_some_and(|s| s.contains(hex_selection::Pane::Ascii, row_start + index))
             {
-                manual.clone()
+                HexStyle::Manual
             } else if absolute.is_some_and(|value| {
                 found
                     .as_ref()
                     .is_some_and(|m| (m.start..=m.end).contains(&value))
             }) {
-                selected.clone()
-            } else if *byte == 0 {
-                muted.clone()
+                HexStyle::Selected
+            } else if (0x20..=0x7e).contains(byte) {
+                HexStyle::Accent
             } else {
-                normal.clone()
+                HexStyle::Muted
             };
-            let cell = hex_cell(*byte, b"0123456789ABCDEF");
-            job.append(std::str::from_utf8(&cell).unwrap(), 0.0, format);
-        } else {
-            job.append("   ", 0.0, normal.clone());
-        }
-        if column == 7 {
-            job.append(" ", 0.0, normal.clone());
+            let ascii = if (0x20..=0x7e).contains(byte) {
+                *byte
+            } else {
+                b'.'
+            };
+            push(style, &[ascii]);
         }
     }
-    job.append(" | ", 0.0, muted.clone());
-    for (index, byte) in chunk.iter().enumerate() {
-        let absolute = offset.checked_add(index as u64);
-        let format = if selection
-            .is_some_and(|s| s.contains(hex_selection::Pane::Ascii, row_start + index))
-        {
-            manual.clone()
-        } else if absolute.is_some_and(|value| {
-            found
-                .as_ref()
-                .is_some_and(|m| (m.start..=m.end).contains(&value))
-        }) {
-            selected.clone()
-        } else if (0x20..=0x7e).contains(byte) {
-            accent.clone()
-        } else {
-            muted.clone()
-        };
-        let printable = if (0x20..=0x7e).contains(byte) {
-            char::from(*byte)
-        } else {
-            '.'
-        };
-        job.append(printable.encode_utf8(&mut [0; 4]), 0.0, format);
-    }
+    flush(&mut job, &mut run_style, &run_buf, &mut run_len);
     job
 }
 
@@ -2619,6 +2704,50 @@ fn run_preference_worker(
 #[derive(Clone, Default)]
 struct CursorHistory(Arc<Vec<Option<String>>>);
 
+impl PartialEq for CursorHistory {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.0, &other.0) || self.0 == other.0
+    }
+}
+
+impl Eq for CursorHistory {}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum PreferenceSaveStatus {
+    Current,
+    PendingWrite,
+    Skipped,
+}
+
+fn matches_bounded_text(live: &str, saved: &str) -> bool {
+    const MAX_QUERY: usize = 256;
+    if live.len() <= MAX_QUERY && !live.chars().any(char::is_control) {
+        live == saved
+    } else {
+        saved.is_empty()
+    }
+}
+
+fn valid_selection_parts(id: &str, source: &DataSourceRecord) -> bool {
+    !id.is_empty()
+        && id.len() <= 192
+        && id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_' | b':' | b'.'))
+        && !source.id.is_empty()
+        && source.id.len() <= 128
+        && source
+            .id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+        && !source.created_at.is_empty()
+        && source.created_at.len() <= 64
+        && !source.created_at.chars().any(char::is_control)
+        && !source.updated_at.is_empty()
+        && source.updated_at.len() <= 64
+        && !source.updated_at.chars().any(char::is_control)
+}
+
 impl CursorHistory {
     fn clear(&mut self) {
         if !self.is_empty() {
@@ -2827,6 +2956,7 @@ struct Desktop {
     file_page_size: u64,
     pending_deleted_file: Option<(FilesNavigation, u64)>,
     deleted_files_view: DeletedFilesView,
+    deleted_files_catalog: Vec<String>,
     geolocation_view: GeolocationView,
     registry_view: registry_view::RegistryView,
     registry_file_only: bool,
@@ -2850,6 +2980,7 @@ struct Desktop {
     files_loading: bool,
     artifacts_loading: bool,
     web_artifact_tree_view: WebArtifactTreeView,
+    web_tree_catalog: Vec<String>,
     browser_file_scope: Option<BrowserFileScope>,
     browser_artifact_scope: Option<BrowserArtifactScope>,
     os_accounts_view: OsAccountsView,
@@ -2872,6 +3003,7 @@ struct Desktop {
     preview_html: Option<safe_preview::HtmlSourcePreview>,
     preview_html_page: usize,
     content: Option<ContentSlice>,
+    content_text: Option<ContentTextCache>,
     content_error: Option<String>,
     content_loading: bool,
     content_offset: u64,
@@ -3097,6 +3229,7 @@ impl Desktop {
             file_page_size: 100,
             pending_deleted_file: None,
             deleted_files_view: DeletedFilesView::new(),
+            deleted_files_catalog: Vec::new(),
             geolocation_view: GeolocationView::new(),
             registry_view: registry_view::RegistryView::new(),
             registry_file_only: false,
@@ -3120,6 +3253,7 @@ impl Desktop {
             files_loading: false,
             artifacts_loading: false,
             web_artifact_tree_view: WebArtifactTreeView::new(),
+            web_tree_catalog: Vec::new(),
             browser_file_scope: None,
             browser_artifact_scope: None,
             os_accounts_view: OsAccountsView::new(),
@@ -3142,6 +3276,7 @@ impl Desktop {
             preview_html: None,
             preview_html_page: 0,
             content: None,
+            content_text: None,
             content_error: None,
             content_loading: false,
             content_offset: 0,
@@ -3525,6 +3660,7 @@ impl Desktop {
         self.content_requested_length = 0;
         self.byte_jump.clear();
         self.content = None;
+        self.content_text = None;
         self.content_loading = false;
         self.content_error = None;
         self.content_offset = 0;
@@ -3560,6 +3696,7 @@ impl Desktop {
         self.filters_open = false;
         self.pending_deleted_file = None;
         self.deleted_files_view.clear();
+        self.deleted_files_catalog.clear();
         self.geolocation_view.clear();
         self.geo_catalog.clear();
         self.geo_navigation = None;
@@ -3567,6 +3704,7 @@ impl Desktop {
         self.file_page_size = 100;
         self.artifact_facets_view.clear();
         self.web_artifact_tree_view.clear();
+        self.web_tree_catalog.clear();
         self.browser_file_scope = None;
         self.browser_artifact_scope = None;
         self.os_accounts_view.clear();
@@ -3593,6 +3731,7 @@ impl Desktop {
         self.pending_file = None;
         self.pending_artifact = None;
         self.content = None;
+        self.content_text = None;
         self.content_error = None;
         self.content_loading = false;
         self.quick_loading = false;
@@ -3651,6 +3790,34 @@ impl Desktop {
         }
     }
 
+    fn matches_case_view(&self, view: &CaseViewState) -> bool {
+        view.tab == self.tab
+            && view.inspector_tab == self.inspector_tab
+            && view.file_desc == self.file_desc
+            && view.artifact_desc == self.artifact_desc
+            && view.file_derived_filter == self.file_derived_filter
+            && view.source_filter == self.source_filter
+            && view.explorer_source.as_deref() == self.explorer.source_id()
+            && view.selected_file == self.selected_file
+            && view.selected_artifact == self.selected_artifact
+            && view.file_cursor == self.file_cursor
+            && view.artifact_cursor == self.artifact_cursor
+            && view.file_history == self.file_history
+            && view.artifact_history == self.artifact_history
+            && view.file_kind_filter == self.file_kind_filter
+            && view.file_allocation_filter == self.file_allocation_filter
+            && view.mime_family_filter == self.mime_family_filter
+            && view.file_sort_by == self.file_sort_by
+            && view.artifact_sort_by == self.artifact_sort_by
+            && view.search_text == self.search_text
+            && view.applied_search == self.applied_search
+            && view.mime_type_input == self.mime_type_input
+            && view.applied_mime_type == self.applied_mime_type
+            && view.artifact_type_input == self.artifact_type_input
+            && view.applied_artifact_type == self.applied_artifact_type
+            && view.quick_query == self.quick_query
+    }
+
     fn restore_case_view(&mut self, view: CaseViewState) {
         self.search_text = view.search_text;
         self.applied_search = view.applied_search;
@@ -3679,24 +3846,34 @@ impl Desktop {
         self.explorer_resume_source = view.explorer_source;
     }
 
-    fn source_reference(&self, id: &str) -> Option<SourceRef> {
+    fn find_source_record(&self, id: &str) -> Option<&DataSourceRecord> {
         self.sources
             .iter()
             .find(|source| source.id == id && self.active_case.as_deref() == Some(&source.case_id))
-            .map(|source| SourceRef {
-                id: source.id.clone(),
-                created_at: source.created_at.clone(),
-                updated_at: source.updated_at.clone(),
-            })
     }
 
-    fn capture_preferences(&self, case_id: &str) -> Preferences {
-        // Preferences never persist pagination history. Borrow the live fields
-        // instead of cloning every cursor in both histories on each repaint.
-        let view = self;
-        let mut saved = Preferences::new(case_id.to_owned());
-        saved.options = self.options.clone();
-        saved.tab = match view.tab {
+    fn source_reference(&self, id: &str) -> Option<SourceRef> {
+        self.find_source_record(id).map(|source| SourceRef {
+            id: source.id.clone(),
+            created_at: source.created_at.clone(),
+            updated_at: source.updated_at.clone(),
+        })
+    }
+
+    fn matches_source_ref(&self, id: Option<&str>, saved: Option<&SourceRef>) -> bool {
+        match (id.and_then(|id| self.find_source_record(id)), saved) {
+            (None, None) => true,
+            (Some(source), Some(saved)) => {
+                source.id == saved.id
+                    && source.created_at == saved.created_at
+                    && source.updated_at == saved.updated_at
+            }
+            _ => false,
+        }
+    }
+
+    fn preference_tab_name(&self) -> &'static str {
+        match self.tab {
             ResultsTab::Files => "files",
             ResultsTab::DeletedFiles => "deleted",
             ResultsTab::Geolocation => "geo",
@@ -3707,8 +3884,10 @@ impl Desktop {
             ResultsTab::Accounts => "accounts",
             ResultsTab::Browser => "browser",
         }
-        .into();
-        saved.inspector_tab = match view.inspector_tab {
+    }
+
+    fn preference_inspector_tab_name(&self) -> &'static str {
+        match self.inspector_tab {
             InspectorTab::Parsed | InspectorTab::Metadata => "metadata",
             InspectorTab::Text => "text",
             InspectorTab::Hex => "hex",
@@ -3717,7 +3896,103 @@ impl Desktop {
             InspectorTab::Preview => "preview",
             InspectorTab::Application => "application",
         }
-        .into();
+    }
+
+    fn matches_preferences(&self, case_id: &str, saved: &Preferences) -> bool {
+        if saved.case_id != case_id
+            || saved.tab != self.preference_tab_name()
+            || saved.inspector_tab != self.preference_inspector_tab_name()
+            || saved.options != self.options
+            || saved.file_desc != self.file_desc
+            || saved.artifact_desc != self.artifact_desc
+            || saved.file_derived_filter != self.file_derived_filter
+            || saved.file_kind_filter != self.file_kind_filter
+            || saved.file_allocation_filter != self.file_allocation_filter
+            || saved.mime_family_filter != self.mime_family_filter
+            || saved.file_sort_by != self.file_sort_by
+            || saved.artifact_sort_by != self.artifact_sort_by
+            || !matches_bounded_text(&self.search_text, &saved.search_text)
+            || !matches_bounded_text(&self.applied_search, &saved.applied_search)
+            || !matches_bounded_text(&self.mime_type_input, &saved.mime_type_input)
+            || !matches_bounded_text(&self.applied_mime_type, &saved.applied_mime_type)
+            || !matches_bounded_text(&self.artifact_type_input, &saved.artifact_type_input)
+            || !matches_bounded_text(&self.applied_artifact_type, &saved.applied_artifact_type)
+            || !self.matches_source_ref(self.source_filter.as_deref(), saved.source_filter.as_ref())
+            || !self.matches_source_ref(self.explorer.source_id(), saved.explorer_source.as_ref())
+        {
+            return false;
+        }
+        let live_file = (self.tab == ResultsTab::Files)
+            .then(|| {
+                self.selected_file.as_deref().and_then(|id| {
+                    self.files
+                        .iter()
+                        .find(|file| {
+                            file.id == id
+                                && file.case_id == case_id
+                                && saved
+                                    .source_filter
+                                    .as_ref()
+                                    .is_none_or(|scope| scope.id == file.data_source_id)
+                        })
+                        .and_then(|file| self.find_source_record(&file.data_source_id))
+                        .filter(|source| valid_selection_parts(id, source))
+                        .map(|source| (id, source))
+                })
+            })
+            .flatten();
+        let file_matches = match (live_file, saved.selected_file.as_ref()) {
+            (None, None) => true,
+            (Some((id, source)), Some(sel)) => {
+                id == sel.id
+                    && source.id == sel.source.id
+                    && source.created_at == sel.source.created_at
+                    && source.updated_at == sel.source.updated_at
+            }
+            _ => false,
+        };
+        if !file_matches {
+            return false;
+        }
+        let live_artifact = (self.tab == ResultsTab::Artifacts)
+            .then(|| {
+                self.selected_artifact.as_deref().and_then(|id| {
+                    self.artifacts
+                        .iter()
+                        .find(|artifact| {
+                            artifact.id == id
+                                && artifact.case_id == case_id
+                                && saved
+                                    .source_filter
+                                    .as_ref()
+                                    .is_none_or(|scope| scope.id == artifact.data_source_id)
+                        })
+                        .and_then(|artifact| self.find_source_record(&artifact.data_source_id))
+                        .filter(|source| valid_selection_parts(id, source))
+                        .map(|source| (id, source))
+                })
+            })
+            .flatten();
+        match (live_artifact, saved.selected_artifact.as_ref()) {
+            (None, None) => true,
+            (Some((id, source)), Some(sel)) => {
+                id == sel.id
+                    && source.id == sel.source.id
+                    && source.created_at == sel.source.created_at
+                    && source.updated_at == sel.source.updated_at
+            }
+            _ => false,
+        }
+    }
+
+    fn capture_preferences(&self, case_id: &str) -> Preferences {
+        // Preferences never persist pagination history. Borrow the live fields
+        // instead of cloning every cursor in both histories on each repaint.
+        let view = self;
+        let mut saved = Preferences::new(case_id.to_owned());
+        saved.options = self.options.clone();
+        saved.tab = self.preference_tab_name().into();
+        saved.inspector_tab = self.preference_inspector_tab_name().into();
         saved.search_text = case_preferences::bounded_text(&view.search_text);
         saved.applied_search = case_preferences::bounded_text(&view.applied_search);
         saved.source_filter = view
@@ -3935,13 +4210,15 @@ impl Desktop {
             return true;
         };
         !self.sources_verified
-            || self.acknowledged_preferences.as_ref() == Some(&self.capture_preferences(case_id))
+            || self
+                .acknowledged_preferences
+                .as_ref()
+                .is_some_and(|saved| self.matches_preferences(case_id, saved))
     }
 
-    // True only if this frame's snapshot already matches the queued preferences.
-    fn save_active_preferences(&mut self, force: bool) -> bool {
+    fn save_active_preferences(&mut self, force: bool) -> PreferenceSaveStatus {
         let Some(case_id) = self.active_case.as_deref() else {
-            return false;
+            return PreferenceSaveStatus::Skipped;
         };
         if self.deletion_pending.is_some()
             || !self.sources_verified
@@ -3956,15 +4233,22 @@ impl Desktop {
                 .iter()
                 .any(|removed| removed == case_id)
         {
-            return false;
+            return PreferenceSaveStatus::Skipped;
         }
-        let saved = self.capture_preferences(case_id);
-        if self.last_saved_preferences.as_ref() == Some(&saved) {
-            return true;
+        if self
+            .last_saved_preferences
+            .as_ref()
+            .is_some_and(|saved| self.matches_preferences(case_id, saved))
+        {
+            return PreferenceSaveStatus::Current;
+        }
+        if self.preference_sender.is_none() {
+            return PreferenceSaveStatus::Skipped;
         }
         if !force && self.last_preference_write.elapsed() < Duration::from_millis(750) {
-            return false;
+            return PreferenceSaveStatus::PendingWrite;
         }
+        let saved = self.capture_preferences(case_id);
         if let Some(sender) = &self.preference_sender {
             if sender
                 .try_send(PreferenceCommand::Save(saved.clone()))
@@ -3973,10 +4257,10 @@ impl Desktop {
                 self.saves_inflight = self.saves_inflight.saturating_add(1);
                 self.last_saved_preferences = Some(saved);
                 self.last_preference_write = Instant::now();
-                return true;
+                return PreferenceSaveStatus::Current;
             }
         }
-        false
+        PreferenceSaveStatus::PendingWrite
     }
 
     fn restore_preferences(&mut self, saved: Preferences) {
@@ -4125,6 +4409,7 @@ impl Desktop {
         self.selected_artifact = None;
         self.artifact_reveal.clear();
         self.content = None;
+        self.content_text = None;
         self.content_error = None;
         self.content_loading = false;
         self.content_offset = 0;
@@ -4453,9 +4738,16 @@ impl Desktop {
             self.sources_verified && self.deletion_pending.is_none() && !self.preferences_loading
         }) else {
             self.deleted_files_view.clear();
+            self.deleted_files_catalog.clear();
             return;
         };
-        let source_ids: Vec<_> = self
+        if self.deleted_files_view.scope()
+            == Some((case_id.as_str(), self.source_filter.as_deref()))
+            && same_source_catalog(&self.deleted_files_catalog, &self.sources, &case_id)
+        {
+            return;
+        }
+        let mut source_ids: Vec<_> = self
             .sources
             .iter()
             .filter(|source| source.case_id == case_id)
@@ -4467,6 +4759,12 @@ impl Desktop {
             &source_ids,
         ) {
             self.dispatch_deleted_files(request);
+        }
+        if self.deleted_files_view.scope().is_some() {
+            source_ids.sort_unstable();
+            self.deleted_files_catalog = source_ids;
+        } else {
+            self.deleted_files_catalog.clear();
         }
     }
 
@@ -4552,9 +4850,16 @@ impl Desktop {
             self.sources_verified && self.deletion_pending.is_none() && !self.preferences_loading
         }) else {
             self.web_artifact_tree_view.clear();
+            self.web_tree_catalog.clear();
             return;
         };
-        let source_ids: Vec<_> = self
+        if self.web_artifact_tree_view.scope()
+            == Some((case_id.as_str(), self.source_filter.as_deref()))
+            && same_source_catalog(&self.web_tree_catalog, &self.sources, &case_id)
+        {
+            return;
+        }
+        let mut source_ids: Vec<_> = self
             .sources
             .iter()
             .filter(|source| source.case_id == case_id)
@@ -4566,6 +4871,12 @@ impl Desktop {
             &source_ids,
         ) {
             self.dispatch_web_artifact_tree(request);
+        }
+        if self.web_artifact_tree_view.scope().is_some() {
+            source_ids.sort_unstable();
+            self.web_tree_catalog = source_ids;
+        } else {
+            self.web_tree_catalog.clear();
         }
     }
 
@@ -5540,7 +5851,12 @@ impl Desktop {
                     Err(error) => self.error = Some(error),
                 },
                 Event::Explorer { request, page } if request.sidebar => {
-                    if let Some(folder)=self.folders.get_mut(&(request.source_id.clone(),request.parent_id.clone())) {
+                    let lookup: (&str, Option<&str>) =
+                        (&request.source_id, request.parent_id.as_deref());
+                    if let Some(folder) = self
+                        .folders
+                        .get_mut(&lookup as &dyn directory_tree::FolderKeyRef)
+                    {
                         match page {
                             Ok(page)=>{folder.apply_page(&request,page);}
                             Err(err)=>{folder.apply_error(&request,err);}
@@ -5819,16 +6135,21 @@ impl Desktop {
                                 let lines = content.bytes.iter().filter(|&&b| b == b'\n').count();
                                 self.line_starts.push_back((offset + content.bytes.len() as u64, first + lines));
                                 if self.line_starts.len() > MAX_CONTENT_HISTORY + 2 { self.line_starts.pop_front(); }
+                                self.content_text = Some(ContentTextCache::from_bytes(&content.bytes));
+                            } else {
+                                self.content_text = None;
                             }
                             self.content = Some(content);
                             self.content_error = None;
                         }
                         Ok(_) => {
                             self.content = None;
+                            self.content_text = None;
                             self.content_error = Some("The native evidence reader returned an inconsistent byte range".into());
                         }
                         Err(error) => {
                             self.content = None;
+                            self.content_text = None;
                             self.content_error = Some(error);
                         }
                     }
@@ -6384,9 +6705,11 @@ impl Desktop {
                         }
                         if ui
                             .add_enabled(has_case, search)
-                            .on_hover_text(format!(
-                                "Search all indexed files and artifacts in this case ({shortcut})"
-                            ))
+                            .on_hover_ui(|ui| {
+                                ui.label(format!(
+                                    "Search all indexed files and artifacts in this case ({shortcut})"
+                                ));
+                            })
                             .clicked()
                         {
                             self.quick_open = true;
@@ -6714,18 +7037,26 @@ impl Desktop {
                 }
             });
             let text = RichText::new(label).color(if active { theme::ACCENT } else { theme::TEXT });
+            let mut count_buf = [0u8; 26];
+            let count_text = count
+                .map(|n| grouped_digits(n, &mut count_buf))
+                .unwrap_or("");
             let mut button = egui::Button::selectable(active, (icon, text))
                 .min_size(egui::vec2(ui.available_width(), 29.0))
                 .truncate()
                 .right_text(
-                    RichText::new(count.map(grouped_count).unwrap_or_default())
+                    RichText::new(count_text)
                         .small()
                         .color(theme::MUTED),
                 );
             if active {
                 button = button.fill(theme::SELECTED).stroke((1.0, theme::PRIMARY));
             }
-            ui.add(button).on_hover_text(label).clicked()
+            ui.add(button)
+                .on_hover_ui(|ui| {
+                    ui.label(label);
+                })
+                .clicked()
         }
 
         let section = |label: &str| {
@@ -6967,13 +7298,16 @@ impl Desktop {
                                                 && active
                                                 && self.browser_artifact_scope.is_none()
                                                 && leaf.kind == self.applied_artifact_type);
+                                        let mut count_buf = [0u8; 26];
                                         let button = egui::Button::selectable(selected, &leaf.name)
                                             .min_size(egui::vec2(ui.available_width(), 23.))
                                             .truncate()
-                                            .right_text(grouped_count(leaf.count));
+                                            .right_text(grouped_digits(leaf.count, &mut count_buf));
                                         let response = ui
                                             .add(button)
-                                            .on_hover_text(format!("{}\n{}", leaf.name, leaf.kind));
+                                            .on_hover_ui(|ui| {
+                                                ui.label(format!("{}\n{}", leaf.name, leaf.kind));
+                                            });
                                         if accounts {
                                             if response.clicked() {
                                                 destination = Some(Accounts);
@@ -7224,18 +7558,30 @@ impl Desktop {
                         ui.selectable_value(&mut self.case_status, "open".into(), "Open");
                         ui.selectable_value(&mut self.case_status, "closed".into(), "Closed");
                     });
-                    let needle = self.case_search.trim().to_lowercase();
+                    let query = self.case_search.trim();
+                    let needle_non_ascii =
+                        (!query.is_empty() && !query.is_ascii()).then(|| query.to_lowercase());
+                    let matches_case = |text: &str| -> bool {
+                        if query.is_empty() {
+                            true
+                        } else if let Some(lower) = &needle_non_ascii {
+                            text.to_lowercase().contains(lower)
+                        } else {
+                            text.as_bytes()
+                                .windows(query.len())
+                                .any(|w| w.eq_ignore_ascii_case(query.as_bytes()))
+                        }
+                    };
                     let mut no_matches = true;
-                    // Borrow one row at a time so a click still opens the case immediately.
-                    for index in 0..self.cases.len() {
-                        let case = &self.cases[index];
+                    let mut open_case_id: Option<String> = None;
+                    for case in &self.cases {
                         if self.case_status != "all" && case.status != self.case_status {
                             continue;
                         }
-                        if !needle.is_empty()
-                            && !case.name.to_lowercase().contains(&needle)
-                            && !case.number.to_lowercase().contains(&needle)
-                            && !case.examiner.to_lowercase().contains(&needle)
+                        if !query.is_empty()
+                            && !matches_case(&case.name)
+                            && !matches_case(&case.number)
+                            && !matches_case(&case.examiner)
                         {
                             continue;
                         }
@@ -7252,8 +7598,11 @@ impl Desktop {
                             .on_hover_text(label)
                             .clicked()
                         {
-                            self.open_case(case.id.clone());
+                            open_case_id = Some(case.id.clone());
                         }
+                    }
+                    if let Some(id) = open_case_id {
+                        self.open_case(id);
                     }
                     if let Some(record) = self
                         .active_case
@@ -7315,15 +7664,18 @@ impl Desktop {
                             let display = if name.trim().is_empty() { path } else { name };
                             let info = if kind == "disk-image" { "Disk image" } else if kind == "memory-dump" { "Memory dump" } else { "Directory" };
                             let color = match status.as_str() { "ready" => Color32::from_rgb(114,189,145), "failed" => ui.visuals().error_fg_color, _ => ui.visuals().warn_fg_color };
-                            let counts = format!("{} · {}", count_label(file_count, "indexed entry"), count_label(artifact_count, "artifact"));
                             let key = ui.make_persistent_id(("source-details", &case, &id));
                             let state = egui::collapsing_header::CollapsingState::load_with_default_open(ui.ctx(), key, false);
                             let header = state.show_header(ui, |ui| {
-                                let text = RichText::new(display.replace(['\n','\r'], " ")).color(if selected { theme::ACCENT } else { theme::TEXT });
+                                let display_line = artifact_display::single_line_cow(display);
+                                let text = RichText::new(display_line.as_ref()).color(if selected { theme::ACCENT } else { theme::TEXT });
                                 let button = egui::Button::selectable(selected, (group_icons::icon("Source", selected), text))
                                     .right_text("   ")
                                     .min_size(egui::vec2(ui.available_width(),29.)).truncate();
-                                let response = ui.add(button).on_hover_text(format!("{display}\n{info} · {status}\n{counts}\n{path}"));
+                                let response = ui.add(button).on_hover_ui(|ui| {
+                                    let counts = format!("{} · {}", count_label(file_count, "indexed entry"), count_label(artifact_count, "artifact"));
+                                    ui.label(format!("{display}\n{info} · {status}\n{counts}\n{path}"));
+                                });
                                 ui.painter().circle_filled(response.rect.right_center() - egui::vec2(11., 0.), 3., color);
                                 if response.clicked() {
                                     self.select_scope(Some(id.clone()));
@@ -7333,6 +7685,7 @@ impl Desktop {
                             ui.spacing_mut().item_spacing.y = 4.;
                             ui.label(RichText::new(display).color(theme::TEXT));
                             ui.label(RichText::new(format!("{info} · {status}")).size(11.).color(color));
+                            let counts = format!("{} · {}", count_label(file_count, "indexed entry"), count_label(artifact_count, "artifact"));
                             ui.label(RichText::new(counts).size(11.).color(theme::SECONDARY));
                             if let Some(message) = error.as_deref().filter(|e| !e.is_empty()) {
                                 ui.add(egui::Label::new(RichText::new(message).color(ui.visuals().error_fg_color)).truncate()).on_hover_text(message);
@@ -7529,6 +7882,7 @@ impl Desktop {
         self.content_requested_length = length;
         self.content_loading = true;
         self.content = None;
+        self.content_text = None;
         self.content_error = None;
         if self.dispatch(Command::ReadRange {
             case_id,
@@ -7602,22 +7956,27 @@ impl Desktop {
         }
     }
 
-    fn preview_ui(&mut self, ui: &mut egui::Ui, file: &FileRecord) {
+    fn preview_ui(&mut self, ui: &mut egui::Ui) {
         if self.inspector_tab == InspectorTab::Preview
             && let Some(artifact) = self.direct_artifact()
             && artifact.artifact_type == "network.wifi"
-            && file.name.eq_ignore_ascii_case("WifiConfigStore.xml")
+            && self
+                .inspector_file()
+                .is_some_and(|file| file.name.eq_ignore_ascii_case("WifiConfigStore.xml"))
         {
             if self.document.is_none() && !self.content_loading {
-                let cmd = Command::Wifi(
-                    Box::new(file.clone()),
-                    self.max_content_bytes.unwrap_or(0),
-                    self.content_request_id,
-                    wifi_preview::Target::from_row(artifact),
-                );
-                self.content_loading = self.dispatch(cmd);
-                if !self.content_loading {
-                    self.document = Some(Err("Preview reader unavailable".into()));
+                let target = wifi_preview::Target::from_row(artifact);
+                if let Some(file) = self.inspector_file().cloned() {
+                    let cmd = Command::Wifi(
+                        Box::new(file),
+                        self.max_content_bytes.unwrap_or(0),
+                        self.content_request_id,
+                        target,
+                    );
+                    self.content_loading = self.dispatch(cmd);
+                    if !self.content_loading {
+                        self.document = Some(Err("Preview reader unavailable".into()));
+                    }
                 }
             }
             match &self.document {
@@ -7632,10 +7991,12 @@ impl Desktop {
             return;
         }
         if self.inspector_tab == InspectorTab::Preview
-            && let Some(artifact) = self.direct_artifact()
-            && let Some(offset) = autorun_preview::offset(artifact)
+            && let Some(offset) = self.direct_artifact().and_then(autorun_preview::offset)
         {
-            if let Some(content) = &self.content {
+            if let Some(content) = &self.content
+                && let Some(artifact) = self.direct_artifact()
+                && let Some(file) = self.inspector_file()
+            {
                 autorun_preview::show(ui, artifact, file, content);
             } else if let Some(error) = &self.content_error {
                 ui.weak(error);
@@ -7647,41 +8008,65 @@ impl Desktop {
             }
             return;
         }
+        let Some(file) = self.inspector_file() else {
+            return;
+        };
         let media = application_dispatch::media_format(&file.mime_type, &file.name).is_some();
         if media && self.inspector_tab != InspectorTab::Application {
             ui.label("Open Application for local audio or video playback.");
             return;
         }
-        if self.inspector_tab == InspectorTab::Preview && file.kind == "file" {
-            if structured::supports(&file.name, &file.mime_type) {
+        let is_regular = file.kind == "file";
+        let is_structured = is_regular && structured::supports(&file.name, &file.mime_type);
+        let doc_format = is_regular
+            .then(|| document::format(&file.name, &file.mime_type))
+            .flatten();
+        let is_empty = file.size == Some(0);
+        let preflight = preview_preflight_for_file(
+            &file.kind,
+            file.size,
+            &file.mime_type,
+            &file.name,
+            self.max_content_bytes,
+        );
+        if self.inspector_tab == InspectorTab::Preview && is_regular {
+            if is_structured {
                 if self.document.is_none() && !self.content_loading {
-                    self.content_request_id = self.content_request_id.wrapping_add(1);
-                    self.content_loading = self.dispatch(Command::Structured(
-                        Box::new(file.clone()),
-                        self.max_content_bytes.unwrap_or(0),
-                        self.content_request_id,
-                    ));
-                    if !self.content_loading {
-                        self.document = Some(Err("Case worker unavailable".into()));
-                    }
-                }
-                ui.push_id(&file.id, |ui| match &self.document {
-                    Some(Ok(doc)) => doc.show(ui),
-                    Some(Err(e)) => {
-                        ui.weak(e);
-                        if ui.button("Open Hex").clicked() {
-                            self.inspector_tab = InspectorTab::Hex;
-                            self.invalidate_content();
+                    if let Some(file) = self.inspector_file().cloned() {
+                        self.content_request_id = self.content_request_id.wrapping_add(1);
+                        self.content_loading = self.dispatch(Command::Structured(
+                            Box::new(file),
+                            self.max_content_bytes.unwrap_or(0),
+                            self.content_request_id,
+                        ));
+                        if !self.content_loading {
+                            self.document = Some(Err("Case worker unavailable".into()));
                         }
                     }
-                    None => {
-                        ui.spinner();
-                    }
-                });
+                }
+                let mut open_hex = false;
+                if let Some(file_id) = self.inspector_file_id() {
+                    ui.push_id(file_id, |ui| match &self.document {
+                        Some(Ok(doc)) => doc.show(ui),
+                        Some(Err(e)) => {
+                            ui.weak(e);
+                            if ui.button("Open Hex").clicked() {
+                                open_hex = true;
+                            }
+                        }
+                        None => {
+                            ui.spinner();
+                        }
+                    });
+                }
+                if open_hex {
+                    self.inspector_tab = InspectorTab::Hex;
+                    self.invalidate_content();
+                }
                 return;
             }
-            if let Some(kind) = document::format(&file.name, &file.mime_type) {
-                if file.size == Some(0) {
+            if let Some(kind) = doc_format {
+                if is_empty {
                     ui.weak("Empty file");
                     return;
                 }
@@ -7695,39 +8080,53 @@ impl Desktop {
                     }
                     return;
                 }
-                if let Some(content) = &self.content {
-                    let partial =
-                        content.offset != 0 || content.bytes.len() as u64 != content.total;
-                    if partial || (kind == document::Format::Code && content.bytes.len() > 4096) {
+                if let Some((partial, bytes_len)) = self.content.as_ref().map(|content| {
+                    (
+                        content.offset != 0 || content.bytes.len() as u64 != content.total,
+                        content.bytes.len(),
+                    )
+                }) {
+                    if partial || (kind == document::Format::Code && bytes_len > 4096) {
                         ui.weak("Partial preview · use Text to browse the full file");
                     }
                     if kind == document::Format::Code || (partial && kind != document::Format::Html)
                     {
-                        let text = source_preview_prefix(&content.bytes);
-                        document::source(ui, &file.name, &file.mime_type, &text);
+                        if let Some(content) = &self.content
+                            && let Some(file) = self.inspector_file()
+                        {
+                            let text = source_preview_prefix(&content.bytes);
+                            document::source(ui, &file.name, &file.mime_type, &text);
+                        }
                     } else {
                         if self.document.is_none() && !self.content_loading {
-                            self.content_loading = self.dispatch(Command::ParseDocument(
-                                file.id.clone(),
-                                self.content_request_id,
-                                kind,
-                                String::from_utf8_lossy(&content.bytes).into_owned(),
-                            ));
-                            if !self.content_loading {
-                                self.document = Some(Err("Preview reader unavailable".into()));
+                            if let Some(file_id) = self.inspector_file_id().map(str::to_owned)
+                                && let Some(content) = &self.content
+                            {
+                                let text = String::from_utf8_lossy(&content.bytes).into_owned();
+                                self.content_loading = self.dispatch(Command::ParseDocument(
+                                    file_id,
+                                    self.content_request_id,
+                                    kind,
+                                    text,
+                                ));
+                                if !self.content_loading {
+                                    self.document = Some(Err("Preview reader unavailable".into()));
+                                }
                             }
                         }
-                        ui.push_id(&file.id, |ui| match &self.document {
-                            Some(Ok(doc)) => doc.show(ui),
-                            Some(Err(err)) => {
-                                ui.weak(format!(
-                                    "Cannot render document: {err} · open Text to inspect source"
-                                ));
-                            }
-                            None => {
-                                ui.spinner();
-                            }
-                        });
+                        if let Some(file_id) = self.inspector_file_id() {
+                            ui.push_id(file_id, |ui| match &self.document {
+                                Some(Ok(doc)) => doc.show(ui),
+                                Some(Err(err)) => {
+                                    ui.weak(format!(
+                                        "Cannot render document: {err} · open Text to inspect source"
+                                    ));
+                                }
+                                None => {
+                                    ui.spinner();
+                                }
+                            });
+                        }
                     }
                 } else {
                     ui.spinner();
@@ -7745,13 +8144,6 @@ impl Desktop {
         } else {
             ui.label("Read-only preview · local evidence only");
         }
-        let preflight = preview_preflight_for_file(
-            &file.kind,
-            file.size,
-            &file.mime_type,
-            &file.name,
-            self.max_content_bytes,
-        );
         if self.inspector_tab == InspectorTab::Preview
             && preflight.is_ok()
             && self.preview_request.is_none()
@@ -7759,12 +8151,17 @@ impl Desktop {
             && self.preview_error.is_none()
             && self.preview_texture.is_none()
             && self.preview_html.is_none()
+            && let Some(file) = self.inspector_file().cloned()
         {
-            self.request_preview(file);
+            self.request_preview(&file);
         }
-        if let Some(texture) = &self.preview_texture {
-            if self.preview_image_controls.show(ui, texture) {
-                self.request_preview(file);
+        let reload_image = self
+            .preview_texture
+            .as_ref()
+            .map(|texture| self.preview_image_controls.show(ui, texture));
+        if let Some(reload) = reload_image {
+            if reload && let Some(file) = self.inspector_file().cloned() {
+                self.request_preview(&file);
             }
             return;
         }
@@ -7784,8 +8181,9 @@ impl Desktop {
                 egui::Button::new(label),
             )
             .clicked()
+            && let Some(file) = self.inspector_file().cloned()
         {
-            self.request_preview(file);
+            self.request_preview(&file);
         }
         if let Err(reason) = preflight {
             ui.label(reason);
@@ -8002,7 +8400,9 @@ impl Desktop {
             .unwrap_or(source_id);
         let label = format!("{source}  ·  {item}").replace(['\n', '\r'], " ");
         ui.add(egui::Label::new(RichText::new(label).color(theme::ACCENT)).truncate())
-            .on_hover_text(format!("{source} · {source_id}\n{item}"));
+            .on_hover_ui(|ui| {
+                ui.label(format!("{source} · {source_id}\n{item}"));
+            });
     }
 
     fn navigate_byte_page(&mut self, offset: u64, target: u64) {
@@ -8184,32 +8584,42 @@ impl Desktop {
             selection,
         ));
         let hex = files && self.effective_inspector() == InspectorTab::Hex;
-        let image =
-            files && self.inspector_tab == InspectorTab::Preview && self.preview_texture.is_some();
+        let own_scroll = files
+            && self.inspector_tab == InspectorTab::Preview
+            && (self.preview_texture.is_some()
+                || matches!(self.document.as_ref(), Some(Ok(doc)) if doc.manages_scroll()));
         let body = |ui: &mut egui::Ui| {
             if files {
-                let file = self.inspector_file().cloned();
-                if let Some(file) = file {
-                    if matches!(file.allocation.as_str(), "deleted" | "unallocated") {
-                        ui.weak("Recovered bytes may be incomplete or overwritten.");
+                if self.inspector_file().is_none() {
+                    ui.label("Select a file to inspect its indexed metadata.");
+                    return;
+                }
+                if self
+                    .inspector_file()
+                    .is_some_and(|file| matches!(file.allocation.as_str(), "deleted" | "unallocated"))
+                {
+                    ui.weak("Recovered bytes may be incomplete or overwritten.");
+                }
+                if self.inspector_tab == InspectorTab::Parsed {
+                    let mut reveal = std::mem::take(&mut self.artifact_reveal);
+                    let mut reveal_request = None;
+                    if let Some(row) = self.direct_artifact() {
+                        ui.strong(artifact_display::human(&row.artifact_type));
+                        artifact_display::source_line(ui, row, false);
+                        reveal_request = artifact_display::details(ui, row, &mut reveal);
                     }
-                    if self.inspector_tab == InspectorTab::Parsed {
-                        let mut reveal = std::mem::take(&mut self.artifact_reveal);
-                        let mut reveal_request = None;
-                        if let Some(row) = self.direct_artifact() {
-                            ui.strong(artifact_display::human(&row.artifact_type));
-                            artifact_display::source_line(ui, row, false);
-                            reveal_request = artifact_display::details(ui, row, &mut reveal);
-                        }
-                        self.artifact_reveal = reveal;
-                        self.dispatch_artifact_reveal(reveal_request);
-                    } else if self.inspector_tab == InspectorTab::Metadata {
+                    self.artifact_reveal = reveal;
+                    self.dispatch_artifact_reveal(reveal_request);
+                } else if self.inspector_tab == InspectorTab::Metadata {
+                    let mut open_registry = false;
+                    let mut add_gallery: Option<bool> = None;
+                    let mut open_history = false;
+                    if let Some(file) = self.inspector_file() {
                         self.inspector_origin(
                             ui,
                             &file.data_source_id,
                             display_file_name(&file.name),
                         );
-                        let mut open_registry = false;
                         ui.horizontal_wrapped(|ui| {
                             if file.kind == "file"
                                 && matches!(file.allocation.as_str(), "allocated" | "derived")
@@ -8223,137 +8633,174 @@ impl Desktop {
                                 let ocr = file.mime_type.starts_with("image/")
                                     && ui.button("Add to gallery with OCR").clicked();
                                 if plain || ocr {
-                                    show_tool(ui);
-                                    if let Some(request) = self.gallery.add(file.clone(), ocr)
-                                        && !self.dispatch(Command::Gallery(request.clone()))
-                                    {
-                                        self.gallery
-                                            .receive(request, Err("Worker unavailable".into()));
-                                    }
+                                    add_gallery = Some(ocr);
                                 }
                             }
                             if ui.button("View file history & evidence graph").clicked() {
-                                show_tool(ui);
-                                self.open_history(file.clone());
+                                open_history = true;
                             }
                         });
-                        if open_registry {
-                            self.open_registry_file(&file);
-                            return;
-                        }
-                        if inline
-                            && let Some(row) = self
-                                .artifacts
-                                .iter()
-                                .find(|row| Some(&row.id) == self.selected_artifact.as_ref())
+                    }
+                    if let Some(ocr) = add_gallery
+                        && let Some(file) = self.inspector_file().cloned()
+                    {
+                        show_tool(ui);
+                        if let Some(request) = self.gallery.add(file, ocr)
+                            && !self.dispatch(Command::Gallery(request.clone()))
                         {
-                            ui.separator();
-                            ui.strong(format!(
-                                "Artifact metadata · {}",
-                                artifact_display::human(&row.artifact_type)
-                            ));
-                            let request =
-                                artifact_display::details(ui, row, &mut self.artifact_reveal);
-                            self.dispatch_artifact_reveal(request);
-                            ui.separator();
+                            self.gallery
+                                .receive(request, Err("Worker unavailable".into()));
                         }
-                        if file.kind == "file"
-                            && self.active_case.as_ref() == Some(&file.case_id)
-                            && let Some(request) = self.lab.ui(ui, &file)
-                            && !self.dispatch(Command::Lab(request))
-                        {
-                            self.lab.clear();
-                        }
-                        let reported = |value: Option<&str>| {
+                    }
+                    if open_history
+                        && let Some(file) = self.inspector_file().cloned()
+                    {
+                        show_tool(ui);
+                        self.open_history(file);
+                    }
+                    if open_registry
+                        && let Some(file) = self.inspector_file().cloned()
+                    {
+                        self.open_registry_file(&file);
+                        return;
+                    }
+                    if inline
+                        && let Some(row) = self
+                            .artifacts
+                            .iter()
+                            .find(|row| Some(&row.id) == self.selected_artifact.as_ref())
+                    {
+                        ui.separator();
+                        ui.strong(format!(
+                            "Artifact metadata · {}",
+                            artifact_display::human(&row.artifact_type)
+                        ));
+                        let request =
+                            artifact_display::details(ui, row, &mut self.artifact_reveal);
+                        self.dispatch_artifact_reveal(request);
+                        ui.separator();
+                    }
+                    let mut lab = std::mem::take(&mut self.lab);
+                    let lab_request = self.inspector_file().and_then(|file| {
+                        (file.kind == "file" && self.active_case.as_ref() == Some(&file.case_id))
+                            .then(|| lab.ui(ui, file))
+                            .flatten()
+                    });
+                    self.lab = lab;
+                    if let Some(request) = lab_request
+                        && !self.dispatch(Command::Lab(request))
+                    {
+                        self.lab.clear();
+                    }
+                    let Some(file) = self.inspector_file() else {
+                        return;
+                    };
+                    fn reported(value: Option<&str>) -> std::borrow::Cow<'_, str> {
+                        std::borrow::Cow::Borrowed(
                             value
                                 .filter(|value| !value.is_empty())
-                                .unwrap_or("Not reported")
-                                .to_owned()
-                        };
-                        let source = self
-                            .sources
-                            .iter()
-                            .find(|source| source.id == file.data_source_id);
-                        ui.separator();
-                        ui.weak("Indexed metadata · read-only").on_hover_text("Source geometry, file-system addresses, extents, alternate streams, slack, and istat are not available in this record.");
-                        egui::Grid::new(("file-inspector", &file.id))
-                            .num_columns(2)
-                            .max_col_width((ui.available_width() - 160.).max(85.))
-                            .spacing([16.0, 5.0])
-                            .show(ui, |ui| {
-                                for (label, value) in [
-                                    ("Name", file.name.clone()),
-                                    ("Indexed path", artifact_display::path(&file.path)),
-                                    ("Kind", file.kind.clone()),
-                                    ("Extension", reported(Some(&file.extension))),
-                                    (
-                                        "Size",
-                                        file.size
-                                            .map(|size| count_label(size, "byte"))
-                                            .unwrap_or_else(|| "Not reported".into()),
-                                    ),
-                                    ("Allocation", file.allocation.clone()),
-                                    ("Owner", reported(file.owner.as_deref())),
-                                    ("Permissions", reported(file.permissions.as_deref())),
-                                    ("Effective MIME", reported(Some(&file.mime_type))),
-                                    (
-                                        "Acquisition MIME",
-                                        reported(Some(&file.acquisition_mime_type)),
-                                    ),
-                                    (
-                                        "Detected MIME",
-                                        reported(file.detected_mime_type.as_deref()),
-                                    ),
-                                    ("SHA-256", reported(file.hash.as_deref())),
-                                    ("Created", reported(file.created_at.as_deref())),
-                                    ("Modified", reported(file.modified_at.as_deref())),
-                                    ("Accessed", reported(file.accessed_at.as_deref())),
-                                    ("Artifact count", grouped_count(file.artifact_count)),
-                                    (
-                                        "Source",
-                                        source
-                                            .map(|source| source.name.clone())
-                                            .unwrap_or_else(|| file.data_source_id.clone()),
-                                    ),
-                                    ("Source ID", file.data_source_id.clone()),
-                                    ("Parent ID", reported(file.parent_id.as_deref())),
-                                    ("File ID", file.id.clone()),
-                                    (
-                                        "Tags",
-                                        if file.tags.is_empty() {
-                                            "None indexed".into()
-                                        } else {
-                                            file.tags.join(", ")
-                                        },
-                                    ),
-                                ] {
-                                    ui.strong(label);
-                                    ui.label(value);
-                                    ui.end_row();
-                                }
-                            });
-                        egui::CollapsingHeader::new("Detection and provenance").show(ui, |ui| {
-                                    ui.label(format!("Detected MIME confidence: {}", file.detected_mime_confidence.map(|n| n.to_string()).unwrap_or_else(|| "Not reported".into())));
-                                    ui.label(format!("Detector: {} · version: {}", reported(file.detected_mime_parser.as_deref()), reported(file.detected_mime_version.as_deref())));
-                                    ui.label(format!("Case: {} · source: {} · file: {}", self.active_case.as_deref().unwrap_or("Not reported"), file.data_source_id, file.id));
-                                    ui.label("Only values present in the indexed record are shown. Original evidence paths and unindexed geometry are not inferred.");
-                                });
-                        if let Some(preview) = &file.preview_text {
-                            ui.separator();
-                            ui.label("Indexed text preview (not a complete content read)");
-                            ui.label(preview);
-                        }
-                    } else if self.inspector_tab == InspectorTab::Artifacts {
-                        let associated = linked_artifacts_on_page(&self.artifacts, &file.id)
-                            .map(|artifact| {
+                                .unwrap_or("Not reported"),
+                        )
+                    }
+                    let source = self
+                        .sources
+                        .iter()
+                        .find(|source| source.id == file.data_source_id);
+                    ui.separator();
+                    ui.weak("Indexed metadata · read-only").on_hover_text("Source geometry, file-system addresses, extents, alternate streams, slack, and istat are not available in this record.");
+                    let mut count_buf = [0u8; 26];
+                    let artifact_count_text = grouped_digits(file.artifact_count, &mut count_buf);
+                    egui::Grid::new(("file-inspector", &file.id))
+                        .num_columns(2)
+                        .max_col_width((ui.available_width() - 160.).max(85.))
+                        .spacing([16.0, 5.0])
+                        .show(ui, |ui| {
+                            use std::borrow::Cow;
+                            for (label, value) in [
+                                ("Name", Cow::Borrowed(file.name.as_str())),
+                                ("Indexed path", artifact_display::path_cow(&file.path)),
+                                ("Kind", Cow::Borrowed(file.kind.as_str())),
+                                ("Extension", reported(Some(&file.extension))),
                                 (
-                                    artifact.id.clone(),
-                                    artifact.artifact_type.clone(),
-                                    artifact_display::table_title(artifact).to_owned(),
-                                    linked_artifact_source_label(artifact).to_owned(),
-                                )
-                            })
-                            .collect::<Vec<_>>();
+                                    "Size",
+                                    file.size
+                                        .map(|size| Cow::Owned(count_label(size, "byte")))
+                                        .unwrap_or(Cow::Borrowed("Not reported")),
+                                ),
+                                ("Allocation", Cow::Borrowed(file.allocation.as_str())),
+                                ("Owner", reported(file.owner.as_deref())),
+                                ("Permissions", reported(file.permissions.as_deref())),
+                                ("Effective MIME", reported(Some(&file.mime_type))),
+                                (
+                                    "Acquisition MIME",
+                                    reported(Some(&file.acquisition_mime_type)),
+                                ),
+                                (
+                                    "Detected MIME",
+                                    reported(file.detected_mime_type.as_deref()),
+                                ),
+                                ("SHA-256", reported(file.hash.as_deref())),
+                                ("Created", reported(file.created_at.as_deref())),
+                                ("Modified", reported(file.modified_at.as_deref())),
+                                ("Accessed", reported(file.accessed_at.as_deref())),
+                                ("Artifact count", Cow::Borrowed(artifact_count_text)),
+                                (
+                                    "Source",
+                                    Cow::Borrowed(
+                                        source
+                                            .map(|source| source.name.as_str())
+                                            .unwrap_or(file.data_source_id.as_str()),
+                                    ),
+                                ),
+                                ("Source ID", Cow::Borrowed(file.data_source_id.as_str())),
+                                ("Parent ID", reported(file.parent_id.as_deref())),
+                                ("File ID", Cow::Borrowed(file.id.as_str())),
+                                (
+                                    "Tags",
+                                    if file.tags.is_empty() {
+                                        Cow::Borrowed("None indexed")
+                                    } else {
+                                        Cow::Owned(file.tags.join(", "))
+                                    },
+                                ),
+                            ] {
+                                ui.strong(label);
+                                ui.label(value.as_ref());
+                                ui.end_row();
+                            }
+                        });
+                    egui::CollapsingHeader::new("Detection and provenance").show(ui, |ui| {
+                        ui.label(format!(
+                            "Detected MIME confidence: {}",
+                            file.detected_mime_confidence
+                                .map(|n| n.to_string())
+                                .unwrap_or_else(|| "Not reported".into())
+                        ));
+                        ui.label(format!(
+                            "Detector: {} · version: {}",
+                            reported(file.detected_mime_parser.as_deref()),
+                            reported(file.detected_mime_version.as_deref())
+                        ));
+                        ui.label(format!(
+                            "Case: {} · source: {} · file: {}",
+                            self.active_case.as_deref().unwrap_or("Not reported"),
+                            file.data_source_id,
+                            file.id
+                        ));
+                        ui.label("Only values present in the indexed record are shown. Original evidence paths and unindexed geometry are not inferred.");
+                    });
+                    if let Some(preview) = &file.preview_text {
+                        ui.separator();
+                        ui.label("Indexed text preview (not a complete content read)");
+                        ui.label(preview);
+                    }
+                } else if self.inspector_tab == InspectorTab::Artifacts {
+                    let mut clicked_id = None;
+                    {
+                        let associated: Vec<&ArtifactRecord> = self
+                            .inspector_file()
+                            .map(|file| linked_artifacts_on_page(&self.artifacts, &file.id).collect())
+                            .unwrap_or_default();
                         ui.label(format!(
                             "Linked artifacts on this loaded artifact page: {}",
                             associated.len()
@@ -8362,257 +8809,356 @@ impl Desktop {
                         if associated.is_empty() {
                             ui.label("No linked artifacts on this page.");
                         }
-                        for (id, kind, title, source) in associated {
-                            if ui.button(format!("{kind} · {title} · {source}")).clicked() {
-                                self.invalidate_hex_search();
-                                self.invalidate_content();
-                                self.selected_artifact = Some(id);
-                                self.selected_file = None;
-                                self.tab = ResultsTab::Artifacts;
-                                break;
-                            }
-                        }
-                    } else if !hex
-                        && matches!(
-                            self.inspector_tab,
-                            InspectorTab::Preview | InspectorTab::Application
-                        )
-                    {
-                        self.preview_ui(ui, &file);
-                    } else if file.kind != "file" {
-                        ui.label("Byte content is available only for indexed regular files.");
-                    } else if self.inspector_tab == InspectorTab::Strings {
-                        if let Some(case_id) = self.active_case.clone()
-                            && let Some(request) =
-                                self.strings_view.select_file(case_id, file.id.clone())
-                        {
-                            self.dispatch_strings(request);
-                        }
-                        let outcome = self.strings_view.ui(ui);
-                        if let Some(request) = outcome.request {
-                            self.dispatch_strings(request);
-                        }
-                        if let Some(csv) = outcome.export_csv {
-                            ui.ctx().copy_text(csv);
-                            self.notice = Some("Copied CSV for this strings page to the clipboard; this is not a whole-file export.".into());
-                        }
-                    } else {
-                        let read_window = bounded_inspector_window(
-                            self.effective_inspector(),
-                            self.max_content_bytes,
-                        );
-                        if file.size == Some(0) {
-                            ui.weak("Empty file");
-                            return;
-                        }
-                        if self.content.is_none()
-                            && !self.content_loading
-                            && self.content_error.is_none()
-                        {
-                            self.request_content(0);
-                        }
-                        let total = self
-                            .content
-                            .as_ref()
-                            .map(|content| content.total)
-                            .or(file.size)
-                            .unwrap_or(0);
-                        let previous = (self.content_offset > 0).then(|| {
-                            self.content_history.back().copied().unwrap_or_else(|| {
-                                self.content_offset.saturating_sub(read_window.unwrap_or(1))
-                            })
-                        });
-                        let next = self.content.as_ref().and_then(|content| {
-                            next_content_offset(content.offset, content.bytes.len(), content.total)
-                        });
-                        let mut controls = |ui: &mut egui::Ui| {
-                            ui.horizontal_wrapped(|ui| {
-                                ui.label("Byte offset");
-                                let jump = ui.add(
-                                    egui::TextEdit::singleline(&mut self.byte_jump)
-                                        .desired_width(122.)
-                                        .hint_text("1024 or 0x400"),
-                                );
-                                if ui.button("Go").clicked()
-                                    || (jump.lost_focus()
-                                        && ui.input(|i| i.key_pressed(egui::Key::Enter)))
-                                {
-                                    let s = self.byte_jump.trim();
-                                    let parsed = s
-                                        .strip_prefix("0x")
-                                        .or_else(|| s.strip_prefix("0X"))
-                                        .map_or_else(
-                                            || s.parse::<u64>(),
-                                            |v| u64::from_str_radix(v, 16),
-                                        );
-                                    match parsed {
-                                        Ok(target) if target < total => {
-                                            self.content_history.clear();
-                                            if self.request_content(target) && hex {
-                                                self.hex_scroll_target = Some(target);
-                                            }
-                                        }
-                                        _ => {
-                                            self.content_error = Some(format!(
-                                                "Enter a byte offset from 0 to {}",
-                                                total.saturating_sub(1)
-                                            ))
-                                        }
-                                    }
-                                }
-                                if self.content_error.is_some() && ui.button("Retry").clicked() {
-                                    self.request_content(self.content_offset);
-                                }
-                                if ui
-                                    .add_enabled(
-                                        !self.content_loading
-                                            && read_window.is_some()
-                                            && previous.is_some(),
-                                        egui::Button::new("Previous page"),
-                                    )
-                                    .clicked()
-                                    && let Some(previous_offset) = previous
-                                {
-                                    self.navigate_byte_page(previous_offset, previous_offset);
-                                }
-                                if ui
-                                    .add_enabled(
-                                        !self.content_loading
-                                            && read_window.is_some()
-                                            && next.is_some(),
-                                        egui::Button::new("Next page"),
-                                    )
-                                    .clicked()
-                                    && let Some(next_offset) = next
-                                {
-                                    self.navigate_byte_page(next_offset, next_offset);
-                                }
-                                ui.label(format!(
-                                    "offset {} / {} bytes",
-                                    self.content_offset, total
-                                ));
-                            });
-                            if hex {
-                                let field_width = ui.available_width().clamp(0., 210.);
-                                ui.horizontal_wrapped(|ui| {
-                                        ui.label("Find bytes");
-                                        let response = ui.add(egui::TextEdit::singleline(&mut self.hex_search_value)
-                                            .desired_width(field_width).hint_text("hex: 4d 5a or text: MZ"));
-                                        let submit = (response.lost_focus() && ui.input(|input| input.key_pressed(egui::Key::Enter)))
-                                            || ui.add_enabled(!self.hex_search_loading, egui::Button::new("Find next")).on_hover_text("Search up to 16 MiB from the current offset or previous match").clicked();
-                                        if submit && !self.hex_search_loading {
-                                            self.find_hex_next(&file);
-                                        }
-                                        if self.hex_search_loading && ui.button("Cancel search").clicked() {
-                                            self.invalidate_hex_search();
-                                            self.hex_search_status = Some("Byte search cancelled; queued results will be ignored.".into());
-                                        }
-                                    });
-                                if self.hex_search_loading {
-                                    ui.spinner();
-                                }
-                                if let Some(status) = &self.hex_search_status {
-                                    ui.label(status);
-                                }
-                                ui.separator();
-                            }
-                            if self.content_loading {
-                                ui.spinner();
-                                ui.label("Reading bounded evidence range…");
-                            }
-                            if let Some(error) = &self.content_error {
-                                ui.colored_label(Color32::LIGHT_RED, error);
+                        let mut render_linked = |ui: &mut egui::Ui, artifact: &ArtifactRecord| {
+                            let title = artifact_display::table_title(artifact);
+                            if ui
+                                .button(format!(
+                                    "{} · {} · {}",
+                                    artifact.artifact_type,
+                                    title,
+                                    linked_artifact_source_label(artifact),
+                                ))
+                                .clicked()
+                            {
+                                clicked_id = Some(artifact.id.clone());
                             }
                         };
-                        if hex {
-                            let height = ui.available_height().max(0.);
-                            let reserve = 3.
-                                * (ui.text_style_height(&egui::TextStyle::Monospace)
-                                    + ui.spacing().item_spacing.y);
+                        if associated.len() > 32 {
+                            let row_height = ui.spacing().interact_size.y;
                             egui::ScrollArea::vertical()
-                                .id_salt("hex-controls")
-                                .min_scrolled_height(0.)
-                                .max_height((height - reserve).max(height * 0.45))
-                                .show(ui, controls);
+                                .id_salt("inspector-linked-artifacts")
+                                .auto_shrink([false, true])
+                                .show_rows(ui, row_height, associated.len(), |ui, range| {
+                                    for artifact in &associated[range] {
+                                        render_linked(ui, artifact);
+                                    }
+                                });
                         } else {
-                            controls(ui);
-                        }
-                        if let Some(content) = &self.content {
-                            if content.bytes.is_empty() {
-                                ui.label("Empty file");
-                            } else if hex {
-                                let rows = content.bytes.len().div_ceil(16);
-                                let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
-                                let stride = row_height + ui.spacing().item_spacing.y;
-                                if ui.available_height() < row_height {
-                                    return;
-                                }
-                                let page = egui::ScrollArea::horizontal().min_scrolled_width(0.)
-                                            .id_salt(("hex-columns", &file.id)).show(ui, |ui| {
-                                        if ui.available_height() >= stride + row_height {
-                                            ui.add(egui::Label::new(RichText::new("Offset            00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F  | ASCII").monospace().color(theme::SECONDARY)).extend());
-                                        }
-                                        let mut area = egui::ScrollArea::vertical()
-                                            .id_salt(("hex-rows", &file.id, content.offset))
-                                            .auto_shrink([false,false]).min_scrolled_height(0.).max_height(ui.available_height().max(0.));
-                                        if let Some(target) = self.hex_scroll_target.take()
-                                            && target >= content.offset
-                                            && target - content.offset < content.bytes.len() as u64
-                                        {
-                                            area = area.vertical_scroll_offset(((target - content.offset) / 16) as f32 * stride);
-                                        }
-                                        let scrolled=area.show_rows(ui, row_height, rows, |ui, visible| {
-                                            hex_selection::interact(ui, &mut self.hex_selection, &content.bytes, content.offset, visible.clone(), stride);
-                                            for row in visible {
-                                                let start = row * 16;
-                                                let end = (start + 16).min(content.bytes.len());
-                                                let Some(offset) = content.offset.checked_add(start as u64) else { continue; };
-                                                let chunk = &content.bytes[start..end];
-                                                let job=highlighted_hex_row(ui, chunk, offset, self.hex_search_match, self.hex_selection, start);
-                                                ui.add(egui::Label::new(job).extend().selectable(false));
-                                            }
-                                        });
-                                        if ui.rect_contains_pointer(scrolled.inner_rect) && !self.content_loading {
-                                            let dy=ui.input(|i|i.smooth_scroll_delta.y);
-                                            let y=scrolled.state.clamped_offset().y;
-                                            if dy < 0. && y + scrolled.inner_rect.height() >= scrolled.content_size.y - 1. {
-                                                return next.map(|offset| (offset, offset));
-                                            } else if dy > 0. && y <= 0. {
-                                                return previous.map(|offset| (offset, self.content_offset - 1));
-                                            }
-                                        }
-                                        None
-                                        }).inner;
-                                if let Some((offset, target)) = page {
-                                    ui.input_mut(|i| i.smooth_scroll_delta.y = 0.);
-                                    self.navigate_byte_page(offset, target);
-                                }
-                            } else {
-                                let text = String::from_utf8_lossy(&content.bytes);
-                                // Valid windows are borrowed; only replacements allocate.
-                                if matches!(text, std::borrow::Cow::Owned(_)) {
-                                    ui.label("This window contains non-UTF-8 bytes; replacements are shown. Use Hex for exact bytes.");
-                                }
-                                let line = self
-                                    .line_starts
-                                    .iter()
-                                    .rev()
-                                    .find(|p| p.0 == content.offset);
-                                if content.offset != 0 && line.is_none() {
-                                    ui.weak("Line numbers relative to this byte window");
-                                }
-                                document::source_at(
-                                    ui,
-                                    &file.name,
-                                    &file.mime_type,
-                                    &text,
-                                    line.map_or(1, |p| p.1),
-                                );
+                            for artifact in &associated {
+                                render_linked(ui, artifact);
                             }
                         }
                     }
+                    if let Some(id) = clicked_id {
+                        self.invalidate_hex_search();
+                        self.invalidate_content();
+                        self.selected_artifact = Some(id);
+                        self.selected_file = None;
+                        self.tab = ResultsTab::Artifacts;
+                    }
+                } else if !hex
+                    && matches!(
+                        self.inspector_tab,
+                        InspectorTab::Preview | InspectorTab::Application
+                    )
+                {
+                    self.preview_ui(ui);
+                } else if self
+                    .inspector_file()
+                    .is_some_and(|file| file.kind != "file")
+                {
+                    ui.label("Byte content is available only for indexed regular files.");
+                } else if self.inspector_tab == InspectorTab::Strings {
+                    let select_args = self.active_case.as_deref().and_then(|case_id| {
+                        let file_id = self.inspector_file_id()?;
+                        (self.strings_view.scope() != Some((case_id, file_id)))
+                            .then(|| (case_id.to_owned(), file_id.to_owned()))
+                    });
+                    if let Some((case_id, file_id)) = select_args
+                        && let Some(request) = self.strings_view.select_file(case_id, file_id)
+                    {
+                        self.dispatch_strings(request);
+                    }
+                    let outcome = self.strings_view.ui(ui);
+                    if let Some(request) = outcome.request {
+                        self.dispatch_strings(request);
+                    }
+                    if let Some(csv) = outcome.export_csv {
+                        ui.ctx().copy_text(csv);
+                        self.notice = Some("Copied CSV for this strings page to the clipboard; this is not a whole-file export.".into());
+                    }
                 } else {
-                    ui.label("Select a file to inspect its indexed metadata.");
+                    let Some((file_size, file_salt)) = self
+                        .inspector_file()
+                        .map(|file| (file.size, egui::Id::unique(file.id.as_str())))
+                    else {
+                        return;
+                    };
+                    let read_window = bounded_inspector_window(
+                        self.effective_inspector(),
+                        self.max_content_bytes,
+                    );
+                    if file_size == Some(0) {
+                        ui.weak("Empty file");
+                        return;
+                    }
+                    if self.content.is_none()
+                        && !self.content_loading
+                        && self.content_error.is_none()
+                    {
+                        self.request_content(0);
+                    }
+                    let total = self
+                        .content
+                        .as_ref()
+                        .map(|content| content.total)
+                        .or(file_size)
+                        .unwrap_or(0);
+                    let previous = (self.content_offset > 0).then(|| {
+                        self.content_history.back().copied().unwrap_or_else(|| {
+                            self.content_offset.saturating_sub(read_window.unwrap_or(1))
+                        })
+                    });
+                    let next = self.content.as_ref().and_then(|content| {
+                        next_content_offset(content.offset, content.bytes.len(), content.total)
+                    });
+                    let mut do_find_hex = false;
+                    let mut controls = |ui: &mut egui::Ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            ui.label("Byte offset");
+                            let jump = ui.add(
+                                egui::TextEdit::singleline(&mut self.byte_jump)
+                                    .desired_width(122.)
+                                    .hint_text("1024 or 0x400"),
+                            );
+                            if ui.button("Go").clicked()
+                                || (jump.lost_focus()
+                                    && ui.input(|i| i.key_pressed(egui::Key::Enter)))
+                            {
+                                let s = self.byte_jump.trim();
+                                let parsed = s
+                                    .strip_prefix("0x")
+                                    .or_else(|| s.strip_prefix("0X"))
+                                    .map_or_else(
+                                        || s.parse::<u64>(),
+                                        |v| u64::from_str_radix(v, 16),
+                                    );
+                                match parsed {
+                                    Ok(target) if target < total => {
+                                        self.content_history.clear();
+                                        if self.request_content(target) && hex {
+                                            self.hex_scroll_target = Some(target);
+                                        }
+                                    }
+                                    _ => {
+                                        self.content_error = Some(format!(
+                                            "Enter a byte offset from 0 to {}",
+                                            total.saturating_sub(1)
+                                        ))
+                                    }
+                                }
+                            }
+                            if self.content_error.is_some() && ui.button("Retry").clicked() {
+                                self.request_content(self.content_offset);
+                            }
+                            if ui
+                                .add_enabled(
+                                    !self.content_loading
+                                        && read_window.is_some()
+                                        && previous.is_some(),
+                                    egui::Button::new("Previous page"),
+                                )
+                                .clicked()
+                                && let Some(previous_offset) = previous
+                            {
+                                self.navigate_byte_page(previous_offset, previous_offset);
+                            }
+                            if ui
+                                .add_enabled(
+                                    !self.content_loading
+                                        && read_window.is_some()
+                                        && next.is_some(),
+                                    egui::Button::new("Next page"),
+                                )
+                                .clicked()
+                                && let Some(next_offset) = next
+                            {
+                                self.navigate_byte_page(next_offset, next_offset);
+                            }
+                            ui.label(format!(
+                                "offset {} / {} bytes",
+                                self.content_offset, total
+                            ));
+                        });
+                        if hex {
+                            let field_width = ui.available_width().clamp(0., 210.);
+                            ui.horizontal_wrapped(|ui| {
+                                ui.label("Find bytes");
+                                let response = ui.add(
+                                    egui::TextEdit::singleline(&mut self.hex_search_value)
+                                        .desired_width(field_width)
+                                        .hint_text("hex: 4d 5a or text: MZ"),
+                                );
+                                let submit = (response.lost_focus()
+                                    && ui.input(|input| input.key_pressed(egui::Key::Enter)))
+                                    || ui
+                                        .add_enabled(
+                                            !self.hex_search_loading,
+                                            egui::Button::new("Find next"),
+                                        )
+                                        .on_hover_text(
+                                            "Search up to 16 MiB from the current offset or previous match",
+                                        )
+                                        .clicked();
+                                if submit && !self.hex_search_loading {
+                                    do_find_hex = true;
+                                }
+                                if self.hex_search_loading && ui.button("Cancel search").clicked() {
+                                    self.invalidate_hex_search();
+                                    self.hex_search_status = Some(
+                                        "Byte search cancelled; queued results will be ignored."
+                                            .into(),
+                                    );
+                                }
+                            });
+                            if self.hex_search_loading {
+                                ui.spinner();
+                            }
+                            if let Some(status) = &self.hex_search_status {
+                                ui.label(status);
+                            }
+                            ui.separator();
+                        }
+                        if self.content_loading {
+                            ui.spinner();
+                            ui.label("Reading bounded evidence range…");
+                        }
+                        if let Some(error) = &self.content_error {
+                            ui.colored_label(Color32::LIGHT_RED, error);
+                        }
+                    };
+                    if hex {
+                        let height = ui.available_height().max(0.);
+                        let reserve = 3.
+                            * (ui.text_style_height(&egui::TextStyle::Monospace)
+                                + ui.spacing().item_spacing.y);
+                        egui::ScrollArea::vertical()
+                            .id_salt("hex-controls")
+                            .min_scrolled_height(0.)
+                            .max_height((height - reserve).max(height * 0.45))
+                            .show(ui, controls);
+                    } else {
+                        controls(ui);
+                    }
+                    if do_find_hex && let Some(file) = self.inspector_file().cloned() {
+                        self.find_hex_next(&file);
+                    }
+                    if !hex
+                        && self.content_text.is_none()
+                        && let Some(content) = &self.content
+                    {
+                        self.content_text = Some(ContentTextCache::from_bytes(&content.bytes));
+                    }
+                    if let Some(content) = &self.content {
+                        if content.bytes.is_empty() {
+                            ui.label("Empty file");
+                        } else if hex {
+                            let rows = content.bytes.len().div_ceil(16);
+                            let row_height = ui.text_style_height(&egui::TextStyle::Monospace);
+                            let stride = row_height + ui.spacing().item_spacing.y;
+                            if ui.available_height() < row_height {
+                                return;
+                            }
+                            let page = egui::ScrollArea::horizontal()
+                                .min_scrolled_width(0.)
+                                .id_salt(("hex-columns", file_salt))
+                                .show(ui, |ui| {
+                                    if ui.available_height() >= stride + row_height {
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new("Offset            00 01 02 03 04 05 06 07  08 09 0A 0B 0C 0D 0E 0F  | ASCII")
+                                                    .monospace()
+                                                    .color(theme::SECONDARY),
+                                            )
+                                            .extend(),
+                                        );
+                                    }
+                                    let mut area = egui::ScrollArea::vertical()
+                                        .id_salt(("hex-rows", file_salt, content.offset))
+                                        .auto_shrink([false, false])
+                                        .min_scrolled_height(0.)
+                                        .max_height(ui.available_height().max(0.));
+                                    if let Some(target) = self.hex_scroll_target.take()
+                                        && target >= content.offset
+                                        && target - content.offset < content.bytes.len() as u64
+                                    {
+                                        area = area.vertical_scroll_offset(
+                                            ((target - content.offset) / 16) as f32 * stride,
+                                        );
+                                    }
+                                    let scrolled = area.show_rows(ui, row_height, rows, |ui, visible| {
+                                        hex_selection::interact(
+                                            ui,
+                                            &mut self.hex_selection,
+                                            &content.bytes,
+                                            content.offset,
+                                            visible.clone(),
+                                            stride,
+                                        );
+                                        for row in visible {
+                                            let start = row * 16;
+                                            let end = (start + 16).min(content.bytes.len());
+                                            let Some(offset) = content.offset.checked_add(start as u64)
+                                            else {
+                                                continue;
+                                            };
+                                            let chunk = &content.bytes[start..end];
+                                            let job = highlighted_hex_row(
+                                                ui,
+                                                chunk,
+                                                offset,
+                                                self.hex_search_match,
+                                                self.hex_selection,
+                                                start,
+                                            );
+                                            ui.add(egui::Label::new(job).extend().selectable(false));
+                                        }
+                                    });
+                                    if ui.rect_contains_pointer(scrolled.inner_rect)
+                                        && !self.content_loading
+                                    {
+                                        let dy = ui.input(|i| i.smooth_scroll_delta.y);
+                                        let y = scrolled.state.clamped_offset().y;
+                                        if dy < 0.
+                                            && y + scrolled.inner_rect.height()
+                                                >= scrolled.content_size.y - 1.
+                                        {
+                                            return next.map(|offset| (offset, offset));
+                                        } else if dy > 0. && y <= 0. {
+                                            return previous
+                                                .map(|offset| (offset, self.content_offset - 1));
+                                        }
+                                    }
+                                    None
+                                })
+                                .inner;
+                            if let Some((offset, target)) = page {
+                                ui.input_mut(|i| i.smooth_scroll_delta.y = 0.);
+                                self.navigate_byte_page(offset, target);
+                            }
+                        } else if let Some(cached) = &self.content_text
+                            && let Some(file) = self.inspector_file()
+                        {
+                            if cached.had_invalid_utf8 {
+                                ui.label("This window contains non-UTF-8 bytes; replacements are shown. Use Hex for exact bytes.");
+                            }
+                            let line = self
+                                .line_starts
+                                .iter()
+                                .rev()
+                                .find(|p| p.0 == content.offset);
+                            if content.offset != 0 && line.is_none() {
+                                ui.weak("Line numbers relative to this byte window");
+                            }
+                            document::source_at(
+                                ui,
+                                &file.name,
+                                &file.mime_type,
+                                &cached.text,
+                                line.map_or(1, |p| p.1),
+                            );
+                        }
+                    }
                 }
             } else if let Some(artifact) = self
                 .artifacts
@@ -8714,7 +9260,7 @@ impl Desktop {
                 ui.label("Select an artifact to inspect its details and provenance.");
             }
         };
-        if hex || image {
+        if hex || own_scroll {
             // The grid and controls have separate viewports, not a scrolling parent.
             ui.push_id(scroll_id, body);
         } else {
@@ -8887,10 +9433,12 @@ impl Desktop {
                         }
                     });
                     if let Some(file) = self.files.first() {
-                        let path = artifact_display::path(&file.path);
-                        let title = artifact_display::single_line(&path);
-                        ui.add(egui::Label::new(RichText::new(title).monospace()).truncate())
-                            .on_hover_text(path);
+                        let path = artifact_display::path_cow(&file.path);
+                        let title = artifact_display::single_line_cow(path.as_ref());
+                        ui.add(egui::Label::new(RichText::new(title.as_ref()).monospace()).truncate())
+                            .on_hover_ui(|ui| {
+                                ui.label(path.as_ref());
+                            });
                     }
                     ui.weak("File filters are suspended for this selection.");
                     return;
@@ -9609,10 +10157,10 @@ impl Desktop {
                         })
                 })
                 .map(|s| Path::new(&s.path).join(&entry.path).display().to_string());
-            let project_path = artifact_display::path(&entry.path);
+            let project_path = artifact_display::path_cow(&entry.path);
             for (label, value) in [
                 ("Copy name", Some(entry.name.as_str())),
-                ("Copy project path", Some(project_path.as_str())),
+                ("Copy project path", Some(project_path.as_ref())),
                 ("Copy host path", host.as_deref()),
             ] {
                 if ui
@@ -9741,29 +10289,39 @@ impl Desktop {
             // as well, so a long source name cannot push Refresh off screen.
             let width = (ui.available_width() - 80.).clamp(90., 430.);
             ui.allocate_ui(egui::vec2(width, 26.), |ui| {
+                let selected_source = artifact_display::single_line_cow(source_label);
                 egui::ComboBox::from_id_salt("tree-source")
                     .width(width)
                     .truncate()
-                    .selected_text(artifact_display::single_line(source_label))
+                    .selected_text(selected_source.as_ref())
                     .show_ui(ui, |ui| {
                         for s in self.sources.iter().filter(|s| {
                             s.file_count > 0
                                 && self.source_filter.as_ref().is_none_or(|id| id == &s.id)
                         }) {
                             let title = label(s);
+                            let title_line = artifact_display::single_line_cow(title);
                             let item = egui::Button::selectable(
                                 source.as_ref() == Some(&s.id),
-                                artifact_display::single_line(title),
+                                title_line.as_ref(),
                             )
                             .wrap();
-                            if ui.add(item).on_hover_text(&s.path).clicked() {
+                            if ui
+                                .add(item)
+                                .on_hover_ui(|ui| {
+                                    ui.label(&s.path);
+                                })
+                                .clicked()
+                            {
                                 source = Some(s.id.clone());
                                 ui.close();
                             }
                         }
                     })
                     .response
-                    .on_hover_text(source_label);
+                    .on_hover_ui(|ui| {
+                        ui.label(source_label);
+                    });
             });
             if source.is_some()
                 && ui.button("Refresh").clicked()
@@ -9986,24 +10544,27 @@ impl Desktop {
                                 .on_hover_text(&entry.path);
                         }
                     });
+                    let mut size_buf = [0u8; 32];
                     let size = entry
                         .size
-                        .map(|n| grouped_label(n, " B"))
-                        .unwrap_or_default();
-                    let display_path = artifact_display::path(&entry.path);
+                        .map(|n| grouped_digits_suffix(n, b" B", &mut size_buf))
+                        .unwrap_or("");
+                    let display_path = artifact_display::path_cow(&entry.path);
                     for value in [
-                        display_path.as_str(),
+                        display_path.as_ref(),
                         if dir {
                             "Folder"
                         } else {
                             entry.mime_type.as_str()
                         },
-                        &size,
+                        size,
                         entry.modified_at.as_deref().unwrap_or(""),
                     ] {
                         row.col(|ui| {
                             ui.add(egui::Label::new(value).truncate())
-                                .on_hover_text(value);
+                                .on_hover_ui(|ui| {
+                                    ui.label(value);
+                                });
                         });
                     }
                     self.entry_menu(&row.response(), entry);
@@ -10052,7 +10613,9 @@ impl Desktop {
                     self.explorer.entries().len(),
                     count_label(meta.total, "entry")
                 ))
-                .on_hover_text(format!("Index watermark {}", meta.as_of_watermark));
+                .on_hover_ui(|ui| {
+                    ui.label(format!("Index watermark {}", meta.as_of_watermark));
+                });
             }
             if ui
                 .add_enabled(self.explorer.can_next_page(), egui::Button::new("Next"))
@@ -10105,7 +10668,9 @@ impl Desktop {
             "ascending"
         };
         ui.add(button.frame(false).truncate())
-            .on_hover_text(format!("Sort by {name} · {order}"))
+            .on_hover_ui(|ui| {
+                ui.label(format!("Sort by {name} · {order}"));
+            })
             .clicked()
     }
 
@@ -10224,11 +10789,14 @@ impl Desktop {
                                 .selectable(false)
                                 .truncate(),
                         )
-                        .on_hover_text(&file.name);
+                        .on_hover_ui(|ui| {
+                            ui.label(&file.name);
+                        });
                     });
                     row.col(|ui| {
+                        let path = artifact_display::path_cow(&file.path);
                         ui.add(
-                            egui::Label::new(artifact_display::path(&file.path))
+                            egui::Label::new(path.as_ref())
                                 .selectable(false)
                                 .truncate(),
                         );
@@ -10241,8 +10809,13 @@ impl Desktop {
                         );
                     });
                     row.col(|ui| {
+                        let mut buf = [0u8; 26];
+                        let size_text = file
+                            .size
+                            .map(|n| grouped_digits(n, &mut buf))
+                            .unwrap_or("");
                         ui.add(
-                            egui::Label::new(file.size.map(grouped_count).unwrap_or_default())
+                            egui::Label::new(size_text)
                                 .selectable(false)
                                 .truncate(),
                         );
@@ -10355,7 +10928,9 @@ impl Desktop {
                     let cells = artifact_display::cells(artifact, mixed);
                     for &field in fields {
                         let raw = field.value(artifact, &cells);
-                        let rooted = field.is_path(schema).then(|| artifact_display::path(raw));
+                        let rooted = field
+                            .is_path(schema)
+                            .then(|| artifact_display::path_cow(raw));
                         row.col(|ui| {
                             if field == Display(usize::from(mixed))
                                 && artifact.artifact_type == "web.favicon"
@@ -10367,29 +10942,34 @@ impl Desktop {
                                 preview = Some(ticket);
                             }
                             let value = rooted.as_deref().unwrap_or(raw);
-                            let text = if !mixed
+                            let text: std::borrow::Cow<'_, str> = if !mixed
                                 && field == Display(1)
                                 && artifact.artifact_type == "web.preference"
                                 && matches!(
                                     artifact.details["attributes"]["value"],
                                     serde_json::Value::Number(_) | serde_json::Value::Bool(_)
                                 ) {
-                                artifact.details["attributes"]["value"].to_string()
+                                std::borrow::Cow::Owned(
+                                    artifact.details["attributes"]["value"].to_string(),
+                                )
                             } else if mixed && field == Display(0) {
-                                artifact_display::human(value)
+                                std::borrow::Cow::Owned(artifact_display::human(value))
                             } else {
-                                artifact_display::single_line(value)
+                                artifact_display::single_line_cow(value)
                             };
-                            let hint = if !mixed
+                            let installed_source_hint = !mixed
                                 && field == Display(3)
-                                && artifact.artifact_type == "os.installed_application"
-                            {
-                                artifact_display::path(&artifact.source)
-                            } else {
-                                rooted.unwrap_or_else(|| raw.to_owned())
-                            };
-                            ui.add(egui::Label::new(text).selectable(false).truncate())
-                                .on_hover_text(hint);
+                                && artifact.artifact_type == "os.installed_application";
+                            ui.add(egui::Label::new(text.as_ref()).selectable(false).truncate())
+                                .on_hover_ui(|ui| {
+                                    if installed_source_hint {
+                                        ui.label(
+                                            artifact_display::path_cow(&artifact.source).as_ref(),
+                                        );
+                                    } else {
+                                        ui.label(value);
+                                    }
+                                });
                         });
                     }
                     let response = row.response();
@@ -10742,17 +11322,26 @@ impl Desktop {
                     .labelled_by(name_label.id);
                 if field.gained_focus() { field.scroll_to_me(None); }
                 ui.separator();
-                let compatible: Vec<_> = self.techniques.iter()
-                    .filter(|technique| technique.supported_source_kinds.iter().any(|kind| kind == &self.source_kind))
-                    .map(|technique| (technique.id.clone(), technique.name.clone(), technique.version.clone(),
-                        technique.category.clone(), technique.enabled_by_default)).collect();
+                let compatible: Vec<&TechniqueSummary> = self
+                    .techniques
+                    .iter()
+                    .filter(|technique| {
+                        technique
+                            .supported_source_kinds
+                            .iter()
+                            .any(|kind| kind == &self.source_kind)
+                    })
+                    .collect();
                 ui.horizontal_wrapped(|ui| technique_selection::presets(ui, &self.techniques,
                     &self.source_kind, &mut self.custom_techniques, &mut self.selected_techniques));
                 let custom = ui.checkbox(&mut self.custom_techniques, "Choose parser techniques explicitly");
                 if custom.gained_focus() { custom.scroll_to_me(None); }
                 if custom.changed() && self.custom_techniques && self.selected_techniques.is_empty() {
-                    self.selected_techniques = compatible.iter().filter(|item| item.4)
-                        .map(|item| item.0.clone()).collect();
+                    self.selected_techniques = compatible
+                        .iter()
+                        .filter(|item| item.enabled_by_default)
+                        .map(|item| item.id.clone())
+                        .collect();
                 }
                 if self.custom_techniques {
                     ui.weak(format!("{} compatible techniques", compatible.len()));
@@ -10762,10 +11351,24 @@ impl Desktop {
                 });
                 ui.separator();
                 ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 28.), egui::Layout::right_to_left(Align::Center), |ui| {
-                    let technique_ids = self.custom_techniques.then(|| technique_selection::runnable(
-                        &self.techniques, &self.source_kind, &self.selected_techniques));
-                    let count = technique_ids.as_ref().map_or(0, Vec::len);
-                    let memory_config = self.memory_options.config(&self.source_kind, &technique_ids);
+                    let count = if self.custom_techniques {
+                        technique_selection::runnable_count(
+                            &self.techniques,
+                            &self.source_kind,
+                            &self.selected_techniques,
+                        )
+                    } else {
+                        0
+                    };
+                    let memory_needed = self.source_kind == "memory-dump"
+                        && (!self.custom_techniques
+                            || self.techniques.iter().any(|t| {
+                                t.id == analysis_picker::module::MEMORY
+                                    && t.supported_source_kinds
+                                        .iter()
+                                        .any(|k| k == &self.source_kind)
+                                    && self.selected_techniques.iter().any(|id| id == &t.id)
+                            }));
                     let bitlocker_requested = !self.source_bitlocker_password.is_empty();
                     let bitlocker_ready = !bitlocker_requested || (
                         self.source_kind == "disk-image"
@@ -10779,8 +11382,18 @@ impl Desktop {
                             })
                     );
                     let ready = self.source_kind != "firmware" && editable && self.online && self.sources_verified && !self.source_path.trim().is_empty()
-                        && (memory_config.is_none() || self.memory_options.valid()) && bitlocker_ready;
+                        && (!memory_needed || self.memory_options.valid()) && bitlocker_ready;
                     if ui.add_enabled(ready, egui::Button::new("Add source").fill(theme::PRIMARY)).clicked() {
+                        let technique_ids = self.custom_techniques.then(|| {
+                            technique_selection::runnable(
+                                &self.techniques,
+                                &self.source_kind,
+                                &self.selected_techniques,
+                            )
+                        });
+                        let memory_config = self
+                            .memory_options
+                            .config(&self.source_kind, &technique_ids);
                         let bitlocker_unlock = bitlocker_requested.then(|| BitlockerSourceUnlock {
                             volume_object_id: self.source_bitlocker_selected_volume.take()
                                 .expect("validated BitLocker volume selection"),
@@ -10829,25 +11442,6 @@ impl Desktop {
             self.analysis_open = false;
             return;
         };
-        let compatible: Vec<_> = self
-            .techniques
-            .iter()
-            .filter(|technique| {
-                technique
-                    .supported_source_kinds
-                    .iter()
-                    .any(|kind| kind == &source.kind)
-            })
-            .map(|technique| {
-                (
-                    technique.id.clone(),
-                    technique.name.clone(),
-                    technique.version.clone(),
-                    technique.category.clone(),
-                    technique.enabled_by_default,
-                )
-            })
-            .collect();
         let modal = egui::Modal::new(egui::Id::unique("run-analysis-modal"))
             .frame(egui::Frame::window(&ctx.global_style()).fill(theme::SUBTLE).inner_margin(15))
             .show(ctx, |ui| {
@@ -10856,9 +11450,9 @@ impl Desktop {
                 ui.set_width((ctx.content_rect().width() - 66.).min(if expanded { 1060. } else { 648. }));
                 ui.heading("Start analysis");
                 let name = if source.name.trim().is_empty() { &source.path } else { &source.name };
-                ui.add(egui::Label::new(format!("Source: {}", name.replace(['\n', '\r'], " "))).truncate()).on_hover_text(name.as_str());
+                ui.add(egui::Label::new(format!("Source: {}", artifact_display::single_line_cow(name))).truncate()).on_hover_text(name.as_str());
                 ui.separator();
-                let (technique_ids, selected_count, secrets_ok, chromium_selected, electron_selected, zoom_selected, aes_selected, dpapi_selected, wifi_recovery_selected, credential_recovery_selected, keepass_selected, keychain_selected, android_backup_selected, ios_backup_selected, efs_selected) = egui::ScrollArea::vertical()
+                let (selected_count, secrets_ok, chromium_selected, electron_selected, zoom_selected, aes_selected, dpapi_selected, wifi_recovery_selected, credential_recovery_selected, keepass_selected, keychain_selected, android_backup_selected, ios_backup_selected, efs_selected) = egui::ScrollArea::vertical()
                     .id_salt(("analysis-form", &source.id, expanded, reviewing))
                     .max_height((ctx.content_rect().height() - 170.).clamp(100., 580.))
                     .auto_shrink([false, true]).show(ui, |ui| {
@@ -10879,38 +11473,68 @@ impl Desktop {
                 }
                 use analysis_picker::module::*;
                 if focus == MEMORY && source.kind == "memory-dump" { self.memory_options.ui(ui); }
-                let technique_ids = self.analysis_custom.then(|| technique_selection::runnable(
-                    &self.techniques, &source.kind, &self.analysis_selection));
-                let selected_count = technique_ids.as_ref().map_or_else(
-                    || compatible.iter().filter(|item| item.4).count(), Vec::len);
-                let firefox_selected = compatible.iter().any(|item| item.0 == "org.martyrdom.browser.firefox"
-                    && if self.analysis_custom { self.analysis_selection.contains(&item.0) } else { item.4 });
-                let chromium_selected = compatible.iter().any(|item| item.0 == "org.martyrdom.browser.chromium"
-                    && if self.analysis_custom { self.analysis_selection.contains(&item.0) } else { item.4 });
-                let electron_selected = compatible.iter().any(|item| item.0 == "org.martyrdom.chat.electron-secrets"
-                    && if self.analysis_custom { self.analysis_selection.contains(&item.0) } else { item.4 });
-                let zoom_selected = compatible.iter().any(|item| item.0 == "org.martyrdom.chat.zoom-native-db"
-                    && if self.analysis_custom { self.analysis_selection.contains(&item.0) } else { item.4 });
-                let aes_selected = compatible.iter().any(|item| item.0 == "org.martyrdom.crypto.aes-recovery"
-                    && if self.analysis_custom { self.analysis_selection.contains(&item.0) } else { item.4 });
-                let dpapi_selected = compatible.iter().any(|item| item.0 == "org.martyrdom.windows.dpapi-masterkeys"
-                    && if self.analysis_custom { self.analysis_selection.contains(&item.0) } else { item.4 });
-                let wifi_recovery_selected = compatible.iter().any(|item| item.0 == "org.martyrdom.windows.wifi-recovery"
-                    && if self.analysis_custom { self.analysis_selection.contains(&item.0) } else { item.4 });
-                let credential_recovery_selected = compatible.iter().any(|item| item.0 == "org.martyrdom.windows.credential-recovery"
-                    && if self.analysis_custom { self.analysis_selection.contains(&item.0) } else { item.4 });
-                let keepass_selected = compatible.iter().any(|item| item.0 == "org.martyrdom.password.keepass-recovery"
-                    && if self.analysis_custom { self.analysis_selection.contains(&item.0) } else { item.4 });
-                let keychain_selected = compatible.iter().any(|item| item.0 == "org.martyrdom.macos.keychain"
-                    && if self.analysis_custom { self.analysis_selection.contains(&item.0) } else { item.4 });
-                let android_backup_selected = compatible.iter().any(|item| item.0 == "org.martyrdom.android.adb-backup-recovery"
-                    && if self.analysis_custom { self.analysis_selection.contains(&item.0) } else { item.4 });
-                let ios_backup_selected = compatible.iter().any(|item| item.0 == "org.martyrdom.ios.backup-recovery"
-                    && if self.analysis_custom { self.analysis_selection.contains(&item.0) } else { item.4 });
-                let efs_selected = compatible.iter().any(|item| item.0 == "org.martyrdom.windows.efs-recovery"
-                    && if self.analysis_custom { self.analysis_selection.contains(&item.0) } else { item.4 });
-                let windows_account_secrets_selected = compatible.iter().any(|item| item.0 == "org.martyrdom.windows.account-secrets"
-                    && if self.analysis_custom { self.analysis_selection.contains(&item.0) } else { item.4 });
+                let custom_selection: Option<std::collections::HashSet<&str>> = self
+                    .analysis_custom
+                    .then(|| self.analysis_selection.iter().map(String::as_str).collect());
+                let mut default_count = 0usize;
+                let mut firefox_selected = false;
+                let mut chromium_selected = false;
+                let mut electron_selected = false;
+                let mut zoom_selected = false;
+                let mut aes_selected = false;
+                let mut dpapi_selected = false;
+                let mut wifi_recovery_selected = false;
+                let mut credential_recovery_selected = false;
+                let mut keepass_selected = false;
+                let mut keychain_selected = false;
+                let mut android_backup_selected = false;
+                let mut ios_backup_selected = false;
+                let mut efs_selected = false;
+                let mut windows_account_secrets_selected = false;
+                let mut memory_selected = false;
+                for t in &self.techniques {
+                    if !t.supported_source_kinds.iter().any(|kind| kind == &source.kind) {
+                        continue;
+                    }
+                    if t.enabled_by_default {
+                        default_count += 1;
+                    }
+                    let active = match &custom_selection {
+                        Some(set) => set.contains(t.id.as_str()),
+                        None => t.enabled_by_default,
+                    };
+                    if !active {
+                        continue;
+                    }
+                    match t.id.as_str() {
+                        FIREFOX => firefox_selected = true,
+                        CHROMIUM => chromium_selected = true,
+                        ELECTRON => electron_selected = true,
+                        ZOOM => zoom_selected = true,
+                        AES => aes_selected = true,
+                        DPAPI => dpapi_selected = true,
+                        WIFI => wifi_recovery_selected = true,
+                        CREDENTIALS => credential_recovery_selected = true,
+                        KEEPASS => keepass_selected = true,
+                        KEYCHAIN => keychain_selected = true,
+                        ANDROID => android_backup_selected = true,
+                        IOS => ios_backup_selected = true,
+                        EFS => efs_selected = true,
+                        ACCOUNTS => windows_account_secrets_selected = true,
+                        MEMORY => memory_selected = true,
+                        _ => {}
+                    }
+                }
+                drop(custom_selection);
+                let selected_count = if self.analysis_custom {
+                    technique_selection::runnable_count(
+                        &self.techniques,
+                        &source.kind,
+                        &self.analysis_selection,
+                    )
+                } else {
+                    default_count
+                };
                 if !keychain_selected {
                     self.analysis_chromium_use_recovered_keychain_secret = false;
                     self.analysis_electron_use_recovered_keychain_secret = false;
@@ -11575,7 +12199,9 @@ impl Desktop {
                 check(ANDROID, android_password_ok);
                 check(IOS, ios_password_ok);
                 check(EFS, efs_private_key_ok);
-                check(MEMORY, self.memory_options.config(&source.kind, &technique_ids).is_none() || self.memory_options.valid());
+                let memory_needed = source.kind == "memory-dump"
+                    && (!self.analysis_custom || memory_selected);
+                check(MEMORY, !memory_needed || self.memory_options.valid());
                 if focus == FIREFOX && !firefox_ok { ui.colored_label(Color32::LIGHT_RED, "Firefox password must be at most 1024 bytes with no NUL characters."); }
                 if focus == CHROMIUM {
                 if !chromium_password_ok { ui.colored_label(Color32::LIGHT_RED, "Chromium Safe Storage secret must be at most 1024 bytes with no NUL characters."); }
@@ -11613,7 +12239,6 @@ impl Desktop {
                 if focus == IOS && !ios_password_ok { ui.colored_label(Color32::LIGHT_RED, "iTunes/Finder backup password must be at most 1024 bytes with no NUL characters."); }
                 if focus == EFS && !efs_private_key_ok { ui.colored_label(Color32::LIGHT_RED, "EFS private key must be no larger than 64 KiB and contain no NUL characters."); }
                 (
-                    technique_ids,
                     selected_count,
                     pending.is_empty(),
                     chromium_selected,
@@ -11633,7 +12258,6 @@ impl Desktop {
                 }).inner;
                 ui.separator();
                 ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 28.), egui::Layout::right_to_left(Align::Center), |ui| {
-                    let memory_config = self.memory_options.config(&source.kind, &technique_ids);
                     let needs_setup = self.analysis_picker.pending.len();
                     let action = if reviewing && !secrets_ok { "Next required" } else { "Start analysis" };
                     let can_continue = !reviewing || secrets_ok || !self.analysis_picker.pending.contains(&self.analysis_picker.focus.as_str());
@@ -11644,6 +12268,16 @@ impl Desktop {
                             return;
                         }
                         if let Some(case_id) = self.active_id() {
+                            let technique_ids = self.analysis_custom.then(|| {
+                                technique_selection::runnable(
+                                    &self.techniques,
+                                    &source.kind,
+                                    &self.analysis_selection,
+                                )
+                            });
+                            let memory_config = self
+                                .memory_options
+                                .config(&source.kind, &technique_ids);
                             let firefox_primary_password = (!self.analysis_password.is_empty())
                                 .then(|| EphemeralSecret::new(std::mem::take(&mut self.analysis_password)));
                             let chromium_safe_storage_password = (chromium_selected
@@ -12092,83 +12726,98 @@ impl Desktop {
                 if navigate {
                     self.start_quick_search();
                 }
+                if let Some(error) = &self.quick_error {
+                    ui.colored_label(ui.visuals().error_fg_color, error);
+                }
                 // A modal retains its pre-search height. Reserve room for the
                 // returned rows so the list doesn't stay one row tall.
                 let list_height = (ctx.content_rect().height() - 274.).clamp(90., 445.);
-                egui::ScrollArea::vertical()
+                let scroll = egui::ScrollArea::vertical()
                     .id_salt((
                         "quick-results",
                         self.quick_request_id,
                         self.quick_tab == ResultsTab::Files,
                     ))
                     .max_height(list_height)
-                    .min_scrolled_height(list_height)
-                    .show(ui, |ui| {
-                        if let Some(error) = &self.quick_error {
-                            ui.colored_label(ui.visuals().error_fg_color, error);
-                        }
-                        let Some((files, artifacts)) = &self.quick_results else {
-                            return;
-                        };
+                    .min_scrolled_height(list_height);
+                let row_height = 28.;
+                match &self.quick_results {
+                    None => {
+                        scroll.show(ui, |_| {});
+                    }
+                    Some((files, artifacts)) => {
                         let files = &files.items;
                         let artifacts = &artifacts.items;
-                        if (self.quick_tab == ResultsTab::Files && files.is_empty())
-                            || (self.quick_tab == ResultsTab::Artifacts && artifacts.is_empty())
-                        {
-                            ui.label("No matches in this category.");
-                            return;
-                        }
-                        let mut lookup = quick_sources(&self.sources, self.active_case.as_deref());
-                        let mut row = |ui: &mut egui::Ui, source_id: &str, label: String| {
-                            let source = lookup(source_id)
-                                .filter(|name| !name.is_empty())
-                                .unwrap_or(source_id);
-                            let hover = format!("{source} · {source_id}\n{label}");
-                            let title = quick_row_title(source, label, self.sources.len() > 1);
-                            ui.add(
-                                egui::Button::selectable(false, title)
-                                    .min_size(egui::vec2(ui.available_width(), 28.))
-                                    .truncate(),
-                            )
-                            .on_hover_text(hover)
-                            .clicked()
-                        };
-                        if self.quick_tab == ResultsTab::Files {
+                        let empty = (self.quick_tab == ResultsTab::Files && files.is_empty())
+                            || (self.quick_tab == ResultsTab::Artifacts && artifacts.is_empty());
+                        if empty {
+                            scroll.show(ui, |ui| {
+                                ui.label("No matches in this category.");
+                            });
+                        } else {
                             ui.separator();
-                            for file in files {
-                                if row(
-                                    ui,
-                                    &file.data_source_id,
-                                    [
-                                        display_file_name(&file.name),
-                                        " · ",
-                                        artifact_display::path_prefix(&file.path),
-                                        &file.path,
-                                    ]
-                                    .concat(),
-                                ) {
-                                    picked = Some((ResultsTab::Files, Some(file.id.clone())));
-                                }
+                            let mut lookup =
+                                quick_sources(&self.sources, self.active_case.as_deref());
+                            let mut row = |ui: &mut egui::Ui, source_id: &str, label: String| {
+                                let source = lookup(source_id)
+                                    .filter(|name| !name.is_empty())
+                                    .unwrap_or(source_id);
+                                let hover = format!("{source} · {source_id}\n{label}");
+                                let title = quick_row_title(source, label, self.sources.len() > 1);
+                                ui.add(
+                                    egui::Button::selectable(false, title)
+                                        .min_size(egui::vec2(ui.available_width(), row_height))
+                                        .truncate(),
+                                )
+                                .on_hover_text(hover)
+                                .clicked()
+                            };
+                            if self.quick_tab == ResultsTab::Files {
+                                scroll.show_rows(ui, row_height, files.len(), |ui, range| {
+                                    ui.spacing_mut().interact_size.y = row_height;
+                                    for file in &files[range] {
+                                        if row(
+                                            ui,
+                                            &file.data_source_id,
+                                            [
+                                                display_file_name(&file.name),
+                                                " · ",
+                                                artifact_display::path_prefix(&file.path),
+                                                &file.path,
+                                            ]
+                                            .concat(),
+                                        ) {
+                                            picked =
+                                                Some((ResultsTab::Files, Some(file.id.clone())));
+                                        }
+                                    }
+                                });
+                            } else if self.quick_tab == ResultsTab::Artifacts {
+                                scroll.show_rows(ui, row_height, artifacts.len(), |ui, range| {
+                                    ui.spacing_mut().interact_size.y = row_height;
+                                    for artifact in &artifacts[range] {
+                                        if row(
+                                            ui,
+                                            &artifact.data_source_id,
+                                            format!(
+                                                "{} · {}",
+                                                artifact.artifact_type,
+                                                artifact_display::table_title(artifact)
+                                            ),
+                                        ) {
+                                            picked = Some((
+                                                ResultsTab::Artifacts,
+                                                Some(artifact.id.clone()),
+                                            ));
+                                        }
+                                    }
+                                });
+                            } else {
+                                scroll.show(ui, |_| {});
                             }
                         }
-                        if self.quick_tab == ResultsTab::Artifacts {
-                            ui.separator();
-                            for artifact in artifacts {
-                                if row(
-                                    ui,
-                                    &artifact.data_source_id,
-                                    format!(
-                                        "{} · {}",
-                                        artifact.artifact_type,
-                                        artifact_display::table_title(artifact)
-                                    ),
-                                ) {
-                                    picked =
-                                        Some((ResultsTab::Artifacts, Some(artifact.id.clone())));
-                                }
-                            }
-                        }
-                    });
+                    }
+                }
             });
         if modal.should_close() {
             self.quick_open = false;
@@ -12993,7 +13642,7 @@ impl eframe::App for Desktop {
         }
         // Save only bounded UI preferences. Debounce while typing, flush on
         // exit/case switch, and repaint once to commit the final quiet edit.
-        let preferences_current = self.save_active_preferences(false);
+        let mut preference_status = self.save_active_preferences(false);
         if ((!self.pending_removals.is_empty() || !self.removal_inflight.is_empty())
             && self.preference_sender.is_some())
             || self.preferences_loading
@@ -13002,7 +13651,7 @@ impl eframe::App for Desktop {
         }
         if let Some(started) = self.pending_preference_close {
             self.flush_pending_removals();
-            self.save_active_preferences(true);
+            preference_status = self.save_active_preferences(true);
             if self.preferences_flushed_for_exit() {
                 self.pending_preference_close = None;
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -13020,19 +13669,7 @@ impl eframe::App for Desktop {
                 ctx.request_repaint_after(Duration::from_millis(100));
             }
         }
-        if !preferences_current
-            && self.active_case.is_some()
-            && self.preference_sender.is_some()
-            && self.sources_verified
-            && self.pending_file.is_none()
-            && self.pending_artifact.is_none()
-            && self.last_saved_preferences.as_ref()
-                != self
-                    .active_case
-                    .as_deref()
-                    .map(|case_id| self.capture_preferences(case_id))
-                    .as_ref()
-        {
+        if preference_status == PreferenceSaveStatus::PendingWrite {
             ctx.request_repaint_after(Duration::from_millis(800));
         }
     }
@@ -13152,53 +13789,68 @@ fn single_pane(available: f32) -> bool {
 fn technique_categories(
     ui: &mut egui::Ui,
     scope: &str,
-    compatible: &[(String, String, String, String, bool)],
+    compatible: &[&TechniqueSummary],
     selection: &mut Vec<String>,
 ) {
     let mut groups = std::collections::BTreeMap::new();
-    for item in compatible {
+    for &item in compatible {
         groups
-            .entry(item.3.as_str())
+            .entry(item.category.as_str())
             .or_insert_with(Vec::new)
             .push(item);
     }
+    let selected_set: std::collections::HashSet<&str> =
+        selection.iter().map(String::as_str).collect();
+    let mut select_cat: Option<Vec<String>> = None;
+    let mut clear_cat: Option<std::collections::HashSet<&str>> = None;
+    let mut toggled: Option<(String, bool)> = None;
     for (category, mut items) in groups {
-        items.sort_by_key(|item| &item.1);
+        items.sort_by_key(|item| item.name.as_str());
         let count = items
             .iter()
-            .filter(|item| selection.contains(&item.0))
+            .filter(|item| selected_set.contains(item.id.as_str()))
             .count();
         egui::CollapsingHeader::new(format!("{category}  ·  {count}/{} selected", items.len()))
             .id_salt(("techniques", scope, category))
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     if ui.small_button("Select category").clicked() {
-                        selection.extend(items.iter().map(|item| item.0.clone()));
-                        selection.sort();
-                        selection.dedup();
+                        select_cat = Some(items.iter().map(|item| item.id.clone()).collect());
                     }
                     if ui.small_button("Clear category").clicked() {
-                        selection.retain(|id| !items.iter().any(|item| &item.0 == id));
+                        clear_cat = Some(items.iter().map(|item| item.id.as_str()).collect());
                     }
                 });
-                for (id, name, version, _, _) in items {
-                    let mut selected = selection.contains(id);
+                for item in items {
+                    let mut selected = selected_set.contains(item.id.as_str());
                     let row = ui
-                        .checkbox(&mut selected, format!("{name} · {version}"))
-                        .on_hover_text(id);
+                        .checkbox(&mut selected, format!("{} · {}", item.name, item.version))
+                        .on_hover_text(&item.id);
                     if row.gained_focus() {
                         row.scroll_to_me(None);
                     }
                     if row.changed() {
-                        if selected {
-                            selection.push(id.clone());
-                            selection.sort();
-                        } else {
-                            selection.retain(|existing| existing != id);
-                        }
+                        toggled = Some((item.id.clone(), selected));
                     }
                 }
             });
+    }
+    drop(selected_set);
+    if let Some(ids) = select_cat {
+        selection.extend(ids);
+        selection.sort();
+        selection.dedup();
+    }
+    if let Some(to_clear) = clear_cat {
+        selection.retain(|id| !to_clear.contains(id.as_str()));
+    }
+    if let Some((id, selected)) = toggled {
+        if selected {
+            selection.push(id);
+            selection.sort();
+        } else {
+            selection.retain(|existing| existing != &id);
+        }
     }
 }
 
@@ -13361,6 +14013,16 @@ fn grouped_digits(mut n: u64, buf: &mut [u8; 26]) -> &str {
         }
     }
     std::str::from_utf8(&buf[pos..]).expect("ASCII digits and commas")
+}
+
+fn grouped_digits_suffix<'a>(n: u64, suffix: &[u8], buf: &'a mut [u8; 32]) -> &'a str {
+    let mut tmp = [0u8; 26];
+    let digits = grouped_digits(n, &mut tmp);
+    let len = digits.len();
+    buf[..len].copy_from_slice(digits.as_bytes());
+    let s_len = suffix.len().min(buf.len() - len);
+    buf[len..len + s_len].copy_from_slice(&suffix[..s_len]);
+    std::str::from_utf8(&buf[..len + s_len]).expect("ASCII digits, commas, and suffix")
 }
 
 fn grouped_label(n: u64, suffix: &str) -> String {

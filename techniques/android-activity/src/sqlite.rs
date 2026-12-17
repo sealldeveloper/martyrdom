@@ -1,7 +1,14 @@
 use crate::{InputMessage, PluginError};
 use rusqlite::{Connection, OpenFlags, types::ValueRef};
 use serde_json::Value;
-use std::{collections::BTreeMap, fs, path::Path, time::Duration};
+use std::{
+    collections::BTreeMap,
+    ffi::OsString,
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    time::Duration,
+};
 use tempfile::TempDir;
 
 const READ_ONLY: OpenFlags = OpenFlags::SQLITE_OPEN_READ_ONLY
@@ -18,14 +25,20 @@ pub struct CopiedDatabase {
     pub connection: Connection,
     pub schema: Schema,
     pub version: Option<i64>,
-    _temp: TempDir,
+    _temp: Option<TempDir>,
 }
 
 pub fn open(input: &InputMessage) -> Result<CopiedDatabase, PluginError> {
-    let temp = TempDir::new()?;
-    let db_name = "evidence.sqlite";
-    let target = temp.path().join(db_name);
-    fs::copy(&input.staged_path, &target)?;
+    let metadata = fs::symlink_metadata(&input.staged_path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(PluginError::UnsupportedInput(format!(
+            "{} is not a regular non-symlink file",
+            input.staged_path.display()
+        )));
+    }
+    validate_sqlite_header(&input.staged_path)?;
+
+    let mut companions = Vec::new();
     for companion in &input.companions {
         let Some(name) = companion.file_name().and_then(|v| v.to_str()) else {
             continue;
@@ -39,13 +52,29 @@ pub fn open(input: &InputMessage) -> Result<CopiedDatabase, PluginError> {
             None
         };
         if let Some(suffix) = suffix {
-            fs::copy(companion, temp.path().join(format!("{db_name}{suffix}")))?;
+            let cmd = fs::symlink_metadata(companion)?;
+            if cmd.file_type().is_symlink() || !cmd.is_file() {
+                return Err(PluginError::UnsupportedInput(
+                    "SQLite companion is not a regular non-symlink file".into(),
+                ));
+            }
+            companions.push((companion.as_path(), suffix));
         }
     }
-    make_read_only(&target)?;
-    let uri = format!("file:{}?mode=ro", target.to_string_lossy());
-    let connection = Connection::open_with_flags(uri, READ_ONLY)
-        .map_err(|e| PluginError::CorruptDatabase(e.to_string()))?;
+
+    let (temp, connection) =
+        if companions.is_empty() && !has_adjacent_journal_files(&input.staged_path) {
+            if let Some(uri) = sqlite_uri(&input.staged_path, true) {
+                let connection = Connection::open_with_flags(&uri, READ_ONLY)
+                    .map_err(|e| PluginError::CorruptDatabase(e.to_string()))?;
+                (None, connection)
+            } else {
+                open_via_temp_copy(&input.staged_path, &companions)?
+            }
+        } else {
+            open_via_temp_copy(&input.staged_path, &companions)?
+        };
+
     connection.busy_timeout(Duration::from_secs(5))?;
     connection.pragma_update(None, "query_only", true)?;
     connection.pragma_update(None, "trusted_schema", false)?;
@@ -59,6 +88,78 @@ pub fn open(input: &InputMessage) -> Result<CopiedDatabase, PluginError> {
         version,
         _temp: temp,
     })
+}
+
+fn validate_sqlite_header(path: &Path) -> Result<(), PluginError> {
+    let mut file = fs::File::open(path)?;
+    let mut header = [0_u8; 16];
+    file.read_exact(&mut header)
+        .map_err(|_| PluginError::CorruptDatabase("input is shorter than a SQLite header".into()))?;
+    if &header != b"SQLite format 3\0" {
+        return Err(PluginError::CorruptDatabase(
+            "input does not have a SQLite 3 header".into(),
+        ));
+    }
+    Ok(())
+}
+
+fn has_adjacent_journal_files(path: &Path) -> bool {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut candidate: OsString = path.as_os_str().to_owned();
+        candidate.push(suffix);
+        if fs::symlink_metadata(PathBuf::from(candidate)).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
+fn open_via_temp_copy(
+    staged_path: &Path,
+    companions: &[(&Path, &str)],
+) -> Result<(Option<TempDir>, Connection), PluginError> {
+    let temp = TempDir::new()?;
+    let db_name = "evidence.sqlite";
+    let target = temp.path().join(db_name);
+    fs::copy(staged_path, &target)?;
+    for (companion, suffix) in companions {
+        fs::copy(companion, temp.path().join(format!("{db_name}{suffix}")))?;
+    }
+    make_read_only(&target)?;
+    let uri = sqlite_uri(&target, false).ok_or_else(|| {
+        PluginError::CorruptDatabase("failed to construct SQLite URI for staged copy".into())
+    })?;
+    let connection = Connection::open_with_flags(&uri, READ_ONLY)
+        .map_err(|e| PluginError::CorruptDatabase(e.to_string()))?;
+    Ok((Some(temp), connection))
+}
+
+fn sqlite_uri(path: &Path, immutable: bool) -> Option<String> {
+    let canonical = path.canonicalize().ok()?;
+    let text = canonical.to_str()?;
+    #[cfg(windows)]
+    let text = text.strip_prefix(r"\\?\").unwrap_or(text);
+    let mut uri = String::with_capacity(text.len() + 32);
+    uri.push_str("file:");
+    #[cfg(windows)]
+    if text.as_bytes().get(1) == Some(&b':') {
+        uri.push('/');
+    }
+    for ch in text.chars() {
+        match ch {
+            '%' => uri.push_str("%25"),
+            '?' => uri.push_str("%3F"),
+            '#' => uri.push_str("%23"),
+            '\\' if cfg!(windows) => uri.push('/'),
+            _ => uri.push(ch),
+        }
+    }
+    if immutable {
+        uri.push_str("?mode=ro&immutable=1");
+    } else {
+        uri.push_str("?mode=ro");
+    }
+    Some(uri)
 }
 #[cfg(unix)]
 fn make_read_only(path: &Path) -> Result<(), PluginError> {

@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeSet,
     fs::File,
     io::{Read, Seek, SeekFrom},
     sync::atomic::{AtomicBool, Ordering},
@@ -244,26 +244,24 @@ fn scan_candidates(
 ) -> Result<(BTreeSet<(CandidateKind, u64)>, u64, BTreeSet<CandidateKind>), PluginError> {
     let mut file = File::open(path)?;
     let mut candidates = BTreeSet::new();
-    let mut counts: BTreeMap<CandidateKind, usize> = BTreeMap::new();
+    let mut counts = [0usize; 6];
     let mut capped = BTreeSet::new();
-    let mut carry = Vec::new();
+    let mut window = vec![0_u8; OVERLAP + config.scan_chunk_bytes];
+    let mut carry_len = 0usize;
     let mut consumed = 0_u64;
     let mut next_progress = config.progress_interval_bytes;
-    let mut buffer = vec![0_u8; config.scan_chunk_bytes];
     while consumed < scan_limit {
         check_cancelled(cancelled)?;
-        let want = usize::try_from((scan_limit - consumed).min(buffer.len() as u64))
-            .unwrap_or(buffer.len());
-        let read = file.read(&mut buffer[..want])?;
+        let want = usize::try_from((scan_limit - consumed).min(config.scan_chunk_bytes as u64))
+            .unwrap_or(config.scan_chunk_bytes);
+        let read = file.read(&mut window[carry_len..carry_len + want])?;
         if read == 0 {
             break;
         }
-        let carry_len = carry.len();
-        let mut window = carry;
-        window.extend_from_slice(&buffer[..read]);
+        let total = carry_len + read;
         let base = consumed.saturating_sub(carry_len as u64);
         scan_window(
-            &window,
+            &window[..total],
             base,
             consumed,
             config,
@@ -272,8 +270,9 @@ fn scan_candidates(
             &mut capped,
         );
         consumed += read as u64;
-        let keep = window.len().min(OVERLAP);
-        carry = window[window.len() - keep..].to_vec();
+        let keep = total.min(OVERLAP);
+        window.copy_within(total - keep..total, 0);
+        carry_len = keep;
         if consumed >= next_progress {
             sink.progress(
                 consumed,
@@ -292,37 +291,30 @@ fn scan_window(
     new_data_start: u64,
     config: &ParseConfig,
     out: &mut BTreeSet<(CandidateKind, u64)>,
-    counts: &mut BTreeMap<CandidateKind, usize>,
+    counts: &mut [usize; 6],
     capped: &mut BTreeSet<CandidateKind>,
 ) {
-    for index in 0..bytes.len() {
-        let offset = base + index as u64;
-        if offset < new_data_start.saturating_sub(OVERLAP as u64) {
-            continue;
-        }
+    let min_offset = new_data_start.saturating_sub(OVERLAP as u64);
+    let start_index = usize::try_from(min_offset.saturating_sub(base)).unwrap_or(bytes.len());
+    for index in start_index..bytes.len() {
         let rest = &bytes[index..];
-        let kind = if rest.starts_with(&[0xaa, 0x50]) {
-            Some(CandidateKind::EspPartition)
-        } else if rest.starts_with(b"hsqs") || rest.starts_with(b"sqsh") {
-            Some(CandidateKind::SquashFs)
-        } else if rest.starts_with(b"UBI#") {
-            Some(CandidateKind::Ubi)
-        } else if rest.starts_with(&[0x85, 0x19]) {
-            Some(CandidateKind::Jffs2)
-        } else if rest.starts_with(b"070701") || rest.starts_with(b"070702") {
-            Some(CandidateKind::Cpio)
-        } else if rest.starts_with(&[0x27, 0x05, 0x19, 0x56]) {
-            Some(CandidateKind::UImage)
-        } else {
-            None
+        let kind = match rest[0] {
+            0xaa if rest.len() >= 2 && rest[1] == 0x50 => CandidateKind::EspPartition,
+            b'h' if rest.starts_with(b"hsqs") => CandidateKind::SquashFs,
+            b's' if rest.starts_with(b"sqsh") => CandidateKind::SquashFs,
+            b'U' if rest.starts_with(b"UBI#") => CandidateKind::Ubi,
+            0x85 if rest.len() >= 2 && rest[1] == 0x19 => CandidateKind::Jffs2,
+            b'0' if rest.starts_with(b"070701") || rest.starts_with(b"070702") => {
+                CandidateKind::Cpio
+            }
+            0x27 if rest.starts_with(&[0x27, 0x05, 0x19, 0x56]) => CandidateKind::UImage,
+            _ => continue,
         };
-        let Some(kind) = kind else {
-            continue;
-        };
+        let offset = base + index as u64;
         if out.contains(&(kind, offset)) {
             continue;
         }
-        let count = counts.entry(kind).or_default();
+        let count = &mut counts[kind as usize];
         if *count >= config.max_matches_per_format {
             capped.insert(kind);
             continue;
@@ -348,7 +340,7 @@ fn validate_esp_partitions(
         if offset.saturating_add(32) > bytes_scanned {
             continue;
         }
-        let Some(header) = read_exact_at(file, *offset, 32)? else {
+        let Some(header) = read_exact_array::<32>(file, *offset)? else {
             continue;
         };
         if let Some(partition) = parse_esp_partition(&header, *offset, file_size) {
@@ -434,7 +426,7 @@ fn emit_esp_layout(
         if terminator_offset.saturating_add(2) > bytes_scanned {
             continue;
         }
-        let terminator = read_exact_at(file, terminator_offset, 2)?
+        let terminator = read_exact_array::<2>(file, terminator_offset)?
             .is_some_and(|bytes| bytes == [0xff, 0xff] || bytes == [0xeb, 0xeb]);
         if !terminator {
             continue;
@@ -548,7 +540,7 @@ fn parse_esp_app(
     bytes_scanned: u64,
     input: &InputMessage,
 ) -> Result<Option<Artifact>, PluginError> {
-    let Some(header) = read_exact_at(file, offset, 24)? else {
+    let Some(header) = read_exact_array::<24>(file, offset)? else {
         return Ok(None);
     };
     if header[0] != 0xe9 || !(1..=16).contains(&header[1]) {
@@ -600,7 +592,7 @@ fn parse_squashfs(
     source: &str,
     bytes_scanned: u64,
 ) -> Result<Option<Artifact>, PluginError> {
-    let Some(h) = read_exact_at(file, offset, 96)? else {
+    let Some(h) = read_exact_array::<96>(file, offset)? else {
         return Ok(None);
     };
     let little = &h[0..4] == b"hsqs";
@@ -679,7 +671,7 @@ fn parse_ubi(
     source: &str,
     bytes_scanned: u64,
 ) -> Result<Option<Artifact>, PluginError> {
-    let Some(h) = read_exact_at(file, offset, 64)? else {
+    let Some(h) = read_exact_array::<64>(file, offset)? else {
         return Ok(None);
     };
     if &h[0..4] != b"UBI#" || h[4] != 1 {
@@ -728,7 +720,7 @@ fn parse_jffs2(
     source: &str,
     bytes_scanned: u64,
 ) -> Result<Option<Artifact>, PluginError> {
-    let Some(h) = read_exact_at(file, offset, 12)? else {
+    let Some(h) = read_exact_array::<12>(file, offset)? else {
         return Ok(None);
     };
     if h[0..2] != [0x85, 0x19] {
@@ -776,7 +768,7 @@ fn parse_cpio(
     source: &str,
     bytes_scanned: u64,
 ) -> Result<Option<Artifact>, PluginError> {
-    let Some(h) = read_exact_at(file, offset, 110)? else {
+    let Some(h) = read_exact_array::<110>(file, offset)? else {
         return Ok(None);
     };
     if &h[..6] != b"070701" && &h[..6] != b"070702" {
@@ -854,7 +846,7 @@ fn parse_uimage(
     source: &str,
     bytes_scanned: u64,
 ) -> Result<Option<Artifact>, PluginError> {
-    let Some(mut h) = read_exact_at(file, offset, 64)? else {
+    let Some(mut h) = read_exact_array::<64>(file, offset)? else {
         return Ok(None);
     };
     if h[0..4] != [0x27, 0x05, 0x19, 0x56] {
@@ -987,6 +979,22 @@ fn insert_u64(attrs: &mut Map<String, Value>, key: &str, value: u64) {
     attrs.insert(key.into(), Value::Number(Number::from(value)));
 }
 
+fn read_exact_array<const N: usize>(
+    file: &mut File,
+    offset: u64,
+) -> Result<Option<[u8; N]>, PluginError> {
+    file.seek(SeekFrom::Start(offset))?;
+    let mut bytes = [0u8; N];
+    let mut filled = 0;
+    while filled < N {
+        match file.read(&mut bytes[filled..])? {
+            0 => return Ok(None),
+            read => filled += read,
+        }
+    }
+    Ok(Some(bytes))
+}
+
 fn read_exact_at(
     file: &mut File,
     offset: u64,
@@ -1012,17 +1020,30 @@ fn align4(value: u64) -> u64 {
     (value + 3) & !3
 }
 
-fn crc32(bytes: &[u8]) -> u32 {
-    let mut crc = 0xffff_ffff_u32;
-    for byte in bytes {
-        crc ^= *byte as u32;
-        for _ in 0..8 {
+const CRC32_TABLE: [u32; 256] = {
+    let mut table = [0u32; 256];
+    let mut i = 0;
+    while i < 256 {
+        let mut crc = i as u32;
+        let mut bit = 0;
+        while bit < 8 {
             crc = if crc & 1 != 0 {
                 (crc >> 1) ^ 0xedb8_8320
             } else {
                 crc >> 1
             };
+            bit += 1;
         }
+        table[i] = crc;
+        i += 1;
+    }
+    table
+};
+
+fn crc32(bytes: &[u8]) -> u32 {
+    let mut crc = 0xffff_ffff_u32;
+    for &byte in bytes {
+        crc = CRC32_TABLE[((crc ^ byte as u32) & 0xff) as usize] ^ (crc >> 8);
     }
     !crc
 }

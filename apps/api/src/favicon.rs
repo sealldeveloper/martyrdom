@@ -1,8 +1,10 @@
 use std::{
+    collections::HashMap,
     fs,
     io::Cursor,
     path::{Component, Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
+    time::{Duration, Instant},
 };
 
 use image::{DynamicImage, ImageFormat, ImageReader, imageops::FilterType};
@@ -13,6 +15,7 @@ use uuid::Uuid;
 use crate::{
     analytics::DynAnalyticsStore,
     control::DynControlStore,
+    deletion::DeleteScope,
     error::{AppError, AppResult},
     image_content::TskImageContentReader,
     models::{ArtifactRecord, DataSourceRecord, FileRecord},
@@ -25,6 +28,13 @@ const MAX_PIXELS: u64 = 1_048_576;
 const MAX_PNG_BYTES: usize = 4 * 1024 * 1024;
 const THUMBNAIL_DIMENSION: u32 = 512;
 
+const TIER1_MAX_ENTRIES: usize = 512;
+const TIER1_MAX_BYTES: usize = 16 * 1024 * 1024;
+const TIER2_MAX_ENTRIES: usize = 4;
+const TIER2_MAX_BYTES: u64 = 128 * 1024 * 1024;
+const TIER2_IDLE_TTL: Duration = Duration::from_secs(60);
+
+#[derive(Clone)]
 pub struct FaviconPreview {
     pub png: Vec<u8>,
     pub source_path: String,
@@ -32,11 +42,414 @@ pub struct FaviconPreview {
     pub record: Value,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct FileIdentity {
+    dev: u64,
+    ino: u64,
+    len: u64,
+    mtime_secs: i64,
+    mtime_nanos: i64,
+    ctime_secs: i64,
+    ctime_nanos: i64,
+}
+
+impl FileIdentity {
+    fn from_metadata(metadata: &fs::Metadata) -> Self {
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Self {
+                dev: metadata.dev(),
+                ino: metadata.ino(),
+                len: metadata.len(),
+                mtime_secs: metadata.mtime(),
+                mtime_nanos: metadata.mtime_nsec(),
+                ctime_secs: metadata.ctime(),
+                ctime_nanos: metadata.ctime_nsec(),
+            }
+        }
+        #[cfg(not(unix))]
+        {
+            let (mtime_secs, mtime_nanos) = metadata
+                .modified()
+                .ok()
+                .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+                .map_or((0, 0), |duration| {
+                    (duration.as_secs() as i64, i64::from(duration.subsec_nanos()))
+                });
+            Self {
+                dev: 0,
+                ino: 0,
+                len: metadata.len(),
+                mtime_secs,
+                mtime_nanos,
+                ctime_secs: 0,
+                ctime_nanos: 0,
+            }
+        }
+    }
+
+    fn from_size_only(len: u64) -> Self {
+        Self {
+            dev: 0,
+            ino: 0,
+            len,
+            mtime_secs: 0,
+            mtime_nanos: 0,
+            ctime_secs: 0,
+            ctime_nanos: 0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct SourceFingerprint {
+    primary: FileIdentity,
+    companions: Vec<(String, FileIdentity)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct PreviewCacheKey {
+    case_id: String,
+    source_id: String,
+    file_id: String,
+    table: String,
+    row_key: String,
+    source_fingerprint: SourceFingerprint,
+}
+
+struct CachedPreviewEntry {
+    preview: FaviconPreview,
+    staged_bytes: u64,
+    byte_weight: usize,
+    last_used_seq: u64,
+}
+
+#[derive(Default)]
+struct PreviewCache {
+    entries: HashMap<PreviewCacheKey, CachedPreviewEntry>,
+    total_bytes: usize,
+    clock: u64,
+}
+
+impl PreviewCache {
+    fn next_seq(&mut self) -> u64 {
+        self.clock = self.clock.wrapping_add(1);
+        self.clock
+    }
+
+    fn get(&mut self, key: &PreviewCacheKey) -> Option<(FaviconPreview, u64)> {
+        let seq = self.next_seq();
+        let entry = self.entries.get_mut(key)?;
+        entry.last_used_seq = seq;
+        Some((entry.preview.clone(), entry.staged_bytes))
+    }
+
+    fn insert(&mut self, key: PreviewCacheKey, preview: FaviconPreview, staged_bytes: u64) {
+        let byte_weight = preview
+            .png
+            .len()
+            .saturating_add(preview.source_path.len())
+            .saturating_add(preview.table.len())
+            .saturating_add(256);
+        if byte_weight > TIER1_MAX_BYTES {
+            return;
+        }
+        if let Some(previous) = self.entries.remove(&key) {
+            self.total_bytes = self.total_bytes.saturating_sub(previous.byte_weight);
+        }
+        while self.entries.len() >= TIER1_MAX_ENTRIES
+            || self.total_bytes.saturating_add(byte_weight) > TIER1_MAX_BYTES
+        {
+            let Some(oldest_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used_seq)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&oldest_key) {
+                self.total_bytes = self.total_bytes.saturating_sub(removed.byte_weight);
+            }
+        }
+        let seq = self.next_seq();
+        self.total_bytes = self.total_bytes.saturating_add(byte_weight);
+        self.entries.insert(
+            key,
+            CachedPreviewEntry {
+                preview,
+                staged_bytes,
+                byte_weight,
+                last_used_seq: seq,
+            },
+        );
+    }
+
+    fn evict_scope(&mut self, scope: &DeleteScope) {
+        self.entries.retain(|key, entry| {
+            let keep = !scope.matches(&key.case_id, Some(&key.source_id));
+            if !keep {
+                self.total_bytes = self.total_bytes.saturating_sub(entry.byte_weight);
+            }
+            keep
+        });
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct StagedDbKey {
+    case_id: String,
+    source_id: String,
+    file_id: String,
+    source_fingerprint: SourceFingerprint,
+}
+
+struct StagedConnection {
+    connection: Connection,
+    table_columns: HashMap<String, Vec<String>>,
+}
+
+struct StagedDatabase {
+    // Field order is significant: `state` drops first to close SQLite file
+    // descriptors before `_staging` removes the temporary staging directory.
+    state: Mutex<StagedConnection>,
+    staged_bytes: u64,
+    _staging: StagingDirectory,
+}
+
+struct StagedDbEntry {
+    database: Arc<StagedDatabase>,
+    last_used_seq: u64,
+    last_used_at: Instant,
+}
+
+#[derive(Default)]
+struct StagedDbCache {
+    entries: HashMap<StagedDbKey, StagedDbEntry>,
+    total_bytes: u64,
+    clock: u64,
+}
+
+impl StagedDbCache {
+    fn next_seq(&mut self) -> u64 {
+        self.clock = self.clock.wrapping_add(1);
+        self.clock
+    }
+
+    fn purge_expired(&mut self, now: Instant, evicted: &mut Vec<Arc<StagedDatabase>>) {
+        let mut expired_keys = Vec::new();
+        for (key, entry) in &self.entries {
+            if now.saturating_duration_since(entry.last_used_at) > TIER2_IDLE_TTL {
+                expired_keys.push(key.clone());
+            }
+        }
+        for key in expired_keys {
+            if let Some(entry) = self.entries.remove(&key) {
+                self.total_bytes = self.total_bytes.saturating_sub(entry.database.staged_bytes);
+                evicted.push(entry.database);
+            }
+        }
+    }
+
+    fn get(
+        &mut self,
+        key: &StagedDbKey,
+        now: Instant,
+        evicted: &mut Vec<Arc<StagedDatabase>>,
+    ) -> Option<Arc<StagedDatabase>> {
+        self.purge_expired(now, evicted);
+        let seq = self.next_seq();
+        let entry = self.entries.get_mut(key)?;
+        entry.last_used_seq = seq;
+        entry.last_used_at = now;
+        Some(Arc::clone(&entry.database))
+    }
+
+    fn insert(
+        &mut self,
+        key: StagedDbKey,
+        database: Arc<StagedDatabase>,
+        now: Instant,
+        evicted: &mut Vec<Arc<StagedDatabase>>,
+    ) {
+        self.purge_expired(now, evicted);
+        let bytes = database.staged_bytes;
+        if bytes > TIER2_MAX_BYTES {
+            return;
+        }
+        if let Some(previous) = self.entries.remove(&key) {
+            self.total_bytes = self
+                .total_bytes
+                .saturating_sub(previous.database.staged_bytes);
+            evicted.push(previous.database);
+        }
+        while self.entries.len() >= TIER2_MAX_ENTRIES
+            || self.total_bytes.saturating_add(bytes) > TIER2_MAX_BYTES
+        {
+            let Some(oldest_key) = self
+                .entries
+                .iter()
+                .min_by_key(|(_, entry)| entry.last_used_seq)
+                .map(|(k, _)| k.clone())
+            else {
+                break;
+            };
+            if let Some(removed) = self.entries.remove(&oldest_key) {
+                self.total_bytes = self
+                    .total_bytes
+                    .saturating_sub(removed.database.staged_bytes);
+                evicted.push(removed.database);
+            }
+        }
+        let seq = self.next_seq();
+        self.total_bytes = self.total_bytes.saturating_add(bytes);
+        self.entries.insert(
+            key,
+            StagedDbEntry {
+                database,
+                last_used_seq: seq,
+                last_used_at: now,
+            },
+        );
+    }
+
+    fn evict_scope(&mut self, scope: &DeleteScope, evicted: &mut Vec<Arc<StagedDatabase>>) {
+        let keys = self
+            .entries
+            .keys()
+            .filter(|key| scope.matches(&key.case_id, Some(&key.source_id)))
+            .cloned()
+            .collect::<Vec<_>>();
+        for key in keys {
+            if let Some(entry) = self.entries.remove(&key) {
+                self.total_bytes = self.total_bytes.saturating_sub(entry.database.staged_bytes);
+                evicted.push(entry.database);
+            }
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct FaviconCache {
+    previews: Mutex<PreviewCache>,
+    staged_dbs: Mutex<StagedDbCache>,
+}
+
+impl FaviconCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn evict_scope(&self, scope: &DeleteScope) {
+        if let Ok(mut previews) = self.previews.lock() {
+            previews.evict_scope(scope);
+        }
+        let mut evicted = Vec::new();
+        if let Ok(mut staged) = self.staged_dbs.lock() {
+            staged.evict_scope(scope, &mut evicted);
+        }
+        // Drop evicted handles synchronously outside the mutex so SQLite fds
+        // close and staging directories are removed before deletion preflight.
+        drop(evicted);
+    }
+
+    fn get_preview(&self, key: &PreviewCacheKey) -> Option<(FaviconPreview, u64)> {
+        self.previews.lock().ok()?.get(key)
+    }
+
+    fn insert_preview(
+        &self,
+        key: PreviewCacheKey,
+        preview: FaviconPreview,
+        staged_bytes: u64,
+    ) {
+        if let Ok(mut previews) = self.previews.lock() {
+            previews.insert(key, preview, staged_bytes);
+        }
+    }
+
+    fn get_staged_db(&self, key: &StagedDbKey) -> Option<Arc<StagedDatabase>> {
+        let mut evicted = Vec::new();
+        let hit = self
+            .staged_dbs
+            .lock()
+            .ok()
+            .and_then(|mut staged| staged.get(key, Instant::now(), &mut evicted));
+        drop(evicted);
+        hit
+    }
+
+    fn insert_staged_db(&self, key: StagedDbKey, database: Arc<StagedDatabase>) {
+        let mut evicted = Vec::new();
+        if let Ok(mut staged) = self.staged_dbs.lock() {
+            staged.insert(key, database, Instant::now(), &mut evicted);
+        }
+        drop(evicted);
+    }
+}
+
 struct StagingDirectory(PathBuf);
 
 impl Drop for StagingDirectory {
     fn drop(&mut self) {
         let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+struct DirectoryStagePlan {
+    source_path: PathBuf,
+    primary_size: u64,
+    companions: Vec<(String, PathBuf, u64)>,
+    total_bytes: u64,
+}
+
+enum StageSourcePlan {
+    Directory(DirectoryStagePlan),
+    DiskImage { primary_size: u64 },
+}
+
+enum FaviconSelector {
+    ById {
+        table: &'static str,
+        id_column: &'static str,
+        blob_column: &'static str,
+        id: i64,
+    },
+    CaseInsensitive {
+        table: &'static str,
+        id_column: &'static str,
+        blob_column: &'static str,
+        id: i64,
+    },
+    SafariProvenanced {
+        table: String,
+        blob_column: String,
+        id: i64,
+    },
+}
+
+impl FaviconSelector {
+    fn row_key(&self) -> String {
+        match self {
+            Self::ById {
+                table,
+                id_column,
+                blob_column,
+                id,
+            } => format!("id:{table}:{id_column}:{blob_column}:{id}"),
+            Self::CaseInsensitive {
+                table,
+                id_column,
+                blob_column,
+                id,
+            } => format!("ci:{table}:{id_column}:{blob_column}:{id}"),
+            Self::SafariProvenanced {
+                table,
+                blob_column,
+                id,
+            } => format!("safari:{table}:{blob_column}:{id}"),
+        }
     }
 }
 
@@ -49,6 +462,29 @@ pub fn render_favicon_preview(
     case_id: &str,
     artifact_id: &str,
     maximum_stage_bytes: u64,
+) -> AppResult<FaviconPreview> {
+    render_favicon_preview_with_cache(
+        analytics,
+        control,
+        image_content,
+        data_dir,
+        case_id,
+        artifact_id,
+        maximum_stage_bytes,
+        None,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_favicon_preview_with_cache(
+    analytics: DynAnalyticsStore,
+    control: DynControlStore,
+    image_content: Arc<TskImageContentReader>,
+    data_dir: &Path,
+    case_id: &str,
+    artifact_id: &str,
+    maximum_stage_bytes: u64,
+    cache: Option<&FaviconCache>,
 ) -> AppResult<FaviconPreview> {
     let artifact = analytics
         .get_artifact(case_id, artifact_id)?
@@ -69,37 +505,133 @@ pub fn render_favicon_preview(
     }
 
     let stage_limit = maximum_stage_bytes.min(MAX_DATABASE_BYTES);
-    let (staging, database) = stage_database(
-        &source,
-        &file,
-        image_content,
-        data_dir,
-        case_id,
-        stage_limit,
-    )?;
-    let _cleanup = staging;
-    let blob = select_favicon_blob(&database, &artifact)?;
+    let size = file
+        .size
+        .ok_or_else(|| AppError::BadRequest("favicon database size is unavailable".into()))?;
+    if size == 0 || size > stage_limit {
+        return Err(AppError::BadRequest(format!(
+            "favicon database size {size} exceeds the bounded preview limit"
+        )));
+    }
+
+    // Always run metadata-only containment & fingerprint checks before consulting
+    // either cache tier so source replacement, symlink tampering, or companion
+    // mutations are detected on every lookup without copying files on cache hits.
+    let (stage_plan, source_fingerprint) = match source.kind.as_str() {
+        "directory" => {
+            let (plan, fingerprint) = inspect_directory_database(&source, &file, stage_limit)?;
+            (StageSourcePlan::Directory(plan), fingerprint)
+        }
+        "disk-image" => {
+            if file.allocation != "allocated" {
+                return Err(AppError::BadRequest(
+                    "favicon preview does not read deleted or slack database files".into(),
+                ));
+            }
+            let image_identity = fs::symlink_metadata(&source.canonical_path)
+                .ok()
+                .map(|meta| FileIdentity::from_metadata(&meta))
+                .unwrap_or_else(|| FileIdentity::from_size_only(size));
+            let fingerprint = SourceFingerprint {
+                primary: FileIdentity::from_size_only(size),
+                companions: vec![(source.canonical_path.clone(), image_identity)],
+            };
+            (StageSourcePlan::DiskImage { primary_size: size }, fingerprint)
+        }
+        _ => {
+            return Err(AppError::BadRequest(format!(
+                "favicon preview does not support data-source kind '{}'",
+                source.kind
+            )));
+        }
+    };
+
+    let selector = resolve_favicon_selector(&artifact)?;
+    let source_path = artifact
+        .provenance
+        .get("sourcePath")
+        .and_then(Value::as_str)
+        .unwrap_or(&artifact.source)
+        .to_owned();
+    let table = artifact
+        .provenance
+        .get("table")
+        .and_then(Value::as_str)
+        .unwrap_or("unknown")
+        .to_owned();
+    let record = artifact
+        .provenance
+        .get("rowid")
+        .cloned()
+        .unwrap_or(Value::Null);
+
+    let preview_key = cache.map(|_| PreviewCacheKey {
+        case_id: case_id.to_owned(),
+        source_id: source.id.clone(),
+        file_id: file.id.clone(),
+        table: table.clone(),
+        row_key: selector.row_key(),
+        source_fingerprint: source_fingerprint.clone(),
+    });
+    if let (Some(cache), Some(key)) = (cache, preview_key.as_ref())
+        && let Some((mut cached, cached_staged_bytes)) = cache.get_preview(key)
+        && cached_staged_bytes <= stage_limit
+    {
+        cached.source_path = source_path;
+        cached.table = table;
+        cached.record = record;
+        return Ok(cached);
+    }
+
+    let db_key = cache.map(|_| StagedDbKey {
+        case_id: case_id.to_owned(),
+        source_id: source.id.clone(),
+        file_id: file.id.clone(),
+        source_fingerprint,
+    });
+    let staged = if let (Some(cache), Some(key)) = (cache, db_key.as_ref())
+        && let Some(hit) = cache.get_staged_db(key)
+        && hit.staged_bytes <= stage_limit
+    {
+        hit
+    } else {
+        let fresh = stage_database_handle(
+            &source,
+            &file,
+            stage_plan,
+            image_content,
+            data_dir,
+            case_id,
+            stage_limit,
+        )?;
+        if let (Some(cache), Some(key)) = (cache, db_key) {
+            cache.insert_staged_db(key, Arc::clone(&fresh));
+        }
+        fresh
+    };
+
+    let blob = {
+        let mut guard = staged
+            .state
+            .lock()
+            .map_err(|_| AppError::Internal("favicon staged database lock poisoned".into()))?;
+        let StagedConnection {
+            connection,
+            table_columns,
+        } = &mut *guard;
+        select_favicon_blob_with_selector(connection, table_columns, &selector)?
+    };
     let png = sanitize_raster(&blob)?;
-    Ok(FaviconPreview {
+    let preview = FaviconPreview {
         png,
-        source_path: artifact
-            .provenance
-            .get("sourcePath")
-            .and_then(Value::as_str)
-            .unwrap_or(&artifact.source)
-            .to_owned(),
-        table: artifact
-            .provenance
-            .get("table")
-            .and_then(Value::as_str)
-            .unwrap_or("unknown")
-            .to_owned(),
-        record: artifact
-            .provenance
-            .get("rowid")
-            .cloned()
-            .unwrap_or(Value::Null),
-    })
+        source_path,
+        table,
+        record,
+    };
+    if let (Some(cache), Some(key)) = (cache, preview_key) {
+        cache.insert_preview(key, preview.clone(), staged.staged_bytes);
+    }
+    Ok(preview)
 }
 
 fn validate_favicon_source(artifact: &ArtifactRecord, file: &FileRecord) -> AppResult<()> {
@@ -156,85 +688,11 @@ fn validate_favicon_artifact(artifact: &ArtifactRecord) -> AppResult<()> {
     Ok(())
 }
 
-fn stage_database(
+fn inspect_directory_database(
     source: &DataSourceRecord,
     file: &FileRecord,
-    image_content: Arc<TskImageContentReader>,
-    data_dir: &Path,
-    case_id: &str,
     maximum_bytes: u64,
-) -> AppResult<(StagingDirectory, PathBuf)> {
-    let size = file
-        .size
-        .ok_or_else(|| AppError::BadRequest("favicon database size is unavailable".into()))?;
-    if size == 0 || size > maximum_bytes {
-        return Err(AppError::BadRequest(format!(
-            "favicon database size {size} exceeds the bounded preview limit"
-        )));
-    }
-    let stage = data_dir
-        .join("cases")
-        .join(case_id)
-        .join("sources")
-        .join(&source.id)
-        .join("techniques")
-        .join("favicon-preview")
-        .join(Uuid::new_v4().simple().to_string());
-    fs::create_dir_all(&stage)?;
-    let cleanup = StagingDirectory(stage.clone());
-    let basename = Path::new(&file.path)
-        .file_name()
-        .filter(|name| !name.is_empty())
-        .unwrap_or_else(|| std::ffi::OsStr::new("favicon.sqlite"));
-    let database = stage.join(basename);
-
-    match source.kind.as_str() {
-        "directory" => stage_directory_database(source, file, &database, maximum_bytes)?,
-        "disk-image" => {
-            if file.allocation != "allocated" {
-                return Err(AppError::BadRequest(
-                    "favicon preview does not read deleted or slack database files".into(),
-                ));
-            }
-            image_content.extract_file(case_id, source, &file.id, size, &database)?;
-            let mut total = size;
-            for companion in image_content.sqlite_companions(case_id, source, &file.id)? {
-                total = total.checked_add(companion.size).ok_or_else(|| {
-                    AppError::BadRequest("favicon staging byte count overflowed".into())
-                })?;
-                if total > maximum_bytes {
-                    return Err(AppError::BadRequest(
-                        "favicon database companions exceed the bounded preview limit".into(),
-                    ));
-                }
-                let target = stage.join(&companion.name);
-                image_content.extract_file(
-                    case_id,
-                    source,
-                    &companion.file_id,
-                    companion.size,
-                    &target,
-                )?;
-                make_read_only(&target)?;
-            }
-        }
-        _ => {
-            return Err(AppError::BadRequest(format!(
-                "favicon preview does not support data-source kind '{}'",
-                source.kind
-            )));
-        }
-    }
-    make_read_only(&database)?;
-    Ok((cleanup, database))
-}
-
-fn stage_directory_database(
-    source: &DataSourceRecord,
-    file: &FileRecord,
-    target: &Path,
-    maximum_bytes: u64,
-) -> AppResult<()> {
+) -> AppResult<(DirectoryStagePlan, SourceFingerprint)> {
     let root = PathBuf::from(&source.canonical_path);
     let root_metadata = fs::symlink_metadata(&root)?;
     if root_metadata.file_type().is_symlink() || !root_metadata.is_dir() {
@@ -274,7 +732,6 @@ fn stage_directory_database(
             "favicon database identity, size, or containment changed".into(),
         ));
     }
-    copy_exact(&source_path, target, metadata.len())?;
     let parent = source_path
         .parent()
         .ok_or_else(|| AppError::BadRequest("favicon database has no parent".into()))?;
@@ -283,6 +740,8 @@ fn stage_directory_database(
         .ok_or_else(|| AppError::BadRequest("favicon database has no basename".into()))?
         .to_string_lossy();
     let mut total = metadata.len();
+    let mut companions = Vec::new();
+    let mut fingerprint_companions = Vec::new();
     for suffix in ["-wal", "-shm", "-journal"] {
         let name = format!("{basename}{suffix}");
         let candidate = parent.join(&name);
@@ -306,11 +765,104 @@ fn stage_directory_database(
                 "favicon SQLite companions exceed the bounded preview limit".into(),
             ));
         }
-        let staged = target.with_file_name(name);
-        copy_exact(&resolved, &staged, companion_metadata.len())?;
-        make_read_only(&staged)?;
+        fingerprint_companions.push((
+            name.clone(),
+            FileIdentity::from_metadata(&companion_metadata),
+        ));
+        companions.push((name, resolved, companion_metadata.len()));
     }
-    Ok(())
+    let plan = DirectoryStagePlan {
+        source_path,
+        primary_size: metadata.len(),
+        companions,
+        total_bytes: total,
+    };
+    let fingerprint = SourceFingerprint {
+        primary: FileIdentity::from_metadata(&metadata),
+        companions: fingerprint_companions,
+    };
+    Ok((plan, fingerprint))
+}
+
+fn stage_database_handle(
+    source: &DataSourceRecord,
+    file: &FileRecord,
+    stage_plan: StageSourcePlan,
+    image_content: Arc<TskImageContentReader>,
+    data_dir: &Path,
+    case_id: &str,
+    maximum_bytes: u64,
+) -> AppResult<Arc<StagedDatabase>> {
+    let stage = data_dir
+        .join("cases")
+        .join(case_id)
+        .join("sources")
+        .join(&source.id)
+        .join("techniques")
+        .join("favicon-preview")
+        .join(Uuid::new_v4().simple().to_string());
+    fs::create_dir_all(&stage)?;
+    let cleanup = StagingDirectory(stage.clone());
+    let basename = Path::new(&file.path)
+        .file_name()
+        .filter(|name| !name.is_empty())
+        .unwrap_or_else(|| std::ffi::OsStr::new("favicon.sqlite"));
+    let database = stage.join(basename);
+
+    let staged_bytes = match stage_plan {
+        StageSourcePlan::Directory(plan) => {
+            copy_exact(&plan.source_path, &database, plan.primary_size)?;
+            for (name, resolved, expected_len) in &plan.companions {
+                let staged = database.with_file_name(name);
+                copy_exact(resolved, &staged, *expected_len)?;
+                make_read_only(&staged)?;
+            }
+            plan.total_bytes
+        }
+        StageSourcePlan::DiskImage { primary_size } => {
+            image_content.extract_file(case_id, source, &file.id, primary_size, &database)?;
+            let mut total = primary_size;
+            for companion in image_content.sqlite_companions(case_id, source, &file.id)? {
+                total = total.checked_add(companion.size).ok_or_else(|| {
+                    AppError::BadRequest("favicon staging byte count overflowed".into())
+                })?;
+                if total > maximum_bytes {
+                    return Err(AppError::BadRequest(
+                        "favicon database companions exceed the bounded preview limit".into(),
+                    ));
+                }
+                let target = stage.join(&companion.name);
+                image_content.extract_file(
+                    case_id,
+                    source,
+                    &companion.file_id,
+                    companion.size,
+                    &target,
+                )?;
+                make_read_only(&target)?;
+            }
+            total
+        }
+    };
+    make_read_only(&database)?;
+    let connection = open_readonly_database(&database)?;
+    Ok(Arc::new(StagedDatabase {
+        state: Mutex::new(StagedConnection {
+            connection,
+            table_columns: HashMap::new(),
+        }),
+        staged_bytes,
+        _staging: cleanup,
+    }))
+}
+
+fn open_readonly_database(database: &Path) -> AppResult<Connection> {
+    let connection = Connection::open_with_flags(
+        database,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    connection.pragma_update(None, "query_only", true)?;
+    Ok(connection)
 }
 
 fn copy_exact(source: &Path, target: &Path, expected: u64) -> AppResult<()> {
@@ -331,12 +883,7 @@ fn make_read_only(path: &Path) -> AppResult<()> {
     Ok(())
 }
 
-fn select_favicon_blob(database: &Path, artifact: &ArtifactRecord) -> AppResult<Vec<u8>> {
-    let connection = Connection::open_with_flags(
-        database,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
-    connection.pragma_update(None, "query_only", true)?;
+fn resolve_favicon_selector(artifact: &ArtifactRecord) -> AppResult<FaviconSelector> {
     let table = artifact
         .provenance
         .get("table")
@@ -349,7 +896,7 @@ fn select_favicon_blob(database: &Path, artifact: &ArtifactRecord) -> AppResult<
         .ok_or_else(|| AppError::BadRequest("favicon artifact has no attributes".into()))?;
     let rowid = artifact.provenance.get("rowid").unwrap_or(&Value::Null);
 
-    let blob = if table.contains("favicon_bitmaps") {
+    if table.contains("favicon_bitmaps") {
         let id = attributes
             .get("bitmap_id")
             .and_then(lossless_i64)
@@ -357,14 +904,24 @@ fn select_favicon_blob(database: &Path, artifact: &ArtifactRecord) -> AppResult<
             .ok_or_else(|| {
                 AppError::BadRequest("Chromium favicon has no bitmap identity".into())
             })?;
-        select_blob_by_id(&connection, "favicon_bitmaps", "id", "image_data", id)?
+        Ok(FaviconSelector::ById {
+            table: "favicon_bitmaps",
+            id_column: "id",
+            blob_column: "image_data",
+            id,
+        })
     } else if table.contains("moz_favicons") {
         let id = attributes
             .get("favicon_id")
             .and_then(lossless_i64)
             .or_else(|| rowid.get("favicon_id").and_then(lossless_i64))
             .ok_or_else(|| AppError::BadRequest("legacy Firefox favicon has no identity".into()))?;
-        select_blob_by_id(&connection, "moz_favicons", "id", "data", id)?
+        Ok(FaviconSelector::ById {
+            table: "moz_favicons",
+            id_column: "id",
+            blob_column: "data",
+            id,
+        })
     } else if table.contains("moz_icons") {
         let id = attributes
             .get("icon_id")
@@ -372,19 +929,106 @@ fn select_favicon_blob(database: &Path, artifact: &ArtifactRecord) -> AppResult<
             .or_else(|| rowid.get("icon_id").and_then(lossless_i64))
             .or_else(|| lossless_i64(rowid))
             .ok_or_else(|| AppError::BadRequest("Firefox favicon has no icon identity".into()))?;
-        select_blob_by_id(&connection, "moz_icons", "id", "data", id)?
+        Ok(FaviconSelector::ById {
+            table: "moz_icons",
+            id_column: "id",
+            blob_column: "data",
+            id,
+        })
     } else if table == "PageURL+IconInfo+IconData" {
         let id = attributes
             .get("icon_id")
             .and_then(lossless_i64)
             .ok_or_else(|| AppError::BadRequest("Safari favicon has no icon identity".into()))?;
-        select_blob_by_case_insensitive_columns(&connection, "IconData", "iconID", "data", id)?
+        Ok(FaviconSelector::CaseInsensitive {
+            table: "IconData",
+            id_column: "iconID",
+            blob_column: "data",
+            id,
+        })
     } else if !table.contains('+') {
-        select_safari_provenanced_blob(&connection, table, rowid, &artifact.provenance)?
+        let id = lossless_i64(rowid).ok_or_else(|| {
+            AppError::BadRequest("Safari favicon provenance has no scalar row identity".into())
+        })?;
+        let columns = artifact
+            .provenance
+            .get("columns")
+            .and_then(Value::as_array)
+            .ok_or_else(|| {
+                AppError::BadRequest("Safari favicon provenance has no columns".into())
+            })?;
+        let blob_names = columns
+            .iter()
+            .filter_map(Value::as_str)
+            .filter_map(|column| {
+                column
+                    .strip_prefix("length(")
+                    .and_then(|value| value.strip_suffix(')'))
+            })
+            .collect::<Vec<_>>();
+        if blob_names.len() != 1 {
+            return Err(AppError::BadRequest(
+                "Safari favicon provenance does not identify exactly one image column".into(),
+            ));
+        }
+        Ok(FaviconSelector::SafariProvenanced {
+            table: table.to_owned(),
+            blob_column: blob_names[0].to_owned(),
+            id,
+        })
     } else {
-        return Err(AppError::BadRequest(
+        Err(AppError::BadRequest(
             "favicon parser provenance does not identify a supported image record".into(),
-        ));
+        ))
+    }
+}
+
+#[cfg(test)]
+fn select_favicon_blob(database: &Path, artifact: &ArtifactRecord) -> AppResult<Vec<u8>> {
+    let connection = open_readonly_database(database)?;
+    let selector = resolve_favicon_selector(artifact)?;
+    let mut table_columns = HashMap::new();
+    select_favicon_blob_with_selector(&connection, &mut table_columns, &selector)
+}
+
+fn select_favicon_blob_with_selector(
+    connection: &Connection,
+    columns_cache: &mut HashMap<String, Vec<String>>,
+    selector: &FaviconSelector,
+) -> AppResult<Vec<u8>> {
+    let blob = match selector {
+        FaviconSelector::ById {
+            table,
+            id_column,
+            blob_column,
+            id,
+        } => select_blob_by_id(connection, columns_cache, table, id_column, blob_column, *id)?,
+        FaviconSelector::CaseInsensitive {
+            table,
+            id_column,
+            blob_column,
+            id,
+        } => select_blob_by_case_insensitive_columns(
+            connection,
+            columns_cache,
+            table,
+            id_column,
+            blob_column,
+            *id,
+        )?,
+        FaviconSelector::SafariProvenanced {
+            table,
+            blob_column,
+            id,
+        } => {
+            require_columns(connection, columns_cache, table, &[blob_column.as_str()])?;
+            let sql = format!(
+                "SELECT {} FROM {} WHERE rowid=? LIMIT 2",
+                quote_identifier(blob_column),
+                quote_identifier(table)
+            );
+            select_single_blob(connection, &sql, params![*id])?
+        }
     };
     if blob.is_empty() {
         return Err(AppError::NotFound("favicon image".into()));
@@ -400,12 +1044,13 @@ fn select_favicon_blob(database: &Path, artifact: &ArtifactRecord) -> AppResult<
 
 fn select_blob_by_id(
     connection: &Connection,
+    columns_cache: &mut HashMap<String, Vec<String>>,
     table: &str,
     id_column: &str,
     blob_column: &str,
     id: i64,
 ) -> AppResult<Vec<u8>> {
-    require_columns(connection, table, &[id_column, blob_column])?;
+    require_columns(connection, columns_cache, table, &[id_column, blob_column])?;
     let sql = format!(
         "SELECT {} FROM {} WHERE {}=? LIMIT 2",
         quote_identifier(blob_column),
@@ -417,12 +1062,13 @@ fn select_blob_by_id(
 
 fn select_blob_by_case_insensitive_columns(
     connection: &Connection,
+    columns_cache: &mut HashMap<String, Vec<String>>,
     table: &str,
     id_column: &str,
     blob_column: &str,
     id: i64,
 ) -> AppResult<Vec<u8>> {
-    let columns = table_columns(connection, table)?;
+    let columns = cached_table_columns(connection, columns_cache, table)?;
     let actual_id = columns
         .iter()
         .find(|column| column.eq_ignore_ascii_case(id_column))
@@ -440,48 +1086,12 @@ fn select_blob_by_case_insensitive_columns(
     select_single_blob(connection, &sql, params![id])
 }
 
-fn select_safari_provenanced_blob(
-    connection: &Connection,
-    table: &str,
-    rowid: &Value,
-    provenance: &Value,
-) -> AppResult<Vec<u8>> {
-    let id = lossless_i64(rowid).ok_or_else(|| {
-        AppError::BadRequest("Safari favicon provenance has no scalar row identity".into())
-    })?;
-    let columns = provenance
-        .get("columns")
-        .and_then(Value::as_array)
-        .ok_or_else(|| AppError::BadRequest("Safari favicon provenance has no columns".into()))?;
-    let blob_names = columns
-        .iter()
-        .filter_map(Value::as_str)
-        .filter_map(|column| {
-            column
-                .strip_prefix("length(")
-                .and_then(|value| value.strip_suffix(')'))
-        })
-        .collect::<Vec<_>>();
-    if blob_names.len() != 1 {
-        return Err(AppError::BadRequest(
-            "Safari favicon provenance does not identify exactly one image column".into(),
-        ));
-    }
-    require_columns(connection, table, &[blob_names[0]])?;
-    let sql = format!(
-        "SELECT {} FROM {} WHERE rowid=? LIMIT 2",
-        quote_identifier(blob_names[0]),
-        quote_identifier(table)
-    );
-    select_single_blob(connection, &sql, params![id])
-}
-
 fn select_single_blob<P: rusqlite::Params>(
     connection: &Connection,
     sql: &str,
     parameters: P,
 ) -> AppResult<Vec<u8>> {
-    let mut statement = connection.prepare(sql)?;
+    let mut statement = connection.prepare_cached(sql)?;
     let mut rows = statement.query(parameters)?;
     let Some(row) = rows.next()? else {
         return Err(AppError::NotFound("favicon image record".into()));
@@ -503,6 +1113,21 @@ fn select_single_blob<P: rusqlite::Params>(
     Ok(value)
 }
 
+fn cached_table_columns<'a>(
+    connection: &Connection,
+    columns_cache: &'a mut HashMap<String, Vec<String>>,
+    table: &str,
+) -> AppResult<&'a [String]> {
+    if !columns_cache.contains_key(table) {
+        let columns = table_columns(connection, table)?;
+        columns_cache.insert(table.to_owned(), columns);
+    }
+    Ok(columns_cache
+        .get(table)
+        .expect("table columns cached")
+        .as_slice())
+}
+
 fn table_columns(connection: &Connection, table: &str) -> AppResult<Vec<String>> {
     let mut statement =
         connection.prepare(&format!("PRAGMA table_info({})", quote_identifier(table)))?;
@@ -510,8 +1135,13 @@ fn table_columns(connection: &Connection, table: &str) -> AppResult<Vec<String>>
     rows.collect::<Result<Vec<_>, _>>().map_err(Into::into)
 }
 
-fn require_columns(connection: &Connection, table: &str, expected: &[&str]) -> AppResult<()> {
-    let columns = table_columns(connection, table)?;
+fn require_columns(
+    connection: &Connection,
+    columns_cache: &mut HashMap<String, Vec<String>>,
+    table: &str,
+    expected: &[&str],
+) -> AppResult<()> {
+    let columns = cached_table_columns(connection, columns_cache, table)?;
     if expected
         .iter()
         .any(|expected| !columns.iter().any(|column| column == expected))

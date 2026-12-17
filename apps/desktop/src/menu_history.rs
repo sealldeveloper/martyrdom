@@ -56,6 +56,10 @@ impl Visit {
     }
 }
 impl History {
+    fn current(&self) -> Option<&Visit> {
+        self.current.as_ref()
+    }
+
     fn observe(&mut self, visit: Visit) {
         if let Some(old) = self.current.replace(visit) {
             let next = self.current.as_ref().unwrap();
@@ -127,16 +131,43 @@ mod tests {
 }
 
 impl Desktop {
+    fn matches_visit(&self, case: &str, visit: &Visit) -> bool {
+        visit.case == case
+            && visit.page == self.file_page
+            && visit.entropy == self.options.high_entropy
+            && visit.tag == self.options.file_tag
+            && visit.files == self.browser_file_scope
+            && visit.artifacts == self.browser_artifact_scope
+            && self.matches_case_view(&visit.view)
+            && match (self.tab == ResultsTab::Explorer, &visit.explorer) {
+                (false, None) => true,
+                (true, Some(saved)) => {
+                    saved.case_id() == self.explorer.case_id()
+                        && saved.source_id() == self.explorer.source_id()
+                        && saved.requested_page() == self.explorer.requested_page()
+                        && saved.breadcrumbs().eq(self.explorer.breadcrumbs())
+                }
+                _ => false,
+            }
+    }
+
     pub(super) fn remember_menu(&mut self) {
-        let Some(case) = self.active_id() else {
+        let Some(case) = self.active_case.as_deref() else {
             self.menus = History::default();
             return;
         };
         if !self.sources_verified {
             return;
         }
+        if self
+            .menus
+            .current()
+            .is_some_and(|visit| self.matches_visit(case, visit))
+        {
+            return;
+        }
         let visit = Visit {
-            case,
+            case: case.to_owned(),
             view: self.capture_case_view(),
             explorer: (self.tab == ResultsTab::Explorer).then(|| self.explorer.bookmark()),
             tag: self.options.file_tag.clone(),

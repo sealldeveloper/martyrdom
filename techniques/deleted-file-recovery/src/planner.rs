@@ -129,7 +129,7 @@ pub fn verify_materialized_recovery(
     let mut input = File::open(output_path)?;
     let mut hasher = Sha256::new();
     let mut bytes_read = 0_u64;
-    let mut buffer = [0_u8; 64 * 1024];
+    let mut buffer = vec![0_u8; 128 * 1024];
     loop {
         let count = input.read(&mut buffer)?;
         if count == 0 {
@@ -258,29 +258,29 @@ fn select_stream<'a>(
     record: &'a DeletedRecord,
     requested: Option<&StreamIdentity>,
 ) -> Result<&'a DeletedStream, RecoveryError> {
-    let streams = record
+    let mut data_streams = record
         .streams
         .iter()
-        .filter(|stream| stream.kind == StreamKind::Data)
-        .collect::<Vec<_>>();
-    if streams.is_empty() {
+        .filter(|stream| stream.kind == StreamKind::Data);
+    let Some(first) = data_streams.next() else {
         return Err(RecoveryError::NoDataStream);
-    }
+    };
     if let Some(identity) = requested {
-        let matches = streams
-            .into_iter()
-            .filter(|stream| &stream.identity == identity)
-            .collect::<Vec<_>>();
-        return if matches.len() == 1 {
-            Ok(matches[0])
-        } else {
-            Err(RecoveryError::StreamNotUnique)
-        };
+        let mut matched = (&first.identity == identity).then_some(first);
+        for stream in data_streams {
+            if &stream.identity == identity {
+                if matched.is_some() {
+                    return Err(RecoveryError::StreamNotUnique);
+                }
+                matched = Some(stream);
+            }
+        }
+        return matched.ok_or(RecoveryError::StreamNotUnique);
     }
-    if streams.len() != 1 {
+    if data_streams.next().is_some() {
         return Err(RecoveryError::AmbiguousStream);
     }
-    Ok(streams[0])
+    Ok(first)
 }
 
 fn validate_logical_path(path: &str, name: &str, limit: usize) -> Result<(), RecoveryError> {
@@ -297,20 +297,24 @@ fn validate_logical_path(path: &str, name: &str, limit: usize) -> Result<(), Rec
             "path contains a NUL or control character".into(),
         ));
     }
-    let components = path
+    let mut last = None;
+    for component in path
         .split(['/', '\\'])
         .filter(|component| !component.is_empty())
-        .collect::<Vec<_>>();
-    if components.is_empty()
-        || components
-            .iter()
-            .any(|component| matches!(*component, "." | ".."))
     {
+        if matches!(component, "." | "..") {
+            return Err(RecoveryError::InvalidPath(
+                "path contains no name or contains dot traversal".into(),
+            ));
+        }
+        last = Some(component);
+    }
+    if last.is_none() {
         return Err(RecoveryError::InvalidPath(
             "path contains no name or contains dot traversal".into(),
         ));
     }
-    if components.last().copied() != Some(name) {
+    if last != Some(name) {
         return Err(RecoveryError::InvalidPath(
             "path basename differs from the catalogued name".into(),
         ));

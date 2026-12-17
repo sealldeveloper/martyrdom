@@ -15,28 +15,31 @@ use crate::{
 
 /// Filename hints only. In particular, .dat and .man are not hive extensions.
 pub(crate) fn is_registry_hive_basename(name: &str) -> bool {
-    let name = name.to_ascii_lowercase();
-    matches!(
-        name.as_str(),
-        "system"
-            | "software"
-            | "sam"
-            | "security"
-            | "default"
-            | "components"
-            | "drivers"
-            | "elam"
-            | "bbi"
-            | "bcd"
-            | "bcd-template"
-            | "userdiff"
-            | "ntuser.dat"
-            | "ntuser.man"
-            | "usrclass.dat"
-            | "syscache.hve"
-    ) || [".hiv", ".hive", ".regf", ".hve"]
-        .iter()
-        .any(|suffix| name.ends_with(suffix))
+    const EXACT: &[&str] = &[
+        "system",
+        "software",
+        "sam",
+        "security",
+        "default",
+        "components",
+        "drivers",
+        "elam",
+        "bbi",
+        "bcd",
+        "bcd-template",
+        "userdiff",
+        "ntuser.dat",
+        "ntuser.man",
+        "usrclass.dat",
+        "syscache.hve",
+    ];
+    const SUFFIXES: &[&[u8]] = &[b".hiv", b".hive", b".regf", b".hve"];
+    EXACT.iter().any(|candidate| name.eq_ignore_ascii_case(candidate))
+        || SUFFIXES.iter().any(|suffix| {
+            let bytes = name.as_bytes();
+            bytes.len() >= suffix.len()
+                && bytes[bytes.len() - suffix.len()..].eq_ignore_ascii_case(suffix)
+        })
 }
 
 /// Shared native/HTTP catalog item. Known lengths are lossless decimal strings;
@@ -84,22 +87,34 @@ pub fn reference_from_candidate(
             ));
         }
     };
-    let basename = candidate.source_path.replace('\\', "/");
-    let basename = basename
-        .rsplit('/')
+    let basename = candidate
+        .source_path
+        .rsplit(['/', '\\'])
         .next()
         .filter(|name| !name.is_empty())
         .unwrap_or(&candidate.display_name);
-    let hive_kind = match basename.to_ascii_lowercase().as_str() {
-        "system" => HiveKind::System,
-        "software" => HiveKind::Software,
-        "sam" => HiveKind::Sam,
-        "security" => HiveKind::Security,
-        "ntuser.dat" | "ntuser.man" => HiveKind::NtUser,
-        "usrclass.dat" => HiveKind::UsrClass,
-        "components" => HiveKind::Components,
-        "bcd" | "bcd-template" => HiveKind::Bcd,
-        _ => HiveKind::Other,
+    let hive_kind = if basename.eq_ignore_ascii_case("system") {
+        HiveKind::System
+    } else if basename.eq_ignore_ascii_case("software") {
+        HiveKind::Software
+    } else if basename.eq_ignore_ascii_case("sam") {
+        HiveKind::Sam
+    } else if basename.eq_ignore_ascii_case("security") {
+        HiveKind::Security
+    } else if basename.eq_ignore_ascii_case("ntuser.dat")
+        || basename.eq_ignore_ascii_case("ntuser.man")
+    {
+        HiveKind::NtUser
+    } else if basename.eq_ignore_ascii_case("usrclass.dat") {
+        HiveKind::UsrClass
+    } else if basename.eq_ignore_ascii_case("components") {
+        HiveKind::Components
+    } else if basename.eq_ignore_ascii_case("bcd")
+        || basename.eq_ignore_ascii_case("bcd-template")
+    {
+        HiveKind::Bcd
+    } else {
+        HiveKind::Other
     };
     Ok(RegistryHiveReference {
         locator: HiveLocator::new(case_id, candidate.data_source_id, candidate.file_id),

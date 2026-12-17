@@ -195,12 +195,12 @@ pub fn decrypt_gnome_keyring(
         return Err(LinuxKeyringError::InvalidPassword);
     }
     let public = parse_public(bytes)?;
-    let mut digest = Zeroizing::new(Vec::with_capacity(password.len() + 8));
-    digest.extend_from_slice(password.as_bytes());
-    digest.extend_from_slice(&public.salt);
-    let mut derived = Zeroizing::new(Sha256::digest(digest.as_slice()).to_vec());
+    let mut hasher = Sha256::new();
+    hasher.update(password.as_bytes());
+    hasher.update(public.salt);
+    let mut derived = Zeroizing::new(<[u8; 32]>::from(hasher.finalize()));
     for _ in 1..public.metadata.hash_iterations {
-        derived = Zeroizing::new(Sha256::digest(derived.as_slice()).to_vec());
+        *derived = Sha256::digest(&derived[..]).into();
     }
     let mut clear = Zeroizing::new(public.ciphertext.to_vec());
     cbc::Decryptor::<Aes128>::new_from_slices(&derived[..16], &derived[16..32])

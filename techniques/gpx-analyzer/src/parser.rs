@@ -214,6 +214,7 @@ struct Capture {
 #[derive(Debug, Clone)]
 struct RootInfo {
     version: String,
+    format_label: String,
     creator: Option<String>,
 }
 
@@ -239,7 +240,7 @@ pub fn parse_input(
     }
 
     let file = File::open(&input.staged_path)?;
-    let mut reader = Reader::from_reader(BufReader::new(file));
+    let mut reader = Reader::from_reader(BufReader::with_capacity(64 * 1024, file));
     reader.config_mut().trim_text(false);
     reader.config_mut().check_end_names = true;
     let mut buffer = Vec::with_capacity(64 * 1024);
@@ -289,12 +290,12 @@ pub fn parse_input(
                     buffer.clear();
                     continue;
                 }
-                let parent = stack.last().cloned().unwrap_or_default();
+                let parent = stack.last().map(String::as_str).unwrap_or_default();
                 start_container(
                     &reader,
                     &element,
                     &name,
-                    &parent,
+                    parent,
                     stack.len() + 1,
                     event_start,
                     config,
@@ -306,16 +307,17 @@ pub fn parse_input(
                     &mut track_index,
                     &mut stats,
                 )?;
-                stack.push(name.clone());
+                let next_depth = stack.len() + 1;
                 if capture.is_none() {
                     capture = capture_for(
                         &name,
-                        stack.len(),
+                        next_depth,
                         point.as_ref(),
                         route.as_ref(),
                         track.as_ref(),
                     );
                 }
+                stack.push(name);
             }
             Event::Empty(element) => {
                 let name = local_name(element.name().as_ref())?;
@@ -324,12 +326,12 @@ pub fn parse_input(
                         "an empty GPX document has no usable location records".into(),
                     ));
                 }
-                let parent = stack.last().cloned().unwrap_or_default();
+                let parent = stack.last().map(String::as_str).unwrap_or_default();
                 start_container(
                     &reader,
                     &element,
                     &name,
-                    &parent,
+                    parent,
                     stack.len() + 1,
                     event_start,
                     config,
@@ -713,7 +715,7 @@ fn finish_point(
         explicit_speed_mps: non_negative_field(&builder.fields, "speed"),
         derived_speed_mps: None,
         timestamp,
-        fields: builder.fields.clone(),
+        fields: builder.fields,
     };
     match builder.kind {
         PointKind::RoutePoint { .. } => {
@@ -733,9 +735,9 @@ fn finish_point(
         PointKind::Waypoint { .. } => {}
     }
 
-    let provenance = point_provenance(root, source, &builder, end, &data);
+    let provenance = point_provenance(root, source, builder.xml_path, builder.start, end, &data);
     if matches!(builder.kind, PointKind::Waypoint { .. }) {
-        let mut attributes = point_attributes(&data, input, root);
+        let mut attributes = point_attributes(&data, source, input, root);
         attributes.insert(
             "bookmark_index".into(),
             Value::from(point_index(builder.kind)),
@@ -756,7 +758,7 @@ fn finish_point(
         stats.waypoints += 1;
     }
 
-    let mut attributes = point_attributes(&data, input, root);
+    let mut attributes = point_attributes(&data, source, input, root);
     attributes.insert(
         "location_kind".into(),
         Value::String(
@@ -969,7 +971,7 @@ fn emit_path(
                 source: source.into(),
                 parser: PLUGIN_ID.into(),
                 parser_version: PLUGIN_VERSION.into(),
-                format: format!("GPX {}", root.version),
+                format: root.format_label.clone(),
                 gpx_version: root.version.clone(),
                 xml_path: builder.xml_path,
                 byte_offset: builder.start,
@@ -1017,6 +1019,7 @@ fn parse_root(
         }
     }
     Ok(RootInfo {
+        format_label: format!("GPX {version}"),
         version: version.clone(),
         creator: attributes.get("creator").cloned(),
     })
@@ -1030,14 +1033,40 @@ fn new_point(
     start: u64,
     xml_path: String,
 ) -> Result<PointBuilder, PluginError> {
-    let attributes = attributes(reader, element)?;
+    let mut latitude_raw = None;
+    let mut longitude_raw = None;
+    for attribute in element.attributes().with_checks(true) {
+        let attribute = attribute.map_err(|error| PluginError::MalformedGpx(error.to_string()))?;
+        let key_bytes = attribute.key.as_ref();
+        let local = key_bytes
+            .rsplit(|byte| *byte == b':')
+            .next()
+            .unwrap_or(key_bytes);
+        let value = attribute
+            .decode_and_unescape_value(reader.decoder())
+            .map_err(|error| {
+                let key = String::from_utf8_lossy(local).to_ascii_lowercase();
+                PluginError::MalformedGpx(format!("invalid {key} attribute: {error}"))
+            })?;
+        if value.len() > 2_048 {
+            let key = String::from_utf8_lossy(local).to_ascii_lowercase();
+            return Err(PluginError::MalformedGpx(format!(
+                "{key} attribute exceeds 2048 bytes"
+            )));
+        }
+        if local.eq_ignore_ascii_case(b"lat") {
+            latitude_raw = Some(value.into_owned());
+        } else if local.eq_ignore_ascii_case(b"lon") {
+            longitude_raw = Some(value.into_owned());
+        }
+    }
     Ok(PointBuilder {
         kind,
         depth,
         start,
         xml_path,
-        latitude_raw: attributes.get("lat").cloned(),
-        longitude_raw: attributes.get("lon").cloned(),
+        latitude_raw,
+        longitude_raw,
         fields: BTreeMap::new(),
     })
 }
@@ -1146,9 +1175,14 @@ fn apply_capture(
     }
 }
 
-fn point_attributes(data: &PointData, input: &InputMessage, root: &RootInfo) -> Map<String, Value> {
+fn point_attributes(
+    data: &PointData,
+    source: &str,
+    input: &InputMessage,
+    root: &RootInfo,
+) -> Map<String, Value> {
     let mut attributes = Map::new();
-    attributes.insert("source_path".into(), Value::String(source_path(input)));
+    attributes.insert("source_path".into(), Value::String(source.to_owned()));
     attributes.insert("gpx_version".into(), Value::String(root.version.clone()));
     attributes.insert("latitude".into(), number(data.latitude));
     attributes.insert("longitude".into(), number(data.longitude));
@@ -1188,7 +1222,8 @@ fn point_attributes(data: &PointData, input: &InputMessage, root: &RootInfo) -> 
 fn point_provenance(
     root: &RootInfo,
     source: &str,
-    builder: &PointBuilder,
+    xml_path: String,
+    start: u64,
     end: u64,
     data: &PointData,
 ) -> Provenance {
@@ -1200,11 +1235,11 @@ fn point_provenance(
         source: source.into(),
         parser: PLUGIN_ID.into(),
         parser_version: PLUGIN_VERSION.into(),
-        format: format!("GPX {}", root.version),
+        format: root.format_label.clone(),
         gpx_version: root.version.clone(),
-        xml_path: builder.xml_path.clone(),
-        byte_offset: builder.start,
-        byte_length: end.saturating_sub(builder.start),
+        xml_path,
+        byte_offset: start,
+        byte_length: end.saturating_sub(start),
         fields,
     }
 }

@@ -37,8 +37,7 @@ pub fn prepare_image(
     let format = reader.format().ok_or_else(|| {
         PluginError::UnsupportedInput("file signature is not a supported image container".into())
     })?;
-    let (width, height) =
-        ImageReader::with_format(Cursor::new(&bytes), format).into_dimensions()?;
+    let (width, height) = reader.into_dimensions()?;
     if width == 0 || height == 0 || width > HARD_DIMENSION_EDGE || height > HARD_DIMENSION_EDGE {
         return Err(PluginError::UnsupportedInput(format!(
             "image dimensions {width}x{height} are unsupported"
@@ -111,25 +110,24 @@ fn read_bounded(
         actual: size,
         limit: size,
     })?;
-    let mut output = Vec::with_capacity(capacity);
+    let mut output = vec![0; capacity];
     let mut file = File::open(&input.staged_path)?;
-    let mut buffer = vec![0; READ_CHUNK_BYTES];
-    loop {
+    let mut filled = 0_usize;
+    while filled < capacity {
         check_cancelled(cancelled)?;
-        let count = file.read(&mut buffer)?;
+        let end = (filled + READ_CHUNK_BYTES).min(capacity);
+        let count = file.read(&mut output[filled..end])?;
         if count == 0 {
-            break;
-        }
-        output.extend_from_slice(&buffer[..count]);
-        if output.len() > capacity {
             return Err(PluginError::UnsupportedInput(
-                "staged input grew while it was being read".into(),
+                "staged input changed size while it was being read".into(),
             ));
         }
+        filled += count;
     }
-    if output.len() != capacity {
+    let mut extra = [0_u8; 1];
+    if file.read(&mut extra)? != 0 {
         return Err(PluginError::UnsupportedInput(
-            "staged input changed size while it was being read".into(),
+            "staged input grew while it was being read".into(),
         ));
     }
     Ok(output)
