@@ -1,0 +1,9 @@
+# Historical recovery (experimental)
+
+Use Run analysis, then select the two Carving workers and Windows Shadow Copies. These file workers process individual staged regular files without mounting evidence. Output is sensitive. Each input is capped at 50,000 artifacts or approximately 60 MiB of JSON. Inspect warnings before interpreting missing results.
+
+- SQLite Historical Recovery accepts SQLite databases and separate `-wal` files up to 256 MiB. Committed WAL page versions are checksum-checked, not a row change feed. Rows can recur unchanged. Freelist records are intact table leaf candidates, not proof of deletion. No overflow or fragmented cell reconstruction. Encoding code zero means unknown, with UTF-8 preview where possible.
+- LevelDB Historical Recovery reads individual `.ldb`, `.sst` and digit-prefixed `.log` members up to 256 MiB. Sequence numbers are database-local. Duplicate physical versions are possible. A delete marker does not establish whether the previous value is still present elsewhere. Check truncation before comparing values.
+- Windows Shadow Copies requires an indexed `.img`, `.dd`, `.raw` or `.ntfs` file starting at the NTFS boot sector, e.g. a volume file in a directory source. It does not scan a disk source container directly. It reports catalog metadata and direct preserved 16 KiB blocks, not mounted snapshots, paths or reconstructed files. Partial overlays and forwarders are skipped. Store IDs are on-disk bytes. Validate against an independent reader before relying on results.
+
+Build each package with `cargo build --locked --manifest-path techniques/<package>/Cargo.toml` for `sqlite-recovery`, `leveldb-recovery`, `windows-shadow-copies`. Run `python3 scripts/test_history_workers.py` from the repository root. The VSS fixture is synthetic, not a Windows-generated disk.

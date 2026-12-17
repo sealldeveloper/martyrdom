@@ -1,0 +1,15 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.chat.opencode-log",
+  "name": "OpenCode structured log severity (experimental; opt-in)",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-opencode-log"],
+  "mode": "file",
+  "selectors": [
+    {"basename":"opencode.log","pathContains":"/.local/share/opencode/log/","caseSensitive":false,"maximumBytes":16777216}
+  ],
+  "outputs": ["chat.opencode_log_event"],
+  "network": false,
+  "limits": {"memoryMb":256,"timeoutSeconds":120,"maxOutputMb":16}
+}

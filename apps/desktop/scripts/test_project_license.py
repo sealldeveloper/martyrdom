@@ -21,6 +21,11 @@ techniques/torrent-artifacts techniques/vscode-history techniques/whatsapp-artif
 techniques/windows-notifications techniques/windows-phone-link techniques/windows-print-history
 techniques/windows-shadow-copies techniques/windows-sticky-notes techniques/wsl-artifacts
 techniques/zoom-native-db
+techniques/cline-task-history techniques/dropbox-profile techniques/filezilla-client
+techniques/google-drive-sync-log techniques/keepass2-config techniques/keepassxc-state
+techniques/megasync-logs techniques/mirc-logs techniques/onedrive-odl techniques/opencode-log
+techniques/rclone-config techniques/skype-classic techniques/syncthing-config
+techniques/teams-desktop-config techniques/telegram-logs techniques/zoom-qos
 '''.split())
 
 

@@ -824,6 +824,47 @@ fn linked_artifacts_on_page<'a>(
         .filter(move |artifact| artifact.file_id.as_deref() == Some(file_id))
 }
 
+/// The linked-file button is a separate renderer from artifact tables and
+/// inspectors; never put private profile paths in its label or hover text.
+fn linked_artifact_source_label(artifact: &ArtifactRecord) -> &str {
+    if artifact_display::skype_classic_row(artifact)
+        || artifact_display::zoom_qos_row(artifact)
+        || artifact_display::opencode_log_row(artifact)
+        || artifact_display::filezilla_client_row(artifact)
+        || artifact_display::mirc_log_row(artifact)
+        || artifact_display::cline_task_history_row(artifact)
+        || matches!(artifact.artifact_type.as_str(),
+            "cloud.onedrive_odl_record"
+                | "cloud.syncthing_configured_folder"
+                | "security.keepass2_recent_vault"
+                | "chat.telegram_log_lifecycle"
+                | "cloud.google_drive_sync_log_event"
+                | "cloud.megasync_log_level") {
+        "[source path hidden]"
+    } else {
+        artifact.source.as_str()
+    }
+}
+
+// Cline's task history contains private prompts and tool output. A structural
+// artifact cannot act as a shortcut into the verbatim Files inspector; analysts
+// can still deliberately open the original file from the Files tab.
+fn artifact_allows_source_navigation(row: &ArtifactRecord) -> bool {
+    !artifact_display::cline_task_history_row(row)
+        && !artifact_display::zoom_qos_row(row)
+        && !artifact_display::opencode_log_row(row)
+}
+
+fn artifact_header_time(row: &ArtifactRecord) -> Option<&str> {
+    if artifact_display::cline_task_history_row(row) || artifact_display::zoom_qos_row(row) {
+        None
+    } else if artifact_display::opencode_log_row(row) {
+        artifact_display::opencode_log_header_time(row)
+    } else {
+        row.timestamp.as_deref().filter(|time| !time.is_empty())
+    }
+}
+
 /// Reject a selection from another case/source before opening a bounded page.
 /// Catalog labels and type prefixes are never used as query filters.
 fn facet_navigation_query(
@@ -5834,7 +5875,7 @@ impl Desktop {
                 Event::SourceFile(g,id,result) => {
                     if g==self.artifact_request_id && self.tab==ResultsTab::Artifacts && self.selected_artifact.as_ref()==Some(&id) {
                         match result {
-                            Ok(file) if self.registry_scope_valid(&file.case_id,Some(&file.data_source_id)) && self.artifacts.iter().any(|r|r.id==id && r.file_id.as_ref()==Some(&file.id)) => {
+                            Ok(file) if self.registry_scope_valid(&file.case_id,Some(&file.data_source_id)) && self.artifacts.iter().any(|r| r.id == id && r.file_id.as_ref() == Some(&file.id) && artifact_allows_source_navigation(r)) => {
                                 self.invalidate_content();self.invalidate_hex_search();self.pending_deleted_file=None;self.pending_file=None;
                                 self.file_request_id=self.file_request_id.wrapping_add(1);self.files_loading=false;self.file_history.clear();self.file_next=None;self.file_cursor=None;self.file_page=1;self.file_total=1;
                                 self.selected_file=Some(file.id.clone());self.files=vec![file];self.registry_file_only=true;self.inspector_tab=InspectorTab::Text;self.tab=ResultsTab::Files;
@@ -8031,7 +8072,7 @@ impl Desktop {
                 {
                     ui.weak(&source.name);
                 }
-                if let Some(time) = row.timestamp.as_deref().filter(|s| !s.is_empty()) {
+                if let Some(time) = artifact_header_time(row) {
                     ui.weak(time);
                 }
                 return;
@@ -8309,7 +8350,7 @@ impl Desktop {
                                     artifact.id.clone(),
                                     artifact.artifact_type.clone(),
                                     artifact_display::table_title(artifact).to_owned(),
-                                    artifact.source.clone(),
+                                    linked_artifact_source_label(artifact).to_owned(),
                                 )
                             })
                             .collect::<Vec<_>>();
@@ -8640,7 +8681,7 @@ impl Desktop {
                     reveal_request =
                         artifact_display::details(ui, artifact, &mut self.artifact_reveal);
                 }
-                let source = open.then(|| {
+                let source = (open && artifact_allows_source_navigation(artifact)).then(|| {
                     Command::SourceFile(
                         self.artifact_request_id,
                         artifact.case_id.clone(),
@@ -10355,7 +10396,7 @@ impl Desktop {
                     if response.clicked() || response.secondary_clicked() {
                         selected = Some(artifact.id.clone());
                     }
-                    if artifact.file_id.is_some() {
+                    if artifact.file_id.is_some() && artifact_allows_source_navigation(artifact) {
                         let mut open = response.double_clicked();
                         response.context_menu(|ui| {
                             if ui.button("Go to source file · Read verbatim").clicked() {
@@ -13814,7 +13855,8 @@ mod tests {
         bounded_inspector_window, current_browser_route, current_hex_search,
         current_preferences_load, current_preview, deleted_navigation_page_matches,
         facet_navigation_query, hex_dump, hex_row, inspector_window_bytes,
-        linked_artifacts_on_page, match_page_offset, missing_release_catalog, next_content_offset,
+        linked_artifact_source_label, linked_artifacts_on_page, match_page_offset,
+        missing_release_catalog, next_content_offset,
         packaged_technique_root, preview_metadata_matches, preview_preflight,
         preview_preflight_for_file, read_bounded_package, safe_preview, same_source_catalog,
         use_packaged_catalog, write_new_package,
@@ -14745,6 +14787,95 @@ mod tests {
             0
         );
         // A page with no matching links is not evidence of an empty file-wide index.
+    }
+
+    #[test]
+    fn linked_artifact_buttons_hide_sensitive_profile_paths() {
+        let make = |kind: &str| ArtifactRecord {
+            id: "fixture".into(), case_id: "case".into(), data_source_id: "source".into(),
+            file_id: Some("file".into()), artifact_type: kind.into(), title: "title".into(),
+            value: String::new(), source: "Users/private-user/AppData/Roaming/secret".into(),
+            timestamp: None, domain: None, details: Default::default(),
+            parser_id: String::new(), parser_version: String::new(),
+            provenance: Default::default(),
+        };
+        for kind in ["app.filezilla_server_config", "cloud.onedrive_odl_record",
+            "cloud.syncthing_configured_folder", "security.keepass2_recent_vault",
+            "chat.telegram_log_lifecycle", "cloud.google_drive_sync_log_event",
+            "cloud.megasync_log_level", "chat.mirc_log_session",
+            "chat.cline_message_structure", "app.zoom_qos_observation",
+            "chat.opencode_log_event"] {
+            assert_eq!(linked_artifact_source_label(&make(kind)), "[source path hidden]", "{kind}");
+        }
+        let mut skype = make("chat.message");
+        skype.parser_id = "org.martyrdom.chat.skype-classic".into();
+        assert_eq!(linked_artifact_source_label(&skype), "[source path hidden]");
+        assert_eq!(linked_artifact_source_label(&make("bookmark")),
+            "Users/private-user/AppData/Roaming/secret");
+    }
+
+    #[test]
+    fn opencode_log_link_hides_private_source_and_validates_header_clock() {
+        let id = "org.martyrdom.chat.opencode-log";
+        let mut row = ArtifactRecord {
+            id: "PRIVATE-ID".into(), case_id: "case".into(), data_source_id: "source".into(),
+            file_id: Some("file".into()), artifact_type: "chat.opencode_log_event".into(),
+            title: "PRIVATE-PROMPT".into(), value: "PRIVATE-RAW".into(),
+            source: "Users/PRIVATE-PROFILE/.local/share/opencode/log/opencode.log".into(),
+            timestamp: Some("2026-07-06T21:08:22.134Z".into()), domain: None,
+            parser_id: id.into(), parser_version: "0.1.0".into(),
+            provenance: serde_json::json!({"parser":id, "techniqueId":id,
+                "source":"opencode_v1_17_14_structured_log", "lineNumber":1, "byteOffset":0}),
+            details: serde_json::json!({"category":"chat", "sensitivity":"private",
+                "attributes":{"level":"INFO"}}),
+        };
+        assert_eq!(linked_artifact_source_label(&row), "[source path hidden]");
+        assert!(!super::artifact_allows_source_navigation(&row));
+        assert_eq!(super::artifact_header_time(&row), Some("2026-07-06T21:08:22.134Z"));
+        row.timestamp = Some("PRIVATE-FORGED-TIME".into());
+        assert_eq!(super::artifact_header_time(&row), None);
+        row.timestamp = Some("2026-07-06T21:08:22.134Z".into());
+        row.details["attributes"]["content"] = serde_json::json!("PRIVATE-PROMPT");
+        assert_eq!(super::artifact_header_time(&row), None);
+    }
+
+    #[test]
+    fn zoom_qos_link_hides_meeting_filename_and_cannot_open_source_or_infer_time() {
+        let row = ArtifactRecord {
+            id: "PRIVATE-ARTIFACT".into(), case_id: "case".into(),
+            data_source_id: "source".into(), file_id: Some("file".into()),
+            artifact_type: "app.zoom_qos_observation".into(),
+            title: "PRIVATE-MEETING".into(), value: "PRIVATE-LOG".into(),
+            source: "Users/PRIVATE-USER/AppData/Roaming/Zoom/logs/tpstat/tp_stat_123456789_0.log".into(),
+            timestamp: Some("PRIVATE-FORGED-UTC".into()), domain: None,
+            details: Default::default(), parser_id: String::new(),
+            parser_version: String::new(), provenance: Default::default(),
+        };
+        assert_eq!(linked_artifact_source_label(&row), "[source path hidden]");
+        assert!(!super::artifact_allows_source_navigation(&row));
+        assert_eq!(super::artifact_header_time(&row), None);
+        let mut ordinary = row;
+        ordinary.artifact_type = "bookmark".into();
+        assert!(super::artifact_allows_source_navigation(&ordinary));
+        assert_eq!(super::artifact_header_time(&ordinary), Some("PRIVATE-FORGED-UTC"));
+    }
+
+    #[test]
+    fn cline_artifacts_do_not_navigate_to_verbatim_sources_or_show_forged_header_time() {
+        let row = ArtifactRecord {
+            id: "cline".into(), case_id: "case".into(), data_source_id: "source".into(),
+            file_id: Some("file".into()), artifact_type: "chat.cline_message_structure".into(),
+            title: String::new(), value: String::new(), source: "private/path".into(),
+            timestamp: Some("FORGED_PRIVATE_TIME".into()), domain: None,
+            details: Default::default(), parser_id: String::new(),
+            parser_version: String::new(), provenance: Default::default(),
+        };
+        assert!(!super::artifact_allows_source_navigation(&row));
+        assert_eq!(super::artifact_header_time(&row), None);
+        let mut ordinary = row.clone();
+        ordinary.artifact_type = "bookmark".into();
+        assert!(super::artifact_allows_source_navigation(&ordinary));
+        assert_eq!(super::artifact_header_time(&ordinary), Some("FORGED_PRIVATE_TIME"));
     }
 
     #[test]

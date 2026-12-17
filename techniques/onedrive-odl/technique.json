@@ -1,0 +1,16 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.cloud.onedrive-odl",
+  "name": "OneDrive local ODL log timestamps (limited structural parse)",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-onedrive-odl"],
+  "mode": "file",
+  "selectors": [
+    {"extension":"odl","pathContainsAny":["/AppData/Local/Microsoft/OneDrive/logs/Personal/","/AppData/Local/Microsoft/OneDrive/logs/Business1/","/AppData/Local/Microsoft/OneDrive/logs/Common/"],"caseSensitive":false,"maximumBytes":5242880},
+    {"extension":"odlgz","pathContainsAny":["/AppData/Local/Microsoft/OneDrive/logs/Personal/","/AppData/Local/Microsoft/OneDrive/logs/Business1/","/AppData/Local/Microsoft/OneDrive/logs/Common/"],"caseSensitive":false,"maximumBytes":5242880}
+  ],
+  "outputs": ["cloud.onedrive_odl_record"],
+  "network": false,
+  "limits": {"memoryMb":128,"timeoutSeconds":120,"maxOutputMb":8}
+}

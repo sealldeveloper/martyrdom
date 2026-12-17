@@ -1,0 +1,156 @@
+{
+  "mappings": [
+    {
+      "definition": "Targets/Apps/Signal.tkape",
+      "definition_sha256": "5e82e3522c90dc46fb68b0ef719fcdcaa0a27dfb4895a8eb5d0c72521e1a3340",
+      "technique_id": "org.martyrdom.chat.signal",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom source audit",
+      "evidence": "signal-artifacts now inventories bounded default-profile config.json key-field presence, selected lifecycle logs and already-readable db.sqlite. It does not read key values, collect attachments, decrypt stock Signal SQLCipher or include unassessed WAL rows; source paths and client-version support remain constrained."
+    },
+    {
+      "definition": "Targets/Apps/Slack.tkape",
+      "definition_sha256": "ab7bb4eb1e4df37ba5a8165f0b8a6d1df220ae31d39aecc0635802a8bf041156",
+      "technique_id": "org.martyrdom.chat.signal",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom source audit",
+      "evidence": "signal-artifacts selects Slack logs/main.log, browser.log and renderer.log for bounded application lifecycle events. It does not parse IndexedDB, Local Storage LevelDB, Cache or storage as chat history."
+    },
+    {
+      "definition": "Targets/Apps/Slack.tkape",
+      "definition_sha256": "ab7bb4eb1e4df37ba5a8165f0b8a6d1df220ae31d39aecc0635802a8bf041156",
+      "technique_id": "org.martyrdom.chat.slack",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom native profile audit",
+      "evidence": "slack-artifacts now parses bounded storage/root-state.json from exact Slack profile paths into validated workspace identity metadata. It does not parse the target's other storage files, IndexedDB, Local Storage LevelDB or Cache into chats, sessions or credentials; synthetic and a public CTF fixture cover only observed workspace shape."
+    },
+    {
+      "definition": "Targets/Apps/Dropbox_Metadata.tkape",
+      "definition_sha256": "a3f6b43feae77218def1d01b85a2e2dd06b6d08a86b227523c923df0aea16254",
+      "technique_id": "org.martyrdom.cloud.dropbox-profile",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom source and fixture audit",
+      "evidence": "dropbox-profile reads only bounded Local Dropbox info.json sync-root references and main-file instance*/sync_history.db events; a pinned 8192-byte historical Plaso database produced six UTC events. It never checks WAL completeness and does not parse KAPE host.db, host.dbx, tray-thumbnails.db, other instance databases or Windows Protect material. Native Windows execution still requires Windows CI validation."
+    },
+    {
+      "definition": "Targets/Apps/Keepass.tkape",
+      "definition_sha256": "feb782b9437a61ba561070a1b50ae98c8de854fc63aa5dea6f95ba4505df4961",
+      "technique_id": "org.martyrdom.password.keepass2-config",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom KeePass 2 configuration source and parser audit",
+      "evidence": "keepass2-config reads only complete user Roaming KeePass.config.xml and extracts bounded syntactically local MRU ConnectionInfo/Path database references, without opening them. It ignores unsupported relative, URL and network paths; does not read UserName, Password, keyfiles, vault contents, installed/global config or timestamps. Synthetic tests pass, but no real user fixture or native Windows runtime was validated."
+    },
+    {
+      "definition": "Targets/Apps/KeepassXC.tkape",
+      "definition_sha256": "bbe8cd2279a75833796e999cb7f51823184b7f5a7c5f01c0710c8f8643791960",
+      "technique_id": "org.martyrdom.password.keepassxc-state",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom KeePassXC source and parser audit",
+      "evidence": "keepassxc-state reads bounded default-profile KeePassXC INI files, emits a validated LastActiveDatabase path reference from local state and allowlisted recent-vault settings. It does not open vaults, read passwords or keyfiles, parse unverified Qt QStringList values, or prove a referenced vault exists. Windows reader compilation and runtime remain unverified on native Windows."
+    },
+    {
+      "definition": "Targets/Apps/Syncthing.tkape",
+      "definition_sha256": "29de87d593b97305ee6113aa389913c38ebb80f044c8cec17553f5b4ed2e8379",
+      "technique_id": "org.martyrdom.cloud.syncthing-config",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom Syncthing config source and first-party fixture audit",
+      "evidence": "syncthing-config parses only bounded default Windows Local/Syncthing/config.xml top-level folder id/label/path/mode declarations, not certificates, keys, GUI API key, peer addresses, folder contents or sync events. A hash-pinned first-party historical version-10 example yielded safe folder output with no API key leakage; no real acquired user configuration or native Windows runtime is verified."
+    },
+    {
+      "definition": "Targets/Apps/OneDrive_Metadata.tkape",
+      "definition_sha256": "59b7d8742235875fbbc57d633339f46c8a82447015200e43f5f17777e406bc35",
+      "technique_id": "org.martyrdom.cloud.onedrive-odl",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom OneDrive ODL source and pinned fixture audit",
+      "evidence": "onedrive-odl parses only bounded Windows OneDrive logs/Personal|Business1|Common .odl/.odlgz structural timestamp and code-location records; a hash-pinned 2022 Plaso fixture yielded 3038 records. It does not parse parameters, keystores, current client versions, synced files, or complete sync history and does not prove a successful sync. Native Windows execution remains unverified."
+    },
+    {
+      "definition": "Targets/Apps/MicrosoftTeams.tkape",
+      "definition_sha256": "779d44c2e2af5a1679b31f213bd4cccef11fda3bb86087428d18296aba3aea5d",
+      "technique_id": "org.martyrdom.chat.teams-desktop-config",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom classic Teams source audit",
+      "evidence": "teams-desktop-config parses only bounded classic Windows Roaming Microsoft/Teams/desktop-config.json nonsecret preferences from the KAPE target. A published redacted shape plus synthetic tests validate supported fields; it does not infer execution or read IndexedDB, Local Storage, Chromium cache, new Teams Logs, chats or identities. Native Windows runtime needs CI validation."
+    },
+    {
+      "definition": "Targets/Apps/Telegram.tkape",
+      "definition_sha256": "ab37126c2dc7d20d33a9b5d64158c9b268783d41e770fd4d3254d80d5ad57c27",
+      "technique_id": "org.martyrdom.chat.telegram-logs",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom first-party logger and pinned real-format fixture audit",
+      "evidence": "telegram-logs selects only the exact Windows user Roaming Telegram Desktop/log.txt main log, validates its local-clock grammar and launch/log-start markers, and emits only three static lifecycle event kinds with unzoned local time and line provenance. A hash-pinned public first-party issue log yielded three events from thirty lines without emitting log bodies. It does not parse tdata, chat messages, authentication, other log paths or UTC instants; native Windows reader execution is unverified."
+    },
+    {
+      "definition": "Targets/Apps/Skype.tkape",
+      "definition_sha256": "aaf36fb9d50e910a3a648d52487546971f9a1ba17fc5cac33ccc695df8423e00",
+      "technique_id": "org.martyrdom.chat.skype-classic",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom legacy Skype schema and pinned fixture audit",
+      "evidence": "skype-classic parses only a bounded, offline, standalone rollback-mode user Roaming Skype profile main.db with legacy Messages schema, emitting at most 1000 private chat.message records with validated POSIX-seconds timestamps and conservative optional body. A hash-pinned historical Plaso fixture yielded 15 rows. It rejects declared sidecars and does not reconstruct WAL, deleted rows, attachments, modern Skype or complete conversation history. Body secret filtering is heuristic and native Windows runtime remains unverified."
+    },
+    {
+      "definition": "Targets/Apps/FileZillaClient.tkape",
+      "definition_sha256": "964138d93d9dd1facd7995878826e25193fb72a75d4a19100d6266acf487a428",
+      "technique_id": "org.martyrdom.transfer.filezilla-client",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom FileZilla source and XML worker audit",
+      "evidence": "filezilla-client parses only bounded complete user Roaming FileZilla sitemanager.xml or recentservers.xml stored server settings: conservative host, port, protocol and source kind. No connection or transfer is inferred. Whole-document strict XML validation rejects entities, unsafe host forms and malformed nodes; credential, keyfile, account, bookmark, folder and site-name fields are not emitted. Synthetic tests pass; first-party SVN trunk is live rather than version-pinned, no app-authored fixture or native Windows runtime is verified. The target's other XML, SQLite and backups remain unparsed."
+    },
+    {
+      "definition": "Targets/Apps/GoogleDrive_Metadata.tkape",
+      "definition_sha256": "fe16dea88aaa3073b9347bce9c07ced50e55e67bc7779e7ab1fe3dd2728ff248",
+      "technique_id": "org.martyrdom.cloud.google-drive-sync-log",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom Plaso legacy sync-log fixture and bounded parser audit",
+      "evidence": "google-drive-sync-log selects only bounded complete legacy Windows Google/Drive/user_default/sync_log.log files, emitting offset-aware timestamps, allowlisted level and logging source-code basename/line. A hash-pinned 520262-byte Plaso fixture yielded 2190 structural events from 3452 lines; raw messages, continuations, PID, thread and source user path are excluded. It does not parse Google Drive snapshot.db, modern DriveFS, credentials, synced files or complete sync history and does not prove successful sync. Native Windows runtime remains unverified."
+    },
+    {
+      "definition": "Targets/Apps/Megasync.tkape",
+      "definition_sha256": "26d1102266e06b12ec339938188666da939349d5a04a54cd4ac2205f8be0e2d5",
+      "technique_id": "org.martyrdom.cloud.megasync-logs",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom first-party MEGAsync logger and pinned real-format fixture audit",
+      "evidence": "megasync-logs reads only the bounded Windows user Local/Mega Limited/MEGAsync/logs/MEGAsync.log primary file and emits allowlisted severity and yearless UTC month/day clock with static line provenance, not message text, thread, timestamp instant or sync outcome. A hash-pinned 22534-byte public Windows 5.7.1 log yielded 148 structural headers; Linux NativeCore ingestion with a compiled worker passed primary-only staging and artifact commit. Databases, rotated compressed logs, complete sync history and native Windows execution are not validated."
+    },
+    {
+      "definition": "Targets/Apps/mIRC.tkape",
+      "definition_sha256": "7888665f1c0b63f043339dd46d2785a724d0bceb6dd73ab0a3e524940d5cf8e4",
+      "technique_id": "org.martyrdom.chat.mirc-logs",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom mIRC logger source and historical real-format fixture audit",
+      "evidence": "mirc-logs accepts only a bounded direct-child Windows user Roaming/mIRC/logs/*.log or legacy XP equivalent with validated historical session grammar and emits one static session-start marker with an unzoned local clock, never chat bodies, identities or a UTC instant. A hash-pinned 8152-byte W3C author-attributed historical mIRC log yielded one event; Linux NativeCore real-worker ingestion passed primary-only staging and artifact commit. Configurable log paths and formats, full chats, client version and native Windows execution remain unverified."
+    },
+    {
+      "definition": "Targets/Apps/Cline.tkape",
+      "definition_sha256": "9f07bf799b7e9f41d7f8167958c02dad2628bf561bc5841e9ed89df175f3263a",
+      "technique_id": "org.martyrdom.chat.cline-task-history",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom Cline v3.38.3 writer and pinned issue export audit",
+      "evidence": "cline-task-history reads only a bounded direct-child VS Code user globalStorage/saoudrizwan.claude-dev/tasks/<taskId>/api_conversation_history.json, emitting private message ordinals, user/assistant roles and content-block type counts without message text, tool inputs/results, IDs, source paths or timestamps. A hash-pinned 9455-byte Windows Cline 3.38.3 issue export yielded six structural messages in an opt-in worker test; its original on-disk path is not independently proven. The KAPE target's other task, settings, checkpoint and cache files, current Cline 4.x format, complete chats and native Windows execution remain unverified."
+    },
+    {
+      "definition": "Targets/Apps/Zoom.tkape",
+      "definition_sha256": "ebca333d2a8ff6433c8c0654e0c484690a5edfee7d56cbf0d8c57a8bd2ebfecf",
+      "technique_id": "org.martyrdom.app.zoom-qos",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom Zoom opt-in QoS parser and pinned acquisition-root audit",
+      "evidence": "zoom-qos is an experimental default-off worker limited to the exact direct Windows user Roaming Zoom/logs/tpstat/tp_stat_<digits>_<index>.log JSONL path under the pinned recursive logs target. It validates the bounded complete file, emits only allowlisted unit-named QoS measurements and raw numeric timeStamp with no UTC interpretation, and suppresses meeting IDs, paths, participant details and raw JSON. Synthetic worker and Linux NativeCore tests passed; no complete app-authored QoS fixture, version-specific grammar, recording or native Windows runtime was verified."
+    },
+    {
+      "definition": "Targets/Apps/OpenCode.tkape",
+      "definition_sha256": "1549a3b2f8428e51fa32ddfd9dbe5e15c1a3a3ec4b054b083ccd3458b88566e6",
+      "technique_id": "org.martyrdom.chat.opencode-log",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom OpenCode logger source and opt-in log-header audit",
+      "evidence": "opencode-log is an experimental default-off worker limited to exact direct Windows user .local/share/opencode/log/opencode.log under the pinned recursive log target. It validates bounded complete log headers and emits only UTC timestamp, severity and static line provenance, not run ID, prompts, tool outputs or message body. A hash-gated external 1.17.14 issue attachment validates the structural grammar, but original Windows disk path and redistribution rights are unverified. Synthetic worker, Linux NativeCore and focused desktop privacy tests passed; native Windows runtime and the other target subroots remain unverified."
+    },
+    {
+      "definition": "Targets/Apps/RcloneConf.tkape",
+      "definition_sha256": "1bd2034e7807e713a692f67da96f0dff2a456f61c20126bcdff69f4a325c6ed9",
+      "technique_id": "org.martyrdom.cloud.rclone-config",
+      "scope": "partial",
+      "reviewed_by": "Martyrdom rclone first-party config source and direct-rule parser audit",
+      "evidence": "rclone-config is experimental and default-off, admitting only an exact direct Windows user Roaming/rclone/rclone.conf selected by the pinned rule. It strictly validates a bounded, unencrypted INI subset and emits allowlisted backend type, section ordinal and static provenance, never remote name, paths, values, credentials or transfer claims. Synthetic worker and Linux NativeCore tests and a disposable Linux v1.73.0 app-produced config smoke passed. No app-produced Windows fixture, native Windows runtime or complete target coverage is verified; service, portable, legacy and recursive drive collection rules are excluded."
+    }
+  ]
+}

@@ -18,6 +18,7 @@ pub mod image;
 pub mod image_content;
 pub mod image_representation;
 pub mod ingest;
+mod kape_detection;
 
 /// Ingest helpers communicate over pipes, not an interactive console.
 fn background_command(program: impl AsRef<std::ffi::OsStr>) -> std::process::Command {

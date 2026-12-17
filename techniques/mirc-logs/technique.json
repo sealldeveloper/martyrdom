@@ -1,0 +1,16 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.chat.mirc-logs",
+  "name": "mIRC historic user-log session-start metadata (limited)",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-mirc-logs"],
+  "mode": "file",
+  "selectors": [
+    {"extension":"log","pathContains":"/AppData/Roaming/mIRC/logs/","caseSensitive":false,"maximumBytes":1048576},
+    {"extension":"log","pathContains":"/Application Data/mIRC/logs/","caseSensitive":false,"maximumBytes":1048576}
+  ],
+  "outputs": ["chat.mirc_log_session"],
+  "network": false,
+  "limits": {"memoryMb":128,"timeoutSeconds":120,"maxOutputMb":2}
+}

@@ -15,6 +15,7 @@ mod input;
 mod signal;
 mod logs;
 mod store;
+mod profile;
 use model::*;
 use serde_json::{Value, json};
 
@@ -100,6 +101,20 @@ fn parse_input(
         return Err(Error::Limit("source bytes"));
     }
     let name = input.basename();
+    if name.eq_ignore_ascii_case("config.json") {
+        if !profile::is_native_profile(input) {
+            c.warn("UNRECOGNIZED_SIGNAL_CONFIG_PATH", "No supported original Signal Desktop profile path was supplied.")?;
+            return Ok(c.stats);
+        }
+        if !input.companions.is_empty() {
+            return Err(Error::Unsafe("Signal config companions are not accepted"));
+        }
+        let bytes = input::read_bounded(&input.staged_path, config.max_input_bytes.min(profile::MAX_CONFIG_BYTES), &c.guard)?;
+        c.stats.bytes_read = bytes.len() as u64;
+        profile::parse(&mut c, &bytes)?;
+        c.guard.check()?;
+        return Ok(c.stats);
+    }
     let legacy = matches!(name.as_str(), "db.sqlite" | "signal.sqlite");
     let app = classify(&source);
     if !legacy && app.is_none() {

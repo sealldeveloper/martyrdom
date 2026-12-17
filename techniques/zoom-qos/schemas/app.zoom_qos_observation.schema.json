@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Experimental Zoom Autosave QoS observation (no inferred timestamp)",
+  "type": "object", "additionalProperties": false,
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "properties": {
+    "type": {"const": "app.zoom_qos_observation"},
+    "category": {"const": "application"},
+    "sensitivity": {"const": "private"},
+    "attributes": {
+      "type": "object", "additionalProperties": false,
+      "required": ["rawTimeStamp"],
+      "properties": {
+        "rawTimeStamp": {"type": "integer", "minimum": 1, "maximum": 9223372036854775807, "description": "Original numeric timeStamp; units and timezone unknown, not a UTC instant"},
+        "audio": {"$ref": "#/$defs/directions"},
+        "video": {"$ref": "#/$defs/directions"},
+        "share": {"$ref": "#/$defs/directions"}
+      },
+      "anyOf": [{"required": ["audio"]}, {"required": ["video"]}, {"required": ["share"]}]
+    },
+    "provenance": {
+      "type": "object", "additionalProperties": false,
+      "required": ["source", "lineNumber", "byteOffset", "parser", "parserVersion"],
+      "properties": {
+        "source": {"const": "zoom_autosave_qos_jsonl"},
+        "lineNumber": {"type": "integer", "minimum": 1, "maximum": 8000},
+        "byteOffset": {"type": "integer", "minimum": 0, "maximum": 50000000},
+        "parser": {"const": "org.martyrdom.app.zoom-qos"},
+        "parserVersion": {"type": "string", "maxLength": 40}
+      }
+    }
+  },
+  "$defs": {
+    "directions": {
+      "type": "object", "additionalProperties": false,
+      "properties": {"recv": {"$ref": "#/$defs/metrics"}, "send": {"$ref": "#/$defs/metrics"}},
+      "anyOf": [{"required": ["recv"]}, {"required": ["send"]}]
+    },
+    "metrics": {
+      "type": "object", "additionalProperties": false, "minProperties": 1,
+      "properties": {
+        "avgLossPercent": {"type": "number", "minimum": 0, "maximum": 100},
+        "maxLossPercent": {"type": "number", "minimum": 0, "maximum": 100},
+        "jitterMs": {"type": "number", "minimum": 0, "maximum": 60000},
+        "latencyMs": {"type": "number", "minimum": 0, "maximum": 60000},
+        "fps": {"type": "number", "minimum": 0, "maximum": 240},
+        "resolutionWidthPx": {"type": "integer", "minimum": 1, "maximum": 16384},
+        "resolutionHeightPx": {"type": "integer", "minimum": 1, "maximum": 16384}
+      },
+      "dependentRequired": {"resolutionWidthPx": ["resolutionHeightPx"], "resolutionHeightPx": ["resolutionWidthPx"]}
+    }
+  }
+}

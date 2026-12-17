@@ -1,0 +1,15 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.password.keepass2-config",
+  "name": "KeePass 2 User Recent Database References",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-keepass2-config"],
+  "mode": "file",
+  "selectors": [
+    {"basename":"KeePass.config.xml","pathContains":"/AppData/Roaming/KeePass/","caseSensitive":false,"maximumBytes":262144}
+  ],
+  "outputs": ["security.keepass2_recent_vault"],
+  "network": false,
+  "limits": {"memoryMb":64,"timeoutSeconds":120,"maxOutputMb":16}
+}

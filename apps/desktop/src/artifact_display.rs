@@ -180,6 +180,7 @@ struct SensitiveContext<'a> {
     artifact_type: &'a str,
     record_kind: &'a str,
     declared_secret_fields: Option<&'a Vec<Value>>,
+    attributes: &'a Value,
 }
 
 impl<'a> SensitiveContext<'a> {
@@ -190,6 +191,7 @@ impl<'a> SensitiveContext<'a> {
                 .as_str()
                 .unwrap_or_default(),
             declared_secret_fields: row.details["attributes"]["secret_fields"].as_array(),
+            attributes: &row.details["attributes"],
         }
     }
 
@@ -435,6 +437,30 @@ fn path_has(path: &[String], needle: &str) -> bool {
 
 fn sensitive_field(context: SensitiveContext<'_>, path: &[String], key: &str) -> bool {
     let key = normalized_key(key);
+    if matches!(context.artifact_type,
+        "security.keepassxc_recent_vault" | "security.keepassxc_settings")
+    {
+        // This new profile parser emits a small explicit schema. Future or
+        // forged fields must not silently disclose arbitrary INI contents.
+        if path.len() == 1 && path[0] == "attributes" {
+            let value = &context.attributes[key.as_str()];
+            let permitted = match (context.artifact_type, key.as_str()) {
+                ("security.keepassxc_recent_vault", "slot") =>
+                    value.as_str() == Some("last_active_database"),
+                ("security.keepassxc_recent_vault", "vault_existence_assessed" | "vault_opened") =>
+                    value.as_bool() == Some(false),
+                ("security.keepassxc_settings", "remember_last_databases"
+                    | "open_previous_databases_on_startup") => value.is_boolean(),
+                ("security.keepassxc_settings", "number_of_remembered_last_databases") =>
+                    value.as_u64().is_some_and(|number| number <= 100),
+                _ => false,
+            };
+            return !permitted;
+        }
+        if path.is_empty() && matches!(key.as_str(), "title" | "value") {
+            return true;
+        }
+    }
     if key != "secret_fields" && context.declares_secret(path, &key) {
         return true;
     }
@@ -655,21 +681,674 @@ fn sensitive_artifact(row: &ArtifactRecord) -> bool {
             | "os.system_secret"
             | "app.credential"
     ) || row.artifact_type.starts_with("app.") && row.artifact_type.ends_with(".credential")
+        || matches!(row.artifact_type.as_str(),
+            "security.keepassxc_recent_vault" | "security.keepassxc_settings")
         || row.artifact_type.contains("password_note")
         || row.artifact_type.contains("payment")
         || row.artifact_type == "web.autofill"
             && sensitive_record_kind(SensitiveContext::new(row).record_kind)
 }
 
+// OpenCode logs can contain prompts, credentials, tool output and run IDs.
+// Never use the imported title/value/path/raw JSON even for a malformed row.
+// A source timestamp is shown only after revalidating its canonical UTC grammar
+// and Gregorian date, the worker identity and the complete attribute shape.
+pub(crate) fn opencode_log_row(row: &ArtifactRecord) -> bool {
+    row.artifact_type == "chat.opencode_log_event"
+}
+
+struct OpenCodeLogFields<'a> {
+    timestamp: &'a str,
+    level: &'static str,
+    line_number: u64,
+}
+
+fn opencode_log_fields(row: &ArtifactRecord) -> Option<OpenCodeLogFields<'_>> {
+    const ID: &str = "org.martyrdom.chat.opencode-log";
+    if !opencode_log_row(row) || row.parser_id != ID
+        || row.provenance["parser"] != ID || row.provenance["techniqueId"] != ID
+        || row.provenance["source"] != "opencode_v1_17_14_structured_log"
+        || row.details["category"] != "chat" || row.details["sensitivity"] != "private" {
+        return None;
+    }
+    let attrs = row.details["attributes"].as_object()?;
+    if attrs.len() != 1 { return None; }
+    let level = match attrs.get("level")?.as_str()? {
+        "DEBUG" => "DEBUG", "INFO" => "INFO", "WARN" => "WARN", "ERROR" => "ERROR",
+        _ => return None,
+    };
+    let line_number = row.provenance["lineNumber"].as_u64()
+        .filter(|n| (1..=60_000).contains(n))?;
+    row.provenance["byteOffset"].as_u64()
+        .filter(|n| *n <= 16 * 1024 * 1024)?;
+    let timestamp = row.timestamp.as_deref()?.as_bytes();
+    if timestamp.len() != 24 || timestamp[23] != b'Z' { return None; }
+    let timestamp = row.timestamp.as_deref()?;
+    use chrono::Datelike;
+    let instant = chrono::DateTime::parse_from_rfc3339(timestamp).ok()?;
+    if instant.year() < 1970
+        || instant.to_rfc3339_opts(chrono::SecondsFormat::Millis, true) != timestamp {
+        return None;
+    }
+    Some(OpenCodeLogFields { timestamp, level, line_number })
+}
+
+pub(crate) fn opencode_log_header_time(row: &ArtifactRecord) -> Option<&str> {
+    opencode_log_fields(row).map(|fields| fields.timestamp)
+}
+
+fn opencode_log_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    opencode_log_row(row).then(|| {
+        if let Some(fields) = opencode_log_fields(row) {
+            ["OpenCode log header (experimental)", fields.level, "Log header only", fields.timestamp]
+        } else {
+            ["OpenCode log header (experimental)", "Unverified header", "", ""]
+        }
+    })
+}
+
+// Zoom's opt-in QoS JSONL contains a meeting number in its filename. Neither
+// that identifier nor arbitrary imported JSON/provenance may enter any display
+// surface. Check the entire worker output shape before showing *any* metric;
+// timeStamp is a raw number of unknown units, never a timeline instant.
+pub(crate) fn zoom_qos_row(row: &ArtifactRecord) -> bool {
+    row.artifact_type == "app.zoom_qos_observation"
+}
+
+struct ZoomQosProjection {
+    raw_time_stamp: u64,
+    measurements: Vec<String>,
+}
+
+fn zoom_qos_projection(row: &ArtifactRecord) -> Option<ZoomQosProjection> {
+    const ID: &str = "org.martyrdom.app.zoom-qos";
+    if !zoom_qos_row(row) || row.parser_id != ID
+        || row.provenance["parser"] != ID || row.provenance["techniqueId"] != ID
+        || row.provenance["source"] != "zoom_autosave_qos_jsonl"
+        || row.provenance["lineNumber"].as_u64().is_none_or(|n| !(1..=8000).contains(&n))
+        || row.provenance["byteOffset"].as_u64().is_none_or(|n| n > 50_000_000)
+        || row.details["category"] != "application"
+        || row.details["sensitivity"] != "private" || row.timestamp.is_some() {
+        return None;
+    }
+    let attrs = row.details["attributes"].as_object()?;
+    if attrs.is_empty() || attrs.len() > 4 || attrs.keys().any(|key| {
+        !matches!(key.as_str(), "rawTimeStamp" | "audio" | "video" | "share")
+    }) { return None; }
+    let raw_time_stamp = attrs.get("rawTimeStamp")?.as_u64()
+        .filter(|n| *n > 0 && *n <= i64::MAX as u64)?;
+    let mut measurements = Vec::new();
+    let mut has_media = false;
+    for media in ["audio", "video", "share"] {
+        let Some(directions) = attrs.get(media) else { continue; };
+        has_media = true;
+        let directions = directions.as_object()?;
+        if directions.is_empty() || directions.len() > 2
+            || directions.keys().any(|key| !matches!(key.as_str(), "recv" | "send")) {
+            return None;
+        }
+        for direction in ["recv", "send"] {
+            let Some(metrics) = directions.get(direction) else { continue; };
+            let metrics = metrics.as_object()?;
+            if metrics.is_empty() || metrics.len() > 7 { return None; }
+            let width = metrics.get("resolutionWidthPx");
+            let height = metrics.get("resolutionHeightPx");
+            if width.is_some() != height.is_some() { return None; }
+            for (name, value) in metrics {
+                let (label, suffix, max) = match name.as_str() {
+                    "avgLossPercent" => ("average packet loss", "%", 100.0),
+                    "maxLossPercent" => ("maximum packet loss", "%", 100.0),
+                    "jitterMs" => ("jitter", " ms", 60_000.0),
+                    "latencyMs" => ("latency", " ms", 60_000.0),
+                    "fps" if media != "audio" => ("frame rate", " fps", 240.0),
+                    "resolutionWidthPx" | "resolutionHeightPx" if media != "audio" => {
+                        if value.as_u64().is_none_or(|n| !(1..=16_384).contains(&n)) {
+                            return None;
+                        }
+                        // Render a pair once, after both dimensions are checked.
+                        continue;
+                    }
+                    _ => return None,
+                };
+                let number = value.as_f64()?;
+                if !number.is_finite() || !(0.0..=max).contains(&number) { return None; }
+                measurements.push(format!("{media} {direction} {label}: {number}{suffix}"));
+            }
+            if let (Some(width), Some(height)) = (width, height) {
+                measurements.push(format!("{media} {direction} resolution: {} × {} px",
+                    width.as_u64()?, height.as_u64()?));
+            }
+        }
+    }
+    if !has_media || measurements.is_empty() { return None; }
+    Some(ZoomQosProjection { raw_time_stamp, measurements })
+}
+
+fn zoom_qos_cells(row: &ArtifactRecord) -> Option<[&'static str; 4]> {
+    zoom_qos_row(row).then(|| {
+        if zoom_qos_projection(row).is_some() {
+            ["Zoom QoS sample (experimental)", "Offline metrics", "Raw clock in inspector", "No UTC instant inferred"]
+        } else {
+            ["Zoom QoS sample (experimental)", "Unverified observation", "", "No time inferred"]
+        }
+    })
+}
+
+// An imported or forged record can carry fields the worker would never emit.
+// Do not let its identity fields or arbitrary JSON become visible through a
+// generic table, inspector or raw-record fallback for this settings-only type.
+fn teams_setting_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    if row.artifact_type != "app.teams_desktop_config" {
+        return None;
+    }
+    let attrs = &row.details["attributes"];
+    let language = attrs["current_web_language"].as_str().filter(|s| {
+        (2..=24).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+    }).unwrap_or("");
+    let electron = attrs["last_known_electron_version"].as_str().filter(|s| {
+        (3..=30).contains(&s.len()) && s.bytes().all(|b| b.is_ascii_digit() || b == b'.')
+            && s.contains('.')
+    }).unwrap_or("");
+    Some(["Classic Teams", "Settings on disk only", language, electron])
+}
+
+// ODL is sensitive: only structural code-location evidence may be shown. Validate
+// again here because imported/forged records need not have passed the worker.
+// In particular, do not render function signatures with parameter text.
+fn onedrive_code_filename(value: &str) -> Option<&str> {
+    let code_extension = value.rsplit_once('.').is_some_and(|(stem, ext)| {
+        !stem.is_empty() && matches!(ext, "c" | "cc" | "cpp" | "cxx" | "h" | "hh" | "hpp" | "hxx" | "m" | "mm")
+    });
+    (code_extension && value.len() <= 256
+        && value.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"._-".contains(&byte)))
+    .then_some(value)
+}
+
+fn onedrive_code_function(value: &str) -> Option<&str> {
+    let valid_segment = |part: &str| {
+        let name = part.strip_prefix('~').unwrap_or(part);
+        !name.is_empty() && name.len() <= 256
+            && (name.as_bytes()[0].is_ascii_alphabetic() || name.as_bytes()[0] == b'_')
+    };
+    // Restrict to identifier components, not C++ argument lists. Reject any
+    // unsupported symbol entirely rather than displaying a partial signature.
+    (value.len() <= 256 && value.split("::").all(|part| {
+        valid_segment(part) && part.strip_prefix('~').unwrap_or(part).bytes().all(|byte| {
+            byte.is_ascii_alphanumeric() || byte == b'_'
+        })
+    }))
+    .then_some(value)
+}
+
+fn onedrive_timestamp(value: &str) -> Option<&str> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 24
+        || !bytes.iter().enumerate().all(|(index, byte)| match index {
+            4 | 7 => *byte == b'-',
+            10 => *byte == b'T',
+            13 | 16 => *byte == b':',
+            19 => *byte == b'.',
+            23 => *byte == b'Z',
+            _ => byte.is_ascii_digit(),
+        }) {
+        return None;
+    }
+    let part = |start, end| value[start..end].parse::<u32>().ok();
+    (part(0, 4).is_some_and(|year| (2000..=2100).contains(&year))
+        && part(5, 7).is_some_and(|month| (1..=12).contains(&month))
+        && part(8, 10).is_some_and(|day| (1..=31).contains(&day))
+        && part(11, 13).is_some_and(|hour| hour <= 23)
+        && part(14, 16).is_some_and(|minute| minute <= 59)
+        && part(17, 19).is_some_and(|second| second <= 59))
+    .then_some(value)
+}
+
+fn onedrive_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    (row.artifact_type == "cloud.onedrive_odl_record").then(|| {
+        let attrs = &row.details["attributes"];
+        [
+            "OneDrive log code event",
+            attrs["code_filename"].as_str().and_then(onedrive_code_filename).unwrap_or(""),
+            attrs["code_function_name"].as_str().and_then(onedrive_code_function).unwrap_or(""),
+            row.timestamp.as_deref().and_then(onedrive_timestamp).unwrap_or(""),
+        ]
+    })
+}
+
+// Imported Cline transcript data is private. Even a forged or malformed row
+// of this type must never fall through to raw fields or a source-file link.
+pub(crate) fn cline_task_history_row(row: &ArtifactRecord) -> bool {
+    row.artifact_type == "chat.cline_message_structure"
+}
+
+struct ClineStructure<'a> {
+    ordinal: u64,
+    role: &'a str,
+    counts: [u64; 4],
+}
+
+fn cline_structure(row: &ArtifactRecord) -> Option<ClineStructure<'_>> {
+    const ID: &str = "org.martyrdom.chat.cline-task-history";
+    if !cline_task_history_row(row) || row.parser_id != ID
+        || row.provenance["parser"] != ID || row.provenance["techniqueId"] != ID
+        || row.details["category"] != "communications"
+        || row.details["sensitivity"] != "private" || row.timestamp.is_some() {
+        return None;
+    }
+    let attrs = row.details["attributes"].as_object()?;
+    if attrs.len() != 6 { return None; }
+    // Mirror the worker's per-message bounds. Do not present impossible
+    // imported rows as verified structure (the whole-file 16,384 block limit
+    // cannot be established from an individual artifact).
+    let ordinal = attrs.get("message_ordinal")?.as_u64().filter(|n| (1..=2048).contains(n))?;
+    let role = match attrs.get("role")?.as_str()? {
+        "user" => "user", "assistant" => "assistant", _ => return None,
+    };
+    let counts = ["text_blocks", "tool_use_blocks", "tool_result_blocks", "other_blocks"]
+        .map(|key| attrs.get(key).and_then(Value::as_u64))
+        .into_iter().collect::<Option<Vec<_>>>()?;
+    let counts: [u64; 4] = counts.try_into().ok()?;
+    let total = counts.iter().try_fold(0_u64, |sum, count| sum.checked_add(*count))?;
+    if total > 512 || (role == "assistant" && counts[2] != 0)
+        || (role == "user" && counts[1] != 0) {
+        return None;
+    }
+    Some(ClineStructure { ordinal, role, counts })
+}
+
+fn cline_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    cline_task_history_row(row).then(|| {
+        if let Some(fields) = cline_structure(row) {
+            ["Cline message structure (offline)", fields.role, "Block counts in inspector", "No content or timestamp"]
+        } else {
+            ["Cline message structure (offline)", "Unverified structure", "", "No content or timestamp"]
+        }
+    })
+}
+
+// A historical mIRC user-log header is an un-zoned wall-clock observation,
+// not a chat transcript or UTC instant. Imported rows can forge message text,
+// identities, source paths and timestamps: project only verified worker shape.
+pub(crate) fn mirc_log_row(row: &ArtifactRecord) -> bool {
+    row.artifact_type == "chat.mirc_log_session"
+}
+
+fn mirc_local_clock(raw: &str) -> Option<&str> {
+    use chrono::Datelike;
+    let date = chrono::NaiveDateTime::parse_from_str(raw, "%a %b %e %H:%M:%S %Y").ok()?;
+    ((1970..=2100).contains(&date.year())
+        && date.format("%a %b %e %H:%M:%S %Y").to_string() == raw).then_some(raw)
+}
+
+fn mirc_log_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    mirc_log_row(row).then(|| {
+        const ID: &str = "org.martyrdom.chat.mirc-logs";
+        if row.parser_id == ID && row.provenance["parser"] == ID
+            && row.provenance["techniqueId"] == ID
+            && row.details["category"] == "communications"
+            && row.details["sensitivity"] == "private" && row.timestamp.is_none()
+            && let Some(attrs) = row.details["attributes"].as_object()
+            && attrs.len() == 3 && attrs["event_kind"] == "session_start"
+            && attrs["clock_basis"] == "source_wall_clock_without_timezone"
+            && let Some(clock) = attrs["local_clock"].as_str().and_then(mirc_local_clock) {
+            ["mIRC historical session header", "Session start marker", clock, "Un-zoned device local"]
+        } else {
+            ["mIRC historical session header", "Unverified marker", "", "No UTC instant inferred"]
+        }
+    })
+}
+
+// The MEGAsync logger's UTC clock has no year or timezone instant. Validate
+// the partial clock independently of imported fields: do not synthesize a
+// timestamp, infer sync success, or copy a log message/source into any view.
+pub(crate) fn megasync_log_row(row: &ArtifactRecord) -> bool {
+    row.artifact_type == "cloud.megasync_log_level"
+}
+
+fn megasync_utc_clock(value: &str) -> Option<&str> {
+    let bytes = value.as_bytes();
+    if bytes.len() != 21 || !bytes.iter().enumerate().all(|(i, b)| match i {
+        2 => *b == b'/', 5 => *b == b'-', 8 | 11 => *b == b':',
+        14 => *b == b'.', _ => b.is_ascii_digit(),
+    }) { return None; }
+    let number = |from, to| value[from..to].parse::<u8>().ok();
+    let max_day = match number(0, 2)? {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 => 29, // No known year; do not invent leap-year status.
+        _ => return None,
+    };
+    ((1..=max_day).contains(&number(3, 5)?) && number(6, 8)? <= 23
+        && number(9, 11)? <= 59 && number(12, 14)? <= 59).then_some(value)
+}
+
+fn megasync_log_fields(row: &ArtifactRecord) -> Option<(&'static str, &str)> {
+    const ID: &str = "org.martyrdom.cloud.megasync-logs";
+    if !megasync_log_row(row) || row.parser_id != ID || row.provenance["parser"] != ID
+        || row.provenance["techniqueId"] != ID || row.details["category"] != "cloud"
+        || row.details["sensitivity"] != "sensitive" || row.timestamp.is_some() {
+        return None;
+    }
+    let attrs = row.details["attributes"].as_object()?;
+    if attrs.len() != 2 || !attrs.contains_key("level") || !attrs.contains_key("utc_clock") {
+        return None;
+    }
+    let level = match attrs["level"].as_str()? {
+        "CRIT" => "CRIT", "ERR" => "ERR", "WARN" => "WARN",
+        "INFO" => "INFO", "DBG" => "DBG", "DTL" => "DTL",
+        _ => return None,
+    };
+    Some((level, megasync_utc_clock(attrs["utc_clock"].as_str()?)?))
+}
+
+fn megasync_log_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    megasync_log_row(row).then(|| {
+        if let Some((level, clock)) = megasync_log_fields(row) {
+            ["MEGAsync log level marker", level, clock, "No year or sync outcome"]
+        } else {
+            ["MEGAsync log level marker", "", "", "Unverified log metadata"]
+        }
+    })
+}
+
+// The legacy Google Drive sync_log.log worker emits structural log events only.
+// An imported row can forge its parser, message and provenance: require the
+// worker's exact identity and attributes and independently validate every
+// field we choose to show. Other fields never participate in presentation.
+pub(crate) fn google_drive_sync_log_row(row: &ArtifactRecord) -> bool {
+    row.artifact_type == "cloud.google_drive_sync_log_event"
+}
+
+fn google_drive_log_filename(value: &str) -> Option<&str> {
+    (value.len() <= 80 && value.ends_with(".py") && !value.starts_with('.')
+        && value.bytes().all(|b| b.is_ascii_alphanumeric() || b"_.-".contains(&b)))
+    .then_some(value)
+}
+
+fn google_drive_log_timestamp(value: &str) -> Option<&str> {
+    let parsed = chrono::DateTime::parse_from_rfc3339(value).ok()?;
+    use chrono::Datelike;
+    ((1970..=2100).contains(&parsed.year())
+        && parsed.to_rfc3339_opts(chrono::SecondsFormat::Millis, true) == value)
+    .then_some(value)
+}
+
+struct GoogleDriveLogFields<'a> {
+    level: &'static str,
+    filename: &'a str,
+    timestamp: &'a str,
+    code_line: u64,
+}
+
+fn google_drive_log_fields(row: &ArtifactRecord) -> Option<GoogleDriveLogFields<'_>> {
+    const ID: &str = "org.martyrdom.cloud.google-drive-sync-log";
+    if !google_drive_sync_log_row(row) || row.parser_id != ID
+        || row.provenance["parser"] != ID || row.provenance["techniqueId"] != ID
+        || row.details["category"] != "cloud" || row.details["sensitivity"] != "sensitive" {
+        return None;
+    }
+    let attrs = row.details["attributes"].as_object()?;
+    if attrs.len() != 3 || !attrs.contains_key("level")
+        || !attrs.contains_key("code_filename") || !attrs.contains_key("code_line") {
+        return None;
+    }
+    let level = match attrs["level"].as_str()? {
+        "DEBUG" => "DEBUG", "INFO" => "INFO", "WARNING" => "WARNING",
+        "WARN" => "WARN", "ERROR" => "ERROR", "FATAL" => "FATAL",
+        _ => return None,
+    };
+    let filename = google_drive_log_filename(attrs["code_filename"].as_str()?)?;
+    let code_line = attrs["code_line"].as_u64().filter(|n| (1..=1_000_000).contains(n))?;
+    let timestamp = row.timestamp.as_deref().and_then(google_drive_log_timestamp)?;
+    Some(GoogleDriveLogFields { level, filename, timestamp, code_line })
+}
+
+fn google_drive_log_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    google_drive_sync_log_row(row).then(|| {
+        if let Some(fields) = google_drive_log_fields(row) {
+            ["Legacy Google Drive log event", fields.level, fields.filename, fields.timestamp]
+        } else {
+            ["Legacy Google Drive log event", "", "", ""]
+        }
+    })
+}
+
+// Folder ID, label and path can identify people and locations. Never derive
+// display text from those fields, even if an imported record forges a benign
+// assessment or supplies new attributes. Only a known worker mode is shown.
+fn syncthing_cells(row: &ArtifactRecord) -> Option<[&'static str; 4]> {
+    (row.artifact_type == "cloud.syncthing_configured_folder").then(|| {
+        let mode = match row.details["attributes"]["folder_type"].as_str() {
+            Some("sendreceive") => "Send & receive",
+            Some("sendonly") => "Send only",
+            Some("receiveonly") => "Receive only",
+            Some("receiveencrypted") => "Receive encrypted",
+            _ => "Mode not specified",
+        };
+        ["Syncthing folder declaration", mode, "Configuration only", "Private fields hidden"]
+    })
+}
+
+// FileZilla saved/recent server declarations are not connection events. The
+// endpoint and source profile are sensitive; never project a title, source,
+// host, port, provenance, imported unknown attribute or raw XML field. These
+// fixed labels can be shown safely even for malformed/forged imported rows.
+pub(crate) fn filezilla_client_row(row: &ArtifactRecord) -> bool {
+    row.artifact_type == "app.filezilla_server_config"
+}
+
+fn filezilla_cells(row: &ArtifactRecord) -> Option<[&'static str; 4]> {
+    filezilla_client_row(row).then(|| {
+        let kind = match row.details["attributes"]["source_kind"].as_str() {
+            Some("site_manager") => "Site manager entry",
+            Some("recent_servers") => "Recent server entry",
+            _ => "Entry source not verified",
+        };
+        let protocol = match row.details["attributes"]["protocol"].as_str() {
+            Some("ftp") => "FTP setting",
+            Some("sftp") => "SFTP setting",
+            Some("http") => "HTTP setting",
+            Some("ftps") => "FTPS setting",
+            Some("ftpes") => "FTPES setting",
+            Some("https") => "HTTPS setting",
+            Some("insecure_ftp") => "Insecure FTP setting",
+            _ => "Protocol not verified",
+        };
+        ["FileZilla saved server setting", kind, protocol, "Endpoint hidden"]
+    })
+}
+
+// A KeePass 2 MRU entry is a historical path reference, not a database read.
+// Never display even a purportedly benign field from imported/forged JSON:
+// vault paths and unexpected attributes can carry passwords or usernames.
+fn keepass2_cells(row: &ArtifactRecord) -> Option<[&'static str; 4]> {
+    (row.artifact_type == "security.keepass2_recent_vault").then_some([
+        "KeePass 2 recent vault reference", "Path hidden", "Historical reference only",
+        "Not opened or checked",
+    ])
+}
+
+// Telegram's local log clock is not a UTC instant. Imported records can
+// forge extra log text, paths or timezone claims; display only known lifecycle
+// kinds and a calendar-valid local clock with the worker's exact clock basis.
+fn telegram_event_label(kind: &str) -> Option<&'static str> {
+    match kind {
+        "launch" => Some("Telegram Desktop launch marker"),
+        "logs_started" => Some("Telegram logging started"),
+        "logging_moved" => Some("Telegram logging moved"),
+        _ => None,
+    }
+}
+
+fn telegram_local_clock(raw: &str) -> Option<&str> {
+    let bytes = raw.as_bytes();
+    if bytes.len() != 19 || !bytes.iter().enumerate().all(|(index, byte)| match index {
+        4 | 7 => *byte == b'.',
+        10 => *byte == b' ',
+        13 | 16 => *byte == b':',
+        _ => byte.is_ascii_digit(),
+    }) {
+        return None;
+    }
+    let part = |start, end| raw[start..end].parse::<u32>().ok();
+    let year = raw[..4].parse::<i32>().ok()?;
+    if !(2000..=2100).contains(&year) {
+        return None;
+    }
+    chrono::NaiveDate::from_ymd_opt(year, part(5, 7)?, part(8, 10)?)?
+        .and_hms_opt(part(11, 13)?, part(14, 16)?, part(17, 19)?)?;
+    Some(raw)
+}
+
+fn telegram_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    (row.artifact_type == "chat.telegram_log_lifecycle").then(|| {
+        let attrs = &row.details["attributes"];
+        let known = attrs["event_kind"].as_str().and_then(telegram_event_label);
+        let local_clock = if known.is_some()
+            && attrs["clock_basis"].as_str() == Some("device_local_without_timezone") {
+            attrs["local_clock"].as_str().and_then(telegram_local_clock).unwrap_or("")
+        } else {
+            ""
+        };
+        [known.unwrap_or("Telegram lifecycle log (unclassified)"), local_clock,
+            "Un-zoned device local", "Log marker only"]
+    })
+}
+
+// These records contain real private messages, unlike configuration/log markers.
+// Show validated content in the dedicated case view, but never derive a fallback
+// from a source path, title, value, provenance or unrecognized imported fields.
+// This projection is presentation-only: the case evidence remains available to
+// an authorized examiner, and no heuristic can identify every secret in prose.
+pub(crate) fn skype_classic_row(row: &ArtifactRecord) -> bool {
+    row.artifact_type == "chat.message"
+        && (row.parser_id == "org.martyrdom.chat.skype-classic"
+            || row.provenance["techniqueId"] == "org.martyrdom.chat.skype-classic"
+            || row.provenance["parser"] == "org.martyrdom.chat.skype-classic"
+            || row.details["attributes"]["service"] == "skype_classic")
+}
+
+fn skype_secret_like(value: &str) -> bool {
+    let lower = value.to_ascii_lowercase();
+    ["password", "passwd", "secret", "token", "cookie", "bearer", "authorization",
+        "apikey", "api_key", "access_key", "private key", "private_key", "session",
+        "oauth", "jwt", "http://", "https://", "skype:", "-----begin", "ghp_", "gho_",
+        "xoxb-", "sk_live_"].iter().any(|word| lower.contains(word))
+        || lower.split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|part| part.starts_with("akia") && part.len() >= 20)
+        || value.split(|c: char| !c.is_ascii_alphanumeric() && c != '+' && c != '/' && c != '=')
+            .any(|part| part.len() >= 40 && part.bytes().all(|b| b.is_ascii_alphanumeric() || b"+/=".contains(&b)))
+}
+
+fn skype_identity(value: &str) -> Option<&str> {
+    (!value.is_empty() && value.len() <= 256
+        && !value.chars().any(char::is_control) && !value.contains(['<', '>', '\\'])
+        && !skype_secret_like(value)).then_some(value)
+}
+
+fn skype_body(value: &str) -> Option<&str> {
+    (!value.is_empty() && value.len() <= 2048 && !value.contains(['<', '>', '&'])
+        && !value.chars().any(|c| c.is_control() && c != '\n' && c != '\t')
+        && !skype_secret_like(value)).then_some(value)
+}
+
+struct SkypeFields<'a> {
+    id: &'a str,
+    author: &'a str,
+    conversation: &'a str,
+    body: &'a str,
+    timestamp: &'a str,
+}
+
+fn skype_fields(row: &ArtifactRecord) -> Option<SkypeFields<'_>> {
+    let attrs = &row.details["attributes"];
+    if attrs["service"] != "skype_classic" || attrs["schema_version"] != "1"
+        || attrs["snapshot_scope"] != "main_db_only_no_wal_or_sidecars"
+        || row.details["sensitivity"] != "private" {
+        return None;
+    }
+    let id = attrs["message_id"].as_str()?;
+    let number = id.parse::<i64>().ok().filter(|n| *n > 0)?;
+    if id != number.to_string() { return None; }
+    let raw = attrs["timestamp_raw"].as_str()?;
+    let seconds = raw.parse::<i64>().ok().filter(|n| (946684800..=4102444800).contains(n))?;
+    if raw != seconds.to_string() || attrs["timestamp_format"] != "unix_seconds" { return None; }
+    let expected = chrono::DateTime::<chrono::Utc>::from_timestamp(seconds, 0)?
+        .to_rfc3339_opts(chrono::SecondsFormat::Secs, true);
+    let timestamp = row.timestamp.as_deref().filter(|s| *s == expected)?;
+    let author = attrs["author"].as_str().and_then(skype_identity).unwrap_or("");
+    let conversation = attrs["conversation_id"].as_str().and_then(skype_identity).unwrap_or("");
+    let body = if attrs["content_format"] == "plain_text" {
+        attrs["body"].as_str().and_then(skype_body).unwrap_or("")
+    } else { "" };
+    Some(SkypeFields { id, author, conversation, body, timestamp })
+}
+
+fn skype_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
+    skype_classic_row(row).then(|| {
+        let fields = skype_fields(row);
+        ["Skype classic message (offline snapshot)", fields.as_ref().map_or("", |f| f.body),
+            "", fields.as_ref().map_or("", |f| f.timestamp)]
+    })
+}
+
 fn projected_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
-    memory::cells(row).or_else(|| windows::cells(row))
+    if let Some(cells) = opencode_log_cells(row) {
+        return Some(cells);
+    }
+    if let Some(cells) = zoom_qos_cells(row) {
+        return Some(cells);
+    }
+    if let Some(cells) = cline_cells(row) {
+        return Some(cells);
+    }
+    if let Some(cells) = mirc_log_cells(row) {
+        return Some(cells);
+    }
+    if let Some(cells) = megasync_log_cells(row) {
+        return Some(cells);
+    }
+    if let Some(cells) = google_drive_log_cells(row) {
+        return Some(cells);
+    }
+    if let Some(cells) = filezilla_cells(row) {
+        return Some(cells);
+    }
+    if let Some(cells) = skype_cells(row) {
+        return Some(cells);
+    }
+    if let Some(cells) = telegram_cells(row) {
+        return Some(cells);
+    }
+    if let Some(cells) = keepass2_cells(row) {
+        return Some(cells);
+    }
+    if let Some(cells) = onedrive_cells(row) {
+        return Some(cells);
+    }
+    if let Some(cells) = syncthing_cells(row) {
+        return Some(cells);
+    }
+    let source = row.source.as_str();
+    match row.artifact_type.as_str() {
+        "security.keepassxc_recent_vault" => Some([
+            "Last-active KeePassXC vault", "Path hidden by default", "Not opened", source,
+        ]),
+        "security.keepassxc_settings" => Some([
+            "KeePassXC recent-vault settings", "Configuration only", "No vault assessed", source,
+        ]),
+        _ => teams_setting_cells(row).or_else(|| memory::cells(row)).or_else(|| windows::cells(row)),
+    }
 }
 
 pub fn table_title(row: &ArtifactRecord) -> &str {
     if let Some(values) = projected_cells(row) {
         return values[0];
     }
-    if candidate_is_sensitive(row, &row.title) {
+    if matches!(row.artifact_type.as_str(),
+        "security.keepassxc_recent_vault" | "security.keepassxc_settings")
+        || candidate_is_sensitive(row, &row.title)
+    {
         MASKED_VALUE
     } else {
         &row.title
@@ -688,6 +1367,9 @@ pub fn table_value(row: &ArtifactRecord) -> &str {
 }
 
 pub fn human(key: &str) -> String {
+    if key == "chat.opencode_log_event" {
+        return "OpenCode application log header".to_owned();
+    }
     let mut text = key
         .strip_prefix("os.")
         .unwrap_or(key)
@@ -760,8 +1442,31 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
         "communications.contact" => schema("Contact", "Organization", "Record ID", "Modified"),
         "stego.indicator" => schema("File", "Indicator", "Confidence", "Source"),
         "app.slack_installation" => schema("Application", "Version", "Platform", "Source"),
+        "app.slack_workspace" => schema("Workspace", "Domain", "Team ID", "Source"),
+        "app.signal_profile" => schema("Application", "Key fields", "Assessment", "Source"),
+        "app.filezilla_server_config" => schema("Evidence", "Saved in", "Protocol", "Endpoint"),
+        "app.zoom_qos_observation" => schema("Evidence", "Assessment", "Raw clock", "Time basis"),
+        "chat.opencode_log_event" => schema("Evidence", "Severity", "Scope", "UTC log clock"),
+        "app.teams_desktop_config" => [
+            ("Application", ""),
+            ("Assessment", ""),
+            ("Language", ""),
+            ("Electron runtime", ""),
+        ],
+        "cloud.onedrive_odl_record" => schema("Evidence", "Code file", "Code function", "Timestamp"),
+        "cloud.google_drive_sync_log_event" => schema("Evidence", "Level", "Code file", "Timestamp"),
+        "cloud.megasync_log_level" => schema("Evidence", "Level", "UTC clock (no year)", "Assessment"),
+        "chat.mirc_log_session" => schema("Evidence", "Event", "Device local clock (un-zoned)", "Clock basis"),
+        "chat.cline_message_structure" => schema("Evidence", "Role", "Block counts", "Assessment"),
+        "cloud.syncthing_configured_folder" => schema("Evidence", "Folder mode", "Assessment", "Private fields"),
+        "chat.telegram_log_lifecycle" => schema("Event", "Device local clock (un-zoned)", "Clock basis", "Assessment"),
+        "cloud.dropbox_sync_root" => schema("Local sync folder", "Account type", "Assessment", "Source"),
+        "cloud.dropbox_sync_event" => schema("Local path", "Event", "Direction", "Time"),
         "app.log_event" => schema("Application", "Event", "Level", "Time"),
         "app.sqlite_store" => schema("Database", "Application", "State", "Source"),
+        "security.keepass2_recent_vault" => schema("Reference", "Path", "Assessment", "Vault"),
+        "security.keepassxc_recent_vault" => schema("Recent vault", "Path", "Assessment", "Source"),
+        "security.keepassxc_settings" => schema("Settings", "Evidence", "Assessment", "Source"),
         "os.application_state" => schema("Saved window", "Application ID", "Version", "Source"),
         "os.dock_item" => schema("Dock item", "Collection", "Position", "Source"),
         "os.appledouble" => schema(
@@ -1051,6 +1756,86 @@ fn macos_cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
 }
 
 pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
+    if let Some(values) = opencode_log_cells(row) {
+        return if mixed { [&row.artifact_type, values[0], "", ""] } else { values };
+    }
+    if let Some(values) = zoom_qos_cells(row) {
+        return if mixed {
+            [&row.artifact_type, values[0], "", ""]
+        } else {
+            values
+        };
+    }
+    if let Some(values) = cline_cells(row) {
+        return if mixed {
+            [&row.artifact_type, values[0], "", ""]
+        } else {
+            values
+        };
+    }
+    if let Some(values) = mirc_log_cells(row) {
+        return if mixed {
+            [&row.artifact_type, values[0], "", ""]
+        } else {
+            values
+        };
+    }
+    if let Some(values) = megasync_log_cells(row) {
+        return if mixed {
+            [&row.artifact_type, values[0], "", ""]
+        } else {
+            values
+        };
+    }
+    if let Some(values) = google_drive_log_cells(row) {
+        return if mixed {
+            [&row.artifact_type, values[0], "", values[3]]
+        } else {
+            values
+        };
+    }
+    if let Some(values) = filezilla_cells(row) {
+        return if mixed {
+            [&row.artifact_type, values[0], "", ""]
+        } else {
+            values
+        };
+    }
+    if let Some(values) = skype_cells(row) {
+        return if mixed {
+            [&row.artifact_type, values[0], "", values[3]]
+        } else {
+            values
+        };
+    }
+    if let Some(values) = telegram_cells(row) {
+        return if mixed {
+            [&row.artifact_type, values[0], "", ""]
+        } else {
+            values
+        };
+    }
+    if let Some(values) = keepass2_cells(row) {
+        return if mixed {
+            [&row.artifact_type, values[0], "", ""]
+        } else {
+            values
+        };
+    }
+    if let Some(values) = syncthing_cells(row) {
+        return if mixed {
+            [&row.artifact_type, values[0], "", ""]
+        } else {
+            values
+        };
+    }
+    if let Some(values) = onedrive_cells(row) {
+        return if mixed {
+            [&row.artifact_type, values[0], "", values[3]]
+        } else {
+            values
+        };
+    }
     if let Some(values) = projected_cells(row).or_else(|| macos_cells(row)) {
         return if mixed {
             [
@@ -1127,6 +1912,35 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
                 field("platform").unwrap_or(""),
             )
         }
+        "app.slack_workspace" => {
+            last = &row.source;
+            (
+                field("name").unwrap_or("Slack workspace"),
+                field("domain").unwrap_or(""),
+                field("id").unwrap_or(""),
+            )
+        }
+        "app.signal_profile" => {
+            last = &row.source;
+            (
+                "Signal Desktop",
+                field("database_key_field_presence").unwrap_or("Unclassified"),
+                "Presence only",
+            )
+        }
+        "cloud.dropbox_sync_root" => {
+            last = &row.source;
+            (
+                field("local_sync_path").unwrap_or("Reported folder"),
+                field("account_type").unwrap_or(""),
+                "Reported path only",
+            )
+        }
+        "cloud.dropbox_sync_event" => (
+            field("local_path").unwrap_or("Unspecified path"),
+            field("event_type").unwrap_or("Unclassified event"),
+            field("direction").unwrap_or(""),
+        ),
         "app.log_event" => (
             field("app").unwrap_or(file),
             field("event").unwrap_or(""),
@@ -1474,6 +2288,826 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
 }
 
 #[test]
+fn skype_classic_message_projection_preserves_valid_private_evidence_without_raw_fallback() {
+    use serde_json::json;
+    let mut row = ArtifactRecord {
+        id: "PRIVATE-ARTIFACT-ID".into(), case_id: "PRIVATE-CASE-ID".into(),
+        data_source_id: "PRIVATE-DATA-SOURCE".into(), file_id: Some("PRIVATE-FILE-ID".into()),
+        artifact_type: "chat.message".into(),
+        title: "PRIVATE-TITLE".into(), value: "PRIVATE-FORGED-VALUE".into(),
+        source: "C:/Users/PRIVATE-PROFILE/AppData/Roaming/Skype/person/main.db".into(),
+        timestamp: Some("2024-01-01T00:00:00Z".into()),
+        domain: Some("PRIVATE-DOMAIN".into()),
+        parser_id: "org.martyrdom.chat.skype-classic".into(), parser_version: "PRIVATE-VERSION".into(),
+        provenance: json!({"source":"PRIVATE-SOURCE", "api_key":"PRIVATE-API-KEY", "record_path":"PRIVATE-LOCATOR"}),
+        details: json!({"sensitivity":"private", "attributes": {
+            "service":"skype_classic", "schema_version":"1", "message_id":"42",
+            "timestamp_raw":"1704067200", "timestamp_format":"unix_seconds",
+            "snapshot_scope":"main_db_only_no_wal_or_sidecars",
+            "author":"alice", "conversation_id":"group-9",
+            "body":"Meet at the café at seven.", "content_format":"plain_text",
+            "password":"PRIVATE-PASSWORD", "token":"PRIVATE-TOKEN", "unknown":"PRIVATE-UNKNOWN"
+        }, "private":"PRIVATE-DETAILS"}),
+    };
+    assert!(skype_classic_row(&row));
+    assert_eq!(cells(&row, false), ["Skype classic message (offline snapshot)",
+        "Meet at the café at seven.", "", "2024-01-01T00:00:00Z"]);
+    assert_eq!(cells(&row, true), ["chat.message", "Skype classic message (offline snapshot)",
+        "", "2024-01-01T00:00:00Z"]);
+    assert_eq!(table_title(&row), "Skype classic message (offline snapshot)");
+    assert_eq!(table_value(&row), "Meet at the café at seven.");
+    let summary = redacted_record(&row);
+    for good in ["Message ID: 42", "Author: alice", "Conversation: group-9",
+        "Meet at the café at seven.", "WAL, deleted rows and full conversation history were not assessed"] {
+        assert!(summary.contains(good), "missing legitimate private evidence: {good}");
+    }
+    for forbidden in ["PRIVATE", "password", "token", "unknown", "record_path", "source"] {
+        assert!(!summary.contains(forbidden), "unexpected private metadata: {forbidden}");
+    }
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        assert!(details(ui, &row, &mut RevealState::default()).is_none());
+        assert!(!source_line(ui, &row, true));
+    });
+    output.textures_delta.clear();
+
+    // Imported/corrupted metadata cannot be turned into an apparently valid
+    // message or timestamp. Its arbitrary title/value/provenance remain hidden.
+    row.timestamp = Some("PRIVATE-FORGED-UTC".into());
+    assert_eq!(cells(&row, false), ["Skype classic message (offline snapshot)", "", "", ""]);
+    assert!(!redacted_record(&row).contains("Meet at the café"));
+    row.timestamp = Some("2024-01-01T00:00:00Z".into());
+    row.details["attributes"]["body"] = json!("password=PRIVATE-CREDENTIAL");
+    assert_eq!(cells(&row, false)[1], "");
+    assert!(!redacted_record(&row).contains("PRIVATE"));
+    row.details["attributes"]["service"] = json!("PRIVATE-OTHER-SERVICE");
+    assert!(skype_classic_row(&row)); // parser identity alone still guards forged service.
+    assert_eq!(cells(&row, false), ["Skype classic message (offline snapshot)", "", "", ""]);
+    assert!(!redacted_record(&row).contains("PRIVATE"));
+}
+
+#[test]
+fn telegram_lifecycle_projection_is_unzoned_and_never_falls_back_to_private_log_data() {
+    use serde_json::json;
+    assert_eq!(columns("chat.telegram_log_lifecycle"),
+        schema("Event", "Device local clock (un-zoned)", "Clock basis", "Assessment"));
+    let mut row = ArtifactRecord {
+        id: "PRIVATE-ID".into(), case_id: "PRIVATE-CASE".into(),
+        data_source_id: "PRIVATE-DATA-SOURCE".into(), file_id: Some("PRIVATE-FILE".into()),
+        artifact_type: "chat.telegram_log_lifecycle".into(),
+        title: "PRIVATE-USERNAME".into(), value: "PRIVATE-CHAT-BODY".into(),
+        source: "C:/Users/PRIVATE-USERNAME/AppData/Roaming/Telegram Desktop/log.txt".into(),
+        timestamp: Some("2024-02-29T01:02:03Z".into()),
+        domain: Some("PRIVATE-DOMAIN".into()), parser_id: "PRIVATE-PARSER".into(),
+        parser_version: "PRIVATE-VERSION".into(),
+        provenance: json!({"source":"PRIVATE-SOURCE", "record_path":"/line/PRIVATE-ID",
+            "timezone":"PRIVATE-TIMEZONE"}),
+        details: json!({"attributes": {
+            "event_kind":"launch", "local_clock":"2024.02.29 01:02:03",
+            "clock_basis":"device_local_without_timezone",
+            "log_body":"PRIVATE-CHAT-BODY", "api_key":"PRIVATE-API-KEY",
+            "peer_id":"PRIVATE-PEER-ID", "timezone":"PRIVATE-TIMEZONE"
+        }, "unexpected":"PRIVATE-DETAILS"}),
+    };
+    assert_eq!(cells(&row, false), ["Telegram Desktop launch marker", "2024.02.29 01:02:03",
+        "Un-zoned device local", "Log marker only"]);
+    assert_eq!(cells(&row, true), ["chat.telegram_log_lifecycle",
+        "Telegram Desktop launch marker", "", ""]);
+    assert_eq!(table_title(&row), "Telegram Desktop launch marker");
+    assert_eq!(table_value(&row), "2024.02.29 01:02:03");
+    let summary = projected_summary(&row).unwrap().join("\n");
+    assert!(summary.contains("Un-zoned device local clock: 2024.02.29 01:02:03"));
+    assert!(summary.contains("not proof of a complete chat, login or session"));
+    for forbidden in ["PRIVATE", "log_body", "peer_id", "record_path", "/line/",
+        "2024-02-29T01:02:03Z"] {
+        assert!(!summary.contains(forbidden), "summary included {forbidden}");
+        assert!(!redacted_record(&row).contains(forbidden), "raw record included {forbidden}");
+    }
+    for (event, expected) in [("logs_started", "Telegram logging started"),
+        ("logging_moved", "Telegram logging moved")] {
+        row.details["attributes"]["event_kind"] = json!(event);
+        assert_eq!(cells(&row, false)[0], expected);
+    }
+    for (event, clock, basis) in [
+        ("PRIVATE-ID", "2024.02.29 01:02:03", "device_local_without_timezone"),
+        ("launch", "2024.02.30 01:02:03", "device_local_without_timezone"),
+        ("launch", "2024.02.29 01:02:03 PRIVATE-TIMEZONE", "device_local_without_timezone"),
+        ("launch", "2024.02.29 01:02:03", "PRIVATE-TIMEZONE"),
+    ] {
+        row.details["attributes"]["event_kind"] = json!(event);
+        row.details["attributes"]["local_clock"] = json!(clock);
+        row.details["attributes"]["clock_basis"] = json!(basis);
+        assert_eq!(cells(&row, false)[1], "");
+        assert_eq!(table_value(&row), "");
+        let raw = redacted_record(&row);
+        assert!(!raw.contains("PRIVATE"));
+        assert!(!raw.contains(clock));
+        assert!(!projected_summary(&row).unwrap().join("\n").contains("PRIVATE"));
+    }
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        assert!(details(ui, &row, &mut RevealState::default()).is_none());
+        assert!(!source_line(ui, &row, true));
+    });
+    output.textures_delta.clear();
+}
+
+#[test]
+fn cline_structure_projects_only_verified_counts_and_never_exposes_content_or_time() {
+    use serde_json::json;
+    const ID: &str = "org.martyrdom.chat.cline-task-history";
+    assert_eq!(columns("chat.cline_message_structure"),
+        schema("Evidence", "Role", "Block counts", "Assessment"));
+    let mut row = ArtifactRecord {
+        id: "PRIVATE-ID".into(), case_id: "PRIVATE-CASE".into(),
+        data_source_id: "PRIVATE-DATA-SOURCE".into(), file_id: Some("PRIVATE-FILE-ID".into()),
+        artifact_type: "chat.cline_message_structure".into(),
+        title: "PRIVATE-TITLE".into(), value: "PRIVATE-SECRET".into(),
+        source: "Users/PRIVATE-PROFILE/AppData/Roaming/Code/User/globalStorage/PRIVATE-taskHistory.json".into(),
+        timestamp: None, domain: Some("PRIVATE-DOMAIN".into()),
+        parser_id: ID.into(), parser_version: "PRIVATE-VERSION".into(),
+        provenance: json!({"parser":ID, "techniqueId":ID, "source":"PRIVATE-PROVENANCE",
+            "recordPath":"PRIVATE-RECORD", "tool_name":"PRIVATE-TOOL"}),
+        details: json!({"category":"communications", "sensitivity":"private",
+            "attributes":{"message_ordinal":3, "role":"assistant", "text_blocks":2,
+                "tool_use_blocks":1, "tool_result_blocks":0, "other_blocks":0},
+            "message":"PRIVATE-CONTENT", "raw_metadata":"PRIVATE-METADATA"}),
+    };
+    assert!(cline_task_history_row(&row));
+    assert_eq!(cells(&row, false), ["Cline message structure (offline)", "assistant",
+        "Block counts in inspector", "No content or timestamp"]);
+    assert_eq!(cells(&row, true), ["chat.cline_message_structure", "Cline message structure (offline)", "", ""]);
+    assert_eq!(table_title(&row), "Cline message structure (offline)");
+    assert_eq!(table_value(&row), "assistant");
+    let summary = projected_summary(&row).unwrap().join("\n");
+    for field in ["Message ordinal (1-based): 3", "Role: assistant", "Text blocks: 2",
+        "Tool-use blocks: 1", "Tool-result blocks: 0", "Other blocks: 0"] {
+        assert!(summary.contains(field), "missing validated structural field {field}");
+    }
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        assert!(details(ui, &row, &mut RevealState::default()).is_none());
+        assert!(!source_line(ui, &row, true));
+    });
+    output.textures_delta.clear();
+    for shown in [summary, redacted_record(&row)] {
+        for forbidden in ["PRIVATE", "taskHistory.json", "recordPath", "raw_metadata", "2024-",
+            "timestamp:", "secret", "tool_name"] {
+            assert!(!shown.contains(forbidden), "Cline projection leaked {forbidden}: {shown}");
+        }
+    }
+    let valid = row.clone();
+    for (role, field, value) in [
+        ("assistant", "tool_result_blocks", json!(1)),
+        ("user", "tool_use_blocks", json!(1)),
+        ("assistant", "text_blocks", json!(513)),
+        ("assistant", "message_ordinal", json!(2049)),
+    ] {
+        let mut impossible = valid.clone();
+        impossible.details["attributes"]["role"] = json!(role);
+        impossible.details["attributes"][field] = value;
+        assert_eq!(cells(&impossible, false)[1], "Unverified structure", "{field}");
+    }
+    row.details["attributes"]["content"] = json!("PRIVATE-INJECTED-CONTENT");
+    assert_eq!(cells(&row, false)[1], "Unverified structure");
+    assert!(!redacted_record(&row).contains("PRIVATE-INJECTED-CONTENT"));
+    for (key, bad) in [
+        ("message_ordinal", json!(0)), ("message_ordinal", json!(1.5)),
+        ("message_ordinal", json!("1")), ("role", json!("system")),
+        ("text_blocks", json!(-1)), ("tool_use_blocks", json!(1.5)),
+        ("tool_result_blocks", json!("1")), ("other_blocks", json!(null)),
+    ] {
+        let mut forged = valid.clone();
+        forged.details["attributes"][key] = bad;
+        assert_eq!(cells(&forged, false)[1], "Unverified structure", "{key}");
+        assert!(!redacted_record(&forged).contains("PRIVATE"), "{key}");
+    }
+    for variant in 0..6 {
+        let mut forged = valid.clone();
+        match variant {
+            0 => forged.parser_id = "PRIVATE-FORGED-PARSER".into(),
+            1 => forged.provenance["parser"] = json!("PRIVATE-FORGED-PARSER"),
+            2 => forged.provenance["techniqueId"] = json!("PRIVATE-FORGED-TECHNIQUE"),
+            3 => forged.details["category"] = json!("PRIVATE-FORGED-CATEGORY"),
+            4 => forged.details["sensitivity"] = json!("PUBLIC"),
+            _ => forged.timestamp = Some("2024-02-29T01:02:03Z".into()),
+        }
+        assert!(cline_task_history_row(&forged));
+        assert_eq!(cells(&forged, false)[1], "Unverified structure", "variant {variant}");
+        let shown = redacted_record(&forged);
+        assert!(!shown.contains("PRIVATE") && !shown.contains("2024-"), "{shown}");
+        assert!(!shown.contains("Message ordinal"));
+    }
+}
+
+#[test]
+fn mirc_historical_session_marker_suppresses_private_chat_and_forged_utc() {
+    use serde_json::json;
+    const ID: &str = "org.martyrdom.chat.mirc-logs";
+    assert_eq!(columns("chat.mirc_log_session"),
+        schema("Evidence", "Event", "Device local clock (un-zoned)", "Clock basis"));
+    let mut row = ArtifactRecord {
+        id: "PRIVATE-ID".into(), case_id: "PRIVATE-CASE".into(),
+        data_source_id: "PRIVATE-SOURCE-ID".into(), file_id: Some("PRIVATE-FILE-ID".into()),
+        artifact_type: "chat.mirc_log_session".into(), title: "PRIVATE-CHAT".into(),
+        value: "PRIVATE-PASSWORD".into(),
+        source: "Users/PRIVATE-USER/AppData/Roaming/mIRC/logs/#PRIVATE-CHANNEL.log".into(),
+        timestamp: None, domain: Some("PRIVATE-DOMAIN".into()),
+        parser_id: ID.into(), parser_version: "PRIVATE-VERSION".into(),
+        provenance: json!({"parser":ID, "techniqueId":ID, "source":"PRIVATE-LOG",
+            "recordPath":"/line/1", "inputSourcePath":"PRIVATE-USER", "secret":"PRIVATE-TOKEN"}),
+        details: json!({"category":"communications", "sensitivity":"private", "attributes": {
+            "event_kind":"session_start", "local_clock":"Thu Feb 29 01:02:03 2024",
+            "clock_basis":"source_wall_clock_without_timezone"
+        }, "unknown":"PRIVATE-RAW"}),
+    };
+    assert!(mirc_log_row(&row));
+    assert_eq!(cells(&row, false), ["mIRC historical session header", "Session start marker",
+        "Thu Feb 29 01:02:03 2024", "Un-zoned device local"]);
+    assert_eq!(cells(&row, true), ["chat.mirc_log_session", "mIRC historical session header", "", ""]);
+    assert_eq!(table_title(&row), "mIRC historical session header");
+    assert_eq!(table_value(&row), "Session start marker");
+    for shown in [projected_summary(&row).unwrap().join("\n"), redacted_record(&row)] {
+        assert!(shown.contains("no UTC instant is inferred"));
+        for forbidden in ["PRIVATE", "#PRIVATE", "recordPath", "2024-02-29T", "UTC+",
+            "password", "username"] {
+            assert!(!shown.contains(forbidden), "mIRC projection leaked {forbidden}: {shown}");
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        assert!(details(ui, &row, &mut RevealState::default()).is_none());
+        assert!(!source_line(ui, &row, true));
+    });
+    output.textures_delta.clear();
+    for bad in ["Tue Feb 29 01:02:03 2024", "Thu Feb 30 01:02:03 2024",
+        "Thu Feb 29 24:02:03 2024", "Thu Feb 29 01:02:03 2024Z",
+        "Thu Feb 29 01:02:03 2024 PRIVATE"] {
+        row.details["attributes"]["local_clock"] = json!(bad);
+        assert_eq!(cells(&row, false), ["mIRC historical session header", "Unverified marker",
+            "", "No UTC instant inferred"]);
+        assert!(!redacted_record(&row).contains(bad));
+    }
+    row.details["attributes"]["local_clock"] = json!("Thu Feb 29 01:02:03 2024");
+    row.details["attributes"]["message"] = json!("PRIVATE-TRANSCRIPT");
+    assert_eq!(cells(&row, false)[2], "");
+    row.details["attributes"].as_object_mut().unwrap().remove("message");
+    row.timestamp = Some("2024-02-29T01:02:03Z".into());
+    assert_eq!(cells(&row, false)[2], "");
+    assert!(!redacted_record(&row).contains("2024-02-29T"));
+}
+
+#[test]
+fn megasync_log_uses_yearless_utc_clock_without_raw_or_inferred_instant() {
+    use serde_json::json;
+    const ID: &str = "org.martyrdom.cloud.megasync-logs";
+    assert_eq!(columns("cloud.megasync_log_level"),
+        schema("Evidence", "Level", "UTC clock (no year)", "Assessment"));
+    let mut row = ArtifactRecord {
+        id: "PRIVATE-ID".into(), case_id: "PRIVATE-CASE".into(),
+        data_source_id: "PRIVATE-SOURCE-ID".into(), file_id: Some("PRIVATE-FILE-ID".into()),
+        artifact_type: "cloud.megasync_log_level".into(),
+        title: "PRIVATE-LOG-BODY".into(), value: "PRIVATE-TOKEN".into(),
+        source: "Users/PRIVATE-USER/AppData/Local/Mega Limited/MEGAsync/logs/MEGAsync.log".into(),
+        timestamp: None, domain: Some("PRIVATE-DOMAIN".into()),
+        parser_id: ID.into(), parser_version: "PRIVATE-VERSION".into(),
+        provenance: json!({"parser":ID, "techniqueId":ID, "source":"PRIVATE-PATH",
+            "inputSourcePath":"PRIVATE-USER", "lineNumber":1, "byteOffset":20,
+            "thread":"PRIVATE-THREAD"}),
+        details: json!({"category":"cloud", "sensitivity":"sensitive", "attributes": {
+            "level":"WARN", "utc_clock":"02/29-23:59:59.999999"
+        }, "other":"PRIVATE-PASSWORD"}),
+    };
+    assert!(megasync_log_row(&row));
+    assert_eq!(cells(&row, false), ["MEGAsync log level marker", "WARN",
+        "02/29-23:59:59.999999", "No year or sync outcome"]);
+    assert_eq!(cells(&row, true), ["cloud.megasync_log_level",
+        "MEGAsync log level marker", "", ""]);
+    assert_eq!(table_title(&row), "MEGAsync log level marker");
+    assert_eq!(table_value(&row), "WARN");
+    for shown in [projected_summary(&row).unwrap().join("\n"), redacted_record(&row)] {
+        assert!(shown.contains("no year") || shown.contains("No year"));
+        for forbidden in ["PRIVATE", "MEGAsync.log", "lineNumber", "byteOffset",
+            "02/29/2024", "2024-02-29"] {
+            assert!(!shown.contains(forbidden), "MEGAsync projection leaked {forbidden}: {shown}");
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        assert!(details(ui, &row, &mut RevealState::default()).is_none());
+        assert!(!source_line(ui, &row, true));
+    });
+    output.textures_delta.clear();
+    for level in ["CRIT", "ERR", "WARN", "INFO", "DBG", "DTL"] {
+        row.details["attributes"]["level"] = json!(level);
+        assert_eq!(cells(&row, false)[1], level);
+    }
+    for bad in ["02/30-23:59:59.999999", "13/01-12:00:00.000000",
+        "02/29-24:00:00.000000", "02/29-12:60:00.000000",
+        "02/29-12:00:60.000000", "02/29-12:00:00.000000 PRIVATE"] {
+        row.details["attributes"]["utc_clock"] = json!(bad);
+        assert_eq!(cells(&row, false), ["MEGAsync log level marker", "", "", "Unverified log metadata"]);
+        assert!(!redacted_record(&row).contains(bad));
+    }
+    row.details["attributes"]["utc_clock"] = json!("02/29-23:59:59.999999");
+    row.details["attributes"]["message"] = json!("PRIVATE-BODY");
+    assert_eq!(cells(&row, false)[1], "");
+    row.details["attributes"].as_object_mut().unwrap().remove("message");
+    row.timestamp = Some("2024-02-29T23:59:59Z".into());
+    assert_eq!(cells(&row, false)[1], "");
+    assert!(!redacted_record(&row).contains("2024"));
+}
+
+#[test]
+fn opencode_log_projection_shows_only_validated_header_without_private_body_or_run() {
+    use serde_json::json;
+    const ID: &str = "org.martyrdom.chat.opencode-log";
+    const TIME: &str = "2026-07-06T21:08:22.134Z";
+    assert_eq!(columns("chat.opencode_log_event"),
+        schema("Evidence", "Severity", "Scope", "UTC log clock"));
+    let mut row = ArtifactRecord {
+        id: "PRIVATE-ARTIFACT-ID".into(), case_id: "PRIVATE-CASE".into(),
+        data_source_id: "PRIVATE-SOURCE".into(), file_id: Some("PRIVATE-FILE".into()),
+        artifact_type: "chat.opencode_log_event".into(), title: "PRIVATE-PROMPT".into(),
+        value: "PRIVATE-TOOL-OUTPUT".into(),
+        source: "Users/PRIVATE-PROFILE/.local/share/opencode/log/opencode.log".into(),
+        timestamp: Some(TIME.into()), domain: Some("PRIVATE-DOMAIN".into()),
+        parser_id: ID.into(), parser_version: "PRIVATE-VERSION".into(),
+        provenance: json!({"parser":ID, "techniqueId":ID,
+            "source":"opencode_v1_17_14_structured_log", "lineNumber":3,
+            "byteOffset":128, "run":"PRIVATE-RUN-ID", "sourcePath":"PRIVATE-PATH"}),
+        details: json!({"category":"chat", "sensitivity":"private",
+            "attributes":{"level":"WARN"}, "body":"PRIVATE-BODY"}),
+    };
+    assert!(opencode_log_row(&row));
+    assert_eq!(human("chat.opencode_log_event"), "OpenCode application log header");
+    assert_eq!(cells(&row, false), ["OpenCode log header (experimental)", "WARN", "Log header only", TIME]);
+    assert_eq!(cells(&row, true), ["chat.opencode_log_event", "OpenCode log header (experimental)", "", ""]);
+    assert_eq!(table_title(&row), "OpenCode log header (experimental)");
+    assert_eq!(table_value(&row), "WARN");
+    assert_eq!(opencode_log_header_time(&row), Some(TIME));
+    for visible in [projected_summary(&row).unwrap().join("\n"), redacted_record(&row)] {
+        assert!(visible.contains("WARN"));
+        assert!(visible.contains(TIME));
+        assert!(visible.contains("Log line (1-based): 3"));
+        for private in ["PRIVATE", "sourcePath", "PRIVATE-RUN-ID", "BODY"] {
+            assert!(!visible.contains(private), "OpenCode projection leaked {private}: {visible}");
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        assert!(details(ui, &row, &mut RevealState::default()).is_none());
+        assert!(!source_line(ui, &row, true));
+    });
+    output.textures_delta.clear();
+    let valid = row.clone();
+    for invalid in ["2026-02-29T21:08:22.134Z", "2026-07-06T21:08:22.134+00:00",
+        "2026-07-06T21:08:22.134Z PRIVATE", "0000-07-06T21:08:22.134Z"] {
+        row.timestamp = Some(invalid.into());
+        assert_eq!(opencode_log_header_time(&row), None);
+        assert_eq!(table_value(&row), "Unverified header");
+        assert!(!redacted_record(&row).contains(invalid));
+    }
+    row = valid.clone();
+    row.details["attributes"]["prompt"] = json!("PRIVATE-INJECTED-PROMPT");
+    assert_eq!(table_value(&row), "Unverified header");
+    assert_eq!(opencode_log_header_time(&row), None);
+    assert!(!redacted_record(&row).contains("PRIVATE"));
+    row = valid.clone();
+    row.provenance["parser"] = json!("PRIVATE-PARSER");
+    assert_eq!(table_value(&row), "Unverified header");
+    row = valid;
+    row.provenance["byteOffset"] = json!(16_777_217);
+    assert_eq!(table_value(&row), "Unverified header");
+}
+
+#[test]
+fn zoom_qos_projection_preserves_only_validated_metrics_and_uninterpreted_raw_clock() {
+    use serde_json::json;
+    const ID: &str = "org.martyrdom.app.zoom-qos";
+    assert_eq!(columns("app.zoom_qos_observation"),
+        schema("Evidence", "Assessment", "Raw clock", "Time basis"));
+    let mut row = ArtifactRecord {
+        id: "PRIVATE-ARTIFACT-ID".into(), case_id: "PRIVATE-CASE".into(),
+        data_source_id: "PRIVATE-SOURCE-ID".into(), file_id: Some("PRIVATE-FILE-ID".into()),
+        artifact_type: "app.zoom_qos_observation".into(), title: "PRIVATE-MEETING".into(),
+        value: "PRIVATE-LOG-BODY".into(), source: "Users/PRIVATE-PROFILE/AppData/Roaming/Zoom/logs/tpstat/tp_stat_987654321_0.log".into(),
+        timestamp: None, domain: Some("PRIVATE-DOMAIN".into()), parser_id: ID.into(),
+        parser_version: "PRIVATE-VERSION".into(),
+        provenance: json!({"parser":ID, "techniqueId":ID,
+            "source":"zoom_autosave_qos_jsonl", "lineNumber":1, "byteOffset":0,
+            "inputSourcePath":"PRIVATE-PATH", "meeting":"PRIVATE-MEETING"}),
+        details: json!({"category":"application", "sensitivity":"private",
+            "attributes":{"rawTimeStamp":1717654324777_u64,
+                "audio":{"recv":{"avgLossPercent":0.0,"latencyMs":7.0}},
+                "video":{"send":{"fps":27.0,"resolutionWidthPx":640,"resolutionHeightPx":360}}}}),
+    };
+    assert!(zoom_qos_row(&row));
+    assert_eq!(cells(&row, false), ["Zoom QoS sample (experimental)", "Offline metrics",
+        "Raw clock in inspector", "No UTC instant inferred"]);
+    assert_eq!(cells(&row, true), ["app.zoom_qos_observation",
+        "Zoom QoS sample (experimental)", "", ""]);
+    assert_eq!(table_title(&row), "Zoom QoS sample (experimental)");
+    assert_eq!(table_value(&row), "Offline metrics");
+    let summary = projected_summary(&row).unwrap().join("\n");
+    assert!(summary.contains("Raw timeStamp (unknown units): 1717654324777"));
+    assert!(summary.contains("audio recv latency: 7 ms"));
+    assert!(summary.contains("video send frame rate: 27 fps"));
+    assert!(summary.contains("video send resolution: 640 × 360 px"));
+    assert!(!summary.contains("UTC instant: 20"));
+    for visible in [summary, redacted_record(&row)] {
+        for private in ["PRIVATE", "987654321", "tp_stat_", "inputSourcePath"] {
+            assert!(!visible.contains(private), "Zoom projection leaked {private}: {visible}");
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        assert!(details(ui, &row, &mut RevealState::default()).is_none());
+        assert!(!source_line(ui, &row, true));
+    });
+    output.textures_delta.clear();
+    let baseline = row.clone();
+    row.details["attributes"]["meetingNumber"] = json!("PRIVATE-MEETING");
+    assert_eq!(table_value(&row), "Unverified observation");
+    assert!(!redacted_record(&row).contains("1717654324777"));
+    assert!(!redacted_record(&row).contains("PRIVATE"));
+    let mut forged = baseline.clone();
+    forged.details["attributes"]["audio"]["recv"]["latencyMs"] = json!("PRIVATE-METRIC");
+    assert_eq!(table_value(&forged), "Unverified observation");
+    forged = baseline.clone();
+    forged.details["attributes"]["video"]["send"]["fps"] = json!(241.0);
+    assert_eq!(table_value(&forged), "Unverified observation");
+    forged = baseline.clone();
+    forged.provenance["parser"] = json!("PRIVATE-FORGED-PARSER");
+    assert_eq!(table_value(&forged), "Unverified observation");
+    forged = baseline;
+    forged.timestamp = Some("2024-06-06T00:00:00Z".into());
+    assert_eq!(table_value(&forged), "Unverified observation");
+    assert!(!redacted_record(&forged).contains("2024-06-06"));
+}
+
+#[test]
+fn legacy_drive_sync_log_shows_only_verified_structural_fields() {
+    use serde_json::json;
+    const ID: &str = "org.martyrdom.cloud.google-drive-sync-log";
+    assert_eq!(columns("cloud.google_drive_sync_log_event"),
+        schema("Evidence", "Level", "Code file", "Timestamp"));
+    let mut row = ArtifactRecord {
+        id: "PRIVATE-ARTIFACT-ID".into(), case_id: "PRIVATE-CASE".into(),
+        data_source_id: "PRIVATE-SOURCE-ID".into(), file_id: Some("PRIVATE-FILE-ID".into()),
+        artifact_type: "cloud.google_drive_sync_log_event".into(),
+        title: "PRIVATE-LOG-MESSAGE".into(), value: "PRIVATE-PASSWORD".into(),
+        source: "Users/PRIVATE-USER/AppData/Local/Google/Drive/user_default/sync_log.log".into(),
+        timestamp: Some("2018-03-01T12:48:14.224-08:00".into()),
+        domain: Some("PRIVATE-DOMAIN".into()), parser_id: ID.into(),
+        parser_version: "PRIVATE-VERSION".into(),
+        provenance: json!({"parser":ID, "techniqueId":ID, "source":"PRIVATE-PATH",
+            "inputSourcePath":"PRIVATE-PROFILE", "lineNumber":1, "secret":"PRIVATE-TOKEN"}),
+        details: json!({"category":"cloud", "sensitivity":"sensitive", "attributes": {
+            "level":"INFO", "code_filename":"sync_app.py", "code_line":361
+        }, "unknown":"PRIVATE-RAW"}),
+    };
+    assert!(google_drive_sync_log_row(&row));
+    assert_eq!(cells(&row, false), ["Legacy Google Drive log event", "INFO",
+        "sync_app.py", "2018-03-01T12:48:14.224-08:00"]);
+    assert_eq!(cells(&row, true), ["cloud.google_drive_sync_log_event",
+        "Legacy Google Drive log event", "", "2018-03-01T12:48:14.224-08:00"]);
+    assert_eq!(table_title(&row), "Legacy Google Drive log event");
+    assert_eq!(table_value(&row), "INFO");
+    let summary = projected_summary(&row).unwrap().join("\n");
+    assert!(summary.contains("does not prove a completed sync"));
+    assert!(summary.contains("sync_app.py:361"));
+    for shown in [summary, redacted_record(&row)] {
+        for forbidden in ["PRIVATE", "pid=", "MainThread", "username",
+            "sync_log.log", "lineNumber", "secret"] {
+            assert!(!shown.contains(forbidden), "projection leaked {forbidden}: {shown}");
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        assert!(details(ui, &row, &mut RevealState::default()).is_none());
+        assert!(!source_line(ui, &row, true));
+    });
+    output.textures_delta.clear();
+    // Importing an extra private field or false worker identity suppresses
+    // *all* structural values, rather than selecting partial private text.
+    row.details["attributes"]["message"] = json!("PRIVATE-LOG-BODY");
+    assert_eq!(cells(&row, false), ["Legacy Google Drive log event", "", "", ""]);
+    assert!(!redacted_record(&row).contains("PRIVATE"));
+    row.details["attributes"].as_object_mut().unwrap().remove("message");
+    row.details["attributes"]["code_filename"] = json!("../../PRIVATE-PATH.py");
+    assert_eq!(cells(&row, false), ["Legacy Google Drive log event", "", "", ""]);
+    row.details["attributes"]["code_filename"] = json!("sync_app.py");
+    row.timestamp = Some("2018-03-01T12:48:14.224-08:00 PRIVATE-TOKEN".into());
+    assert_eq!(cells(&row, false), ["Legacy Google Drive log event", "", "", ""]);
+    row.timestamp = Some("2018-03-01T12:48:14.224-08:00".into());
+    row.parser_id = "PRIVATE-FORGED-PARSER".into();
+    assert_eq!(cells(&row, false), ["Legacy Google Drive log event", "", "", ""]);
+}
+
+#[test]
+fn filezilla_saved_server_is_configuration_not_connection_and_hides_endpoint() {
+    use serde_json::json;
+    assert_eq!(columns("app.filezilla_server_config"),
+        schema("Evidence", "Saved in", "Protocol", "Endpoint"));
+    let mut row = ArtifactRecord {
+        id: "PRIVATE-ARTIFACT-ID".into(), case_id: "PRIVATE-CASE".into(),
+        data_source_id: "PRIVATE-SOURCE-ID".into(), file_id: Some("PRIVATE-FILE-ID".into()),
+        artifact_type: "app.filezilla_server_config".into(),
+        title: "PRIVATE-TITLE".into(), value: "PRIVATE-PASSWORD".into(),
+        source: "C:/Users/PRIVATE-USER/AppData/Roaming/FileZilla/sitemanager.xml".into(),
+        timestamp: Some("PRIVATE-FORGED-TIME".into()), domain: Some("PRIVATE-DOMAIN".into()),
+        parser_id: "PRIVATE-PARSER-ID".into(), parser_version: "PRIVATE-VERSION".into(),
+        provenance: json!({"source":"PRIVATE-PROVENANCE", "secret":"PRIVATE-TOKEN"}),
+        details: json!({"sensitivity":"sensitive", "attributes": {
+            "application":"filezilla_client", "assessment":"successful_transfer_PRIVATE-LIE",
+            "source_kind":"site_manager", "protocol":"sftp", "host":"private.example.test",
+            "port":22, "username":"PRIVATE-USERNAME", "password":"PRIVATE-PASSWORD",
+            "api_key":"PRIVATE-API-KEY", "unexpected":{"raw":"PRIVATE-RAW"}
+        }, "unexpected":"PRIVATE-DETAILS"}),
+    };
+    assert!(filezilla_client_row(&row));
+    assert_eq!(cells(&row, false), ["FileZilla saved server setting",
+        "Site manager entry", "SFTP setting", "Endpoint hidden"]);
+    assert_eq!(cells(&row, true), ["app.filezilla_server_config",
+        "FileZilla saved server setting", "", ""]);
+    assert_eq!(table_title(&row), "FileZilla saved server setting");
+    assert_eq!(table_value(&row), "Site manager entry");
+    let summary = projected_summary(&row).unwrap().join("\n");
+    assert!(summary.contains("does not prove a connection"));
+    for shown in [summary, redacted_record(&row)] {
+        for forbidden in ["PRIVATE", "private.example.test", "port", "host", "api_key",
+            "successful_transfer", "unexpected", "sitemanager.xml"] {
+            assert!(!shown.contains(forbidden), "projection leaked {forbidden}: {shown}");
+        }
+    }
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        assert!(details(ui, &row, &mut RevealState::default()).is_none());
+        assert!(!source_line(ui, &row, true));
+    });
+    output.textures_delta.clear();
+    row.details = json!({"attributes":{"source_kind":"PRIVATE-FAKE-SOURCE",
+        "protocol":"sftp PRIVATE-CREDENTIAL", "host":"PRIVATE-FAKE-HOST"}});
+    assert_eq!(cells(&row, false), ["FileZilla saved server setting",
+        "Entry source not verified", "Protocol not verified", "Endpoint hidden"]);
+    assert!(!redacted_record(&row).contains("PRIVATE"));
+    row.details = json!({"attributes":{"source_kind":"recent_servers", "protocol":"ftpes"}});
+    assert_eq!(cells(&row, false)[1..3], ["Recent server entry", "FTPES setting"]);
+}
+
+#[test]
+fn keepass2_recent_vault_projection_hides_forged_paths_and_credentials() {
+    use serde_json::json;
+    assert_eq!(columns("security.keepass2_recent_vault"),
+        schema("Reference", "Path", "Assessment", "Vault"));
+    let mut row = ArtifactRecord {
+        id: "PRIVATE-ARTIFACT-ID".into(), case_id: "PRIVATE-CASE-ID".into(),
+        data_source_id: "PRIVATE-DATA-SOURCE".into(), file_id: Some("PRIVATE-FILE".into()),
+        artifact_type: "security.keepass2_recent_vault".into(),
+        title: "PRIVATE-USERNAME".into(), value: "PRIVATE-PASSWORD".into(),
+        source: "C:/Users/PRIVATE-USERNAME/AppData/Roaming/KeePass/KeePass.config.xml".into(),
+        timestamp: Some("PRIVATE-TIMESTAMP".into()), domain: Some("PRIVATE-DOMAIN".into()),
+        parser_id: "PRIVATE-PARSER".into(), parser_version: "PRIVATE-VERSION".into(),
+        provenance: json!({"source":"PRIVATE-PROVENANCE", "username":"PRIVATE-USERNAME"}),
+        details: json!({"attributes": {
+            "slot":"most_recently_used", "mru_index":1,
+            "vault_path":"C:/Users/PRIVATE-USERNAME/Documents/PRIVATE-VAULT.kdbx",
+            "vault_opened":true, "vault_existence_assessed":true,
+            "username":"PRIVATE-USERNAME", "password":"PRIVATE-PASSWORD",
+            "api_key":"PRIVATE-API-KEY", "unknown_fields":{"raw":"PRIVATE-TOKEN"}
+        }, "unexpected":"PRIVATE-DETAILS"}),
+    };
+    assert_eq!(cells(&row, false), ["KeePass 2 recent vault reference", "Path hidden",
+        "Historical reference only", "Not opened or checked"]);
+    assert_eq!(cells(&row, true), ["security.keepass2_recent_vault",
+        "KeePass 2 recent vault reference", "", ""]);
+    assert_eq!(table_title(&row), "KeePass 2 recent vault reference");
+    assert_eq!(table_value(&row), "Path hidden");
+    let summary = projected_summary(&row).unwrap().join("\n");
+    assert!(summary.contains("historical reference only"));
+    assert!(summary.contains("not opened and its existence was not checked"));
+    for forbidden in ["PRIVATE", "vault_path", "username", "password", "api_key",
+        "unknown_fields", "unexpected", "true"] {
+        assert!(!summary.contains(forbidden), "summary included {forbidden}");
+        assert!(!redacted_record(&row).contains(forbidden), "raw record included {forbidden}");
+    }
+    row.details = json!({"attributes": {"vault_path":["PRIVATE-VAULT"],
+        "unrecognized":"PRIVATE-CREDENTIAL", "mru_index":"PRIVATE-MRU"}});
+    assert_eq!(cells(&row, false)[0], "KeePass 2 recent vault reference");
+    assert!(!redacted_record(&row).contains("PRIVATE"));
+    // The inspector's early projection and source-line suppression also apply
+    // when a file link exists; no evidence path is placed in a hover label.
+    let ctx = egui::Context::default();
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        assert!(details(ui, &row, &mut RevealState::default()).is_none());
+        assert!(!source_line(ui, &row, true));
+    });
+    output.textures_delta.clear();
+}
+
+#[test]
+fn syncthing_folder_projection_never_displays_private_fields_or_raw_fallback() {
+    use serde_json::json;
+    assert_eq!(columns("cloud.syncthing_configured_folder"),
+        schema("Evidence", "Folder mode", "Assessment", "Private fields"));
+    let mut row = ArtifactRecord {
+        id: "PRIVATE-ARTIFACT-ID".into(), case_id: "PRIVATE-CASE".into(),
+        data_source_id: "PRIVATE-DATA-SOURCE".into(), file_id: Some("PRIVATE-FILE".into()),
+        artifact_type: "cloud.syncthing_configured_folder".into(),
+        title: "PRIVATE-TITLE".into(), value: "PRIVATE-VALUE".into(),
+        source: "C:/Users/PRIVATE-USERNAME/AppData/Local/Syncthing/config.xml".into(),
+        timestamp: Some("PRIVATE-FORGED-TIME".into()), domain: Some("PRIVATE-DOMAIN".into()),
+        parser_id: "PRIVATE-PARSER".into(), parser_version: "PRIVATE-VERSION".into(),
+        provenance: json!({"source":"PRIVATE-PROVENANCE", "record_index":"PRIVATE-RECORD",
+            "peer_id":"PRIVATE-PEER-ID"}),
+        details: json!({"attributes": {
+            "application":"PRIVATE-FORGED-APP",
+            "assessment":"synced_and_exfiltrated_PRIVATE",
+            "folder_id":"PRIVATE-FOLDER-ID", "label":"PRIVATE-LABEL",
+            "folder_path":"C:/Users/PRIVATE-USERNAME/Documents",
+            "folder_type":"sendonly", "api_key":"PRIVATE-API-KEY",
+            "peer_ids":["PRIVATE-PEER-ID"], "unexpected":"PRIVATE-PARAMS"
+        }, "unexpected":"PRIVATE-DETAILS"}),
+    };
+    assert_eq!(cells(&row, false), ["Syncthing folder declaration", "Send only",
+        "Configuration only", "Private fields hidden"]);
+    assert_eq!(cells(&row, true), ["cloud.syncthing_configured_folder",
+        "Syncthing folder declaration", "", ""]);
+    assert_eq!(table_title(&row), "Syncthing folder declaration");
+    assert_eq!(table_value(&row), "Send only");
+    let summary = projected_summary(&row).unwrap().join("\n");
+    assert!(summary.contains("not proof of completed sync"));
+    assert!(summary.contains("Folder mode: Send only"));
+    let raw = redacted_record(&row);
+    for forbidden in ["PRIVATE", "peer_ids", "api_key", "unexpected", "folder_path",
+        "synced_and_exfiltrated"] {
+        assert!(!summary.contains(forbidden), "summary included {forbidden}");
+        assert!(!raw.contains(forbidden), "raw record included {forbidden}");
+    }
+    for (mode, expected) in [
+        ("sendreceive", "Send & receive"), ("receiveonly", "Receive only"),
+        ("receiveencrypted", "Receive encrypted"), ("sendonly", "Send only"),
+        ("PRIVATE-FORGED-MODE", "Mode not specified"),
+    ] {
+        row.details["attributes"]["folder_type"] = json!(mode);
+        assert_eq!(cells(&row, false)[1], expected);
+        assert_eq!(table_value(&row), expected);
+        assert!(!redacted_record(&row).contains("PRIVATE"));
+    }
+    row.details = json!({"attributes": {"folder_type": {"payload":"PRIVATE-PARAMS"},
+        "folder_id":"PRIVATE-ID"}});
+    assert_eq!(cells(&row, false)[1], "Mode not specified");
+    assert!(!redacted_record(&row).contains("PRIVATE"));
+}
+
+#[test]
+fn onedrive_odl_projection_is_code_location_and_timestamp_only() {
+    use serde_json::json;
+    assert_eq!(columns("cloud.onedrive_odl_record"),
+        schema("Evidence", "Code file", "Code function", "Timestamp"));
+    let mut row = ArtifactRecord {
+        id: "PRIVATE-ARTIFACT-ID".into(), case_id: "PRIVATE-CASE-ID".into(),
+        data_source_id: "PRIVATE-DATA-SOURCE-ID".into(), file_id: Some("PRIVATE-FILE-ID".into()),
+        artifact_type: "cloud.onedrive_odl_record".into(),
+        title: "PRIVATE-TITLE".into(), value: "PRIVATE-RAW-PARAMETERS".into(),
+        source: "Users/PRIVATE-USERNAME/AppData/Local/Microsoft/OneDrive/logs/Personal/a.odl".into(),
+        timestamp: Some("2022-11-24T23:41:31.913Z".into()),
+        domain: Some("PRIVATE-DOMAIN".into()), parser_id: "PRIVATE-PARSER-ID".into(),
+        parser_version: "PRIVATE-VERSION".into(),
+        provenance: json!({"source":"PRIVATE-PROVENANCE", "record_path":"PRIVATE-RECORD-PATH",
+            "unexpected":"PRIVATE-PROVENANCE-PARAMS"}),
+        details: json!({"attributes": {
+            "code_filename":"Code.cpp", "code_function_name":"Code::Dispatch",
+            "parameters":"PRIVATE-PARAMS", "raw_id":"PRIVATE-RAW-ID",
+            "forged_field":"PRIVATE-FORGED-STRING"
+        }, "unexpected":"PRIVATE-DETAILS"}),
+    };
+    assert_eq!(cells(&row, false), ["OneDrive log code event", "Code.cpp",
+        "Code::Dispatch", "2022-11-24T23:41:31.913Z"]);
+    assert_eq!(cells(&row, true), ["cloud.onedrive_odl_record", "OneDrive log code event",
+        "", "2022-11-24T23:41:31.913Z"]);
+    assert_eq!(table_title(&row), "OneDrive log code event");
+    assert_eq!(table_value(&row), "Code.cpp");
+    let summary = projected_summary(&row).unwrap().join("\n");
+    assert!(summary.contains("does not prove a completed sync"));
+    assert!(summary.contains("Code function: Code::Dispatch"));
+    let raw = redacted_record(&row);
+    for value in ["PRIVATE", "raw_id", "parameters", "forged_field", "unexpected"] {
+        assert!(!raw.contains(value), "raw record included {value}");
+        assert!(!summary.contains(value), "summary included {value}");
+    }
+
+    // A forged record must not turn a value, title, filename, signature or
+    // provenance into a fallback display when structural metadata is invalid.
+    row.details["attributes"]["code_filename"] = json!("PRIVATE-RAW-PARAMS.txt;token=1");
+    row.details["attributes"]["code_function_name"] = json!("Code::Dispatch(PRIVATE-ID)");
+    row.timestamp = Some("PRIVATE-TIMESTAMP".into());
+    assert_eq!(cells(&row, false), ["OneDrive log code event", "", "", ""]);
+    assert_eq!(cells(&row, true), ["cloud.onedrive_odl_record", "OneDrive log code event", "", ""]);
+    assert_eq!(table_value(&row), "");
+    assert!(!redacted_record(&row).contains("PRIVATE"));
+    row.details = json!({"attributes": {"code_filename": ["PRIVATE-ARRAY"],
+        "code_function_name": {"raw":"PRIVATE-OBJECT"}}});
+    assert_eq!(cells(&row, false), ["OneDrive log code event", "", "", ""]);
+    assert!(!redacted_record(&row).contains("PRIVATE"));
+}
+
+#[test]
+fn dropbox_sync_row_uses_only_allowlisted_metadata() {
+    assert_eq!(columns("cloud.dropbox_sync_root"), schema("Local sync folder", "Account type", "Assessment", "Source"));
+    let row = ArtifactRecord {
+        id: "id".into(), case_id: "case".into(), data_source_id: "source".into(),
+        file_id: None, artifact_type: "cloud.dropbox_sync_root".into(),
+        title: "Dropbox folder".into(), value: String::new(),
+        source: "Dropbox/info.json".into(), timestamp: None, domain: None,
+        parser_id: "test".into(), parser_version: "1".into(),
+        provenance: Value::Null,
+        details: serde_json::json!({"attributes": {
+            "local_sync_path": "C:\\Users\\Examiner\\Dropbox",
+            "account_type": "personal", "host_id": "12345",
+            "token": "TEST_TOKEN_MUST_NOT_APPEAR"
+        }}),
+    };
+    assert_eq!(cells(&row, false), ["C:\\Users\\Examiner\\Dropbox", "personal", "Reported path only", "Dropbox/info.json"]);
+}
+
+#[test]
+fn dropbox_sync_event_displays_bounded_event_fields_and_time() {
+    assert_eq!(columns("cloud.dropbox_sync_event"), schema("Local path", "Event", "Direction", "Time"));
+    let row = ArtifactRecord {
+        id: "id".into(), case_id: "case".into(), data_source_id: "source".into(),
+        file_id: None, artifact_type: "cloud.dropbox_sync_event".into(),
+        title: "Dropbox event".into(), value: String::new(),
+        source: "Dropbox/instance1/sync_history.db".into(),
+        timestamp: Some("2020-01-01T00:00:00Z".into()), domain: None,
+        parser_id: "test".into(), parser_version: "1".into(),
+        provenance: Value::Null,
+        details: serde_json::json!({"attributes": {
+            "local_path": "C:\\Users\\Example\\Dropbox\\file.txt",
+            "event_type": "edit", "direction": "upload",
+            "other_user": "TEST_SECRET_MUST_NOT_APPEAR"
+        }}),
+    };
+    assert_eq!(cells(&row, false), ["C:\\Users\\Example\\Dropbox\\file.txt", "edit", "upload", "2020-01-01T00:00:00Z"]);
+}
+
+#[test]
+fn signal_profile_row_never_displays_config_key_material() {
+    assert_eq!(columns("app.signal_profile"), schema("Application", "Key fields", "Assessment", "Source"));
+    let row = ArtifactRecord {
+        id: "id".into(), case_id: "case".into(), data_source_id: "source".into(),
+        file_id: None, artifact_type: "app.signal_profile".into(),
+        title: "Signal profile".into(), value: String::new(),
+        source: "Signal/config.json".into(), timestamp: None, domain: None,
+        parser_id: "test".into(), parser_version: "1".into(),
+        provenance: Value::Null,
+        details: serde_json::json!({"attributes": {
+            "database_key_field_presence": "encrypted_key_field_present",
+            "key": "TEST_KEY_MUST_NOT_APPEAR"
+        }}),
+    };
+    assert_eq!(cells(&row, false), ["Signal Desktop", "encrypted_key_field_present", "Presence only", "Signal/config.json"]);
+}
+
+#[test]
+fn classic_teams_settings_display_is_allowlisted_and_never_implies_usage() {
+    let row = ArtifactRecord {
+        id: "teams-config".into(), case_id: "case".into(), data_source_id: "source".into(),
+        file_id: None, artifact_type: "app.teams_desktop_config".into(),
+        title: "PRIVATE-UPN".into(), value: "PRIVATE-CHAT".into(),
+        source: "Users/test/AppData/Roaming/Microsoft/Teams/desktop-config.json".into(),
+        timestamp: None, domain: None, parser_id: "test".into(), parser_version: "1".into(),
+        provenance: serde_json::json!({"account": "PRIVATE-TOKEN"}),
+        details: serde_json::json!({"attributes": {
+            "application": "PRIVATE-UPN", "assessment": "logged_in_and_chatted",
+            "current_web_language": "en-AU", "last_known_electron_version": "12.4.0",
+            "preferences": {"open_as_hidden": false, "disable_gpu": true,
+                "user_upn": "PRIVATE-UPN"},
+            "user_upn": "PRIVATE-UPN", "access_token": "PRIVATE-TOKEN"
+        }}),
+    };
+    assert_eq!(columns(&row.artifact_type)[1].0, "Assessment");
+    assert_eq!(cells(&row, false), ["Classic Teams", "Settings on disk only", "en-AU", "12.4.0"]);
+    assert_eq!(table_title(&row), "Classic Teams");
+    assert_eq!(table_value(&row), "Settings on disk only");
+    let summary = projected_summary(&row).unwrap().join("\n");
+    assert!(summary.contains("does not prove execution"));
+    assert!(summary.contains("Open as hidden: false"));
+    assert!(summary.contains("Disable GPU: true"));
+    let raw = redacted_record(&row);
+    for private in ["PRIVATE-UPN", "PRIVATE-CHAT", "PRIVATE-TOKEN", "logged_in_and_chatted"] {
+        assert!(!raw.contains(private));
+        assert!(!summary.contains(private));
+    }
+    let mut invalid = row;
+    invalid.details["attributes"]["current_web_language"] = serde_json::json!("PRIVATE-UPN@example.test");
+    invalid.details["attributes"]["last_known_electron_version"] = serde_json::json!("PRIVATE-TOKEN");
+    assert_eq!(cells(&invalid, false)[2..], ["", ""]);
+    assert!(!redacted_record(&invalid).contains("PRIVATE-UPN@example.test"));
+}
+
+#[test]
 fn same_named_contacts_expose_distinct_source_record_ids() {
     let mut row = ArtifactRecord {
         id: "id".into(),
@@ -1494,6 +3128,20 @@ fn same_named_contacts_expose_distinct_source_record_ids() {
     assert_eq!(cells(&row, false), ["Alex", "", "A", ""]);
     row.details["attributes"]["unique_id"] = serde_json::json!("B");
     assert_eq!(cells(&row, false), ["Alex", "", "B", ""]);
+}
+
+#[test]
+fn slack_workspace_row_is_metadata_not_raw_profile() {
+    assert_eq!(columns("app.slack_workspace"), schema("Workspace", "Domain", "Team ID", "Source"));
+    let row = ArtifactRecord {
+        id: "id".into(), case_id: "case".into(), data_source_id: "source".into(),
+        file_id: None, artifact_type: "app.slack_workspace".into(),
+        title: "Workspace".into(), value: String::new(), source: "Slack/storage/root-state.json".into(),
+        timestamp: None, domain: None, parser_id: "test".into(), parser_version: "1".into(),
+        provenance: Value::Null,
+        details: serde_json::json!({"attributes":{"name":"Example Workspace","domain":"example","id":"T12345678","token":"must-not-be-shown"}}),
+    };
+    assert_eq!(cells(&row, false), ["Example Workspace", "example", "T12345678", "Slack/storage/root-state.json"]);
 }
 
 #[test]
@@ -1943,6 +3591,167 @@ fn redacted_json(value: &Value, context: SensitiveContext<'_>, path: &mut Vec<St
 }
 
 fn projected_summary(row: &ArtifactRecord) -> Option<Vec<String>> {
+    if opencode_log_row(row) {
+        let mut lines = vec![
+            "Experimental OpenCode application-log header only; not a chat transcript, prompt, tool history or proof of completed activity.".to_owned(),
+            "Log body, run ID, arbitrary annotations and profile path hidden; native Windows runtime not validated.".to_owned(),
+        ];
+        if let Some(fields) = opencode_log_fields(row) {
+            lines.push(format!("UTC log timestamp: {}", fields.timestamp));
+            lines.push(format!("Severity: {}", fields.level));
+            lines.push(format!("Log line (1-based): {}", fields.line_number));
+        } else {
+            lines.push("Unverified log header; timestamp, severity and line hidden.".to_owned());
+        }
+        return Some(lines);
+    }
+    if zoom_qos_row(row) {
+        let mut lines = vec![
+            "Experimental Zoom Autosave QoS observation from an offline log; no complete app-authored fixture or native Windows runtime validation.".to_owned(),
+            "Meeting number, source path and unknown fields hidden. Sampling does not prove a complete meeting, attendance or network outcome.".to_owned(),
+            "Zoom has not documented timeStamp units or timezone; no UTC instant is inferred.".to_owned(),
+        ];
+        if let Some(projection) = zoom_qos_projection(row) {
+            lines.push(format!("Raw timeStamp (unknown units): {}", projection.raw_time_stamp));
+            lines.extend(projection.measurements);
+        } else {
+            lines.push("Unverified observation; raw time and metrics hidden.".to_owned());
+        }
+        return Some(lines);
+    }
+    if cline_task_history_row(row) {
+        let mut lines = vec![
+            "Offline Cline task-history message structure only; not a complete conversation or proof of Windows runtime activity.".to_owned(),
+            "Message text, tool names, tool IDs, results, source path and raw metadata hidden. No timestamp inferred.".to_owned(),
+        ];
+        if let Some(fields) = cline_structure(row) {
+            lines.push(format!("Message ordinal (1-based): {}", fields.ordinal));
+            lines.push(format!("Role: {}", fields.role));
+            for (name, count) in ["Text blocks", "Tool-use blocks", "Tool-result blocks", "Other blocks"]
+                .into_iter().zip(fields.counts) {
+                lines.push(format!("{name}: {count}"));
+            }
+        } else {
+            lines.push("Unverified structural metadata; role, ordinal and counts hidden.".to_owned());
+        }
+        return Some(lines);
+    }
+    if let Some([_, event, clock, _]) = mirc_log_cells(row) {
+        let mut lines = vec![
+            "Historical mIRC session-header marker from an offline user log; this is not a complete chat transcript or proof of a live connection.".to_owned(),
+            "Device-local wall clock has no known timezone; no UTC instant is inferred. Identity, messages and profile path hidden.".to_owned(),
+            format!("Event: {event}"),
+        ];
+        if !clock.is_empty() { lines.push(format!("Un-zoned local clock: {clock}")); }
+        return Some(lines);
+    }
+    if megasync_log_row(row) {
+        let mut lines = vec![
+            "MEGAsync structural log-level marker only; not proof of completed sync, transfer, sign-in or file activity.".to_owned(),
+            "UTC device clock has no year; no timeline instant is inferred. Log body, thread, source and private fields hidden.".to_owned(),
+        ];
+        if let Some((level, clock)) = megasync_log_fields(row) {
+            lines.push(format!("Level: {level}"));
+            lines.push(format!("Yearless UTC clock: {clock}"));
+        } else {
+            lines.push("Unverified log metadata; clock and level hidden.".to_owned());
+        }
+        return Some(lines);
+    }
+    if google_drive_sync_log_row(row) {
+        let mut lines = vec![
+            "Legacy Google Drive Backup and Sync structural log event; this does not prove a completed sync, transfer or sign-in.".to_owned(),
+            "Log message, continuation, PID, thread, profile and source path hidden.".to_owned(),
+        ];
+        if let Some(fields) = google_drive_log_fields(row) {
+            lines.push(format!("Offset-aware timestamp: {}", fields.timestamp));
+            lines.push(format!("Level: {}", fields.level));
+            lines.push(format!("Code location: {}:{}", fields.filename, fields.code_line));
+        } else {
+            lines.push("Unverified structural metadata; event fields hidden.".to_owned());
+        }
+        return Some(lines);
+    }
+    if let Some([_, kind, protocol, _]) = filezilla_cells(row) {
+        return Some(vec![
+            "FileZilla saved server setting found offline; this does not prove a connection, sign-in, transfer or server availability.".to_owned(),
+            format!("Saved in: {kind}"),
+            format!("Protocol: {protocol}"),
+            "Endpoint, profile path, usernames, credentials and unknown fields hidden in this view.".to_owned(),
+        ]);
+    }
+    if skype_classic_row(row) {
+        let mut lines = vec![
+            "Legacy Skype message in an offline main.db snapshot; WAL, deleted rows and full conversation history were not assessed.".to_owned(),
+        ];
+        if let Some(fields) = skype_fields(row) {
+            lines.push(format!("Message ID: {}", fields.id));
+            lines.push(format!("UTC timestamp: {}", fields.timestamp));
+            if !fields.author.is_empty() { lines.push(format!("Author: {}", fields.author)); }
+            if !fields.conversation.is_empty() { lines.push(format!("Conversation: {}", fields.conversation)); }
+            if !fields.body.is_empty() {
+                lines.push(format!("Message body (private evidence): {}", fields.body));
+            } else {
+                lines.push("Message body unavailable or omitted from this snapshot.".to_owned());
+            }
+        } else {
+            lines.push("Unverified message metadata; private fields hidden.".to_owned());
+        }
+        return Some(lines);
+    }
+    if let Some([event, clock, _, _]) = telegram_cells(row) {
+        let mut lines = vec![
+            format!("{event}; lifecycle log marker only, not proof of a complete chat, login or session."),
+            "Device-local clock has no known timezone; no UTC instant is inferred.".to_owned(),
+        ];
+        if !clock.is_empty() {
+            lines.push(format!("Un-zoned device local clock: {clock}"));
+        }
+        return Some(lines);
+    }
+    if keepass2_cells(row).is_some() {
+        return Some(vec![
+            "KeePass 2 recent vault reference in user-local configuration; historical reference only.".to_owned(),
+            "The referenced vault was not opened and its existence was not checked. No credentials were read.".to_owned(),
+            "Vault path hidden by default.".to_owned(),
+        ]);
+    }
+    if let Some([_, mode, _, _]) = syncthing_cells(row) {
+        return Some(vec![
+            "Syncthing folder declared in config.xml. Configuration only; not proof of completed sync, sharing, transfer or exfiltration.".to_owned(),
+            format!("Folder mode: {mode}"),
+            "Folder ID, label and path hidden by default.".to_owned(),
+        ]);
+    }
+    if let Some([_, filename, function, time]) = onedrive_cells(row) {
+        let mut lines = vec![
+            "OneDrive ODL code event; this log record does not prove a completed sync.".to_owned(),
+        ];
+        if !time.is_empty() { lines.push(format!("Timestamp: {time}")); }
+        if !filename.is_empty() { lines.push(format!("Code file: {filename}")); }
+        if !function.is_empty() { lines.push(format!("Code function: {function}")); }
+        return Some(lines);
+    }
+    if let Some([_, _, language, electron]) = teams_setting_cells(row) {
+        let mut lines = vec![
+            "Classic Teams desktop settings found on disk; this does not prove execution, sign-in, meetings, or chat activity.".to_owned(),
+        ];
+        if !language.is_empty() { lines.push(format!("Web language: {language}")); }
+        if !electron.is_empty() { lines.push(format!("Last known Electron runtime: {electron}")); }
+        let prefs = &row.details["attributes"]["preferences"];
+        for (field, label) in [
+            ("open_as_hidden", "Open as hidden"),
+            ("running_on_close", "Running on close"),
+            ("disable_gpu", "Disable GPU"),
+            ("register_as_im_provider", "Register as IM provider"),
+            ("enable_media_logging_preference_key", "Media logging preference"),
+        ] {
+            if let Some(value) = prefs[field].as_bool() {
+                lines.push(format!("{label}: {value}"));
+            }
+        }
+        return Some(lines);
+    }
     memory::summary(row).or_else(|| windows::summary(row))
 }
 
@@ -1951,7 +3760,10 @@ fn raw_record(row: &ArtifactRecord) -> String {
         return format!("{}\n{}", row.artifact_type, lines.join("\n"));
     }
     let context = SensitiveContext::new(row);
-    let title = if candidate_is_sensitive(row, &row.title) {
+    let title = if matches!(row.artifact_type.as_str(),
+        "security.keepassxc_recent_vault" | "security.keepassxc_settings")
+        || candidate_is_sensitive(row, &row.title)
+    {
         REDACTED_VALUE
     } else {
         &row.title
@@ -2005,6 +3817,18 @@ fn inspector_preserves_real_paths_and_removes_only_virtual_root() {
 
 /// Keep navigation next to the exact source, independent of the record renderer.
 pub fn source_line(ui: &mut egui::Ui, row: &ArtifactRecord, can_open: bool) -> bool {
+    // These sensitive records omit Windows user paths, vault paths and folder
+    // paths; do not put them in hover text even when a file link exists.
+    if matches!(row.artifact_type.as_str(),
+        "cloud.onedrive_odl_record" | "cloud.syncthing_configured_folder"
+            | "security.keepass2_recent_vault" | "chat.telegram_log_lifecycle"
+            | "app.filezilla_server_config" | "cloud.google_drive_sync_log_event"
+            | "cloud.megasync_log_level" | "chat.mirc_log_session"
+            | "chat.cline_message_structure" | "app.zoom_qos_observation"
+            | "chat.opencode_log_event")
+        || skype_classic_row(row) {
+        return false;
+    }
     let source = inspector_path(&row.source);
     let linked = row.file_id.as_deref().is_some_and(|id| !id.is_empty());
     if source.is_empty() && !linked {
@@ -2079,7 +3903,9 @@ pub fn details(
         ui.strong("This trace does not confirm that the application was installed.");
     }
     let context = SensitiveContext::new(row);
-    let title_hidden = row.title == REDACTED_VALUE || candidate_is_sensitive(row, &row.title);
+    let title_hidden = row.title == REDACTED_VALUE
+        || sensitive_artifact(row) && row.artifact_type.starts_with("security.keepassxc_")
+        || candidate_is_sensitive(row, &row.title);
     let value_hidden = row.value == REDACTED_VALUE || candidate_is_sensitive(row, &row.value);
     let has_sensitive = title_hidden
         || value_hidden
@@ -2208,6 +4034,49 @@ mod secret_tests {
             provenance: json!({"sourcePath":"Profile/Cookies"}),
             details: json!({"attributes": attributes}),
         }
+    }
+
+    #[test]
+    fn keepassxc_recent_vault_path_is_hidden_in_table_and_raw_record() {
+        let mut row = artifact("security.keepassxc_recent_vault", "vault at /private/ALPHA.kdbx",
+            json!({"vault_path":"/private/ALPHA.kdbx", "slot":"last_active_database",
+                "vault_existence_assessed":false,"vault_opened":false,
+                "unexpected_material":"UNEXPECTED-SECRET"}));
+        row.title = "Vault at /private/ALPHA.kdbx".into();
+        assert_eq!(table_title(&row), "Last-active KeePassXC vault");
+        assert_eq!(table_value(&row), "Path hidden by default");
+        let displayed = cells(&row, false).join("\n");
+        assert!(!displayed.contains("ALPHA"));
+        let raw = redacted_record(&row);
+        assert!(!raw.contains("ALPHA"));
+        assert!(!raw.contains("UNEXPECTED-SECRET"));
+        assert!(raw.contains("last_active_database"));
+        assert!(raw.contains("vault_existence_assessed"));
+        assert!(sensitive_field(SensitiveContext::new(&row), &["attributes".into()], "vault_path"));
+        assert_eq!(columns(&row.artifact_type)[0].0, "Recent vault");
+    }
+
+    #[test]
+    fn keepassxc_settings_show_only_allowlisted_non_secret_configuration() {
+        let row = artifact("security.keepassxc_settings", "SECRET-TITLE",
+            json!({"remember_last_databases":true,
+                "open_previous_databases_on_startup":false,
+                "number_of_remembered_last_databases":3,
+                "custom_keyfile_path":"/private/KEYFILE"}));
+        let raw = redacted_record(&row);
+        assert!(raw.contains("remember_last_databases"));
+        assert!(raw.contains("true"));
+        assert!(raw.contains("number_of_remembered_last_databases"));
+        assert!(!raw.contains("SECRET-TITLE"));
+        assert!(!raw.contains("KEYFILE"));
+        assert_eq!(table_title(&row), "KeePassXC recent-vault settings");
+        assert_eq!(table_value(&row), "Configuration only");
+        let mut malformed = row.clone();
+        malformed.details["attributes"]["remember_last_databases"] = json!("SECRET-AS-BOOLEAN");
+        malformed.details["attributes"]["number_of_remembered_last_databases"] = json!("SECRET-AS-COUNT");
+        let raw = redacted_record(&malformed);
+        assert!(!raw.contains("SECRET-AS-BOOLEAN"));
+        assert!(!raw.contains("SECRET-AS-COUNT"));
     }
 
     #[test]

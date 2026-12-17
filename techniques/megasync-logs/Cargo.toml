@@ -1,0 +1,30 @@
+[package]
+name = "martyrdom-megasync-logs"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+description = "Opt-in offline MEGAsync log structure only: partial UTC clock and level"
+publish = false
+
+[lib]
+name = "martyrdom_megasync_logs"
+path = "src/lib.rs"
+
+[[bin]]
+name = "martyrdom-megasync-logs"
+path = "src/main.rs"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tempfile = "3"
+sha2 = "0.10"

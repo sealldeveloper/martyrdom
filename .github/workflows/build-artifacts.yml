@@ -231,6 +231,27 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         run: cargo test --locked --manifest-path crates/martyrdom-chat-forensics/Cargo.toml --lib windows_file_identity_tracks_the_open_file --target-dir "$env:RUNNER_TEMP/chat-identity-tests"
+      - name: Exercise native Windows evidence readers
+        if: runner.os == 'Windows'
+        env:
+          RUSTUP_TOOLCHAIN: stable
+        run: |
+          cargo test --locked --manifest-path techniques/dropbox-profile/Cargo.toml
+          cargo test --locked --manifest-path techniques/keepassxc-state/Cargo.toml
+          cargo test --locked --manifest-path techniques/teams-desktop-config/Cargo.toml
+          cargo test --locked --manifest-path techniques/zoom-qos/Cargo.toml
+          cargo test --locked --manifest-path techniques/opencode-log/Cargo.toml
+          cargo test --locked --manifest-path techniques/onedrive-odl/Cargo.toml
+          cargo test --locked --manifest-path techniques/syncthing-config/Cargo.toml
+          cargo test --locked --manifest-path techniques/rclone-config/Cargo.toml
+          cargo test --locked --manifest-path techniques/keepass2-config/Cargo.toml
+          cargo test --locked --manifest-path techniques/telegram-logs/Cargo.toml
+          cargo test --locked --manifest-path techniques/mirc-logs/Cargo.toml
+          cargo test --locked --manifest-path techniques/cline-task-history/Cargo.toml
+          cargo test --locked --manifest-path techniques/skype-classic/Cargo.toml
+          cargo test --locked --manifest-path techniques/filezilla-client/Cargo.toml
+          cargo test --locked --manifest-path techniques/google-drive-sync-log/Cargo.toml
+          cargo test --locked --manifest-path techniques/megasync-logs/Cargo.toml
       - name: Windows Signal worker compile regression
         if: matrix.platform == 'windows'
         shell: pwsh

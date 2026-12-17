@@ -163,6 +163,12 @@ impl PreparedTechniqueMatcher<'_> {
         {
             return true;
         }
+        if !crate::kape_detection::permits(
+            &self.definition.manifest.id,
+            &file.normalized_relative_path,
+        ) {
+            return false;
+        }
         self.selectors.iter().any(|prepared| {
             let selector = prepared.raw;
             selector
@@ -699,6 +705,19 @@ impl TechniqueCatalog {
                     .definitions
                     .get(&id)
                     .ok_or_else(|| AppError::BadRequest(format!("unknown technique id '{id}'")))?;
+                // A reserved sensitive parser ID must not be claimable by a
+                // different package or executable even with explicit opt-in.
+                if id == "org.martyrdom.chat.cline-task-history"
+                    && (definition
+                        .package_directory
+                        .file_name()
+                        .and_then(|name| name.to_str())
+                        != Some("cline-task-history")
+                        || definition.manifest.executable.len() != 1
+                        || definition.manifest.executable[0] != "martyrdom-cline-task-history")
+                {
+                    return Err(AppError::BadRequest("Cline technique package identity mismatch".into()));
+                }
                 if !definition.supports_source_kind(source_kind) {
                     return Err(AppError::BadRequest(format!(
                         "technique '{}' is catalogued but not runnable for source kind '{source_kind}' in this coordinator build",
@@ -1215,6 +1234,30 @@ fn trusted_catalog_policy(
             "telegram-artifacts",
             "martyrdom-telegram-artifacts",
         ),
+        "org.martyrdom.chat.telegram-logs" => (
+            "Extracts limited Telegram Desktop main-log lifecycle metadata with local-time timestamps only; logs do not establish messages, successful login, or UTC time. Native Windows build/runtime validation is pending.",
+            false,
+            "telegram-logs",
+            "martyrdom-telegram-logs",
+        ),
+        "org.martyrdom.chat.mirc-logs" => (
+            "Extracts only a bounded mIRC historical Session Start marker with local-time source notation from offline Windows user logs. No messages, UTC instant, completed session or message delivery is established. Native Windows build/runtime validation is pending.",
+            false,
+            "mirc-logs",
+            "martyrdom-mirc-logs",
+        ),
+        "org.martyrdom.chat.cline-task-history" => (
+            "Inventories bounded offline Windows Cline task-history message structure only; structural records do not prove message content, task completion, network delivery, or UTC time. Native Windows build/runtime validation is pending.",
+            false,
+            "cline-task-history",
+            "martyrdom-cline-task-history",
+        ),
+        "org.martyrdom.chat.skype-classic" => (
+            "Extracts bounded private legacy Skype main.db message records from an offline Windows profile. Main-database snapshot only: no WAL completeness or modern Skype support. Optional message text may contain sensitive data despite heuristic filtering; no account credential columns or network access. Native Windows build/runtime validation is pending.",
+            false,
+            "skype-classic",
+            "martyrdom-skype-classic",
+        ),
         "org.martyrdom.chat.discord" => (
             "Parses supported offline Discord data-package messages and channel metadata; references are not downloaded and account tokens are never extracted.",
             false,
@@ -1227,11 +1270,83 @@ fn trusted_catalog_policy(
             "teams-artifacts",
             "martyrdom-teams-artifacts",
         ),
+        "org.martyrdom.chat.teams-desktop-config" => (
+            "Inventories allowlisted classic Teams desktop preferences from an offline Windows profile. Settings on disk do not prove execution, sign-in, or chat activity; Windows worker execution awaits native build/runtime validation.",
+            false,
+            "teams-desktop-config",
+            "martyrdom-teams-desktop-config",
+        ),
+        "org.martyrdom.app.zoom-qos" => (
+            "Experimental, opt-in: extracts allowlisted Zoom autosaved QoS measurements from offline Windows tpstat JSONL. Only synthetic tests exist; a complete app-authored fixture and native Windows validation are pending. Raw source time has no verified units or timezone and must not be converted to UTC; QoS samples do not establish meeting attendance, identity, or complete history.",
+            false,
+            "zoom-qos",
+            "martyrdom-zoom-qos",
+        ),
+        "org.martyrdom.chat.opencode-log" => (
+            "Experimental, opt-in: extracts bounded structural OpenCode application-log timestamp, severity and line/offset provenance from an offline Windows user profile. No prompts, tool output, run identifiers or raw messages are emitted; log records do not establish conversations, completed actions or complete history. Original Windows source path and native Windows runtime validation remain unverified.",
+            false,
+            "opencode-log",
+            "martyrdom-opencode-log",
+        ),
         "org.martyrdom.chat.electron-secrets" => (
             "Recovers bounded offline cookies, saved logins, Discord tokens, and Signal database keys from explicitly grouped Chromium-compatible Electron chat stores. Recovery is opt-in and never contacts a live OS credential service.",
             false,
             "electron-chat-secrets",
             "martyrdom-electron-chat-secrets",
+        ),
+        "org.martyrdom.transfer.filezilla-client" => (
+            "Inventories only allowlisted FileZilla client server configuration from exact offline Windows user XML paths. Saved settings do not prove a connection; credentials and raw XML are excluded. Native Windows build/runtime validation is pending.",
+            false,
+            "filezilla-client",
+            "martyrdom-filezilla-client",
+        ),
+        "org.martyrdom.cloud.google-drive-sync-log" => (
+            "Extracts bounded structural legacy Google Drive sync-log events from an offline Windows user profile. Does not read raw message text, prove a sync completed or support modern DriveFS. Native Windows build/runtime validation is pending.",
+            false,
+            "google-drive-sync-log",
+            "martyrdom-google-drive-sync-log",
+        ),
+        "org.martyrdom.cloud.megasync-logs" => (
+            "Extracts bounded offline Windows MEGAsync log levels and partial UTC month/day/time markers only. No year or absolute timestamp is inferred; message text is excluded and log markers do not prove sync success. Native Windows build/runtime validation is pending.",
+            false,
+            "megasync-logs",
+            "martyrdom-megasync-logs",
+        ),
+        "org.martyrdom.cloud.dropbox-profile" => (
+            "Reads bounded Dropbox profile sync-root references and historical main-database sync events; does not follow paths, assess WAL completeness, decrypt databases, recover credentials or contact Dropbox.",
+            false,
+            "dropbox-profile",
+            "martyrdom-dropbox-profile",
+        ),
+        "org.martyrdom.cloud.onedrive-odl" => (
+            "Extracts only OneDrive ODL structural timestamp and code-location events from offline Windows logs; these do not establish sync completion. Native Windows build/runtime validation is pending.",
+            false,
+            "onedrive-odl",
+            "martyrdom-onedrive-odl",
+        ),
+        "org.martyrdom.cloud.syncthing-config" => (
+            "Reads only offline Windows Syncthing config.xml folder configuration; configured folders do not prove sync activity or completion. Native Windows build/runtime validation is pending.",
+            false,
+            "syncthing-config",
+            "martyrdom-syncthing-config",
+        ),
+        "org.martyrdom.cloud.rclone-config" => (
+            "Experimental, opt-in: inventories allowlisted rclone saved backend types from only the direct offline Windows user Roaming rclone.conf. No remote names, credential values, private paths or raw config are emitted. A saved configuration does not establish a working remote, transfer, sync completion or exfiltration. Consented Windows fixture and native Windows runtime validation are pending.",
+            false,
+            "rclone-config",
+            "martyrdom-rclone-config",
+        ),
+        "org.martyrdom.password.keepassxc-state" => (
+            "Reads bounded KeePassXC default per-user settings and last-active-vault paths without opening vaults, key files or credentials. Windows native execution remains unverified.",
+            false,
+            "keepassxc-state",
+            "martyrdom-keepassxc-state",
+        ),
+        "org.martyrdom.password.keepass2-config" => (
+            "Reads bounded offline Windows KeePass 2 user MRU local vault references only; a listed reference does not prove a vault was opened, and no vault contents or credentials are read. Native Windows build/runtime validation is pending.",
+            false,
+            "keepass2-config",
+            "martyrdom-keepass2-config",
         ),
         "org.martyrdom.chat.zoom-native-db" => (
             "Inspects exact same-user Windows Zoom native legacy encrypted databases and, with explicit profile and key-recovery opt-in, verifies and exports a restricted plaintext SQLite derivative. Other Zoom formats are unsupported.",
@@ -1286,11 +1401,27 @@ fn catalog_category(id: &str) -> &'static str {
         "org.martyrdom.chat.slack"
         | "org.martyrdom.chat.signal"
         | "org.martyrdom.chat.telegram"
+        | "org.martyrdom.chat.telegram-logs"
+        | "org.martyrdom.chat.mirc-logs"
+        | "org.martyrdom.chat.cline-task-history"
+        | "org.martyrdom.chat.skype-classic"
         | "org.martyrdom.chat.discord"
         | "org.martyrdom.chat.teams"
         | "org.martyrdom.chat.electron-secrets"
+        | "org.martyrdom.chat.teams-desktop-config"
+        | "org.martyrdom.app.zoom-qos"
+        | "org.martyrdom.chat.opencode-log"
         | "org.martyrdom.chat.zoom-native-db" => "Communications",
+        "org.martyrdom.transfer.filezilla-client" => "File Transfer",
+        "org.martyrdom.cloud.google-drive-sync-log"
+        | "org.martyrdom.cloud.megasync-logs"
+        | "org.martyrdom.cloud.dropbox-profile"
+        | "org.martyrdom.cloud.onedrive-odl"
+        | "org.martyrdom.cloud.syncthing-config"
+        | "org.martyrdom.cloud.rclone-config" => "Cloud Storage",
         "org.martyrdom.password.vault-inventory"
+        | "org.martyrdom.password.keepassxc-state"
+        | "org.martyrdom.password.keepass2-config"
         | "org.martyrdom.password.keepass-recovery"
         | "org.martyrdom.crypto.aes-recovery" => "Security",
         id if id.starts_with("org.martyrdom.android.") => "Mobile",
@@ -1326,7 +1457,21 @@ fn catalog_category(id: &str) -> &'static str {
 fn technique_platform(id: &str) -> &'static str {
     match id {
         id if id.starts_with("org.martyrdom.windows.") => "windows",
-        "org.martyrdom.ntfs.resident-recovery" => "windows",
+        "org.martyrdom.ntfs.resident-recovery"
+        | "org.martyrdom.chat.teams-desktop-config"
+        | "org.martyrdom.app.zoom-qos"
+        | "org.martyrdom.chat.opencode-log"
+        | "org.martyrdom.cloud.onedrive-odl"
+        | "org.martyrdom.cloud.syncthing-config"
+        | "org.martyrdom.cloud.rclone-config"
+        | "org.martyrdom.password.keepass2-config"
+        | "org.martyrdom.chat.telegram-logs"
+        | "org.martyrdom.chat.skype-classic"
+        | "org.martyrdom.chat.mirc-logs"
+        | "org.martyrdom.chat.cline-task-history"
+        | "org.martyrdom.transfer.filezilla-client"
+        | "org.martyrdom.cloud.google-drive-sync-log"
+        | "org.martyrdom.cloud.megasync-logs" => "windows",
         id if id.starts_with("org.martyrdom.linux.") => "linux",
         id if id.starts_with("org.martyrdom.macos.") => "macos",
         id if id.starts_with("org.martyrdom.android.") => "android",
@@ -1354,6 +1499,8 @@ fn technique_platform(id: &str) -> &'static str {
         | "org.martyrdom.chat.teams"
         | "org.martyrdom.chat.electron-secrets"
         | "org.martyrdom.chat.zoom-native-db"
+        | "org.martyrdom.cloud.dropbox-profile"
+        | "org.martyrdom.password.keepassxc-state"
         | "org.martyrdom.password.vault-inventory"
         | "org.martyrdom.password.keepass-recovery"
         | "org.martyrdom.crypto.aes-recovery" => "cross-platform",
@@ -1673,6 +1820,29 @@ mod tests {
             ] {
                 for size in [0, 4096, 5 * 1024 * 1024 * 1024] {
                     for (definition, matcher) in definitions.iter().zip(&matchers) {
+                        // Pinned KAPE target intersections intentionally narrow
+                        // these fourteen former manifest-only matcher behaviors.
+                        // Their acquisition-root contract is tested separately.
+                        if matches!(
+                            definition.manifest.id.as_str(),
+                            "org.martyrdom.chat.cline-task-history"
+                                | "org.martyrdom.chat.mirc-logs"
+                                | "org.martyrdom.chat.telegram-logs"
+                                | "org.martyrdom.chat.skype-classic"
+                                | "org.martyrdom.cloud.onedrive-odl"
+                                | "org.martyrdom.cloud.megasync-logs"
+                                | "org.martyrdom.cloud.google-drive-sync-log"
+                                | "org.martyrdom.cloud.syncthing-config"
+                                | "org.martyrdom.cloud.rclone-config"
+                                | "org.martyrdom.transfer.filezilla-client"
+                                | "org.martyrdom.chat.teams-desktop-config"
+                                | "org.martyrdom.app.zoom-qos"
+                                | "org.martyrdom.chat.opencode-log"
+                                | "org.martyrdom.password.keepass2-config"
+                                | "org.martyrdom.password.keepassxc-state"
+                        ) {
+                            continue;
+                        }
                         let expected = legacy_file_match(definition, path, relative, mime, size);
                         assert_eq!(
                             matcher.matches(&file, mime, size),
@@ -1691,6 +1861,139 @@ mod tests {
                     }
                 }
             }
+        }
+    }
+
+    #[test]
+    fn pinned_kape_root_intersects_opt_in_manifest_selector() {
+        let root = tempdir().unwrap();
+        let cases = [
+            (
+                "cline-task-history",
+                "org.martyrdom.chat.cline-task-history",
+                "martyrdom-cline-task-history",
+                "Users/a/AppData/Roaming/Code/User/globalStorage/saoudrizwan.claude-dev/tasks/123/api_conversation_history.json",
+                "Users/a/AppData/Roaming/Code/User/globalStorage/other.claude-dev/tasks/123/api_conversation_history.json",
+            ),
+            (
+                "mirc-logs",
+                "org.martyrdom.chat.mirc-logs",
+                "martyrdom-mirc-logs",
+                "Users/a/AppData/Roaming/mIRC/logs/channel.log",
+                "Users/a/AppData/Roaming/IceChat/logs/channel.log",
+            ),
+            (
+                "telegram-logs",
+                "org.martyrdom.chat.telegram-logs",
+                "martyrdom-telegram-logs",
+                "Users/a/AppData/Roaming/Telegram Desktop/log.txt",
+                "Users/a/Downloads/Telegram Desktop/log.txt",
+            ),
+            (
+                "skype-classic",
+                "org.martyrdom.chat.skype-classic",
+                "martyrdom-skype-classic",
+                "Users/a/AppData/Roaming/Skype/profile/main.db",
+                "Users/a/AppData/Roaming/Skype/profile/nested/main.db",
+            ),
+            (
+                "onedrive-odl",
+                "org.martyrdom.cloud.onedrive-odl",
+                "martyrdom-onedrive-odl",
+                "Users/a/AppData/Local/Microsoft/OneDrive/logs/Personal/x.odl",
+                "Users/a/AppData/Local/Microsoft/OneDriveOther/logs/Personal/x.odl",
+            ),
+            (
+                "megasync-logs",
+                "org.martyrdom.cloud.megasync-logs",
+                "martyrdom-megasync-logs",
+                "Users/a/AppData/Local/Mega Limited/MEGAsync/logs/MEGAsync.log",
+                "Users/a/AppData/Local/Mega Limited/MEGAsync-fake/logs/MEGAsync.log",
+            ),
+            (
+                "google-drive-sync-log",
+                "org.martyrdom.cloud.google-drive-sync-log",
+                "martyrdom-google-drive-sync-log",
+                "Users/a/AppData/Local/Google/Drive/user_default/sync_log.log",
+                "Users/a/AppData/Local/Google/DriveFS/user_default/sync_log.log",
+            ),
+            (
+                "filezilla-client",
+                "org.martyrdom.transfer.filezilla-client",
+                "martyrdom-filezilla-client",
+                "Users/a/AppData/Roaming/FileZilla/sitemanager.xml",
+                "Users/a/AppData/Roaming/FileZilla/nested/sitemanager.xml",
+            ),
+            (
+                "teams-desktop-config",
+                "org.martyrdom.chat.teams-desktop-config",
+                "martyrdom-teams-desktop-config",
+                "Users/a/AppData/Roaming/Microsoft/Teams/desktop-config.json",
+                "Users/a/AppData/Roaming/Microsoft/Teams/nested/desktop-config.json",
+            ),
+            (
+                "zoom-qos",
+                "org.martyrdom.app.zoom-qos",
+                "martyrdom-zoom-qos",
+                "Users/a/AppData/Roaming/Zoom/logs/tpstat/tp_stat_123_0.log",
+                "Users/a/Documents/Zoom/tpstat/tp_stat_123_0.log",
+            ),
+            (
+                "opencode-log",
+                "org.martyrdom.chat.opencode-log",
+                "martyrdom-opencode-log",
+                "Users/a/.local/share/opencode/log/opencode.log",
+                "Users/a/.local/share/opencode/snapshot/opencode.log",
+            ),
+            (
+                "syncthing-config",
+                "org.martyrdom.cloud.syncthing-config",
+                "martyrdom-syncthing-config",
+                "Users/a/AppData/Local/Syncthing/config.xml",
+                "Users/a/AppData/Local/Syncthing/nested/config.xml",
+            ),
+            (
+                "rclone-config",
+                "org.martyrdom.cloud.rclone-config",
+                "martyrdom-rclone-config",
+                "Users/a/AppData/Roaming/rclone/rclone.conf",
+                "Users/a/AppData/Local/rclone/rclone.conf",
+            ),
+            (
+                "keepass2-config",
+                "org.martyrdom.password.keepass2-config",
+                "martyrdom-keepass2-config",
+                "Users/a/AppData/Roaming/KeePass/KeePass.config.xml",
+                "Users/a/AppData/Roaming/KeePass/nested/KeePass.config.xml",
+            ),
+            (
+                "keepassxc-state",
+                "org.martyrdom.password.keepassxc-state",
+                "martyrdom-keepassxc-state",
+                "Users/a/AppData/Local/KeePassXC/keepassxc.ini",
+                "Users/a/AppData/Local/KeePassXC/nested/keepassxc.ini",
+            ),
+        ];
+        for (package, id, executable, accepted, rejected) in cases {
+            write_manifest(root.path(), package, id, executable);
+            let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            let definition = catalog.definitions.get(id).unwrap();
+            // The deliberately broad synthetic selector matches both basenames;
+            // only the pinned KAPE acquisition root can separate them. The
+            // host path is intentionally unrelated to the source-relative path.
+            let host = Path::new("/tmp/evidence/unrelated.bin");
+            assert!(definition.matches_file_in_source(host, Path::new(accepted), "text/plain", 5));
+            // KAPE replaces its C: template with the selected acquisition
+            // volume. An indexed alternate one-letter volume must not be lost.
+            let alternate_volume = format!("D:/{accepted}");
+            assert!(definition.matches_file_in_source(
+                host,
+                Path::new(&alternate_volume),
+                "text/plain",
+                5,
+            ));
+            assert!(!definition.matches_file_in_source(host, Path::new(rejected), "text/plain", 5));
+            fs::remove_dir_all(root.path().join(package)).unwrap();
         }
     }
 
@@ -2328,9 +2631,15 @@ mod tests {
     }
 
     #[test]
-    fn chat_and_password_store_modules_are_explicit_cross_platform_choices() {
+    fn chat_password_and_cloud_modules_are_explicit_cross_platform_choices() {
         let root = tempdir().unwrap();
         for (package, id, executable, category) in [
+            (
+                "dropbox-profile", "org.martyrdom.cloud.dropbox-profile", "martyrdom-dropbox-profile", "Cloud Storage",
+            ),
+            (
+                "keepassxc-state", "org.martyrdom.password.keepassxc-state", "martyrdom-keepassxc-state", "Security",
+            ),
             (
                 "slack-artifacts",
                 "org.martyrdom.chat.slack",
@@ -2411,7 +2720,556 @@ mod tests {
     }
 
     #[test]
+    fn classic_teams_profile_settings_are_windows_source_and_explicit_only() {
+        let root = tempdir().unwrap();
+        let id = "org.martyrdom.chat.teams-desktop-config";
+        write_manifest(root.path(), "teams-desktop-config", id, "martyrdom-teams-desktop-config");
+        let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = catalog.definitions.get(id).unwrap();
+        assert_eq!(definition.category, "Communications");
+        assert_eq!(technique_platform(id), "windows");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("Windows worker execution awaits native build/runtime validation"));
+        assert!(!definition.description.contains("Explicit selection is required"));
+        assert!(catalog.resolve_selection(None, "disk-image").unwrap().is_empty());
+        assert_eq!(catalog.resolve_selection(Some(&[id.to_owned()]), "disk-image").unwrap().len(), 1);
+        fs::remove_dir_all(root.path().join("teams-desktop-config")).unwrap();
+        write_manifest(root.path(), "lookalike", id, "martyrdom-teams-desktop-config");
+        let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        assert!(lookalike.definitions.get(id).unwrap().description.contains("Explicit selection is required"));
+    }
+
+    #[test]
+    fn experimental_zoom_qos_catalog_requires_exact_identity_and_explicit_windows_selection() {
+        let root = tempdir().unwrap();
+        let id = "org.martyrdom.app.zoom-qos";
+        write_manifest(root.path(), "zoom-qos", id, "martyrdom-zoom-qos");
+        let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = catalog.definitions.get(id).unwrap();
+        assert_eq!(definition.category, "Communications");
+        assert_eq!(technique_platform(id), "windows");
+        assert!(!definition.enabled_by_default);
+        for qualifier in [
+            "Experimental, opt-in",
+            "Only synthetic tests",
+            "native Windows validation",
+            "no verified units or timezone",
+            "must not be converted to UTC",
+            "do not establish meeting attendance",
+        ] {
+            assert!(definition.description.contains(qualifier), "missing {qualifier}");
+        }
+        assert_eq!(catalog.resolve_selection(None, "disk-image").unwrap().len(), 0);
+        assert_eq!(catalog.resolve_selection(Some(&[id.to_owned()]), "disk-image").unwrap().len(), 1);
+        fs::remove_dir_all(root.path().join("zoom-qos")).unwrap();
+        for (package, executable) in [
+            ("zoom-qos-lookalike", "martyrdom-zoom-qos"),
+            ("zoom-qos", "martyrdom-zoom-qos-lookalike"),
+        ] {
+            write_manifest(root.path(), package, id, executable);
+            let fake = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            assert!(fake.definitions.get(id).unwrap().description.contains("Explicit selection is required"));
+            fs::remove_dir_all(root.path().join(package)).unwrap();
+        }
+        let fake_id = "org.martyrdom.app.zoom-qos-lookalike";
+        write_manifest(root.path(), "zoom-qos", fake_id, "martyrdom-zoom-qos");
+        let fake = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        assert_eq!(fake.definitions.get(fake_id).unwrap().category, "Other");
+        assert_eq!(technique_platform(fake_id), "unknown");
+    }
+
+    #[test]
+    fn experimental_opencode_log_catalog_requires_exact_identity_and_explicit_windows_selection() {
+        let root = tempdir().unwrap();
+        let id = "org.martyrdom.chat.opencode-log";
+        write_manifest(root.path(), "opencode-log", id, "martyrdom-opencode-log");
+        let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = catalog.definitions.get(id).unwrap();
+        assert_eq!(definition.category, "Communications");
+        assert_eq!(technique_platform(id), "windows");
+        assert!(!definition.enabled_by_default);
+        for qualifier in [
+            "Experimental, opt-in",
+            "structural OpenCode application-log",
+            "No prompts, tool output, run identifiers or raw messages",
+            "do not establish conversations",
+            "native Windows runtime validation remain unverified",
+        ] {
+            assert!(definition.description.contains(qualifier), "missing {qualifier}");
+        }
+        assert!(catalog.resolve_selection(None, "disk-image").unwrap().is_empty());
+        assert_eq!(catalog.resolve_selection(Some(&[id.to_owned()]), "disk-image").unwrap().len(), 1);
+        fs::remove_dir_all(root.path().join("opencode-log")).unwrap();
+        for (package, executable) in [
+            ("opencode-log-lookalike", "martyrdom-opencode-log"),
+            ("opencode-log", "martyrdom-opencode-log-lookalike"),
+        ] {
+            write_manifest(root.path(), package, id, executable);
+            let fake = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            assert!(fake.definitions.get(id).unwrap().description.contains("Explicit selection is required"));
+            fs::remove_dir_all(root.path().join(package)).unwrap();
+        }
+        let fake_id = "org.martyrdom.chat.opencode-log-lookalike";
+        write_manifest(root.path(), "opencode-log", fake_id, "martyrdom-opencode-log");
+        let fake = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        assert_eq!(fake.definitions.get(fake_id).unwrap().category, "Other");
+        assert_eq!(technique_platform(fake_id), "unknown");
+    }
+
+    #[test]
+    fn bundled_opencode_log_selector_intersects_pinned_acquisition_root() {
+        let catalog = TechniqueCatalog::bundled().unwrap();
+        let id = "org.martyrdom.chat.opencode-log";
+        let definition = catalog.definitions.get(id).unwrap();
+        assert_eq!(definition.manifest.outputs, ["chat.opencode_log_event"]);
+        assert_eq!(definition.manifest.mode, TechniqueMode::File);
+        assert!(!definition.enabled_by_default);
+        let host = Path::new("/tmp/evidence/Users/a/.local/share/opencode/log/opencode.log");
+        let good = Path::new("Users/a/.local/share/opencode/log/opencode.log");
+        assert!(definition.matches_file_in_source(host, good, "text/plain", 1));
+        assert!(!definition.matches_file_in_source(host, good, "text/plain", 16_777_217));
+        for outside in [
+            "Users/a/.local/share/opencode/storage/opencode.log",
+            "Users/a/.local/share/opencode/snapshot/opencode.log",
+            "Users/a/.local/share/opencode-fake/log/opencode.log",
+            "Users/a/.local/share/opencode/log/../log/opencode.log",
+        ] {
+            assert!(!definition.matches_file_in_source(host, Path::new(outside), "text/plain", 1));
+        }
+        // The manifest and KAPE gate are candidate filters; the worker's
+        // independent exact-source check rejects nested/rotated files.
+    }
+
+    #[test]
+    fn onedrive_odl_catalog_requires_exact_identity_and_explicit_windows_selection() {
+        let root = tempdir().unwrap();
+        let id = "org.martyrdom.cloud.onedrive-odl";
+        write_manifest(root.path(), "onedrive-odl", id, "martyrdom-onedrive-odl");
+        let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = catalog.definitions.get(id).unwrap();
+        assert_eq!(definition.category, "Cloud Storage");
+        assert_eq!(technique_platform(id), "windows");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("structural timestamp and code-location events"));
+        assert!(definition.description.contains("do not establish sync completion"));
+        assert!(definition.description.contains("Native Windows build/runtime validation is pending"));
+        assert!(!definition.description.contains("Explicit selection is required"));
+        assert!(catalog.resolve_selection(None, "disk-image").unwrap().is_empty());
+        assert_eq!(catalog.resolve_selection(Some(&[id.to_owned()]), "disk-image").unwrap().len(), 1);
+        fs::remove_dir_all(root.path().join("onedrive-odl")).unwrap();
+
+        for (package, executable) in [
+            ("onedrive-odl-lookalike", "martyrdom-onedrive-odl"),
+            ("onedrive-odl", "martyrdom-onedrive-odl-lookalike"),
+        ] {
+            write_manifest(root.path(), package, id, executable);
+            let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            let definition = lookalike.definitions.get(id).unwrap();
+            assert!(!definition.enabled_by_default);
+            assert!(definition.description.contains("Explicit selection is required"));
+            fs::remove_dir_all(root.path().join(package)).unwrap();
+        }
+        let lookalike_id = "org.martyrdom.cloud.onedrive-odl-lookalike";
+        write_manifest(root.path(), "onedrive-odl", lookalike_id, "martyrdom-onedrive-odl");
+        let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = lookalike.definitions.get(lookalike_id).unwrap();
+        assert_eq!(definition.category, "Other");
+        assert_eq!(technique_platform(lookalike_id), "unknown");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("Explicit selection is required"));
+    }
+
+    #[test]
+    fn syncthing_config_catalog_requires_exact_identity_and_explicit_windows_selection() {
+        let root = tempdir().unwrap();
+        let id = "org.martyrdom.cloud.syncthing-config";
+        write_manifest(root.path(), "syncthing-config", id, "martyrdom-syncthing-config");
+        let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = catalog.definitions.get(id).unwrap();
+        assert_eq!(definition.category, "Cloud Storage");
+        assert_eq!(technique_platform(id), "windows");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("only offline Windows Syncthing config.xml folder configuration"));
+        assert!(definition.description.contains("do not prove sync activity or completion"));
+        assert!(definition.description.contains("Native Windows build/runtime validation is pending"));
+        assert!(!definition.description.contains("Explicit selection is required"));
+        assert!(catalog.resolve_selection(None, "disk-image").unwrap().is_empty());
+        assert_eq!(catalog.resolve_selection(Some(&[id.to_owned()]), "disk-image").unwrap().len(), 1);
+        fs::remove_dir_all(root.path().join("syncthing-config")).unwrap();
+
+        for (package, executable) in [
+            ("syncthing-config-lookalike", "martyrdom-syncthing-config"),
+            ("syncthing-config", "martyrdom-syncthing-config-lookalike"),
+        ] {
+            write_manifest(root.path(), package, id, executable);
+            let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            let definition = lookalike.definitions.get(id).unwrap();
+            assert!(!definition.enabled_by_default);
+            assert!(definition.description.contains("Explicit selection is required"));
+            fs::remove_dir_all(root.path().join(package)).unwrap();
+        }
+        let lookalike_id = "org.martyrdom.cloud.syncthing-config-lookalike";
+        write_manifest(root.path(), "syncthing-config", lookalike_id, "martyrdom-syncthing-config");
+        let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = lookalike.definitions.get(lookalike_id).unwrap();
+        assert_eq!(definition.category, "Other");
+        assert_eq!(technique_platform(lookalike_id), "unknown");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("Explicit selection is required"));
+    }
+
+    #[test]
+    fn experimental_rclone_config_catalog_requires_exact_identity_and_explicit_windows_selection() {
+        let root = tempdir().unwrap();
+        let id = "org.martyrdom.cloud.rclone-config";
+        write_manifest(root.path(), "rclone-config", id, "martyrdom-rclone-config");
+        let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = catalog.definitions.get(id).unwrap();
+        assert_eq!(definition.category, "Cloud Storage");
+        assert_eq!(technique_platform(id), "windows");
+        assert!(!definition.enabled_by_default);
+        for qualifier in [
+            "Experimental, opt-in",
+            "allowlisted rclone saved backend types",
+            "direct offline Windows user Roaming rclone.conf",
+            "No remote names, credential values, private paths or raw config",
+            "does not establish a working remote, transfer, sync completion or exfiltration",
+            "Consented Windows fixture and native Windows runtime validation are pending",
+        ] {
+            assert!(definition.description.contains(qualifier), "missing {qualifier}");
+        }
+        assert!(catalog.resolve_selection(None, "disk-image").unwrap().is_empty());
+        assert_eq!(catalog.resolve_selection(Some(&[id.to_owned()]), "disk-image").unwrap().len(), 1);
+        fs::remove_dir_all(root.path().join("rclone-config")).unwrap();
+        for (package, executable) in [
+            ("rclone-config-lookalike", "martyrdom-rclone-config"),
+            ("rclone-config", "martyrdom-rclone-config-lookalike"),
+        ] {
+            write_manifest(root.path(), package, id, executable);
+            let fake = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            assert!(fake.definitions.get(id).unwrap().description.contains("Explicit selection is required"));
+            fs::remove_dir_all(root.path().join(package)).unwrap();
+        }
+        let fake_id = "org.martyrdom.cloud.rclone-config-lookalike";
+        write_manifest(root.path(), "rclone-config", fake_id, "martyrdom-rclone-config");
+        let fake = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        assert_eq!(fake.definitions.get(fake_id).unwrap().category, "Other");
+        assert_eq!(technique_platform(fake_id), "unknown");
+    }
+
+    #[test]
+    fn bundled_rclone_config_selector_intersects_pinned_direct_user_roaming_rule() {
+        let catalog = TechniqueCatalog::bundled().unwrap();
+        let id = "org.martyrdom.cloud.rclone-config";
+        let definition = catalog.definitions.get(id).unwrap();
+        assert_eq!(definition.manifest.outputs, ["cloud.rclone_configured_backend"]);
+        assert_eq!(definition.manifest.mode, TechniqueMode::File);
+        assert!(!definition.enabled_by_default);
+        let host = Path::new("/tmp/evidence/Users/a/AppData/Roaming/rclone/rclone.conf");
+        let good = Path::new("Users/a/AppData/Roaming/rclone/rclone.conf");
+        assert!(definition.matches_file_in_source(host, good, "text/plain", 1));
+        assert!(definition.matches_file_in_source(host, Path::new("D:/Users/a/AppData/Roaming/rclone/rclone.conf"), "text/plain", 1));
+        assert!(!definition.matches_file_in_source(host, good, "text/plain", 1_048_577));
+        for outside in [
+            "Users/a/AppData/Local/rclone/rclone.conf",
+            "Users/a/.config/rclone/rclone.conf",
+            "Users/a/AppData/Roaming/rclone/nested/rclone.conf",
+            "Users/a/AppData/Roaming/rclone-fake/rclone.conf",
+            "Users/a/AppData/Roaming/rclone/../rclone/rclone.conf",
+            "Windows/System32/config/systemprofile/AppData/Roaming/rclone/rclone.conf",
+            "fake/Users/a/AppData/Roaming/rclone/rclone.conf",
+        ] {
+            assert!(!definition.matches_file_in_source(host, Path::new(outside), "text/plain", 1), "outside reviewed direct KAPE rule: {outside}");
+        }
+        // The selector and byte-pinned KAPE gate identify only candidates;
+        // the worker independently checks original source path and file grammar.
+    }
+
+    #[test]
+    fn keepass2_config_catalog_requires_exact_identity_and_explicit_windows_selection() {
+        let root = tempdir().unwrap();
+        let id = "org.martyrdom.password.keepass2-config";
+        write_manifest(root.path(), "keepass2-config", id, "martyrdom-keepass2-config");
+        let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = catalog.definitions.get(id).unwrap();
+        assert_eq!(definition.category, "Security");
+        assert_eq!(technique_platform(id), "windows");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("MRU local vault references only"));
+        assert!(definition.description.contains("does not prove a vault was opened"));
+        assert!(definition.description.contains("no vault contents or credentials are read"));
+        assert!(definition.description.contains("Native Windows build/runtime validation is pending"));
+        assert!(!definition.description.contains("Explicit selection is required"));
+        assert!(catalog.resolve_selection(None, "disk-image").unwrap().is_empty());
+        assert_eq!(catalog.resolve_selection(Some(&[id.to_owned()]), "disk-image").unwrap().len(), 1);
+        fs::remove_dir_all(root.path().join("keepass2-config")).unwrap();
+
+        for (package, executable) in [
+            ("keepass2-config-lookalike", "martyrdom-keepass2-config"),
+            ("keepass2-config", "martyrdom-keepass2-config-lookalike"),
+        ] {
+            write_manifest(root.path(), package, id, executable);
+            let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            let definition = lookalike.definitions.get(id).unwrap();
+            assert!(!definition.enabled_by_default);
+            assert!(definition.description.contains("Explicit selection is required"));
+            fs::remove_dir_all(root.path().join(package)).unwrap();
+        }
+        let lookalike_id = "org.martyrdom.password.keepass2-config-lookalike";
+        write_manifest(root.path(), "keepass2-config", lookalike_id, "martyrdom-keepass2-config");
+        let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = lookalike.definitions.get(lookalike_id).unwrap();
+        assert_eq!(definition.category, "Other");
+        assert_eq!(technique_platform(lookalike_id), "unknown");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("Explicit selection is required"));
+    }
+
+    #[test]
+    fn telegram_logs_catalog_requires_exact_identity_and_explicit_windows_selection() {
+        let root = tempdir().unwrap();
+        let id = "org.martyrdom.chat.telegram-logs";
+        write_manifest(root.path(), "telegram-logs", id, "martyrdom-telegram-logs");
+        let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = catalog.definitions.get(id).unwrap();
+        assert_eq!(definition.category, "Communications");
+        assert_eq!(technique_platform(id), "windows");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("limited Telegram Desktop main-log lifecycle metadata"));
+        assert!(definition.description.contains("local-time timestamps only"));
+        assert!(definition.description.contains("do not establish messages, successful login, or UTC time"));
+        assert!(definition.description.contains("Native Windows build/runtime validation is pending"));
+        assert!(!definition.description.contains("Explicit selection is required"));
+        assert!(catalog.resolve_selection(None, "disk-image").unwrap().is_empty());
+        assert_eq!(catalog.resolve_selection(Some(&[id.to_owned()]), "disk-image").unwrap().len(), 1);
+        fs::remove_dir_all(root.path().join("telegram-logs")).unwrap();
+
+        for (package, executable) in [
+            ("telegram-logs-lookalike", "martyrdom-telegram-logs"),
+            ("telegram-logs", "martyrdom-telegram-logs-lookalike"),
+        ] {
+            write_manifest(root.path(), package, id, executable);
+            let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            let definition = lookalike.definitions.get(id).unwrap();
+            assert!(!definition.enabled_by_default);
+            assert!(definition.description.contains("Explicit selection is required"));
+            fs::remove_dir_all(root.path().join(package)).unwrap();
+        }
+        let lookalike_id = "org.martyrdom.chat.telegram-logs-lookalike";
+        write_manifest(root.path(), "telegram-logs", lookalike_id, "martyrdom-telegram-logs");
+        let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = lookalike.definitions.get(lookalike_id).unwrap();
+        assert_eq!(definition.category, "Other");
+        assert_eq!(technique_platform(lookalike_id), "unknown");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("Explicit selection is required"));
+    }
+
+    #[test]
+    fn skype_classic_catalog_requires_exact_identity_and_explicit_selection() {
+        let root = tempdir().unwrap();
+        let id = "org.martyrdom.chat.skype-classic";
+        write_manifest(root.path(), "skype-classic", id, "martyrdom-skype-classic");
+        let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = catalog.definitions.get(id).unwrap();
+        assert_eq!(definition.category, "Communications");
+        assert_eq!(technique_platform(id), "windows");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("legacy Skype main.db"));
+        assert!(definition.description.contains("no WAL completeness"));
+        assert_eq!(catalog.resolve_selection(Some(&[id.to_owned()]), "directory").unwrap().len(), 1);
+        fs::remove_dir_all(root.path().join("skype-classic")).unwrap();
+        for (package, executable) in [
+            ("skype-classic-lookalike", "martyrdom-skype-classic"),
+            ("skype-classic", "martyrdom-skype-classic-lookalike"),
+        ] {
+            write_manifest(root.path(), package, id, executable);
+            let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            assert!(lookalike.definitions.get(id).unwrap().description.contains("Explicit selection is required"));
+            fs::remove_dir_all(root.path().join(package)).unwrap();
+        }
+        let lookalike_id = "org.martyrdom.chat.skype-classic-lookalike";
+        write_manifest(root.path(), "skype-classic", lookalike_id, "martyrdom-skype-classic");
+        let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        assert_eq!(lookalike.definitions.get(lookalike_id).unwrap().category, "Other");
+        assert_eq!(technique_platform(lookalike_id), "unknown");
+    }
+
+    #[test]
+    fn filezilla_and_legacy_drive_catalogs_require_exact_identity() {
+        for (id, package, binary, category, qualifier) in [
+            ("org.martyrdom.transfer.filezilla-client", "filezilla-client", "martyrdom-filezilla-client", "File Transfer", "Saved settings do not prove a connection"),
+            ("org.martyrdom.cloud.google-drive-sync-log", "google-drive-sync-log", "martyrdom-google-drive-sync-log", "Cloud Storage", "modern DriveFS"),
+        ] {
+            let root = tempdir().unwrap();
+            write_manifest(root.path(), package, id, binary);
+            let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            let definition = catalog.definitions.get(id).unwrap();
+            assert_eq!(definition.category, category);
+            assert_eq!(technique_platform(id), "windows");
+            assert!(!definition.enabled_by_default);
+            assert!(definition.description.contains(qualifier));
+            assert_eq!(catalog.resolve_selection(Some(&[id.to_owned()]), "directory").unwrap().len(), 1);
+            fs::remove_dir_all(root.path().join(package)).unwrap();
+            for (subdir, program) in [
+                (format!("{package}-lookalike"), binary.to_string()),
+                (package.to_string(), format!("{binary}-lookalike")),
+            ] {
+                write_manifest(root.path(), &subdir, id, &program);
+                let fake = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+                assert!(fake.definitions.get(id).unwrap().description.contains("Explicit selection is required"));
+                fs::remove_dir_all(root.path().join(subdir)).unwrap();
+            }
+            let fake_id = format!("{id}-lookalike");
+            write_manifest(root.path(), package, &fake_id, binary);
+            let fake = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            assert_eq!(fake.definitions.get(&fake_id).unwrap().category, "Other");
+            assert_eq!(technique_platform(&fake_id), "unknown");
+        }
+    }
+
+    #[test]
+    fn mirc_logs_catalog_requires_exact_identity_and_explicit_windows_selection() {
+        let root = tempdir().unwrap();
+        let id = "org.martyrdom.chat.mirc-logs";
+        write_manifest(root.path(), "mirc-logs", id, "martyrdom-mirc-logs");
+        let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = catalog.definitions.get(id).unwrap();
+        assert_eq!(definition.category, "Communications");
+        assert_eq!(technique_platform(id), "windows");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("bounded mIRC historical Session Start marker"));
+        assert!(definition.description.contains("local-time source notation"));
+        assert!(definition.description.contains("No messages, UTC instant, completed session or message delivery is established"));
+        assert!(definition.description.contains("Native Windows build/runtime validation is pending"));
+        assert!(!definition.description.contains("Explicit selection is required"));
+        assert!(catalog.resolve_selection(None, "disk-image").unwrap().is_empty());
+        assert_eq!(catalog.resolve_selection(Some(&[id.to_owned()]), "disk-image").unwrap().len(), 1);
+        fs::remove_dir_all(root.path().join("mirc-logs")).unwrap();
+
+        for (package, executable) in [
+            ("mirc-logs-lookalike", "martyrdom-mirc-logs"),
+            ("mirc-logs", "martyrdom-mirc-logs-lookalike"),
+        ] {
+            write_manifest(root.path(), package, id, executable);
+            let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            let definition = lookalike.definitions.get(id).unwrap();
+            assert!(!definition.enabled_by_default);
+            assert!(definition.description.contains("Explicit selection is required"));
+            fs::remove_dir_all(root.path().join(package)).unwrap();
+        }
+        let lookalike_id = "org.martyrdom.chat.mirc-logs-lookalike";
+        write_manifest(root.path(), "mirc-logs", lookalike_id, "martyrdom-mirc-logs");
+        let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = lookalike.definitions.get(lookalike_id).unwrap();
+        assert_eq!(definition.category, "Other");
+        assert_eq!(technique_platform(lookalike_id), "unknown");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("Explicit selection is required"));
+    }
+
+    #[test]
+    fn cline_task_history_catalog_requires_exact_identity_and_explicit_windows_selection() {
+        let root = tempdir().unwrap();
+        let id = "org.martyrdom.chat.cline-task-history";
+        write_manifest(root.path(), "cline-task-history", id, "martyrdom-cline-task-history");
+        let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = catalog.definitions.get(id).unwrap();
+        assert_eq!(definition.category, "Communications");
+        assert_eq!(technique_platform(id), "windows");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("offline Windows Cline task-history message structure"));
+        assert!(definition.description.contains("structural records do not prove message content"));
+        assert!(definition.description.contains("Native Windows build/runtime validation is pending"));
+        assert!(!definition.description.contains("Explicit selection is required"));
+        assert!(catalog.resolve_selection(None, "disk-image").unwrap().is_empty());
+        assert_eq!(catalog.resolve_selection(Some(&[id.to_owned()]), "disk-image").unwrap().len(), 1);
+        fs::remove_dir_all(root.path().join("cline-task-history")).unwrap();
+
+        for (package, executable) in [
+            ("cline-task-history-lookalike", "martyrdom-cline-task-history"),
+            ("cline-task-history", "martyrdom-cline-task-history-lookalike"),
+        ] {
+            write_manifest(root.path(), package, id, executable);
+            let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            let definition = lookalike.definitions.get(id).unwrap();
+            assert!(!definition.enabled_by_default);
+            assert!(definition.description.contains("Explicit selection is required"));
+            assert!(!definition.description.contains("offline Windows Cline task-history message structure"));
+            assert!(lookalike.resolve_selection(Some(&[id.to_owned()]), "disk-image").is_err());
+            fs::remove_dir_all(root.path().join(package)).unwrap();
+        }
+        let lookalike_id = "org.martyrdom.chat.cline-task-history-lookalike";
+        write_manifest(root.path(), "cline-task-history", lookalike_id, "martyrdom-cline-task-history");
+        let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = lookalike.definitions.get(lookalike_id).unwrap();
+        assert_eq!(definition.category, "Other");
+        assert_eq!(technique_platform(lookalike_id), "unknown");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("Explicit selection is required"));
+    }
+
+    #[test]
+    fn megasync_logs_catalog_requires_exact_identity_and_explicit_windows_selection() {
+        let root = tempdir().unwrap();
+        let id = "org.martyrdom.cloud.megasync-logs";
+        write_manifest(root.path(), "megasync-logs", id, "martyrdom-megasync-logs");
+        let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = catalog.definitions.get(id).unwrap();
+        assert_eq!(definition.category, "Cloud Storage");
+        assert_eq!(technique_platform(id), "windows");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("partial UTC month/day/time markers only"));
+        assert!(definition.description.contains("No year or absolute timestamp is inferred"));
+        assert!(definition.description.contains("message text is excluded"));
+        assert!(definition.description.contains("do not prove sync success"));
+        assert!(definition.description.contains("Native Windows build/runtime validation is pending"));
+        assert!(!definition.description.contains("Explicit selection is required"));
+        assert!(catalog.resolve_selection(None, "disk-image").unwrap().is_empty());
+        assert_eq!(catalog.resolve_selection(Some(&[id.to_owned()]), "disk-image").unwrap().len(), 1);
+        fs::remove_dir_all(root.path().join("megasync-logs")).unwrap();
+
+        for (package, executable) in [
+            ("megasync-logs-lookalike", "martyrdom-megasync-logs"),
+            ("megasync-logs", "martyrdom-megasync-logs-lookalike"),
+        ] {
+            write_manifest(root.path(), package, id, executable);
+            let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            let definition = lookalike.definitions.get(id).unwrap();
+            assert!(!definition.enabled_by_default);
+            assert!(definition.description.contains("Explicit selection is required"));
+            fs::remove_dir_all(root.path().join(package)).unwrap();
+        }
+        let lookalike_id = "org.martyrdom.cloud.megasync-logs-lookalike";
+        write_manifest(root.path(), "megasync-logs", lookalike_id, "martyrdom-megasync-logs");
+        let lookalike = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+        let definition = lookalike.definitions.get(lookalike_id).unwrap();
+        assert_eq!(definition.category, "Other");
+        assert_eq!(technique_platform(lookalike_id), "unknown");
+        assert!(!definition.enabled_by_default);
+        assert!(definition.description.contains("Explicit selection is required"));
+    }
+
+    #[test]
+    fn keepassxc_catalog_rejects_lookalike_package_and_executable() {
+        let root = tempdir().unwrap();
+        let id = "org.martyrdom.password.keepassxc-state";
+        for (package, executable) in [
+            ("keepassxc-state-lookalike", "martyrdom-keepassxc-state"),
+            ("keepassxc-state", "martyrdom-keepassxc-state-lookalike"),
+        ] {
+            write_manifest(root.path(), package, id, executable);
+            let catalog = TechniqueCatalog::discover(&[root.path().to_path_buf()]).unwrap();
+            let definition = catalog.definitions.get(id).unwrap();
+            assert!(!definition.enabled_by_default);
+            assert!(definition.description.contains("Explicit selection is required"));
+            fs::remove_dir_all(root.path().join(package)).unwrap();
+        }
+    }
+
+    #[test]
     fn chat_and_vault_lookalikes_do_not_inherit_identity_policy() {
+        assert_eq!(catalog_category("org.martyrdom.password.keepassxc-state-lookalike"), "Other");
         assert_eq!(catalog_category("org.martyrdom.chat.unreviewed"), "Other");
         assert_eq!(
             catalog_category("org.martyrdom.password.vault-inventory-lookalike"),

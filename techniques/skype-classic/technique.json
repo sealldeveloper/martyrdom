@@ -1,0 +1,15 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.chat.skype-classic",
+  "name": "Legacy Skype main.db messages (offline snapshot)",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-skype-classic"],
+  "mode": "file",
+  "selectors": [
+    {"basename":"main.db","pathContains":"/AppData/Roaming/Skype/","caseSensitive":false,"maximumBytes":33554432}
+  ],
+  "outputs": ["chat.message"],
+  "network": false,
+  "limits": {"memoryMb":256,"timeoutSeconds":120,"maxOutputMb":8}
+}

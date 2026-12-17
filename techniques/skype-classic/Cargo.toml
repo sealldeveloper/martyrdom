@@ -1,0 +1,20 @@
+[package]
+name = "martyrdom-skype-classic"
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+[dependencies]
+chrono = "0.4"
+libc = "0.2"
+rusqlite = { version = "0.43", features = ["bundled", "serialize", "hooks", "limits"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = ["Win32_Foundation", "Win32_Storage_FileSystem"] }
+
+[dev-dependencies]
+tempfile = "3"

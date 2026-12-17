@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Historical mIRC session-start observation, not a message or UTC instant",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type","category","attributes","provenance","sensitivity"],
+  "properties": {
+    "type": {"const":"chat.mirc_log_session"},
+    "category": {"const":"communications"},
+    "sensitivity": {"const":"private"},
+    "attributes": {
+      "type": "object", "additionalProperties": false,
+      "required": ["event_kind","local_clock","clock_basis"],
+      "properties": {
+        "event_kind": {"const":"session_start"},
+        "local_clock": {"type":"string","minLength":24,"maxLength":24,"pattern":"^(Mon|Tue|Wed|Thu|Fri|Sat|Sun) (Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec) [ 0-9][0-9] [0-9]{2}:[0-9]{2}:[0-9]{2} [0-9]{4}$"},
+        "clock_basis": {"const":"source_wall_clock_without_timezone"}
+      }
+    },
+    "provenance": {
+      "type":"object", "additionalProperties":false,
+      "required":["source","recordPath","parser","parserVersion"],
+      "properties": {
+        "source":{"const":"mIRC user log (path withheld)"},
+        "recordPath":{"type":"string","pattern":"^/line/[1-9][0-9]*$"},
+        "parser":{"const":"org.martyrdom.chat.mirc-logs"},
+        "parserVersion":{"type":"string","maxLength":40}
+      }
+    }
+  }
+}

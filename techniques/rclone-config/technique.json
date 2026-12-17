@@ -1,0 +1,15 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.cloud.rclone-config",
+  "name": "rclone saved backend declarations (experimental; opt-in)",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-rclone-config"],
+  "mode": "file",
+  "selectors": [
+    {"basename":"rclone.conf","pathContains":"/AppData/Roaming/rclone/","caseSensitive":false,"maximumBytes":1048576}
+  ],
+  "outputs": ["cloud.rclone_configured_backend"],
+  "network": false,
+  "limits": {"memoryMb":128,"timeoutSeconds":120,"maxOutputMb":1}
+}

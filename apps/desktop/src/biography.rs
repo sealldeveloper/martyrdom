@@ -249,6 +249,226 @@ mod tests {
         egui::__run_test_ctx(|ctx| window.show(ctx, Some("different"), &source_list));
         assert!(!window.open && window.request.is_none() && window.result.is_none());
     }
+    fn forged_restricted_artifact(kind: &str) -> super::super::ArtifactRecord {
+        super::super::ArtifactRecord {
+            id: "PRIVATE-ARTIFACT-ID".into(),
+            case_id: "fixture".into(),
+            data_source_id: "PRIVATE-SOURCE-ID".into(),
+            file_id: Some("PRIVATE-FILE-ID".into()),
+            artifact_type: kind.into(),
+            title: "PRIVATE-TITLE /Users/person/private".into(),
+            value: "PRIVATE-VALUE /Users/person/private".into(),
+            source: "/Users/person/PRIVATE-SOURCE-PATH".into(),
+            timestamp: Some("2026-04-03T01:02:03+09:30".into()),
+            domain: Some("PRIVATE-DOMAIN".into()),
+            details: json!({"attributes": {
+                "oldPath": "PRIVATE-OLD-PATH", "newPath": "PRIVATE-NEW-PATH",
+                "event": "PRIVATE-EVENT", "logger_timezone": "PRIVATE-LOGGER-TIMEZONE",
+                "local_path": "PRIVATE-LOCAL-PATH", "folder_id": "PRIVATE-FOLDER-ID"
+            }}),
+            parser_id: "PRIVATE-PARSER-ID".into(),
+            parser_version: "PRIVATE-PARSER-VERSION".into(),
+            provenance: json!({"logger_timezone": "PRIVATE-PROVENANCE-TIMEZONE"}),
+        }
+    }
+    #[test]
+    fn restricted_artifact_links_exclude_forged_private_fields_and_time() {
+        for kind in [
+            "cloud.onedrive_odl_record", "cloud.syncthing_configured_folder",
+            "security.keepass2_recent_vault", "security.keepassxc_recent_vault",
+            "cloud.dropbox_sync_root", "cloud.dropbox_sync_event",
+            "app.teams_desktop_config", "app.zoom_qos_observation", "chat.opencode_log_event",
+            "chat.telegram_log_lifecycle",
+            "app.filezilla_server_config", "cloud.google_drive_sync_log_event",
+            "cloud.megasync_log_level", "chat.mirc_log_session",
+            "chat.cline_message_structure",
+        ] {
+            let artifact = forged_restricted_artifact(kind);
+            for direct in [true, false] {
+                let reason = if direct { "Indexed file reference" } else { "Path match only" };
+                let link = artifact_link(&artifact, reason, direct);
+                assert_eq!(link.inferred, !direct, "{kind}");
+                assert_eq!(link.time, None, "{kind}");
+                assert_eq!(link.label, format!("{kind} · {}", restricted_artifact_title(kind).unwrap()));
+                assert!(link.reference.starts_with(reason), "{kind}");
+                assert!(link.reference.contains(restricted_artifact_title(kind).unwrap()), "{kind}");
+                assert!(link.reference.contains("Restricted assessment"), "{kind}");
+                assert_eq!(link.record.as_deref(), Some(RESTRICTED_ARTIFACT_RECORD), "{kind}");
+                let visible = format!("{}\n{}\n{}\n{}", link.label, link.reference,
+                    link.time.as_deref().unwrap_or(""), link.record.as_deref().unwrap_or(""));
+                for private in [
+                    "PRIVATE-", "/Users/person/", "+09:30", "2026-04-03",
+                    "logger_timezone", "oldPath", "newPath", "local_path",
+                ] {
+                    assert!(!visible.contains(private), "{kind} exposed {private} in link");
+                }
+            }
+        }
+    }
+    #[test]
+    fn opencode_biography_link_hides_even_valid_header_and_private_body() {
+        let mut row = forged_restricted_artifact("chat.opencode_log_event");
+        let id = "org.martyrdom.chat.opencode-log";
+        row.parser_id = id.into();
+        row.timestamp = Some("2026-07-06T21:08:22.134Z".into());
+        row.provenance = json!({"parser":id, "techniqueId":id,
+            "source":"opencode_v1_17_14_structured_log", "lineNumber":7,
+            "byteOffset":142, "runId":"PRIVATE-RUN"});
+        row.details = json!({"category":"chat", "sensitivity":"private",
+            "attributes":{"level":"ERROR"}, "message":"PRIVATE-CREDENTIAL"});
+        for direct in [true, false] {
+            let link = artifact_link(&row, if direct { "Indexed file reference" } else { "Path match only" }, direct);
+            assert_eq!(link.time, None);
+            assert_eq!(link.inferred, !direct);
+            assert_eq!(link.record.as_deref(), Some(RESTRICTED_ARTIFACT_RECORD));
+            assert_eq!(link.label, "chat.opencode_log_event · OpenCode log header (experimental)");
+            let shown = format!("{}\n{}\n{}", link.label, link.reference, link.record.unwrap());
+            for private in ["PRIVATE", "2026-07-06", "runId", "lineNumber", "ERROR"] {
+                assert!(!shown.contains(private), "OpenCode biography leaked {private}: {shown}");
+            }
+        }
+    }
+
+    #[test]
+    fn cline_biography_link_never_exposes_content_or_infers_time() {
+        let mut row = forged_restricted_artifact("chat.cline_message_structure");
+        row.parser_id = "org.martyrdom.chat.cline-task-history".into();
+        row.provenance = json!({"parser":row.parser_id, "techniqueId":row.parser_id,
+            "source":"PRIVATE-TASK", "tool_name":"PRIVATE-TOOL"});
+        row.details = json!({"category":"communications", "sensitivity":"private",
+            "attributes":{"message_ordinal":1,"role":"assistant","text_blocks":2,
+                "tool_use_blocks":1,"tool_result_blocks":1,"other_blocks":0},
+            "content":"PRIVATE-CONTENT"});
+        for direct in [true, false] {
+            let link = artifact_link(&row, if direct { "Indexed file reference" } else { "Path match only" }, direct);
+            assert_eq!(link.time, None);
+            assert_eq!(link.inferred, !direct);
+            assert_eq!(link.record.as_deref(), Some(RESTRICTED_ARTIFACT_RECORD));
+            assert_eq!(link.label, "chat.cline_message_structure · Cline message structure (offline)");
+            let shown = format!("{}\n{}\n{}", link.label, link.reference, link.record.unwrap());
+            for private in ["PRIVATE", "/Users/person/", "+09:30", "2026-04-03", "message_ordinal"] {
+                assert!(!shown.contains(private), "Cline link exposed {private}: {shown}");
+            }
+        }
+    }
+
+    #[test]
+    fn mirc_biography_link_never_shows_private_channel_or_forces_utc_time() {
+        let mut row = forged_restricted_artifact("chat.mirc_log_session");
+        row.parser_id = "org.martyrdom.chat.mirc-logs".into();
+        row.details["attributes"]["local_clock"] = json!("Thu Feb 29 01:02:03 2024");
+        row.details["attributes"]["event_kind"] = json!("session_start");
+        row.details["attributes"]["message"] = json!("PRIVATE-CHAT-BODY");
+        row.details["attributes"]["identity"] = json!("PRIVATE-NICKNAME");
+        for direct in [true, false] {
+            let reason = if direct { "Indexed file reference" } else { "Path match only" };
+            let link = artifact_link(&row, reason, direct);
+            assert_eq!(link.time, None);
+            assert_eq!(link.record.as_deref(), Some(RESTRICTED_ARTIFACT_RECORD));
+            assert_eq!(link.label, "chat.mirc_log_session · mIRC historical session header");
+            let shown = format!("{}\n{}\n{}", link.label, link.reference, link.record.unwrap());
+            for private in ["PRIVATE", "/Users/person/", "+09:30", "2026-04-03", "Feb 29"] {
+                assert!(!shown.contains(private), "mIRC link exposed {private}");
+            }
+        }
+    }
+
+    #[test]
+    fn megasync_biography_link_does_not_infer_log_year_or_show_source() {
+        let mut row = forged_restricted_artifact("cloud.megasync_log_level");
+        row.parser_id = "org.martyrdom.cloud.megasync-logs".into();
+        row.details["attributes"]["utc_clock"] = json!("02/29-23:59:59.999999");
+        row.details["attributes"]["message"] = json!("PRIVATE-SYNC-SUCCESS-LIE");
+        row.details["attributes"]["level"] = json!("WARN");
+        for direct in [true, false] {
+            let reason = if direct { "Indexed file reference" } else { "Path match only" };
+            let link = artifact_link(&row, reason, direct);
+            assert_eq!(link.time, None);
+            assert_eq!(link.record.as_deref(), Some(RESTRICTED_ARTIFACT_RECORD));
+            assert_eq!(link.label, "cloud.megasync_log_level · MEGAsync log level marker");
+            let shown = format!("{}\n{}\n{}", link.label, link.reference, link.record.unwrap());
+            for private in ["PRIVATE", "/Users/person/", "+09:30", "2026-04-03", "02/29-"] {
+                assert!(!shown.contains(private), "MEGAsync link exposed {private}");
+            }
+        }
+    }
+
+    #[test]
+    fn legacy_drive_log_biography_link_hides_message_and_offset_time() {
+        let mut row = forged_restricted_artifact("cloud.google_drive_sync_log_event");
+        row.parser_id = "org.martyrdom.cloud.google-drive-sync-log".into();
+        row.details["attributes"]["message"] = json!("PRIVATE-LOG-BODY");
+        row.details["attributes"]["code_filename"] = json!("PRIVATE-CODE.py");
+        row.details["attributes"]["pid"] = json!("PRIVATE-PID");
+        for direct in [true, false] {
+            let reason = if direct { "Indexed file reference" } else { "Path match only" };
+            let link = artifact_link(&row, reason, direct);
+            assert_eq!(link.time, None);
+            assert_eq!(link.record.as_deref(), Some(RESTRICTED_ARTIFACT_RECORD));
+            assert_eq!(link.label, "cloud.google_drive_sync_log_event · Legacy Google Drive log event");
+            let shown = format!("{}\n{}\n{}", link.label, link.reference, link.record.unwrap());
+            for private in ["PRIVATE", "/Users/person/", "+09:30", "2026-04-03"] {
+                assert!(!shown.contains(private), "legacy Drive link exposed {private}");
+            }
+        }
+    }
+
+    #[test]
+    fn filezilla_biography_link_uses_static_setting_title_not_endpoint_or_forged_time() {
+        let mut row = forged_restricted_artifact("app.filezilla_server_config");
+        row.details["attributes"]["host"] = json!("PRIVATE-ENDPOINT");
+        row.details["attributes"]["port"] = json!(22);
+        row.details["attributes"]["password"] = json!("PRIVATE-PASSWORD");
+        row.details["attributes"]["source_kind"] = json!("site_manager");
+        row.details["attributes"]["assessment"] = json!("PRIVATE-FORGED-SUCCESS");
+        for direct in [true, false] {
+            let reason = if direct { "Indexed file reference" } else { "Path match only" };
+            let link = artifact_link(&row, reason, direct);
+            assert_eq!(link.time, None);
+            assert_eq!(link.record.as_deref(), Some(RESTRICTED_ARTIFACT_RECORD));
+            assert_eq!(link.label, "app.filezilla_server_config · FileZilla saved server setting");
+            let shown = format!("{}\n{}\n{}", link.label, link.reference, link.record.unwrap());
+            for private in ["PRIVATE", "/Users/person/", "+09:30", "2026-04-03"] {
+                assert!(!shown.contains(private), "FileZilla link exposed {private}");
+            }
+        }
+    }
+
+    #[test]
+    fn skype_classic_links_hide_body_profile_ids_and_forged_time() {
+        let mut row = forged_restricted_artifact("chat.message");
+        row.parser_id = "org.martyrdom.chat.skype-classic".into();
+        row.details["attributes"]["service"] = json!("skype_classic");
+        row.details["attributes"]["body"] = json!("PRIVATE-CHAT-BODY");
+        row.details["attributes"]["author"] = json!("PRIVATE-AUTHOR");
+        row.details["attributes"]["conversation_id"] = json!("PRIVATE-CONVERSATION");
+        for direct in [true, false] {
+            let reason = if direct { "Indexed file reference" } else { "Path match only" };
+            let link = artifact_link(&row, reason, direct);
+            assert_eq!(link.inferred, !direct);
+            assert_eq!(link.time, None);
+            assert_eq!(link.record.as_deref(), Some(RESTRICTED_ARTIFACT_RECORD));
+            assert_eq!(link.label, "chat.message · Skype classic message (offline snapshot)");
+            let shown = format!("{}\n{}\n{}", link.label, link.reference,
+                link.record.as_deref().unwrap());
+            for private in ["PRIVATE", "person", "/Users/", "+09:30", "2026-04-03"] {
+                assert!(!shown.contains(private), "Skype link exposed {private}");
+            }
+        }
+        // A different chat.message worker must not inherit Skype's policy.
+        row.parser_id = "other-chat-worker".into();
+        row.details["attributes"]["service"] = json!("other_chat");
+        assert!(artifact_link(&row, "Indexed file reference", true).time.is_some());
+    }
+
+    #[test]
+    fn ordinary_artifact_links_keep_shared_record_projection() {
+        let artifact = forged_restricted_artifact("os.other_record");
+        let link = artifact_link(&artifact, "Indexed file reference", true);
+        assert_eq!(link.record, Some(artifact_record(&artifact)));
+        assert!(link.reference.contains(&artifact.data_source_id));
+        assert_eq!(link.time, artifact.timestamp);
+    }
     #[test]
     fn orders_by_instant_without_guessing_a_zone() {
         let first = time_key(Some("2026-04-03T01:00:00+03:00"));
@@ -295,6 +515,88 @@ fn reference(f: &FileRecord) -> String {
     )
 }
 
+// Biography links are a separate display surface from the artifact table.
+// Never derive a restricted link's title, reference or time from imported
+// artifact fields: even apparently harmless fields may be forged with paths,
+// account IDs or a logger's private timezone. Keep these titles static.
+fn restricted_artifact_title(kind: &str) -> Option<&'static str> {
+    match kind {
+        "cloud.onedrive_odl_record" => Some("OneDrive log code event"),
+        "cloud.google_drive_sync_log_event" => Some("Legacy Google Drive log event"),
+        "cloud.megasync_log_level" => Some("MEGAsync log level marker"),
+        "chat.mirc_log_session" => Some("mIRC historical session header"),
+        "chat.cline_message_structure" => Some("Cline message structure (offline)"),
+        "cloud.syncthing_configured_folder" => Some("Syncthing folder declaration"),
+        "security.keepass2_recent_vault" => Some("KeePass 2 recent vault reference"),
+        "security.keepassxc_recent_vault" => Some("Last-active KeePassXC vault"),
+        "cloud.dropbox_sync_root" => Some("Dropbox sync root"),
+        "cloud.dropbox_sync_event" => Some("Dropbox sync event"),
+        "app.teams_desktop_config" => Some("Classic Teams desktop settings"),
+        "app.zoom_qos_observation" => Some("Zoom QoS sample (experimental)"),
+        "chat.opencode_log_event" => Some("OpenCode log header (experimental)"),
+        "app.filezilla_server_config" => Some("FileZilla saved server setting"),
+        "chat.telegram_log_lifecycle" => Some("Telegram log lifecycle"),
+        _ => None,
+    }
+}
+
+const RESTRICTED_ARTIFACT_RECORD: &str =
+    "Restricted artifact metadata hidden in file biography; inspect the case artifact in its dedicated view.";
+
+fn artifact_link(a: &super::ArtifactRecord, reason: &str, direct: bool) -> Link {
+    // chat.message is shared by other parsers. Restrict only the legacy Skype
+    // worker/service; never interpolate its private body, identity, provenance,
+    // source path, IDs or forged time into a separate file-biography link.
+    let title = if super::artifact_display::skype_classic_row(a) {
+        Some("Skype classic message (offline snapshot)")
+    } else {
+        restricted_artifact_title(&a.artifact_type)
+    };
+    if let Some(title) = title {
+        return Link {
+            target: None,
+            record: Some(RESTRICTED_ARTIFACT_RECORD.into()),
+            time: None,
+            label: format!("{} · {title}", a.artifact_type),
+            inferred: !direct,
+            reference: format!("{reason} · {title} · Restricted assessment; private artifact metadata hidden"),
+        };
+    }
+    let mut detail = String::new();
+    if let Some(fields) = attributes(&a.details).as_object() {
+        for key in [
+            "oldPath", "newPath", "oldName", "newName", "originalPath", "original_path",
+            "original_name", "original_size", "deletedAt", "deletion_time", "reason",
+            "action", "event", "application", "latitude", "longitude", "deviceName",
+        ] {
+            if let Some(v) = fields.get(key)
+                && (v.is_string() || v.is_number())
+            {
+                detail.push_str(&format!("\n{key}: {}", short(&v.to_string())));
+            }
+        }
+    }
+    let title = super::artifact_display::table_title(a);
+    let value = super::artifact_display::table_value(a);
+    Link {
+        target: None,
+        record: Some(artifact_record(a)),
+        time: a.timestamp.clone(),
+        label: format!("{} · {}", a.artifact_type, short(title)),
+        inferred: !direct,
+        reference: format!(
+            "{reason} · source {} · artifact {}\n{} · {} {}\n{}{}",
+            a.data_source_id,
+            a.id,
+            short(&a.source),
+            a.parser_id,
+            a.parser_version,
+            short(value),
+            detail
+        ),
+    }
+}
+
 pub fn run(core: &NativeCore, req: &Request) -> Result<History> {
     let file = &req.file;
     let mut history = History::default();
@@ -333,6 +635,19 @@ pub fn run(core: &NativeCore, req: &Request) -> Result<History> {
             history.scanned[0] += 1;
             let direct =
                 a.file_id.as_ref() == Some(&file.id) && a.data_source_id == file.data_source_id;
+            // Private Skype messages, FileZilla settings, Drive and MEGAsync
+            // logs, and mIRC session headers carry arbitrary paths/imported
+            // fields, not correlation claims. Trust only direct file IDs.
+            if !direct && (super::artifact_display::skype_classic_row(&a)
+                || super::artifact_display::filezilla_client_row(&a)
+                || super::artifact_display::google_drive_sync_log_row(&a)
+                || super::artifact_display::megasync_log_row(&a)
+                || super::artifact_display::mirc_log_row(&a)
+                || super::artifact_display::cline_task_history_row(&a)
+                || super::artifact_display::zoom_qos_row(&a)
+                || super::artifact_display::opencode_log_row(&a)) {
+                continue;
+            }
             let reason = if direct {
                 "Indexed file reference"
             } else if !file.path.is_empty() && (a.value == file.path || a.source == file.path) {
@@ -352,53 +667,7 @@ pub fn run(core: &NativeCore, req: &Request) -> Result<History> {
                 break;
             }
             history.linked_sources.insert(a.data_source_id.clone());
-            let mut detail = String::new();
-            if let Some(fields) = attributes(&a.details).as_object() {
-                for key in [
-                    "oldPath",
-                    "newPath",
-                    "oldName",
-                    "newName",
-                    "originalPath",
-                    "original_path",
-                    "original_name",
-                    "original_size",
-                    "deletedAt",
-                    "deletion_time",
-                    "reason",
-                    "action",
-                    "event",
-                    "application",
-                    "latitude",
-                    "longitude",
-                    "deviceName",
-                ] {
-                    if let Some(v) = fields.get(key)
-                        && (v.is_string() || v.is_number())
-                    {
-                        detail.push_str(&format!("\n{key}: {}", short(&v.to_string())));
-                    }
-                }
-            }
-            let title = super::artifact_display::table_title(&a);
-            let value = super::artifact_display::table_value(&a);
-            history.links.push(Link {
-                target: None,
-                record: Some(artifact_record(&a)),
-                time: a.timestamp.clone(),
-                label: format!("{} · {}", a.artifact_type, short(title)),
-                inferred: !direct,
-                reference: format!(
-                    "{reason} · source {} · artifact {}\n{} · {} {}\n{}{}",
-                    a.data_source_id,
-                    a.id,
-                    short(&a.source),
-                    a.parser_id,
-                    a.parser_version,
-                    short(value),
-                    detail
-                ),
-            });
+            history.links.push(artifact_link(&a, reason, direct));
         }
         cursor = page.next_cursor;
         if cursor.is_none() || history.partial {

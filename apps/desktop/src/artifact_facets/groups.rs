@@ -289,6 +289,19 @@ pub(super) fn classify(kind: &str, platforms: &[String]) -> (&'static str, &'sta
             (MAIL, "Clients & identities")
         }
         "email.message_headers" => (MAIL, "Headers-only metadata"),
+        // ODL code events are log observations, not confirmed sync operations.
+        "cloud.onedrive_odl_record" | "cloud.google_drive_sync_log_event"
+        | "cloud.megasync_log_level" =>
+            (FILES, "Cloud storage log events"),
+        "cloud.syncthing_configured_folder" => (FILES, "Cloud storage configuration"),
+        "app.filezilla_server_config" => (APPLICATIONS, "Stored transfer settings"),
+        "app.zoom_qos_observation" => (MAIL, "Experimental QoS observations"),
+        "chat.telegram_log_lifecycle" => (MAIL, "Application lifecycle logs"),
+        "chat.mirc_log_session" => (MAIL, "Historical session headers"),
+        "chat.cline_message_structure" => (MAIL, "Offline message structures"),
+        "chat.opencode_log_event" => (MAIL, "Experimental application log headers"),
+        "cloud.dropbox_sync_root" => (FILES, "Cloud sync folders"),
+        "cloud.dropbox_sync_event" => (FILES, "Cloud sync events"),
         "chat.message" | "chat.conversation" | "chat.contact" | "chat.attachment"
         | "chat.store" => (MAIL, "Calls, messages & contacts"),
         "file.type" => (FILES, "File types"),
@@ -298,6 +311,9 @@ pub(super) fn classify(kind: &str, platforms: &[String]) -> (&'static str, &'sta
         | "firmware.partition"
         | "storage.filesystem_signature" => (FILES, "Files & hashes"),
         "security.password_store"
+        | "security.keepass2_recent_vault"
+        | "security.keepassxc_recent_vault"
+        | "security.keepassxc_settings"
         | "analysis.security_finding"
         | "analysis.unusual_startup_location" => (ANALYSIS, "Security posture"),
         "analysis.keyword_hit" | "analysis.interesting_file" => (ANALYSIS, "Search & review"),
@@ -310,6 +326,9 @@ pub(super) fn classify(kind: &str, platforms: &[String]) -> (&'static str, &'sta
             }
             Some("stego") => (ANALYSIS, "Steganography"),
             Some("app") if kind == "app.slack_installation" => (MAIL, "Slack installations"),
+            Some("app") if kind == "app.slack_workspace" => (MAIL, "Slack workspaces"),
+            Some("app") if kind == "app.signal_profile" => (MAIL, "Signal profiles"),
+            Some("app") if kind == "app.teams_desktop_config" => (MAIL, "Desktop chat settings"),
             Some("app") if matches!(kind, "app.log_event" | "app.sqlite_store") => {
                 (MAIL, "Application logs & databases")
             }
@@ -449,6 +468,106 @@ impl Groups {
                 .iter()
                 .find(|group| group.name == name)
                 .map_or(&[], |group| &self.rows[group.rows.clone()]),
+        }
+    }
+}
+
+#[test]
+fn telegram_lifecycle_logs_are_communications_not_messages() {
+    assert_eq!(classify("chat.telegram_log_lifecycle", &["windows".into()]),
+        (MAIL, "Application lifecycle logs"));
+    assert_ne!(classify("chat.telegram_log_lifecycle", &[]), classify("chat.message", &[]));
+    assert_ne!(classify("chat.telegram_log_lifecycle", &[]), classify("cloud.onedrive_odl_record", &[]));
+}
+
+#[test]
+fn syncthing_folders_are_cloud_configuration_not_sync_or_communications() {
+    assert_eq!(classify("cloud.syncthing_configured_folder", &["windows".into()]),
+        (FILES, "Cloud storage configuration"));
+    for kind in ["cloud.onedrive_odl_record", "cloud.dropbox_sync_event", "chat.message"] {
+        assert_ne!(classify("cloud.syncthing_configured_folder", &[]), classify(kind, &[]));
+    }
+}
+
+#[test]
+fn onedrive_code_events_are_cloud_storage_logs_not_completed_sync() {
+    assert_eq!(classify("cloud.onedrive_odl_record", &["windows".into()]),
+        (FILES, "Cloud storage log events"));
+    assert_eq!(classify("cloud.dropbox_sync_event", &[]), (FILES, "Cloud sync events"));
+    assert_ne!(classify("cloud.onedrive_odl_record", &[]), classify("cloud.dropbox_sync_event", &[]));
+    assert_ne!(classify("cloud.onedrive_odl_record", &[]), classify("chat.message", &[]));
+}
+
+#[test]
+fn cline_structural_messages_are_not_chat_transcripts_or_runtime_events() {
+    assert_eq!(classify("chat.cline_message_structure", &["windows".into()]),
+        (MAIL, "Offline message structures"));
+    assert_ne!(classify("chat.cline_message_structure", &[]), classify("chat.message", &[]));
+    assert_ne!(classify("chat.cline_message_structure", &[]),
+        classify("chat.telegram_log_lifecycle", &[]));
+}
+
+#[test]
+fn mirc_log_is_a_historical_session_marker_not_chat_messages() {
+    assert_eq!(classify("chat.mirc_log_session", &["windows".into()]),
+        (MAIL, "Historical session headers"));
+    assert_ne!(classify("chat.mirc_log_session", &[]), classify("chat.message", &[]));
+    assert_ne!(classify("chat.mirc_log_session", &[]),
+        classify("chat.telegram_log_lifecycle", &[]));
+}
+
+#[test]
+fn megasync_log_levels_are_not_completed_sync_or_timeline_events() {
+    assert_eq!(classify("cloud.megasync_log_level", &["windows".into()]),
+        (FILES, "Cloud storage log events"));
+    assert_ne!(classify("cloud.megasync_log_level", &[]),
+        classify("cloud.dropbox_sync_event", &[]));
+}
+
+#[test]
+fn legacy_google_drive_log_is_structural_event_not_completed_sync() {
+    assert_eq!(classify("cloud.google_drive_sync_log_event", &["windows".into()]),
+        (FILES, "Cloud storage log events"));
+    assert_ne!(classify("cloud.google_drive_sync_log_event", &[]),
+        classify("cloud.dropbox_sync_event", &[]));
+}
+
+#[test]
+fn filezilla_saved_servers_are_configuration_not_network_activity() {
+    assert_eq!(classify("app.filezilla_server_config", &["windows".into()]),
+        (APPLICATIONS, "Stored transfer settings"));
+    for kind in ["network.connection", "cloud.dropbox_sync_event", "chat.message"] {
+        assert_ne!(classify("app.filezilla_server_config", &[]), classify(kind, &[]));
+    }
+}
+
+#[test]
+fn opencode_log_header_is_not_a_chat_transcript() {
+    assert_eq!(classify("chat.opencode_log_event", &["windows".into()]),
+        (MAIL, "Experimental application log headers"));
+    assert_ne!(classify("chat.opencode_log_event", &[]), classify("chat.message", &[]));
+}
+
+#[test]
+fn classic_teams_settings_are_not_classified_as_messages_or_execution() {
+    assert_eq!(classify("app.zoom_qos_observation", &["windows".into()]),
+        (MAIL, "Experimental QoS observations"));
+    assert_ne!(classify("app.zoom_qos_observation", &[]),
+        classify("chat.message", &[]));
+    assert_eq!(classify("app.teams_desktop_config", &["windows".into()]),
+        (MAIL, "Desktop chat settings"));
+    assert_ne!(classify("app.teams_desktop_config", &[]),
+        classify("chat.message", &[]));
+}
+
+#[cfg(test)]
+mod keepassxc_tests {
+    use super::{classify, ANALYSIS};
+
+    #[test]
+    fn recent_vault_and_settings_are_security_posture_not_recovered_credentials() {
+        for kind in ["security.keepass2_recent_vault", "security.keepassxc_recent_vault", "security.keepassxc_settings"] {
+            assert_eq!(classify(kind, &[]), (ANALYSIS, "Security posture"));
         }
     }
 }

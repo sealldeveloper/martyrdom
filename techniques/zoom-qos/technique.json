@@ -1,0 +1,15 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.app.zoom-qos",
+  "name": "Zoom autosaved QoS observations (experimental; opt-in)",
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "executable": ["martyrdom-zoom-qos"],
+  "mode": "file",
+  "selectors": [
+    {"extension":"log","pathContainsAny":["/AppData/Roaming/Zoom/logs/tpstat/tp_stat_"],"caseSensitive":false,"maximumBytes":50000000}
+  ],
+  "outputs": ["app.zoom_qos_observation"],
+  "network": false,
+  "limits": {"memoryMb":256,"timeoutSeconds":120,"maxOutputMb":16}
+}
