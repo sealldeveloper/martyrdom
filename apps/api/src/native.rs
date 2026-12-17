@@ -99,7 +99,7 @@ impl NativeCore {
     /// recovery rules as the local service, without opening a network port.
     pub fn bootstrap(config: Config) -> AppResult<Self> {
         let runtime = tokio::runtime::Builder::new_multi_thread()
-            .enable_all()
+            .enable_time()
             .thread_name("martyrdom-native-worker")
             .build()
             .map_err(|error| AppError::Task(error.to_string()))?;
@@ -387,8 +387,7 @@ impl NativeCore {
             .canonicalize()
             .map_err(|e| AppError::BadRequest(format!("Export directory unavailable: {e}")))?
             .join(path.file_name().ok_or_else(invalid)?);
-        let store = crate::control::SqliteControlStore::new(&self.state.config.control_db);
-        for root in store.evidence_roots()? {
+        for root in self.state.sqlite_control.evidence_roots()? {
             if root.starts_with("portable://detached/") {
                 continue;
             }
@@ -709,7 +708,7 @@ impl NativeCore {
     pub fn favicon_png(&self, case_id: &str, artifact_id: &str) -> AppResult<Vec<u8>> {
         let _lease = self.index_read_lease(case_id, None)?;
         self.get_case(case_id)?;
-        let preview = crate::favicon::render_favicon_preview(
+        let preview = crate::favicon::render_favicon_preview_with_cache(
             self.state.analytics.clone(),
             self.state.control.clone(),
             self.state.image_content.clone(),
@@ -717,6 +716,7 @@ impl NativeCore {
             case_id,
             artifact_id,
             self.state.config.max_technique_stage_bytes,
+            Some(self.state.favicon_cache.as_ref()),
         )?;
         Ok(preview.png)
     }

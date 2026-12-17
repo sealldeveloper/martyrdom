@@ -7,7 +7,7 @@ use crate::{
 };
 use chrono::{DateTime, Utc};
 use flate2::read::MultiGzDecoder;
-use rusqlite::{Connection, OpenFlags, types::ValueRef};
+use rusqlite::{Connection, types::ValueRef};
 use serde_json::{Map, json};
 use std::{
     fs::File,
@@ -321,12 +321,8 @@ fn quicklook(
     cancelled: &AtomicBool,
     sink: &mut dyn ArtifactSink,
 ) -> Result<ParseStats> {
-    let dir = tempfile::tempdir()?;
-    let (path, bytes_read) = crate::sqlite::copy_database(input, dir.path(), config, cancelled)?;
-    let mut conn = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
+    let (_dir, mut conn, bytes_read) =
+        crate::sqlite::open_readonly(input, config, cancelled, false)?;
     conn.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")?;
     // Bound work before the first row, including unindexed thumbnail joins.
     let mut ticks = 100 + config.max_records.min(5_000_000) / 32;

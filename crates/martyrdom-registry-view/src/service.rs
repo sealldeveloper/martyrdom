@@ -9,7 +9,7 @@ use crate::{
     },
 };
 use serde::Serialize;
-use std::sync::Arc;
+use std::{io, ops::ControlFlow, sync::Arc};
 
 pub struct RegistryViewerService<S> {
     store: S,
@@ -104,7 +104,7 @@ where
         'keys: for key in hive.keys() {
             cancellation.check()?;
             if matches!(request.scope, SearchScope::Keys | SearchScope::All)
-                && key.summary.path.to_ascii_lowercase().contains(&query_lower)
+                && contains_ascii_case_insensitive(&key.summary.path, &query_lower)
                 && !push_hit(
                     &mut hits,
                     maximum,
@@ -125,10 +125,7 @@ where
             for value in &key.values {
                 cancellation.check()?;
                 if matches!(request.scope, SearchScope::ValueNames | SearchScope::All)
-                    && value
-                        .display_name
-                        .to_ascii_lowercase()
-                        .contains(&query_lower)
+                    && contains_ascii_case_insensitive(&value.display_name, &query_lower)
                     && !push_hit(
                         &mut hits,
                         maximum,
@@ -147,8 +144,8 @@ where
                     break 'keys;
                 }
                 if matches!(request.scope, SearchScope::SafeText | SearchScope::All) {
-                    for text in safe_search_text(&value.data) {
-                        if text.to_ascii_lowercase().contains(&query_lower)
+                    let flow = visit_safe_search_text(&value.data, |text| {
+                        if contains_ascii_case_insensitive(text, &query_lower)
                             && !push_hit(
                                 &mut hits,
                                 maximum,
@@ -160,9 +157,14 @@ where
                                 },
                             )
                         {
-                            truncated = true;
-                            break 'keys;
+                            ControlFlow::Break(())
+                        } else {
+                            ControlFlow::Continue(())
                         }
+                    });
+                    if flow.is_break() {
+                        truncated = true;
+                        break 'keys;
                     }
                 }
             }
@@ -238,12 +240,67 @@ where
     }
 
     fn ensure_output<T: Serialize>(&self, response: &T) -> Result<()> {
-        let bytes = serde_json::to_vec(response).map_err(|_| RegistryError::OutputLimit)?;
-        if bytes.len() as u64 > self.limits.max_output_bytes.0 {
-            return Err(RegistryError::OutputLimit);
-        }
+        let mut sink = BoundedCountingWriter {
+            written: 0,
+            limit: self.limits.max_output_bytes.0,
+        };
+        serde_json::to_writer(&mut sink, response).map_err(|_| RegistryError::OutputLimit)?;
         Ok(())
     }
+}
+
+struct BoundedCountingWriter {
+    written: u64,
+    limit: u64,
+}
+
+impl io::Write for BoundedCountingWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.written = self.written.saturating_add(buf.len() as u64);
+        if self.written > self.limit {
+            return Err(io::Error::other("output limit exceeded"));
+        }
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn contains_ascii_case_insensitive(haystack: &str, needle_lower: &str) -> bool {
+    let needle = needle_lower.as_bytes();
+    if needle.is_empty() {
+        return true;
+    }
+    let hay = haystack.as_bytes();
+    if needle.len() > hay.len() {
+        return false;
+    }
+    let first = needle[0];
+    let first_upper = first.to_ascii_uppercase();
+    let limit = hay.len() - needle.len();
+    let mut index = 0;
+    if first == first_upper {
+        while index <= limit {
+            if hay[index] == first && hay[index..index + needle.len()].eq_ignore_ascii_case(needle)
+            {
+                return true;
+            }
+            index += 1;
+        }
+    } else {
+        while index <= limit {
+            let byte = hay[index];
+            if (byte == first || byte == first_upper)
+                && hay[index..index + needle.len()].eq_ignore_ascii_case(needle)
+            {
+                return true;
+            }
+            index += 1;
+        }
+    }
+    false
 }
 
 fn query_scope(locator: &HiveLocator, operation: &str, parts: &[&str]) -> String {
@@ -266,13 +323,19 @@ fn push_hit(hits: &mut Vec<RegistrySearchHit>, maximum: usize, hit: RegistrySear
     }
 }
 
-fn safe_search_text(data: &RegistryValueData) -> Vec<&str> {
+fn visit_safe_search_text<'a>(
+    data: &'a RegistryValueData,
+    mut visit: impl FnMut(&'a str) -> ControlFlow<()>,
+) -> ControlFlow<()> {
     match data {
         RegistryValueData::String { value } | RegistryValueData::ExpandString { value, .. } => {
-            vec![value.text.as_str()]
+            visit(value.text.as_str())
         }
         RegistryValueData::MultiString { values, .. } => {
-            values.iter().map(|value| value.text.as_str()).collect()
+            for value in values {
+                visit(value.text.as_str())?;
+            }
+            ControlFlow::Continue(())
         }
         RegistryValueData::Integer {
             unsigned_decimal,
@@ -280,16 +343,17 @@ fn safe_search_text(data: &RegistryValueData) -> Vec<&str> {
             hexadecimal,
             ..
         } => {
-            let mut values = vec![unsigned_decimal.as_str(), hexadecimal.as_str()];
+            visit(unsigned_decimal.as_str())?;
+            visit(hexadecimal.as_str())?;
             if let Some(signed) = signed_decimal {
-                values.push(signed);
+                visit(signed.as_str())?;
             }
-            values
+            ControlFlow::Continue(())
         }
         RegistryValueData::Unset
         | RegistryValueData::Binary { .. }
         | RegistryValueData::Restricted { .. }
-        | RegistryValueData::DecodeError { .. } => Vec::new(),
+        | RegistryValueData::DecodeError { .. } => ControlFlow::Continue(()),
     }
 }
 

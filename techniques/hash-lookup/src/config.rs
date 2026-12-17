@@ -330,11 +330,19 @@ pub struct HashLookupConfig {
     pub include_comments: bool,
     #[serde(default = "default_true")]
     pub emit_hash_artifact: bool,
+    #[serde(skip)]
+    pub(crate) has_md5: bool,
+    #[serde(skip)]
+    pub(crate) has_sha1: bool,
+    #[serde(skip)]
+    pub(crate) has_sha256: bool,
+    #[serde(skip)]
+    pub(crate) progress_message: String,
 }
 
 impl Default for HashLookupConfig {
     fn default() -> Self {
-        serde_json::from_value(Value::Object(Default::default())).expect("default config")
+        Self::from_json(&Value::Object(Default::default())).expect("default config")
     }
 }
 
@@ -355,6 +363,21 @@ impl HashLookupConfig {
             ));
         }
         self.algorithms = algorithms.into_iter().collect();
+        self.has_md5 = self.algorithms.contains(&HashAlgorithm::Md5);
+        self.has_sha1 = self.algorithms.contains(&HashAlgorithm::Sha1);
+        self.has_sha256 = self.algorithms.contains(&HashAlgorithm::Sha256);
+        self.progress_message = format!(
+            "Calculating {}",
+            self.algorithms
+                .iter()
+                .map(|algorithm| match algorithm {
+                    HashAlgorithm::Md5 => "MD5",
+                    HashAlgorithm::Sha1 => "SHA-1",
+                    HashAlgorithm::Sha256 => "SHA-256",
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        );
 
         if self.hash_sets.len() > HARD_MAX_HASH_SETS {
             return Err(PluginError::InvalidConfiguration(format!(

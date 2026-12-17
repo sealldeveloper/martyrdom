@@ -9,7 +9,6 @@ use crate::{
         EmailAccountProjection, EmailClientProjection, EmailClientsResponse, EmailFolderProjection,
         EmailIdentityProjection, EmailProfileProjection, EmailProjectionTotals,
     },
-    windows::CURRENT_VISIBLE_ARTIFACT_PREDICATE,
 };
 
 const MAX_ENTITY_ROWS: usize = 20_000;
@@ -295,9 +294,7 @@ pub(crate) fn project_email_clients(
                 ));
             }
             account_folders.sort_by(|left, right| {
-                left.name
-                    .to_ascii_lowercase()
-                    .cmp(&right.name.to_ascii_lowercase())
+                cmp_ascii_ignore_case(&left.name, &right.name)
                     .then_with(|| left.id.cmp(&right.id))
             });
             let counts = counts_by_account
@@ -317,18 +314,11 @@ pub(crate) fn project_email_clients(
             });
         }
         profile_accounts.sort_by(|left, right| {
-            left.display_name
-                .as_deref()
-                .unwrap_or(&left.key)
-                .to_ascii_lowercase()
-                .cmp(
-                    &right
-                        .display_name
-                        .as_deref()
-                        .unwrap_or(&right.key)
-                        .to_ascii_lowercase(),
-                )
-                .then_with(|| left.id.cmp(&right.id))
+            cmp_ascii_ignore_case(
+                left.display_name.as_deref().unwrap_or(&left.key),
+                right.display_name.as_deref().unwrap_or(&right.key),
+            )
+            .then_with(|| left.id.cmp(&right.id))
         });
 
         let mut profile_identities = identities_by_profile
@@ -367,10 +357,7 @@ pub(crate) fn project_email_clients(
             })
             .collect::<Vec<_>>();
         profile_folders.sort_by(|left, right| {
-            left.name
-                .to_ascii_lowercase()
-                .cmp(&right.name.to_ascii_lowercase())
-                .then_with(|| left.id.cmp(&right.id))
+            cmp_ascii_ignore_case(&left.name, &right.name).then_with(|| left.id.cmp(&right.id))
         });
         let counts = counts_by_profile
             .get(&(source.clone(), profile_id.clone()))
@@ -397,10 +384,7 @@ pub(crate) fn project_email_clients(
             .remove(&(source.clone(), client_id.clone()))
             .unwrap_or_default();
         client_profiles.sort_by(|left, right| {
-            left.name
-                .to_ascii_lowercase()
-                .cmp(&right.name.to_ascii_lowercase())
-                .then_with(|| left.id.cmp(&right.id))
+            cmp_ascii_ignore_case(&left.name, &right.name).then_with(|| left.id.cmp(&right.id))
         });
         let counts = counts_by_client
             .get(&(source.clone(), client_id.clone()))
@@ -417,9 +401,7 @@ pub(crate) fn project_email_clients(
         });
     }
     output.sort_by(|left, right| {
-        left.name
-            .to_ascii_lowercase()
-            .cmp(&right.name.to_ascii_lowercase())
+        cmp_ascii_ignore_case(&left.name, &right.name)
             .then_with(|| left.data_source_id.cmp(&right.data_source_id))
             .then_with(|| left.id.cmp(&right.id))
     });
@@ -456,28 +438,32 @@ fn load_entities(
     values.push(DuckValue::BigInt((MAX_ENTITY_ROWS + 1) as i64));
     let sql = format!(
         "SELECT data_source_id,artifact_type,details_json FROM artifacts \
-         WHERE case_id=? AND {CURRENT_VISIBLE_ARTIFACT_PREDICATE}{source_clause} \
+         WHERE case_id=? AND COALESCE(artifacts.is_current,TRUE)=TRUE{source_clause} \
            AND artifact_type IN ('email.client','email.profile','email.account','email.identity','email.folder') \
          ORDER BY data_source_id,artifact_type,id LIMIT ?"
     );
     let mut statement = connection.prepare(&sql)?;
-    let rows = statement.query_map(params_from_iter(values), |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, String>(2)?,
-        ))
-    })?;
+    let mut rows = statement.query(params_from_iter(values))?;
     let mut entities = Vec::new();
-    for row in rows {
-        let (data_source_id, artifact_type, details) = row?;
-        let value: Value = serde_json::from_str(&details).unwrap_or_default();
-        let empty_attributes = serde_json::Map::new();
+    let empty_attributes = serde_json::Map::new();
+    while let Some(row) = rows.next()? {
+        let data_source_id: String = row.get(0)?;
+        let artifact_type: String = row.get(1)?;
+        let details_ref = row.get_ref(2)?;
+        let owned_details;
+        let details = match details_ref.as_str() {
+            Ok(text) => text,
+            Err(_) => {
+                owned_details = row.get::<_, String>(2)?;
+                &owned_details
+            }
+        };
+        let value: Value = serde_json::from_str(details).unwrap_or_default();
         let attributes = value
             .get("attributes")
             .and_then(Value::as_object)
             .unwrap_or(&empty_attributes);
-        let id = string(&attributes, "entity_id");
+        let id = string(attributes, "entity_id");
         if id.is_empty() {
             continue;
         }
@@ -485,20 +471,20 @@ fn load_entities(
             data_source_id,
             id,
             artifact_type,
-            client_id: string(&attributes, "client_id"),
-            client_name: string(&attributes, "client_name"),
-            client_key: string(&attributes, "client_key"),
-            profile_id: string(&attributes, "profile_id"),
-            profile_name: string(&attributes, "profile_name"),
-            profile_path: string(&attributes, "profile_path"),
-            account_key: string(&attributes, "account_key"),
-            display_name: optional_string(&attributes, "display_name"),
-            addresses: string_array(&attributes, "email_addresses"),
-            server_hostname: optional_string(&attributes, "server_hostname"),
-            address: string(&attributes, "address"),
-            normalized_address: string(&attributes, "address_normalized"),
-            folder_key: string(&attributes, "folder_key"),
-            folder_name: optional_string(&attributes, "folder_name").unwrap_or_default(),
+            client_id: string(attributes, "client_id"),
+            client_name: string(attributes, "client_name"),
+            client_key: string(attributes, "client_key"),
+            profile_id: string(attributes, "profile_id"),
+            profile_name: string(attributes, "profile_name"),
+            profile_path: string(attributes, "profile_path"),
+            account_key: string(attributes, "account_key"),
+            display_name: optional_string(attributes, "display_name"),
+            addresses: string_array(attributes, "email_addresses"),
+            server_hostname: optional_string(attributes, "server_hostname"),
+            address: string(attributes, "address"),
+            normalized_address: string(attributes, "address_normalized"),
+            folder_key: string(attributes, "folder_key"),
+            folder_name: optional_string(attributes, "folder_name").unwrap_or_default(),
         });
     }
     let truncated = entities.len() > MAX_ENTITY_ROWS;
@@ -524,7 +510,7 @@ fn load_relationships(
                 COALESCE(json_extract_string(details_json,'$.attributes.relation'),''),\
                 COALESCE(json_extract_string(details_json,'$.attributes.source_entity_id'),''),\
                 COALESCE(json_extract_string(details_json,'$.attributes.target_entity_id'),'') \
-         FROM artifacts WHERE case_id=? AND {CURRENT_VISIBLE_ARTIFACT_PREDICATE}{source_clause} \
+         FROM artifacts WHERE case_id=? AND COALESCE(artifacts.is_current,TRUE)=TRUE{source_clause} \
            AND artifact_type='email.relationship' ORDER BY data_source_id,id LIMIT ?"
     );
     let mut statement = connection.prepare(&sql)?;
@@ -559,7 +545,7 @@ fn load_message_aggregates(
                   COALESCE(json_extract_string(details_json,'$.attributes.account_id'),'') account_id,\
                   COALESCE(json_extract_string(details_json,'$.attributes.folder_id'),'') folder_id,\
                   MAX(COALESCE(TRY_CAST(json_extract_string(details_json,'$.attributes.attachment_count') AS BIGINT),0)) attachments \
-           FROM artifacts WHERE case_id=? AND {CURRENT_VISIBLE_ARTIFACT_PREDICATE}{source_clause} \
+           FROM artifacts WHERE case_id=? AND COALESCE(artifacts.is_current,TRUE)=TRUE{source_clause} \
              AND artifact_type='email.message' \
            GROUP BY data_source_id,entity_id,client_id,profile_id,account_id,folder_id\
          ) \
@@ -601,7 +587,7 @@ fn load_identity_message_counts(
         "SELECT data_source_id,\
                 COALESCE(json_extract_string(details_json,'$.attributes.target_entity_id'),''),\
                 COUNT(DISTINCT COALESCE(json_extract_string(details_json,'$.attributes.source_entity_id'),id)) \
-         FROM artifacts WHERE case_id=? AND {CURRENT_VISIBLE_ARTIFACT_PREDICATE}{source_clause} \
+         FROM artifacts WHERE case_id=? AND COALESCE(artifacts.is_current,TRUE)=TRUE{source_clause} \
            AND artifact_type='email.relationship' \
            AND json_extract_string(details_json,'$.attributes.relation')='message_references_identity' \
          GROUP BY data_source_id,COALESCE(json_extract_string(details_json,'$.attributes.target_entity_id'),'')"
@@ -614,6 +600,12 @@ fn load_identity_message_counts(
         ))
     })?;
     Ok(rows.collect::<Result<HashMap<_, _>, _>>()?)
+}
+
+fn cmp_ascii_ignore_case(left: &str, right: &str) -> std::cmp::Ordering {
+    left.bytes()
+        .map(|byte| byte.to_ascii_lowercase())
+        .cmp(right.bytes().map(|byte| byte.to_ascii_lowercase()))
 }
 
 fn add_counts(

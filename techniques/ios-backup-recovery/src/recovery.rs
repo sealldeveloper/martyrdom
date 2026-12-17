@@ -6,6 +6,7 @@ use martyrdom_ios_backup::{BackupError, RecoveryOptions, recover_zip_backup};
 use serde_json::{Map, json};
 use std::{
     fs::{self, File},
+    io::{BufReader, BufWriter, Write},
     sync::{Arc, atomic::AtomicBool},
 };
 
@@ -59,10 +60,11 @@ pub fn recover_input(
         &input.input_id,
         config.output_name.as_deref(),
     )?;
+    let mut writer = BufWriter::with_capacity(128 * 1024, &mut target.file);
     let result = recover_zip_backup(
-        File::open(&input.staged_path)?,
+        BufReader::with_capacity(128 * 1024, File::open(&input.staged_path)?),
         meta.len(),
-        &mut target.file,
+        &mut writer,
         RecoveryOptions {
             password: config.password.as_deref().map(String::as_str),
             max_input_bytes: config.max_input_bytes,
@@ -72,8 +74,17 @@ pub fn recover_input(
         },
     );
     let recovered = match result {
-        Ok(v) => v,
+        Ok(v) => {
+            if let Err(e) = writer.flush() {
+                drop(writer);
+                target.discard();
+                return Err(e.into());
+            }
+            drop(writer);
+            v
+        }
         Err(e) => {
+            drop(writer);
             target.discard();
             return Err(map_error(e));
         }

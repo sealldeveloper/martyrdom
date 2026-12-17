@@ -1,6 +1,6 @@
 use martyrdom_windows_wifi::{MAX_BYTES, audit_file_limited};
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use std::{
     io::{self, BufRead, BufReader, BufWriter, Read, Write},
     path::PathBuf,
@@ -14,6 +14,53 @@ use std::{
 
 const OUTPUT_LIMIT: usize = 8 * 1024 * 1024;
 const FRAME_LIMIT: u64 = 64 * 1024;
+const STDOUT_BUFFER_BYTES: usize = 64 * 1024;
+const MAX_RETAINED_ENCODED_BYTES: usize = 64 * 1024;
+
+#[derive(Serialize)]
+struct ReadyFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    plugin_version: &'a str,
+}
+
+#[derive(Serialize)]
+struct ErrorFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_id: Option<&'a str>,
+    code: &'a str,
+    message: &'a str,
+    recoverable: bool,
+}
+
+#[derive(Serialize)]
+struct ArtifactFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    artifact: Value,
+}
+
+#[derive(Serialize)]
+struct OkStats {
+    artifacts: u64,
+}
+
+#[derive(Serialize)]
+struct ErrStats {
+    artifacts: u64,
+    cancelled: bool,
+}
+
+#[derive(Serialize)]
+struct CompleteFrame<'a, S: Serialize> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    stats: S,
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -44,19 +91,60 @@ enum Inbound {
 
 struct Output<W> {
     writer: W,
+    encoded: Vec<u8>,
     written: usize,
 }
 impl<W: Write> Output<W> {
-    fn frame(&mut self, value: Value) -> io::Result<()> {
-        let mut bytes = serde_json::to_vec(&value)?;
-        bytes.push(b'\n');
-        if bytes.len() > OUTPUT_LIMIT.saturating_sub(self.written) {
+    fn new(writer: W) -> Self {
+        Self {
+            writer,
+            encoded: Vec::with_capacity(4096),
+            written: 0,
+        }
+    }
+
+    fn write_frame<T: Serialize>(
+        &mut self,
+        value: &T,
+        flush: bool,
+        reserve_after: usize,
+    ) -> io::Result<bool> {
+        self.encoded.clear();
+        serde_json::to_writer(&mut self.encoded, value)?;
+        self.encoded.push(b'\n');
+        let len = self.encoded.len();
+        if len
+            .checked_add(reserve_after)
+            .is_none_or(|needed| needed > OUTPUT_LIMIT.saturating_sub(self.written))
+        {
+            self.shrink_encoded();
+            return Ok(false);
+        }
+        self.writer.write_all(&self.encoded)?;
+        if flush {
+            self.writer.flush()?;
+        }
+        self.written += len;
+        self.shrink_encoded();
+        Ok(true)
+    }
+
+    fn shrink_encoded(&mut self) {
+        if self.encoded.capacity() > MAX_RETAINED_ENCODED_BYTES {
+            self.encoded.clear();
+            self.encoded.shrink_to(MAX_RETAINED_ENCODED_BYTES);
+        }
+    }
+
+    fn control<T: Serialize>(&mut self, value: &T) -> io::Result<()> {
+        if !self.write_frame(value, true, 0)? {
             return Err(io::Error::other("protocol output limit exceeded"));
         }
-        self.writer.write_all(&bytes)?;
-        self.writer.flush()?;
-        self.written += bytes.len();
         Ok(())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        self.writer.flush()
     }
 }
 
@@ -90,8 +178,9 @@ fn run() -> io::Result<()> {
         .spawn(move || {
             let stdin = io::stdin();
             let mut reader = BufReader::new(stdin.lock());
+            let mut line = Vec::with_capacity(1024);
             loop {
-                let mut line = Vec::new();
+                line.clear();
                 match reader
                     .by_ref()
                     .take(FRAME_LIMIT + 1)
@@ -123,10 +212,7 @@ fn run() -> io::Result<()> {
             let _ = sender.send(Inbound::End);
         })?;
     let stdout = io::stdout();
-    let mut output = Output {
-        writer: BufWriter::new(stdout.lock()),
-        written: 0,
-    };
+    let mut output = Output::new(BufWriter::with_capacity(STDOUT_BUFFER_BYTES, stdout.lock()));
     let mut started = false;
     let mut input_limit = MAX_BYTES;
     while let Ok(inbound) = receiver.recv() {
@@ -142,11 +228,18 @@ fn run() -> io::Result<()> {
                     input_limit = limit.expect("validated input limit");
                     // Cancellation can arrive on the reader thread before start
                     // is consumed. Never clear that signal here.
-                    output.frame(
-                        json!({"type":"ready", "plugin_version":env!("CARGO_PKG_VERSION")}),
-                    )?;
+                    output.control(&ReadyFrame {
+                        kind: "ready",
+                        plugin_version: env!("CARGO_PKG_VERSION"),
+                    })?;
                 } else {
-                    output.frame(json!({"type":"error", "code":"INVALID_START", "message":"unsupported protocol or configuration", "recoverable":false}))?;
+                    output.control(&ErrorFrame {
+                        kind: "error",
+                        input_id: None,
+                        code: "INVALID_START",
+                        message: "unsupported protocol or configuration",
+                        recoverable: false,
+                    })?;
                 }
             }
             Inbound::Command(Command::Input {
@@ -156,7 +249,13 @@ fn run() -> io::Result<()> {
                 metadata,
             }) => {
                 if !started || input_id.len() > 256 || input_id.chars().any(char::is_control) {
-                    output.frame(json!({"type":"error", "code":"PROTOCOL_ERROR", "message":"invalid input or missing start", "recoverable":false}))?;
+                    output.control(&ErrorFrame {
+                        kind: "error",
+                        input_id: None,
+                        code: "PROTOCOL_ERROR",
+                        message: "invalid input or missing start",
+                        recoverable: false,
+                    })?;
                     continue;
                 }
                 let source = metadata
@@ -176,19 +275,43 @@ fn run() -> io::Result<()> {
                     });
                 match result {
                     Ok(artifact) => {
-                        let frame =
-                            json!({"type":"artifact", "input_id":input_id, "artifact":artifact});
-                        let encoded_len = serde_json::to_vec(&frame)?.len() + 1;
-                        if encoded_len + 64 * 1024 > OUTPUT_LIMIT.saturating_sub(output.written) {
-                            output.frame(json!({"type":"error", "code":"OUTPUT_LIMIT", "message":"run output budget exhausted", "recoverable":false}))?;
+                        let frame = ArtifactFrame {
+                            kind: "artifact",
+                            input_id: &input_id,
+                            artifact,
+                        };
+                        if !output.write_frame(&frame, false, 64 * 1024)? {
+                            output.control(&ErrorFrame {
+                                kind: "error",
+                                input_id: None,
+                                code: "OUTPUT_LIMIT",
+                                message: "run output budget exhausted",
+                                recoverable: false,
+                            })?;
                             return Err(io::Error::other("output budget exhausted"));
                         }
-                        output.frame(frame)?;
-                        output.frame(json!({"type":"complete", "input_id":input_id, "stats":{"artifacts":1}}))?;
+                        output.control(&CompleteFrame {
+                            kind: "complete",
+                            input_id: &input_id,
+                            stats: OkStats { artifacts: 1 },
+                        })?;
                     }
                     Err(message) => {
-                        output.frame(json!({"type":"error", "input_id":input_id, "code":"WLAN_INPUT_REJECTED", "message":message, "recoverable":true}))?;
-                        output.frame(json!({"type":"complete", "input_id":input_id, "stats":{"artifacts":0, "cancelled":cancelled.load(Ordering::Relaxed)}}))?;
+                        output.control(&ErrorFrame {
+                            kind: "error",
+                            input_id: Some(&input_id),
+                            code: "WLAN_INPUT_REJECTED",
+                            message,
+                            recoverable: true,
+                        })?;
+                        output.control(&CompleteFrame {
+                            kind: "complete",
+                            input_id: &input_id,
+                            stats: ErrStats {
+                                artifacts: 0,
+                                cancelled: cancelled.load(Ordering::Relaxed),
+                            },
+                        })?;
                     }
                 }
             }
@@ -196,9 +319,15 @@ fn run() -> io::Result<()> {
             Inbound::Command(Command::Finish) | Inbound::End => break,
             Inbound::Invalid => {
                 started = false;
-                output.frame(json!({"type":"error", "code":"PROTOCOL_ERROR", "message":"invalid or oversized protocol frame", "recoverable":false}))?;
+                output.control(&ErrorFrame {
+                    kind: "error",
+                    input_id: None,
+                    code: "PROTOCOL_ERROR",
+                    message: "invalid or oversized protocol frame",
+                    recoverable: false,
+                })?;
             }
         }
     }
-    Ok(())
+    output.flush()
 }

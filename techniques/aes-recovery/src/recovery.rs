@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::{BufReader, Read, Write},
+    io::{Read, Write},
     path::Path,
     sync::{
         Arc,
@@ -241,30 +241,46 @@ fn decrypt_to_target(
     sink: &mut dyn ArtifactSink,
     target: &mut OutputTarget,
 ) -> Result<Decrypted, PluginError> {
+    const CHUNK_BLOCKS: usize = 4_096; // 64 KiB per chunk (16 chunks = 1 MiB progress interval)
+    const CHUNK_BYTES: usize = CHUNK_BLOCKS * 16;
+
     let cipher = AesCipher::new(&config.key)?;
-    let mut reader = BufReader::with_capacity(128 * 1024, File::open(path)?);
+    let mut reader = File::open(path)?;
     let mut previous = config.iv;
     let mut ciphertext_hasher = Sha256::new();
     let mut plaintext_hasher = Sha256::new();
     let block_count = ciphertext_size / 16;
     let mut plaintext_bytes = 0_u64;
+    let mut blocks_done = 0_u64;
+    let mut buffer = vec![0_u8; CHUNK_BYTES.min(ciphertext_size as usize)];
 
-    for index in 0..block_count {
+    while blocks_done < block_count {
         check_cancelled(cancelled)?;
-        let mut ciphertext = [0_u8; 16];
-        reader.read_exact(&mut ciphertext)?;
-        ciphertext_hasher.update(ciphertext);
-        let mut plaintext = ciphertext;
-        cipher.decrypt(&mut plaintext);
-        for (byte, chain) in plaintext.iter_mut().zip(previous) {
-            *byte ^= chain;
-        }
-        previous = ciphertext;
+        let chunk_blocks = ((block_count - blocks_done) as usize).min(CHUNK_BLOCKS);
+        let chunk_len = chunk_blocks * 16;
+        let chunk = &mut buffer[..chunk_len];
+        reader.read_exact(chunk)?;
+        ciphertext_hasher.update(&*chunk);
 
-        let write_length = if index + 1 == block_count {
-            validate_pkcs7(&plaintext)?
+        for block in chunk.chunks_exact_mut(16) {
+            let mut ciphertext = [0_u8; 16];
+            ciphertext.copy_from_slice(block);
+            let block_arr: &mut [u8; 16] = block.try_into().expect("16-byte AES block");
+            cipher.decrypt(block_arr);
+            for (byte, chain) in block_arr.iter_mut().zip(previous) {
+                *byte ^= chain;
+            }
+            previous = ciphertext;
+        }
+
+        blocks_done += chunk_blocks as u64;
+        let write_length = if blocks_done == block_count {
+            let last_block: &[u8; 16] = chunk[chunk_len - 16..chunk_len]
+                .try_into()
+                .expect("16-byte AES block");
+            (chunk_len - 16) + validate_pkcs7(last_block)?
         } else {
-            16
+            chunk_len
         };
         let next_size = plaintext_bytes.checked_add(write_length as u64).ok_or(
             PluginError::OutputTooLarge {
@@ -278,13 +294,13 @@ fn decrypt_to_target(
                 limit: config.max_output_bytes,
             });
         }
-        target.file.write_all(&plaintext[..write_length])?;
-        plaintext_hasher.update(&plaintext[..write_length]);
+        target.file.write_all(&chunk[..write_length])?;
+        plaintext_hasher.update(&chunk[..write_length]);
         plaintext_bytes = next_size;
 
-        if index + 1 == block_count || (index + 1) % 65_536 == 0 {
+        if blocks_done == block_count || blocks_done % 65_536 == 0 {
             sink.progress(
-                (index + 1) * 16,
+                blocks_done * 16,
                 Some(ciphertext_size),
                 "decrypting AES-CBC ciphertext",
             )?;

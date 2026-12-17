@@ -39,6 +39,27 @@ pub fn read_range(
     Image::open(path)?.range(entry_offset, offset, length)
 }
 
+pub(crate) struct OpenImage(Image<File>);
+
+impl OpenImage {
+    pub(crate) fn open(path: &Path) -> Result<Self, String> {
+        Image::open(path).map(Self)
+    }
+
+    pub(crate) fn stream_chunks<E>(
+        &mut self,
+        entry_offset: u64,
+        offset: u64,
+        length: u64,
+        on_chunk: impl FnMut(&[u8]) -> Result<(), E>,
+        map_ad1: impl Fn(String) -> E,
+    ) -> Result<u64, E> {
+        let mut on_chunk = on_chunk;
+        self.0
+            .stream_chunks(entry_offset, offset, length, |chunk, _| on_chunk(chunk), map_ad1)
+    }
+}
+
 struct Image<R> {
     source: R,
     len: u64,
@@ -133,34 +154,50 @@ impl<R: Read + Seek> Image<R> {
         if !(1..=4096).contains(&name_len) {
             return Err("Invalid AD1 name length".into());
         }
-        // The name is followed by an eight-byte parent pointer.
-        let mut name = vec![0; name_len + 8];
-        self.read_at(at + 48, &mut name)?;
-        name.truncate(name_len);
-        let path = String::from_utf8(name).map_err(|_| "Invalid AD1 name encoding")?;
-        if matches!(path.as_str(), "." | "..") || path.contains(['/', '\\', '\0', ':']) {
-            return Err("Invalid AD1 path component".into());
-        }
         if metadata > self.len || (size == 0 && table != 0) {
             return Err("Invalid AD1 item pointers".into());
         }
-        if size != 0 {
+        let table_info = if size != 0 {
             let count = size.div_ceil(self.chunk);
             // Count followed by count + 1 logical offsets (including end).
             let table_len = 16 + count * 8;
             if table != at + 56 + name_len as u64 || table_len >= metadata.saturating_sub(table) {
                 return Err("Invalid AD1 chunk table bounds".into());
             }
-            let mut start = [0; 16];
-            let mut end = [0; 8];
-            self.read_at(table, &mut start)?;
-            self.read_at(table + table_len - 8, &mut end)?;
-            if word(&start, 0) != count
-                || word(&start, 8) != table + table_len
-                || u64::from_le_bytes(end) != metadata
+            Some((count, table_len))
+        } else {
+            None
+        };
+        // The name is followed by an eight-byte parent pointer, and for non-empty
+        // files immediately followed by the chunk table (starting with count and
+        // first offset; for a single-chunk file, the full 24-byte table).
+        let inline_table_bytes = match table_info {
+            Some((1, _)) => 24,
+            Some(_) => 16,
+            None => 0,
+        };
+        let mut tail = vec![0; name_len + 8 + inline_table_bytes];
+        self.read_at(at + 48, &mut tail)?;
+        if let Some((count, table_len)) = table_info {
+            let start = &tail[name_len + 8..name_len + 24];
+            let end_offset = if count == 1 {
+                word(&tail, name_len + 24)
+            } else {
+                let mut end = [0; 8];
+                self.read_at(table + table_len - 8, &mut end)?;
+                u64::from_le_bytes(end)
+            };
+            if word(start, 0) != count
+                || word(start, 8) != table + table_len
+                || end_offset != metadata
             {
                 return Err("Invalid AD1 chunk table".into());
             }
+        }
+        tail.truncate(name_len);
+        let path = String::from_utf8(tail).map_err(|_| "Invalid AD1 name encoding")?;
+        if matches!(path.as_str(), "." | "..") || path.contains(['/', '\\', '\0', ':']) {
+            return Err("Invalid AD1 path component".into());
         }
         Ok(Item {
             next,
@@ -209,51 +246,99 @@ impl<R: Read + Seek> Image<R> {
         if length > MAX_READ {
             return Err("AD1 range exceeds 64 MiB".into());
         }
-        let item = self.item(at)?;
+        let mut result = Vec::new();
+        let mut reserved = false;
+        self.stream_chunks(
+            at,
+            offset,
+            length,
+            |chunk, total_length| {
+                if !reserved {
+                    result.reserve(total_length as usize);
+                    reserved = true;
+                }
+                result.extend_from_slice(chunk);
+                Ok(())
+            },
+            |err| err,
+        )?;
+        Ok(result)
+    }
+
+    fn stream_chunks<E>(
+        &mut self,
+        at: u64,
+        offset: u64,
+        length: u64,
+        mut on_chunk: impl FnMut(&[u8], u64) -> Result<(), E>,
+        map_ad1: impl Fn(String) -> E,
+    ) -> Result<u64, E> {
+        const TABLE_BATCH_CHUNKS: u64 = 4_096;
+        let item = self.item(at).map_err(&map_ad1)?;
         if item.entry.directory {
-            return Err("Cannot read an AD1 directory".into());
+            return Err(map_ad1("Cannot read an AD1 directory".into()));
         }
         let size = item.entry.size;
         let length = length.min(size.saturating_sub(offset));
         if length == 0 {
-            return Ok(Vec::new());
+            return Ok(0);
         }
         let end = offset + length;
         let data = item.table + 16 + 8 * size.div_ceil(self.chunk);
-        let mut result = Vec::with_capacity(length as usize);
+        let first_chunk = offset / self.chunk;
+        let last_chunk = end.div_ceil(self.chunk);
         let mut packed = Vec::new();
         let mut plain = vec![0; self.chunk as usize + 1];
-        for i in offset / self.chunk..end.div_ceil(self.chunk) {
-            let mut pair = [0; 16];
-            self.read_at(item.table + 8 + 8 * i, &mut pair)?;
-            let start = word(&pair, 0);
-            let stop = word(&pair, 8);
-            if start < data
-                || stop > item.metadata
-                || stop <= start
-                || stop - start > self.chunk * 2
-            {
-                return Err("Invalid AD1 chunk bounds".into());
+        let mut table_bytes = Vec::new();
+        let mut decoder = Decompress::new(true);
+        let mut first_decode = true;
+        let mut written = 0_u64;
+
+        let mut batch_start = first_chunk;
+        while batch_start < last_chunk {
+            let batch_end = (batch_start + TABLE_BATCH_CHUNKS).min(last_chunk);
+            let batch_count = (batch_end - batch_start) as usize;
+            table_bytes.resize((batch_count + 1) * 8, 0);
+            self.read_at(item.table + 8 + 8 * batch_start, &mut table_bytes)
+                .map_err(&map_ad1)?;
+            for idx in 0..batch_count {
+                let i = batch_start + idx as u64;
+                let start = word(&table_bytes, idx * 8);
+                let stop = word(&table_bytes, (idx + 1) * 8);
+                if start < data
+                    || stop > item.metadata
+                    || stop <= start
+                    || stop - start > self.chunk * 2
+                {
+                    return Err(map_ad1("Invalid AD1 chunk bounds".into()));
+                }
+                packed.resize((stop - start) as usize, 0);
+                self.read_at(start, &mut packed).map_err(&map_ad1)?;
+                let base = i * self.chunk;
+                let expected = self.chunk.min(size - base);
+                if first_decode {
+                    first_decode = false;
+                } else {
+                    decoder.reset(true);
+                }
+                let status = decoder
+                    .decompress(&packed, &mut plain, FlushDecompress::Finish)
+                    .map_err(|_| map_ad1("Corrupt AD1 zlib stream".into()))?;
+                if status != Status::StreamEnd
+                    || decoder.total_in() != stop - start
+                    || decoder.total_out() != expected
+                {
+                    return Err(map_ad1("Invalid AD1 chunk length".into()));
+                }
+                let lo = offset.saturating_sub(base) as usize;
+                let hi = expected.min(end - base) as usize;
+                let slice = &plain[lo..hi];
+                on_chunk(slice, length)?;
+                written += slice.len() as u64;
             }
-            packed.resize((stop - start) as usize, 0);
-            self.read_at(start, &mut packed)?;
-            let base = i * self.chunk;
-            let expected = self.chunk.min(size - base);
-            let mut decoder = Decompress::new(true);
-            let status = decoder
-                .decompress(&packed, &mut plain, FlushDecompress::Finish)
-                .map_err(|_| "Corrupt AD1 zlib stream")?;
-            if status != Status::StreamEnd
-                || decoder.total_in() != stop - start
-                || decoder.total_out() != expected
-            {
-                return Err("Invalid AD1 chunk length".into());
-            }
-            let lo = offset.saturating_sub(base) as usize;
-            let hi = expected.min(end - base) as usize;
-            result.extend_from_slice(&plain[lo..hi]);
+            batch_start = batch_end;
         }
-        Ok(result)
+        Ok(written)
     }
 }
 

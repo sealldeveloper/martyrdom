@@ -1,5 +1,6 @@
 use std::{
     collections::BTreeSet,
+    ffi::OsString,
     fs,
     path::{Component, Path, PathBuf},
     sync::{
@@ -110,7 +111,7 @@ pub fn parse_input(
         }
         _ if is_disk_name(logical_name) => {
             let details = probe_disk(&input.staged_path, &extension)?;
-            emitter.emit_disk(details)?;
+            emitter.emit_disk(details, metadata.len())?;
         }
         _ => {
             return Err(PluginError::UnsupportedInput(logical_name.to_string()));
@@ -139,6 +140,8 @@ struct Emitter<'a> {
     config: ParseConfig,
     sink: &'a mut dyn ArtifactSink,
     source: String,
+    canonical_root: Option<PathBuf>,
+    canonical_companions: Vec<(PathBuf, Vec<OsString>)>,
     stats: ParseStats,
 }
 
@@ -149,11 +152,40 @@ impl<'a> Emitter<'a> {
         sink: &'a mut dyn ArtifactSink,
         source: String,
     ) -> Self {
+        let canonical_root = input
+            .staged_path
+            .parent()
+            .and_then(|parent| parent.canonicalize().ok());
+        let canonical_companions = canonical_root
+            .as_ref()
+            .map(|root| {
+                input
+                    .companions
+                    .iter()
+                    .filter_map(|path| {
+                        let canonical = path.canonicalize().ok()?;
+                        if !canonical.starts_with(root) || !canonical.is_file() {
+                            return None;
+                        }
+                        let components: Vec<OsString> = canonical
+                            .components()
+                            .filter_map(|component| match component {
+                                Component::Normal(value) => Some(value.to_os_string()),
+                                _ => None,
+                            })
+                            .collect();
+                        Some((canonical, components))
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
         Self {
             input,
             config,
             sink,
             source,
+            canonical_root,
+            canonical_companions,
             stats: ParseStats::default(),
         }
     }
@@ -214,7 +246,7 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
-    fn emit_disk(&mut self, details: DiskDetails) -> Result<(), PluginError> {
+    fn emit_disk(&mut self, details: DiskDetails, source_size_bytes: u64) -> Result<(), PluginError> {
         self.sink.progress(1, 3, "Probing virtual disk metadata")?;
         let DiskDetails {
             format,
@@ -234,7 +266,7 @@ impl<'a> Emitter<'a> {
                 "virtual_size_bytes": virtual_size,
                 "format_version": version,
                 "disk_role": disk_role,
-                "source_size_bytes": fs::metadata(&self.input.staged_path)?.len(),
+                "source_size_bytes": source_size_bytes,
                 "read_only": true
             }),
             json!({"header_probe_bytes": crate::model::DISK_PROBE_BYTES}),
@@ -380,9 +412,9 @@ impl<'a> Emitter<'a> {
         {
             return None;
         }
-        let root = self.input.staged_path.parent()?.canonicalize().ok()?;
+        let root = self.canonical_root.as_ref()?;
         let direct = root.join(reference);
-        if let Some(path) = canonical_file_within(&direct, &root) {
+        if let Some(path) = canonical_file_within(&direct, root) {
             return Some(path);
         }
         let reference_components: Vec<_> = Path::new(reference)
@@ -393,24 +425,12 @@ impl<'a> Emitter<'a> {
             })
             .collect();
         let mut matches = self
-            .input
-            .companions
+            .canonical_companions
             .iter()
-            .filter_map(|path| {
-                let canonical = path.canonicalize().ok()?;
-                if !canonical.starts_with(&root) || !canonical.is_file() {
-                    return None;
-                }
-                let components: Vec<_> = canonical
-                    .components()
-                    .filter_map(|component| match component {
-                        Component::Normal(value) => Some(value.to_os_string()),
-                        _ => None,
-                    })
-                    .collect();
+            .filter_map(|(canonical, components)| {
                 components
                     .ends_with(&reference_components)
-                    .then_some(canonical)
+                    .then(|| canonical.clone())
             })
             .take(2);
         let first = matches.next()?;
@@ -427,7 +447,10 @@ impl<'a> Emitter<'a> {
         if self.stats.artifacts >= self.config.max_artifacts {
             return Err(PluginError::ArtifactLimit(self.config.max_artifacts));
         }
-        let attributes = attributes.as_object().cloned().unwrap_or_else(Map::new);
+        let attributes = match attributes {
+            Value::Object(map) => map,
+            _ => Map::new(),
+        };
         self.sink.artifact(Artifact {
             artifact_type: artifact_type.to_string(),
             category: "analysis".into(),

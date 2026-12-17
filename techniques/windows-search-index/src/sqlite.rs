@@ -50,15 +50,7 @@ pub fn parse_store(
     cancelled: &AtomicBool,
     sink: &mut dyn ArtifactSink,
 ) -> Result<ParseStats, PluginError> {
-    validate_header(&input.staged_path)?;
-    let temp = tempfile::Builder::new()
-        .prefix("martyrdom-windows-search-")
-        .tempdir()?;
-    let (db, bytes_read) = prepare_copy(input, temp.path(), config, cancelled)?;
-    let connection = Connection::open_with_flags(
-        &db,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
+    let (_temp, connection, bytes_read) = open_readonly_store(input, config, cancelled)?;
     connection.execute_batch(
         "PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=OFF;",
     )?;
@@ -107,11 +99,13 @@ pub fn parse_store(
             attrs = base_attributes(work_id);
         }
         let column_id: i64 = row.get(1)?;
-        let bytes: Vec<u8> = row.get(2)?;
+        let bytes = row.get_ref(2)?.as_blob().map_err(|error| {
+            rusqlite::Error::FromSqlConversionFailure(2, rusqlite::types::Type::Blob, Box::new(error))
+        })?;
         let Some(property) = properties.get(&column_id) else {
             continue;
         };
-        match decode_property(property, &bytes, config.max_text_bytes) {
+        match decode_property(property, bytes, config.max_text_bytes) {
             Some(value) => {
                 if property.variant_type == 64 {
                     if let Some(utc) = value.get("utc").and_then(Value::as_str) {
@@ -316,22 +310,73 @@ fn validate_header(path: &Path) -> Result<(), PluginError> {
     }
     Ok(())
 }
-fn prepare_copy(
+fn open_readonly_store(
     input: &InputMessage,
-    target: &Path,
     config: ParseConfig,
     cancelled: &AtomicBool,
-) -> Result<(std::path::PathBuf, u64), PluginError> {
-    let db = target.join("Windows.db");
-    let mut total = copy_regular(
-        &input.staged_path,
+) -> Result<(Option<tempfile::TempDir>, Connection, u64), PluginError> {
+    let metadata = fs::symlink_metadata(&input.staged_path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(PluginError::UnsupportedInput(format!(
+            "{} is not a regular non-symlink file",
+            input.staged_path.display()
+        )));
+    }
+    if metadata.len() > config.max_input_bytes {
+        return Err(PluginError::InputTooLarge {
+            actual: metadata.len(),
+            limit: config.max_input_bytes,
+        });
+    }
+    validate_header(&input.staged_path)?;
+    let companions = collect_companions(input, cancelled)?;
+    if companions.is_empty() {
+        if let Some(uri) = sqlite_immutable_uri(&input.staged_path) {
+            let connection = Connection::open_with_flags(
+                &uri,
+                OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                    | OpenFlags::SQLITE_OPEN_URI,
+            )?;
+            return Ok((None, connection, metadata.len()));
+        }
+    }
+    let temp = tempfile::Builder::new()
+        .prefix("martyrdom-windows-search-")
+        .tempdir()?;
+    let (db, bytes_read) = prepare_copy(input, &companions, temp.path(), config, cancelled)?;
+    let connection = Connection::open_with_flags(
         &db,
-        0,
-        config.max_input_bytes,
-        cancelled,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
+    Ok((Some(temp), connection, bytes_read))
+}
+
+fn sqlite_immutable_uri(path: &Path) -> Option<String> {
+    let canonical = path.canonicalize().ok()?;
+    let text = canonical.to_str()?;
+    let mut uri = String::with_capacity(text.len() + 32);
+    uri.push_str("file:");
+    for ch in text.chars() {
+        match ch {
+            '%' => uri.push_str("%25"),
+            '?' => uri.push_str("%3F"),
+            '#' => uri.push_str("%23"),
+            '\\' if cfg!(windows) => uri.push('/'),
+            _ => uri.push(ch),
+        }
+    }
+    uri.push_str("?mode=ro&immutable=1");
+    Some(uri)
+}
+
+fn collect_companions<'a>(
+    input: &'a InputMessage,
+    cancelled: &AtomicBool,
+) -> Result<Vec<(&'a Path, &'static str)>, PluginError> {
     let mut wal = false;
     let mut shm = false;
+    let mut out = Vec::new();
     for companion in &input.companions {
         check_cancelled(cancelled)?;
         let name = companion
@@ -358,6 +403,28 @@ fn prepare_copy(
         } else {
             continue;
         };
+        out.push((companion.as_path(), suffix));
+    }
+    Ok(out)
+}
+
+fn prepare_copy(
+    input: &InputMessage,
+    companions: &[(&Path, &'static str)],
+    target: &Path,
+    config: ParseConfig,
+    cancelled: &AtomicBool,
+) -> Result<(std::path::PathBuf, u64), PluginError> {
+    let db = target.join("Windows.db");
+    let mut total = copy_regular(
+        &input.staged_path,
+        &db,
+        0,
+        config.max_input_bytes,
+        cancelled,
+    )?;
+    for &(companion, suffix) in companions {
+        check_cancelled(cancelled)?;
         total = copy_regular(
             companion,
             &target.join(format!("Windows.db{suffix}")),

@@ -1,7 +1,7 @@
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::BTreeMap,
     fs::{self, File},
-    io::{BufReader, Read},
+    io::Read,
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -108,7 +108,19 @@ pub fn analyze_input(
     cancelled: Arc<AtomicBool>,
     sink: &mut dyn ArtifactSink,
 ) -> Result<ParseStats, PluginError> {
-    check_cancelled(cancelled.as_ref())?;
+    let mut read_buf = Vec::new();
+    analyze_input_with_buffer(input, config, catalog, cancelled.as_ref(), sink, &mut read_buf)
+}
+
+pub fn analyze_input_with_buffer(
+    input: &InputMessage,
+    config: &HashLookupConfig,
+    catalog: &HashCatalog,
+    cancelled: &AtomicBool,
+    sink: &mut dyn ArtifactSink,
+    read_buf: &mut Vec<u8>,
+) -> Result<ParseStats, PluginError> {
+    check_cancelled(cancelled)?;
     let metadata = fs::symlink_metadata(&input.staged_path)?;
     if !metadata.file_type().is_file() {
         return Err(PluginError::UnsupportedInput(format!(
@@ -116,14 +128,15 @@ pub fn analyze_input(
             input.input_id
         )));
     }
-    if metadata.len() > config.max_input_bytes {
+    let total = metadata.len();
+    if total > config.max_input_bytes {
         return Err(PluginError::InputTooLarge {
-            actual: metadata.len(),
+            actual: total,
             limit: config.max_input_bytes,
         });
     }
 
-    let computed = hash_file(input, config, cancelled.as_ref(), sink)?;
+    let computed = hash_file(input, total, config, cancelled, sink, read_buf)?;
     let lookup = lookup_hits(&computed, config, catalog);
     let mut artifacts =
         Vec::with_capacity(lookup.emitted.len() + usize::from(config.emit_hash_artifact));
@@ -143,7 +156,7 @@ pub fn analyze_input(
 
     let artifact_count = artifacts.len();
     for batch in artifacts.chunks(config.artifact_batch_size) {
-        check_cancelled(cancelled.as_ref())?;
+        check_cancelled(cancelled)?;
         sink.artifact_batch(batch.to_vec())?;
     }
 
@@ -178,38 +191,27 @@ pub fn analyze_input(
 
 fn hash_file(
     input: &InputMessage,
+    total: u64,
     config: &HashLookupConfig,
     cancelled: &AtomicBool,
     sink: &mut dyn ArtifactSink,
+    buffer: &mut Vec<u8>,
 ) -> Result<ComputedHashes, PluginError> {
-    let total = fs::metadata(&input.staged_path)?.len();
-    let file = File::open(&input.staged_path)?;
-    let mut reader = BufReader::with_capacity(config.read_buffer_bytes, file);
-    let mut buffer = vec![0_u8; config.read_buffer_bytes];
-    let algorithms = config.algorithms.iter().copied().collect::<BTreeSet<_>>();
-    let mut md5 = algorithms.contains(&HashAlgorithm::Md5).then(Md5::new);
-    let mut sha1 = algorithms.contains(&HashAlgorithm::Sha1).then(Sha1::new);
-    let mut sha256 = algorithms
-        .contains(&HashAlgorithm::Sha256)
-        .then(Sha256::new);
-    let progress_message = format!(
-        "Calculating {}",
-        algorithms
-            .iter()
-            .map(|algorithm| match algorithm {
-                HashAlgorithm::Md5 => "MD5",
-                HashAlgorithm::Sha1 => "SHA-1",
-                HashAlgorithm::Sha256 => "SHA-256",
-            })
-            .collect::<Vec<_>>()
-            .join(", ")
-    );
+    let mut file = File::open(&input.staged_path)?;
+    let buf_len = config.read_buffer_bytes;
+    if buffer.len() < buf_len {
+        buffer.resize(buf_len, 0);
+    }
+    let chunk_buf = &mut buffer[..buf_len];
+    let mut md5 = config.has_md5.then(Md5::new);
+    let mut sha1 = config.has_sha1.then(Sha1::new);
+    let mut sha256 = config.has_sha256.then(Sha256::new);
     let mut completed = 0_u64;
     let mut next_progress = config.progress_bytes;
 
     loop {
         check_cancelled(cancelled)?;
-        let read = reader.read(&mut buffer)?;
+        let read = file.read(chunk_buf)?;
         if read == 0 {
             break;
         }
@@ -221,16 +223,16 @@ fn hash_file(
             });
         }
         if let Some(hasher) = &mut md5 {
-            hasher.update(&buffer[..read]);
+            hasher.update(&chunk_buf[..read]);
         }
         if let Some(hasher) = &mut sha1 {
-            hasher.update(&buffer[..read]);
+            hasher.update(&chunk_buf[..read]);
         }
         if let Some(hasher) = &mut sha256 {
-            hasher.update(&buffer[..read]);
+            hasher.update(&chunk_buf[..read]);
         }
         if completed >= next_progress {
-            sink.progress(completed, Some(total), &progress_message)?;
+            sink.progress(completed, Some(total), &config.progress_message)?;
             next_progress = completed.saturating_add(config.progress_bytes);
         }
     }

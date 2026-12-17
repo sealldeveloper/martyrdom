@@ -451,6 +451,9 @@ fn parse_usage_rows(
     let mut reader = BufReader::new(file);
     let mut line = Vec::new();
     let mut warned_tables = HashSet::new();
+    let mut classification_cache: HashMap<(String, usize), (Vec<String>, Classification)> =
+        HashMap::new();
+    let mut classify_scratch = String::with_capacity(64);
     loop {
         check_cancelled(&cancelled)?;
         let count = read_bounded_line(&mut reader, &mut line, config.max_record_bytes)?;
@@ -482,7 +485,12 @@ fn parse_usage_rows(
         if is_id_map_row(&row) {
             continue;
         }
-        let classification = classify(&row.columns);
+        let classification = classify_cached(
+            &row.table,
+            &row.columns,
+            &mut classification_cache,
+            &mut classify_scratch,
+        );
         let app_index = scalar_string(column(&row.columns, "AppId"));
         let user_index = scalar_string(column(&row.columns, "UserId"));
         let application = app_index
@@ -550,32 +558,73 @@ fn parse_usage_rows(
     Ok(())
 }
 
+#[derive(Clone, Copy)]
 struct Classification {
     resource: bool,
     network: bool,
 }
 
-fn classify(columns: &BTreeMap<String, Value>) -> Classification {
-    let names: HashSet<String> = columns.keys().map(|name| normalize_name(name)).collect();
-    let network = [
-        "bytessent",
-        "bytesrecvd",
-        "bytesreceived",
-        "interfaceluid",
-        "l2profileid",
-        "connectedtime",
-        "connectstarttime",
-    ]
-    .iter()
-    .any(|name| names.contains(*name));
-    let resource = names.iter().any(|name| {
-        name.contains("foreground")
-            || name.contains("background")
-            || name.contains("energy")
-            || name.contains("cycletime")
-            || name.contains("contextswitch")
-            || name == "facetime"
-    });
+fn classify_cached(
+    table: &str,
+    columns: &BTreeMap<String, Value>,
+    cache: &mut HashMap<(String, usize), (Vec<String>, Classification)>,
+    scratch: &mut String,
+) -> Classification {
+    let key_count = columns.len();
+    if let Some((cached_keys, cached_class)) = cache.get(&(table.to_owned(), key_count)) {
+        if cached_keys.len() == key_count
+            && cached_keys
+                .iter()
+                .zip(columns.keys())
+                .all(|(a, b)| a == b)
+        {
+            return *cached_class;
+        }
+    }
+    let class = classify_with_scratch(columns, scratch);
+    let keys: Vec<String> = columns.keys().cloned().collect();
+    cache.insert((table.to_owned(), key_count), (keys, class));
+    class
+}
+
+fn classify_with_scratch(columns: &BTreeMap<String, Value>, scratch: &mut String) -> Classification {
+    let mut network = false;
+    let mut resource = false;
+    for name in columns.keys() {
+        scratch.clear();
+        for byte in name.bytes() {
+            if byte.is_ascii_alphanumeric() {
+                scratch.push(byte.to_ascii_lowercase() as char);
+            }
+        }
+        if !network
+            && matches!(
+                scratch.as_str(),
+                "bytessent"
+                    | "bytesrecvd"
+                    | "bytesreceived"
+                    | "interfaceluid"
+                    | "l2profileid"
+                    | "connectedtime"
+                    | "connectstarttime"
+            )
+        {
+            network = true;
+        }
+        if !resource
+            && (scratch.contains("foreground")
+                || scratch.contains("background")
+                || scratch.contains("energy")
+                || scratch.contains("cycletime")
+                || scratch.contains("contextswitch")
+                || scratch == "facetime")
+        {
+            resource = true;
+        }
+        if network && resource {
+            break;
+        }
+    }
     Classification { resource, network }
 }
 
@@ -737,11 +786,22 @@ fn is_id_map_row(row: &AdapterRow) -> bool {
 }
 
 fn column<'a>(columns: &'a BTreeMap<String, Value>, wanted: &str) -> Option<&'a Value> {
-    let wanted = normalize_name(wanted);
     columns
         .iter()
-        .find(|(name, _)| normalize_name(name) == wanted)
+        .find(|(name, _)| eq_normalized(name, wanted))
         .map(|(_, value)| value)
+}
+
+fn eq_normalized(left: &str, right: &str) -> bool {
+    let l = left
+        .bytes()
+        .filter(u8::is_ascii_alphanumeric)
+        .map(|byte| byte.to_ascii_lowercase());
+    let r = right
+        .bytes()
+        .filter(u8::is_ascii_alphanumeric)
+        .map(|byte| byte.to_ascii_lowercase());
+    l.eq(r)
 }
 
 fn normalize_name(value: &str) -> String {

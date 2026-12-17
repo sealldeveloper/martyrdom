@@ -1,6 +1,6 @@
 use std::{
     fs::File,
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -11,8 +11,12 @@ use flate2::read::GzDecoder;
 use serde_json::{Map, Value, json};
 
 use crate::model::{
-    Artifact, InputMessage, ParseConfig, ParseStats, PluginError, Warning, provenance, source_name,
+    Artifact, InputMessage, PLUGIN_ID, PLUGIN_VERSION, ParseConfig, ParseStats, PluginError,
+    Provenance, Warning,
 };
+
+const READER_BUFFER_CAPACITY: usize = 64 * 1024;
+const MAX_RETAINED_LINE_CAPACITY: usize = 64 * 1024;
 
 pub trait ArtifactSink {
     fn artifact(&mut self, input_id: &str, artifact: Artifact) -> Result<(), PluginError>;
@@ -126,19 +130,21 @@ impl<'a> Emitter<'a> {
     }
 }
 
-#[derive(Debug, Clone)]
-pub struct LineRecord {
+#[derive(Debug, Clone, Copy)]
+pub struct LineRecord<'a> {
     pub number: u64,
     pub offset: u64,
     pub byte_length: u64,
-    pub text: String,
+    pub text: &'a str,
 }
 pub struct BoundedLineReader {
     reader: BufReader<Box<dyn Read>>,
     line: Vec<u8>,
+    text: String,
     number: u64,
     offset: u64,
     total_read: u64,
+    input_bytes: u64,
     config: ParseConfig,
     cancelled: Arc<AtomicBool>,
 }
@@ -148,38 +154,48 @@ impl BoundedLineReader {
         config: ParseConfig,
         cancelled: Arc<AtomicBool>,
     ) -> Result<Self, PluginError> {
-        validate_regular_file(input, config)?;
-        let file = File::open(&input.staged_path)?;
+        let input_bytes = validate_regular_file(input, config)?;
+        let mut file = File::open(&input.staged_path)?;
         let gzip = crate::model::input_basename(input)
             .to_ascii_lowercase()
             .ends_with(".gz")
             || {
                 let mut h = [0u8; 2];
-                use std::io::Read as _;
-                let mut f = &file;
-                f.read_exact(&mut h).is_ok() && h == [0x1f, 0x8b]
+                let is_gz = file.read_exact(&mut h).is_ok() && h == [0x1f, 0x8b];
+                file.seek(SeekFrom::Start(0))?;
+                is_gz
             };
-        let file = File::open(&input.staged_path)?;
         let reader: Box<dyn Read> = if gzip {
             Box::new(GzDecoder::new(file))
         } else {
             Box::new(file)
         };
         Ok(Self {
-            reader: BufReader::new(reader),
-            line: Vec::new(),
+            reader: BufReader::with_capacity(READER_BUFFER_CAPACITY, reader),
+            line: Vec::with_capacity(1024),
+            text: String::new(),
             number: 0,
             offset: 0,
             total_read: 0,
+            input_bytes,
             config,
             cancelled,
         })
     }
-    pub fn next_line(&mut self) -> Result<Option<LineRecord>, PluginError> {
+    pub fn next_line(&mut self) -> Result<Option<LineRecord<'_>>, PluginError> {
         if self.cancelled.load(Ordering::Relaxed) {
             return Err(PluginError::Cancelled);
         }
-        self.line.clear();
+        if self.line.capacity() > MAX_RETAINED_LINE_CAPACITY {
+            self.line = Vec::with_capacity(MAX_RETAINED_LINE_CAPACITY);
+        } else {
+            self.line.clear();
+        }
+        if self.text.capacity() > MAX_RETAINED_LINE_CAPACITY {
+            self.text = String::new();
+        } else {
+            self.text.clear();
+        }
         let n = self.reader.read_until(b'\n', &mut self.line)?;
         if n == 0 {
             return Ok(None);
@@ -200,9 +216,18 @@ impl BoundedLineReader {
         self.number += 1;
         let offset = self.offset;
         self.offset += n as u64;
-        let text = String::from_utf8_lossy(&self.line)
-            .trim_end_matches(['\r', '\n'])
-            .to_owned();
+        let mut end = self.line.len();
+        while end > 0 && matches!(self.line[end - 1], b'\r' | b'\n') {
+            end -= 1;
+        }
+        let text = match std::str::from_utf8(&self.line[..end]) {
+            Ok(valid) => valid,
+            Err(_) => {
+                self.text
+                    .push_str(String::from_utf8_lossy(&self.line[..end]).as_ref());
+                self.text.as_str()
+            }
+        };
         Ok(Some(LineRecord {
             number: self.number,
             offset,
@@ -212,6 +237,9 @@ impl BoundedLineReader {
     }
     pub fn decoded_bytes(&self) -> u64 {
         self.total_read
+    }
+    pub fn input_bytes(&self) -> u64 {
+        self.input_bytes
     }
 }
 
@@ -234,21 +262,42 @@ pub fn validate_regular_file(
     }
     Ok(m.len())
 }
-pub fn base_attributes(t: &str, input: &InputMessage) -> Map<String, Value> {
+pub fn base_attributes(t: &str, source: &str) -> Map<String, Value> {
     let mut a = Map::new();
     a.insert("semantic_type".into(), json!(t));
     a.insert("platform".into(), json!("linux"));
-    a.insert("evidence_path".into(), json!(source_name(input)));
+    a.insert("evidence_path".into(), json!(source));
     a
 }
-pub fn line_provenance(l: &LineRecord, field: &str) -> Value {
+pub fn line_provenance(l: &LineRecord<'_>, field: &str) -> Value {
     json!({"coordinateSpace":"decoded-stream","sourceField":field,"lineNumber":l.number.to_string(),"byteOffset":l.offset.to_string(),"byteLength":l.byte_length.to_string()})
+}
+fn provenance_with_source(
+    i: &InputMessage,
+    source: &str,
+    format: &str,
+    locator: impl Into<String>,
+    off: Option<u64>,
+    len: Option<u64>,
+) -> Provenance {
+    Provenance {
+        source: source.to_owned(),
+        source_object_id: i.object_id.clone(),
+        parser: PLUGIN_ID.into(),
+        parser_version: PLUGIN_VERSION.into(),
+        format: format.into(),
+        locator: locator.into(),
+        schema_version: "1".into(),
+        byte_offset: off,
+        byte_length: len,
+    }
 }
 pub fn artifact_for_line(
     input: &InputMessage,
+    source: &str,
     t: &str,
     format: &str,
-    l: &LineRecord,
+    l: &LineRecord<'_>,
     timestamp: Option<String>,
     attributes: Map<String, Value>,
     sensitivity: &str,
@@ -262,8 +311,9 @@ pub fn artifact_for_line(
         },
         timestamp,
         attributes,
-        provenance: provenance(
+        provenance: provenance_with_source(
             input,
+            source,
             format,
             format!("decoded-line:{}", l.number),
             Some(l.offset),
@@ -274,6 +324,7 @@ pub fn artifact_for_line(
 }
 pub fn artifact_for_file(
     input: &InputMessage,
+    source: &str,
     t: &str,
     format: &str,
     locator: impl Into<String>,
@@ -290,12 +341,13 @@ pub fn artifact_for_file(
         },
         timestamp,
         attributes,
-        provenance: provenance(input, format, locator, None, None),
+        provenance: provenance_with_source(input, source, format, locator, None, None),
         sensitivity: sensitivity.into(),
     }
 }
 pub fn artifact_for_region(
     input: &InputMessage,
+    source: &str,
     t: &str,
     format: &str,
     locator: impl Into<String>,
@@ -314,7 +366,14 @@ pub fn artifact_for_region(
         },
         timestamp,
         attributes,
-        provenance: provenance(input, format, locator, Some(offset), Some(length)),
+        provenance: provenance_with_source(
+            input,
+            source,
+            format,
+            locator,
+            Some(offset),
+            Some(length),
+        ),
         sensitivity: sensitivity.into(),
     }
 }

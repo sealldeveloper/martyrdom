@@ -75,17 +75,56 @@ pub struct Record {
 /// Parse exactly one FILE record, restoring its update-sequence words first.
 /// Never interpret a raw slice crossing an NTFS sector trailer as file content.
 pub fn parse_record(raw: &[u8]) -> Result<Record> {
-    let length = raw.len();
+    let mut b = raw.to_vec();
+    parse_record_in_place(&mut b, false)?.ok_or("invalid FILE record")
+}
+
+fn decode_and_validate_utf16_name(bytes: &[u8], out: Option<&mut String>) -> Result<()> {
+    if bytes.is_empty() {
+        return Err("unsafe filename");
+    }
+    let mut utf8_len = 0usize;
+    let mut dot_count = 0usize;
+    let mut char_count = 0usize;
+    let mut out = out;
+    if let Some(target) = out.as_deref_mut() {
+        target.reserve(bytes.len() / 2);
+    }
+    for decoded in char::decode_utf16(
+        bytes
+            .chunks_exact(2)
+            .map(|p| u16::from_le_bytes([p[0], p[1]])),
+    ) {
+        let ch = decoded.map_err(|_| "invalid filename UTF-16")?;
+        utf8_len += ch.len_utf8();
+        if utf8_len > 1024 || ch == '/' || ch == '\\' || ch.is_control() {
+            return Err("unsafe filename");
+        }
+        char_count += 1;
+        if ch == '.' {
+            dot_count += 1;
+        }
+        if let Some(target) = out.as_deref_mut() {
+            target.push(ch);
+        }
+    }
+    if char_count == 0 || (char_count == 2 && dot_count == 2) {
+        return Err("unsafe filename");
+    }
+    Ok(())
+}
+
+fn parse_record_in_place(b: &mut [u8], candidate_only: bool) -> Result<Option<Record>> {
+    let length = b.len();
     if !(1024..=65536).contains(&length)
         || !length.is_power_of_two()
-        || raw.get(..4) != Some(b"FILE")
+        || b.get(..4) != Some(b"FILE")
     {
         return Err("invalid FILE record");
     }
-    let mut b = raw.to_vec();
-    let usa = u16le(&b, 4)? as usize;
-    let count = u16le(&b, 6)? as usize;
-    let first = u16le(&b, 20)? as usize;
+    let usa = u16le(b, 4)? as usize;
+    let count = u16le(b, 6)? as usize;
+    let first = u16le(b, 20)? as usize;
     if count < 2
         || usa < 48
         || first > length
@@ -98,30 +137,38 @@ pub fn parse_record(raw: &[u8]) -> Result<Record> {
     if ![512, 4096].contains(&sector) {
         return Err("unsupported sector geometry");
     }
-    let marker = b.get(usa..usa + 2).ok_or("invalid USA marker")?.to_vec();
-    let mut fixups = Vec::new();
+    let marker = [
+        *b.get(usa).ok_or("invalid USA marker")?,
+        *b.get(usa + 1).ok_or("invalid USA marker")?,
+    ];
+    let used = u32le(b, 24)? as usize;
+    let flags = u16le(b, 22)?;
+    let base = u64le(b, 32)?;
+    let keep = !candidate_only || (flags == 1 && base == 0);
+    let mut fixups = if keep {
+        Vec::with_capacity(count - 1)
+    } else {
+        Vec::new()
+    };
     for index in 1..count {
         let trailer = index * sector - 2;
-        if b.get(trailer..trailer + 2) != Some(marker.as_slice()) {
+        if b.get(trailer..trailer + 2) != Some(&marker[..]) {
             return Err("torn FILE record");
         }
         let word = [b[usa + index * 2], b[usa + index * 2 + 1]];
         b[trailer..trailer + 2].copy_from_slice(&word);
-        fixups.push(trailer);
+        if keep {
+            fixups.push(trailer);
+        }
     }
-    let used = u32le(&b, 24)? as usize;
-    if u32le(&b, 28)? as usize != length || first < 48 || first >= used || used > length {
+    if u32le(b, 28)? as usize != length || first < 48 || first >= used || used > length {
         return Err("invalid FILE bounds");
     }
-    let mut record = Record {
-        sequence: u16le(&b, 16)?,
-        flags: u16le(&b, 22)?,
-        base: u64le(&b, 32)?,
-        names: Vec::new(),
-        data: Vec::new(),
-        unnamed_data_attributes: 0,
-        fixups,
-    };
+    let sequence = u16le(b, 16)?;
+    let mut names = Vec::new();
+    let mut data = Vec::new();
+    let mut unnamed_data_attributes = 0usize;
+    let mut candidate_viable = keep;
     let mut cursor = first;
     let mut ended = false;
     for _ in 0..1024 {
@@ -139,7 +186,10 @@ pub fn parse_record(raw: &[u8]) -> Result<Record> {
         }
         let attr = &b[cursor..cursor + size];
         if kind == 0x80 && attr[9] == 0 {
-            record.unnamed_data_attributes += 1;
+            unnamed_data_attributes += 1;
+            if candidate_only && unnamed_data_attributes > 1 {
+                candidate_viable = false;
+            }
         }
         match attr[8] {
             0 => {
@@ -154,35 +204,38 @@ pub fn parse_record(raw: &[u8]) -> Result<Record> {
                     if value.len() < 66 || 66 + value[64] as usize * 2 > value.len() {
                         return Err("invalid filename bounds");
                     }
-                    let units: Vec<u16> = value[66..66 + value[64] as usize * 2]
-                        .chunks_exact(2)
-                        .map(|p| u16::from_le_bytes([p[0], p[1]]))
-                        .collect();
-                    let name = String::from_utf16(&units).map_err(|_| "invalid filename UTF-16")?;
-                    if name.len() > 1024
-                        || name.is_empty()
-                        || name.contains(['/', '\\'])
-                        || name.chars().any(char::is_control)
-                        || name == ".."
-                    {
-                        return Err("unsafe filename");
+                    let name_bytes = &value[66..66 + value[64] as usize * 2];
+                    if candidate_viable {
+                        let mut name = String::new();
+                        decode_and_validate_utf16_name(name_bytes, Some(&mut name))?;
+                        let parent = u64le(value, 0)?;
+                        names.push(FileName {
+                            name,
+                            parent: parent & 0xffffffffffff,
+                            parent_sequence: (parent >> 48) as u16,
+                            namespace: value[65],
+                        });
+                    } else {
+                        decode_and_validate_utf16_name(name_bytes, None)?;
                     }
-                    let parent = u64le(value, 0)?;
-                    record.names.push(FileName {
-                        name,
-                        parent: parent & 0xffffffffffff,
-                        parent_sequence: (parent >> 48) as u16,
-                        namespace: value[65],
-                    });
                 }
-                if kind == 0x80 && attr[9] == 0 {
-                    record.data.push(Resident {
-                        bytes: value.to_vec(),
-                        attribute_id: u16le(attr, 14)?,
-                        attribute_offset: cursor,
-                        value_offset: cursor + offset,
-                        flags: u16le(attr, 12)?,
-                    });
+                if kind == 0x80 && attr[9] == 0 && candidate_viable {
+                    let attr_flags = u16le(attr, 12)?;
+                    if !candidate_only
+                        || (attr_flags == 0
+                            && value.len() >= 124
+                            && matches!(u32le(value, 0), Ok(1 | 2)))
+                    {
+                        data.push(Resident {
+                            bytes: value.to_vec(),
+                            attribute_id: u16le(attr, 14)?,
+                            attribute_offset: cursor,
+                            value_offset: cursor + offset,
+                            flags: attr_flags,
+                        });
+                    } else {
+                        candidate_viable = false;
+                    }
                 }
             }
             1 => {
@@ -197,30 +250,42 @@ pub fn parse_record(raw: &[u8]) -> Result<Record> {
     if !ended {
         return Err("missing attribute terminator");
     }
-    Ok(record)
+    if candidate_only && (!candidate_viable || data.len() != 1 || unnamed_data_attributes != 1) {
+        return Ok(None);
+    }
+    Ok(Some(Record {
+        sequence,
+        flags,
+        base,
+        names,
+        data,
+        unnamed_data_attributes,
+        fixups,
+    }))
 }
 
 fn selected_name(record: &Record) -> Result<&FileName> {
-    let long: Vec<_> = record
-        .names
-        .iter()
-        .filter(|n| matches!(n.namespace, 1 | 3))
-        .collect();
-    if long.is_empty() {
-        if record.names.len() == 1 && record.names[0].namespace == 0 {
-            return Ok(&record.names[0]);
+    let mut first: Option<&FileName> = None;
+    for n in record.names.iter().filter(|n| matches!(n.namespace, 1 | 3)) {
+        match first {
+            None => first = Some(n),
+            Some(f) => {
+                if n.name != f.name
+                    || n.parent != f.parent
+                    || n.parent_sequence != f.parent_sequence
+                {
+                    return Err("ambiguous hardlink parent");
+                }
+            }
         }
-        return Err("missing unambiguous filename");
     }
-    let first = long[0];
-    if long.iter().any(|n| {
-        n.name != first.name
-            || n.parent != first.parent
-            || n.parent_sequence != first.parent_sequence
-    }) {
-        return Err("ambiguous hardlink parent");
+    if let Some(f) = first {
+        return Ok(f);
     }
-    Ok(first)
+    if record.names.len() == 1 && record.names[0].namespace == 0 {
+        return Ok(&record.names[0]);
+    }
+    Err("missing unambiguous filename")
 }
 
 fn guid(value: &str) -> bool {
@@ -237,25 +302,32 @@ fn masterkey_header(bytes: &[u8], name: &str) -> bool {
     if bytes.len() < 124 || !guid(name) || !matches!(u32le(bytes, 0), Ok(1 | 2)) {
         return false;
     }
-    let units: Vec<u16> = bytes[12..84]
+    bytes[12..84]
         .chunks_exact(2)
-        .map(|p| u16::from_le_bytes([p[0], p[1]]))
-        .collect();
-    String::from_utf16(&units).is_ok_and(|header| header.eq_ignore_ascii_case(name))
+        .zip(name.bytes())
+        .all(|(p, expected)| p[1] == 0 && p[0].eq_ignore_ascii_case(&expected))
 }
 fn protect_path(path: &str) -> bool {
-    let parts: Vec<_> = path.split('/').collect();
-    let lower: Vec<_> = parts.iter().map(|p| p.to_ascii_lowercase()).collect();
-    if parts.len() < 4 {
-        return false;
+    let mut part_count = 0usize;
+    let mut prev_microsoft = false;
+    let mut has_microsoft_protect = false;
+    let mut has_sid_before_last = false;
+    let mut prev_was_sid = false;
+    for part in path.split('/') {
+        part_count += 1;
+        if prev_was_sid {
+            has_sid_before_last = true;
+        }
+        if prev_microsoft && part.eq_ignore_ascii_case("protect") {
+            has_microsoft_protect = true;
+        }
+        prev_microsoft = part.eq_ignore_ascii_case("microsoft");
+        prev_was_sid = part.starts_with("S-1-5-")
+            && part
+                .bytes()
+                .all(|b| b.is_ascii_digit() || b == b'-' || b == b'S');
     }
-    // No host identity, password, or scope inference from a GUID alone.
-    lower.windows(2).any(|w| w == ["microsoft", "protect"])
-        && parts[..parts.len() - 1].iter().any(|p| {
-            p.starts_with("S-1-5-")
-                && p.bytes()
-                    .all(|b| b.is_ascii_digit() || b == b'-' || b == b'S')
-        })
+    part_count >= 4 && has_microsoft_protect && has_sid_before_last
 }
 
 #[derive(Debug)]
@@ -312,7 +384,7 @@ fn parent_path(
             .map_err(|_| "parent seek failed")?;
         file.read_exact(&mut raw)
             .map_err(|_| "parent read failed")?;
-        let record = parse_record(&raw)?;
+        let record = parse_record_in_place(&mut raw, false)?.ok_or("invalid FILE record")?;
         if expected.is_some_and(|seq| seq != record.sequence)
             || record.base != 0
             || record.flags & 1 == 0
@@ -413,8 +485,9 @@ pub fn recover_path(path: &Path, limit: u64, cancelled: &AtomicBool) -> Result<S
             if raw[..4] != *b"FILE" {
                 continue;
             }
-            let record = match parse_record(&raw) {
-                Ok(r) => r,
+            let record = match parse_record_in_place(&mut raw, true) {
+                Ok(Some(r)) => r,
+                Ok(None) => continue,
                 Err(_) => {
                     result.invalid_file_records += 1;
                     continue;

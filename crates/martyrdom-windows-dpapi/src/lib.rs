@@ -444,21 +444,53 @@ fn ms_derive_key(
 ) -> Zeroizing<Vec<u8>> {
     let mut output = Zeroizing::new(Vec::with_capacity(output_bytes));
     let mut counter = 1_u32;
-    while output.len() < output_bytes {
-        let mut initial = Vec::with_capacity(salt.len() + 4);
-        initial.extend_from_slice(salt);
-        initial.extend_from_slice(&counter.to_be_bytes());
-        counter += 1;
-        // DPAPI master keys use Microsoft's cumulative-XOR derivation, not
-        // standard PBKDF2's U-chain: each next PRF consumes the running XOR.
-        let mut derived = hash.hmac(passphrase, &initial);
-        for _ in 1..rounds {
-            let actual = hash.hmac(passphrase, &derived);
-            for (left, right) in derived.iter_mut().zip(actual.iter()) {
-                *left ^= *right;
+    match hash {
+        DpapiHash::Sha1 => {
+            let base_mac = <Hmac<Sha1> as Mac>::new_from_slice(passphrase)
+                .expect("HMAC accepts any key length");
+            while output.len() < output_bytes {
+                let mut mac = base_mac.clone();
+                mac.update(salt);
+                mac.update(&counter.to_be_bytes());
+                counter += 1;
+                // DPAPI master keys use Microsoft's cumulative-XOR derivation, not
+                // standard PBKDF2's U-chain: each next PRF consumes the running XOR.
+                let mut derived = Zeroizing::new(<[u8; 20]>::from(mac.finalize().into_bytes()));
+                let mut actual = Zeroizing::new([0_u8; 20]);
+                for _ in 1..rounds {
+                    let mut mac = base_mac.clone();
+                    mac.update(derived.as_ref());
+                    *actual = mac.finalize().into_bytes().into();
+                    for (left, right) in derived.iter_mut().zip(actual.iter()) {
+                        *left ^= *right;
+                    }
+                }
+                output.extend_from_slice(derived.as_ref());
             }
         }
-        output.extend_from_slice(&derived);
+        DpapiHash::Sha512 => {
+            let base_mac = <Hmac<Sha512> as Mac>::new_from_slice(passphrase)
+                .expect("HMAC accepts any key length");
+            while output.len() < output_bytes {
+                let mut mac = base_mac.clone();
+                mac.update(salt);
+                mac.update(&counter.to_be_bytes());
+                counter += 1;
+                // DPAPI master keys use Microsoft's cumulative-XOR derivation, not
+                // standard PBKDF2's U-chain: each next PRF consumes the running XOR.
+                let mut derived = Zeroizing::new(<[u8; 64]>::from(mac.finalize().into_bytes()));
+                let mut actual = Zeroizing::new([0_u8; 64]);
+                for _ in 1..rounds {
+                    let mut mac = base_mac.clone();
+                    mac.update(derived.as_ref());
+                    *actual = mac.finalize().into_bytes().into();
+                    for (left, right) in derived.iter_mut().zip(actual.iter()) {
+                        *left ^= *right;
+                    }
+                }
+                output.extend_from_slice(derived.as_ref());
+            }
+        }
     }
     output.truncate(output_bytes);
     output

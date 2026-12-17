@@ -218,60 +218,71 @@ fn candidate(locator: &str) -> Option<Detection> {
     if locator.len() > 16 * 1024 {
         return None;
     }
-    let normalized = locator.replace('\\', "/").to_ascii_lowercase();
-    let name = normalized.rsplit('/').next().unwrap_or_default();
+    let name = locator.rsplit(['/', '\\']).next().unwrap_or_default();
     let extension = name
         .rsplit_once('.')
         .map(|(_, ext)| ext)
         .unwrap_or_default();
-    let (family, format, basis) = match extension {
-        "kdbx" => (
+    let (family, format, basis) = if extension.eq_ignore_ascii_case("kdbx") {
+        (
             Family::Keepass,
             StoreFormat::Kdbx,
             CandidateBasis::Extension,
-        ),
-        "kdb" => (Family::Keepass, StoreFormat::Kdb, CandidateBasis::Extension),
-        "psafe3" => (
+        )
+    } else if extension.eq_ignore_ascii_case("kdb") {
+        (Family::Keepass, StoreFormat::Kdb, CandidateBasis::Extension)
+    } else if extension.eq_ignore_ascii_case("psafe3") {
+        (
             Family::PasswordSafe,
             StoreFormat::Pws3,
             CandidateBasis::Extension,
-        ),
-        "opvault" => (
+        )
+    } else if extension.eq_ignore_ascii_case("opvault") {
+        (
             Family::Onepassword,
             StoreFormat::Opvault,
             CandidateBasis::Extension,
-        ),
-        "1password" => (
+        )
+    } else if extension.eq_ignore_ascii_case("1password") {
+        (
             Family::Onepassword,
             StoreFormat::Onepassword,
             CandidateBasis::Extension,
-        ),
-        "1pux" => (
+        )
+    } else if extension.eq_ignore_ascii_case("1pux") {
+        (
             Family::Onepassword,
             StoreFormat::Onepux,
             CandidateBasis::Extension,
-        ),
-        "agilekeychain" => (
+        )
+    } else if extension.eq_ignore_ascii_case("agilekeychain") {
+        (
             Family::Onepassword,
             StoreFormat::Agilekeychain,
             CandidateBasis::Extension,
-        ),
-        _ if normalized.contains(".opvault/")
-            && (matches!(name, "profile.js" | "folders.js")
-                || (name.starts_with("band_") && name.ends_with(".js"))) =>
-        {
-            (
-                Family::Onepassword,
-                StoreFormat::Opvault,
-                CandidateBasis::ContainerPath,
-            )
-        }
-        _ if normalized.contains(".agilekeychain/") && name == "contents.js" => (
+        )
+    } else if (name.eq_ignore_ascii_case("profile.js")
+        || name.eq_ignore_ascii_case("folders.js")
+        || (name.len() >= 8
+            && name.as_bytes()[..5].eq_ignore_ascii_case(b"band_")
+            && name.as_bytes()[name.len() - 3..].eq_ignore_ascii_case(b".js")))
+        && contains_container_segment(locator, ".opvault")
+    {
+        (
+            Family::Onepassword,
+            StoreFormat::Opvault,
+            CandidateBasis::ContainerPath,
+        )
+    } else if name.eq_ignore_ascii_case("contents.js")
+        && contains_container_segment(locator, ".agilekeychain")
+    {
+        (
             Family::Onepassword,
             StoreFormat::Agilekeychain,
             CandidateBasis::ContainerPath,
-        ),
-        _ => return None,
+        )
+    } else {
+        return None;
     };
     Some(Detection {
         family,
@@ -283,5 +294,17 @@ fn candidate(locator: &str) -> Option<Detection> {
         header_reason: HeaderReason::SignatureAbsent,
         candidate_basis: Some(basis),
         encryption: EncryptionAssessment::Unknown,
+    })
+}
+
+fn contains_container_segment(locator: &str, suffix: &str) -> bool {
+    let bytes = locator.as_bytes();
+    let suffix_bytes = suffix.as_bytes();
+    if bytes.len() <= suffix_bytes.len() {
+        return false;
+    }
+    bytes.windows(suffix_bytes.len() + 1).any(|window| {
+        matches!(window[suffix_bytes.len()], b'/' | b'\\')
+            && window[..suffix_bytes.len()].eq_ignore_ascii_case(suffix_bytes)
     })
 }

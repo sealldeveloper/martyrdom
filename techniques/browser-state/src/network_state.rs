@@ -1,4 +1,8 @@
-use std::sync::{Arc, atomic::AtomicBool};
+use std::{
+    fs::File,
+    io::BufReader,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 use serde_json::{Map, Value};
 
@@ -18,8 +22,8 @@ pub(crate) fn parse_network_state(
     sink: &mut dyn ArtifactSink,
 ) -> Result<ParseStats, PluginError> {
     check_cancelled(cancelled)?;
-    let bytes = std::fs::read(&input.staged_path)?;
-    let root: Value = serde_json::from_slice(&bytes)?;
+    let reader = BufReader::with_capacity(64 * 1024, File::open(&input.staged_path)?);
+    let root: Value = serde_json::from_reader(reader)?;
     let mut stats = ParseStats::default();
     let Some(properties) = root.pointer("/net/http_server_properties") else {
         return Ok(stats);
@@ -28,6 +32,7 @@ pub(crate) fn parse_network_state(
     let Some(servers) = properties.get("servers") else {
         return Ok(stats);
     };
+    let base_context = browser_context(input);
 
     match servers {
         Value::Array(entries) => {
@@ -38,6 +43,7 @@ pub(crate) fn parse_network_state(
                 };
                 emit_server(
                     input,
+                    &base_context,
                     server,
                     entry,
                     version,
@@ -56,6 +62,7 @@ pub(crate) fn parse_network_state(
                 }
                 emit_server(
                     input,
+                    &base_context,
                     server,
                     entry,
                     version,
@@ -84,6 +91,7 @@ pub(crate) fn parse_network_state(
 #[allow(clippy::too_many_arguments)]
 fn emit_server(
     input: &InputMessage,
+    base_context: &Map<String, Value>,
     raw_server: &str,
     entry: &Value,
     version: Option<i64>,
@@ -93,7 +101,7 @@ fn emit_server(
     sink: &mut dyn ArtifactSink,
 ) -> Result<(), PluginError> {
     let server = sanitize_origin(raw_server);
-    let mut attributes = browser_context(input);
+    let mut attributes = base_context.clone();
     attributes.insert(
         "name".into(),
         Value::String(format!("Network state: {server}")),

@@ -1,8 +1,15 @@
 use std::{
     collections::BTreeSet,
+    fmt,
+    fs::File,
+    io::BufReader,
     sync::{Arc, atomic::AtomicBool},
 };
 
+use serde::{
+    Deserialize, Deserializer,
+    de::{IgnoredAny, MapAccess, SeqAccess, Visitor},
+};
 use serde_json::{Map, Value};
 
 use crate::{
@@ -61,6 +68,180 @@ const SITE_SETTING_TYPES: &[&str] = &[
     "sound",
 ];
 
+#[derive(Default)]
+struct PreferencesSections {
+    exceptions: Option<Map<String, Value>>,
+    default_values: Option<Map<String, Value>>,
+    default_settings: Option<Map<String, Value>>,
+    protocol_handlers: Option<Vec<Value>>,
+}
+
+struct ProfileSubtree {
+    exceptions: Option<Map<String, Value>>,
+    default_values: Option<Map<String, Value>>,
+    default_settings: Option<Map<String, Value>>,
+}
+
+impl<'de> Deserialize<'de> for ProfileSubtree {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = ProfileSubtree;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("Chromium profile object")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut out = ProfileSubtree {
+                    exceptions: None,
+                    default_values: None,
+                    default_settings: None,
+                };
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "content_settings" => {
+                            let value: Value = map.next_value()?;
+                            if let Some(obj) = value
+                                .get("exceptions")
+                                .and_then(Value::as_object)
+                                .cloned()
+                            {
+                                out.exceptions = Some(obj);
+                            }
+                        }
+                        "default_content_setting_values" => {
+                            if let Value::Object(obj) = map.next_value::<Value>()? {
+                                out.default_values = Some(obj);
+                            }
+                        }
+                        "default_content_settings" => {
+                            if let Value::Object(obj) = map.next_value::<Value>()? {
+                                out.default_settings = Some(obj);
+                            }
+                        }
+                        _ => {
+                            let _: IgnoredAny = map.next_value()?;
+                        }
+                    }
+                }
+                Ok(out)
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(ProfileSubtree {
+                    exceptions: None,
+                    default_values: None,
+                    default_settings: None,
+                })
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(ProfileSubtree {
+                    exceptions: None,
+                    default_values: None,
+                    default_settings: None,
+                })
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(ProfileSubtree {
+                    exceptions: None,
+                    default_values: None,
+                    default_settings: None,
+                })
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(ProfileSubtree {
+                    exceptions: None,
+                    default_values: None,
+                    default_settings: None,
+                })
+            }
+            fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(ProfileSubtree {
+                    exceptions: None,
+                    default_values: None,
+                    default_settings: None,
+                })
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(ProfileSubtree {
+                    exceptions: None,
+                    default_values: None,
+                    default_settings: None,
+                })
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(ProfileSubtree {
+                    exceptions: None,
+                    default_values: None,
+                    default_settings: None,
+                })
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
+impl<'de> Deserialize<'de> for PreferencesSections {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct V;
+        impl<'de> Visitor<'de> for V {
+            type Value = PreferencesSections;
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("Chromium Preferences JSON")
+            }
+            fn visit_map<A: MapAccess<'de>>(self, mut map: A) -> Result<Self::Value, A::Error> {
+                let mut out = PreferencesSections::default();
+                while let Some(key) = map.next_key::<String>()? {
+                    match key.as_str() {
+                        "profile" => {
+                            let profile: ProfileSubtree = map.next_value()?;
+                            out.exceptions = profile.exceptions;
+                            out.default_values = profile.default_values;
+                            out.default_settings = profile.default_settings;
+                        }
+                        "custom_handlers" => {
+                            let value: Value = map.next_value()?;
+                            if let Some(arr) = value
+                                .get("registered_protocol_handlers")
+                                .and_then(Value::as_array)
+                                .cloned()
+                            {
+                                out.protocol_handlers = Some(arr);
+                            }
+                        }
+                        _ => {
+                            let _: IgnoredAny = map.next_value()?;
+                        }
+                    }
+                }
+                Ok(out)
+            }
+            fn visit_bool<E>(self, _: bool) -> Result<Self::Value, E> {
+                Ok(PreferencesSections::default())
+            }
+            fn visit_i64<E>(self, _: i64) -> Result<Self::Value, E> {
+                Ok(PreferencesSections::default())
+            }
+            fn visit_u64<E>(self, _: u64) -> Result<Self::Value, E> {
+                Ok(PreferencesSections::default())
+            }
+            fn visit_f64<E>(self, _: f64) -> Result<Self::Value, E> {
+                Ok(PreferencesSections::default())
+            }
+            fn visit_str<E>(self, _: &str) -> Result<Self::Value, E> {
+                Ok(PreferencesSections::default())
+            }
+            fn visit_unit<E>(self) -> Result<Self::Value, E> {
+                Ok(PreferencesSections::default())
+            }
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(PreferencesSections::default())
+            }
+        }
+        deserializer.deserialize_any(V)
+    }
+}
+
 pub(crate) fn parse_preferences(
     input: &InputMessage,
     source_kind: &str,
@@ -69,40 +250,49 @@ pub(crate) fn parse_preferences(
     sink: &mut dyn ArtifactSink,
 ) -> Result<ParseStats, PluginError> {
     check_cancelled(cancelled)?;
-    let bytes = std::fs::read(&input.staged_path)?;
-    let root: Value = serde_json::from_slice(&bytes)?;
+    let reader = BufReader::with_capacity(64 * 1024, File::open(&input.staged_path)?);
+    let sections: PreferencesSections = serde_json::from_reader(reader)?;
+    let base_context = browser_context(input);
     let mut stats = ParseStats::default();
     let mut ignored_types = BTreeSet::new();
 
-    parse_exceptions(
-        input,
-        source_kind,
-        &root,
-        config,
-        cancelled,
-        sink,
-        &mut stats,
-        &mut ignored_types,
-    )?;
+    if let Some(types) = sections.exceptions.as_ref() {
+        parse_exceptions(
+            input,
+            &base_context,
+            source_kind,
+            types,
+            config,
+            cancelled,
+            sink,
+            &mut stats,
+            &mut ignored_types,
+        )?;
+    }
     parse_defaults(
         input,
+        &base_context,
         source_kind,
-        &root,
+        sections.default_values.as_ref(),
+        sections.default_settings.as_ref(),
         config,
         cancelled,
         sink,
         &mut stats,
         &mut ignored_types,
     )?;
-    parse_protocol_handlers(
-        input,
-        source_kind,
-        &root,
-        config,
-        cancelled,
-        sink,
-        &mut stats,
-    )?;
+    if let Some(handlers) = sections.protocol_handlers.as_deref() {
+        parse_protocol_handlers(
+            input,
+            &base_context,
+            source_kind,
+            handlers,
+            config,
+            cancelled,
+            sink,
+            &mut stats,
+        )?;
+    }
 
     if !ignored_types.is_empty() {
         emit_warning(
@@ -122,21 +312,15 @@ pub(crate) fn parse_preferences(
 #[allow(clippy::too_many_arguments)]
 fn parse_exceptions(
     input: &InputMessage,
+    base_context: &Map<String, Value>,
     source_kind: &str,
-    root: &Value,
+    types: &Map<String, Value>,
     config: ParseConfig,
     cancelled: &AtomicBool,
     sink: &mut dyn ArtifactSink,
     stats: &mut ParseStats,
     ignored_types: &mut BTreeSet<String>,
 ) -> Result<(), PluginError> {
-    let Some(types) = root
-        .pointer("/profile/content_settings/exceptions")
-        .and_then(Value::as_object)
-    else {
-        return Ok(());
-    };
-
     for (content_type, entries) in types {
         check_cancelled(cancelled)?;
         let Some(artifact_type) = artifact_type_for(content_type) else {
@@ -157,12 +341,13 @@ fn parse_exceptions(
                 escape_pointer(content_type),
                 escape_pointer(pattern_pair)
             );
-            let mut attributes = browser_context(input);
+            let label = setting_label(&setting);
+            let mut attributes = base_context.clone();
             attributes.insert(
                 "name".into(),
                 Value::String(format!("{content_type}: {primary_pattern}")),
             );
-            attributes.insert("value".into(), Value::String(setting_label(&setting)));
+            attributes.insert("value".into(), Value::String(label.clone()));
             attributes.insert("record_kind".into(), Value::String("exception".into()));
             attributes.insert("content_type".into(), Value::String(content_type.clone()));
             attributes.insert(
@@ -175,11 +360,8 @@ fn parse_exceptions(
                     Value::String(secondary_pattern.to_owned()),
                 );
             }
-            attributes.insert("setting".into(), setting.clone());
-            attributes.insert(
-                "setting_label".into(),
-                Value::String(setting_label(&setting)),
-            );
+            attributes.insert("setting".into(), setting);
+            attributes.insert("setting_label".into(), Value::String(label));
             if let Some(domain) = pattern_domain(primary_pattern) {
                 attributes.insert("domain".into(), Value::String(domain));
             }
@@ -219,19 +401,21 @@ fn parse_exceptions(
 #[allow(clippy::too_many_arguments)]
 fn parse_defaults(
     input: &InputMessage,
+    base_context: &Map<String, Value>,
     source_kind: &str,
-    root: &Value,
+    default_values: Option<&Map<String, Value>>,
+    default_settings: Option<&Map<String, Value>>,
     config: ParseConfig,
     cancelled: &AtomicBool,
     sink: &mut dyn ArtifactSink,
     stats: &mut ParseStats,
     ignored_types: &mut BTreeSet<String>,
 ) -> Result<(), PluginError> {
-    for base_pointer in [
-        "/profile/default_content_setting_values",
-        "/profile/default_content_settings",
+    for (base_pointer, defaults) in [
+        ("/profile/default_content_setting_values", default_values),
+        ("/profile/default_content_settings", default_settings),
     ] {
-        let Some(defaults) = root.pointer(base_pointer).and_then(Value::as_object) else {
+        let Some(defaults) = defaults else {
             continue;
         };
         for (content_type, setting) in defaults {
@@ -244,19 +428,17 @@ fn parse_defaults(
                 continue;
             }
             let pointer = format!("{base_pointer}/{}", escape_pointer(content_type));
-            let mut attributes = browser_context(input);
+            let label = setting_label(setting);
+            let mut attributes = base_context.clone();
             attributes.insert(
                 "name".into(),
                 Value::String(format!("Default {content_type}")),
             );
-            attributes.insert("value".into(), Value::String(setting_label(setting)));
+            attributes.insert("value".into(), Value::String(label.clone()));
             attributes.insert("record_kind".into(), Value::String("default".into()));
             attributes.insert("content_type".into(), Value::String(content_type.clone()));
             attributes.insert("setting".into(), setting.clone());
-            attributes.insert(
-                "setting_label".into(),
-                Value::String(setting_label(setting)),
-            );
+            attributes.insert("setting_label".into(), Value::String(label));
             emit_artifact(
                 Artifact {
                     artifact_type: artifact_type.into(),
@@ -279,19 +461,14 @@ fn parse_defaults(
 #[allow(clippy::too_many_arguments)]
 fn parse_protocol_handlers(
     input: &InputMessage,
+    base_context: &Map<String, Value>,
     source_kind: &str,
-    root: &Value,
+    handlers: &[Value],
     config: ParseConfig,
     cancelled: &AtomicBool,
     sink: &mut dyn ArtifactSink,
     stats: &mut ParseStats,
 ) -> Result<(), PluginError> {
-    let Some(handlers) = root
-        .pointer("/custom_handlers/registered_protocol_handlers")
-        .and_then(Value::as_array)
-    else {
-        return Ok(());
-    };
     for (index, handler) in handlers.iter().enumerate() {
         check_cancelled(cancelled)?;
         let Some(protocol) = handler.get("protocol").and_then(Value::as_str) else {
@@ -300,7 +477,7 @@ fn parse_protocol_handlers(
         let Some(url) = handler.get("url").and_then(Value::as_str) else {
             continue;
         };
-        let mut attributes = browser_context(input);
+        let mut attributes = base_context.clone();
         attributes.insert(
             "name".into(),
             Value::String(format!("Protocol handler: {protocol}")),

@@ -554,18 +554,52 @@ impl Context<'_> {
     fn catalog(&mut self) -> Result<()> {
         // Isolate SQLite from implicit sidecars next to the staged file. Never
         // execute views, generated columns or identifiers supplied by evidence.
-        let dir = tempfile::tempdir()?;
-        let path = dir.path().join("catalog.db");
         let limit = self.config.max_input_bytes.min(1 << 30);
-        let n = std::io::copy(
-            &mut File::open(&self.input.staged_path)?.take(limit + 1),
-            &mut File::create(&path)?,
-        )?;
-        if n > limit {
-            return Err(PluginError::InputTooLarge { actual: n, limit });
+        let metadata = std::fs::symlink_metadata(&self.input.staged_path)?;
+        if metadata.len() > limit {
+            return Err(PluginError::InputTooLarge {
+                actual: metadata.len(),
+                limit,
+            });
         }
         check_cancelled(self.cancelled)?;
-        let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+        let (_dir, db) = if !metadata.file_type().is_symlink() && metadata.is_file() {
+            if let Some(uri) = crate::sqlite_parser::sqlite_immutable_uri(&self.input.staged_path) {
+                let db = Connection::open_with_flags(
+                    &uri,
+                    OpenFlags::SQLITE_OPEN_READ_ONLY
+                        | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                        | OpenFlags::SQLITE_OPEN_URI,
+                )?;
+                (None, db)
+            } else {
+                let dir = tempfile::tempdir()?;
+                let path = dir.path().join("catalog.db");
+                let n = std::io::copy(
+                    &mut File::open(&self.input.staged_path)?.take(limit + 1),
+                    &mut File::create(&path)?,
+                )?;
+                if n > limit {
+                    return Err(PluginError::InputTooLarge { actual: n, limit });
+                }
+                check_cancelled(self.cancelled)?;
+                let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+                (Some(dir), db)
+            }
+        } else {
+            let dir = tempfile::tempdir()?;
+            let path = dir.path().join("catalog.db");
+            let n = std::io::copy(
+                &mut File::open(&self.input.staged_path)?.take(limit + 1),
+                &mut File::create(&path)?,
+            )?;
+            if n > limit {
+                return Err(PluginError::InputTooLarge { actual: n, limit });
+            }
+            check_cancelled(self.cancelled)?;
+            let db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
+            (Some(dir), db)
+        };
         db.execute_batch(
             "PRAGMA trusted_schema=OFF; PRAGMA query_only=ON; PRAGMA temp_store=MEMORY;",
         )?;

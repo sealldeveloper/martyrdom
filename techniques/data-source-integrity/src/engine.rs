@@ -1,7 +1,7 @@
 use std::{
     collections::BTreeMap,
     fs::File,
-    io::{BufReader, Read, Seek, SeekFrom},
+    io::{Read, Seek, SeekFrom},
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -246,7 +246,6 @@ fn hash_segments(
         if offset > 0 {
             file.seek(SeekFrom::Start(offset))?;
         }
-        let mut reader = BufReader::with_capacity(config.read_buffer_bytes, file);
         let mut segment_offset = offset;
         loop {
             if cancelled.load(Ordering::Relaxed) {
@@ -263,7 +262,7 @@ fn hash_segments(
                 )?;
                 return Err(PluginError::Cancelled);
             }
-            let read = reader.read(&mut buffer)?;
+            let read = file.read(&mut buffer)?;
             if read == 0 {
                 break;
             }
@@ -358,7 +357,12 @@ fn ensure_checkpoint_is_not_evidence(
     checkpoint: &std::path::Path,
     segments: &SegmentSet,
 ) -> Result<(), PluginError> {
-    let checkpoint_absolute = if checkpoint.exists() {
+    let checkpoint_metadata = match std::fs::metadata(checkpoint) {
+        Ok(metadata) => Some(metadata),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => None,
+        Err(error) => return Err(error.into()),
+    };
+    let checkpoint_absolute = if checkpoint_metadata.is_some() {
         std::fs::canonicalize(checkpoint)?
     } else {
         let parent = checkpoint
@@ -368,6 +372,11 @@ fn ensure_checkpoint_is_not_evidence(
             PluginError::InvalidConfiguration("checkpointPath must identify a file".into())
         })?)
     };
+    #[cfg(unix)]
+    let checkpoint_identity = checkpoint_metadata.as_ref().map(|metadata| {
+        use std::os::unix::fs::MetadataExt;
+        (metadata.dev(), metadata.ino())
+    });
     for segment in &segments.segments {
         if std::fs::canonicalize(&segment.path)? == checkpoint_absolute {
             return Err(PluginError::InvalidConfiguration(
@@ -375,13 +384,8 @@ fn ensure_checkpoint_is_not_evidence(
             ));
         }
         #[cfg(unix)]
-        if checkpoint.exists() {
-            use std::os::unix::fs::MetadataExt;
-            let checkpoint_metadata = std::fs::metadata(checkpoint)?;
-            let segment_metadata = std::fs::metadata(&segment.path)?;
-            if checkpoint_metadata.dev() == segment_metadata.dev()
-                && checkpoint_metadata.ino() == segment_metadata.ino()
-            {
+        if let Some((checkpoint_dev, checkpoint_ino)) = checkpoint_identity {
+            if segment.device == Some(checkpoint_dev) && segment.inode == Some(checkpoint_ino) {
                 return Err(PluginError::InvalidConfiguration(
                     "checkpointPath must not be a hard link to evidence".into(),
                 ));

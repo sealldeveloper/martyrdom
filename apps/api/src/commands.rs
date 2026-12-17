@@ -62,39 +62,35 @@ pub(crate) fn artifact_facets_command(
     }
     let observed = state.analytics.artifact_type_counts(case_id, source_id)?;
     let watermark = state.analytics.watermark();
-    let mut declarations =
-        BTreeMap::<String, (BTreeSet<String>, BTreeSet<String>, Vec<String>)>::new();
-    for declaration in state.techniques.artifact_output_declarations() {
-        let entry = declarations
-            .entry(declaration.artifact_type)
-            .or_insert_with(|| (BTreeSet::new(), BTreeSet::new(), Vec::new()));
-        entry.0.insert(declaration.technique_id);
-        entry.1.insert(declaration.platform);
-        if !declaration.technique_description.trim().is_empty() {
-            entry.2.push(declaration.technique_description);
+    let base = state
+        .artifact_declaration_facets
+        .get_or_init(|| build_base_artifact_declarations(&state.techniques));
+    let mut extras = BTreeSet::<&str>::new();
+    for row in &observed {
+        if base
+            .binary_search_by(|facet| facet.artifact_type.as_str().cmp(row.artifact_type.as_str()))
+            .is_err()
+        {
+            extras.insert(row.artifact_type.as_str());
         }
     }
-    for row in &observed {
-        declarations
-            .entry(row.artifact_type.clone())
-            .or_insert_with(|| (BTreeSet::new(), BTreeSet::new(), Vec::new()));
-    }
-    let declared = declarations
-        .into_iter()
-        .map(
-            |(artifact_type, (technique_ids, platforms, mut descriptions))| {
-                descriptions.sort();
-                descriptions.dedup();
-                ArtifactDeclarationFacet {
-                    label: Some(artifact_type_label(&artifact_type)),
-                    description: (!descriptions.is_empty()).then(|| descriptions.join(" ")),
-                    artifact_type,
-                    technique_ids: technique_ids.into_iter().collect(),
-                    platforms: platforms.into_iter().collect(),
-                }
-            },
-        )
-        .collect();
+    let declared = if extras.is_empty() {
+        base.clone()
+    } else {
+        let mut merged = Vec::with_capacity(base.len() + extras.len());
+        merged.extend(base.iter().cloned());
+        for artifact_type in extras {
+            merged.push(ArtifactDeclarationFacet {
+                label: Some(artifact_type_label(artifact_type)),
+                description: None,
+                artifact_type: artifact_type.to_owned(),
+                technique_ids: Vec::new(),
+                platforms: Vec::new(),
+            });
+        }
+        merged.sort_by(|left, right| left.artifact_type.cmp(&right.artifact_type));
+        merged
+    };
     let total = observed
         .iter()
         .fold(0_u64, |total, row| total.saturating_add(row.count));
@@ -111,6 +107,39 @@ pub(crate) fn artifact_facets_command(
             .collect(),
         total: total.to_string(),
     })
+}
+
+fn build_base_artifact_declarations(
+    techniques: &crate::plugins::TechniqueCatalog,
+) -> Vec<ArtifactDeclarationFacet> {
+    let mut declarations =
+        BTreeMap::<String, (BTreeSet<String>, BTreeSet<String>, Vec<String>)>::new();
+    for declaration in techniques.artifact_output_declarations() {
+        let entry = declarations
+            .entry(declaration.artifact_type)
+            .or_insert_with(|| (BTreeSet::new(), BTreeSet::new(), Vec::new()));
+        entry.0.insert(declaration.technique_id);
+        entry.1.insert(declaration.platform);
+        if !declaration.technique_description.trim().is_empty() {
+            entry.2.push(declaration.technique_description);
+        }
+    }
+    declarations
+        .into_iter()
+        .map(
+            |(artifact_type, (technique_ids, platforms, mut descriptions))| {
+                descriptions.sort();
+                descriptions.dedup();
+                ArtifactDeclarationFacet {
+                    label: Some(artifact_type_label(&artifact_type)),
+                    description: (!descriptions.is_empty()).then(|| descriptions.join(" ")),
+                    artifact_type,
+                    technique_ids: technique_ids.into_iter().collect(),
+                    platforms: platforms.into_iter().collect(),
+                }
+            },
+        )
+        .collect()
 }
 
 fn artifact_type_label(artifact_type: &str) -> String {

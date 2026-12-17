@@ -1,5 +1,3 @@
-#![cfg(unix)]
-
 use axum::{
     body::Body,
     http::{Method, Request, StatusCode},

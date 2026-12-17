@@ -104,11 +104,19 @@ pub fn supported_image_extensions() -> &'static str {
 pub fn decode_tsk_catalog_text(bytes: &[u8], kind: TskCatalogTextKind) -> String {
     match kind {
         TskCatalogTextKind::Component => decode_tsk_catalog_component(bytes),
-        TskCatalogTextKind::Path => bytes
-            .split(|byte| *byte == b'/')
-            .map(decode_tsk_catalog_component)
-            .collect::<Vec<_>>()
-            .join("/"),
+        TskCatalogTextKind::Path => {
+            if let Ok(value) = std::str::from_utf8(bytes)
+                && !value.chars().any(char::is_control)
+                && !value.contains("__tsk_raw_hex_")
+            {
+                return value.to_owned();
+            }
+            bytes
+                .split(|byte| *byte == b'/')
+                .map(decode_tsk_catalog_component)
+                .collect::<Vec<_>>()
+                .join("/")
+        }
     }
 }
 

@@ -256,22 +256,3 @@ pub fn input_basename(i: &InputMessage) -> String {
         .or_else(|| source_name(i).rsplit('/').next().map(str::to_owned))
         .unwrap_or_default()
 }
-pub fn provenance(
-    i: &InputMessage,
-    format: &str,
-    locator: impl Into<String>,
-    off: Option<u64>,
-    len: Option<u64>,
-) -> Provenance {
-    Provenance {
-        source: source_name(i),
-        source_object_id: i.object_id.clone(),
-        parser: PLUGIN_ID.into(),
-        parser_version: PLUGIN_VERSION.into(),
-        format: format.into(),
-        locator: locator.into(),
-        schema_version: "1".into(),
-        byte_offset: off,
-        byte_length: len,
-    }
-}

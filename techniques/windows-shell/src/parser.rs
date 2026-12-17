@@ -89,7 +89,7 @@ pub fn parse_input(
         .unwrap_or_default();
     let lower = basename.to_ascii_lowercase();
     if matches!(lower.as_str(), "ntuser.dat" | "usrclass.dat") {
-        return parse_shellbags(input, config, &cancelled, sink);
+        return parse_shellbags(input, metadata.len(), config, &cancelled, sink);
     }
 
     let data = std::fs::read(&input.staged_path)?;
@@ -104,12 +104,13 @@ pub fn parse_input(
         for warning in warnings {
             emit_warning("JUMP_LIST_PARTIAL", warning, &mut stats, sink)?;
         }
+        let profile = profile_context(input);
         for record in records {
             check_cancelled(&cancelled)?;
             for warning in &record.warnings {
                 emit_warning("JUMP_LIST_ENTRY_PARTIAL", warning, &mut stats, sink)?;
             }
-            let mut attributes = profile_context(input);
+            let mut attributes = profile.clone();
             attributes.extend(record.attributes);
             let mut prov = provenance(
                 input,
@@ -139,12 +140,13 @@ pub fn parse_input(
         for warning in warnings {
             emit_warning("JUMP_LIST_PARTIAL", warning, &mut stats, sink)?;
         }
+        let profile = profile_context(input);
         for record in records {
             check_cancelled(&cancelled)?;
             for warning in &record.warnings {
                 emit_warning("JUMP_LIST_ENTRY_PARTIAL", warning, &mut stats, sink)?;
             }
-            let mut attributes = profile_context(input);
+            let mut attributes = profile.clone();
             attributes.extend(record.attributes);
             let mut prov = provenance(
                 input,

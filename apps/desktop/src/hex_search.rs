@@ -197,6 +197,51 @@ pub struct SearchMatch {
     pub end: u64,
 }
 
+#[inline]
+fn word_has_byte(word: u64, splat: u64) -> u64 {
+    let xored = word ^ splat;
+    xored.wrapping_sub(0x0101_0101_0101_0101) & !xored & 0x8080_8080_8080_8080
+}
+
+#[inline]
+fn find_byte_swar(haystack: &[u8], needle: u8) -> Option<usize> {
+    let splat = u64::from_le_bytes([needle; 8]);
+    let mut offset = 0;
+    let mut blocks = haystack.chunks_exact(32);
+    for block in &mut blocks {
+        let m0 = word_has_byte(u64::from_le_bytes(block[0..8].try_into().unwrap()), splat);
+        let m1 = word_has_byte(u64::from_le_bytes(block[8..16].try_into().unwrap()), splat);
+        let m2 = word_has_byte(u64::from_le_bytes(block[16..24].try_into().unwrap()), splat);
+        let m3 = word_has_byte(u64::from_le_bytes(block[24..32].try_into().unwrap()), splat);
+        if (m0 | m1 | m2 | m3) != 0 {
+            if m0 != 0 {
+                return Some(offset + (m0.trailing_zeros() >> 3) as usize);
+            }
+            if m1 != 0 {
+                return Some(offset + 8 + (m1.trailing_zeros() >> 3) as usize);
+            }
+            if m2 != 0 {
+                return Some(offset + 16 + (m2.trailing_zeros() >> 3) as usize);
+            }
+            return Some(offset + 24 + (m3.trailing_zeros() >> 3) as usize);
+        }
+        offset += 32;
+    }
+    let mut chunks = blocks.remainder().chunks_exact(8);
+    for chunk in &mut chunks {
+        let m = word_has_byte(u64::from_le_bytes(chunk.try_into().unwrap()), splat);
+        if m != 0 {
+            return Some(offset + (m.trailing_zeros() >> 3) as usize);
+        }
+        offset += 8;
+    }
+    chunks
+        .remainder()
+        .iter()
+        .position(|&b| b == needle)
+        .map(|i| offset + i)
+}
+
 /// Incremental KMP matcher. Only its bounded pattern and prefix table are
 /// retained; byte windows themselves are never cached. An in-progress prefix
 /// carries across contiguous short reads and chunk boundaries.
@@ -307,19 +352,40 @@ impl ByteSearch {
             return Ok(None);
         }
         self.cursor = after;
-        for (index, &byte) in bytes.iter().enumerate() {
-            while self.matched != 0 && byte != self.pattern.bytes[self.matched] {
+        let pat = self.pattern.bytes.as_slice();
+        let pat_len = pat.len();
+        let first = pat[0];
+        let mut index = 0;
+        while index < bytes.len() {
+            if self.matched == 0 {
+                let Some(rel) = find_byte_swar(&bytes[index..], first) else {
+                    break;
+                };
+                index += rel;
+                if pat_len == 1 {
+                    let end = offset + index as u64;
+                    self.matched = 1;
+                    self.finished = true;
+                    return Ok(Some(SearchMatch { start: end, end }));
+                }
+                self.matched = 1;
+                index += 1;
+                continue;
+            }
+            let byte = bytes[index];
+            while self.matched != 0 && byte != pat[self.matched] {
                 self.matched = self.prefix[self.matched - 1];
             }
-            if byte == self.pattern.bytes[self.matched] {
+            if byte == pat[self.matched] {
                 self.matched += 1;
+                if self.matched == pat_len {
+                    let end = offset + index as u64;
+                    let start = end - pat_len as u64 + 1;
+                    self.finished = true;
+                    return Ok(Some(SearchMatch { start, end }));
+                }
             }
-            if self.matched == self.pattern.bytes.len() {
-                let end = offset + index as u64;
-                let start = end - self.pattern.bytes.len() as u64 + 1;
-                self.finished = true;
-                return Ok(Some(SearchMatch { start, end }));
-            }
+            index += 1;
         }
         Ok(None)
     }

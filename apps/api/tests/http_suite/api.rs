@@ -740,9 +740,10 @@ async fn file_hierarchy_routes_are_lazy_sorted_and_isolated() {
 
 #[cfg(unix)]
 fn chromium_fixture_script(script: impl AsRef<str>) -> String {
-    let manifest: Value = serde_json::from_str(include_str!(
-        "../../../techniques/browser-chromium/technique.json"
-    ))
+    let manifest: Value = serde_json::from_str(include_str!(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/../../techniques/browser-chromium/technique.json"
+    )))
     .unwrap();
     script.as_ref().replace(
         "__CHROMIUM_VERSION__",

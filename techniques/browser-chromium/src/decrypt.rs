@@ -142,7 +142,7 @@ pub struct PreparedDecryptor {
     platform: ResolvedPlatform,
     safe_storage_key: Option<Zeroizing<Vec<u8>>>,
     linux_v10_key: Option<Zeroizing<Vec<u8>>>,
-    master_key: Option<Zeroizing<Vec<u8>>>,
+    gcm_cipher: Option<Aes256Gcm>,
     dpapi_failure: Option<DecryptFailure>,
 }
 
@@ -223,6 +223,9 @@ impl PreparedDecryptor {
                     }
                 }
             });
+        let gcm_cipher = master_key
+            .as_deref()
+            .and_then(|key| Aes256Gcm::new_from_slice(key).ok());
         Self {
             // Yandex's documented profile layout does not establish compatibility
             // with Chrome's basic-store, keyring, or profile-key semantics. Retain
@@ -231,7 +234,7 @@ impl PreparedDecryptor {
             platform,
             safe_storage_key,
             linux_v10_key,
-            master_key,
+            gcm_cipher,
             dpapi_failure: dpapi_failure.or(linux_keyring_failure),
         }
     }
@@ -263,15 +266,13 @@ impl PreparedDecryptor {
     }
 
     fn decrypt_gcm(&self, encrypted: &[u8]) -> Result<DecryptedValue, DecryptFailure> {
-        let key = self
-            .master_key
-            .as_deref()
+        let cipher = self
+            .gcm_cipher
+            .as_ref()
             .ok_or_else(|| self.dpapi_failure.unwrap_or(DecryptFailure::SecretRequired))?;
         if encrypted.len() < 3 + 12 + 16 {
             return Err(DecryptFailure::InvalidCiphertext);
         }
-        let cipher =
-            Aes256Gcm::new_from_slice(key).map_err(|_| DecryptFailure::InvalidCiphertext)?;
         let plaintext = cipher
             .decrypt(Nonce::from_slice(&encrypted[3..15]), &encrypted[15..])
             .map_err(|_| DecryptFailure::AuthenticationFailed)?;

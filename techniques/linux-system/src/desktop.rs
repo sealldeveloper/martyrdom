@@ -60,10 +60,10 @@ pub fn parse(
     };
     out.check_cancelled()?;
     let limit = out.config.max_input_bytes.min(limit);
-    let mut data = Vec::new();
-    File::open(&input.staged_path)?
-        .take(limit + 1)
-        .read_to_end(&mut data)?;
+    let file = File::open(&input.staged_path)?;
+    let hint = file.metadata().map(|m| m.len().min(limit)).unwrap_or(0) as usize;
+    let mut data = Vec::with_capacity(hint);
+    file.take(limit + 1).read_to_end(&mut data)?;
     stats.bytes_read = data.len() as u64;
     if stats.bytes_read > limit {
         return Err(PluginError::InputTooLarge {

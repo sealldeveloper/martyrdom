@@ -1,7 +1,7 @@
 //! Physical scan of 4 KiB RCRD pages, preserving redo/undo provenance.
 use martyrdom_recovery::{Input, Result, run};
 use serde_json::{Value, json};
-use std::io::Read;
+use std::io::{BufReader, Read};
 fn w(b: &[u8], o: usize) -> usize {
     u16::from_le_bytes(b[o..o + 2].try_into().unwrap()) as usize
 }
@@ -104,15 +104,16 @@ fn page(i: &mut Input, b: &mut [u8], base: u64) -> Result {
 }
 fn main() -> Result {
     run(|i| {
-        let mut file = std::fs::File::open(&i.path)?;
+        let file = std::fs::File::open(&i.path)?;
         let len = file.metadata()?.len();
         if len > 512 << 20 {
             return Err("Log exceeds limit".into());
         }
+        let mut reader = BufReader::with_capacity(256 * 1024, file);
         let mut b = [0; 4096];
         for n in 0..len / 4096 {
             i.check()?;
-            file.read_exact(&mut b)?;
+            reader.read_exact(&mut b)?;
             page(i, &mut b, n * 4096)?
         }
         if len % 4096 != 0 {

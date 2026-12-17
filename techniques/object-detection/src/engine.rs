@@ -55,17 +55,15 @@ impl InputOutcome {
 pub struct DetectionEngine {
     config: ParseConfig,
     model: VerifiedModel,
+    model_sha256_lower: String,
+    allowed_labels: BTreeSet<String>,
     provider: Box<dyn DetectionProvider>,
 }
 
 impl DetectionEngine {
     pub fn new(config: ParseConfig, cancelled: Arc<AtomicBool>) -> Result<Self, PluginError> {
         let (model, provider) = build_runtime(&config, cancelled)?;
-        Ok(Self {
-            config,
-            model,
-            provider,
-        })
+        Ok(Self::from_parts(config, model, provider))
     }
 
     pub fn from_parts(
@@ -73,9 +71,13 @@ impl DetectionEngine {
         model: VerifiedModel,
         provider: Box<dyn DetectionProvider>,
     ) -> Self {
+        let model_sha256_lower = model.spec.sha256.to_ascii_lowercase();
+        let allowed_labels = model.spec.labels.iter().cloned().collect();
         Self {
             config,
             model,
+            model_sha256_lower,
+            allowed_labels,
             provider,
         }
     }
@@ -209,12 +211,11 @@ impl DetectionEngine {
                 self.config.max_detections_per_image
             )));
         }
-        let allowed_labels = self.model.spec.labels.iter().collect::<BTreeSet<_>>();
         let mut retained = Vec::new();
         for detection in detections {
-            validate_detection(detection, &allowed_labels)?;
+            validate_detection(detection, &self.allowed_labels)?;
             if detection.confidence >= self.config.minimum_confidence {
-                retained.push(detection.clone());
+                retained.push(detection);
             }
         }
         retained.sort_by(|left, right| {
@@ -224,9 +225,17 @@ impl DetectionEngine {
                 .then_with(|| left.label.cmp(&right.label))
                 .then_with(|| left.bounding_box.x.total_cmp(&right.bounding_box.x))
         });
+        let model_json = json!({
+            "id": self.model.spec.id,
+            "version": self.model.spec.version,
+            "sha256": self.model_sha256_lower,
+            "hash_verified": self.model.hash_verified,
+            "capabilities": self.model.spec.capabilities,
+        });
+        let provider_json = json!(provider);
         let artifacts = retained
-            .iter()
-            .map(|detection| self.artifact(image, detection, provider))
+            .into_iter()
+            .map(|detection| self.artifact(image, detection, provider, &model_json, &provider_json))
             .collect::<Vec<_>>();
         Ok(InputOutcome {
             input_id: image.input.input_id.clone(),
@@ -248,6 +257,8 @@ impl DetectionEngine {
         image: &crate::model::PreparedImage,
         detection: &Detection,
         provider: &ProviderMetadata,
+        model_json: &Value,
+        provider_json: &Value,
     ) -> Artifact {
         let mut attributes = Map::new();
         attributes.insert("source_path".into(), Value::String(image.source.clone()));
@@ -264,17 +275,8 @@ impl DetectionEngine {
         attributes.insert("original_height_px".into(), json!(image.original.height));
         attributes.insert("inference_width_px".into(), json!(image.inference.width));
         attributes.insert("inference_height_px".into(), json!(image.inference.height));
-        attributes.insert(
-            "model".into(),
-            json!({
-                "id": self.model.spec.id,
-                "version": self.model.spec.version,
-                "sha256": self.model.spec.sha256.to_ascii_lowercase(),
-                "hash_verified": self.model.hash_verified,
-                "capabilities": self.model.spec.capabilities,
-            }),
-        );
-        attributes.insert("provider".into(), json!(provider));
+        attributes.insert("model".into(), model_json.clone());
+        attributes.insert("provider".into(), provider_json.clone());
         if let Some(classifier_id) = &detection.classifier_id {
             attributes.insert("classifier_id".into(), Value::String(classifier_id.clone()));
         }
@@ -289,7 +291,7 @@ impl DetectionEngine {
                 parser_version: PLUGIN_VERSION.into(),
                 model_id: self.model.spec.id.clone(),
                 model_version: self.model.spec.version.clone(),
-                model_sha256: self.model.spec.sha256.to_ascii_lowercase(),
+                model_sha256: self.model_sha256_lower.clone(),
                 model_hash_verified: self.model.hash_verified,
                 provider_name: provider.name.clone(),
                 provider_version: provider.version.clone(),
@@ -312,7 +314,7 @@ impl DetectionEngine {
 
 fn validate_detection(
     detection: &Detection,
-    allowed_labels: &BTreeSet<&String>,
+    allowed_labels: &BTreeSet<String>,
 ) -> Result<(), PluginError> {
     if detection.label.trim() != detection.label
         || detection.label.is_empty()

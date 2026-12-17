@@ -398,14 +398,13 @@ impl RegistryBackupRun {
     }
     pub fn ingest(&mut self, input: InputMessage) -> Result<(), PluginError> {
         check_cancelled(&self.cancelled)?;
-        reject_symlink_or_non_file(&input.staged_path)?;
+        let size = reject_symlink_or_non_file(&input.staged_path)?;
         if !input.companions.is_empty() {
             return Err(PluginError::UnsupportedInput(
                 "registry backup inventory does not accept independently supplied companion files"
                     .into(),
             ));
         }
-        let size = std::fs::metadata(&input.staged_path)?.len();
         if size > self.config.max_input_bytes {
             return Err(PluginError::InputTooLarge {
                 actual: size,
@@ -443,20 +442,21 @@ impl RegistryBackupRun {
             if seen > self.config.max_records {
                 return Err(PluginError::RecordLimit(self.config.max_records));
             }
-            let path = clean_key_path(&key);
+            let raw_path = key.get_pretty_path();
+            let path = raw_path.trim_start_matches('\\');
             let lower = path.to_ascii_lowercase();
-            let values = key_values(&key);
             characterize_path(&lower, &mut role);
             if path_ends(&lower, "select") {
                 boot.current_control_set =
-                    value_u64(&values, "Current").and_then(|v| u32::try_from(v).ok());
+                    key_value_u64(&key, "Current").and_then(|v| u32::try_from(v).ok());
             }
-            if let Some(fragment) = lsa_fragment(&path, &lower, boot.current_control_set) {
+            if let Some(fragment) = lsa_fragment(path, &lower, boot.current_control_set) {
                 boot.fragment_class_sizes
                     .entry(fragment)
                     .or_insert(key.detail.class_name_size());
             }
             if let Some(rid) = sam_user_rid(&lower) {
+                let values = key_values(&key);
                 if let Some(record) = parse_account(&values, rid, self.config.max_text_bytes) {
                     accounts.push(record);
                 }
@@ -773,9 +773,10 @@ impl RegistryBackupRun {
         if total >= self.config.max_artifacts {
             return Err(PluginError::ArtifactLimit(self.config.max_artifacts));
         }
-        sink.artifact(id, a.clone())?;
+        let artifact_type = a.artifact_type.clone();
+        sink.artifact(id, a)?;
         let s = self.stats.entry(id.into()).or_default();
-        s.record(&a.artifact_type);
+        s.record(&artifact_type);
         if s.artifacts.is_multiple_of(self.config.progress_interval) {
             sink.progress(id, s.artifacts, None, "Emitting registry-backup inventory")?;
         }
@@ -783,7 +784,7 @@ impl RegistryBackupRun {
     }
 }
 
-fn reject_symlink_or_non_file(path: &Path) -> Result<(), PluginError> {
+fn reject_symlink_or_non_file(path: &Path) -> Result<u64, PluginError> {
     let m = std::fs::symlink_metadata(path)?;
     if m.file_type().is_symlink() {
         return Err(PluginError::UnsupportedInput(format!(
@@ -797,7 +798,7 @@ fn reject_symlink_or_non_file(path: &Path) -> Result<(), PluginError> {
             path.display()
         )));
     }
-    Ok(())
+    Ok(m.len())
 }
 fn read_header(path: &Path, size: u64) -> Result<HiveHeader, PluginError> {
     if size < 4096 {
@@ -880,15 +881,20 @@ fn characterize_path(lower: &str, r: &mut RoleEvidence) {
 }
 fn lsa_fragment(path: &str, lower: &str, current: Option<u32>) -> Option<String> {
     let leaf = path.rsplit('\\').next()?;
-    if !["jd", "skew1", "gbg", "data"].contains(&leaf.to_ascii_lowercase().as_str()) {
+    if !(leaf.eq_ignore_ascii_case("jd")
+        || leaf.eq_ignore_ascii_case("skew1")
+        || leaf.eq_ignore_ascii_case("gbg")
+        || leaf.eq_ignore_ascii_case("data"))
+    {
         return None;
     }
-    let marker = if let Some(c) = current {
-        format!(r"controlset{c:03}\control\lsa\")
+    let matched = if let Some(c) = current {
+        let marker = format!(r"controlset{c:03}\control\lsa\");
+        lower.contains(&marker)
     } else {
-        r"\control\lsa\".into()
+        lower.contains(r"\control\lsa\")
     };
-    lower.contains(&marker).then(|| leaf.to_owned())
+    matched.then(|| leaf.to_owned())
 }
 fn parse_account(
     values: &HashMap<String, (CellValue, usize)>,
@@ -949,13 +955,15 @@ fn v_field(v: &[u8], op: usize, lp: usize, max: usize) -> Option<String> {
     let start = 0xccusize.checked_add(off)?;
     let end = start.checked_add(len)?;
     let data = v.get(start..end)?;
-    Some(String::from_utf16_lossy(
-        &data
-            .chunks_exact(2)
-            .map(|c| u16::from_le_bytes([c[0], c[1]]))
-            .take_while(|v| *v != 0)
-            .collect::<Vec<_>>(),
-    ))
+    let mut out = String::with_capacity(data.len() / 2);
+    let iter = data
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .take_while(|v| *v != 0);
+    for ch in char::decode_utf16(iter) {
+        out.push(ch.unwrap_or(char::REPLACEMENT_CHARACTER));
+    }
+    Some(out)
 }
 fn key_values(key: &CellKeyNode) -> HashMap<String, (CellValue, usize)> {
     key.value_iter()
@@ -966,6 +974,21 @@ fn key_values(key: &CellKeyNode) -> HashMap<String, (CellValue, usize)> {
         })
         .collect()
 }
+fn key_value_u64(key: &CellKeyNode, name: &str) -> Option<u64> {
+    for v in key.value_iter() {
+        if v.detail.value_name().eq_ignore_ascii_case(name) {
+            let (content, _) = v.get_content();
+            return match content {
+                CellValue::U32(n) => Some(n.into()),
+                CellValue::U64(n) => Some(n),
+                CellValue::I32(n) if n >= 0 => Some(n as u64),
+                CellValue::I64(n) if n >= 0 => Some(n as u64),
+                _ => None,
+            };
+        }
+    }
+    None
+}
 fn get_value<'a>(
     v: &'a HashMap<String, (CellValue, usize)>,
     name: &str,
@@ -973,20 +996,11 @@ fn get_value<'a>(
     v.iter()
         .find_map(|(n, v)| n.eq_ignore_ascii_case(name).then_some(v))
 }
-fn value_u64(v: &HashMap<String, (CellValue, usize)>, name: &str) -> Option<u64> {
-    get_value(v, name).and_then(|(v, _)| match v {
-        CellValue::U32(n) => Some((*n).into()),
-        CellValue::U64(n) => Some(*n),
-        CellValue::I32(n) if *n >= 0 => Some(*n as u64),
-        CellValue::I64(n) if *n >= 0 => Some(*n as u64),
-        _ => None,
-    })
-}
-fn clean_key_path(key: &CellKeyNode) -> String {
-    key.get_pretty_path().trim_start_matches('\\').to_owned()
-}
 fn path_ends(path: &str, suffix: &str) -> bool {
-    path == suffix || path.ends_with(&format!(r"\{suffix}"))
+    path == suffix
+        || (path.len() > suffix.len()
+            && path.as_bytes()[path.len() - suffix.len() - 1] == b'\\'
+            && path.ends_with(suffix))
 }
 fn sam_user_rid(lower: &str) -> Option<u32> {
     let marker = r"\domains\account\users\";

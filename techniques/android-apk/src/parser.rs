@@ -1,7 +1,7 @@
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs::File,
-    io::Read,
+    io::{BufReader, Read},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -325,7 +325,7 @@ pub fn parse_input(
         });
     }
     let mut file = File::open(&input.staged_path)?;
-    let mut archive = ZipArchive::new(file.try_clone()?)?;
+    let mut archive = ZipArchive::new(BufReader::with_capacity(64 * 1024, file.try_clone()?))?;
     if archive.len() > config.max_entries {
         return Err(PluginError::EntryLimit(archive.len()));
     }
@@ -340,70 +340,67 @@ pub fn parse_input(
     let mut total_uncompressed = 0u64;
     let mut total_compressed = 0u64;
     let mut encrypted = 0u64;
-    let mut manifest_data = None;
+    let mut manifest_index = None;
+    let mut cert_indices = Vec::new();
     for index in 0..archive.len() {
         if cancelled.load(Ordering::Relaxed) {
             return Err(PluginError::Cancelled);
         }
-        let mut entry = archive.by_index(index)?;
+        let entry = archive.by_index_raw(index)?;
         let name = entry.name()?.into_owned();
+        let size = entry.size();
+        let compressed_size = entry.compressed_size();
+        let crc32 = entry.crc32();
+        let is_encrypted = entry.encrypted();
+        drop(entry);
         if !names.insert(name.clone()) {
             duplicate_names.push(name.clone());
         }
-        total_uncompressed = total_uncompressed.saturating_add(entry.size());
-        total_compressed = total_compressed.saturating_add(entry.compressed_size());
-        if entry.encrypted() {
+        total_uncompressed = total_uncompressed.saturating_add(size);
+        total_compressed = total_compressed.saturating_add(compressed_size);
+        if is_encrypted {
             encrypted += 1;
         }
-        let lower = name.to_ascii_lowercase();
-        if lower == "androidmanifest.xml" {
-            if entry.size() > config.max_manifest_bytes {
+        if name.eq_ignore_ascii_case("androidmanifest.xml") {
+            if size > config.max_manifest_bytes {
                 return Err(PluginError::EntryTooLarge {
-                    actual: entry.size(),
+                    actual: size,
                     limit: config.max_manifest_bytes,
                 });
             }
-            let mut data = Vec::with_capacity(entry.size() as usize);
-            (&mut entry)
-                .take(config.max_manifest_bytes + 1)
-                .read_to_end(&mut data)?;
-            if data.len() as u64 > config.max_manifest_bytes {
-                return Err(PluginError::EntryTooLarge {
-                    actual: data.len() as u64,
-                    limit: config.max_manifest_bytes,
-                });
-            }
-            manifest_data = Some(data);
+            manifest_index = Some((index, size));
         }
-        if lower.starts_with("classes") && lower.ends_with(".dex") {
-            dex_files.push(json!({"path":name,"uncompressed_bytes":entry.size(),"compressed_bytes":entry.compressed_size(),"crc32":format!("{:08x}",entry.crc32())}));
+        if starts_with_ignore_ascii_case(&name, "classes")
+            && ends_with_ignore_ascii_case(&name, ".dex")
+        {
+            dex_files.push(json!({"path":name,"uncompressed_bytes":size,"compressed_bytes":compressed_size,"crc32":format!("{crc32:08x}")}));
         }
-        if lower.starts_with("lib/") && lower.ends_with(".so") {
-            let parts = name.split('/').collect::<Vec<_>>();
-            native_libraries.push(json!({"path":name,"abi":parts.get(1).copied(),"uncompressed_bytes":entry.size(),"crc32":format!("{:08x}",entry.crc32())}));
+        if starts_with_ignore_ascii_case(&name, "lib/")
+            && ends_with_ignore_ascii_case(&name, ".so")
+        {
+            let abi = name.split('/').nth(1);
+            native_libraries.push(json!({"path":name,"abi":abi,"uncompressed_bytes":size,"crc32":format!("{crc32:08x}")}));
         }
-        let suspicious = lower.ends_with(".exe")
-            || lower.ends_with(".dll")
-            || lower.ends_with(".sh")
-            || lower.ends_with(".jar")
-            || (lower.ends_with(".dex") && !lower.starts_with("classes"))
-            || (lower.ends_with(".so") && !lower.starts_with("lib/"))
+        let suspicious = ends_with_ignore_ascii_case(&name, ".exe")
+            || ends_with_ignore_ascii_case(&name, ".dll")
+            || ends_with_ignore_ascii_case(&name, ".sh")
+            || ends_with_ignore_ascii_case(&name, ".jar")
+            || (ends_with_ignore_ascii_case(&name, ".dex")
+                && !starts_with_ignore_ascii_case(&name, "classes"))
+            || (ends_with_ignore_ascii_case(&name, ".so")
+                && !starts_with_ignore_ascii_case(&name, "lib/"))
             || name.split('/').any(|p| p == "..")
             || name.starts_with('/');
         if suspicious && suspicious_entries.len() < 4096 {
-            suspicious_entries.push(json!({"path":name,"uncompressed_bytes":entry.size()}));
+            suspicious_entries.push(json!({"path":name,"uncompressed_bytes":size}));
         }
-        if (lower.starts_with("meta-inf/")
-            && (lower.ends_with(".rsa") || lower.ends_with(".dsa") || lower.ends_with(".ec")))
-            && entry.size() <= 16 * 1024 * 1024
+        if starts_with_ignore_ascii_case(&name, "meta-inf/")
+            && (ends_with_ignore_ascii_case(&name, ".rsa")
+                || ends_with_ignore_ascii_case(&name, ".dsa")
+                || ends_with_ignore_ascii_case(&name, ".ec"))
+            && size <= 16 * 1024 * 1024
         {
-            let mut bytes = Vec::new();
-            (&mut entry)
-                .take(16 * 1024 * 1024 + 1)
-                .read_to_end(&mut bytes)?;
-            if bytes.len() <= 16 * 1024 * 1024 {
-                certs.extend(scan_der_certificates(&bytes, "jar-signature-v1"));
-            }
+            cert_indices.push((index, size));
         }
         if index as u64 % config.progress_interval == 0 {
             sink.progress(
@@ -411,6 +408,35 @@ pub fn parse_input(
                 Some(entry_count as u64),
                 "inventorying APK entries",
             )?;
+        }
+    }
+    let manifest_data = if let Some((index, size)) = manifest_index {
+        let mut entry = archive.by_index(index)?;
+        let mut data = Vec::with_capacity((size as usize).min(config.max_manifest_bytes as usize));
+        (&mut entry)
+            .take(config.max_manifest_bytes + 1)
+            .read_to_end(&mut data)?;
+        if data.len() as u64 > config.max_manifest_bytes {
+            return Err(PluginError::EntryTooLarge {
+                actual: data.len() as u64,
+                limit: config.max_manifest_bytes,
+            });
+        }
+        Some(data)
+    } else {
+        None
+    };
+    for (index, size) in cert_indices {
+        if cancelled.load(Ordering::Relaxed) {
+            return Err(PluginError::Cancelled);
+        }
+        let mut entry = archive.by_index(index)?;
+        let mut bytes = Vec::with_capacity((size as usize).min(16 * 1024 * 1024));
+        (&mut entry)
+            .take(16 * 1024 * 1024 + 1)
+            .read_to_end(&mut bytes)?;
+        if bytes.len() <= 16 * 1024 * 1024 {
+            certs.extend(scan_der_certificates(&bytes, "jar-signature-v1"));
         }
     }
     let data = manifest_data
@@ -651,4 +677,17 @@ pub fn parse_input(
 }
 fn cert_json(c: &CertificateInfo) -> Value {
     json!({"sha256":c.sha256,"subject":c.subject,"issuer":c.issuer,"serial":c.serial,"signature_scheme":c.signature_scheme})
+}
+fn starts_with_ignore_ascii_case(haystack: &str, prefix: &str) -> bool {
+    haystack
+        .as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|head| head.eq_ignore_ascii_case(prefix.as_bytes()))
+}
+fn ends_with_ignore_ascii_case(haystack: &str, suffix: &str) -> bool {
+    haystack
+        .len()
+        .checked_sub(suffix.len())
+        .and_then(|start| haystack.as_bytes().get(start..))
+        .is_some_and(|tail| tail.eq_ignore_ascii_case(suffix.as_bytes()))
 }

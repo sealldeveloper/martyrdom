@@ -1,11 +1,58 @@
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, BufReader, BufWriter, Write};
 
 use martyrdom_deleted_file_recovery::TECHNIQUE_VERSION;
-use serde::Deserialize;
-use serde_json::{Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 const PROTOCOL: &str = "martyrdom.plugin/v1";
 const OUTPUT_LIMIT: u64 = 64 * 1024 * 1024;
+const OUTPUT_BUFFER_CAPACITY: usize = 64 * 1024;
+const MAX_RETAINED_ENCODED_CAPACITY: usize = 64 * 1024;
+
+#[derive(Serialize)]
+struct ReadyCapabilities {
+    coordinator_materialization_required: bool,
+    direct_evidence_access: bool,
+    writes_evidence: bool,
+    relationship: &'static str,
+    contract: &'static str,
+    requested_config_present: bool,
+}
+
+#[derive(Serialize)]
+struct ReadyFrame<'a> {
+    #[serde(rename = "type")]
+    frame_type: &'static str,
+    plugin_version: &'a str,
+    capabilities: ReadyCapabilities,
+}
+
+#[derive(Serialize)]
+struct ErrorFrame<'a> {
+    #[serde(rename = "type")]
+    frame_type: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_id: Option<&'a str>,
+    code: &'a str,
+    message: &'a str,
+    recoverable: bool,
+}
+
+#[derive(Serialize)]
+struct EmptyStats {
+    artifacts: u64,
+    derived_files: u64,
+    warnings: u64,
+    cancelled: bool,
+}
+
+#[derive(Serialize)]
+struct CompleteFrame<'a> {
+    #[serde(rename = "type")]
+    frame_type: &'static str,
+    input_id: &'a str,
+    stats: EmptyStats,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -36,9 +83,12 @@ fn main() {
 fn run() -> io::Result<()> {
     let stdin = io::stdin();
     let stdout = io::stdout();
-    let mut output = ProtocolOutput::new(stdout.lock());
+    let mut output = ProtocolOutput::new(BufWriter::with_capacity(
+        OUTPUT_BUFFER_CAPACITY,
+        stdout.lock(),
+    ));
     let mut started = false;
-    for line in stdin.lock().lines() {
+    for line in BufReader::with_capacity(OUTPUT_BUFFER_CAPACITY, stdin.lock()).lines() {
         let line = line?;
         if line.trim().is_empty() {
             continue;
@@ -46,10 +96,14 @@ fn run() -> io::Result<()> {
         let command = match serde_json::from_str::<Command>(&line) {
             Ok(command) => command,
             Err(error) => {
-                output.frame(&json!({
-                    "type":"error","code":"PROTOCOL_ERROR",
-                    "message":error.to_string(),"recoverable":false
-                }))?;
+                let message = error.to_string();
+                output.control_frame(&ErrorFrame {
+                    frame_type: "error",
+                    input_id: None,
+                    code: "PROTOCOL_ERROR",
+                    message: &message,
+                    recoverable: false,
+                })?;
                 continue;
             }
         };
@@ -59,26 +113,29 @@ fn run() -> io::Result<()> {
             } => {
                 if protocol != PROTOCOL {
                     started = false;
-                    output.frame(&json!({
-                        "type":"error","code":"PROTOCOL_ERROR",
-                        "message":format!("unsupported protocol {protocol:?}"),
-                        "recoverable":false
-                    }))?;
+                    let message = format!("unsupported protocol {protocol:?}");
+                    output.control_frame(&ErrorFrame {
+                        frame_type: "error",
+                        input_id: None,
+                        code: "PROTOCOL_ERROR",
+                        message: &message,
+                        recoverable: false,
+                    })?;
                     continue;
                 }
                 started = true;
-                output.frame(&json!({
-                    "type":"ready",
-                    "plugin_version":TECHNIQUE_VERSION,
-                    "capabilities":{
-                        "coordinator_materialization_required":true,
-                        "direct_evidence_access":false,
-                        "writes_evidence":false,
-                        "relationship":"recovered_deleted_file",
-                        "contract":"martyrdom.deleted-file-recovery-plan/v1",
-                        "requested_config_present":!config.is_null()
-                    }
-                }))?;
+                output.control_frame(&ReadyFrame {
+                    frame_type: "ready",
+                    plugin_version: TECHNIQUE_VERSION,
+                    capabilities: ReadyCapabilities {
+                        coordinator_materialization_required: true,
+                        direct_evidence_access: false,
+                        writes_evidence: false,
+                        relationship: "recovered_deleted_file",
+                        contract: "martyrdom.deleted-file-recovery-plan/v1",
+                        requested_config_present: !config.is_null(),
+                    },
+                })?;
             }
             Command::Input { input_id, .. } => {
                 let message = if started {
@@ -86,45 +143,78 @@ fn run() -> io::Result<()> {
                 } else {
                     "a successful start must precede input"
                 };
-                output.frame(&json!({
-                    "type":"error","input_id":input_id,
-                    "code":if started {"COORDINATOR_MATERIALIZATION_REQUIRED"} else {"PROTOCOL_ERROR"},
-                    "message":message,"recoverable":false
-                }))?;
-                output.frame(&json!({
-                    "type":"complete","input_id":input_id,
-                    "stats":{"artifacts":0,"derived_files":0,"warnings":0,"cancelled":false}
-                }))?;
+                output.control_frame(&ErrorFrame {
+                    frame_type: "error",
+                    input_id: Some(&input_id),
+                    code: if started {
+                        "COORDINATOR_MATERIALIZATION_REQUIRED"
+                    } else {
+                        "PROTOCOL_ERROR"
+                    },
+                    message,
+                    recoverable: false,
+                })?;
+                output.control_frame(&CompleteFrame {
+                    frame_type: "complete",
+                    input_id: &input_id,
+                    stats: EmptyStats {
+                        artifacts: 0,
+                        derived_files: 0,
+                        warnings: 0,
+                        cancelled: false,
+                    },
+                })?;
             }
             Command::Cancel => {}
             Command::Finish => break,
         }
     }
-    output.writer.flush()
+    output.flush()
 }
 
 struct ProtocolOutput<W> {
     writer: W,
+    encoded: Vec<u8>,
     written: u64,
 }
 
 impl<W: Write> ProtocolOutput<W> {
     fn new(writer: W) -> Self {
-        Self { writer, written: 0 }
+        Self {
+            writer,
+            encoded: Vec::with_capacity(4096),
+            written: 0,
+        }
     }
 
-    fn frame(&mut self, value: &Value) -> io::Result<()> {
-        let mut bytes = serde_json::to_vec(value)
+    fn write_frame<T: Serialize>(&mut self, value: &T, flush: bool) -> io::Result<()> {
+        self.encoded.clear();
+        serde_json::to_writer(&mut self.encoded, value)
             .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?;
-        bytes.push(b'\n');
-        self.written = self
+        self.encoded.push(b'\n');
+        let next = self
             .written
-            .checked_add(bytes.len() as u64)
+            .checked_add(self.encoded.len() as u64)
             .ok_or_else(|| io::Error::other("protocol output limit exceeded"))?;
-        if self.written > OUTPUT_LIMIT {
+        if next > OUTPUT_LIMIT {
             return Err(io::Error::other("protocol output limit exceeded"));
         }
-        self.writer.write_all(&bytes)?;
+        self.writer.write_all(&self.encoded)?;
+        if flush {
+            self.writer.flush()?;
+        }
+        self.written = next;
+        if self.encoded.capacity() > MAX_RETAINED_ENCODED_CAPACITY {
+            self.encoded = Vec::with_capacity(MAX_RETAINED_ENCODED_CAPACITY);
+        }
+        Ok(())
+    }
+
+    fn control_frame<T: Serialize>(&mut self, value: &T) -> io::Result<()> {
+        self.write_frame(value, true)
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
         self.writer.flush()
     }
 }

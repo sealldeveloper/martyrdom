@@ -92,8 +92,25 @@ fn safe_name(name: &str) -> bool {
             .any(|c| c.is_control() || r#"/\:<>"|?*"#.contains(c))
 }
 
+fn check_dir_entry(path: &Path) -> Result<()> {
+    let meta = fs::symlink_metadata(path)
+        .map_err(|e| format!("Cannot inspect {}: {e}", path.display()))?;
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::MetadataExt;
+        if meta.file_attributes() & 0x400 != 0 {
+            return Err("Cannot extract through a reparse point".into());
+        }
+    }
+    if !meta.is_dir() {
+        return Err(format!("Not a plain directory: {}", path.display()));
+    }
+    Ok(())
+}
+
 // The chosen directory must be trusted against concurrent replacement. Check
-// each component, including before revisiting a directory after a core call.
+// each component once for the destination root, and verify each directory
+// before extracting its children.
 fn check_parent(path: &Path) -> Result<()> {
     if path.as_os_str().is_empty() {
         return Err("Choose an existing destination directory".into());
@@ -107,18 +124,7 @@ fn check_parent(path: &Path) -> Result<()> {
         if part == Component::ParentDir {
             return Err("Invalid destination path".into());
         }
-        let meta = fs::symlink_metadata(&current)
-            .map_err(|e| format!("Cannot inspect {}: {e}", current.display()))?;
-        #[cfg(windows)]
-        {
-            use std::os::windows::fs::MetadataExt;
-            if meta.file_attributes() & 0x400 != 0 {
-                return Err("Cannot extract through a reparse point".into());
-            }
-        }
-        if !meta.is_dir() {
-            return Err(format!("Not a plain directory: {}", current.display()));
-        }
+        check_dir_entry(&current)?;
     }
     Ok(())
 }
@@ -138,6 +144,7 @@ impl Output {
         entry: &FileRecord,
         cap: u64,
         progress: &Progress,
+        sync_file: bool,
         read: &mut impl FnMut(&str, u64, u64) -> Result<ContentSlice>,
     ) -> Result<()> {
         if !safe_name(&entry.name) {
@@ -146,7 +153,6 @@ impl Output {
         if entry.id.is_empty() || !self.seen.insert(entry.id.clone()) {
             return Err("Invalid or repeated hierarchy entry".into());
         }
-        check_parent(parent)?;
         let path = parent.join(&entry.name);
         let create_error = |e| format!("Cannot create {} (no overwrite): {e}", path.display());
         match entry.kind.as_str() {
@@ -200,8 +206,13 @@ impl Output {
                         break;
                     }
                 }
-                out.sync_all()
-                    .map_err(|e| format!("Cannot finish {}: {e}", path.display()))?;
+                if sync_file {
+                    out.sync_all()
+                        .map_err(|e| format!("Cannot finish {}: {e}", path.display()))?;
+                } else {
+                    out.flush()
+                        .map_err(|e| format!("Cannot finish {}: {e}", path.display()))?;
+                }
                 progress.files.fetch_add(1, Ordering::Relaxed);
             }
             _ => {
@@ -244,7 +255,9 @@ fn export(
 ) -> Result<String> {
     let mut output = Output::default();
     let result = (|| -> Result<()> {
-        output.add(destination, entry, cap, progress, &mut read)?;
+        check_parent(destination)?;
+        let single_file = entry.kind == "file";
+        output.add(destination, entry, cap, progress, single_file, &mut read)?;
         while let Some((id, path)) = output.pending.pop() {
             let mut cursor = None;
             let mut total = None;
@@ -252,6 +265,7 @@ fn export(
             let mut cursors = HashSet::new();
             loop {
                 let page = children(&id, cursor)?;
+                check_dir_entry(&path)?;
                 count += page.items.len() as u64;
                 if *total.get_or_insert(page.total) != page.total
                     || count > page.total
@@ -268,7 +282,7 @@ fn export(
                         return Err("Unexpected entry in directory listing".into());
                     }
                     if !is_slack(&child)? {
-                        output.add(&path, &child, cap, progress, &mut read)?;
+                        output.add(&path, &child, cap, progress, false, &mut read)?;
                     }
                 }
                 let Some(next) = page.next_cursor else {

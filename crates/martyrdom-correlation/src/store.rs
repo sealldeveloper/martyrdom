@@ -1,4 +1,7 @@
-use std::{collections::BTreeSet, path::Path};
+use std::{
+    collections::{BTreeSet, HashMap},
+    path::Path,
+};
 
 use chrono::{DateTime, Utc};
 use parking_lot::Mutex;
@@ -53,7 +56,7 @@ pub trait CorrelationStore: Send + Sync {
 #[derive(Debug)]
 struct PreparedOccurrence {
     external_item_id: String,
-    observed_at: Option<DateTime<Utc>>,
+    observed_at_rfc3339: Option<String>,
     path_hint: Option<String>,
     context_json: Option<String>,
     properties: Vec<PreparedProperty>,
@@ -157,32 +160,70 @@ impl Repository {
             return Ok(outcome);
         }
         let source_pk = source_pk(&transaction, &batch.case_id, &batch.data_source_id)?;
+        let now = Utc::now().to_rfc3339();
         let mut property_ids = BTreeSet::new();
+        let mut property_cache: HashMap<(PropertyType, [u8; 32]), i64> = HashMap::new();
         let mut inserted = 0_usize;
         let mut existing = 0_usize;
 
-        for occurrence in &prepared {
-            for property in &occurrence.properties {
-                let property_id = upsert_property(&transaction, property)?;
-                property_ids.insert(property_id);
-                let changed = transaction.execute(
-                    "INSERT INTO occurrences(
-                        property_id, source_pk, external_item_id, observed_at, path_hint, context_json
-                     ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
-                     ON CONFLICT(property_id, source_pk, external_item_id) DO NOTHING",
-                    params![
+        {
+            let mut insert_property_stmt = transaction.prepare_cached(
+                "INSERT INTO properties(
+                    property_type, lookup_key, canonical_value, display_hint, created_at
+                 ) VALUES (?1, ?2, ?3, ?4, ?5)
+                 ON CONFLICT(property_type, lookup_key) DO NOTHING",
+            )?;
+            let mut select_property_stmt = transaction.prepare_cached(
+                "SELECT property_id FROM properties WHERE property_type = ?1 AND lookup_key = ?2",
+            )?;
+            let mut insert_occurrence_stmt = transaction.prepare_cached(
+                "INSERT INTO occurrences(
+                    property_id, source_pk, external_item_id, observed_at, path_hint, context_json
+                 ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)
+                 ON CONFLICT(property_id, source_pk, external_item_id) DO NOTHING",
+            )?;
+
+            for occurrence in &prepared {
+                for property in &occurrence.properties {
+                    let cache_key = (property.property_type, property.lookup_key);
+                    let property_id = if let Some(&cached_id) = property_cache.get(&cache_key) {
+                        cached_id
+                    } else {
+                        let insert_changed = insert_property_stmt.execute(params![
+                            property.property_type.as_db(),
+                            property.lookup_key.as_slice(),
+                            property.canonical_value,
+                            property.display_hint,
+                            now.as_str(),
+                        ])?;
+                        let property_id = if insert_changed == 1 {
+                            transaction.last_insert_rowid()
+                        } else {
+                            select_property_stmt.query_row(
+                                params![
+                                    property.property_type.as_db(),
+                                    property.lookup_key.as_slice(),
+                                ],
+                                |row| row.get(0),
+                            )?
+                        };
+                        property_cache.insert(cache_key, property_id);
+                        property_id
+                    };
+                    property_ids.insert(property_id);
+                    let changed = insert_occurrence_stmt.execute(params![
                         property_id,
                         source_pk,
                         occurrence.external_item_id,
-                        occurrence.observed_at.map(|value| value.to_rfc3339()),
+                        occurrence.observed_at_rfc3339,
                         occurrence.path_hint,
                         occurrence.context_json,
-                    ],
-                )?;
-                if changed == 1 {
-                    inserted += 1;
-                } else {
-                    existing += 1;
+                    ])?;
+                    if changed == 1 {
+                        inserted += 1;
+                    } else {
+                        existing += 1;
+                    }
                 }
             }
         }
@@ -207,7 +248,7 @@ impl Repository {
                 outcome.properties_touched as i64,
                 outcome.occurrences_inserted as i64,
                 outcome.occurrences_existing as i64,
-                Utc::now().to_rfc3339(),
+                now.as_str(),
             ],
         )?;
         transaction.commit()?;
@@ -332,24 +373,11 @@ impl Repository {
                 FROM properties p
                 JOIN occurrences o ON o.property_id = p.property_id
                 JOIN data_sources d ON d.source_pk = o.source_pk
-                GROUP BY p.property_id
-             ), totals AS (SELECT COUNT(*) AS source_count FROM data_sources)
-             SELECT s.property_id, s.property_type, s.canonical_value, s.display_hint,
-                    s.occurrence_count, s.source_count, s.case_count,
-                    CASE WHEN totals.source_count = 0 THEN 0.0
-                         ELSE 100.0 * s.source_count / totals.source_count END AS frequency,
-                    a.known_status, a.score, a.comment, a.provenance, a.updated_by,
-                    a.updated_at, a.version
-             FROM stats s CROSS JOIN totals
-             LEFT JOIN assessments a ON a.property_id = s.property_id
-             WHERE s.property_id > ? AND s.source_count >= ?",
+                WHERE p.property_id > ?",
         );
-        let mut values = vec![
-            Value::Integer(after),
-            Value::Integer(i64::from(query.minimum_data_sources)),
-        ];
+        let mut values = vec![Value::Integer(after)];
         if !query.property_types.is_empty() {
-            sql.push_str(" AND s.property_type IN (");
+            sql.push_str(" AND p.property_type IN (");
             for (index, property_type) in query.property_types.iter().enumerate() {
                 if index > 0 {
                     sql.push(',');
@@ -359,6 +387,21 @@ impl Repository {
             }
             sql.push(')');
         }
+        sql.push_str(
+            " GROUP BY p.property_id
+              HAVING COUNT(DISTINCT o.source_pk) >= ?
+             ), totals AS (SELECT COUNT(*) AS source_count FROM data_sources)
+             SELECT s.property_id, s.property_type, s.canonical_value, s.display_hint,
+                    s.occurrence_count, s.source_count, s.case_count,
+                    CASE WHEN totals.source_count = 0 THEN 0.0
+                         ELSE 100.0 * s.source_count / totals.source_count END AS frequency,
+                    a.known_status, a.score, a.comment, a.provenance, a.updated_by,
+                    a.updated_at, a.version
+             FROM stats s CROSS JOIN totals
+             LEFT JOIN assessments a ON a.property_id = s.property_id
+             WHERE 1 = 1",
+        );
+        values.push(Value::Integer(i64::from(query.minimum_data_sources)));
         if let Some(maximum) = query.maximum_frequency_percent {
             sql.push_str(
                 " AND (CASE WHEN totals.source_count = 0 THEN 0.0
@@ -559,7 +602,7 @@ impl Repository {
                     };
                 Ok(PreparedOccurrence {
                     external_item_id: occurrence.external_item_id.clone(),
-                    observed_at: occurrence.observed_at,
+                    observed_at_rfc3339: occurrence.observed_at.map(|value| value.to_rfc3339()),
                     path_hint,
                     context_json,
                     properties: self.prepare_property_input(&occurrence.property)?,
@@ -626,8 +669,8 @@ fn batch_digest(
             hash_field(
                 &mut row,
                 occurrence
-                    .observed_at
-                    .map(|value| value.to_rfc3339())
+                    .observed_at_rfc3339
+                    .as_deref()
                     .unwrap_or_default()
                     .as_bytes(),
             );
@@ -703,30 +746,6 @@ fn existing_batch(
         occurrences_inserted: inserted,
         occurrences_existing: existing,
     }))
-}
-
-fn upsert_property(transaction: &Transaction<'_>, property: &PreparedProperty) -> Result<i64> {
-    transaction.execute(
-        "INSERT INTO properties(
-            property_type, lookup_key, canonical_value, display_hint, created_at
-         ) VALUES (?1, ?2, ?3, ?4, ?5)
-         ON CONFLICT(property_type, lookup_key) DO NOTHING",
-        params![
-            property.property_type.as_db(),
-            property.lookup_key.as_slice(),
-            property.canonical_value,
-            property.display_hint,
-            Utc::now().to_rfc3339(),
-        ],
-    )?;
-    Ok(transaction.query_row(
-        "SELECT property_id FROM properties WHERE property_type = ?1 AND lookup_key = ?2",
-        params![
-            property.property_type.as_db(),
-            property.lookup_key.as_slice()
-        ],
-        |row| row.get(0),
-    )?)
 }
 
 fn property_summary(

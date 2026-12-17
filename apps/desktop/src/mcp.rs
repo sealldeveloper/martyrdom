@@ -25,11 +25,22 @@ const MAX_REQUEST: usize = 64 * 1024;
 const MAX_DATA: usize = 512 * 1024;
 const TIMEOUT: Duration = Duration::from_secs(2);
 
-#[derive(Default)]
 struct State {
     snapshot: Mutex<Arc<Value>>,
     navigation: Mutex<Option<String>>,
     stopped: AtomicBool,
+    wake: Option<Arc<dyn Fn() + Send + Sync>>,
+}
+
+impl Default for State {
+    fn default() -> Self {
+        Self {
+            snapshot: Mutex::default(),
+            navigation: Mutex::default(),
+            stopped: AtomicBool::new(false),
+            wake: None,
+        }
+    }
 }
 
 #[derive(Clone)]
@@ -51,15 +62,26 @@ fn random() -> io::Result<[u8; 32]> {
 }
 
 impl Bridge {
+    #[cfg(test)]
     pub fn start() -> io::Result<Self> {
+        Self::start_internal(None)
+    }
+
+    pub fn start_with_wake(wake: impl Fn() + Send + Sync + 'static) -> io::Result<Self> {
+        Self::start_internal(Some(Arc::new(wake)))
+    }
+
+    fn start_internal(wake: Option<Arc<dyn Fn() + Send + Sync>>) -> io::Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))?;
-        listener.set_nonblocking(true)?;
         let secret = Zeroizing::new(random()?);
         let endpoint = Endpoint {
             port: listener.local_addr()?.port(),
             token: Zeroizing::new(secret.iter().map(|b| format!("{b:02x}")).collect()),
         };
-        let state = Arc::new(State::default());
+        let state = Arc::new(State {
+            wake,
+            ..State::default()
+        });
         let shared = state.clone();
         let token = endpoint.token.clone();
         let worker = thread::Builder::new()
@@ -68,10 +90,14 @@ impl Bridge {
                 while !shared.stopped.load(Ordering::Acquire) {
                     match listener.accept() {
                         Ok((socket, peer)) if peer.ip().is_loopback() => {
+                            if shared.stopped.load(Ordering::Acquire) {
+                                break;
+                            }
                             // A bad or abandoned connection must not kill the listener.
                             let _ = serve(socket, &token, &shared);
                         }
                         Ok(_) => (),
+                        Err(err) if err.kind() == io::ErrorKind::Interrupted => (),
                         Err(_) => thread::park_timeout(Duration::from_millis(25)),
                     }
                 }
@@ -110,6 +136,8 @@ impl Bridge {
 impl Drop for Bridge {
     fn drop(&mut self) {
         self.state.stopped.store(true, Ordering::Release);
+        let addr = (Ipv4Addr::LOCALHOST, self.endpoint.port).into();
+        let _ = TcpStream::connect_timeout(&addr, Duration::from_millis(100));
         if let Some(worker) = self.worker.take() {
             worker.thread().unpark();
             let _ = worker.join();
@@ -234,6 +262,9 @@ fn serve(socket: TcpStream, token: &str, state: &State) -> io::Result<()> {
             .is_some_and(|views| views.iter().any(|v| v == view));
         if available {
             *state.navigation.lock().unwrap() = Some(view.to_owned());
+            if let Some(wake) = &state.wake {
+                wake();
+            }
             json!({"queued":view}).to_string().into_bytes()
         } else {
             b"View unavailable in the current case or source selection".to_vec()

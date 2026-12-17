@@ -2,7 +2,6 @@
 //! The parent runner must build/copy all six executables into a private bin
 //! directory. No worker substitutes, listeners, live APIs, or existing evidence
 //! are used. All writes and automatic cleanup are confined to this test's tempdir.
-#![cfg(feature = "http")]
 
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -343,9 +342,10 @@ fn make_fixture(root: &Path, module: &Module) -> Fixture {
             write_fixture(
                 &mut fixture,
                 "general/2023-11-14.json",
-                include_bytes!(
-                    "../../../crates/martyrdom-chat-forensics/tests/fixtures/slack-messages.json"
-                ),
+                include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../crates/martyrdom-chat-forensics/tests/fixtures/slack-messages.json"
+                )),
             );
             for day in 15..=30 {
                 write_json(
@@ -385,9 +385,10 @@ fn make_fixture(root: &Path, module: &Module) -> Fixture {
             write_fixture(
                 &mut fixture,
                 "messages/c9007199254740991/messages.csv",
-                include_bytes!(
-                    "../../../crates/martyrdom-chat-forensics/tests/fixtures/discord-messages.csv"
-                ),
+                include_bytes!(concat!(
+                    env!("CARGO_MANIFEST_DIR"),
+                    "/../../crates/martyrdom-chat-forensics/tests/fixtures/discord-messages.csv"
+                )),
             );
             write_json(
                 &mut fixture,

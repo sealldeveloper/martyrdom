@@ -1,5 +1,5 @@
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs::{self, File, OpenOptions},
     io::Read,
     path::{Path, PathBuf},
@@ -24,6 +24,7 @@ use crate::{
 
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
+const METRICS_INTERVAL: Duration = Duration::from_secs(1);
 const MAX_BACKEND_BYTES: u64 = 128 * 1024 * 1024;
 const MAX_WARNING_FRAMES: u64 = 100;
 
@@ -236,6 +237,7 @@ fn carve_in_directory(
         PluginError::BackendUnavailable(format!("failed to start configured backend: {error}"))
     })?;
     let started = Instant::now();
+    let mut last_metrics_check = started;
     let exit_status = loop {
         if cancelled.load(Ordering::Relaxed) {
             terminate(&mut child);
@@ -245,19 +247,24 @@ fn carve_in_directory(
             terminate(&mut child);
             return Err(PluginError::Timeout(config.timeout_seconds));
         }
-        let metrics =
-            directory_metrics(input_root, config.max_recovered_files.saturating_add(1024))?;
-        if metrics.bytes > config.max_recovered_bytes {
-            terminate(&mut child);
-            return Err(PluginError::RecoveredLimit(config.max_recovered_bytes));
-        }
-        if metrics.files > config.max_recovered_files.saturating_add(1024) {
-            terminate(&mut child);
-            return Err(PluginError::FileCountLimit(config.max_recovered_files));
-        }
-        if config.min_free_bytes > 0 && available_space(input_root)? < config.min_free_bytes {
-            terminate(&mut child);
-            return Err(PluginError::DiskReserve(config.min_free_bytes));
+        if last_metrics_check.elapsed() >= METRICS_INTERVAL {
+            let metrics = directory_metrics(
+                input_root,
+                config.max_recovered_files.saturating_add(1024),
+            )?;
+            if metrics.bytes > config.max_recovered_bytes {
+                terminate(&mut child);
+                return Err(PluginError::RecoveredLimit(config.max_recovered_bytes));
+            }
+            if metrics.files > config.max_recovered_files.saturating_add(1024) {
+                terminate(&mut child);
+                return Err(PluginError::FileCountLimit(config.max_recovered_files));
+            }
+            if config.min_free_bytes > 0 && available_space(input_root)? < config.min_free_bytes {
+                terminate(&mut child);
+                return Err(PluginError::DiskReserve(config.min_free_bytes));
+            }
+            last_metrics_check = Instant::now();
         }
         if let Some(status) = child.try_wait()? {
             break status;
@@ -317,6 +324,7 @@ fn carve_in_directory(
         )?;
     }
 
+    let report_index = index_report_entries(&report_entries);
     let mut stats = CarveStats {
         backend_exit_code: exit_status.code().unwrap_or(0),
         ..CarveStats::default()
@@ -325,7 +333,11 @@ fn carve_in_directory(
         if cancelled.load(Ordering::Relaxed) {
             return Err(PluginError::Cancelled);
         }
-        let report_match = match_report(&recovered_file.relative_path, &report_entries);
+        let report_match = match_report(
+            &recovered_file.relative_path,
+            &report_entries,
+            &report_index,
+        );
         let (byte_runs, report_relative_path) = if let Some((entry, report_path)) = report_match {
             match entry.source_runs(contract.source_offset, contract.source_length) {
                 Ok(runs) => {
@@ -652,25 +664,48 @@ fn is_control_file(name: &str) -> bool {
         || name.eq_ignore_ascii_case("photorec.ses")
 }
 
+fn index_report_entries(entries: &[(ReportEntry, String)]) -> HashMap<&str, Vec<usize>> {
+    let mut by_basename: HashMap<&str, Vec<usize>> = HashMap::with_capacity(entries.len());
+    for (index, (entry, _)) in entries.iter().enumerate() {
+        let basename = entry
+            .filename
+            .rsplit('/')
+            .next()
+            .unwrap_or(&entry.filename);
+        by_basename.entry(basename).or_default().push(index);
+    }
+    by_basename
+}
+
+fn ends_with_path_segment(haystack: &str, needle: &str) -> bool {
+    haystack.len() > needle.len()
+        && haystack.ends_with(needle)
+        && haystack.as_bytes()[haystack.len() - needle.len() - 1] == b'/'
+}
+
 fn match_report<'a>(
     relative_path: &str,
     entries: &'a [(ReportEntry, String)],
+    by_basename: &HashMap<&str, Vec<usize>>,
 ) -> Option<&'a (ReportEntry, String)> {
     let basename = relative_path.rsplit('/').next().unwrap_or(relative_path);
-    let mut matches: Vec<_> = entries
-        .iter()
-        .filter(|(entry, _)| {
-            entry.filename == relative_path
-                || entry.filename.ends_with(&format!("/{relative_path}"))
-                || relative_path.ends_with(&format!("/{}", entry.filename))
-                || entry.filename.rsplit('/').next() == Some(basename)
-        })
-        .collect();
-    if matches.len() == 1 {
-        matches.pop()
-    } else {
-        None
+    let candidates = by_basename.get(basename)?;
+    let mut matched = None;
+    for &index in candidates {
+        let candidate = &entries[index];
+        let filename = candidate.0.filename.as_str();
+        if filename == relative_path
+            || ends_with_path_segment(filename, relative_path)
+            || ends_with_path_segment(relative_path, filename)
+            || filename.rsplit('/').next() == Some(basename)
+        {
+            if matched.is_some() {
+                return None;
+            }
+            matched = Some(candidate);
+        }
     }
+    matched
 }
 
 fn contiguous_source_range(runs: &[ByteRun]) -> (Option<u64>, Option<u64>) {

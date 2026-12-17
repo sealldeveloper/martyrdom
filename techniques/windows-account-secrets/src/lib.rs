@@ -394,8 +394,10 @@ struct HiveFile {
 #[derive(Debug)]
 struct EvidenceSet {
     sam: HiveFile,
+    sam_data: Result<SamData, PluginError>,
     system: HiveFile,
-    security: Option<HiveFile>,
+    system_data: Result<SystemData, PluginError>,
+    security: Option<(HiveFile, Result<SecurityData, PluginError>)>,
 }
 
 #[derive(Debug, Clone)]
@@ -518,10 +520,10 @@ fn process_input(
     stats: &mut ParseStats,
 ) -> Result<(), PluginError> {
     let evidence = pair_hives(input, config, cancelled)?;
-    let sam = parse_sam(&evidence.sam, input, config, cancelled)?;
-    let system = parse_system(&evidence.system, input, config, cancelled)?;
-    stats.records_seen = sam.records_seen.saturating_add(system.records_seen);
     stats.bytes_read = evidence_bytes(&evidence)?;
+    let sam = evidence.sam_data?;
+    let system = evidence.system_data?;
+    stats.records_seen = sam.records_seen.saturating_add(system.records_seen);
 
     let boot_key = derive_boot_key(&system)?;
     let hashed_boot_key = derive_hashed_boot_key(&sam.domain_f.bytes, &boot_key)?;
@@ -691,8 +693,8 @@ fn process_input(
         }
     }
 
-    if let Some(security_hive) = &evidence.security {
-        let security = parse_security(security_hive, input, config, cancelled)?;
+    if let Some((_, security_result)) = evidence.security {
+        let security = security_result?;
         stats.records_seen = stats.records_seen.saturating_add(security.records_seen);
         match derive_lsa_key(&security, &boot_key) {
             Ok((lsa_key, style)) => {
@@ -1015,7 +1017,8 @@ fn pair_hives(
     let sam_logs = logs_by_hive
         .remove(&primary_basename.to_ascii_lowercase())
         .unwrap_or_default();
-    let sam_role = classify_hive(&input.staged_path, &sam_logs, config, cancelled)?;
+    let (sam_role, sam_data) =
+        classify_and_parse_sam(&input.staged_path, &sam_logs, input, config, cancelled)?;
     if sam_role != HiveRole::Sam {
         return Err(PluginError::Pairing(
             "selected primary is not structurally a SAM hive".into(),
@@ -1037,56 +1040,61 @@ fn pair_hives(
         let logs = logs_by_hive
             .remove(&candidate_name.to_ascii_lowercase())
             .unwrap_or_default();
-        let role = classify_hive(candidate, &logs, config, cancelled)?;
         let expected_role = if candidate_name.eq_ignore_ascii_case(expected_system) {
             HiveRole::System
         } else {
             HiveRole::Security
         };
-        if role != expected_role {
-            return Err(PluginError::Pairing(format!(
-                "companion {candidate_name:?} does not match structural role {role:?}"
-            )));
-        }
-        let hive = HiveFile {
-            path: candidate.clone(),
-            logs,
-            role,
-        };
-        match role {
+        match expected_role {
             HiveRole::System => {
-                if system.replace(hive).is_some() {
+                let (role, system_data) =
+                    classify_and_parse_system(candidate, &logs, config, cancelled)?;
+                if role != HiveRole::System {
+                    return Err(PluginError::Pairing(format!(
+                        "companion {candidate_name:?} does not match structural role {role:?}"
+                    )));
+                }
+                let hive = HiveFile {
+                    path: candidate.clone(),
+                    logs,
+                    role,
+                };
+                if system.replace((hive, system_data)).is_some() {
                     return Err(PluginError::Pairing(
                         "multiple structurally valid SYSTEM hives were supplied".into(),
                     ));
                 }
             }
             HiveRole::Security => {
-                if security.replace(hive).is_some() {
+                let (role, security_data) =
+                    classify_and_parse_security(candidate, &logs, input, config, cancelled)?;
+                if role != HiveRole::Security {
+                    return Err(PluginError::Pairing(format!(
+                        "companion {candidate_name:?} does not match structural role {role:?}"
+                    )));
+                }
+                let hive = HiveFile {
+                    path: candidate.clone(),
+                    logs,
+                    role,
+                };
+                if security.replace((hive, security_data)).is_some() {
                     return Err(PluginError::Pairing(
                         "multiple structurally valid SECURITY hives were supplied".into(),
                     ));
                 }
             }
-            HiveRole::Sam => {
-                return Err(PluginError::Pairing(
-                    "a second structurally valid SAM hive was supplied".into(),
-                ));
-            }
-            HiveRole::Unknown => {
-                return Err(PluginError::Pairing(format!(
-                    "companion {} is not structurally SYSTEM or SECURITY",
-                    candidate.display()
-                )));
-            }
+            HiveRole::Sam | HiveRole::Unknown => unreachable!(),
         }
     }
-    let system = system.ok_or_else(|| {
+    let (system, system_data) = system.ok_or_else(|| {
         PluginError::Pairing("exactly one structurally valid SYSTEM hive is required".into())
     })?;
     Ok(EvidenceSet {
         sam,
+        sam_data,
         system,
+        system_data,
         security,
     })
 }
@@ -1177,132 +1185,156 @@ fn is_transaction_log(path: &Path) -> bool {
     transaction_log_parts(path).is_some()
 }
 
-fn classify_hive(
-    path: &Path,
-    logs: &[PathBuf],
-    config: ParseConfig,
-    cancelled: &AtomicBool,
-) -> Result<HiveRole, PluginError> {
-    let parser = registry_parser(path, logs)?;
-    // Real SYSTEM hives can contain ordinary keys named `Policy` or `Cache`,
-    // so single boolean markers make valid hives ambiguous. Score several
-    // role-specific structural markers and require one clear winner instead.
-    let mut sam_domain = false;
-    let mut sam_users = false;
-    let mut system_select = false;
-    let mut system_lsa = false;
-    let mut security_policy = false;
-    let mut security_secrets = false;
-    let mut security_cache = false;
-    let mut seen = 0_u64;
-    for key in ParserIterator::new(&parser) {
-        check_cancelled(cancelled)?;
-        seen += 1;
-        if seen > config.max_records {
-            return Err(PluginError::RecordLimit(config.max_records));
-        }
-        let path = clean_key_path(&key).to_ascii_lowercase();
-        sam_domain |=
-            path_ends(&path, r"sam\domains\account") || path_ends(&path, r"domains\account");
-        sam_users |=
-            path.contains(r"\domains\account\users") || path.starts_with(r"domains\account\users");
-        system_select |= path_ends(&path, "select");
-        system_lsa |= path.contains("controlset")
-            && (path.contains(r"\control\lsa") || path.ends_with(r"control\lsa"));
-        security_policy |= path_ends(&path, "policy");
-        security_secrets |= path.contains(r"policy\secrets") || path.starts_with(r"policy\secrets");
-        security_cache |= path_ends(&path, "cache");
+#[derive(Default)]
+struct RoleMarkers {
+    sam_domain: bool,
+    sam_users: bool,
+    system_select: bool,
+    system_lsa: bool,
+    security_policy: bool,
+    security_secrets: bool,
+    security_cache: bool,
+}
+
+impl RoleMarkers {
+    fn observe(&mut self, lower: &str) {
+        self.sam_domain |=
+            path_ends(lower, r"sam\domains\account") || path_ends(lower, r"domains\account");
+        self.sam_users |= lower.contains(r"\domains\account\users")
+            || lower.starts_with(r"domains\account\users");
+        self.system_select |= path_ends(lower, "select");
+        self.system_lsa |= lower.contains("controlset")
+            && (lower.contains(r"\control\lsa") || lower.ends_with(r"control\lsa"));
+        self.security_policy |= path_ends(lower, "policy");
+        self.security_secrets |=
+            lower.contains(r"policy\secrets") || lower.starts_with(r"policy\secrets");
+        self.security_cache |= path_ends(lower, "cache");
     }
-    let sam_score = usize::from(sam_domain) * 40
-        + usize::from(sam_users) * 20
-        + usize::from(sam_domain && sam_users) * 100;
-    let system_score = usize::from(system_select) * 20
-        + usize::from(system_lsa) * 30
-        + usize::from(system_select && system_lsa) * 100;
-    let security_score = usize::from(security_policy) * 35
-        + usize::from(security_secrets) * 30
-        + usize::from(security_cache) * 15
-        + usize::from(security_policy && security_secrets) * 100;
-    let mut scores = [
-        (sam_score, HiveRole::Sam),
-        (system_score, HiveRole::System),
-        (security_score, HiveRole::Security),
-    ];
-    scores.sort_by(|left, right| right.0.cmp(&left.0));
-    if scores[0].0 < 20 || scores[0].0 == scores[1].0 {
-        Ok(HiveRole::Unknown)
-    } else {
-        Ok(scores[0].1)
+
+    fn role(&self) -> HiveRole {
+        // Real SYSTEM hives can contain ordinary keys named `Policy` or `Cache`,
+        // so single boolean markers make valid hives ambiguous. Score several
+        // role-specific structural markers and require one clear winner instead.
+        let sam_score = usize::from(self.sam_domain) * 40
+            + usize::from(self.sam_users) * 20
+            + usize::from(self.sam_domain && self.sam_users) * 100;
+        let system_score = usize::from(self.system_select) * 20
+            + usize::from(self.system_lsa) * 30
+            + usize::from(self.system_select && self.system_lsa) * 100;
+        let security_score = usize::from(self.security_policy) * 35
+            + usize::from(self.security_secrets) * 30
+            + usize::from(self.security_cache) * 15
+            + usize::from(self.security_policy && self.security_secrets) * 100;
+        let mut scores = [
+            (sam_score, HiveRole::Sam),
+            (system_score, HiveRole::System),
+            (security_score, HiveRole::Security),
+        ];
+        scores.sort_by(|left, right| right.0.cmp(&left.0));
+        if scores[0].0 < 20 || scores[0].0 == scores[1].0 {
+            HiveRole::Unknown
+        } else {
+            scores[0].1
+        }
     }
 }
 
-fn parse_sam(
-    hive: &HiveFile,
+fn classify_and_parse_sam(
+    path: &Path,
+    logs: &[PathBuf],
     input: &InputMessage,
     config: ParseConfig,
     cancelled: &AtomicBool,
-) -> Result<SamData, PluginError> {
-    debug_assert_eq!(hive.role, HiveRole::Sam);
-    let parser = registry_parser(&hive.path, &hive.logs)?;
+) -> Result<(HiveRole, Result<SamData, PluginError>), PluginError> {
+    let parser = registry_parser(path, logs)?;
+    let mut markers = RoleMarkers::default();
     let mut domain_f = None;
     let mut machine_sid = None;
     let mut users = Vec::new();
     let mut records_seen = 0_u64;
+    let mut parse_error: Option<PluginError> = None;
     for key in ParserIterator::new(&parser) {
         check_cancelled(cancelled)?;
         records_seen += 1;
         if records_seen > config.max_records {
             return Err(PluginError::RecordLimit(config.max_records));
         }
-        let path = clean_key_path(&key);
-        let lower = path.to_ascii_lowercase();
+        let raw_path = key.get_pretty_path();
+        let trimmed = raw_path.trim_start_matches('\\');
+        let lower = trimmed.to_ascii_lowercase();
+        markers.observe(&lower);
+        if parse_error.is_some() {
+            continue;
+        }
         if path_ends(&lower, r"sam\domains\account") || path_ends(&lower, r"domains\account") {
-            if let Some(value) =
-                binary_value(&key, "F", "SAM", input, &hive.path, config.max_value_bytes)?
-            {
-                domain_f = Some(value);
+            match binary_value(&key, "F", "SAM", input, path, config.max_value_bytes) {
+                Ok(Some(value)) => domain_f = Some(value),
+                Ok(None) => {}
+                Err(error) => {
+                    parse_error = Some(error);
+                    continue;
+                }
             }
-            if let Some(value) =
-                binary_value(&key, "V", "SAM", input, &hive.path, config.max_value_bytes)?
-            {
-                if value.bytes.len() >= 12 {
-                    let tail = &value.bytes[value.bytes.len() - 12..];
-                    let a = le_u32(tail, 0)?;
-                    let b = le_u32(tail, 4)?;
-                    let c = le_u32(tail, 8)?;
-                    if a != 0 || b != 0 || c != 0 {
-                        machine_sid = Some(format!("S-1-5-21-{a}-{b}-{c}"));
+            match binary_value(&key, "V", "SAM", input, path, config.max_value_bytes) {
+                Ok(Some(value)) => {
+                    if value.bytes.len() >= 12 {
+                        let tail = &value.bytes[value.bytes.len() - 12..];
+                        let a = le_u32(tail, 0)?;
+                        let b = le_u32(tail, 4)?;
+                        let c = le_u32(tail, 8)?;
+                        if a != 0 || b != 0 || c != 0 {
+                            machine_sid = Some(format!("S-1-5-21-{a}-{b}-{c}"));
+                        }
                     }
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    parse_error = Some(error);
+                    continue;
                 }
             }
         } else if let Some(rid) = sam_user_rid(&lower) {
-            if let Some(value) =
-                binary_value(&key, "V", "SAM", input, &hive.path, config.max_value_bytes)?
-            {
-                if let Some(mut user) = parse_sam_user(rid, value, config)? {
-                    if let Some((hint, source)) = text_value(
-                        &key,
-                        "UserPasswordHint",
-                        "SAM",
-                        input,
-                        &hive.path,
-                        config.max_text_bytes,
-                    ) {
-                        user.password_hint = Some(hint);
-                        user.password_hint_source = Some(source);
+            match binary_value(&key, "V", "SAM", input, path, config.max_value_bytes) {
+                Ok(Some(value)) => match parse_sam_user(rid, value, config) {
+                    Ok(Some(mut user)) => {
+                        if let Some((hint, source)) = text_value(
+                            &key,
+                            "UserPasswordHint",
+                            "SAM",
+                            input,
+                            path,
+                            config.max_text_bytes,
+                        ) {
+                            user.password_hint = Some(hint);
+                            user.password_hint_source = Some(source);
+                        }
+                        users.push(user);
                     }
-                    users.push(user);
-                }
+                    Ok(None) => {}
+                    Err(error) => parse_error = Some(error),
+                },
+                Ok(None) => {}
+                Err(error) => parse_error = Some(error),
             }
         }
     }
-    Ok(SamData {
-        domain_f: domain_f
-            .ok_or_else(|| PluginError::Malformed("SAM\\Domains\\Account\\F is missing".into()))?,
-        machine_sid,
-        users,
-        records_seen,
-    })
+    let role = markers.role();
+    let data = if let Some(error) = parse_error {
+        Err(error)
+    } else {
+        match domain_f {
+            Some(domain_f) => Ok(SamData {
+                domain_f,
+                machine_sid,
+                users,
+                records_seen,
+            }),
+            None => Err(PluginError::Malformed(
+                "SAM\\Domains\\Account\\F is missing".into(),
+            )),
+        }
+    };
+    Ok((role, data))
 }
 
 fn parse_sam_user(
@@ -1355,28 +1387,43 @@ fn parse_system(
     cancelled: &AtomicBool,
 ) -> Result<SystemData, PluginError> {
     debug_assert_eq!(hive.role, HiveRole::System);
-    let parser = registry_parser(&hive.path, &hive.logs)?;
-    let mut file = File::open(&hive.path)?;
+    let _ = input;
+    let (_, data) = classify_and_parse_system(&hive.path, &hive.logs, config, cancelled)?;
+    data
+}
+
+fn classify_and_parse_system(
+    path: &Path,
+    logs: &[PathBuf],
+    config: ParseConfig,
+    cancelled: &AtomicBool,
+) -> Result<(HiveRole, Result<SystemData, PluginError>), PluginError> {
+    let parser = registry_parser(path, logs)?;
+    let mut markers = RoleMarkers::default();
     let mut output = SystemData::default();
+    let mut pending_classes: Vec<(u32, &'static str, i32, usize)> = Vec::new();
     for key in ParserIterator::new(&parser) {
         check_cancelled(cancelled)?;
         output.records_seen += 1;
         if output.records_seen > config.max_records {
             return Err(PluginError::RecordLimit(config.max_records));
         }
-        let path = clean_key_path(&key);
-        let lower = path.to_ascii_lowercase();
+        let raw_path = key.get_pretty_path();
+        let trimmed = raw_path.trim_start_matches('\\');
+        let lower = trimmed.to_ascii_lowercase();
+        markers.observe(&lower);
         if path_ends(&lower, "select") {
             output.current_control_set = numeric_value(&key, "Current");
         }
         if let Some((control_set, fragment)) = lsa_fragment(&lower) {
-            if let Some(class) = read_class_bytes(&mut file, &key)? {
-                output
-                    .class_fragments
-                    .insert((control_set, fragment.to_owned()), class);
-            }
+            pending_classes.push((
+                control_set,
+                fragment,
+                key.detail.class_name_offset_relative(),
+                key.detail.class_name_size() as usize,
+            ));
         }
-        if let Some((control_set, service)) = service_key(&path, &lower) {
+        if let Some((control_set, service)) = service_key(trimmed, &lower) {
             if output.current_control_set.is_none()
                 || output.current_control_set == Some(control_set)
             {
@@ -1395,8 +1442,40 @@ fn parse_system(
             }
         }
     }
-    let _ = input;
-    Ok(output)
+    let role = markers.role();
+    if role != HiveRole::System {
+        return Ok((role, Ok(output)));
+    }
+    let class_result = (|| -> Result<(), PluginError> {
+        if !pending_classes.is_empty() {
+            let mut file = File::open(path)?;
+            let file_length = file.metadata()?.len();
+            for (control_set, fragment, relative, length) in pending_classes {
+                if relative < 0 || length == 0 {
+                    continue;
+                }
+                if length > MAX_CLASS_BYTES {
+                    return Err(PluginError::Malformed(
+                        "SYSTEM key class exceeds the boot-key class limit".into(),
+                    ));
+                }
+                let class = read_registry_cell_payload_with_len(
+                    &mut file,
+                    file_length,
+                    relative as u64,
+                    length,
+                )?;
+                output
+                    .class_fragments
+                    .insert((control_set, fragment.to_owned()), class);
+            }
+        }
+        Ok(())
+    })();
+    match class_result {
+        Ok(()) => Ok((role, Ok(output))),
+        Err(error) => Ok((role, Err(error))),
+    }
 }
 
 fn parse_security(
@@ -1406,54 +1485,97 @@ fn parse_security(
     cancelled: &AtomicBool,
 ) -> Result<SecurityData, PluginError> {
     debug_assert_eq!(hive.role, HiveRole::Security);
-    let parser = registry_parser(&hive.path, &hive.logs)?;
+    let (_, data) = classify_and_parse_security(&hive.path, &hive.logs, input, config, cancelled)?;
+    data
+}
+
+fn classify_and_parse_security(
+    path: &Path,
+    logs: &[PathBuf],
+    input: &InputMessage,
+    config: ParseConfig,
+    cancelled: &AtomicBool,
+) -> Result<(HiveRole, Result<SecurityData, PluginError>), PluginError> {
+    let parser = registry_parser(path, logs)?;
+    let mut markers = RoleMarkers::default();
     let mut output = SecurityData::default();
+    let mut parse_error: Option<PluginError> = None;
     for key in ParserIterator::new(&parser) {
         check_cancelled(cancelled)?;
         output.records_seen += 1;
         if output.records_seen > config.max_records {
             return Err(PluginError::RecordLimit(config.max_records));
         }
-        let path = clean_key_path(&key);
-        let lower = path.to_ascii_lowercase();
+        let raw_path = key.get_pretty_path();
+        let trimmed = raw_path.trim_start_matches('\\');
+        let lower = trimmed.to_ascii_lowercase();
+        markers.observe(&lower);
+        if parse_error.is_some() {
+            continue;
+        }
         if path_ends(&lower, "cache") {
-            output.cache_iteration_count = numeric_value(&key, "NL$IterationCount");
-            let names = key
-                .value_iter()
-                .map(|value| value.detail.value_name())
-                .filter(|name| {
-                    name.to_ascii_uppercase().starts_with("NL$")
-                        && !name.eq_ignore_ascii_case("NL$Control")
-                        && !name.eq_ignore_ascii_case("NL$IterationCount")
-                })
-                .collect::<Vec<_>>();
-            for name in names {
-                if let Some(value) = binary_value(
-                    &key,
-                    &name,
-                    "SECURITY",
-                    input,
-                    &hive.path,
-                    config.max_value_bytes,
-                )? {
-                    output.cache_records.push((name, value));
+            for value in key.value_iter() {
+                let name = value.detail.value_name();
+                if name.eq_ignore_ascii_case("NL$IterationCount") {
+                    if output.cache_iteration_count.is_none() {
+                        output.cache_iteration_count = match value.get_content().0 {
+                            CellValue::U32(number) => Some(number),
+                            CellValue::I32(number) if number >= 0 => Some(number as u32),
+                            CellValue::Binary(bytes) if bytes.len() == 4 => {
+                                bytes.try_into().ok().map(u32::from_le_bytes)
+                            }
+                            _ => None,
+                        };
+                    }
+                    continue;
+                }
+                if name.len() >= 3
+                    && name.is_char_boundary(3)
+                    && name[..3].eq_ignore_ascii_case("NL$")
+                    && !name.eq_ignore_ascii_case("NL$Control")
+                {
+                    match extract_binary_cell(
+                        &key,
+                        trimmed,
+                        value,
+                        "SECURITY",
+                        input,
+                        path,
+                        config.max_value_bytes,
+                    ) {
+                        Ok(Some(bin)) => output.cache_records.push((name, bin)),
+                        Ok(None) => {}
+                        Err(error) => {
+                            parse_error = Some(error);
+                            break;
+                        }
+                    }
                 }
             }
         } else if path_ends(&lower, r"policy\poleklist") {
-            output.pol_ek_list =
-                binary_default_value(&key, "SECURITY", input, &hive.path, config.max_value_bytes)?;
+            match binary_default_value(&key, "SECURITY", input, path, config.max_value_bytes) {
+                Ok(val) => output.pol_ek_list = val,
+                Err(error) => parse_error = Some(error),
+            }
         } else if path_ends(&lower, r"policy\polsecretencryptionkey") {
-            output.pol_secret_encryption_key =
-                binary_default_value(&key, "SECURITY", input, &hive.path, config.max_value_bytes)?;
-        } else if let Some(name) = lsa_secret_name(&path, &lower) {
-            if let Some(value) =
-                binary_default_value(&key, "SECURITY", input, &hive.path, config.max_value_bytes)?
-            {
-                output.secrets.push((name, value));
+            match binary_default_value(&key, "SECURITY", input, path, config.max_value_bytes) {
+                Ok(val) => output.pol_secret_encryption_key = val,
+                Err(error) => parse_error = Some(error),
+            }
+        } else if let Some(name) = lsa_secret_name(trimmed, &lower) {
+            match binary_default_value(&key, "SECURITY", input, path, config.max_value_bytes) {
+                Ok(Some(value)) => output.secrets.push((name, value)),
+                Ok(None) => {}
+                Err(error) => parse_error = Some(error),
             }
         }
     }
-    Ok(output)
+    let role = markers.role();
+    let data = match parse_error {
+        Some(error) => Err(error),
+        None => Ok(output),
+    };
+    Ok((role, data))
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -2423,6 +2545,59 @@ fn binary_default_value(
         })
 }
 
+fn extract_binary_cell(
+    _key: &CellKeyNode,
+    key_path: &str,
+    value: notatin::cell_key_value::CellKeyValue,
+    hive: &'static str,
+    input: &InputMessage,
+    hive_path: &Path,
+    max: usize,
+) -> Result<Option<BinaryValue>, PluginError> {
+    let name = value.detail.value_name();
+    let declared = (value.detail.data_size_raw() & 0x7fff_ffff) as usize;
+    if declared > max {
+        return Err(PluginError::Malformed(format!(
+            "registry value {}\\{} exceeds the configured value limit",
+            key_path,
+            if name.is_empty() { "(default)" } else { &name }
+        )));
+    }
+    let bytes = match value.get_content().0 {
+        CellValue::Binary(bytes) => bytes,
+        CellValue::String(text) => text
+            .encode_utf16()
+            .flat_map(u16::to_le_bytes)
+            .collect::<Vec<_>>(),
+        _ => return Ok(None),
+    };
+    if bytes.len() > max {
+        return Err(PluginError::Malformed(
+            "decoded registry value exceeds the configured value limit".into(),
+        ));
+    }
+    Ok(Some(BinaryValue {
+        source: SourceRef {
+            source: hive_path.display().to_string(),
+            source_object_id: if hive == "SAM" {
+                input.object_id.clone()
+            } else {
+                None
+            },
+            hive,
+            key: key_path.to_owned(),
+            value: Some(if name.is_empty() {
+                "(default)".into()
+            } else {
+                name
+            }),
+            offset: value.file_offset_absolute as u64,
+            length: Some(bytes.len() as u64),
+        },
+        bytes,
+    }))
+}
+
 fn binary_value(
     key: &CellKeyNode,
     wanted_name: &str,
@@ -2437,47 +2612,9 @@ fn binary_value(
         if !is_default && !name.eq_ignore_ascii_case(wanted_name) {
             continue;
         }
-        let declared = (value.detail.data_size_raw() & 0x7fff_ffff) as usize;
-        if declared > max {
-            return Err(PluginError::Malformed(format!(
-                "registry value {}\\{} exceeds the configured value limit",
-                clean_key_path(key),
-                if name.is_empty() { "(default)" } else { &name }
-            )));
-        }
-        let bytes = match value.get_content().0 {
-            CellValue::Binary(bytes) => bytes,
-            CellValue::String(text) => text
-                .encode_utf16()
-                .flat_map(u16::to_le_bytes)
-                .collect::<Vec<_>>(),
-            _ => return Ok(None),
-        };
-        if bytes.len() > max {
-            return Err(PluginError::Malformed(
-                "decoded registry value exceeds the configured value limit".into(),
-            ));
-        }
-        return Ok(Some(BinaryValue {
-            source: SourceRef {
-                source: hive_path.display().to_string(),
-                source_object_id: if hive == "SAM" {
-                    input.object_id.clone()
-                } else {
-                    None
-                },
-                hive,
-                key: clean_key_path(key),
-                value: Some(if name.is_empty() {
-                    "(default)".into()
-                } else {
-                    name
-                }),
-                offset: value.file_offset_absolute as u64,
-                length: Some(bytes.len() as u64),
-            },
-            bytes,
-        }));
+        let raw_path = key.get_pretty_path();
+        let key_path = raw_path.trim_start_matches('\\');
+        return extract_binary_cell(key, key_path, value, hive, input, hive_path, max);
     }
     Ok(None)
 }
@@ -2552,29 +2689,25 @@ fn string_value(key: &CellKeyNode, wanted_name: &str, max: usize) -> Option<Stri
     })
 }
 
-fn read_class_bytes(file: &mut File, key: &CellKeyNode) -> Result<Option<Vec<u8>>, PluginError> {
-    let relative = key.detail.class_name_offset_relative();
-    let length = key.detail.class_name_size() as usize;
-    if relative < 0 || length == 0 {
-        return Ok(None);
-    }
-    if length > MAX_CLASS_BYTES {
-        return Err(PluginError::Malformed(
-            "SYSTEM key class exceeds the boot-key class limit".into(),
-        ));
-    }
-    read_registry_cell_payload(file, relative as u64, length).map(Some)
-}
-
+#[cfg(test)]
 fn read_registry_cell_payload(
     file: &mut File,
+    relative_offset: u64,
+    payload_length: usize,
+) -> Result<Vec<u8>, PluginError> {
+    let file_length = file.metadata()?.len();
+    read_registry_cell_payload_with_len(file, file_length, relative_offset, payload_length)
+}
+
+fn read_registry_cell_payload_with_len(
+    file: &mut File,
+    file_length: u64,
     relative_offset: u64,
     payload_length: usize,
 ) -> Result<Vec<u8>, PluginError> {
     let cell_start = REGISTRY_DATA_OFFSET
         .checked_add(relative_offset)
         .ok_or_else(|| PluginError::Malformed("SYSTEM class cell offset overflowed".into()))?;
-    let file_length = file.metadata()?.len();
     let payload_start = cell_start
         .checked_add(4)
         .ok_or_else(|| PluginError::Malformed("SYSTEM class payload offset overflowed".into()))?;
@@ -2606,7 +2739,6 @@ fn read_registry_cell_payload(
         ));
     }
 
-    file.seek(SeekFrom::Start(payload_start))?;
     let mut bytes = vec![0_u8; payload_length];
     file.read_exact(&mut bytes)?;
     Ok(bytes)
@@ -2628,7 +2760,7 @@ fn provenance(source: &SourceRef, schema: &str) -> Provenance {
 
 fn evidence_bytes(evidence: &EvidenceSet) -> Result<u64, PluginError> {
     let mut total = hive_bytes(&evidence.sam)?.saturating_add(hive_bytes(&evidence.system)?);
-    if let Some(security) = &evidence.security {
+    if let Some((security, _)) = &evidence.security {
         total = total.saturating_add(hive_bytes(security)?);
     }
     Ok(total)
@@ -2658,7 +2790,10 @@ fn clean_key_path(key: &CellKeyNode) -> String {
 }
 
 fn path_ends(path: &str, suffix: &str) -> bool {
-    path == suffix || path.ends_with(&format!("\\{suffix}"))
+    path == suffix
+        || (path.len() > suffix.len()
+            && path.as_bytes()[path.len() - suffix.len() - 1] == b'\\'
+            && path.ends_with(suffix))
 }
 
 fn sam_user_rid(lower: &str) -> Option<u32> {
@@ -2671,10 +2806,15 @@ fn sam_user_rid(lower: &str) -> Option<u32> {
     u32::from_str_radix(tail, 16).ok()
 }
 
-fn lsa_fragment(lower: &str) -> Option<(u32, &str)> {
-    for fragment in ["jd", "skew1", "gbg", "data"] {
-        let suffix = format!(r"\control\lsa\{fragment}");
-        if lower.ends_with(&suffix) {
+fn lsa_fragment(lower: &str) -> Option<(u32, &'static str)> {
+    const FRAGMENTS: &[(&str, &str)] = &[
+        ("jd", r"\control\lsa\jd"),
+        ("skew1", r"\control\lsa\skew1"),
+        ("gbg", r"\control\lsa\gbg"),
+        ("data", r"\control\lsa\data"),
+    ];
+    for &(fragment, suffix) in FRAGMENTS {
+        if lower.ends_with(suffix) {
             let control_position = lower.rfind("controlset")? + "controlset".len();
             let digits = lower.get(control_position..control_position + 3)?;
             return Some((digits.parse().ok()?, fragment));
@@ -2714,18 +2854,28 @@ fn lsa_secret_name(path: &str, lower: &str) -> Option<String> {
 
 fn sqsa_sid(name: &str) -> Option<String> {
     let prefix = "L$_SQSA_";
-    if name.len() <= prefix.len() || !name[..prefix.len()].eq_ignore_ascii_case(prefix) {
-        return None;
-    }
-    let sid = &name[prefix.len()..];
-    let parts = sid.split('-').collect::<Vec<_>>();
-    if parts.len() < 4
-        || !parts[0].eq_ignore_ascii_case("S")
-        || parts[1..].iter().any(|part| part.parse::<u64>().is_err())
+    if name.len() <= prefix.len()
+        || !name.is_char_boundary(prefix.len())
+        || !name[..prefix.len()].eq_ignore_ascii_case(prefix)
     {
         return None;
     }
-    Some(format!("S-{}", parts[1..].join("-")))
+    let sid = &name[prefix.len()..];
+    let mut parts = sid.split('-');
+    if !parts.next()?.eq_ignore_ascii_case("S") {
+        return None;
+    }
+    let mut count = 0usize;
+    for part in parts {
+        if part.parse::<u64>().is_err() {
+            return None;
+        }
+        count += 1;
+    }
+    if count < 3 {
+        return None;
+    }
+    Some(format!("S-{}", &sid[2..]))
 }
 
 fn local_account_name<'a>(object_name: &'a str, computer_name: Option<&str>) -> Option<&'a str> {
@@ -2752,12 +2902,15 @@ fn decode_utf16(data: &[u8], max: usize) -> Option<String> {
     if data.len() > max || !data.len().is_multiple_of(2) {
         return None;
     }
-    let words = data
+    let mut out = String::with_capacity(data.len() / 2);
+    let iter = data
         .chunks_exact(2)
         .map(|chunk| u16::from_le_bytes([chunk[0], chunk[1]]))
-        .take_while(|word| *word != 0)
-        .collect::<Vec<_>>();
-    String::from_utf16(&words).ok()
+        .take_while(|word| *word != 0);
+    for decoded in char::decode_utf16(iter) {
+        out.push(decoded.ok()?);
+    }
+    Some(out)
 }
 
 fn align_four(length: usize) -> usize {

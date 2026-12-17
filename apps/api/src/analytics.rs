@@ -4,7 +4,7 @@ use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
     sync::{
-        Arc, Mutex,
+        Arc, Mutex, OnceLock,
         atomic::{AtomicU64, Ordering},
     },
     time::{SystemTime, UNIX_EPOCH},
@@ -80,11 +80,7 @@ CREATE TABLE IF NOT EXISTS files (
     content_sha256 VARCHAR,
     ancestry_hashes_json VARCHAR NOT NULL DEFAULT '[]'
 );
-CREATE INDEX IF NOT EXISTS idx_files_case_parent_name ON files(case_id, parent_id, name, id);
 CREATE INDEX IF NOT EXISTS idx_files_case_source_parent_kind_name ON files(case_id, data_source_id, parent_id, kind, name, id);
-CREATE INDEX IF NOT EXISTS idx_files_source_path ON files(data_source_id, relative_path);
-CREATE INDEX IF NOT EXISTS idx_files_case_name_source ON files(case_id, name, data_source_id);
-CREATE INDEX IF NOT EXISTS idx_files_case_kind_name_source ON files(case_id, kind, name, data_source_id);
 
 -- Candidate-only index. Names/MIME are discovery hints, not proof of a valid hive.
 CREATE TABLE IF NOT EXISTS registry_hive_candidates (
@@ -294,6 +290,39 @@ pub trait AnalyticsStore: Send + Sync {
         after: Option<(&str, &str)>,
         limit: usize,
     ) -> AppResult<(Vec<CandidateFileRecord>, Option<(String, String)>)>;
+    /// Streams allocated/derived candidate files with a non-null size in
+    /// deterministic `(lower(name), id)` order without keyset re-query overhead.
+    fn scan_candidate_files(
+        &self,
+        case_id: &str,
+        data_source_id: &str,
+        visit: &mut dyn FnMut(CandidateFileRecord) -> AppResult<()>,
+    ) -> AppResult<()> {
+        let mut cursor: Option<(String, String)> = None;
+        loop {
+            let (page, next) = self.candidate_file_page(
+                case_id,
+                data_source_id,
+                cursor
+                    .as_ref()
+                    .map(|(name, id)| (name.as_str(), id.as_str())),
+                5_000,
+            )?;
+            for file in page {
+                if !matches!(file.allocation.as_str(), "allocated" | "derived")
+                    || file.size.is_none()
+                {
+                    continue;
+                }
+                visit(file)?;
+            }
+            let Some(next_cursor) = next else {
+                break;
+            };
+            cursor = Some(next_cursor);
+        }
+        Ok(())
+    }
     /// Pages the persisted candidate-only index (not all source files). The
     /// opaque cursor fences case/source and invalidates after scoped writes.
     /// Hints never establish whether a hive is parseable or can be opened.
@@ -493,27 +522,6 @@ fn bump_registry_scope_revision(
     Ok(())
 }
 
-fn stage_small_detection_batch(
-    connection: &Connection,
-    files: &[(&str, &str, &str)],
-) -> AppResult<()> {
-    if files.is_empty() {
-        return Ok(());
-    }
-    connection.execute_batch(
-        "CREATE TEMP TABLE registry_hive_detection_files \
-         (case_id VARCHAR, data_source_id VARCHAR, file_id VARCHAR)",
-    )?;
-    {
-        let mut appender = connection.appender("registry_hive_detection_files")?;
-        for &(case, source, file_id) in files {
-            appender.append_row(params![case, source, file_id])?;
-        }
-        appender.flush()?;
-    }
-    Ok(())
-}
-
 fn refresh_registry_detection_candidates(connection: &Connection) -> AppResult<()> {
     // A stronger later signature may change a previously trusted registry
     // MIME to another type. SEMI JOIN preserves one row per files primary key
@@ -533,20 +541,28 @@ fn refresh_registry_detection_candidates(connection: &Connection) -> AppResult<(
 }
 
 fn append_registry_candidates(connection: &Connection, rows: &[FileRecord]) -> AppResult<()> {
-    let mut appender = connection.appender("registry_hive_candidates")?;
+    let mut appender = None;
     for row in rows.iter().filter(|row| registry_candidate_file(row)) {
-        appender.append_row(params![
-            row.id,
-            row.case_id,
-            row.data_source_id,
-            row.name.to_ascii_lowercase(),
-            row.name,
-            row.path,
-            row.size.map(to_i64),
-            row.allocation,
-        ])?;
+        if appender.is_none() {
+            appender = Some(connection.appender("registry_hive_candidates")?);
+        }
+        appender
+            .as_mut()
+            .expect("appender initialized above")
+            .append_row(params![
+                row.id,
+                row.case_id,
+                row.data_source_id,
+                row.name.to_ascii_lowercase(),
+                row.name,
+                row.path,
+                row.size.map(to_i64),
+                row.allocation,
+            ])?;
     }
-    appender.flush()?;
+    if let Some(mut appender) = appender {
+        appender.flush()?;
+    }
     Ok(())
 }
 
@@ -559,6 +575,8 @@ pub struct DuckDbAnalyticsStore {
     anchor: Mutex<Option<Connection>>,
     live: Mutex<HashMap<(String, String, String), String>>,
     watermark: AtomicU64,
+    generation: OnceLock<String>,
+    current_database: OnceLock<String>,
 }
 
 impl DuckDbAnalyticsStore {
@@ -569,11 +587,66 @@ impl DuckDbAnalyticsStore {
             anchor: Mutex::new(None),
             live: Mutex::new(HashMap::new()),
             watermark: AtomicU64::new(0),
+            generation: OnceLock::new(),
+            current_database: OnceLock::new(),
         }
     }
 
     pub fn path(&self) -> &Path {
         &self.path
+    }
+
+    /// Streams all allocated/derived files with non-null size for one source in
+    /// a single DuckDB query ordered by `(lower(name), id)`.
+    pub fn scan_candidate_files<F>(
+        &self,
+        case_id: &str,
+        data_source_id: &str,
+        visit: F,
+    ) -> AppResult<()>
+    where
+        F: FnMut(CandidateFileRecord) -> AppResult<()>,
+    {
+        self.scan_candidate_files_impl(case_id, data_source_id, visit)
+    }
+
+    fn scan_candidate_files_impl<F>(
+        &self,
+        case_id: &str,
+        data_source_id: &str,
+        mut visit: F,
+    ) -> AppResult<()>
+    where
+        F: FnMut(CandidateFileRecord) -> AppResult<()>,
+    {
+        let connection = self.connect()?;
+        let mut statement = connection.prepare(
+            "SELECT id,relative_path,COALESCE(detected_mime_type,mime_type),size,allocation,\
+             content_path,COALESCE(derivation_depth,0),content_sha256,\
+             COALESCE(ancestry_hashes_json,'[]') \
+             FROM files \
+             WHERE case_id = ? AND data_source_id = ? AND kind = 'file' \
+               AND allocation IN ('allocated', 'derived') AND size IS NOT NULL \
+             ORDER BY lower(name), id",
+        )?;
+        let mut rows = statement.query(params![case_id, data_source_id])?;
+        while let Some(row) = rows.next()? {
+            visit(map_candidate_file(row)?)?;
+        }
+        Ok(())
+    }
+
+    fn cached_generation(&self, connection: &Connection) -> AppResult<String> {
+        if let Some(generation) = self.generation.get() {
+            return Ok(generation.clone());
+        }
+        let generation: String = connection.query_row(
+            "SELECT value FROM analytics_meta WHERE key='generation'",
+            [],
+            |row| row.get(0),
+        )?;
+        let _ = self.generation.set(generation.clone());
+        Ok(generation)
     }
 
     fn connect(&self) -> AppResult<Connection> {
@@ -594,6 +667,20 @@ impl DuckDbAnalyticsStore {
             .as_ref()
             .expect("anchor initialized above")
             .try_clone()?)
+    }
+
+    fn cached_database(&self, connection: &Connection) -> AppResult<&str> {
+        if let Some(database) = self.current_database.get() {
+            return Ok(database.as_str());
+        }
+        let database: String =
+            connection.query_row("SELECT current_database()", [], |r| r.get(0))?;
+        let _ = self.current_database.set(database.replace('"', "\"\""));
+        Ok(self
+            .current_database
+            .get()
+            .expect("current_database initialized above")
+            .as_str())
     }
 
     // Only interactive readers overlay the running revision. The durable current
@@ -622,15 +709,13 @@ impl DuckDbAnalyticsStore {
             }
             scope.flush()?;
         }
-        let database: String =
-            connection.query_row("SELECT current_database()", [], |r| r.get(0))?;
+        let database = self.cached_database(&connection)?;
         connection.execute_batch(&format!(
             r#"CREATE TEMP VIEW artifacts AS
             SELECT a.* REPLACE (CASE WHEN l.run_id IS NULL THEN a.is_current
                 ELSE a.module_run_id = l.run_id AND a.module_run_id IS NOT NULL END AS is_current)
-            FROM "{}".main.artifacts a LEFT JOIN live_scope l
+            FROM "{database}".main.artifacts a LEFT JOIN live_scope l
             ON a.data_source_id=l.source AND coalesce(a.technique_id,a.parser_id)=l.technique"#,
-            database.replace('"', "\"\"")
         ))?;
         Ok(connection)
     }
@@ -683,25 +768,8 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
         // One snapshot, even if a new analysis run is promoted mid-query.
         let mut connection = self.browse(case_id)?;
         let tx = connection.transaction()?;
-        let mut result = tx.query_row(
-            r#"SELECT count(*) > 0, count(*) FILTER (WHERE allocation='deleted') > 0,
-                      count(*) FILTER (WHERE tags_json LIKE '%"Notable"%') > 0,
-                      count(*) FILTER (WHERE tags_json LIKE '%"Sensitive"%') > 0,
-                      count(*) FILTER (WHERE tags_json LIKE '%"Browser data"%') > 0
-               FROM files WHERE case_id=? AND (? IS NULL OR data_source_id=?)"#,
-            params![case_id, source_id, source_id],
-            |row| {
-                Ok(NavigationPresence {
-                    files: row.get(0)?,
-                    deleted: row.get(1)?,
-                    notable: row.get(2)?,
-                    sensitive: row.get(3)?,
-                    browser_tag: row.get(4)?,
-                    ..Default::default()
-                })
-            },
-        )?;
-        file_types::load(&tx, case_id, source_id, &mut result)?;
+        let mut result = NavigationPresence::default();
+        file_types::load_files_presence(&tx, case_id, source_id, &mut result)?;
         // Use exactly the same scoped candidate index as the catalog.
         result.registry = tx.query_row(
             r#"SELECT EXISTS (SELECT 1 FROM analytics_migrations WHERE name='registry-candidates-v2')
@@ -845,6 +913,7 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
             "INSERT INTO analytics_meta(key,value) VALUES('generation',?) ON CONFLICT(key) DO NOTHING",
             [format!("pmg1-{}", uuid::Uuid::new_v4())],
         )?;
+        let _ = self.cached_generation(&connection)?;
         // Migrate workspaces created before byte-signature MIME projection.
         connection.execute_batch(
             "ALTER TABLE files ADD COLUMN IF NOT EXISTS detected_mime_type VARCHAR;
@@ -862,10 +931,15 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
         )?;
         // Indexing is_current turns promotion into a delete/reinsert of every
         // affected artifact in DuckDB. Retain the stable case/type, source,
-        // run and primary-key indexes; retire only the two mutable indexes.
+        // run and primary-key indexes; retire only the mutable artifact indexes
+        // and unused mixed-case file ART indexes that amplify bulk inserts.
         connection.execute_batch(
             "DROP INDEX IF EXISTS idx_artifacts_current_scope;
-             DROP INDEX IF EXISTS idx_artifacts_technique_current;",
+             DROP INDEX IF EXISTS idx_artifacts_technique_current;
+             DROP INDEX IF EXISTS idx_files_case_parent_name;
+             DROP INDEX IF EXISTS idx_files_source_path;
+             DROP INDEX IF EXISTS idx_files_case_name_source;
+             DROP INDEX IF EXISTS idx_files_case_kind_name_source;",
         )?;
         // A legacy workspace predates the candidate-only index. Backfill the
         // complete historical files table exactly once, atomically with the
@@ -941,11 +1015,11 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                 receipt: None,
             });
         }
-        // Release the serialized batch after hashing, before waiting for the writer.
-        let logical = OutboxAnalyticsBatch::for_payload(
+        // Stream canonical JSON directly into BLAKE3 before waiting for the writer.
+        let logical = OutboxAnalyticsBatch::for_json(
             job_id,
             batch.batch_sequence,
-            &canonical_file_batch(batch, job_id)?,
+            &canonical_file_batch_payload(batch, job_id),
             &batch.case_id,
             &batch.source_id,
             job_id,
@@ -1014,11 +1088,7 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
             append_registry_candidates(&connection, &batch.rows)?;
             bump_registry_scope_revision(&connection, &batch.case_id, &batch.source_id)?;
             let watermark = self.next_watermark(&connection)?;
-            let generation: String = connection.query_row(
-                "SELECT value FROM analytics_meta WHERE key='generation'",
-                [],
-                |row| row.get(0),
-            )?;
+            let generation = self.cached_generation(&connection)?;
             let committed_at_ms = unix_time_ms();
             let receipt = AnalyticsReceipt {
                 schema_version: RECEIPT_SCHEMA_VERSION,
@@ -1153,11 +1223,12 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                 .iter()
                 .map(|(row, _)| (row.case_id.as_str(), row.data_source_id.as_str()))
                 .collect::<BTreeSet<_>>();
-            if trusted.len() >= 32 {
+            if !trusted.is_empty() {
                 // A single vectorized UPDATE avoids an indexed UPDATE for every
-                // file in a universal type-identification batch. Collapse repeated
-                // file IDs to the highest confidence, taking the last equal score:
-                // this is exactly the outcome of the sequential <= predicate.
+                // file in a trusted type-identification batch and already stages
+                // the exact distinct keys needed by the candidate refresh below.
+                // Collapse repeated file IDs to the highest confidence, taking
+                // the last equal score: identical to the sequential <= predicate.
                 let mut by_file = BTreeMap::new();
                 for (row, (mime_type, confidence)) in &trusted {
                     let key = (
@@ -1204,34 +1275,6 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                      WHERE files.case_id=p.case_id AND files.data_source_id=p.data_source_id AND files.id=p.file_id \
                      AND (files.detected_mime_confidence IS NULL OR files.detected_mime_confidence <= p.confidence)",
                 )?;
-            } else if !trusted.is_empty() {
-                // Small batches keep the lower-setup-cost prepared update.
-                let mut update = connection.prepare(
-                    "UPDATE files SET detected_mime_type=?,detected_mime_confidence=?,detected_mime_parser=?,detected_mime_version=? \
-                     WHERE case_id=? AND data_source_id=? AND id=? \
-                     AND (detected_mime_confidence IS NULL OR detected_mime_confidence <= ?)",
-                )?;
-                let mut trusted_files = Vec::with_capacity(trusted.len());
-                for (row, (mime_type, confidence)) in trusted {
-                    trusted_files.push((
-                        row.case_id.as_str(),
-                        row.data_source_id.as_str(),
-                        row.file_id
-                            .as_deref()
-                            .expect("trusted detection has file ID"),
-                    ));
-                    update.execute(params![
-                        mime_type,
-                        confidence,
-                        row.parser_id,
-                        row.parser_version,
-                        row.case_id,
-                        row.data_source_id,
-                        row.file_id,
-                        confidence,
-                    ])?;
-                }
-                stage_small_detection_batch(&connection, &trusted_files)?;
             }
             // The large-batch projection already contains the exact distinct
             // (case, source, file) keys needed by the candidate refresh.
@@ -1303,12 +1346,10 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
         connection.execute_batch("BEGIN TRANSACTION")?;
         let result = (|| -> AppResult<(u64, usize)> {
             connection.execute(
-                "UPDATE artifacts SET is_current=FALSE WHERE case_id=? AND data_source_id=? AND COALESCE(technique_id,parser_id)=? AND is_current IS DISTINCT FROM FALSE",
-                params![case_id, source_id, technique_id],
-            )?;
-            connection.execute(
-                "UPDATE artifacts SET is_current=TRUE WHERE case_id=? AND data_source_id=? AND module_run_id=? AND COALESCE(technique_id,parser_id)=? AND is_current IS DISTINCT FROM TRUE",
-                params![case_id, source_id, module_run_id, technique_id],
+                "UPDATE artifacts SET is_current=COALESCE(module_run_id=?,FALSE) \
+                 WHERE case_id=? AND data_source_id=? AND COALESCE(technique_id,parser_id)=? \
+                   AND is_current IS DISTINCT FROM COALESCE(module_run_id=?,FALSE)",
+                params![module_run_id, case_id, source_id, technique_id, module_run_id],
             )?;
             let rows = connection.query_row(
                 "SELECT COUNT(*) FROM artifacts WHERE case_id=? AND data_source_id=? AND module_run_id=? AND COALESCE(is_current,FALSE)=TRUE",
@@ -1420,20 +1461,38 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
         connection.execute_batch("BEGIN TRANSACTION")?;
         let result = (|| -> AppResult<()> {
             connection.execute("DELETE FROM current_artifact_runs", [])?;
-            for (case_id, source_id, technique_id) in &keys {
-                connection.execute(
-                    "UPDATE artifacts SET is_current=FALSE WHERE case_id=? AND data_source_id=? AND COALESCE(technique_id,parser_id)=?",
-                    params![case_id, source_id, technique_id],
+            if !keys.is_empty() {
+                connection.execute_batch(
+                    "CREATE TEMP TABLE reconcile_artifact_scopes (\
+                     case_id VARCHAR, data_source_id VARCHAR, technique_id VARCHAR, \
+                     module_run_id VARCHAR, technique_version VARCHAR)",
                 )?;
-            }
-            for ((case_id, source_id, technique_id), run) in latest {
-                connection.execute(
-                    "UPDATE artifacts SET is_current=TRUE WHERE case_id=? AND data_source_id=? AND module_run_id=? AND COALESCE(technique_id,parser_id)=?",
-                    params![case_id, source_id, run.id, technique_id],
-                )?;
-                connection.execute(
-                    "INSERT INTO current_artifact_runs(case_id,data_source_id,technique_id,module_run_id,technique_version) VALUES(?,?,?,?,?)",
-                    params![case_id, source_id, technique_id, run.id, run.technique_version],
+                {
+                    let mut appender = connection.appender("reconcile_artifact_scopes")?;
+                    for key in &keys {
+                        let winner = latest.get(key);
+                        appender.append_row(params![
+                            key.0,
+                            key.1,
+                            key.2,
+                            winner.map(|run| run.id.as_str()),
+                            winner.map(|run| run.technique_version.as_str()),
+                        ])?;
+                    }
+                    appender.flush()?;
+                }
+                connection.execute_batch(
+                    "UPDATE artifacts \
+                     SET is_current = COALESCE(artifacts.module_run_id = s.module_run_id, FALSE) \
+                     FROM reconcile_artifact_scopes AS s \
+                     WHERE artifacts.case_id = s.case_id \
+                       AND artifacts.data_source_id = s.data_source_id \
+                       AND COALESCE(artifacts.technique_id, artifacts.parser_id) = s.technique_id \
+                       AND artifacts.is_current IS DISTINCT FROM COALESCE(artifacts.module_run_id = s.module_run_id, FALSE); \
+                     INSERT INTO current_artifact_runs(case_id, data_source_id, technique_id, module_run_id, technique_version) \
+                     SELECT case_id, data_source_id, technique_id, module_run_id, technique_version \
+                     FROM reconcile_artifact_scopes WHERE module_run_id IS NOT NULL; \
+                     DROP TABLE reconcile_artifact_scopes",
                 )?;
             }
             Ok(())
@@ -1545,6 +1604,8 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
             {
                 let mut appender = connection.appender("files")?;
                 for row in &batch.files {
+                    let tags = file_list_json(&row.tags)?;
+                    let ancestry = file_list_json(&row.ancestry_hashes)?;
                     appender.append_row(params![
                         row.id,
                         row.case_id,
@@ -1562,7 +1623,7 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                         row.kind,
                         row.allocation,
                         to_i64(row.artifact_count),
-                        serde_json::to_string(&row.tags)?,
+                        tags.as_ref(),
                         row.owner,
                         row.permissions,
                         row.preview_text,
@@ -1573,7 +1634,7 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                         row.content_path,
                         i64::from(row.derivation_depth),
                         row.content_sha256,
-                        serde_json::to_string(&row.ancestry_hashes)?,
+                        ancestry.as_ref(),
                     ])?;
                 }
                 appender.flush()?;
@@ -1582,6 +1643,7 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
             bump_registry_scope_revision(&connection, &batch.case_id, &batch.source_id)?;
             {
                 let mut appender = connection.appender("derived_relationships")?;
+                let mut metadata = Vec::new();
                 for row in &batch.relationships {
                     appender.append_row(params![
                         row.id,
@@ -1599,7 +1661,7 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                         row.input_id,
                         row.source_offset.map(to_i64),
                         row.source_length.map(to_i64),
-                        serde_json::to_string(&row.metadata)?,
+                        artifact_json(&row.metadata, &mut metadata)?,
                     ])?;
                 }
                 appender.flush()?;
@@ -1637,10 +1699,6 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
     }
 
     fn portable_analytics_snapshot(&self, case_id: &str) -> AppResult<PortableAnalyticsSnapshot> {
-        let _guard = self
-            .writer
-            .lock()
-            .map_err(|_| AppError::Internal("analytics writer lock poisoned".into()))?;
         let connection = self.connect()?;
         connection.execute_batch("BEGIN TRANSACTION")?;
         let result = (|| -> AppResult<PortableAnalyticsSnapshot> {
@@ -1676,9 +1734,14 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                  FROM artifacts WHERE case_id=? AND {} ORDER BY id",
                 windows::CURRENT_VISIBLE_ARTIFACT_PREDICATE
             ))?;
-            let artifacts = artifact_statement
-                .query_map([case_id], map_artifact)?
-                .collect::<Result<Vec<_>, _>>()?;
+            let capacity = artifact_count.max(0) as usize;
+            let mut artifacts = Vec::with_capacity(capacity);
+            let mut artifacts_redacted = Vec::with_capacity(capacity);
+            for row in artifact_statement.query_map([case_id], map_artifact_with_redaction_flag)? {
+                let (record, redacted) = row?;
+                artifacts.push(record);
+                artifacts_redacted.push(redacted);
+            }
             let watermark = connection.query_row(
                 "SELECT GREATEST(COALESCE((SELECT MAX(watermark) FROM ingest_batches),0),COALESCE((SELECT TRY_CAST(value AS BIGINT) FROM analytics_meta WHERE key='deletion_watermark_floor'),0))",
                 [],
@@ -1688,6 +1751,7 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                 files,
                 artifacts,
                 watermark,
+                artifacts_redacted: Some(artifacts_redacted),
             })
         })();
         match result {
@@ -1713,6 +1777,7 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
             {
                 let mut appender = connection.appender("files")?;
                 for row in &plan.files {
+                    let tags = file_list_json(&row.tags)?;
                     appender.append_row(params![
                         row.id,
                         row.case_id,
@@ -1730,7 +1795,7 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                         row.kind,
                         row.allocation,
                         to_i64(row.artifact_count),
-                        serde_json::to_string(&row.tags)?,
+                        tags.as_ref(),
                         row.owner,
                         row.permissions,
                         Option::<String>::None,
@@ -1758,6 +1823,7 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
             }
             {
                 let mut appender = connection.appender("artifacts")?;
+                let (mut details, mut provenance) = (Vec::new(), Vec::new());
                 for row in &plan.artifacts {
                     appender.append_row(params![
                         row.id,
@@ -1770,10 +1836,10 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                         row.source,
                         row.timestamp,
                         row.domain,
-                        serde_json::to_string(&row.details)?,
+                        artifact_json(&row.details, &mut details)?,
                         row.parser_id,
                         row.parser_version,
-                        serde_json::to_string(&row.provenance)?,
+                        artifact_json(&row.provenance, &mut provenance)?,
                         Option::<String>::None,
                         Option::<String>::None,
                         true,
@@ -1979,11 +2045,11 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
             } else {
                 ""
             };
-            values.push(DuckValue::BigInt((limit + 1) as i64));
+            let fetch_limit = limit + 1;
             let mut statement = connection.prepare(&format!(
                 "SELECT file_id,data_source_id,display_name,source_path,byte_length,allocation \
              FROM registry_hive_candidates WHERE case_id=?{source_clause}{cursor_clause} \
-             ORDER BY lower_name,file_id LIMIT ?"
+             ORDER BY lower_name,file_id LIMIT {fetch_limit}"
             ))?;
             let mut rows = statement
                 .query_map(params_from_iter(values), |row| {
@@ -2059,35 +2125,30 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
         } else {
             ""
         };
-        values.push(DuckValue::BigInt((limit + 1) as i64));
+        let fetch_limit = limit + 1;
         let sql = format!(
             "SELECT id,relative_path,COALESCE(detected_mime_type,mime_type),size,allocation,\
              content_path,COALESCE(derivation_depth,0),content_sha256,\
              COALESCE(ancestry_hashes_json,'[]'),lower(name) \
              FROM files WHERE case_id=? AND data_source_id=? AND kind='file'\
-             {cursor_clause} ORDER BY lower(name),id LIMIT ?"
+             {cursor_clause} ORDER BY lower(name),id LIMIT {fetch_limit}"
         );
         let mut statement = connection.prepare(&sql)?;
         let rows = statement.query(params_from_iter(values))?;
-        let (page, key) = read_page_rows(rows, limit as u64, 9, |row| {
-            let ancestry_hashes = file_string_list(row, 8).unwrap_or_default();
-            let file = CandidateFileRecord {
-                id: row.get(0)?,
-                path: row.get(1)?,
-                mime_type: row.get(2)?,
-                size: row.get::<_, Option<i64>>(3)?.map(|size| size.max(0) as u64),
-                allocation: row.get(4)?,
-                content_path: row.get(5)?,
-                derivation_depth: row.get::<_, i64>(6)?.clamp(0, u32::MAX as i64) as u32,
-                content_sha256: row.get(7)?,
-                ancestry_hashes,
-            };
-            Ok(file)
-        })?;
+        let (page, key) = read_page_rows(rows, limit as u64, 9, map_candidate_file)?;
         let next = key
             .zip(page.last())
             .map(|(name, file)| (name, file.id.clone()));
         Ok((page, next))
+    }
+
+    fn scan_candidate_files(
+        &self,
+        case_id: &str,
+        data_source_id: &str,
+        visit: &mut dyn FnMut(CandidateFileRecord) -> AppResult<()>,
+    ) -> AppResult<()> {
+        self.scan_candidate_files_impl(case_id, data_source_id, visit)
     }
 
     fn list_files(&self, case_id: &str, query: &FileQuery) -> AppResult<Page<FileRecord>> {
@@ -2275,6 +2336,17 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
             params_from_iter(&values),
             |row| row.get(0),
         )?;
+        if total <= 0 {
+            return Ok(Page {
+                items: Vec::new(),
+                total: 0,
+                page: query.page_number(),
+                page_size: size,
+                next_cursor: None,
+                previous_cursor: None,
+                as_of_watermark: self.watermark(),
+            });
+        }
         // Only large selections amortize the extra projection and outer sort.
         let numeric = match query.sort_by.as_deref() {
             Some("size") if total >= 50_000 => Some("COALESCE(size,-1)"),
@@ -2421,6 +2493,17 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
             params_from_iter(&values[..base_value_count]),
             |row| row.get(0),
         )?;
+        if total <= 0 {
+            return Ok(Page {
+                items: Vec::new(),
+                total: 0,
+                page,
+                page_size: size,
+                next_cursor: None,
+                previous_cursor: None,
+                as_of_watermark: self.watermark(),
+            });
+        }
 
         let where_sql = clauses.join(" AND ");
         let limit = size + 1;
@@ -2707,6 +2790,8 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                     .into(),
             );
         }
+        let mut profile_clauses = Vec::new();
+        let mut profile_values = Vec::new();
         if let Some(profile_path) = query
             .profile_path
             .as_deref()
@@ -2714,31 +2799,44 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
             .filter(|value| !value.is_empty())
         {
             let prefixes = equivalent_profile_paths(&profile_path);
-            let mut prefix_clauses = Vec::with_capacity(prefixes.len());
+            profile_clauses.reserve(prefixes.len());
             for prefix in prefixes {
-                prefix_clauses.push(
-                    "((lower(trim(COALESCE(json_extract_string(provenance_json, '$.sourcePath'), source), '/')) = ? OR starts_with(lower(trim(COALESCE(json_extract_string(provenance_json, '$.sourcePath'), source), '/')), ?)) OR \
-                     (lower(trim(COALESCE(json_extract_string(details_json, '$.attributes.profile_path'), ''), '/')) = ? OR starts_with(lower(trim(COALESCE(json_extract_string(details_json, '$.attributes.profile_path'), ''), '/')), ?)) OR \
-                     (lower(regexp_extract(trim(COALESCE(json_extract_string(provenance_json, '$.sourcePath'), source), '/'), '[^/]+$')) = 'local state' AND \
-                      lower(COALESCE(json_extract_string(details_json, '$.attributes.profile'), '')) = ? AND \
-                      (? = '' OR lower(regexp_replace(trim(COALESCE(json_extract_string(provenance_json, '$.sourcePath'), source), '/'), '/[^/]+$', '')) = ?)))"
-                        .to_owned(),
-                );
                 let prefix = prefix.to_lowercase();
                 let descendant = format!("{prefix}/");
                 let profile_name = prefix.rsplit('/').next().unwrap_or(&prefix).to_owned();
                 let profile_parent = parent_evidence_path(&prefix).unwrap_or_default();
-                values.extend([
-                    DuckValue::Text(prefix.clone()),
-                    DuckValue::Text(descendant.clone()),
-                    DuckValue::Text(prefix),
-                    DuckValue::Text(descendant),
-                    DuckValue::Text(profile_name),
-                    DuckValue::Text(profile_parent.clone()),
-                    DuckValue::Text(profile_parent),
-                ]);
+                if profile_parent.is_empty() {
+                    profile_clauses.push(
+                        "((src_path = ? OR starts_with(src_path, ?)) OR \
+                          (attr_profile_path = ? OR starts_with(attr_profile_path, ?)) OR \
+                          ((src_path = 'local state' OR ends_with(src_path, '/local state')) AND attr_profile = ?))"
+                            .to_owned(),
+                    );
+                    profile_values.extend([
+                        DuckValue::Text(prefix.clone()),
+                        DuckValue::Text(descendant.clone()),
+                        DuckValue::Text(prefix),
+                        DuckValue::Text(descendant),
+                        DuckValue::Text(profile_name),
+                    ]);
+                } else {
+                    let local_state_path = format!("{profile_parent}/local state");
+                    profile_clauses.push(
+                        "((src_path = ? OR starts_with(src_path, ?)) OR \
+                          (attr_profile_path = ? OR starts_with(attr_profile_path, ?)) OR \
+                          (src_path = ? AND attr_profile = ?))"
+                            .to_owned(),
+                    );
+                    profile_values.extend([
+                        DuckValue::Text(prefix.clone()),
+                        DuckValue::Text(descendant.clone()),
+                        DuckValue::Text(prefix),
+                        DuckValue::Text(descendant),
+                        DuckValue::Text(local_state_path),
+                        DuckValue::Text(profile_name),
+                    ]);
+                }
             }
-            clauses.push(format!("({})", prefix_clauses.join(" OR ")));
         }
         if let Some(search) = query
             .search
@@ -2751,14 +2849,45 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
             let needle = DuckValue::Text(format!("%{}%", search.to_lowercase()));
             values.extend([needle.clone(), needle.clone(), needle]);
         }
-        let count_where = clauses.join(" AND ");
-        let total: i64 = connection.query_row(
-            &format!("SELECT COUNT(*) FROM artifacts WHERE {count_where}"),
-            params_from_iter(&values),
-            |row| row.get(0),
-        )?;
-        if let Some(cursor) = query.cursor.as_deref() {
-            let cursor = decode_cursor(cursor, &cursor_scope, query.page_number())?;
+        let cursor = query
+            .cursor
+            .as_deref()
+            .map(|encoded| decode_cursor(encoded, &cursor_scope, query.page_number()))
+            .transpose()?;
+        let total: i64 = if profile_clauses.is_empty() {
+            let count_where = clauses.join(" AND ");
+            connection.query_row(
+                &format!("SELECT COUNT(*) FROM artifacts WHERE {count_where}"),
+                params_from_iter(&values),
+                |row| row.get(0),
+            )?
+        } else {
+            let base_where = clauses.join(" AND ");
+            let profile_where = profile_clauses.join(" OR ");
+            connection.query_row(
+                &format!(
+                    "SELECT COUNT(*) FROM (\
+                     SELECT lower(trim(COALESCE(json_extract_string(provenance_json, '$.sourcePath'), source), '/')) AS src_path, \
+                            lower(trim(COALESCE(json_extract_string(details_json, '$.attributes.profile_path'), ''), '/')) AS attr_profile_path, \
+                            lower(COALESCE(json_extract_string(details_json, '$.attributes.profile'), '')) AS attr_profile \
+                     FROM artifacts WHERE {base_where}) AS filtered WHERE {profile_where}"
+                ),
+                params_from_iter(values.iter().chain(profile_values.iter())),
+                |row| row.get(0),
+            )?
+        };
+        if total <= 0 {
+            return Ok(Page {
+                items: Vec::new(),
+                total: 0,
+                page: query.page_number(),
+                page_size: size,
+                next_cursor: None,
+                previous_cursor: None,
+                as_of_watermark: self.watermark(),
+            });
+        }
+        if let Some(cursor) = cursor {
             let operator = if direction == "DESC" { "<" } else { ">" };
             // Compare the same non-null tuple as ORDER BY. An expanded OR can
             // trigger DuckDB's invalid physical-index assertion on later pages.
@@ -2766,12 +2895,27 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
             values.push(DuckValue::Text(cursor.value));
             values.push(DuckValue::Text(cursor.id));
         }
-        values.push(DuckValue::BigInt((size + 1) as i64));
-        let sql = format!(
-            "SELECT id,case_id,data_source_id,file_id,artifact_type,title,value,source,event_timestamp,domain,details_json,parser_id,parser_version,provenance_json,{sort_column} AS cursor_value \
-             FROM artifacts WHERE {} ORDER BY {sort_column} {direction},id {direction} LIMIT ?",
-            clauses.join(" AND ")
-        );
+        let limit = size + 1;
+        let sql = if profile_clauses.is_empty() {
+            format!(
+                "SELECT id,case_id,data_source_id,file_id,artifact_type,title,value,source,event_timestamp,domain,details_json,parser_id,parser_version,provenance_json,{sort_column} AS cursor_value \
+                 FROM artifacts WHERE {} ORDER BY {sort_column} {direction},id {direction} LIMIT {limit}",
+                clauses.join(" AND ")
+            )
+        } else {
+            let base_where = clauses.join(" AND ");
+            let profile_where = profile_clauses.join(" OR ");
+            values.extend(profile_values);
+            format!(
+                "SELECT id,case_id,data_source_id,file_id,artifact_type,title,value,source,event_timestamp,domain,details_json,parser_id,parser_version,provenance_json,cursor_value \
+                 FROM (SELECT id,case_id,data_source_id,file_id,artifact_type,title,value,source,event_timestamp,domain,details_json,parser_id,parser_version,provenance_json,{sort_column} AS cursor_value, \
+                       lower(trim(COALESCE(json_extract_string(provenance_json, '$.sourcePath'), source), '/')) AS src_path, \
+                       lower(trim(COALESCE(json_extract_string(details_json, '$.attributes.profile_path'), ''), '/')) AS attr_profile_path, \
+                       lower(COALESCE(json_extract_string(details_json, '$.attributes.profile'), '')) AS attr_profile \
+                       FROM artifacts WHERE {base_where}) AS filtered \
+                 WHERE {profile_where} ORDER BY cursor_value {direction},id {direction} LIMIT {limit}"
+            )
+        };
         let mut statement = connection.prepare(&sql)?;
         let (items, key) = read_page_rows(
             statement.query(params_from_iter(values))?,
@@ -2866,17 +3010,13 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
 
         {
             let sql = format!(
-                "SELECT id,data_source_id,name,relative_path FROM (\
-                   SELECT id,data_source_id,name,relative_path FROM files \
-                   WHERE case_id=? AND kind='file' AND {WEB_EVIDENCE_NAME_SQL} \
-                   UNION \
-                   SELECT id,data_source_id,name,relative_path FROM files \
-                   WHERE case_id=? AND kind='file' AND {WEB_EVIDENCE_PATH_SQL}\
-                 ) LIMIT ?"
+                "SELECT id,data_source_id,name,relative_path FROM files \
+                 WHERE case_id=? AND kind='file' AND ({WEB_EVIDENCE_NAME_SQL} OR {WEB_EVIDENCE_PATH_SQL}) \
+                 LIMIT ?"
             );
             let mut statement = connection.prepare(&sql)?;
             let rows = statement.query_map(
-                params![case_id, case_id, (MAX_WEB_EVIDENCE_CANDIDATES + 1) as i64],
+                params![case_id, (MAX_WEB_EVIDENCE_CANDIDATES + 1) as i64],
                 |row| {
                     Ok(WebEvidenceCandidate {
                         id: row.get(0)?,
@@ -2935,17 +3075,13 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
             .into_values()
             .filter_map(WebProfileBuilder::finish)
             .collect::<Vec<_>>();
-        output.sort_by(|left, right| {
-            left.browser_name
-                .to_lowercase()
-                .cmp(&right.browser_name.to_lowercase())
-                .then_with(|| {
-                    left.profile_name
-                        .to_lowercase()
-                        .cmp(&right.profile_name.to_lowercase())
-                })
-                .then_with(|| left.data_source_id.cmp(&right.data_source_id))
-                .then_with(|| left.profile_path.cmp(&right.profile_path))
+        output.sort_by_cached_key(|profile| {
+            (
+                profile.browser_name.to_lowercase(),
+                profile.profile_name.to_lowercase(),
+                profile.data_source_id.clone(),
+                profile.profile_path.clone(),
+            )
         });
         Ok(WebArtifactTree { profiles: output })
     }
@@ -3056,11 +3192,11 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
     }
 
     fn outbox_generation(&self) -> AppResult<String> {
-        Ok(self.connect()?.query_row(
-            "SELECT value FROM analytics_meta WHERE key='generation'",
-            [],
-            |row| row.get(0),
-        )?)
+        if let Some(generation) = self.generation.get() {
+            return Ok(generation.clone());
+        }
+        let connection = self.connect()?;
+        self.cached_generation(&connection)
     }
 
     fn outbox_receipt(&self, run_id: &str, sequence: u64) -> AppResult<Option<AnalyticsReceipt>> {
@@ -3109,15 +3245,39 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
     }
 
     fn outbox_latest_receipts(&self, run_ids: &[&str]) -> AppResult<Vec<Option<AnalyticsReceipt>>> {
+        if run_ids.is_empty() {
+            return Ok(Vec::new());
+        }
         let connection = self.connect()?;
-        let mut query = connection.prepare(&format!(
-            "SELECT {OUTBOX_RECEIPT_COLUMNS} FROM ingest_batches \
-             WHERE run_id=? ORDER BY batch_sequence DESC LIMIT 1"
-        ))?;
-        run_ids
+        let mut unique_ids = Vec::with_capacity(run_ids.len());
+        let mut seen = HashSet::with_capacity(run_ids.len());
+        for &id in run_ids {
+            if seen.insert(id) {
+                unique_ids.push(id);
+            }
+        }
+        let mut by_run_id = HashMap::<String, AnalyticsReceipt>::with_capacity(unique_ids.len());
+        for chunk in unique_ids.chunks(256) {
+            let placeholders = std::iter::repeat_n("?", chunk.len())
+                .collect::<Vec<_>>()
+                .join(",");
+            let sql = format!(
+                "SELECT {OUTBOX_RECEIPT_COLUMNS} FROM ingest_batches \
+                 WHERE run_id IN ({placeholders}) \
+                 QUALIFY row_number() OVER (PARTITION BY run_id ORDER BY batch_sequence DESC) = 1"
+            );
+            let mut statement = connection.prepare(&sql)?;
+            let rows =
+                statement.query_map(params_from_iter(chunk.iter().copied()), map_outbox_receipt)?;
+            for row in rows {
+                let receipt = row?;
+                by_run_id.insert(receipt.id.run_id.clone(), receipt);
+            }
+        }
+        Ok(run_ids
             .iter()
-            .map(|id| Ok(query.query_row([*id], map_outbox_receipt).optional()?))
-            .collect()
+            .map(|id| by_run_id.get(*id).cloned())
+            .collect())
     }
 
     fn watermark(&self) -> u64 {
@@ -3258,9 +3418,8 @@ const WEB_CATEGORY_IDS: [&str; 24] = [
     "transport_security",
 ];
 
-// The tree never transfers the full case file catalog into Rust. Exact browser basenames use
-// the case/kind/name index; only directory-backed stores require path predicates. The UNION
-// deduplicates files such as session databases that match both halves without per-profile queries.
+// The tree never transfers the full case file catalog into Rust. Exact browser basenames and
+// directory-backed store paths are filtered in a single DuckDB scan without per-profile queries.
 const WEB_EVIDENCE_NAME_SQL: &str = "(lower(name) IN (\
     'history','places.sqlite','history.db','downloads.plist','bookmarks','bookmarks.bak',\
     'bookmarks.plist','cookies','network cookies','cookies.sqlite','cookies.binarycookies',\
@@ -3282,29 +3441,7 @@ const WEB_EVIDENCE_NAME_SQL: &str = "(lower(name) IN (\
     'origin bound certs'\
 ) OR lower(name) LIKE 'upgrade.jsonlz4-%' OR lower(name) LIKE '%.localstorage')";
 
-const WEB_EVIDENCE_PATH_SQL: &str = "(\
-    lower(relative_path) LIKE '%/cache/%' OR lower(relative_path) LIKE '%/cache2/%' OR \
-    lower(relative_path) LIKE '%/code cache/%' OR lower(relative_path) LIKE '%/gpucache/%' OR \
-    lower(relative_path) LIKE '%/network cache/%' OR lower(relative_path) LIKE '%/sessions/%' OR \
-    lower(relative_path) LIKE '%/sessionstore-backups/%' OR \
-    lower(relative_path) LIKE '%/local storage/%' OR \
-    lower(relative_path) LIKE '%/localstorage/%' OR \
-    lower(relative_path) LIKE '%/session storage/%' OR lower(relative_path) LIKE '%/indexeddb/%' OR \
-    lower(relative_path) LIKE '%/storage/%' OR lower(relative_path) LIKE '%/databases/%' OR \
-    lower(relative_path) LIKE '%/webstorage/%' OR lower(relative_path) LIKE '%/websitedata/%' OR \
-    lower(relative_path) LIKE '%/extensions/%' OR lower(relative_path) LIKE '%/extension state/%' OR \
-    lower(relative_path) LIKE '%/extension rules/%' OR \
-    lower(relative_path) LIKE '%/local extension settings/%' OR \
-    lower(relative_path) LIKE '%/managed extension settings/%' OR \
-    lower(relative_path) LIKE '%/sync extension settings/%' OR \
-    lower(relative_path) LIKE '%/service worker/%' OR \
-    lower(relative_path) LIKE '%/serviceworkers/%' OR \
-    lower(relative_path) LIKE '%/platform notifications/%' OR \
-    lower(relative_path) LIKE '%/notifications/%' OR \
-    lower(relative_path) LIKE '%/com.apple.safari.savedstate/%' OR \
-    lower(relative_path) LIKE '%.safariextension/info.plist' OR \
-    lower(relative_path) LIKE '%.appex/contents/info.plist'\
-)";
+const WEB_EVIDENCE_PATH_SQL: &str = r#"regexp_matches(lower(relative_path), '/(cache|cache2|code cache|gpucache|network cache|sessions|sessionstore-backups|local storage|localstorage|session storage|indexeddb|storage|databases|webstorage|websitedata|extensions|extension state|extension rules|local extension settings|managed extension settings|sync extension settings|service worker|serviceworkers|platform notifications|notifications|com\.apple\.safari\.savedstate)/|\.(safariextension/info\.plist|appex/contents/info\.plist)$')"#;
 
 #[derive(Debug)]
 struct WebArtifactAggregate {
@@ -4243,44 +4380,44 @@ fn category_order(category: &str) -> usize {
 }
 
 fn evidence_categories(name: &str, path: &str) -> Vec<&'static str> {
+    let name = name.to_lowercase();
+    let path = format!("/{}/", normalize_evidence_path(path).to_lowercase());
     WEB_CATEGORY_IDS
         .iter()
         .copied()
-        .filter(|category| evidence_matches_category(category, name, path))
+        .filter(|category| evidence_matches_category(category, &name, &path))
         .collect()
 }
 
 fn evidence_matches_category(category: &str, name: &str, path: &str) -> bool {
-    let name = name.to_lowercase();
-    let path = format!("/{}/", normalize_evidence_path(path).to_lowercase());
     match category {
-        "history" => matches!(name.as_str(), "history" | "places.sqlite" | "history.db"),
+        "history" => matches!(name, "history" | "places.sqlite" | "history.db"),
         // Only Chromium History contains the keyword_search_terms table parsed as web.search.
         // Firefox places.sqlite and Safari History.db are history/download evidence, not searches.
         "searches" => name == "history",
         "downloads" => matches!(
-            name.as_str(),
+            name,
             "history" | "places.sqlite" | "downloads.plist"
         ),
         "bookmarks" => matches!(
-            name.as_str(),
+            name,
             "bookmarks" | "bookmarks.bak" | "places.sqlite" | "bookmarks.plist"
         ),
         "cookies" => matches!(
-            name.as_str(),
+            name,
             "cookies" | "network cookies" | "cookies.sqlite" | "cookies.binarycookies"
         ),
         "logins" => matches!(
-            name.as_str(),
+            name,
             "login data" | "logins.json" | "signons.sqlite" | "key3.db" | "key4.db"
         ),
         "favicons" => matches!(
-            name.as_str(),
+            name,
             "favicons" | "favicons.sqlite" | "places.sqlite" | "webpageicons.db"
         ),
         "cache" => {
             matches!(
-                name.as_str(),
+                name,
                 "cache.db" | "data_0" | "data_1" | "data_2" | "data_3"
             ) || [
                 "/cache/",
@@ -4294,7 +4431,7 @@ fn evidence_matches_category(category: &str, name: &str, path: &str) -> bool {
         }
         "sessions" => {
             matches!(
-                name.as_str(),
+                name,
                 "current session"
                     | "last session"
                     | "session"
@@ -4316,7 +4453,7 @@ fn evidence_matches_category(category: &str, name: &str, path: &str) -> bool {
         }
         "tabs" => {
             matches!(
-                name.as_str(),
+                name,
                 "current tabs"
                     | "last tabs"
                     | "session"
@@ -4338,7 +4475,7 @@ fn evidence_matches_category(category: &str, name: &str, path: &str) -> bool {
         }
         "storage" => {
             matches!(
-                name.as_str(),
+                name,
                 "webappsstore.sqlite" | "localstorage.sqlite3" | "localstorage.db"
             ) || name.ends_with(".localstorage")
                 || [
@@ -4355,11 +4492,11 @@ fn evidence_matches_category(category: &str, name: &str, path: &str) -> bool {
                 .any(|segment| path.contains(segment))
         }
         "autofill" => matches!(
-            name.as_str(),
+            name,
             "web data" | "formhistory.sqlite" | "form values"
         ),
         "preferences" => matches!(
-            name.as_str(),
+            name,
             "preferences"
                 | "secure preferences"
                 | "prefs.js"
@@ -4371,7 +4508,7 @@ fn evidence_matches_category(category: &str, name: &str, path: &str) -> bool {
         ),
         "extensions" => {
             matches!(
-                name.as_str(),
+                name,
                 "extensions.json" | "extensions.ini" | "extensions.sqlite"
             ) || [
                 "/extensions/",
@@ -4386,9 +4523,9 @@ fn evidence_matches_category(category: &str, name: &str, path: &str) -> bool {
             .iter()
             .any(|segment| path.contains(segment))
         }
-        "addons" => matches!(name.as_str(), "addons.json" | "addonstartup.json.lz4"),
+        "addons" => matches!(name, "addons.json" | "addonstartup.json.lz4"),
         "permissions" => matches!(
-            name.as_str(),
+            name,
             "preferences"
                 | "secure preferences"
                 | "permissions.sqlite"
@@ -4396,7 +4533,7 @@ fn evidence_matches_category(category: &str, name: &str, path: &str) -> bool {
                 | "per-site preferences.db"
         ),
         "site_settings" => matches!(
-            name.as_str(),
+            name,
             "preferences"
                 | "secure preferences"
                 | "permissions.sqlite"
@@ -4404,24 +4541,24 @@ fn evidence_matches_category(category: &str, name: &str, path: &str) -> bool {
                 | "per-site preferences.db"
         ),
         "top_sites" => matches!(
-            name.as_str(),
+            name,
             "top sites" | "topsites.plist" | "frequentlyvisitedsites.plist"
         ),
-        "shortcuts" => matches!(name.as_str(), "shortcuts" | "shortcuts-journal"),
+        "shortcuts" => matches!(name, "shortcuts" | "shortcuts-journal"),
         "media_history" => matches!(
-            name.as_str(),
+            name,
             "media history" | "media engagement" | "video decode stats"
         ),
         "service_workers" => path.contains("/service worker/") || path.contains("/serviceworkers/"),
         "notifications" => {
             matches!(
-                name.as_str(),
+                name,
                 "notificationstore.json" | "platform notifications" | "notifications.db"
             ) || path.contains("/platform notifications/")
                 || path.contains("/notifications/")
         }
         "network_state" => matches!(
-            name.as_str(),
+            name,
             "network persistent state"
                 | "network action predictor"
                 | "alternateservices.txt"
@@ -4429,7 +4566,7 @@ fn evidence_matches_category(category: &str, name: &str, path: &str) -> bool {
                 | "trust tokens"
         ),
         "transport_security" => matches!(
-            name.as_str(),
+            name,
             "transportsecurity" | "sitesecurityservicestate.txt" | "origin bound certs"
         ),
         _ => false,
@@ -4602,6 +4739,14 @@ impl AnalyticsStore for ClickHouseAnalyticsStore {
         _: Option<(&str, &str)>,
         _: usize,
     ) -> AppResult<(Vec<CandidateFileRecord>, Option<(String, String)>)> {
+        self.unavailable()
+    }
+    fn scan_candidate_files(
+        &self,
+        _: &str,
+        _: &str,
+        _: &mut dyn FnMut(CandidateFileRecord) -> AppResult<()>,
+    ) -> AppResult<()> {
         self.unavailable()
     }
     fn registry_hive_candidate_page(
@@ -5027,15 +5172,50 @@ fn map_file(row: &duckdb::Row<'_>) -> duckdb::Result<FileRecord> {
     Ok(record)
 }
 
+fn map_candidate_file(row: &duckdb::Row<'_>) -> duckdb::Result<CandidateFileRecord> {
+    let ancestry_hashes = file_string_list(row, 8).unwrap_or_default();
+    Ok(CandidateFileRecord {
+        id: row.get(0)?,
+        path: row.get(1)?,
+        mime_type: row.get(2)?,
+        size: row.get::<_, Option<i64>>(3)?.map(|size| size.max(0) as u64),
+        allocation: row.get(4)?,
+        content_path: row.get(5)?,
+        derivation_depth: row.get::<_, i64>(6)?.clamp(0, u32::MAX as i64) as u32,
+        content_sha256: row.get(7)?,
+        ancestry_hashes,
+    })
+}
+
+fn borrow_json_value(row: &duckdb::Row<'_>, column: usize) -> duckdb::Result<serde_json::Value> {
+    let value = row.get_ref(column)?;
+    let owned;
+    let json = match value.as_str() {
+        Ok(text) => text,
+        Err(_) => {
+            owned = row.get::<_, String>(column)?;
+            &owned
+        }
+    };
+    Ok(serde_json::from_str(json).unwrap_or_default())
+}
+
 fn map_artifact(row: &duckdb::Row<'_>) -> duckdb::Result<ArtifactRecord> {
-    let mut record = map_artifact_unredacted(row)?;
-    crate::artifact_secrets::redact_artifact_for_generic_read(&mut record);
+    let (record, _) = map_artifact_with_redaction_flag(row)?;
     Ok(record)
 }
 
+fn map_artifact_with_redaction_flag(
+    row: &duckdb::Row<'_>,
+) -> duckdb::Result<(ArtifactRecord, bool)> {
+    let mut record = map_artifact_unredacted(row)?;
+    let redacted = crate::artifact_secrets::redact_artifact_for_generic_read(&mut record);
+    Ok((record, redacted))
+}
+
 fn map_artifact_unredacted(row: &duckdb::Row<'_>) -> duckdb::Result<ArtifactRecord> {
-    let details: String = row.get(10)?;
-    let provenance: String = row.get(13)?;
+    let details = borrow_json_value(row, 10)?;
+    let provenance = borrow_json_value(row, 13)?;
     let mut record = ArtifactRecord {
         id: row.get(0)?,
         case_id: row.get(1)?,
@@ -5047,16 +5227,27 @@ fn map_artifact_unredacted(row: &duckdb::Row<'_>) -> duckdb::Result<ArtifactReco
         source: row.get(7)?,
         timestamp: row.get(8)?,
         domain: row.get(9)?,
-        details: serde_json::from_str(&details).unwrap_or_default(),
+        details,
         parser_id: row.get(11)?,
         parser_version: row.get(12)?,
-        provenance: serde_json::from_str(&provenance).unwrap_or_default(),
+        provenance,
     };
     stringify_exact_timestamps_for_response(&mut record.details);
     if record.artifact_type == "os.installed_application" {
         canonicalize_installed_application_details(&mut record.details, &record.source);
     }
     Ok(record)
+}
+
+fn is_raw_timestamp_key(key: &str) -> bool {
+    let bytes = key.as_bytes();
+    (bytes.len() >= 4
+        && (bytes[..4].eq_ignore_ascii_case(b"raw_")
+            || bytes[bytes.len() - 4..].eq_ignore_ascii_case(b"_raw")))
+        || bytes
+            .windows(5)
+            .any(|window| window.eq_ignore_ascii_case(b"_raw_"))
+        || key.eq_ignore_ascii_case("rawfiletime")
 }
 
 fn stringify_exact_timestamps_for_response(details: &mut serde_json::Value) {
@@ -5070,13 +5261,7 @@ fn stringify_exact_timestamps_for_response(details: &mut serde_json::Value) {
         let serde_json::Value::Number(number) = value else {
             continue;
         };
-        let normalized = key.to_ascii_lowercase();
-        if normalized.starts_with("raw_")
-            || normalized.ends_with("_raw")
-            || normalized.contains("_raw_")
-            || normalized == "rawfiletime"
-            || normalized == "raw_filetime"
-        {
+        if is_raw_timestamp_key(key) {
             *value = serde_json::Value::String(number.to_string());
         }
     }
@@ -5309,14 +5494,31 @@ impl Serialize for CanonicalRows<'_> {
     }
 }
 
-fn canonical_file_batch(batch: &FileBatch, job_id: &str) -> AppResult<Vec<u8>> {
-    Ok(serde_json::to_vec(&(
+fn canonical_file_batch_payload<'a>(
+    batch: &'a FileBatch,
+    job_id: &'a str,
+) -> (
+    &'static str,
+    &'a String,
+    &'a String,
+    &'a str,
+    u64,
+    CanonicalRows<'a>,
+) {
+    (
         "file-batch-v1",
         &batch.case_id,
         &batch.source_id,
         job_id,
         batch.batch_sequence,
         CanonicalRows(batch),
+    )
+}
+
+#[cfg(test)]
+fn canonical_file_batch(batch: &FileBatch, job_id: &str) -> AppResult<Vec<u8>> {
+    Ok(serde_json::to_vec(&canonical_file_batch_payload(
+        batch, job_id,
     ))?)
 }
 
@@ -10329,6 +10531,223 @@ mod tests {
         ] {
             durations.sort_unstable();
             println!("{label}: p50 {:?}, p95 {:?}", durations[49], durations[94]);
+        }
+    }
+
+    #[test]
+    fn streaming_file_batch_checksum_matches_materialized_canonical_json() {
+        let rows: Vec<FileRecord> = (0..120)
+            .map(|index| {
+                let mut record = file(&format!("file-{index:04}"), &format!("doc-{index}.bin"));
+                record.path = format!("Users/alice/dir-{index}/doc-{index}.bin");
+                record.size = Some(index as u64 * 1024 + 17);
+                record.tags = if index % 5 == 0 {
+                    vec!["Notable".into()]
+                } else {
+                    Vec::new()
+                };
+                record
+            })
+            .collect();
+        let batch = FileBatch {
+            case_id: "case".into(),
+            source_id: "source".into(),
+            batch_sequence: 7,
+            rows,
+        };
+        let materialized = OutboxAnalyticsBatch::for_payload(
+            "job-1",
+            batch.batch_sequence,
+            &canonical_file_batch(&batch, "job-1").unwrap(),
+            &batch.case_id,
+            &batch.source_id,
+            "job-1",
+            "files",
+            batch.rows.len() as u64,
+            serde_json::json!({"files": batch.rows.len()}),
+        )
+        .unwrap();
+        let streamed = OutboxAnalyticsBatch::for_json(
+            "job-1",
+            batch.batch_sequence,
+            &canonical_file_batch_payload(&batch, "job-1"),
+            &batch.case_id,
+            &batch.source_id,
+            "job-1",
+            "files",
+            batch.rows.len() as u64,
+            serde_json::json!({"files": batch.rows.len()}),
+        )
+        .unwrap();
+        assert_eq!(streamed, materialized);
+    }
+
+    #[test]
+    fn web_evidence_path_regex_matches_all_legacy_like_patterns() {
+        const LEGACY_LIKE_SQL: &str = "(\
+            lower(relative_path) LIKE '%/cache/%' OR lower(relative_path) LIKE '%/cache2/%' OR \
+            lower(relative_path) LIKE '%/code cache/%' OR lower(relative_path) LIKE '%/gpucache/%' OR \
+            lower(relative_path) LIKE '%/network cache/%' OR lower(relative_path) LIKE '%/sessions/%' OR \
+            lower(relative_path) LIKE '%/sessionstore-backups/%' OR \
+            lower(relative_path) LIKE '%/local storage/%' OR \
+            lower(relative_path) LIKE '%/localstorage/%' OR \
+            lower(relative_path) LIKE '%/session storage/%' OR lower(relative_path) LIKE '%/indexeddb/%' OR \
+            lower(relative_path) LIKE '%/storage/%' OR lower(relative_path) LIKE '%/databases/%' OR \
+            lower(relative_path) LIKE '%/webstorage/%' OR lower(relative_path) LIKE '%/websitedata/%' OR \
+            lower(relative_path) LIKE '%/extensions/%' OR lower(relative_path) LIKE '%/extension state/%' OR \
+            lower(relative_path) LIKE '%/extension rules/%' OR \
+            lower(relative_path) LIKE '%/local extension settings/%' OR \
+            lower(relative_path) LIKE '%/managed extension settings/%' OR \
+            lower(relative_path) LIKE '%/sync extension settings/%' OR \
+            lower(relative_path) LIKE '%/service worker/%' OR \
+            lower(relative_path) LIKE '%/serviceworkers/%' OR \
+            lower(relative_path) LIKE '%/platform notifications/%' OR \
+            lower(relative_path) LIKE '%/notifications/%' OR \
+            lower(relative_path) LIKE '%/com.apple.safari.savedstate/%' OR \
+            lower(relative_path) LIKE '%.safariextension/info.plist' OR \
+            lower(relative_path) LIKE '%.appex/contents/info.plist'\
+        )";
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch("CREATE TABLE paths (relative_path VARCHAR NOT NULL);")
+            .unwrap();
+        let samples = [
+            "a/Cache/data",
+            "a/cache2/entry",
+            "a/Code Cache/js/0",
+            "a/GPUCache/f_0",
+            "a/Network Cache/x",
+            "a/Sessions/Session_1",
+            "a/sessionstore-backups/recovery.jsonlz4",
+            "a/Local Storage/leveldb/000001.ldb",
+            "a/LocalStorage/x",
+            "a/Session Storage/000003.log",
+            "a/IndexedDB/site.blob",
+            "a/storage/default/x",
+            "a/databases/db",
+            "a/WebStorage/db",
+            "a/WebsiteData/x",
+            "a/Extensions/abc/manifest.json",
+            "a/Extension State/000001.log",
+            "a/Extension Rules/000001.log",
+            "a/Local Extension Settings/abc/000001.log",
+            "a/Managed Extension Settings/abc/000001.log",
+            "a/Sync Extension Settings/abc/000001.log",
+            "a/Service Worker/CacheStorage/x",
+            "a/ServiceWorkers/x",
+            "a/Platform Notifications/000001.log",
+            "a/Notifications/x",
+            "Users/a/Library/Saved Application State/com.apple.Safari.savedState/data.data",
+            "Users/a/Library/Safari/Extensions/Foo.safariextension/Info.plist",
+            "Foo.safariextension/Info.plist",
+            "Applications/App.app/PlugIns/Ext.appex/Contents/Info.plist",
+            "Ext.appex/Contents/Info.plist",
+            // Negative edge cases
+            "cache/no-leading-slash",
+            "a/cache",
+            "a/mycache/x",
+            "a/cache3/x",
+            "a/comXappleXsafariXsavedstate/x",
+            "a/fooXsafariextension/infoXplist",
+            "a/foo.safariextension/info.plist.bak",
+            "a/foo.appex/contents/info.plist/extra",
+            "Users/alice/Documents/report.pdf",
+        ];
+        for path in samples {
+            connection
+                .execute("INSERT INTO paths VALUES (?)", [path])
+                .unwrap();
+        }
+        let sql = format!(
+            "SELECT relative_path, ({LEGACY_LIKE_SQL}) AS legacy, ({WEB_EVIDENCE_PATH_SQL}) AS regex FROM paths"
+        );
+        let mut statement = connection.prepare(&sql).unwrap();
+        let rows = statement
+            .query_map([], |row| {
+                Ok((
+                    row.get::<_, String>(0)?,
+                    row.get::<_, bool>(1)?,
+                    row.get::<_, bool>(2)?,
+                ))
+            })
+            .unwrap();
+        for row in rows {
+            let (path, legacy, regex) = row.unwrap();
+            assert_eq!(regex, legacy, "mismatch for path {path:?}");
+        }
+    }
+
+    #[test]
+    fn scan_candidate_files_matches_filtered_candidate_file_page() {
+        let temp = tempdir().unwrap();
+        let store = DuckDbAnalyticsStore::new(temp.path().join("candidates.duckdb"));
+        store.initialize().unwrap();
+        let mut dir = file("00", "dir");
+        dir.kind = "directory".into();
+        let mut deleted = file("01", "beta.txt");
+        deleted.allocation = "deleted".into();
+        let mut no_size = file("02", "alpha.txt");
+        no_size.size = None;
+        let mut allocated = file("03", "Zeta.txt");
+        allocated.size = Some(42);
+        let mut derived = file("04", "alpha.txt");
+        derived.allocation = "derived".into();
+        derived.size = Some(10);
+        derived.derivation_depth = 1;
+        store
+            .append_file_batch(&FileBatch {
+                case_id: "case".into(),
+                source_id: "source".into(),
+                batch_sequence: 1,
+                rows: vec![dir, deleted, no_size, allocated, derived],
+            })
+            .unwrap();
+
+        let mut streamed_ids = Vec::new();
+        store
+            .scan_candidate_files("case", "source", |record| {
+                streamed_ids.push(record.id);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(streamed_ids, vec!["04", "03"]);
+
+        let dyn_store: DynAnalyticsStore = Arc::new(store);
+        let mut trait_ids = Vec::new();
+        dyn_store
+            .scan_candidate_files("case", "source", &mut |record| {
+                trait_ids.push(record.id);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(trait_ids, streamed_ids);
+    }
+
+    #[test]
+    fn raw_timestamp_key_matcher_matches_lowercase_rules() {
+        for key in [
+            "",
+            "raw",
+            "raw_",
+            "RAW_ts",
+            "ts_raw",
+            "TS_RAW",
+            "a_raw_b",
+            "A_RaW_B",
+            "rawfiletime",
+            "RawFileTime",
+            "RAW_FILETIME",
+            "drawer",
+            "timestamp",
+            "é_RAW",
+        ] {
+            let normalized = key.to_ascii_lowercase();
+            let expected = normalized.starts_with("raw_")
+                || normalized.ends_with("_raw")
+                || normalized.contains("_raw_")
+                || normalized == "rawfiletime"
+                || normalized == "raw_filetime";
+            assert_eq!(is_raw_timestamp_key(key), expected, "key={key:?}");
         }
     }
 }

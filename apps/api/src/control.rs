@@ -1,7 +1,8 @@
 use std::{
     collections::BTreeSet,
+    ops::{Deref, DerefMut},
     path::{Path, PathBuf},
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -20,6 +21,8 @@ use crate::{
 };
 
 const MAX_CASES: i64 = 200;
+const MAX_IDLE_CONNECTIONS: usize = 8;
+const PREPARED_STATEMENT_CACHE_CAPACITY: usize = 64;
 // Count from the covering source index without grouping the joined case rows.
 const CASE_BY_ID: &str = "SELECT c.id,c.name,c.number,c.examiner,c.description,c.created_at,c.updated_at,c.status,\
     (SELECT COUNT(s.id) FROM data_sources s WHERE s.case_id=c.id) FROM cases c WHERE c.id=?";
@@ -327,59 +330,146 @@ pub trait ControlStore: Send + Sync {
     fn pending_derived_imports(&self) -> AppResult<Vec<DerivedImportRecord>>;
 }
 
+#[derive(Debug)]
+struct PooledConnection {
+    connection: Option<Connection>,
+    pool: Arc<Mutex<Vec<Connection>>>,
+    reusable: bool,
+}
+
+impl PooledConnection {
+    fn new(connection: Connection, pool: Arc<Mutex<Vec<Connection>>>) -> Self {
+        Self {
+            connection: Some(connection),
+            pool,
+            reusable: true,
+        }
+    }
+
+    fn discard(&mut self) {
+        self.reusable = false;
+        self.connection.take();
+    }
+}
+
+impl Deref for PooledConnection {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        self.connection
+            .as_ref()
+            .expect("pooled connection is present while borrowed")
+    }
+}
+
+impl DerefMut for PooledConnection {
+    fn deref_mut(&mut self) -> &mut Self::Target {
+        self.connection
+            .as_mut()
+            .expect("pooled connection is present while borrowed")
+    }
+}
+
+impl Drop for PooledConnection {
+    fn drop(&mut self) {
+        let Some(connection) = self.connection.take() else {
+            return;
+        };
+        if !self.reusable || std::thread::panicking() || !connection.is_autocommit() {
+            return;
+        }
+        if let Ok(mut idle) = self.pool.lock()
+            && idle.len() < MAX_IDLE_CONNECTIONS
+        {
+            idle.push(connection);
+        }
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct SqliteControlStore {
     path: PathBuf,
+    pool: Arc<Mutex<Vec<Connection>>>,
+    outbox: Arc<martyrdom_outbox::ControlStore>,
 }
 
 impl SqliteControlStore {
     pub fn new(path: impl Into<PathBuf>) -> Self {
-        Self { path: path.into() }
+        let path = path.into();
+        let outbox = Arc::new(martyrdom_outbox::ControlStore::new(&path));
+        Self {
+            path,
+            pool: Arc::new(Mutex::new(Vec::new())),
+            outbox,
+        }
     }
 
     pub fn path(&self) -> &Path {
         &self.path
     }
 
-    fn connect(&self) -> AppResult<Connection> {
-        if let Some(parent) = self.path.parent() {
-            std::fs::create_dir_all(parent)?;
+    fn clear_pool(&self) {
+        if let Ok(mut idle) = self.pool.lock() {
+            idle.clear();
         }
+    }
+
+    fn open_connection(&self) -> AppResult<Connection> {
         let connection = Connection::open(&self.path)?;
         connection.pragma_update(None, "foreign_keys", "ON")?;
-        connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.pragma_update(None, "synchronous", "NORMAL")?;
         connection.pragma_update(None, "busy_timeout", 30_000)?;
+        connection.set_prepared_statement_cache_capacity(PREPARED_STATEMENT_CACHE_CAPACITY);
         Ok(connection)
+    }
+
+    fn connect(&self) -> AppResult<PooledConnection> {
+        if let Ok(mut idle) = self.pool.lock()
+            && let Some(connection) = idle.pop()
+        {
+            return Ok(PooledConnection::new(connection, Arc::clone(&self.pool)));
+        }
+        let connection = self.open_connection()?;
+        Ok(PooledConnection::new(connection, Arc::clone(&self.pool)))
+    }
+
+    fn with_connection<T>(&self, f: impl FnOnce(&mut Connection) -> AppResult<T>) -> AppResult<T> {
+        let mut pooled = self.connect()?;
+        let result = f(&mut pooled);
+        if result.is_err() {
+            pooled.discard();
+        }
+        result
     }
 
     /// Only after exclusive application locks and durable batch recovery. The
     /// coordinator does not resume in-memory queues from a previous process.
     pub(crate) fn interrupt_orphaned_jobs(&self) -> AppResult<()> {
-        let mut db = self.connect()?;
-        let tx = db.transaction()?;
-        let at = now();
-        let reason =
-            "Interrupted: the previous application session ended before this job finished.";
-        tx.execute(
-            "UPDATE data_sources SET status=CASE WHEN status='analyzing' THEN 'ready' ELSE 'failed' END,
-                updated_at=? WHERE status IN ('analyzing','ingesting','indexing') AND EXISTS (
-                SELECT 1 FROM jobs j WHERE j.case_id=data_sources.case_id AND j.data_source_id=data_sources.id
-                AND j.status IN ('queued','running'))",
-            [&at],
-        )?;
-        tx.execute(
-            "UPDATE module_runs SET status='failed',message=?1,error=?1,completed_at=?2
-             WHERE status IN ('queued','running')",
-            params![reason, at],
-        )?;
-        tx.execute(
-            "UPDATE jobs SET status='failed',phase='interrupted',message=?1,error=?1,completed_at=?2
-             WHERE status IN ('queued','running')",
-            params![reason, at],
-        )?;
-        tx.commit()?;
-        Ok(())
+        self.with_connection(|db| {
+            let tx = db.transaction()?;
+            let at = now();
+            let reason =
+                "Interrupted: the previous application session ended before this job finished.";
+            tx.execute(
+                "UPDATE data_sources SET status=CASE WHEN status='analyzing' THEN 'ready' ELSE 'failed' END,
+                    updated_at=? WHERE status IN ('analyzing','ingesting','indexing') AND EXISTS (
+                    SELECT 1 FROM jobs j WHERE j.case_id=data_sources.case_id AND j.data_source_id=data_sources.id
+                    AND j.status IN ('queued','running'))",
+                [&at],
+            )?;
+            tx.execute(
+                "UPDATE module_runs SET status='failed',message=?1,error=?1,completed_at=?2
+                 WHERE status IN ('queued','running')",
+                params![reason, at],
+            )?;
+            tx.execute(
+                "UPDATE jobs SET status='failed',phase='interrupted',message=?1,error=?1,completed_at=?2
+                 WHERE status IN ('queued','running')",
+                params![reason, at],
+            )?;
+            tx.commit()?;
+            Ok(())
+        })
     }
 
     fn migrate(&self, connection: &Connection) -> AppResult<()> {
@@ -503,135 +593,141 @@ fn ensure_column(
 
 impl ControlStore for SqliteControlStore {
     fn initialize(&self) -> AppResult<()> {
-        let connection = self.connect()?;
+        self.clear_pool();
+        if let Some(parent) = self.path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let connection = self.open_connection()?;
+        connection.pragma_update(None, "journal_mode", "WAL")?;
         connection.execute_batch(SCHEMA)?;
         self.migrate(&connection)?;
         drop(connection);
-        martyrdom_outbox::ControlStore::new(&self.path)
-            .initialize()
-            .map_err(outbox_app_error)?;
+        self.outbox.initialize().map_err(outbox_app_error)?;
         Ok(())
     }
 
     fn create_case(&self, record: &CaseRecord) -> AppResult<()> {
-        let mut connection = self.connect()?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        transaction.execute(
-            "INSERT INTO cases(id,name,number,examiner,description,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
-            params![record.id, record.name, record.number, record.examiner, record.description, record.status, record.created_at, record.updated_at],
-        )?;
-        transaction.execute(
-            "INSERT INTO audit_events(case_id,action,subject_id,details_json,created_at) VALUES(?,?,?,?,?)",
-            params![record.id, "case.created", record.id, serde_json::json!({"status": record.status}).to_string(), record.created_at],
-        )?;
-        transaction.commit()?;
-        Ok(())
+        self.with_connection(|connection| {
+            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            transaction.execute(
+                "INSERT INTO cases(id,name,number,examiner,description,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                params![record.id, record.name, record.number, record.examiner, record.description, record.status, record.created_at, record.updated_at],
+            )?;
+            transaction.execute(
+                "INSERT INTO audit_events(case_id,action,subject_id,details_json,created_at) VALUES(?,?,?,?,?)",
+                params![record.id, "case.created", record.id, serde_json::json!({"status": record.status}).to_string(), record.created_at],
+            )?;
+            transaction.commit()?;
+            Ok(())
+        })
     }
 
     fn list_cases(&self) -> AppResult<Vec<CaseRecord>> {
-        let connection = self.connect()?;
-        let mut statement = connection.prepare(
-            "SELECT c.id,c.name,c.number,c.examiner,c.description,c.created_at,c.updated_at,c.status,\
-             (SELECT COUNT(s.id) FROM data_sources s WHERE s.case_id=c.id) \
-             FROM cases c ORDER BY c.updated_at DESC,c.id LIMIT ?",
-        )?;
-        let records = statement
-            .query_map([MAX_CASES], map_case)?
-            .collect::<Result<Vec<_>, _>>()?;
-        Ok(records)
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare_cached(
+                "SELECT c.id,c.name,c.number,c.examiner,c.description,c.created_at,c.updated_at,c.status,\
+                 (SELECT COUNT(s.id) FROM data_sources s WHERE s.case_id=c.id) \
+                 FROM cases c ORDER BY c.updated_at DESC,c.id LIMIT ?",
+            )?;
+            let records = statement
+                .query_map([MAX_CASES], map_case)?
+                .collect::<Result<Vec<_>, _>>()?;
+            Ok(records)
+        })
     }
 
     fn get_case(&self, id: &str) -> AppResult<Option<CaseRecord>> {
-        let connection = self.connect()?;
-        let record = connection
-            .query_row(CASE_BY_ID, [id], map_case)
-            .optional()?;
-        Ok(record)
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare_cached(CASE_BY_ID)?;
+            let record = statement.query_row([id], map_case).optional()?;
+            Ok(record)
+        })
     }
 
     fn update_case(&self, id: &str, update: &UpdateCase) -> AppResult<CaseRecord> {
-        let mut connection = self.connect()?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current = transaction
-            .query_row(CASE_BY_ID, [id], map_case)
-            .optional()?
-            .ok_or_else(|| AppError::NotFound("case".into()))?;
-        if current.updated_at != update.updated_at {
-            return Err(AppError::Conflict(
-                "case changed since it was last read; reload it before saving".into(),
-            ));
-        }
-
-        let name = update.name.clone().unwrap_or_else(|| current.name.clone());
-        let number = update
-            .number
-            .clone()
-            .unwrap_or_else(|| current.number.clone());
-        let examiner = update
-            .examiner
-            .clone()
-            .unwrap_or_else(|| current.examiner.clone());
-        let description = update
-            .description
-            .clone()
-            .unwrap_or_else(|| current.description.clone());
-        let status = update
-            .status
-            .clone()
-            .unwrap_or_else(|| current.status.clone());
-        let changed = name != current.name
-            || number != current.number
-            || examiner != current.examiner
-            || description != current.description
-            || status != current.status;
-        if !changed {
-            transaction.commit()?;
-            return Ok(current);
-        }
-
-        let updated_at = next_case_timestamp(&current.updated_at);
-        transaction.execute(
-            "UPDATE cases SET name=?,number=?,examiner=?,description=?,status=?,updated_at=? WHERE id=?",
-            params![name, number, examiner, description, status, updated_at, id],
-        )?;
-        let action = match (current.status.as_str(), status.as_str()) {
-            (_, "closed") if current.status != "closed" => "case.closed",
-            ("closed", "open") => "case.reopened",
-            _ => "case.updated",
-        };
-        let details = serde_json::json!({
-            "before": {
-                "name": current.name,
-                "number": current.number,
-                "examiner": current.examiner,
-                "description": current.description,
-                "status": current.status,
-                "updatedAt": current.updated_at,
-            },
-            "after": {
-                "name": name,
-                "number": number,
-                "examiner": examiner,
-                "description": description,
-                "status": status,
-                "updatedAt": updated_at,
+        self.with_connection(|connection| {
+            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let current = transaction
+                .query_row(CASE_BY_ID, [id], map_case)
+                .optional()?
+                .ok_or_else(|| AppError::NotFound("case".into()))?;
+            if current.updated_at != update.updated_at {
+                return Err(AppError::Conflict(
+                    "case changed since it was last read; reload it before saving".into(),
+                ));
             }
-        });
-        transaction.execute(
-            "INSERT INTO audit_events(case_id,action,subject_id,details_json,created_at) VALUES(?,?,?,?,?)",
-            params![id, action, id, details.to_string(), updated_at],
-        )?;
-        transaction.commit()?;
-        Ok(CaseRecord {
-            id: current.id,
-            name,
-            number,
-            examiner,
-            description,
-            created_at: current.created_at,
-            updated_at,
-            status,
-            data_source_count: current.data_source_count,
+
+            let name = update.name.clone().unwrap_or_else(|| current.name.clone());
+            let number = update
+                .number
+                .clone()
+                .unwrap_or_else(|| current.number.clone());
+            let examiner = update
+                .examiner
+                .clone()
+                .unwrap_or_else(|| current.examiner.clone());
+            let description = update
+                .description
+                .clone()
+                .unwrap_or_else(|| current.description.clone());
+            let status = update
+                .status
+                .clone()
+                .unwrap_or_else(|| current.status.clone());
+            let changed = name != current.name
+                || number != current.number
+                || examiner != current.examiner
+                || description != current.description
+                || status != current.status;
+            if !changed {
+                transaction.commit()?;
+                return Ok(current);
+            }
+
+            let updated_at = next_case_timestamp(&current.updated_at);
+            transaction.execute(
+                "UPDATE cases SET name=?,number=?,examiner=?,description=?,status=?,updated_at=? WHERE id=?",
+                params![name, number, examiner, description, status, updated_at, id],
+            )?;
+            let action = match (current.status.as_str(), status.as_str()) {
+                (_, "closed") if current.status != "closed" => "case.closed",
+                ("closed", "open") => "case.reopened",
+                _ => "case.updated",
+            };
+            let details = serde_json::json!({
+                "before": {
+                    "name": current.name,
+                    "number": current.number,
+                    "examiner": current.examiner,
+                    "description": current.description,
+                    "status": current.status,
+                    "updatedAt": current.updated_at,
+                },
+                "after": {
+                    "name": name,
+                    "number": number,
+                    "examiner": examiner,
+                    "description": description,
+                    "status": status,
+                    "updatedAt": updated_at,
+                }
+            });
+            transaction.execute(
+                "INSERT INTO audit_events(case_id,action,subject_id,details_json,created_at) VALUES(?,?,?,?,?)",
+                params![id, action, id, details.to_string(), updated_at],
+            )?;
+            transaction.commit()?;
+            Ok(CaseRecord {
+                id: current.id,
+                name,
+                number,
+                examiner,
+                description,
+                created_at: current.created_at,
+                updated_at,
+                status,
+                data_source_count: current.data_source_count,
+            })
         })
     }
 
@@ -641,67 +737,69 @@ impl ControlStore for SqliteControlStore {
                 "audit event limit must be between 1 and {MAX_AUDIT_EVENTS_PER_CASE}"
             )));
         }
-        let connection = self.connect()?;
-        let mut statement = connection.prepare(
-            "SELECT id,case_id,action,subject_id,details_json,created_at \
-             FROM audit_events WHERE case_id=? ORDER BY id DESC LIMIT ?",
-        )?;
-        statement
-            .query_map(
-                params![
-                    case_id,
-                    i64::try_from(limit).unwrap_or(MAX_AUDIT_EVENTS_PER_CASE as i64)
-                ],
-                map_audit_event,
-            )?
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .map(decode_audit_event)
-            .collect()
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare_cached(
+                "SELECT id,case_id,action,subject_id,details_json,created_at \
+                 FROM audit_events WHERE case_id=? ORDER BY id DESC LIMIT ?",
+            )?;
+            statement
+                .query_map(
+                    params![
+                        case_id,
+                        i64::try_from(limit).unwrap_or(MAX_AUDIT_EVENTS_PER_CASE as i64)
+                    ],
+                    map_audit_event,
+                )?
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .map(decode_audit_event)
+                .collect()
+        })
     }
 
     fn portable_control_snapshot(&self, case_id: &str) -> AppResult<PortableControlSnapshot> {
-        let connection = self.connect()?;
-        let case = connection
-            .query_row(CASE_BY_ID, [case_id], map_case)
-            .optional()?
-            .ok_or_else(|| AppError::NotFound("case".into()))?;
-        let mut source_statement = connection.prepare(
-            "SELECT id,case_id,name,path,canonical_path,kind,status,file_count,artifact_count,technique_ids_json,error,created_at,updated_at \
-             FROM data_sources WHERE case_id=? ORDER BY created_at,id",
-        )?;
-        let sources = source_statement
-            .query_map([case_id], map_source)?
-            .collect::<Result<Vec<_>, _>>()?;
-        let audit_event_count = connection.query_row(
-            "SELECT COUNT(*) FROM audit_events WHERE case_id=?",
-            [case_id],
-            |row| Ok(row.get::<_, i64>(0)?.max(0) as u64),
-        )?;
-        let last_audit_event_at = connection
-            .query_row(
-                "SELECT created_at FROM audit_events WHERE case_id=? ORDER BY id DESC LIMIT 1",
+        self.with_connection(|connection| {
+            let case = connection
+                .query_row(CASE_BY_ID, [case_id], map_case)
+                .optional()?
+                .ok_or_else(|| AppError::NotFound("case".into()))?;
+            let mut source_statement = connection.prepare(
+                "SELECT id,case_id,name,path,canonical_path,kind,status,file_count,artifact_count,technique_ids_json,error,created_at,updated_at \
+                 FROM data_sources WHERE case_id=? ORDER BY created_at,id",
+            )?;
+            let sources = source_statement
+                .query_map([case_id], map_source)?
+                .collect::<Result<Vec<_>, _>>()?;
+            let audit_event_count = connection.query_row(
+                "SELECT COUNT(*) FROM audit_events WHERE case_id=?",
                 [case_id],
-                |row| row.get(0),
-            )
-            .optional()?;
-        let mut action_statement = connection.prepare(
-            "SELECT action,COUNT(*) FROM audit_events WHERE case_id=? GROUP BY action ORDER BY action",
-        )?;
-        let audit_actions = action_statement
-            .query_map([case_id], |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, i64>(1)?.max(0) as u64,
-                ))
-            })?
-            .collect::<Result<std::collections::BTreeMap<_, _>, _>>()?;
-        Ok(PortableControlSnapshot {
-            case,
-            sources,
-            audit_event_count,
-            audit_actions,
-            last_audit_event_at,
+                |row| Ok(row.get::<_, i64>(0)?.max(0) as u64),
+            )?;
+            let last_audit_event_at = connection
+                .query_row(
+                    "SELECT created_at FROM audit_events WHERE case_id=? ORDER BY id DESC LIMIT 1",
+                    [case_id],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            let mut action_statement = connection.prepare(
+                "SELECT action,COUNT(*) FROM audit_events WHERE case_id=? GROUP BY action ORDER BY action",
+            )?;
+            let audit_actions = action_statement
+                .query_map([case_id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, i64>(1)?.max(0) as u64,
+                    ))
+                })?
+                .collect::<Result<std::collections::BTreeMap<_, _>, _>>()?;
+            Ok(PortableControlSnapshot {
+                case,
+                sources,
+                audit_event_count,
+                audit_actions,
+                last_audit_event_at,
+            })
         })
     }
 
@@ -709,19 +807,20 @@ impl ControlStore for SqliteControlStore {
         if action.len() > 128 || action.is_empty() || action.contains('\0') {
             return Err(AppError::BadRequest("audit action is invalid".into()));
         }
-        let connection = self.connect()?;
-        if connection
-            .query_row("SELECT 1 FROM cases WHERE id=?", [case_id], |_| Ok(()))
-            .optional()?
-            .is_none()
-        {
-            return Err(AppError::NotFound("case".into()));
-        }
-        connection.execute(
-            "INSERT INTO audit_events(case_id,action,subject_id,details_json,created_at) VALUES(?,?,?,?,?)",
-            params![case_id, action, case_id, serde_json::to_string(details)?, now()],
-        )?;
-        Ok(())
+        self.with_connection(|connection| {
+            if connection
+                .query_row("SELECT 1 FROM cases WHERE id=?", [case_id], |_| Ok(()))
+                .optional()?
+                .is_none()
+            {
+                return Err(AppError::NotFound("case".into()));
+            }
+            connection.execute(
+                "INSERT INTO audit_events(case_id,action,subject_id,details_json,created_at) VALUES(?,?,?,?,?)",
+                params![case_id, action, case_id, serde_json::to_string(details)?, now()],
+            )?;
+            Ok(())
+        })
     }
 
     fn import_portable_case(
@@ -730,79 +829,82 @@ impl ControlStore for SqliteControlStore {
         sources: &[DataSourceRecord],
         audit_details: &Value,
     ) -> AppResult<CaseRecord> {
-        let mut connection = self.connect()?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut name = case.name.clone();
-        let mut suffix = 1_u32;
-        while transaction
-            .query_row("SELECT 1 FROM cases WHERE name=? LIMIT 1", [&name], |_| {
-                Ok(())
-            })
-            .optional()?
-            .is_some()
-        {
-            let suffix_text = if suffix == 1 {
-                " (imported)".to_owned()
-            } else {
-                format!(" (imported) {suffix}")
-            };
-            let base_limit = 160_usize.saturating_sub(suffix_text.chars().count());
-            name = format!(
-                "{}{}",
-                case.name.chars().take(base_limit).collect::<String>(),
-                suffix_text
-            );
-            suffix = suffix.saturating_add(1);
-        }
-        transaction.execute(
-            "INSERT INTO cases(id,name,number,examiner,description,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
-            params![case.id, name, case.number, case.examiner, case.description, case.status, case.created_at, case.updated_at],
-        )?;
-        for source in sources {
-            let technique_ids = serde_json::to_string(&source.technique_ids)?;
+        self.with_connection(|connection| {
+            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut name = case.name.clone();
+            let mut suffix = 1_u32;
+            while transaction
+                .query_row("SELECT 1 FROM cases WHERE name=? LIMIT 1", [&name], |_| {
+                    Ok(())
+                })
+                .optional()?
+                .is_some()
+            {
+                let suffix_text = if suffix == 1 {
+                    " (imported)".to_owned()
+                } else {
+                    format!(" (imported) {suffix}")
+                };
+                let base_limit = 160_usize.saturating_sub(suffix_text.chars().count());
+                name = format!(
+                    "{}{}",
+                    case.name.chars().take(base_limit).collect::<String>(),
+                    suffix_text
+                );
+                suffix = suffix.saturating_add(1);
+            }
             transaction.execute(
-                "INSERT INTO data_sources(id,case_id,name,path,canonical_path,kind,status,file_count,artifact_count,technique_ids_json,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-                params![source.id, case.id, source.name, source.path, source.canonical_path, source.kind, source.status, to_i64(source.file_count), to_i64(source.artifact_count), technique_ids, source.error, source.created_at, source.updated_at],
+                "INSERT INTO cases(id,name,number,examiner,description,status,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?)",
+                params![case.id, name, case.number, case.examiner, case.description, case.status, case.created_at, case.updated_at],
             )?;
-        }
-        transaction.execute(
-            "INSERT INTO audit_events(case_id,action,subject_id,details_json,created_at) VALUES(?,?,?,?,?)",
-            params![case.id, "case.imported", case.id, serde_json::to_string(audit_details)?, case.updated_at],
-        )?;
-        transaction.commit()?;
-        let mut imported = case.clone();
-        imported.name = name;
-        imported.data_source_count = sources.len() as u64;
-        Ok(imported)
+            for source in sources {
+                let technique_ids = serde_json::to_string(&source.technique_ids)?;
+                transaction.execute(
+                    "INSERT INTO data_sources(id,case_id,name,path,canonical_path,kind,status,file_count,artifact_count,technique_ids_json,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                    params![source.id, case.id, source.name, source.path, source.canonical_path, source.kind, source.status, to_i64(source.file_count), to_i64(source.artifact_count), technique_ids, source.error, source.created_at, source.updated_at],
+                )?;
+            }
+            transaction.execute(
+                "INSERT INTO audit_events(case_id,action,subject_id,details_json,created_at) VALUES(?,?,?,?,?)",
+                params![case.id, "case.imported", case.id, serde_json::to_string(audit_details)?, case.updated_at],
+            )?;
+            transaction.commit()?;
+            let mut imported = case.clone();
+            imported.name = name;
+            imported.data_source_count = sources.len() as u64;
+            Ok(imported)
+        })
     }
 
     fn rollback_portable_case(&self, case_id: &str) -> AppResult<()> {
-        let connection = self.connect()?;
-        let imported = connection.query_row(
-            "SELECT COUNT(*) FROM audit_events WHERE case_id=? AND action='case.imported'",
-            [case_id],
-            |row| row.get::<_, i64>(0),
-        )? > 0;
-        if !imported {
-            return Err(AppError::Conflict(
-                "refusing to roll back a case that was not created by portable import".into(),
-            ));
-        }
-        connection.execute("DELETE FROM cases WHERE id=?", [case_id])?;
-        Ok(())
+        self.with_connection(|connection| {
+            let imported = connection.query_row(
+                "SELECT COUNT(*) FROM audit_events WHERE case_id=? AND action='case.imported'",
+                [case_id],
+                |row| row.get::<_, i64>(0),
+            )? > 0;
+            if !imported {
+                return Err(AppError::Conflict(
+                    "refusing to roll back a case that was not created by portable import".into(),
+                ));
+            }
+            connection.execute("DELETE FROM cases WHERE id=?", [case_id])?;
+            Ok(())
+        })
     }
 
     fn create_source(&self, record: &DataSourceRecord) -> AppResult<()> {
         let technique_ids = serde_json::to_string(&record.technique_ids)?;
-        let mut connection = self.connect()?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        ensure_case_open(&transaction, &record.case_id)?;
-        transaction.execute(
-            "INSERT INTO data_sources(id,case_id,name,path,canonical_path,kind,status,file_count,artifact_count,technique_ids_json,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            params![record.id, record.case_id, record.name, record.path, record.canonical_path, record.kind, record.status, to_i64(record.file_count), to_i64(record.artifact_count), technique_ids, record.error, record.created_at, record.updated_at],
-        )?;
-        transaction.commit()?;
-        Ok(())
+        self.with_connection(|connection| {
+            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            ensure_case_open(&transaction, &record.case_id)?;
+            transaction.execute(
+                "INSERT INTO data_sources(id,case_id,name,path,canonical_path,kind,status,file_count,artifact_count,technique_ids_json,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                params![record.id, record.case_id, record.name, record.path, record.canonical_path, record.kind, record.status, to_i64(record.file_count), to_i64(record.artifact_count), technique_ids, record.error, record.created_at, record.updated_at],
+            )?;
+            transaction.commit()?;
+            Ok(())
+        })
     }
 
     fn create_source_with_plan(
@@ -817,36 +919,53 @@ impl ControlStore for SqliteControlStore {
                 "technique jobs and module runs must have identical lengths".into(),
             ));
         }
-        let mut connection = self.connect()?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        ensure_case_open(&transaction, &source.case_id)?;
-        transaction.execute(
-            "INSERT INTO data_sources(id,case_id,name,path,canonical_path,kind,status,file_count,artifact_count,technique_ids_json,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            params![source.id, source.case_id, source.name, source.path, source.canonical_path, source.kind, source.status, to_i64(source.file_count), to_i64(source.artifact_count), serde_json::to_string(&source.technique_ids)?, source.error, source.created_at, source.updated_at],
-        )?;
-        insert_job(&transaction, ingest_job)?;
-        for job in technique_jobs {
-            insert_job(&transaction, job)?;
-        }
-        for run in module_runs {
+        self.with_connection(|connection| {
+            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            ensure_case_open(&transaction, &source.case_id)?;
             transaction.execute(
-                "INSERT INTO module_runs(id,case_id,data_source_id,job_id,module_id,module_version,config_hash,status,processed,artifact_count,warning_count,message,created_at,started_at,completed_at,error) VALUES(?,?,?,?,?,?,?, ?,?,?,?,?,?,?,?,?)",
-                params![run.id, run.case_id, run.data_source_id, run.job_id, run.technique_id, run.technique_version, "default:v1", run.status, to_i64(run.processed), to_i64(run.artifact_count), to_i64(run.warning_count), run.message, run.created_at, run.started_at, run.completed_at, run.error],
+                "INSERT INTO data_sources(id,case_id,name,path,canonical_path,kind,status,file_count,artifact_count,technique_ids_json,error,created_at,updated_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                params![source.id, source.case_id, source.name, source.path, source.canonical_path, source.kind, source.status, to_i64(source.file_count), to_i64(source.artifact_count), serde_json::to_string(&source.technique_ids)?, source.error, source.created_at, source.updated_at],
             )?;
-        }
-        transaction.commit()?;
-        Ok(())
+            insert_job(&transaction, ingest_job)?;
+            for job in technique_jobs {
+                insert_job(&transaction, job)?;
+            }
+            for run in module_runs {
+                transaction.execute(
+                    "INSERT INTO module_runs(id,case_id,data_source_id,job_id,module_id,module_version,config_hash,status,processed,artifact_count,warning_count,message,created_at,started_at,completed_at,error) VALUES(?,?,?,?,?,?,?, ?,?,?,?,?,?,?,?,?)",
+                    params![run.id, run.case_id, run.data_source_id, run.job_id, run.technique_id, run.technique_version, "default:v1", run.status, to_i64(run.processed), to_i64(run.artifact_count), to_i64(run.warning_count), run.message, run.created_at, run.started_at, run.completed_at, run.error],
+                )?;
+            }
+            transaction.commit()?;
+            Ok(())
+        })
     }
 
     fn update_source(&self, record: &DataSourceRecord) -> AppResult<()> {
-        let changed = self.connect()?.execute(
-            "UPDATE data_sources SET name=?,path=?,canonical_path=?,kind=?,status=?,file_count=?,artifact_count=?,technique_ids_json=?,error=?,updated_at=? WHERE id=? AND case_id=?",
-            params![record.name, record.path, record.canonical_path, record.kind, record.status, to_i64(record.file_count), to_i64(record.artifact_count), serde_json::to_string(&record.technique_ids)?, record.error, record.updated_at, record.id, record.case_id],
-        )?;
-        if changed == 0 {
-            return Err(AppError::NotFound(format!("data source {}", record.id)));
-        }
-        Ok(())
+        let technique_ids = serde_json::to_string(&record.technique_ids)?;
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare_cached(
+                "UPDATE data_sources SET name=?,path=?,canonical_path=?,kind=?,status=?,file_count=?,artifact_count=?,technique_ids_json=?,error=?,updated_at=? WHERE id=? AND case_id=?",
+            )?;
+            let changed = statement.execute(params![
+                record.name,
+                record.path,
+                record.canonical_path,
+                record.kind,
+                record.status,
+                to_i64(record.file_count),
+                to_i64(record.artifact_count),
+                technique_ids,
+                record.error,
+                record.updated_at,
+                record.id,
+                record.case_id
+            ])?;
+            if changed == 0 {
+                return Err(AppError::NotFound(format!("data source {}", record.id)));
+            }
+            Ok(())
+        })
     }
 
     fn merge_analysis_source_summary(
@@ -858,39 +977,40 @@ impl ControlStore for SqliteControlStore {
         technique_ids: &[String],
         updated_at: &str,
     ) -> AppResult<DataSourceRecord> {
-        let mut connection = self.connect()?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let mut source = transaction
-            .query_row(
-                "SELECT id,case_id,name,path,canonical_path,kind,status,file_count,artifact_count,technique_ids_json,error,created_at,updated_at FROM data_sources WHERE case_id=? AND id=?",
-                params![case_id, source_id],
-                map_source,
-            )
-            .optional()?
-            .ok_or_else(|| AppError::NotFound("data source".into()))?;
-        for technique_id in technique_ids {
-            if !source.technique_ids.contains(technique_id) {
-                source.technique_ids.push(technique_id.clone());
+        self.with_connection(|connection| {
+            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let mut source = transaction
+                .query_row(
+                    "SELECT id,case_id,name,path,canonical_path,kind,status,file_count,artifact_count,technique_ids_json,error,created_at,updated_at FROM data_sources WHERE case_id=? AND id=?",
+                    params![case_id, source_id],
+                    map_source,
+                )
+                .optional()?
+                .ok_or_else(|| AppError::NotFound("data source".into()))?;
+            for technique_id in technique_ids {
+                if !source.technique_ids.contains(technique_id) {
+                    source.technique_ids.push(technique_id.clone());
+                }
             }
-        }
-        // In-flight analysis may finish after case closure. Only its summary
-        // fields are updated; independent metadata writers retain their values.
-        let merged = transaction.query_row(
-            "UPDATE data_sources SET file_count=?,artifact_count=?,technique_ids_json=?,updated_at=? \
-             WHERE case_id=? AND id=? \
-             RETURNING id,case_id,name,path,canonical_path,kind,status,file_count,artifact_count,technique_ids_json,error,created_at,updated_at",
-            params![
-                to_i64(source.file_count.saturating_add(added_files)),
-                to_i64(artifact_count),
-                serde_json::to_string(&source.technique_ids)?,
-                updated_at,
-                case_id,
-                source_id,
-            ],
-            map_source,
-        )?;
-        transaction.commit()?;
-        Ok(merged)
+            // In-flight analysis may finish after case closure. Only its summary
+            // fields are updated; independent metadata writers retain their values.
+            let merged = transaction.query_row(
+                "UPDATE data_sources SET file_count=?,artifact_count=?,technique_ids_json=?,updated_at=? \
+                 WHERE case_id=? AND id=? \
+                 RETURNING id,case_id,name,path,canonical_path,kind,status,file_count,artifact_count,technique_ids_json,error,created_at,updated_at",
+                params![
+                    to_i64(source.file_count.saturating_add(added_files)),
+                    to_i64(artifact_count),
+                    serde_json::to_string(&source.technique_ids)?,
+                    updated_at,
+                    case_id,
+                    source_id,
+                ],
+                map_source,
+            )?;
+            transaction.commit()?;
+            Ok(merged)
+        })
     }
 
     fn create_analysis_plan(
@@ -929,96 +1049,102 @@ impl ControlStore for SqliteControlStore {
                 ));
             }
         }
-        let mut connection = self.connect()?;
-        let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        ensure_case_open(&transaction, &analysis_job.case_id)?;
-        let source_exists: i64 = transaction.query_row(
-            "SELECT COUNT(*) FROM data_sources WHERE id=? AND case_id=?",
-            params![analysis_job.data_source_id, analysis_job.case_id],
-            |row| row.get(0),
-        )?;
-        if source_exists != 1 {
-            return Err(AppError::NotFound(format!(
-                "data source {}",
-                analysis_job.data_source_id
-            )));
-        }
-        // Terminal incoming plans are historical records, not new active work.
-        // Keep the active-plan check under the writer lock so concurrent identical
-        // requests cannot both pass. Compare sets while streaming this source's
-        // nonterminal persisted parent plans.
-        if !matches!(
-            analysis_job.status.as_str(),
-            "complete" | "failed" | "cancelled" | "skipped" | "blocked"
-        ) {
-            let selected: BTreeSet<_> = replay.technique_ids.iter().cloned().collect();
-            let mut statement = transaction.prepare(
-                "SELECT plan.technique_ids_json FROM analysis_plans AS plan \
-                 JOIN jobs AS parent ON parent.id=plan.job_id \
-                     AND parent.case_id=plan.case_id AND parent.data_source_id=plan.data_source_id \
-                 WHERE plan.case_id=? AND plan.data_source_id=? \
-                     AND parent.status NOT IN ('complete','failed','cancelled','skipped','blocked')",
+        self.with_connection(|connection| {
+            let transaction = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            ensure_case_open(&transaction, &analysis_job.case_id)?;
+            let source_exists: i64 = transaction.query_row(
+                "SELECT COUNT(*) FROM data_sources WHERE id=? AND case_id=?",
+                params![analysis_job.data_source_id, analysis_job.case_id],
+                |row| row.get(0),
             )?;
-            let rows = statement.query_map(
-                params![analysis_job.case_id, analysis_job.data_source_id],
-                |row| row.get::<_, String>(0),
-            )?;
-            for row in rows {
-                let existing: BTreeSet<String> = serde_json::from_str(&row?)?;
-                if existing == selected {
-                    return Err(AppError::Conflict(
-                        "this source already has an active analysis plan for the same techniques; wait for it to finish"
-                            .into(),
-                    ));
+            if source_exists != 1 {
+                return Err(AppError::NotFound(format!(
+                    "data source {}",
+                    analysis_job.data_source_id
+                )));
+            }
+            // Terminal incoming plans are historical records, not new active work.
+            // Keep the active-plan check under the writer lock so concurrent identical
+            // requests cannot both pass. Compare sets while streaming this source's
+            // nonterminal persisted parent plans.
+            if !matches!(
+                analysis_job.status.as_str(),
+                "complete" | "failed" | "cancelled" | "skipped" | "blocked"
+            ) {
+                let selected: BTreeSet<_> = replay.technique_ids.iter().cloned().collect();
+                let mut statement = transaction.prepare(
+                    "SELECT plan.technique_ids_json FROM analysis_plans AS plan \
+                     JOIN jobs AS parent ON parent.id=plan.job_id \
+                         AND parent.case_id=plan.case_id AND parent.data_source_id=plan.data_source_id \
+                     WHERE plan.case_id=? AND plan.data_source_id=? \
+                         AND parent.status NOT IN ('complete','failed','cancelled','skipped','blocked')",
+                )?;
+                let rows = statement.query_map(
+                    params![analysis_job.case_id, analysis_job.data_source_id],
+                    |row| row.get::<_, String>(0),
+                )?;
+                for row in rows {
+                    let existing: BTreeSet<String> = serde_json::from_str(&row?)?;
+                    if existing == selected {
+                        return Err(AppError::Conflict(
+                            "this source already has an active analysis plan for the same techniques; wait for it to finish"
+                                .into(),
+                        ));
+                    }
                 }
             }
-        }
-        insert_job(&transaction, analysis_job)?;
-        for job in technique_jobs {
-            insert_job(&transaction, job)?;
-        }
-        for run in module_runs {
+            insert_job(&transaction, analysis_job)?;
+            for job in technique_jobs {
+                insert_job(&transaction, job)?;
+            }
+            for run in module_runs {
+                transaction.execute(
+                    "INSERT INTO module_runs(id,case_id,data_source_id,job_id,module_id,module_version,config_hash,status,processed,artifact_count,warning_count,message,created_at,started_at,completed_at,error) VALUES(?,?,?,?,?,?,?, ?,?,?,?,?,?,?,?,?)",
+                    params![run.id, run.case_id, run.data_source_id, run.job_id, run.technique_id, run.technique_version, "default:v1", run.status, to_i64(run.processed), to_i64(run.artifact_count), to_i64(run.warning_count), run.message, run.created_at, run.started_at, run.completed_at, run.error],
+                )?;
+            }
             transaction.execute(
-                "INSERT INTO module_runs(id,case_id,data_source_id,job_id,module_id,module_version,config_hash,status,processed,artifact_count,warning_count,message,created_at,started_at,completed_at,error) VALUES(?,?,?,?,?,?,?, ?,?,?,?,?,?,?,?,?)",
-                params![run.id, run.case_id, run.data_source_id, run.job_id, run.technique_id, run.technique_version, "default:v1", run.status, to_i64(run.processed), to_i64(run.artifact_count), to_i64(run.warning_count), run.message, run.created_at, run.started_at, run.completed_at, run.error],
+                "INSERT INTO analysis_plans(job_id,case_id,data_source_id,technique_ids_json,technique_versions_json,firefox_decrypt_logins,chromium_decrypt_secrets,chromium_platform,electron_decrypt_secrets,electron_platform,zoom_decrypt,replayable,replay_block_reason,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
+                params![replay.job_id, replay.case_id, replay.data_source_id, serde_json::to_string(&replay.technique_ids)?, serde_json::to_string(&replay.technique_versions)?, i64::from(replay.firefox_decrypt_logins), i64::from(replay.chromium_decrypt_secrets), replay.chromium_platform, i64::from(replay.electron_decrypt_secrets), replay.electron_platform, i64::from(replay.zoom_decrypt), i64::from(replay.replayable), replay.replay_block_reason, replay.created_at],
             )?;
-        }
-        transaction.execute(
-            "INSERT INTO analysis_plans(job_id,case_id,data_source_id,technique_ids_json,technique_versions_json,firefox_decrypt_logins,chromium_decrypt_secrets,chromium_platform,electron_decrypt_secrets,electron_platform,zoom_decrypt,replayable,replay_block_reason,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?)",
-            params![replay.job_id, replay.case_id, replay.data_source_id, serde_json::to_string(&replay.technique_ids)?, serde_json::to_string(&replay.technique_versions)?, i64::from(replay.firefox_decrypt_logins), i64::from(replay.chromium_decrypt_secrets), replay.chromium_platform, i64::from(replay.electron_decrypt_secrets), replay.electron_platform, i64::from(replay.zoom_decrypt), i64::from(replay.replayable), replay.replay_block_reason, replay.created_at],
-        )?;
-        transaction.commit()?;
-        Ok(())
+            transaction.commit()?;
+            Ok(())
+        })
     }
 
     fn list_sources(&self, case_id: &str) -> AppResult<Vec<DataSourceRecord>> {
-        let connection = self.connect()?;
-        let mut statement = connection.prepare(
-            "SELECT id,case_id,name,path,canonical_path,kind,status,file_count,artifact_count,technique_ids_json,error,created_at,updated_at FROM data_sources WHERE case_id=? ORDER BY created_at,id LIMIT ?",
-        )?;
-        Ok(statement
-            .query_map(params![case_id, MAX_SOURCES_PER_CASE], map_source)?
-            .collect::<Result<Vec<_>, _>>()?)
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare_cached(
+                "SELECT id,case_id,name,path,canonical_path,kind,status,file_count,artifact_count,technique_ids_json,error,created_at,updated_at FROM data_sources WHERE case_id=? ORDER BY created_at,id LIMIT ?",
+            )?;
+            Ok(statement
+                .query_map(params![case_id, MAX_SOURCES_PER_CASE], map_source)?
+                .collect::<Result<Vec<_>, _>>()?)
+        })
     }
 
     fn get_source(&self, case_id: &str, id: &str) -> AppResult<Option<DataSourceRecord>> {
-        Ok(self.connect()?.query_row(
-            "SELECT id,case_id,name,path,canonical_path,kind,status,file_count,artifact_count,technique_ids_json,error,created_at,updated_at FROM data_sources WHERE case_id=? AND id=?",
-            params![case_id, id],
-            map_source,
-        ).optional()?)
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare_cached(
+                "SELECT id,case_id,name,path,canonical_path,kind,status,file_count,artifact_count,technique_ids_json,error,created_at,updated_at FROM data_sources WHERE case_id=? AND id=?",
+            )?;
+            Ok(statement
+                .query_row(params![case_id, id], map_source)
+                .optional()?)
+        })
     }
 
     fn create_job(&self, record: &JobRecord) -> AppResult<()> {
-        let mut connection = self.connect()?;
-        let transaction = connection.transaction()?;
-        insert_job(&transaction, record)?;
-        transaction.commit()?;
-        Ok(())
+        self.with_connection(|connection| {
+            let transaction = connection.transaction()?;
+            insert_job(&transaction, record)?;
+            transaction.commit()?;
+            Ok(())
+        })
     }
 
     fn update_job(&self, record: &JobRecord) -> AppResult<()> {
-        update_job_in_connection(&self.connect()?, record)
+        self.with_connection(|connection| update_job_in_connection(connection, record))
     }
 
     fn apply_file_batch_receipt(
@@ -1035,35 +1161,40 @@ impl ControlStore for SqliteControlStore {
                 "file-batch receipt does not match the target ingest job".into(),
             ));
         }
-        let outbox = martyrdom_outbox::ControlStore::new(&self.path);
         let created_at = now();
-        outbox
+        self.outbox
             .apply_receipt_with_hooks(
                 receipt,
                 unix_time_ms(),
                 |transaction, checkpoint| {
-                    transaction.execute(
-                        "INSERT INTO sqlite_sequence(name,seq) \
-                         SELECT 'outbox_events',COALESCE((SELECT MAX(sequence) FROM event_journal),0) \
-                         WHERE NOT EXISTS(SELECT 1 FROM sqlite_sequence WHERE name='outbox_events')",
-                        [],
-                    )?;
-                    transaction.execute(
-                        "UPDATE sqlite_sequence SET seq=MAX(seq,COALESCE((SELECT MAX(sequence) FROM event_journal),0)) \
-                         WHERE name='outbox_events'",
-                        [],
-                    )?;
-                    let changed = transaction.execute(
-                        "UPDATE jobs SET processed=?,warning_count=?,message=? WHERE id=? AND case_id=? AND data_source_id=?",
-                        params![
+                    {
+                        let mut statement = transaction.prepare_cached(
+                            "INSERT INTO sqlite_sequence(name,seq) \
+                             SELECT 'outbox_events',COALESCE((SELECT MAX(sequence) FROM event_journal),0) \
+                             WHERE NOT EXISTS(SELECT 1 FROM sqlite_sequence WHERE name='outbox_events')",
+                        )?;
+                        statement.execute([])?;
+                    }
+                    {
+                        let mut statement = transaction.prepare_cached(
+                            "UPDATE sqlite_sequence SET seq=MAX(seq,COALESCE((SELECT MAX(sequence) FROM event_journal),0)) \
+                             WHERE name='outbox_events'",
+                        )?;
+                        statement.execute([])?;
+                    }
+                    let changed = {
+                        let mut statement = transaction.prepare_cached(
+                            "UPDATE jobs SET processed=?,warning_count=?,message=? WHERE id=? AND case_id=? AND data_source_id=?",
+                        )?;
+                        statement.execute(params![
                             i64::try_from(checkpoint.processed_rows).map_err(|_| OutboxError::NumericOverflow("processed row count"))?,
                             i64::try_from(job.warning_count).map_err(|_| OutboxError::NumericOverflow("warning count"))?,
                             format!("Committed {} entries (watermark {})", checkpoint.processed_rows, checkpoint.analytics_watermark),
                             job.id,
                             job.case_id,
                             job.data_source_id,
-                        ],
-                    )?;
+                        ])?
+                    };
                     if changed != 1 {
                         return Err(OutboxError::Conflict(format!(
                             "ingest job {} disappeared while applying receipt",
@@ -1074,16 +1205,16 @@ impl ControlStore for SqliteControlStore {
                 },
                 |transaction, _, event_id, payload| {
                     let EventPayload::IngestBatchCommitted(payload) = payload;
-                    transaction.execute(
+                    let mut statement = transaction.prepare_cached(
                         "INSERT INTO event_journal(sequence,case_id,event_type,payload_json,created_at) VALUES(?,?,?,?,?)",
-                        params![
-                            i64::try_from(event_id).map_err(|_| OutboxError::NumericOverflow("event id"))?,
-                            job.case_id,
-                            "ingest.batchCommitted",
-                            serde_json::to_string(payload)?,
-                            created_at,
-                        ],
                     )?;
+                    statement.execute(params![
+                        i64::try_from(event_id).map_err(|_| OutboxError::NumericOverflow("event id"))?,
+                        job.case_id,
+                        "ingest.batchCommitted",
+                        serde_json::to_string(payload)?,
+                        created_at,
+                    ])?;
                     Ok(())
                 },
             )
@@ -1096,11 +1227,14 @@ impl ControlStore for SqliteControlStore {
         data_source_id: &str,
         id: &str,
     ) -> AppResult<Option<JobRecord>> {
-        Ok(self.connect()?.query_row(
-            "SELECT id,case_id,data_source_id,technique_id,technique_version,parent_job_id,status,phase,processed,total,warning_count,message,error,created_at,started_at,completed_at FROM jobs WHERE case_id=? AND data_source_id=? AND id=?",
-            params![case_id, data_source_id, id],
-            map_job,
-        ).optional()?)
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare_cached(
+                "SELECT id,case_id,data_source_id,technique_id,technique_version,parent_job_id,status,phase,processed,total,warning_count,message,error,created_at,started_at,completed_at FROM jobs WHERE case_id=? AND data_source_id=? AND id=?",
+            )?;
+            Ok(statement
+                .query_row(params![case_id, data_source_id, id], map_job)
+                .optional()?)
+        })
     }
 
     fn technique_coverage(&self, case_id: &str) -> AppResult<Vec<JobRecord>> {
@@ -1108,33 +1242,35 @@ impl ControlStore for SqliteControlStore {
         // before projecting one child per source, technique and installed version.
         // Carry only the integer locator through the sort. Like the original ID
         // join, exclude NULL IDs after ranking, not before choosing the winner.
-        let connection = self.connect()?;
-        let mut statement = connection.prepare(
-            "WITH ranked AS (
-                SELECT rowid AS job_row, ROW_NUMBER() OVER (
-                    PARTITION BY data_source_id, technique_id, technique_version
-                    ORDER BY created_at DESC, rowid DESC
-                ) AS position FROM jobs
-                WHERE case_id=? AND parent_job_id IS NOT NULL AND technique_id IS NOT NULL
-             ) SELECT j.id,j.case_id,j.data_source_id,j.technique_id,j.technique_version,
-                j.parent_job_id,j.status,j.phase,j.processed,j.total,j.warning_count,
-                '',NULL,j.created_at,j.started_at,j.completed_at
-             FROM ranked r JOIN jobs j ON j.rowid=r.job_row
-             WHERE r.position=1 AND j.id IS NOT NULL",
-        )?;
-        Ok(statement
-            .query_map([case_id], map_job)?
-            .collect::<Result<Vec<_>, _>>()?)
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare_cached(
+                "WITH ranked AS (
+                    SELECT rowid AS job_row, ROW_NUMBER() OVER (
+                        PARTITION BY data_source_id, technique_id, technique_version
+                        ORDER BY created_at DESC, rowid DESC
+                    ) AS position FROM jobs
+                    WHERE case_id=? AND parent_job_id IS NOT NULL AND technique_id IS NOT NULL
+                 ) SELECT j.id,j.case_id,j.data_source_id,j.technique_id,j.technique_version,
+                    j.parent_job_id,j.status,j.phase,j.processed,j.total,j.warning_count,
+                    '',NULL,j.created_at,j.started_at,j.completed_at
+                 FROM ranked r JOIN jobs j ON j.rowid=r.job_row
+                 WHERE r.position=1 AND j.id IS NOT NULL",
+            )?;
+            Ok(statement
+                .query_map([case_id], map_job)?
+                .collect::<Result<Vec<_>, _>>()?)
+        })
     }
 
     fn list_jobs(&self, case_id: &str) -> AppResult<Vec<JobRecord>> {
-        let connection = self.connect()?;
-        let mut statement = connection.prepare(
-            "SELECT id,case_id,data_source_id,technique_id,technique_version,parent_job_id,status,phase,processed,total,warning_count,message,error,created_at,started_at,completed_at FROM jobs WHERE case_id=? ORDER BY CASE WHEN parent_job_id IS NULL THEN 0 ELSE 1 END,created_at DESC,id LIMIT ?",
-        )?;
-        Ok(statement
-            .query_map(params![case_id, MAX_JOBS_PER_CASE], map_job)?
-            .collect::<Result<Vec<_>, _>>()?)
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare_cached(
+                "SELECT id,case_id,data_source_id,technique_id,technique_version,parent_job_id,status,phase,processed,total,warning_count,message,error,created_at,started_at,completed_at FROM jobs WHERE case_id=? ORDER BY CASE WHEN parent_job_id IS NULL THEN 0 ELSE 1 END,created_at DESC,id LIMIT ?",
+            )?;
+            Ok(statement
+                .query_map(params![case_id, MAX_JOBS_PER_CASE], map_job)?
+                .collect::<Result<Vec<_>, _>>()?)
+        })
     }
 
     fn get_analysis_plan(
@@ -1143,13 +1279,15 @@ impl ControlStore for SqliteControlStore {
         data_source_id: &str,
         job_id: &str,
     ) -> AppResult<Option<AnalysisPlanRecord>> {
-        let connection = self.connect()?;
-        let row = connection.query_row(
-            "SELECT job_id,case_id,data_source_id,technique_ids_json,technique_versions_json,firefox_decrypt_logins,chromium_decrypt_secrets,chromium_platform,electron_decrypt_secrets,electron_platform,replayable,replay_block_reason,created_at,zoom_decrypt FROM analysis_plans WHERE case_id=? AND data_source_id=? AND job_id=?",
-            params![case_id, data_source_id, job_id],
-            map_analysis_plan,
-        ).optional()?;
-        row.map(decode_analysis_plan).transpose()
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare_cached(
+                "SELECT job_id,case_id,data_source_id,technique_ids_json,technique_versions_json,firefox_decrypt_logins,chromium_decrypt_secrets,chromium_platform,electron_decrypt_secrets,electron_platform,replayable,replay_block_reason,created_at,zoom_decrypt FROM analysis_plans WHERE case_id=? AND data_source_id=? AND job_id=?",
+            )?;
+            let row = statement
+                .query_row(params![case_id, data_source_id, job_id], map_analysis_plan)
+                .optional()?;
+            row.map(decode_analysis_plan).transpose()
+        })
     }
 
     fn list_analysis_plans(
@@ -1157,24 +1295,25 @@ impl ControlStore for SqliteControlStore {
         case_id: &str,
         data_source_id: Option<&str>,
     ) -> AppResult<Vec<AnalysisPlanRecord>> {
-        let connection = self.connect()?;
-        let sql = if data_source_id.is_some() {
-            "SELECT job_id,case_id,data_source_id,technique_ids_json,technique_versions_json,firefox_decrypt_logins,chromium_decrypt_secrets,chromium_platform,electron_decrypt_secrets,electron_platform,replayable,replay_block_reason,created_at,zoom_decrypt FROM analysis_plans WHERE case_id=? AND data_source_id=? ORDER BY created_at,job_id"
-        } else {
-            "SELECT job_id,case_id,data_source_id,technique_ids_json,technique_versions_json,firefox_decrypt_logins,chromium_decrypt_secrets,chromium_platform,electron_decrypt_secrets,electron_platform,replayable,replay_block_reason,created_at,zoom_decrypt FROM analysis_plans WHERE case_id=? ORDER BY created_at,job_id"
-        };
-        let mut statement = connection.prepare(sql)?;
-        let mapped = match data_source_id {
-            Some(source_id) => {
-                statement.query_map(params![case_id, source_id], map_analysis_plan)?
-            }
-            None => statement.query_map(params![case_id], map_analysis_plan)?,
-        };
-        mapped
-            .collect::<Result<Vec<_>, _>>()?
-            .into_iter()
-            .map(decode_analysis_plan)
-            .collect()
+        self.with_connection(|connection| {
+            let sql = if data_source_id.is_some() {
+                "SELECT job_id,case_id,data_source_id,technique_ids_json,technique_versions_json,firefox_decrypt_logins,chromium_decrypt_secrets,chromium_platform,electron_decrypt_secrets,electron_platform,replayable,replay_block_reason,created_at,zoom_decrypt FROM analysis_plans WHERE case_id=? AND data_source_id=? ORDER BY created_at,job_id"
+            } else {
+                "SELECT job_id,case_id,data_source_id,technique_ids_json,technique_versions_json,firefox_decrypt_logins,chromium_decrypt_secrets,chromium_platform,electron_decrypt_secrets,electron_platform,replayable,replay_block_reason,created_at,zoom_decrypt FROM analysis_plans WHERE case_id=? ORDER BY created_at,job_id"
+            };
+            let mut statement = connection.prepare_cached(sql)?;
+            let mapped = match data_source_id {
+                Some(source_id) => {
+                    statement.query_map(params![case_id, source_id], map_analysis_plan)?
+                }
+                None => statement.query_map(params![case_id], map_analysis_plan)?,
+            };
+            mapped
+                .collect::<Result<Vec<_>, _>>()?
+                .into_iter()
+                .map(decode_analysis_plan)
+                .collect()
+        })
     }
 
     fn list_progress_jobs(
@@ -1183,19 +1322,22 @@ impl ControlStore for SqliteControlStore {
         data_source_id: Option<&str>,
         limit: usize,
     ) -> AppResult<Vec<JobRecord>> {
-        let connection = self.connect()?;
-        let limit = limit.clamp(1, 5_000) as i64;
-        let sql = if data_source_id.is_some() {
-            "SELECT id,case_id,data_source_id,technique_id,technique_version,parent_job_id,status,phase,processed,total,warning_count,message,error,created_at,started_at,completed_at FROM jobs WHERE case_id=? AND data_source_id=? ORDER BY created_at,id LIMIT ?"
-        } else {
-            "SELECT id,case_id,data_source_id,technique_id,technique_version,parent_job_id,status,phase,processed,total,warning_count,message,error,created_at,started_at,completed_at FROM jobs WHERE case_id=? ORDER BY created_at,id LIMIT ?"
-        };
-        let mut statement = connection.prepare(sql)?;
-        let rows = match data_source_id {
-            Some(source_id) => statement.query_map(params![case_id, source_id, limit], map_job)?,
-            None => statement.query_map(params![case_id, limit], map_job)?,
-        };
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        self.with_connection(|connection| {
+            let limit = limit.clamp(1, 5_000) as i64;
+            let sql = if data_source_id.is_some() {
+                "SELECT id,case_id,data_source_id,technique_id,technique_version,parent_job_id,status,phase,processed,total,warning_count,message,error,created_at,started_at,completed_at FROM jobs WHERE case_id=? AND data_source_id=? ORDER BY created_at,id LIMIT ?"
+            } else {
+                "SELECT id,case_id,data_source_id,technique_id,technique_version,parent_job_id,status,phase,processed,total,warning_count,message,error,created_at,started_at,completed_at FROM jobs WHERE case_id=? ORDER BY created_at,id LIMIT ?"
+            };
+            let mut statement = connection.prepare_cached(sql)?;
+            let rows = match data_source_id {
+                Some(source_id) => {
+                    statement.query_map(params![case_id, source_id, limit], map_job)?
+                }
+                None => statement.query_map(params![case_id, limit], map_job)?,
+            };
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
     }
 
     fn list_case_module_runs(
@@ -1204,34 +1346,36 @@ impl ControlStore for SqliteControlStore {
         data_source_id: Option<&str>,
         limit: usize,
     ) -> AppResult<Vec<ModuleRunRecord>> {
-        let connection = self.connect()?;
-        let limit = limit.clamp(1, 5_000) as i64;
-        let sql = if data_source_id.is_some() {
-            "SELECT id,case_id,data_source_id,COALESCE(job_id,''),module_id,module_version,status,processed,artifact_count,warning_count,message,error,created_at,started_at,completed_at FROM module_runs WHERE case_id=? AND data_source_id=? ORDER BY created_at,id LIMIT ?"
-        } else {
-            "SELECT id,case_id,data_source_id,COALESCE(job_id,''),module_id,module_version,status,processed,artifact_count,warning_count,message,error,created_at,started_at,completed_at FROM module_runs WHERE case_id=? ORDER BY created_at,id LIMIT ?"
-        };
-        let mut statement = connection.prepare(sql)?;
-        let rows = match data_source_id {
-            Some(source_id) => {
-                statement.query_map(params![case_id, source_id, limit], map_module_run)?
-            }
-            None => statement.query_map(params![case_id, limit], map_module_run)?,
-        };
-        Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        self.with_connection(|connection| {
+            let limit = limit.clamp(1, 5_000) as i64;
+            let sql = if data_source_id.is_some() {
+                "SELECT id,case_id,data_source_id,COALESCE(job_id,''),module_id,module_version,status,processed,artifact_count,warning_count,message,error,created_at,started_at,completed_at FROM module_runs WHERE case_id=? AND data_source_id=? ORDER BY created_at,id LIMIT ?"
+            } else {
+                "SELECT id,case_id,data_source_id,COALESCE(job_id,''),module_id,module_version,status,processed,artifact_count,warning_count,message,error,created_at,started_at,completed_at FROM module_runs WHERE case_id=? ORDER BY created_at,id LIMIT ?"
+            };
+            let mut statement = connection.prepare_cached(sql)?;
+            let rows = match data_source_id {
+                Some(source_id) => {
+                    statement.query_map(params![case_id, source_id, limit], map_module_run)?
+                }
+                None => statement.query_map(params![case_id, limit], map_module_run)?,
+            };
+            Ok(rows.collect::<Result<Vec<_>, _>>()?)
+        })
     }
 
     fn event_watermark(&self, case_id: &str) -> AppResult<u64> {
-        let value: i64 = self.connect()?.query_row(
-            "SELECT COALESCE(MAX(sequence),0) FROM event_journal WHERE case_id=?",
-            [case_id],
-            |row| row.get(0),
-        )?;
-        Ok(value.max(0) as u64)
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare_cached(
+                "SELECT COALESCE(MAX(sequence),0) FROM event_journal WHERE case_id=?",
+            )?;
+            let value: i64 = statement.query_row([case_id], |row| row.get(0))?;
+            Ok(value.max(0) as u64)
+        })
     }
 
     fn update_module_run(&self, record: &ModuleRunRecord) -> AppResult<()> {
-        update_module_run_in_connection(&self.connect()?, record)
+        self.with_connection(|connection| update_module_run_in_connection(connection, record))
     }
 
     fn persist_technique_progress(
@@ -1249,19 +1393,20 @@ impl ControlStore for SqliteControlStore {
         }
         let job_payload = serde_json::to_value(job)?;
         let run_payload = serde_json::to_value(run)?;
-        let mut connection = self.connect()?;
-        let transaction = connection.transaction()?;
-        update_job_in_connection(&transaction, job)?;
-        update_module_run_in_connection(&transaction, run)?;
-        let job_event = insert_event(&transaction, &job.case_id, "job.updated", &job_payload)?;
-        let run_event = insert_event(
-            &transaction,
-            &run.case_id,
-            "technique.updated",
-            &run_payload,
-        )?;
-        transaction.commit()?;
-        Ok((job_event, run_event))
+        self.with_connection(|connection| {
+            let transaction = connection.transaction()?;
+            update_job_in_connection(&transaction, job)?;
+            update_module_run_in_connection(&transaction, run)?;
+            let job_event = insert_event(&transaction, &job.case_id, "job.updated", &job_payload)?;
+            let run_event = insert_event(
+                &transaction,
+                &run.case_id,
+                "technique.updated",
+                &run_payload,
+            )?;
+            transaction.commit()?;
+            Ok((job_event, run_event))
+        })
     }
 
     fn list_module_runs(
@@ -1269,13 +1414,14 @@ impl ControlStore for SqliteControlStore {
         case_id: &str,
         data_source_id: &str,
     ) -> AppResult<Vec<ModuleRunRecord>> {
-        let connection = self.connect()?;
-        let mut statement = connection.prepare(
-            "SELECT id,case_id,data_source_id,COALESCE(job_id,''),module_id,module_version,status,processed,artifact_count,warning_count,message,error,created_at,started_at,completed_at FROM module_runs WHERE case_id=? AND data_source_id=? ORDER BY created_at,id LIMIT 500",
-        )?;
-        Ok(statement
-            .query_map(params![case_id, data_source_id], map_module_run)?
-            .collect::<Result<Vec<_>, _>>()?)
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare_cached(
+                "SELECT id,case_id,data_source_id,COALESCE(job_id,''),module_id,module_version,status,processed,artifact_count,warning_count,message,error,created_at,started_at,completed_at FROM module_runs WHERE case_id=? AND data_source_id=? ORDER BY created_at,id LIMIT 500",
+            )?;
+            Ok(statement
+                .query_map(params![case_id, data_source_id], map_module_run)?
+                .collect::<Result<Vec<_>, _>>()?)
+        })
     }
 
     fn list_reconciliation_runs(
@@ -1283,24 +1429,25 @@ impl ControlStore for SqliteControlStore {
         case_id: &str,
         data_source_id: &str,
     ) -> AppResult<Vec<ModuleRunRecord>> {
-        let connection = self.connect()?;
-        // The API history intentionally returns at most 500 oldest runs. Startup
-        // recovery must instead see every module's latest successful run even
-        // after arbitrarily many reruns. SQLite's text ordering matches the
-        // (completed_at.unwrap_or(created_at), id) comparison in analytics.
-        let mut statement = connection.prepare(
-            "SELECT id,case_id,data_source_id,COALESCE(job_id,''),module_id,module_version,status,processed,artifact_count,warning_count,message,error,created_at,started_at,completed_at \
-             FROM (SELECT module_runs.*, ROW_NUMBER() OVER ( \
-                 PARTITION BY module_id \
-                 ORDER BY CASE WHEN status='complete' THEN 0 ELSE 1 END, \
-                          COALESCE(completed_at,created_at) DESC,id DESC \
-             ) AS reconciliation_rank \
-             FROM module_runs WHERE case_id=? AND data_source_id=?) \
-             WHERE reconciliation_rank=1 ORDER BY module_id",
-        )?;
-        Ok(statement
-            .query_map(params![case_id, data_source_id], map_module_run)?
-            .collect::<Result<Vec<_>, _>>()?)
+        self.with_connection(|connection| {
+            // The API history intentionally returns at most 500 oldest runs. Startup
+            // recovery must instead see every module's latest successful run even
+            // after arbitrarily many reruns. SQLite's text ordering matches the
+            // (completed_at.unwrap_or(created_at), id) comparison in analytics.
+            let mut statement = connection.prepare_cached(
+                "SELECT id,case_id,data_source_id,COALESCE(job_id,''),module_id,module_version,status,processed,artifact_count,warning_count,message,error,created_at,started_at,completed_at \
+                 FROM (SELECT module_runs.*, ROW_NUMBER() OVER ( \
+                     PARTITION BY module_id \
+                     ORDER BY CASE WHEN status='complete' THEN 0 ELSE 1 END, \
+                              COALESCE(completed_at,created_at) DESC,id DESC \
+                 ) AS reconciliation_rank \
+                 FROM module_runs WHERE case_id=? AND data_source_id=?) \
+                 WHERE reconciliation_rank=1 ORDER BY module_id",
+            )?;
+            Ok(statement
+                .query_map(params![case_id, data_source_id], map_module_run)?
+                .collect::<Result<Vec<_>, _>>()?)
+        })
     }
 
     fn append_event(
@@ -1309,7 +1456,7 @@ impl ControlStore for SqliteControlStore {
         event_type: &str,
         payload: &Value,
     ) -> AppResult<CaseEvent> {
-        insert_event(&self.connect()?, case_id, event_type, payload)
+        self.with_connection(|connection| insert_event(connection, case_id, event_type, payload))
     }
 
     fn events_after(
@@ -1318,12 +1465,40 @@ impl ControlStore for SqliteControlStore {
         sequence: u64,
         limit: usize,
     ) -> AppResult<Vec<CaseEvent>> {
-        let connection = self.connect()?;
-        let mut statement = connection.prepare(
-            "SELECT sequence,event_type,payload_json,created_at FROM event_journal WHERE case_id=? AND sequence>? ORDER BY sequence LIMIT ?",
-        )?;
-        let rows =
-            statement.query_map(params![case_id, to_i64(sequence), limit as i64], |row| {
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare_cached(
+                "SELECT sequence,event_type,payload_json,created_at FROM event_journal WHERE case_id=? AND sequence>? ORDER BY sequence LIMIT ?",
+            )?;
+            let rows =
+                statement.query_map(params![case_id, to_i64(sequence), limit as i64], |row| {
+                    let payload_json: String = row.get(2)?;
+                    Ok((
+                        row.get::<_, i64>(0)? as u64,
+                        row.get::<_, String>(1)?,
+                        payload_json,
+                        row.get::<_, String>(3)?,
+                    ))
+                })?;
+            let mut events = Vec::new();
+            for row in rows {
+                let (sequence, event_type, payload_json, created_at) = row?;
+                events.push(CaseEvent {
+                    event_type,
+                    sequence,
+                    payload: serde_json::from_str(&payload_json)?,
+                    created_at,
+                });
+            }
+            Ok(events)
+        })
+    }
+
+    fn recent_events(&self, case_id: &str, limit: usize) -> AppResult<Vec<CaseEvent>> {
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare_cached(
+                "SELECT sequence,event_type,payload_json,created_at FROM event_journal WHERE case_id=? ORDER BY sequence DESC LIMIT ?",
+            )?;
+            let rows = statement.query_map(params![case_id, limit as i64], |row| {
                 let payload_json: String = row.get(2)?;
                 Ok((
                     row.get::<_, i64>(0)? as u64,
@@ -1332,104 +1507,103 @@ impl ControlStore for SqliteControlStore {
                     row.get::<_, String>(3)?,
                 ))
             })?;
-        let mut events = Vec::new();
-        for row in rows {
-            let (sequence, event_type, payload_json, created_at) = row?;
-            events.push(CaseEvent {
-                event_type,
-                sequence,
-                payload: serde_json::from_str(&payload_json)?,
-                created_at,
-            });
-        }
-        Ok(events)
-    }
-
-    fn recent_events(&self, case_id: &str, limit: usize) -> AppResult<Vec<CaseEvent>> {
-        let connection = self.connect()?;
-        let mut statement = connection.prepare(
-            "SELECT sequence,event_type,payload_json,created_at FROM event_journal WHERE case_id=? ORDER BY sequence DESC LIMIT ?",
-        )?;
-        let rows = statement.query_map(params![case_id, limit as i64], |row| {
-            let payload_json: String = row.get(2)?;
-            Ok((
-                row.get::<_, i64>(0)? as u64,
-                row.get::<_, String>(1)?,
-                payload_json,
-                row.get::<_, String>(3)?,
-            ))
-        })?;
-        let mut events = Vec::new();
-        for row in rows {
-            let (sequence, event_type, payload_json, created_at) = row?;
-            events.push(CaseEvent {
-                event_type,
-                sequence,
-                payload: serde_json::from_str(&payload_json)?,
-                created_at,
-            });
-        }
-        events.reverse();
-        Ok(events)
+            let mut events = Vec::new();
+            for row in rows {
+                let (sequence, event_type, payload_json, created_at) = row?;
+                events.push(CaseEvent {
+                    event_type,
+                    sequence,
+                    payload: serde_json::from_str(&payload_json)?,
+                    created_at,
+                });
+            }
+            events.reverse();
+            Ok(events)
+        })
     }
 
     fn reserve_derived_imports(&self, records: &[DerivedImportRecord]) -> AppResult<()> {
         if records.is_empty() {
             return Ok(());
         }
-        let mut connection = self.connect()?;
-        let transaction = connection.transaction()?;
-        for record in records {
-            transaction.execute(
-                "INSERT INTO derived_imports(id,case_id,data_source_id,parent_file_id,child_file_id,module_run_id,worker_run_id,input_id,relationship,original_name,relative_path,source_path,final_path,size,sha256,source_offset,source_length,depth,ancestry_hashes_json,status,metadata_json,created_at,updated_at,error) \
-                 VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) \
-                 ON CONFLICT(id) DO UPDATE SET source_path=excluded.source_path,final_path=excluded.final_path,updated_at=excluded.updated_at,error=NULL \
-                 WHERE derived_imports.status != 'complete'",
-                params![
-                    record.id, record.case_id, record.data_source_id, record.parent_file_id,
-                    record.child_file_id, record.module_run_id, record.worker_run_id,
-                    record.input_id, record.relationship, record.original_name,
-                    record.relative_path, record.source_path, record.final_path,
-                    to_i64(record.size), record.sha256, record.source_offset.map(to_i64),
-                    record.source_length.map(to_i64), i64::from(record.depth),
-                    serde_json::to_string(&record.ancestry_hashes)?, "pending",
-                    serde_json::to_string(&record.metadata)?, record.created_at,
-                    record.updated_at, record.error,
-                ],
-            )?;
-        }
-        transaction.commit()?;
-        Ok(())
+        self.with_connection(|connection| {
+            let transaction = connection.transaction()?;
+            {
+                let mut statement = transaction.prepare_cached(
+                    "INSERT INTO derived_imports(id,case_id,data_source_id,parent_file_id,child_file_id,module_run_id,worker_run_id,input_id,relationship,original_name,relative_path,source_path,final_path,size,sha256,source_offset,source_length,depth,ancestry_hashes_json,status,metadata_json,created_at,updated_at,error) \
+                     VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) \
+                     ON CONFLICT(id) DO UPDATE SET source_path=excluded.source_path,final_path=excluded.final_path,updated_at=excluded.updated_at,error=NULL \
+                     WHERE derived_imports.status != 'complete'",
+                )?;
+                for record in records {
+                    statement.execute(params![
+                        record.id,
+                        record.case_id,
+                        record.data_source_id,
+                        record.parent_file_id,
+                        record.child_file_id,
+                        record.module_run_id,
+                        record.worker_run_id,
+                        record.input_id,
+                        record.relationship,
+                        record.original_name,
+                        record.relative_path,
+                        record.source_path,
+                        record.final_path,
+                        to_i64(record.size),
+                        record.sha256,
+                        record.source_offset.map(to_i64),
+                        record.source_length.map(to_i64),
+                        i64::from(record.depth),
+                        serde_json::to_string(&record.ancestry_hashes)?,
+                        "pending",
+                        serde_json::to_string(&record.metadata)?,
+                        record.created_at,
+                        record.updated_at,
+                        record.error,
+                    ])?;
+                }
+            }
+            transaction.commit()?;
+            Ok(())
+        })
     }
 
     fn complete_derived_imports(&self, ids: &[String]) -> AppResult<()> {
-        update_derived_import_status(&mut self.connect()?, ids, "complete", None)
+        if ids.is_empty() {
+            return Ok(());
+        }
+        self.with_connection(|connection| {
+            update_derived_import_status(connection, ids, "complete", None)
+        })
     }
 
     fn fail_derived_imports(&self, ids: &[String], error: &str) -> AppResult<()> {
-        update_derived_import_status(
-            &mut self.connect()?,
-            ids,
-            "failed",
-            Some(error.chars().take(2_000).collect()),
-        )
+        if ids.is_empty() {
+            return Ok(());
+        }
+        let truncated = Some(error.chars().take(2_000).collect());
+        self.with_connection(|connection| {
+            update_derived_import_status(connection, ids, "failed", truncated)
+        })
     }
 
     fn pending_derived_imports(&self) -> AppResult<Vec<DerivedImportRecord>> {
-        let connection = self.connect()?;
-        let mut statement = connection.prepare(
-            "SELECT id,case_id,data_source_id,parent_file_id,child_file_id,module_run_id,worker_run_id,input_id,relationship,original_name,relative_path,source_path,final_path,size,sha256,source_offset,source_length,depth,ancestry_hashes_json,status,metadata_json,created_at,updated_at,error \
-             FROM derived_imports WHERE status='pending' ORDER BY created_at,id LIMIT 10000",
-        )?;
-        let rows = statement.query_map([], map_derived_import)?;
-        let mut records = Vec::new();
-        for row in rows {
-            let (mut record, ancestry_json, metadata_json) = row?;
-            record.ancestry_hashes = serde_json::from_str(&ancestry_json).unwrap_or_default();
-            record.metadata = serde_json::from_str(&metadata_json).unwrap_or(Value::Null);
-            records.push(record);
-        }
-        Ok(records)
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare_cached(
+                "SELECT id,case_id,data_source_id,parent_file_id,child_file_id,module_run_id,worker_run_id,input_id,relationship,original_name,relative_path,source_path,final_path,size,sha256,source_offset,source_length,depth,ancestry_hashes_json,status,metadata_json,created_at,updated_at,error \
+                 FROM derived_imports WHERE status='pending' ORDER BY created_at,id LIMIT 10000",
+            )?;
+            let rows = statement.query_map([], map_derived_import)?;
+            let mut records = Vec::new();
+            for row in rows {
+                let (mut record, ancestry_json, metadata_json) = row?;
+                record.ancestry_hashes = serde_json::from_str(&ancestry_json).unwrap_or_default();
+                record.metadata = serde_json::from_str(&metadata_json).unwrap_or(Value::Null);
+                records.push(record);
+            }
+            Ok(records)
+        })
     }
 }
 
@@ -1453,20 +1627,20 @@ fn update_job_in_connection(connection: &Connection, record: &JobRecord) -> AppR
     // Progress writes already hold a transaction. Avoid rebuilding the activity
     // index when the parent is unchanged, including NULL for top-level jobs.
     // Standalone updates stay atomic in one statement.
-    if !connection.is_autocommit()
-        && connection.execute(
+    if !connection.is_autocommit() {
+        let mut statement = connection.prepare_cached(
             "UPDATE jobs SET technique_id=?1,technique_version=?2,status=?4,phase=?5,processed=?6,\
          total=?7,warning_count=?8,message=?9,error=?10,started_at=?11,completed_at=?12 \
          WHERE id=?13 AND case_id=?14 AND parent_job_id IS ?3",
-            values,
-        )? != 0
-    {
-        return Ok(());
+        )?;
+        if statement.execute(values)? != 0 {
+            return Ok(());
+        }
     }
-    let changed = connection.execute(
+    let mut statement = connection.prepare_cached(
         "UPDATE jobs SET technique_id=?,technique_version=?,parent_job_id=?,status=?,phase=?,processed=?,total=?,warning_count=?,message=?,error=?,started_at=?,completed_at=? WHERE id=? AND case_id=?",
-        values,
     )?;
+    let changed = statement.execute(values)?;
     if changed == 0 {
         return Err(AppError::NotFound(format!("job {}", record.id)));
     }
@@ -1477,10 +1651,24 @@ fn update_module_run_in_connection(
     connection: &Connection,
     record: &ModuleRunRecord,
 ) -> AppResult<()> {
-    let changed = connection.execute(
+    let mut statement = connection.prepare_cached(
         "UPDATE module_runs SET job_id=?,module_id=?,module_version=?,status=?,processed=?,artifact_count=?,warning_count=?,message=?,error=?,started_at=?,completed_at=? WHERE id=? AND case_id=?",
-        params![record.job_id, record.technique_id, record.technique_version, record.status, to_i64(record.processed), to_i64(record.artifact_count), to_i64(record.warning_count), record.message, record.error, record.started_at, record.completed_at, record.id, record.case_id],
     )?;
+    let changed = statement.execute(params![
+        record.job_id,
+        record.technique_id,
+        record.technique_version,
+        record.status,
+        to_i64(record.processed),
+        to_i64(record.artifact_count),
+        to_i64(record.warning_count),
+        record.message,
+        record.error,
+        record.started_at,
+        record.completed_at,
+        record.id,
+        record.case_id
+    ])?;
     if changed == 0 {
         return Err(AppError::NotFound(format!("module run {}", record.id)));
     }
@@ -1494,15 +1682,15 @@ fn insert_event(
     payload: &Value,
 ) -> AppResult<CaseEvent> {
     let created_at = now();
-    connection.execute(
+    let mut statement = connection.prepare_cached(
         "INSERT INTO event_journal(case_id,event_type,payload_json,created_at) VALUES(?,?,?,?)",
-        params![
-            case_id,
-            event_type,
-            serde_json::to_string(payload)?,
-            created_at
-        ],
     )?;
+    statement.execute(params![
+        case_id,
+        event_type,
+        serde_json::to_string(payload)?,
+        created_at
+    ])?;
     Ok(CaseEvent {
         event_type: event_type.to_owned(),
         sequence: connection.last_insert_rowid() as u64,
@@ -1522,11 +1710,13 @@ fn update_derived_import_status(
     }
     let transaction = connection.transaction()?;
     let updated_at = now();
-    for id in ids {
-        transaction.execute(
+    {
+        let mut statement = transaction.prepare_cached(
             "UPDATE derived_imports SET status=?,updated_at=?,error=? WHERE id=? AND status!='complete'",
-            params![status, updated_at, error, id],
         )?;
+        for id in ids {
+            statement.execute(params![status, updated_at, error, id])?;
+        }
     }
     transaction.commit()?;
     Ok(())
@@ -1729,115 +1919,146 @@ fn outbox_app_error(error: OutboxError) -> AppError {
 
 impl SqliteControlStore {
     pub(crate) fn initialize_deletions(&self) -> AppResult<()> {
-        martyrdom_outbox::ControlStore::new(&self.path)
+        self.outbox
             .initialize()
             .map_err(|_| AppError::Internal("outbox initialization failed".into()))?;
-        self.connect()?.execute_batch("CREATE TABLE IF NOT EXISTS deletion_intents(
-            id TEXT PRIMARY KEY,case_id TEXT NOT NULL,source_key TEXT NOT NULL,phase TEXT NOT NULL,
-            UNIQUE(case_id,source_key));
-            CREATE TABLE IF NOT EXISTS deleted_entities(case_id TEXT NOT NULL,kind TEXT NOT NULL,entity_id TEXT NOT NULL,deletion_id TEXT NOT NULL,
-            PRIMARY KEY(case_id,kind,entity_id));")?;
-        Ok(())
+        self.with_connection(|connection| {
+            connection.execute_batch(
+                "CREATE TABLE IF NOT EXISTS deletion_intents(
+                id TEXT PRIMARY KEY,case_id TEXT NOT NULL,source_key TEXT NOT NULL,phase TEXT NOT NULL,
+                UNIQUE(case_id,source_key));
+                CREATE TABLE IF NOT EXISTS deleted_entities(case_id TEXT NOT NULL,kind TEXT NOT NULL,entity_id TEXT NOT NULL,deletion_id TEXT NOT NULL,
+                PRIMARY KEY(case_id,kind,entity_id));",
+            )?;
+            Ok(())
+        })
     }
     pub(crate) fn pending_deletions(&self) -> AppResult<Vec<crate::deletion::DeleteIntent>> {
-        let connection = self.connect()?;
-        let mut statement=connection.prepare("SELECT id,case_id,source_key,phase FROM deletion_intents WHERE phase<>'complete' ORDER BY id")?;
-        Ok(statement
-            .query_map([], |r| {
-                let source: String = r.get(2)?;
-                Ok(crate::deletion::DeleteIntent {
-                    id: r.get(0)?,
-                    scope: crate::deletion::DeleteScope {
-                        case_id: r.get(1)?,
-                        source_id: (!source.is_empty()).then_some(source),
-                    },
-                    phase: r.get(3)?,
-                })
-            })?
-            .collect::<Result<Vec<_>, _>>()?)
+        self.with_connection(|connection| {
+            let mut statement = connection.prepare_cached(
+                "SELECT id,case_id,source_key,phase FROM deletion_intents WHERE phase<>'complete' ORDER BY id",
+            )?;
+            Ok(statement
+                .query_map([], |r| {
+                    let source: String = r.get(2)?;
+                    Ok(crate::deletion::DeleteIntent {
+                        id: r.get(0)?,
+                        scope: crate::deletion::DeleteScope {
+                            case_id: r.get(1)?,
+                            source_id: (!source.is_empty()).then_some(source),
+                        },
+                        phase: r.get(3)?,
+                    })
+                })?
+                .collect::<Result<Vec<_>, _>>()?)
+        })
     }
     pub(crate) fn deletion_pending(&self, case: &str, source: Option<&str>) -> AppResult<bool> {
-        Ok(self.connect()?.query_row("SELECT EXISTS(SELECT 1 FROM deletion_intents WHERE case_id=? AND phase<>'complete' AND (source_key='' OR ? IS NULL OR source_key=?))",params![case,source,source],|r|r.get(0))?)
+        self.with_connection(|connection| deletion_pending_in_connection(connection, case, source))
     }
     pub(crate) fn evidence_roots(&self) -> AppResult<Vec<String>> {
-        let connection = self.connect()?;
-        let mut q = connection.prepare("SELECT canonical_path FROM data_sources")?;
-        Ok(q.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?)
+        self.with_connection(|connection| {
+            let mut q = connection.prepare_cached("SELECT canonical_path FROM data_sources")?;
+            Ok(q.query_map([], |r| r.get(0))?.collect::<Result<_, _>>()?)
+        })
     }
     pub(crate) fn check_delete_target(
         &self,
         scope: &crate::deletion::DeleteScope,
     ) -> AppResult<()> {
         scope.validate()?;
-        let connection = self.connect()?;
-        let source = scope.source_id.as_deref();
-        let exists:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM cases WHERE id=? AND (? IS NULL OR EXISTS(SELECT 1 FROM data_sources WHERE case_id=? AND id=?)))",params![scope.case_id,source,scope.case_id,source],|r|r.get(0))?;
-        if !exists {
-            return Err(AppError::NotFound("case or data source".into()));
-        }
-        Ok(())
+        self.with_connection(|connection| {
+            let source = scope.source_id.as_deref();
+            let exists: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM cases WHERE id=? AND (? IS NULL OR EXISTS(SELECT 1 FROM data_sources WHERE case_id=? AND id=?)))",
+                params![scope.case_id, source, scope.case_id, source],
+                |r| r.get(0),
+            )?;
+            if !exists {
+                return Err(AppError::NotFound("case or data source".into()));
+            }
+            Ok(())
+        })
     }
     pub(crate) fn begin_deletion(
         &self,
         scope: &crate::deletion::DeleteScope,
     ) -> AppResult<crate::deletion::DeleteIntent> {
         self.check_delete_target(scope)?;
-        let mut connection = self.connect()?;
-        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let source = scope.source_id.as_deref();
-        let key = source.unwrap_or("");
-        let busy:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM jobs WHERE case_id=? AND (? IS NULL OR data_source_id=?) AND status NOT IN('complete','failed','cancelled','skipped','blocked')) OR EXISTS(SELECT 1 FROM module_runs WHERE case_id=? AND (? IS NULL OR data_source_id=?) AND status NOT IN('complete','failed','cancelled','skipped','blocked'))",params![scope.case_id,source,source,scope.case_id,source,source],|r|r.get(0))?;
-        if busy {
-            return Err(AppError::Conflict(
-                "active or queued jobs prevent deletion; no cancellation was performed".into(),
-            ));
-        }
-        let conflicting:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM deletion_intents WHERE case_id=? AND phase<>'complete' AND source_key<>? AND (source_key='' OR ?=''))",params![scope.case_id,key,key],|r|r.get(0))?;
-        if conflicting {
-            return Err(AppError::Conflict(
-                "another scoped deletion remains pending".into(),
-            ));
-        }
-        let external:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM jobs WHERE (case_id<>? OR (? IS NOT NULL AND data_source_id<>?)) AND parent_job_id IN(SELECT id FROM jobs WHERE case_id=? AND (? IS NULL OR data_source_id=?))) OR EXISTS(SELECT 1 FROM module_runs WHERE (case_id<>? OR (? IS NOT NULL AND data_source_id<>?)) AND job_id IN(SELECT id FROM jobs WHERE case_id=? AND (? IS NULL OR data_source_id=?)))",params![scope.case_id,source,source,scope.case_id,source,source,scope.case_id,source,source,scope.case_id,source,source],|r|r.get(0))?;
-        if external {
-            return Err(AppError::Conflict(
-                "another scope references deletion jobs".into(),
-            ));
-        }
-        let existing: Option<(String, String)> = tx
-            .query_row(
-                "SELECT id,phase FROM deletion_intents WHERE case_id=? AND source_key=?",
-                params![scope.case_id, key],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let (id, phase) = match existing {
-            Some((_, phase)) if phase == "complete" => {
-                return Err(AppError::NotFound("deleted target".into()));
+        self.with_connection(|connection| {
+            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let source = scope.source_id.as_deref();
+            let key = source.unwrap_or("");
+            let busy: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM jobs WHERE case_id=? AND (? IS NULL OR data_source_id=?) AND status NOT IN('complete','failed','cancelled','skipped','blocked')) OR EXISTS(SELECT 1 FROM module_runs WHERE case_id=? AND (? IS NULL OR data_source_id=?) AND status NOT IN('complete','failed','cancelled','skipped','blocked'))",
+                params![scope.case_id, source, source, scope.case_id, source, source],
+                |r| r.get(0),
+            )?;
+            if busy {
+                return Err(AppError::Conflict(
+                    "active or queued jobs prevent deletion; no cancellation was performed".into(),
+                ));
             }
-            Some(row) => row,
-            None => {
-                let id = ulid::Ulid::new().to_string();
-                tx.execute(
-                    "INSERT INTO deletion_intents VALUES(?,?,?,'intent')",
-                    params![id, scope.case_id, key],
-                )?;
-                (id, "intent".into())
+            let conflicting: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM deletion_intents WHERE case_id=? AND phase<>'complete' AND source_key<>? AND (source_key='' OR ?=''))",
+                params![scope.case_id, key, key],
+                |r| r.get(0),
+            )?;
+            if conflicting {
+                return Err(AppError::Conflict(
+                    "another scoped deletion remains pending".into(),
+                ));
             }
-        };
-        tx.commit()?;
-        Ok(crate::deletion::DeleteIntent {
-            id,
-            scope: scope.clone(),
-            phase,
+            let external: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM jobs WHERE (case_id<>? OR (? IS NOT NULL AND data_source_id<>?)) AND parent_job_id IN(SELECT id FROM jobs WHERE case_id=? AND (? IS NULL OR data_source_id=?))) OR EXISTS(SELECT 1 FROM module_runs WHERE (case_id<>? OR (? IS NOT NULL AND data_source_id<>?)) AND job_id IN(SELECT id FROM jobs WHERE case_id=? AND (? IS NULL OR data_source_id=?)))",
+                params![
+                    scope.case_id, source, source, scope.case_id, source, source, scope.case_id,
+                    source, source, scope.case_id, source, source
+                ],
+                |r| r.get(0),
+            )?;
+            if external {
+                return Err(AppError::Conflict(
+                    "another scope references deletion jobs".into(),
+                ));
+            }
+            let existing: Option<(String, String)> = tx
+                .query_row(
+                    "SELECT id,phase FROM deletion_intents WHERE case_id=? AND source_key=?",
+                    params![scope.case_id, key],
+                    |r| Ok((r.get(0)?, r.get(1)?)),
+                )
+                .optional()?;
+            let (id, phase) = match existing {
+                Some((_, phase)) if phase == "complete" => {
+                    return Err(AppError::NotFound("deleted target".into()));
+                }
+                Some(row) => row,
+                None => {
+                    let id = ulid::Ulid::new().to_string();
+                    tx.execute(
+                        "INSERT INTO deletion_intents VALUES(?,?,?,'intent')",
+                        params![id, scope.case_id, key],
+                    )?;
+                    (id, "intent".into())
+                }
+            };
+            tx.commit()?;
+            Ok(crate::deletion::DeleteIntent {
+                id,
+                scope: scope.clone(),
+                phase,
+            })
         })
     }
     pub(crate) fn deletion_phase(&self, id: &str, phase: &str) -> AppResult<()> {
-        self.connect()?.execute(
-            "UPDATE deletion_intents SET phase=? WHERE id=? AND phase<>'complete'",
-            params![phase, id],
-        )?;
-        Ok(())
+        self.with_connection(|connection| {
+            connection.execute(
+                "UPDATE deletion_intents SET phase=? WHERE id=? AND phase<>'complete'",
+                params![phase, id],
+            )?;
+            Ok(())
+        })
     }
     pub(crate) fn finish_deletion(
         &self,
@@ -1845,110 +2066,126 @@ impl SqliteControlStore {
     ) -> AppResult<Option<CaseEvent>> {
         let scope = &intent.scope;
         let source = scope.source_id.as_deref();
-        let mut connection = self.connect()?;
-        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let sequence: i64 = tx.query_row(
-            "SELECT COALESCE(MAX(sequence),0)+1 FROM event_journal",
-            [],
-            |r| r.get(0),
-        )?;
-        for (table, kind) in [
-            ("data_sources", "source"),
-            ("jobs", "job"),
-            ("module_runs", "run"),
-        ] {
-            let column = if table == "data_sources" {
-                "id"
-            } else {
-                "data_source_id"
-            };
-            tx.execute(&format!("INSERT OR IGNORE INTO deleted_entities SELECT case_id,?,id,? FROM {table} WHERE case_id=? AND (? IS NULL OR {column}=?)"),params![kind,intent.id,scope.case_id,source,source])?;
-        }
-        // Event identities are recorded before FK cascades. Do not erase sibling
-        // history, and never rely on textual substring matches in messages.
-        if source.is_none() {
-            tx.execute(
-                "DELETE FROM event_journal WHERE case_id=?",
-                [&scope.case_id],
+        self.with_connection(|connection| {
+            let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+            let sequence: i64 = tx.query_row(
+                "SELECT COALESCE(MAX(sequence),0)+1 FROM event_journal",
+                [],
+                |r| r.get(0),
             )?;
-        } else {
-            let mut after = 0i64;
-            loop {
-                let mut q=tx.prepare("SELECT sequence,event_type,payload_json FROM event_journal WHERE case_id=? AND sequence>? ORDER BY sequence LIMIT 1000")?;
-                let rows = q
-                    .query_map(params![scope.case_id, after], |r| {
-                        Ok((
-                            r.get::<_, i64>(0)?,
-                            r.get::<_, String>(1)?,
-                            r.get::<_, String>(2)?,
-                        ))
-                    })?
-                    .collect::<Result<Vec<_>, _>>()?;
-                drop(q);
-                if rows.is_empty() {
-                    break;
-                }
-                for (seq, kind, payload) in rows {
-                    after = seq;
-                    let value: Value = serde_json::from_str(&payload)?;
-                    let mut matched = false;
-                    for (k, id) in event_identities(&kind, &value) {
-                        let deleted:bool=tx.query_row("SELECT EXISTS(SELECT 1 FROM deleted_entities WHERE case_id=? AND deletion_id=? AND kind=? AND entity_id=?)",params![scope.case_id,intent.id,k,id],|r|r.get(0))?;
-                        matched |= deleted;
+            for (table, kind) in [
+                ("data_sources", "source"),
+                ("jobs", "job"),
+                ("module_runs", "run"),
+            ] {
+                let column = if table == "data_sources" {
+                    "id"
+                } else {
+                    "data_source_id"
+                };
+                tx.execute(
+                    &format!("INSERT OR IGNORE INTO deleted_entities SELECT case_id,?,id,? FROM {table} WHERE case_id=? AND (? IS NULL OR {column}=?)"),
+                    params![kind, intent.id, scope.case_id, source, source],
+                )?;
+            }
+            // Event identities are recorded before FK cascades. Do not erase sibling
+            // history, and never rely on textual substring matches in messages.
+            if source.is_none() {
+                tx.execute(
+                    "DELETE FROM event_journal WHERE case_id=?",
+                    [&scope.case_id],
+                )?;
+            } else {
+                let mut after = 0i64;
+                loop {
+                    let mut q = tx.prepare(
+                        "SELECT sequence,event_type,payload_json FROM event_journal WHERE case_id=? AND sequence>? ORDER BY sequence LIMIT 1000",
+                    )?;
+                    let rows = q
+                        .query_map(params![scope.case_id, after], |r| {
+                            Ok((
+                                r.get::<_, i64>(0)?,
+                                r.get::<_, String>(1)?,
+                                r.get::<_, String>(2)?,
+                            ))
+                        })?
+                        .collect::<Result<Vec<_>, _>>()?;
+                    drop(q);
+                    if rows.is_empty() {
+                        break;
                     }
-                    if matched {
-                        tx.execute(
-                            "DELETE FROM event_journal WHERE case_id=? AND sequence=?",
-                            params![scope.case_id, seq],
-                        )?;
+                    for (seq, kind, payload) in rows {
+                        after = seq;
+                        let value: Value = serde_json::from_str(&payload)?;
+                        let mut matched = false;
+                        for (k, id) in event_identities(&kind, &value) {
+                            let deleted: bool = tx.query_row(
+                                "SELECT EXISTS(SELECT 1 FROM deleted_entities WHERE case_id=? AND deletion_id=? AND kind=? AND entity_id=?)",
+                                params![scope.case_id, intent.id, k, id],
+                                |r| r.get(0),
+                            )?;
+                            matched |= deleted;
+                        }
+                        if matched {
+                            tx.execute(
+                                "DELETE FROM event_journal WHERE case_id=? AND sequence=?",
+                                params![scope.case_id, seq],
+                            )?;
+                        }
                     }
                 }
             }
-        }
-        tx.execute(
-            "DELETE FROM analytics_commits WHERE case_id=? AND (? IS NULL OR source_id=?)",
-            params![scope.case_id, source, source],
-        )?;
-        tx.execute(
-            "DELETE FROM ingest_checkpoints WHERE case_id=? AND (? IS NULL OR source_id=?)",
-            params![scope.case_id, source, source],
-        )?;
-        if let Some(source) = source {
-            tx.execute("DELETE FROM audit_events WHERE case_id=? AND (subject_id=? OR json_extract(details_json,'$.dataSourceId')=?)",params![scope.case_id,source,source])?;
             tx.execute(
-                "DELETE FROM data_sources WHERE case_id=? AND id=?",
-                params![scope.case_id, source],
+                "DELETE FROM analytics_commits WHERE case_id=? AND (? IS NULL OR source_id=?)",
+                params![scope.case_id, source, source],
             )?;
             tx.execute(
-                "UPDATE cases SET updated_at=? WHERE id=?",
-                params![now(), scope.case_id],
+                "DELETE FROM ingest_checkpoints WHERE case_id=? AND (? IS NULL OR source_id=?)",
+                params![scope.case_id, source, source],
             )?;
-        } else {
-            tx.execute("DELETE FROM cases WHERE id=?", [&scope.case_id])?;
-        }
-        tx.execute(
-            "UPDATE deletion_intents SET phase='complete' WHERE id=?",
-            [&intent.id],
-        )?;
-        let (event_type, payload) = if let Some(source) = source {
-            ("source.deleted", serde_json::json!({"dataSourceId":source}))
-        } else {
-            ("case.deleted", serde_json::json!({"caseId":scope.case_id}))
-        };
-        let created_at = now();
-        let sequence = if source.is_some() {
-            tx.execute("INSERT INTO event_journal(case_id,event_type,payload_json,created_at) VALUES(?,?,?,?)",params![scope.case_id,event_type,payload.to_string(),created_at])?;
-            tx.last_insert_rowid()
-        } else {
-            sequence
-        };
-        tx.commit()?;
-        Ok(Some(CaseEvent {
-            event_type: event_type.into(),
-            sequence: sequence.max(0) as u64,
-            payload,
-            created_at,
-        }))
+            if let Some(source) = source {
+                tx.execute(
+                    "DELETE FROM audit_events WHERE case_id=? AND (subject_id=? OR json_extract(details_json,'$.dataSourceId')=?)",
+                    params![scope.case_id, source, source],
+                )?;
+                tx.execute(
+                    "DELETE FROM data_sources WHERE case_id=? AND id=?",
+                    params![scope.case_id, source],
+                )?;
+                tx.execute(
+                    "UPDATE cases SET updated_at=? WHERE id=?",
+                    params![now(), scope.case_id],
+                )?;
+            } else {
+                tx.execute("DELETE FROM cases WHERE id=?", [&scope.case_id])?;
+            }
+            tx.execute(
+                "UPDATE deletion_intents SET phase='complete' WHERE id=?",
+                [&intent.id],
+            )?;
+            let (event_type, payload) = if let Some(source) = source {
+                ("source.deleted", serde_json::json!({"dataSourceId":source}))
+            } else {
+                ("case.deleted", serde_json::json!({"caseId":scope.case_id}))
+            };
+            let created_at = now();
+            let sequence = if source.is_some() {
+                tx.execute(
+                    "INSERT INTO event_journal(case_id,event_type,payload_json,created_at) VALUES(?,?,?,?)",
+                    params![scope.case_id, event_type, payload.to_string(), created_at],
+                )?;
+                tx.last_insert_rowid()
+            } else {
+                sequence
+            };
+            tx.commit()?;
+            Ok(Some(CaseEvent {
+                event_type: event_type.into(),
+                sequence: sequence.max(0) as u64,
+                payload,
+                created_at,
+            }))
+        })
     }
     pub(crate) fn deletion_event_visible(
         &self,
@@ -1956,53 +2193,82 @@ impl SqliteControlStore {
         kind: &str,
         payload: &Value,
     ) -> AppResult<bool> {
-        let connection = self.connect()?;
-        if kind == "case.deleted" {
-            if payload.get("caseId").and_then(Value::as_str) != Some(case) {
-                return Ok(false);
+        self.with_connection(|connection| {
+            if kind == "case.deleted" {
+                if payload.get("caseId").and_then(Value::as_str) != Some(case) {
+                    return Ok(false);
+                }
+                return Ok(connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM deletion_intents WHERE case_id=? AND source_key='' AND phase='complete')",
+                    [case],
+                    |r| r.get(0),
+                )?);
             }
-            return Ok(connection.query_row("SELECT EXISTS(SELECT 1 FROM deletion_intents WHERE case_id=? AND source_key='' AND phase='complete')",[case],|r|r.get(0))?);
-        }
-        if kind == "source.deleted" {
-            let Some(source) = payload.get("dataSourceId").and_then(Value::as_str) else {
-                return Ok(false);
-            };
-            return Ok(connection.query_row("SELECT EXISTS(SELECT 1 FROM deletion_intents WHERE case_id=? AND source_key=? AND phase='complete')",params![case,source],|r|r.get(0))?);
-        }
-        let alive:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM cases WHERE id=?) AND NOT EXISTS(SELECT 1 FROM deletion_intents WHERE case_id=? AND source_key='' AND phase<>'complete')",params![case,case],|r|r.get(0))?;
-        if !alive {
-            return Ok(false);
-        }
-        for (entity, id) in event_identities(kind, payload) {
-            let deleted:bool=connection.query_row("SELECT EXISTS(SELECT 1 FROM deleted_entities WHERE case_id=? AND kind=? AND entity_id=?)",params![case,entity,id],|r|r.get(0))?;
-            if deleted {
-                return Ok(false);
-            }
-            if entity == "source" && self.deletion_pending(case, Some(&id))? {
-                return Ok(false);
-            }
-            if matches!(entity.as_str(), "job" | "run") {
-                let table = if entity == "job" {
-                    "jobs"
-                } else {
-                    "module_runs"
+            if kind == "source.deleted" {
+                let Some(source) = payload.get("dataSourceId").and_then(Value::as_str) else {
+                    return Ok(false);
                 };
-                let source: Option<String> = connection
-                    .query_row(
-                        &format!("SELECT data_source_id FROM {table} WHERE case_id=? AND id=?"),
-                        params![case, id],
-                        |r| r.get(0),
-                    )
-                    .optional()?;
-                if let Some(source) = source {
-                    if self.deletion_pending(case, Some(&source))? {
-                        return Ok(false);
+                return Ok(connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM deletion_intents WHERE case_id=? AND source_key=? AND phase='complete')",
+                    params![case, source],
+                    |r| r.get(0),
+                )?);
+            }
+            let alive: bool = connection.query_row(
+                "SELECT EXISTS(SELECT 1 FROM cases WHERE id=?) AND NOT EXISTS(SELECT 1 FROM deletion_intents WHERE case_id=? AND source_key='' AND phase<>'complete')",
+                params![case, case],
+                |r| r.get(0),
+            )?;
+            if !alive {
+                return Ok(false);
+            }
+            for (entity, id) in event_identities(kind, payload) {
+                let deleted: bool = connection.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM deleted_entities WHERE case_id=? AND kind=? AND entity_id=?)",
+                    params![case, entity, id],
+                    |r| r.get(0),
+                )?;
+                if deleted {
+                    return Ok(false);
+                }
+                if entity == "source" && deletion_pending_in_connection(connection, case, Some(&id))?
+                {
+                    return Ok(false);
+                }
+                if matches!(entity.as_str(), "job" | "run") {
+                    let table = if entity == "job" {
+                        "jobs"
+                    } else {
+                        "module_runs"
+                    };
+                    let source: Option<String> = connection
+                        .query_row(
+                            &format!("SELECT data_source_id FROM {table} WHERE case_id=? AND id=?"),
+                            params![case, id],
+                            |r| r.get(0),
+                        )
+                        .optional()?;
+                    if let Some(source) = source {
+                        if deletion_pending_in_connection(connection, case, Some(&source))? {
+                            return Ok(false);
+                        }
                     }
                 }
             }
-        }
-        Ok(true)
+            Ok(true)
+        })
     }
+}
+
+fn deletion_pending_in_connection(
+    connection: &Connection,
+    case: &str,
+    source: Option<&str>,
+) -> AppResult<bool> {
+    let mut statement = connection.prepare_cached(
+        "SELECT EXISTS(SELECT 1 FROM deletion_intents WHERE case_id=? AND phase<>'complete' AND (source_key='' OR ? IS NULL OR source_key=?))",
+    )?;
+    Ok(statement.query_row(params![case, source, source], |r| r.get(0))?)
 }
 fn event_identities(kind: &str, payload: &Value) -> Vec<(String, String)> {
     let mut values = Vec::new();

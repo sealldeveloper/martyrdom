@@ -461,6 +461,9 @@ pub struct Window {
     filter: String,
     trail: Vec<FileRecord>,
     navigation: Option<Option<usize>>,
+    checked_sources: Option<(u64, Vec<(String, String)>)>,
+    cached_hits_key: Option<(u64, bool, String)>,
+    cached_hits: Vec<usize>,
 }
 impl Window {
     pub fn start(&mut self, file: FileRecord) -> Request {
@@ -520,6 +523,9 @@ impl Window {
     pub fn receive(&mut self, r: Request, result: Result<History>) {
         if self.epoch == r.epoch && self.request.is_some() {
             self.result = Some(result);
+            self.checked_sources = None;
+            self.cached_hits_key = None;
+            self.cached_hits.clear();
         }
     }
     pub fn show(
@@ -541,19 +547,42 @@ impl Window {
             };
             return;
         }
+        if !self.open {
+            return;
+        }
         if let Some(Ok(history)) = &self.result {
-            let available: std::collections::HashSet<_> = sources
-                .iter()
-                .filter(|s| s.case_id == f.case_id)
-                .map(|s| s.id.as_str())
-                .collect();
-            if history
-                .linked_sources
-                .iter()
-                .any(|id| !available.contains(id.as_str()))
-            {
-                self.result=Some(Err("A linked source is no longer available. Reopen file history to refresh the graph.".into()));
-                self.selected = None;
+            let sources_checked = self.checked_sources.as_ref().is_some_and(|(ep, prev)| {
+                *ep == self.epoch
+                    && prev.len() == sources.len()
+                    && prev
+                        .iter()
+                        .zip(sources.iter())
+                        .all(|((c, id), s)| c == &s.case_id && id == &s.id)
+            });
+            if !sources_checked {
+                let available: std::collections::HashSet<_> = sources
+                    .iter()
+                    .filter(|s| s.case_id == f.case_id)
+                    .map(|s| s.id.as_str())
+                    .collect();
+                if history
+                    .linked_sources
+                    .iter()
+                    .any(|id| !available.contains(id.as_str()))
+                {
+                    self.result = Some(Err("A linked source is no longer available. Reopen file history to refresh the graph.".into()));
+                    self.selected = None;
+                    self.cached_hits_key = None;
+                    self.cached_hits.clear();
+                } else {
+                    self.checked_sources = Some((
+                        self.epoch,
+                        sources
+                            .iter()
+                            .map(|s| (s.case_id.clone(), s.id.clone()))
+                            .collect(),
+                    ));
+                }
             }
         }
         let bounds = ctx.content_rect().shrink(12.);
@@ -590,8 +619,25 @@ impl Window {
                 if ui.checkbox(&mut self.inferred,"Include inferred links").changed() {self.page=0;self.selected=None;}
                 if ui.add(egui::TextEdit::singleline(&mut self.filter).desired_width(search_width).hint_text("Find event or reference")).changed(){self.page=0;self.selected=None;}
             });
-            let q=self.filter.to_lowercase();
-            let hits:Vec<_>=h.links.iter().enumerate().filter(|(_,l)|(self.inferred||!l.inferred) && (q.is_empty() || l.label.to_lowercase().contains(&q) || l.reference.to_lowercase().contains(&q))).collect();
+            let needs_hits = self
+                .cached_hits_key
+                .as_ref()
+                .is_none_or(|(ep, inf, filt)| {
+                    *ep != self.epoch || *inf != self.inferred || *filt != self.filter
+                });
+            if needs_hits {
+                let q = self.filter.to_lowercase();
+                self.cached_hits.clear();
+                self.cached_hits.extend(h.links.iter().enumerate().filter_map(|(idx, l)| {
+                    ((self.inferred || !l.inferred)
+                        && (q.is_empty()
+                            || l.label.to_lowercase().contains(&q)
+                            || l.reference.to_lowercase().contains(&q)))
+                        .then_some(idx)
+                }));
+                self.cached_hits_key = Some((self.epoch, self.inferred, self.filter.clone()));
+            }
+            let hits = &self.cached_hits;
             ui.horizontal_wrapped(|ui|{
                 if self.page>0 && ui.button("Previous").clicked(){self.page-=1;self.selected=None;}
                 ui.label(format!("Page {} · {}", self.page + 1, crate::count_label(hits.len() as u64, "result")));
@@ -623,7 +669,8 @@ impl Window {
                         dot.center()
                     }).inner)
                 } else { None };
-                for &(i,link) in hits.iter().skip(self.page*8).take(8) {
+                for &i in hits.iter().skip(self.page*8).take(8) {
+                    let link = &h.links[i];
                     let label=if link.inferred {"Inferred"} else {"Recorded"};
                     let time=link.time.as_deref().unwrap_or("Undated");
                     ui.horizontal(|ui|{

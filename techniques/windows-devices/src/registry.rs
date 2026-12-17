@@ -75,14 +75,21 @@ pub fn parse_registry_hive(
             return Err(PluginError::RecordLimit(config.max_records));
         }
         parsed.records_seen += 1;
-        let snapshot = snapshot_key(&key);
-        if hive == "system" && is_select_key(&snapshot.lower_path) {
+        let path = clean_key_path(&key);
+        let lower_path = path.to_ascii_lowercase();
+        let is_select = hive == "system" && is_select_key(&lower_path);
+        let is_relevant = relevant_key(hive, &lower_path);
+        if !is_select && !is_relevant {
+            continue;
+        }
+        let snapshot = snapshot_key_with_path(&key, path, lower_path);
+        if is_select {
             selected_control_set = snapshot
                 .value("Current")
                 .and_then(cell_u64)
                 .map(|value| value as u32);
         }
-        if relevant_key(hive, &snapshot.lower_path) {
+        if is_relevant {
             keys.push(snapshot);
         }
     }
@@ -928,8 +935,11 @@ fn parse_mountpoint_share(
     )
 }
 
-fn snapshot_key(key: &CellKeyNode) -> KeySnapshot {
-    let path = key.get_pretty_path().trim_start_matches('\\').to_owned();
+fn clean_key_path(key: &CellKeyNode) -> String {
+    key.get_pretty_path().trim_start_matches('\\').to_owned()
+}
+
+fn snapshot_key_with_path(key: &CellKeyNode, path: String, lower_path: String) -> KeySnapshot {
     let values = key
         .value_iter()
         .map(|value| {
@@ -948,7 +958,7 @@ fn snapshot_key(key: &CellKeyNode) -> KeySnapshot {
         })
         .collect();
     KeySnapshot {
-        lower_path: path.to_ascii_lowercase(),
+        lower_path,
         path,
         offset: key.file_offset_absolute as u64,
         last_write_raw: key.detail.last_key_written_date_and_time(),

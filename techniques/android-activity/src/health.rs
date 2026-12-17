@@ -166,6 +166,10 @@ fn parse_table(
         .collect::<Vec<_>>();
     cols.sort();
     cols.truncate(96);
+    let cols_lower = cols
+        .iter()
+        .map(|name| name.to_ascii_lowercase())
+        .collect::<Vec<_>>();
     let sql = format!(
         "SELECT {} FROM {}",
         cols.iter().map(|c| q(c)).collect::<Vec<_>>().join(","),
@@ -176,9 +180,9 @@ fn parse_table(
     while let Some(row) = rows.next()? {
         check_cancelled(cancelled)?;
         let mut raw = Map::new();
-        for (i, name) in cols.iter().enumerate() {
+        for (i, lower_name) in cols_lower.iter().enumerate() {
             if let Some(v) = crate::sqlite::value(row, i)? {
-                raw.insert(name.to_ascii_lowercase(), v);
+                raw.insert(lower_name.clone(), v);
             }
         }
         let rowid = raw

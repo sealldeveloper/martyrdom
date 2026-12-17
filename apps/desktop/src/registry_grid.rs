@@ -10,6 +10,7 @@ struct State {
     descending: bool,
 }
 
+#[cfg(test)]
 struct Row<'a> {
     source: usize,
     name: &'a str,
@@ -18,6 +19,7 @@ struct Row<'a> {
     size: u64,
 }
 
+#[cfg(test)]
 impl Row<'_> {
     fn matches(&self, needle: &str) -> bool {
         needle.is_empty()
@@ -36,12 +38,134 @@ impl Row<'_> {
     }
 }
 
+#[derive(Debug)]
+struct OwnedRow {
+    source: usize,
+    name: String,
+    name_lower: String,
+    ty: String,
+    ty_lower: String,
+    data: String,
+    data_lower: String,
+    size: u64,
+    size_text: String,
+    size_label: String,
+}
+
+impl OwnedRow {
+    fn matches(&self, needle: &str) -> bool {
+        needle.is_empty()
+            || self.name_lower.contains(needle)
+            || self.ty_lower.contains(needle)
+            || self.data_lower.contains(needle)
+            || self.size_text.contains(needle)
+    }
+
+    fn metadata(&self) -> [(&'static str, String); 3] {
+        [
+            ("Copy name", self.name.clone()),
+            ("Copy type", self.ty.clone()),
+            ("Copy size (bytes)", self.size_text.clone()),
+        ]
+    }
+}
+
+#[derive(Debug, Default)]
+pub(super) struct GridCache {
+    base_key: Option<(u128, Option<HiveKind>, usize, usize)>,
+    base_rows: Vec<OwnedRow>,
+    view_key: Option<(String, Option<usize>, bool)>,
+    view_indices: Vec<usize>,
+}
+
+impl GridCache {
+    pub(super) fn clear(&mut self) {
+        self.base_key = None;
+        self.base_rows.clear();
+        self.view_key = None;
+        self.view_indices.clear();
+    }
+
+    fn ensure(
+        &mut self,
+        values_version: u128,
+        kind: Option<HiveKind>,
+        values: &[RegistryValue],
+        state: &State,
+    ) {
+        let base_key = (values_version, kind, values.as_ptr() as usize, values.len());
+        if self.base_key != Some(base_key) {
+            self.base_rows.clear();
+            // Redact before filtering or sorting, not just while painting the cells.
+            self.base_rows
+                .extend(values.iter().enumerate().map(|(source, value)| {
+                    let data = if restriction_reason(kind, value).is_some() {
+                        "Content restricted".into()
+                    } else {
+                        value_summary(&value.data).replace(['\r', '\n'], " ")
+                    };
+                    let size = value_byte_length(&value.data).0;
+                    let size_text = size.to_string();
+                    let size_label = format!("{size_text} B");
+                    OwnedRow {
+                        source,
+                        name_lower: value.display_name.to_lowercase(),
+                        name: value.display_name.clone(),
+                        ty_lower: value.registry_type.to_lowercase(),
+                        ty: value.registry_type.clone(),
+                        data_lower: data.to_lowercase(),
+                        data,
+                        size,
+                        size_text,
+                        size_label,
+                    }
+                }));
+            self.base_key = Some(base_key);
+            self.view_key = None;
+        }
+        let view_changed = self.view_key.as_ref().is_none_or(|(filter, sort, desc)| {
+            *filter != state.filter || *sort != state.sort || *desc != state.descending
+        });
+        if view_changed {
+            let needle = state.filter.trim().to_lowercase();
+            self.view_indices.clear();
+            self.view_indices.extend(
+                self.base_rows
+                    .iter()
+                    .enumerate()
+                    .filter_map(|(idx, row)| row.matches(&needle).then_some(idx)),
+            );
+            if let Some(column) = state.sort {
+                let rows = &self.base_rows;
+                let descending = state.descending;
+                self.view_indices.sort_by(|&a, &b| {
+                    let a = &rows[a];
+                    let b = &rows[b];
+                    let order = match column {
+                        0 => a.name.cmp(&b.name),
+                        1 => a.ty.cmp(&b.ty),
+                        2 => a.data.cmp(&b.data),
+                        _ => a.size.cmp(&b.size),
+                    };
+                    if descending {
+                        order.reverse()
+                    } else {
+                        order
+                    }
+                });
+            }
+            self.view_key = Some((state.filter.clone(), state.sort, state.descending));
+        }
+    }
+}
+
 impl State {
     fn toggle(&mut self, column: usize) {
         self.descending = self.sort == Some(column) && !self.descending;
         self.sort = Some(column);
     }
 
+    #[cfg(test)]
     fn apply(&self, rows: &mut Vec<Row<'_>>) {
         let needle = self.filter.trim().to_lowercase();
         rows.retain(|row| row.matches(&needle));
@@ -74,7 +198,14 @@ fn navigate(current: Option<usize>, count: usize, key: Key) -> Option<usize> {
     }
 }
 
-fn grid(ui: &mut egui::Ui, view: &RegistryView, values: &[RegistryValue]) -> Option<usize> {
+fn grid(
+    ui: &mut egui::Ui,
+    values: &[RegistryValue],
+    kind: Option<HiveKind>,
+    selected_value: Option<&(String, u64)>,
+    values_version: u128,
+    cache: &mut GridCache,
+) -> Option<usize> {
     let id = ui.make_persistent_id("value-grid");
     let mut state = ui
         .ctx()
@@ -93,33 +224,16 @@ fn grid(ui: &mut egui::Ui, view: &RegistryView, values: &[RegistryValue]) -> Opt
             ui.ctx().memory_mut(|m| m.request_focus(id));
         }
     });
-    let kind = view.opened.as_ref().map(|opened| opened.metadata.hive_kind);
-    // Redact before filtering or sorting, not just while painting the cells.
-    let mut rows: Vec<_> = values
-        .iter()
-        .enumerate()
-        .map(|(source, value)| Row {
-            source,
-            name: &value.display_name,
-            ty: &value.registry_type,
-            data: if restriction_reason(kind, value).is_some() {
-                "Content restricted".into()
-            } else {
-                value_summary(&value.data).replace(['\r', '\n'], " ")
-            },
-            size: value_byte_length(&value.data).0,
-        })
-        .collect();
-    state.apply(&mut rows);
-    let mut selected = rows.iter().position(|row| {
-        let value = &values[row.source];
-        view.selected_value
-            .as_ref()
-            .is_some_and(|id| id.0 == value.name && id.1 == value.cell.offset.0)
+    cache.ensure(values_version, kind, values, &state);
+    let base_rows = &cache.base_rows;
+    let view_indices = &cache.view_indices;
+    let mut selected = view_indices.iter().position(|&idx| {
+        let value = &values[base_rows[idx].source];
+        selected_value.is_some_and(|id| id.0 == value.name && id.1 == value.cell.offset.0)
     });
     let status = ui.weak(format!(
         "{} of {} on this page · ↑ ↓ Home End",
-        rows.len(),
+        view_indices.len(),
         values.len()
     ));
     let focus = ui.interact(status.rect, id, egui::Sense::focusable_noninteractive());
@@ -140,10 +254,10 @@ fn grid(ui: &mut egui::Ui, view: &RegistryView, values: &[RegistryValue]) -> Opt
                 .into_iter()
                 .find(|&key| input.consume_key(egui::Modifiers::NONE, key))
         });
-        if let Some(index) = pressed.and_then(|key| navigate(selected, rows.len(), key)) {
+        if let Some(index) = pressed.and_then(|key| navigate(selected, view_indices.len(), key)) {
             selected = Some(index);
             scroll = selected;
-            pick = Some(rows[index].source);
+            pick = Some(base_rows[view_indices[index]].source);
         }
     }
     let width = ui.available_width();
@@ -157,7 +271,7 @@ fn grid(ui: &mut egui::Ui, view: &RegistryView, values: &[RegistryValue]) -> Opt
         .column(Column::exact((width * 0.22).min(160.0)).clip(true))
         .column(Column::remainder().clip(true))
         .column(Column::exact((width * 0.16).min(92.0)).clip(true));
-    if let Some(index) = scroll.filter(|_| !rows.is_empty()) {
+    if let Some(index) = scroll.filter(|_| !view_indices.is_empty()) {
         table = table.scroll_to_row(index, None);
     }
     table
@@ -184,12 +298,16 @@ fn grid(ui: &mut egui::Ui, view: &RegistryView, values: &[RegistryValue]) -> Opt
             }
         })
         .body(|body| {
-            body.rows(24.0, rows.len(), |mut line| {
+            body.rows(24.0, view_indices.len(), |mut line| {
                 let index = line.index();
-                let row = &rows[index];
+                let row = &base_rows[view_indices[index]];
                 line.set_selected(selected == Some(index));
-                let size = format!("{} B", row.size);
-                for text in [row.name, row.ty, &row.data, &size] {
+                for text in [
+                    row.name.as_str(),
+                    row.ty.as_str(),
+                    row.data.as_str(),
+                    row.size_label.as_str(),
+                ] {
                     line.col(|ui| {
                         ui.add(egui::Label::new(text).selectable(false).truncate());
                     });
@@ -277,7 +395,19 @@ pub(super) fn show(view: &mut RegistryView, ui: &mut egui::Ui, actions: &mut Vec
         &key.path,
         key.cell.offset.0,
     );
-    let pick = ui.push_id(scope, |ui| grid(ui, view, &page.items)).inner;
+    let kind = view.opened.as_ref().map(|opened| opened.metadata.hive_kind);
+    let pick = ui
+        .push_id(scope, |ui| {
+            grid(
+                ui,
+                &page.items,
+                kind,
+                view.selected_value.as_ref(),
+                view.values_version,
+                &mut view.grid_cache,
+            )
+        })
+        .inner;
     if let Some(index) = pick {
         view.select_value(index);
     }

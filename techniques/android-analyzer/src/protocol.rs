@@ -1,11 +1,11 @@
 //! Shared bounded protocol engine. Core framing/serialization and fatality are
 //! unchanged; opt-in dispatch modes restrict input and output through dispatch.
 use crate::{
-    AndroidDispatch, Artifact, ArtifactSink, InputMessage, PLUGIN_VERSION, ParseConfig,
+    AndroidDispatch, Artifact, ArtifactSink, InputMessage, PLUGIN_VERSION, ParseConfig, ParseStats,
     PluginError, Warning, parse_dispatch_input,
 };
-use serde::Deserialize;
-use serde_json::{Map, Value, json};
+use serde::{Deserialize, Serialize};
+use serde_json::{Map, Value};
 use std::{
     io::{self, BufRead, BufReader, BufWriter, Write},
     path::PathBuf,
@@ -19,6 +19,63 @@ use std::{
 
 const PROTOCOL: &str = "martyrdom.plugin/v1";
 const MAX_OUTPUT_BYTES: u64 = 256 * 1024 * 1024;
+const STDOUT_BUFFER_BYTES: usize = 64 * 1024;
+const MAX_RETAINED_ENCODED_BYTES: usize = 64 * 1024;
+
+#[derive(Serialize)]
+struct ReadyFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    plugin_version: &'a str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    plugin_id: Option<&'a str>,
+}
+
+#[derive(Serialize)]
+struct ErrorFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_id: Option<&'a str>,
+    code: &'a str,
+    message: &'a str,
+    recoverable: bool,
+}
+
+#[derive(Serialize)]
+struct CompleteFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    stats: &'a ParseStats,
+}
+
+#[derive(Serialize)]
+struct ArtifactFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    artifact: Artifact,
+}
+
+#[derive(Serialize)]
+struct WarningFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    code: String,
+    message: String,
+}
+
+#[derive(Serialize)]
+struct ProgressFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    completed: u64,
+    total: Option<u64>,
+    message: &'a str,
+}
 
 #[derive(Debug, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -66,12 +123,18 @@ fn fail<W: Write>(
     input_id: Option<&str>,
     error: PluginError,
 ) -> Result<(), PluginError> {
-    let mut frame =
-        json!({"type":"error","code":error.code(),"message":error.code(),"recoverable":false});
-    if let Some(id) = input_id {
-        frame["input_id"] = json!(id);
+    let code = error.code();
+    let frame = ErrorFrame {
+        kind: "error",
+        input_id,
+        code,
+        message: code,
+        recoverable: false,
+    };
+    if let Err(write_error) = output.control(&frame) {
+        let _ = output.flush();
+        return Err(write_error);
     }
-    output.frame(&frame)?;
     Err(error)
 }
 fn run(mode: AndroidDispatch) -> Result<(), PluginError> {
@@ -83,7 +146,10 @@ fn run(mode: AndroidDispatch) -> Result<(), PluginError> {
         .spawn(move || read_commands(sender, reader_cancelled))
         .map_err(PluginError::Io)?;
     let stdout = io::stdout();
-    let mut output = ProtocolOutput::new(BufWriter::new(stdout.lock()), MAX_OUTPUT_BYTES);
+    let mut output = ProtocolOutput::new(
+        BufWriter::with_capacity(STDOUT_BUFFER_BYTES, stdout.lock()),
+        MAX_OUTPUT_BYTES,
+    );
     let mut started = false;
     let mut config = ParseConfig::default();
     while let Ok(message) = receiver.recv() {
@@ -113,13 +179,14 @@ fn run(mode: AndroidDispatch) -> Result<(), PluginError> {
                 }
                 config = ParseConfig::from_json(&requested);
                 started = true;
-                let mut ready = json!({"type":"ready","plugin_version":PLUGIN_VERSION});
                 // Core preserves its exact existing frame. Wrapper transport
                 // identity is distinct from delegated payload parser provenance.
-                if mode != AndroidDispatch::Core {
-                    ready["plugin_id"] = json!(mode.technique_id());
-                }
-                output.frame(&ready)?;
+                let plugin_id = (mode != AndroidDispatch::Core).then(|| mode.technique_id());
+                output.control(&ReadyFrame {
+                    kind: "ready",
+                    plugin_version: PLUGIN_VERSION,
+                    plugin_id,
+                })?;
             }
             Inbound::Command(Command::Input {
                 input_id,
@@ -151,9 +218,11 @@ fn run(mode: AndroidDispatch) -> Result<(), PluginError> {
                 };
                 match result {
                     Ok(stats) => {
-                        if let Err(error) = output
-                            .frame(&json!({"type":"complete","input_id":input_id,"stats":stats}))
-                        {
+                        if let Err(error) = output.control(&CompleteFrame {
+                            kind: "complete",
+                            input_id: &input_id,
+                            stats: &stats,
+                        }) {
                             return fail(&mut output, Some(&input_id), error);
                         }
                     }
@@ -186,12 +255,12 @@ fn run(mode: AndroidDispatch) -> Result<(), PluginError> {
     output.flush()
 }
 
-fn command_line(reader: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
-    let mut line = Vec::with_capacity(65536);
+fn command_line(reader: &mut impl BufRead, line: &mut Vec<u8>) -> io::Result<bool> {
+    line.clear();
     loop {
         let chunk = reader.fill_buf()?;
         if chunk.is_empty() {
-            return Ok(if line.is_empty() { None } else { Some(line) });
+            return Ok(!line.is_empty());
         }
         let n = chunk
             .iter()
@@ -207,23 +276,24 @@ fn command_line(reader: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
         line.extend_from_slice(&chunk[..n]);
         reader.consume(n);
         if line.ends_with(b"\n") {
-            return Ok(Some(line));
+            return Ok(true);
         }
     }
 }
 fn read_commands(sender: mpsc::SyncSender<Inbound>, cancelled: Arc<AtomicBool>) {
     let stdin = io::stdin();
     let mut reader = BufReader::with_capacity(8192, stdin.lock());
+    let mut line = Vec::with_capacity(4096);
     loop {
-        let line = match command_line(&mut reader) {
-            Ok(Some(line)) => line,
-            Ok(None) => break,
+        match command_line(&mut reader, &mut line) {
+            Ok(true) => {}
+            Ok(false) => break,
             Err(_) => {
                 cancelled.store(true, Ordering::Relaxed);
                 let _ = sender.send(Inbound::Invalid);
                 return;
             }
-        };
+        }
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
         }
@@ -247,6 +317,7 @@ fn read_commands(sender: mpsc::SyncSender<Inbound>, cancelled: Arc<AtomicBool>) 
 }
 struct ProtocolOutput<W> {
     writer: W,
+    encoded: Vec<u8>,
     written: u64,
     limit: u64,
 }
@@ -254,24 +325,37 @@ impl<W: Write> ProtocolOutput<W> {
     fn new(writer: W, limit: u64) -> Self {
         Self {
             writer,
+            encoded: Vec::with_capacity(4096),
             written: 0,
             limit,
         }
     }
-    fn frame(&mut self, value: &Value) -> Result<(), PluginError> {
-        let mut bytes = serde_json::to_vec(value)?;
-        bytes.push(b'\n');
+    fn write_frame<T: Serialize>(&mut self, value: &T, flush: bool) -> Result<(), PluginError> {
+        self.encoded.clear();
+        serde_json::to_writer(&mut self.encoded, value)?;
+        self.encoded.push(b'\n');
         let next = self
             .written
-            .checked_add(bytes.len() as u64)
+            .checked_add(self.encoded.len() as u64)
             .ok_or(PluginError::OutputLimit(self.limit))?;
         if next > self.limit {
             return Err(PluginError::OutputLimit(self.limit));
         }
-        self.writer.write_all(&bytes)?;
-        self.writer.flush()?;
+        self.writer.write_all(&self.encoded)?;
+        if self.encoded.capacity() > MAX_RETAINED_ENCODED_BYTES {
+            self.encoded = Vec::with_capacity(4096);
+        }
+        if flush {
+            self.writer.flush()?;
+        }
         self.written = next;
         Ok(())
+    }
+    fn frame<T: Serialize>(&mut self, value: &T) -> Result<(), PluginError> {
+        self.write_frame(value, false)
+    }
+    fn control<T: Serialize>(&mut self, value: &T) -> Result<(), PluginError> {
+        self.write_frame(value, true)
     }
     fn flush(&mut self) -> Result<(), PluginError> {
         self.writer.flush().map_err(PluginError::Io)
@@ -283,11 +367,19 @@ struct ProtocolSink<'a, W> {
 }
 impl<W: Write> ArtifactSink for ProtocolSink<'_, W> {
     fn artifact(&mut self, artifact: Artifact) -> Result<(), PluginError> {
-        self.output
-            .frame(&json!({"type":"artifact","input_id":self.input_id,"artifact":artifact}))
+        self.output.frame(&ArtifactFrame {
+            kind: "artifact",
+            input_id: self.input_id,
+            artifact,
+        })
     }
     fn warning(&mut self, warning: Warning) -> Result<(), PluginError> {
-        self.output.frame(&json!({"type":"warning","input_id":self.input_id,"code":warning.code,"message":warning.message}))
+        self.output.frame(&WarningFrame {
+            kind: "warning",
+            input_id: self.input_id,
+            code: warning.code,
+            message: warning.message,
+        })
     }
     fn progress(
         &mut self,
@@ -295,6 +387,12 @@ impl<W: Write> ArtifactSink for ProtocolSink<'_, W> {
         total: Option<u64>,
         message: &str,
     ) -> Result<(), PluginError> {
-        self.output.frame(&json!({"type":"progress","input_id":self.input_id,"completed":completed,"total":total,"message":message}))
+        self.output.control(&ProgressFrame {
+            kind: "progress",
+            input_id: self.input_id,
+            completed,
+            total,
+            message,
+        })
     }
 }

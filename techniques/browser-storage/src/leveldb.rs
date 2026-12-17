@@ -4,7 +4,7 @@ use std::{
     io::{BufReader, Read, Seek, SeekFrom},
     path::{Path, PathBuf},
     sync::{
-        OnceLock,
+        Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -54,7 +54,7 @@ pub struct RawEntry {
     pub value_truncated: bool,
     pub deleted: bool,
     pub sequence: u64,
-    pub source: String,
+    pub source: Arc<str>,
     pub container: LevelDbContainer,
     pub byte_offset: u64,
     pub entry_index: u64,
@@ -219,7 +219,7 @@ fn parse_members(
     for path in files {
         check_cancelled(cancelled)?;
         result.inputs += 1;
-        let evidence_source = member_source(input, &path);
+        let evidence_source: Arc<str> = Arc::from(member_source(input, &path));
         let extension = path
             .extension()
             .and_then(|value| value.to_str())
@@ -363,7 +363,7 @@ fn member_source(input: &InputMessage, member: &Path) -> String {
 
 fn parse_log_file(
     path: &Path,
-    source: &str,
+    source: &Arc<str>,
     config: ParseConfig,
     cancelled: &AtomicBool,
     collector: &mut Collector,
@@ -527,7 +527,7 @@ fn parse_log_file(
 
 fn parse_write_batch(
     data: &[u8],
-    source: &str,
+    source: &Arc<str>,
     record_offset: u64,
     config: ParseConfig,
     collector: &mut Collector,
@@ -599,7 +599,7 @@ fn parse_write_batch(
                 value_truncated,
                 deleted,
                 sequence,
-                source: source.to_owned(),
+                source: Arc::clone(source),
                 container: LevelDbContainer::Log,
                 byte_offset: record_offset,
                 entry_index: parsed as u64,
@@ -624,14 +624,15 @@ fn parse_write_batch(
 
 fn parse_table_file(
     path: &Path,
-    source: &str,
+    source: &Arc<str>,
     config: ParseConfig,
     cancelled: &AtomicBool,
     collector: &mut Collector,
     result: &mut LevelDbResult,
 ) -> Result<(), PluginError> {
-    let mut file = File::open(path)?;
-    let length = file.metadata()?.len();
+    let raw_file = File::open(path)?;
+    let length = raw_file.metadata()?.len();
+    let mut file = BufReader::with_capacity(64 * 1024, raw_file);
     if length < TABLE_FOOTER_BYTES {
         push_warning(
             &mut result.warnings,
@@ -688,7 +689,7 @@ fn parse_table_file(
         else {
             continue;
         };
-        for entry in parse_block_entries(&block, source, handle.offset, &mut result.warnings) {
+        for mut entry in parse_block_entries(&block, source, handle.offset, &mut result.warnings) {
             if entry.key.len() < 8 {
                 push_warning(
                     &mut result.warnings,
@@ -709,16 +710,19 @@ fn parse_table_file(
                 );
                 continue;
             }
-            let capture = entry.value.len().min(config.max_value_bytes);
+            let value_bytes = entry.value.len();
+            let capture = value_bytes.min(config.max_value_bytes);
+            entry.key.truncate(trailer_at);
+            entry.value.truncate(capture);
             collector.insert(
                 RawEntry {
-                    key: entry.key[..trailer_at].to_vec(),
-                    value: entry.value[..capture].to_vec(),
-                    value_bytes: entry.value.len(),
-                    value_truncated: capture < entry.value.len(),
+                    key: entry.key,
+                    value: entry.value,
+                    value_bytes,
+                    value_truncated: capture < value_bytes,
                     deleted: value_type == 0,
                     sequence,
-                    source: source.to_owned(),
+                    source: Arc::clone(source),
                     container: LevelDbContainer::Table,
                     byte_offset: handle.offset,
                     entry_index: entry.index,
@@ -752,7 +756,7 @@ fn read_block_handle(data: &[u8], cursor: &mut usize) -> Option<BlockHandle> {
 }
 
 fn read_table_block(
-    file: &mut File,
+    file: &mut (impl Read + Seek),
     file_length: u64,
     handle: BlockHandle,
     source: &str,
@@ -988,9 +992,14 @@ fn snappy_copy(
     if offset == 0 || offset > output.len() || output.len().saturating_add(length) > expected {
         return Err("invalid Snappy copy bounds".into());
     }
-    for _ in 0..length {
-        let byte = output[output.len() - offset];
-        output.push(byte);
+    if offset >= length {
+        let start = output.len() - offset;
+        output.extend_from_within(start..start + length);
+    } else {
+        for _ in 0..length {
+            let byte = output[output.len() - offset];
+            output.push(byte);
+        }
     }
     Ok(())
 }

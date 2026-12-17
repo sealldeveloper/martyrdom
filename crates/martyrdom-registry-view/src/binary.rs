@@ -157,12 +157,12 @@ fn materialize_hive(
         snapshot_token,
     };
 
-    let mut builder = ParserBuilder::from_file(Cursor::new(evidence.primary.bytes.to_vec()));
+    let mut builder = ParserBuilder::from_file(Cursor::new(Arc::clone(&evidence.primary.bytes)));
     if let Some(log) = &evidence.log1 {
-        builder.with_transaction_log(Cursor::new(log.bytes.to_vec()));
+        builder.with_transaction_log(Cursor::new(Arc::clone(&log.bytes)));
     }
     if let Some(log) = &evidence.log2 {
-        builder.with_transaction_log(Cursor::new(log.bytes.to_vec()));
+        builder.with_transaction_log(Cursor::new(Arc::clone(&log.bytes)));
     }
     builder.recover_deleted(false);
     let parser = builder.build().map_err(|_| RegistryError::InvalidHive)?;
@@ -246,9 +246,7 @@ fn materialize_hive(
             values.push(materialized);
         }
         values.sort_by(|left, right| {
-            left.display_name
-                .to_ascii_lowercase()
-                .cmp(&right.display_name.to_ascii_lowercase())
+            cmp_ascii_case_insensitive(&left.display_name, &right.display_name)
                 .then_with(|| left.display_name.cmp(&right.display_name))
         });
         let summary = RegistryKeySummary {
@@ -297,22 +295,19 @@ fn materialize_hive(
     }
     for key in keys.values_mut() {
         key.child_paths.sort_by(|left, right| {
-            left.rsplit('\\')
-                .next()
-                .unwrap_or(left)
-                .to_ascii_lowercase()
-                .cmp(
-                    &right
-                        .rsplit('\\')
-                        .next()
-                        .unwrap_or(right)
-                        .to_ascii_lowercase(),
-                )
-                .then_with(|| left.cmp(right))
+            let left_name = left.rsplit('\\').next().unwrap_or(left);
+            let right_name = right.rsplit('\\').next().unwrap_or(right);
+            cmp_ascii_case_insensitive(left_name, right_name).then_with(|| left.cmp(right))
         });
     }
 
     IndexedRegistryHive::new(metadata, root_path, keys)
+}
+
+fn cmp_ascii_case_insensitive(left: &str, right: &str) -> std::cmp::Ordering {
+    left.bytes()
+        .map(|byte| byte.to_ascii_lowercase())
+        .cmp(right.bytes().map(|byte| byte.to_ascii_lowercase()))
 }
 
 fn materialize_value(

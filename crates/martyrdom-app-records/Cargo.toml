@@ -8,5 +8,5 @@ license = "Apache-2.0"
 martyrdom-recovery = { path = "../martyrdom-recovery" }
 serde_json = "1"
 chrono = {version="0.4",default-features=false,features=["std"]}
-rusqlite = {version="0.38", features=["bundled","limits"]}
+rusqlite = {version="0.43", features=["bundled","limits"]}
 tempfile = "3"

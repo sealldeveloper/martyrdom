@@ -64,9 +64,12 @@ struct Candidate<'a> {
     disk: &'a ArtifactRecord,
 }
 
-fn candidates<'a>(memory: &'a [ArtifactRecord], disk: &'a [ArtifactRecord]) -> Vec<Candidate<'a>> {
+fn candidate_entries<'a>(
+    memory: &'a [ArtifactRecord],
+    disk: &'a [ArtifactRecord],
+) -> Vec<(usize, usize, &'a str)> {
     let mut index = BTreeMap::new();
-    for row in memory {
+    for (mem_idx, row) in memory.iter().enumerate() {
         if !row.case_id.is_empty()
             && !row.data_source_id.is_empty()
             && let Some(name) = memory_name(row)
@@ -74,26 +77,22 @@ fn candidates<'a>(memory: &'a [ArtifactRecord], disk: &'a [ArtifactRecord]) -> V
             index
                 .entry((&row.case_id, name.to_ascii_lowercase()))
                 .or_insert_with(Vec::new)
-                .push((row, name));
+                .push((mem_idx, row, name));
         }
     }
     let mut pairs = Vec::new();
     if index.is_empty() {
         return pairs;
     }
-    for row in disk {
+    for (disk_idx, row) in disk.iter().enumerate() {
         if row.data_source_id.is_empty() {
             continue;
         }
         for key in disk_names(row) {
             if let Some(matches) = index.get(&(&row.case_id, key)) {
-                for &(memory, name) in matches {
-                    if memory.data_source_id != row.data_source_id {
-                        pairs.push(Candidate {
-                            name,
-                            memory,
-                            disk: row,
-                        });
+                for &(mem_idx, memory_row, name) in matches {
+                    if memory_row.data_source_id != row.data_source_id {
+                        pairs.push((mem_idx, disk_idx, name));
                         // One extra pair distinguishes truncation from an exact fit.
                         if pairs.len() > LIMIT {
                             return pairs;
@@ -104,6 +103,18 @@ fn candidates<'a>(memory: &'a [ArtifactRecord], disk: &'a [ArtifactRecord]) -> V
         }
     }
     pairs
+}
+
+#[cfg(test)]
+fn candidates<'a>(memory: &'a [ArtifactRecord], disk: &'a [ArtifactRecord]) -> Vec<Candidate<'a>> {
+    candidate_entries(memory, disk)
+        .into_iter()
+        .map(|(mem_idx, disk_idx, name)| Candidate {
+            name,
+            memory: &memory[mem_idx],
+            disk: &disk[disk_idx],
+        })
+        .collect()
 }
 
 fn description(pair: &Candidate<'_>) -> String {
@@ -131,9 +142,56 @@ fn description(pair: &Candidate<'_>) -> String {
     format!("{} · {kind} · {observation}", pair.name)
 }
 
+struct CachedPair {
+    name: String,
+    memory_idx: usize,
+    disk_idx: usize,
+}
+
+#[derive(Default)]
+pub(crate) struct RelatedCache {
+    version: Option<u64>,
+    has_memory_names: bool,
+    pairs: Vec<CachedPair>,
+}
+
+impl RelatedCache {
+    pub(crate) fn clear(&mut self) {
+        *self = Self::default();
+    }
+}
+
+#[cfg(test)]
 pub fn related(ui: &mut egui::Ui, memory: &[ArtifactRecord], disk: &[ArtifactRecord]) {
+    let mut cache = RelatedCache::default();
+    related_cached(ui, memory, disk, 0, &mut cache);
+}
+
+pub(crate) fn related_cached(
+    ui: &mut egui::Ui,
+    memory: &[ArtifactRecord],
+    disk: &[ArtifactRecord],
+    version: u64,
+    cache: &mut RelatedCache,
+) {
     ui.label("Exact filenames across sources, ignoring ASCII case. A shared name does not establish the same host, binary or execution.");
-    if !memory.iter().any(|r| memory_name(r).is_some()) {
+    if cache.version != Some(version) {
+        cache.has_memory_names = memory.iter().any(|r| memory_name(r).is_some());
+        cache.pairs = if cache.has_memory_names && !disk.is_empty() {
+            candidate_entries(memory, disk)
+                .into_iter()
+                .map(|(memory_idx, disk_idx, name)| CachedPair {
+                    name: name.to_owned(),
+                    memory_idx,
+                    disk_idx,
+                })
+                .collect()
+        } else {
+            Vec::new()
+        };
+        cache.version = Some(version);
+    }
+    if !cache.has_memory_names {
         ui.weak("No usable process or module names in the loaded inventory.");
         return;
     }
@@ -141,7 +199,7 @@ pub fn related(ui: &mut egui::Ui, memory: &[ArtifactRecord], disk: &[ArtifactRec
         ui.weak("No disk records loaded. Check program presence, Prefetch and MFT analysis on another source.");
         return;
     }
-    let pairs = candidates(memory, disk);
+    let pairs = &cache.pairs;
     if pairs.is_empty() {
         ui.weak("No matching names in the loaded records. This does not rule out a relationship.");
         return;
@@ -159,8 +217,13 @@ pub fn related(ui: &mut egui::Ui, memory: &[ArtifactRecord], disk: &[ArtifactRec
     egui::ScrollArea::vertical()
         .id_salt("memory-related")
         .show_rows(ui, height, pairs.len().min(LIMIT), |ui, range| {
-            for pair in &pairs[range] {
-                let label = description(pair);
+            for cached in &pairs[range] {
+                let pair = Candidate {
+                    name: &cached.name,
+                    memory: &memory[cached.memory_idx],
+                    disk: &disk[cached.disk_idx],
+                };
+                let label = description(&pair);
                 ui.add(egui::Label::new(&label).truncate())
                     .on_hover_ui(|ui| {
                         ui.strong(label);

@@ -82,6 +82,29 @@ pub fn parse_legacy_downloads(
         column_expr(&columns, "d", "autoResume"),
         column_expr(&columns, "d", "guid"),
     );
+    let provenance_columns = qualified_columns(
+        &columns,
+        "moz_downloads",
+        &[
+            "id",
+            "name",
+            "source",
+            "target",
+            "tempPath",
+            "startTime",
+            "endTime",
+            "state",
+            "referrer",
+            "entityID",
+            "currBytes",
+            "maxBytes",
+            "mimeType",
+            "preferredApplication",
+            "preferredAction",
+            "autoResume",
+            "guid",
+        ],
+    );
     let mut statement = connection.prepare(&sql)?;
     let mut rows = statement.query([])?;
     let mut completed = 0_u64;
@@ -167,29 +190,7 @@ pub fn parse_legacy_downloads(
                 table: "moz_downloads".into(),
                 rowid: json!(id),
                 schema_version,
-                columns: qualified_columns(
-                    &columns,
-                    "moz_downloads",
-                    &[
-                        "id",
-                        "name",
-                        "source",
-                        "target",
-                        "tempPath",
-                        "startTime",
-                        "endTime",
-                        "state",
-                        "referrer",
-                        "entityID",
-                        "currBytes",
-                        "maxBytes",
-                        "mimeType",
-                        "preferredApplication",
-                        "preferredAction",
-                        "autoResume",
-                        "guid",
-                    ],
-                ),
+                columns: provenance_columns.clone(),
             },
             sensitivity: "private".into(),
         });
@@ -240,6 +241,27 @@ pub fn parse_cookies(
         column_expr(&columns, "c", "schemeMap"),
         column_expr(&columns, "c", "baseDomain"),
         column_expr(&columns, "c", "originAttributes"),
+    );
+    let provenance_columns = qualified_columns(
+        &columns,
+        "moz_cookies",
+        &[
+            "id",
+            "host",
+            "name",
+            "value",
+            "path",
+            "expiry",
+            "lastAccessed",
+            "creationTime",
+            "isSecure",
+            "isHttpOnly",
+            "sameSite",
+            "rawSameSite",
+            "schemeMap",
+            "baseDomain",
+            "originAttributes",
+        ],
     );
     let mut statement = connection.prepare(&sql)?;
     let mut rows = statement.query([])?;
@@ -349,27 +371,7 @@ pub fn parse_cookies(
                 table: "moz_cookies".into(),
                 rowid: json!(row_id),
                 schema_version,
-                columns: qualified_columns(
-                    &columns,
-                    "moz_cookies",
-                    &[
-                        "id",
-                        "host",
-                        "name",
-                        "value",
-                        "path",
-                        "expiry",
-                        "lastAccessed",
-                        "creationTime",
-                        "isSecure",
-                        "isHttpOnly",
-                        "sameSite",
-                        "rawSameSite",
-                        "schemeMap",
-                        "baseDomain",
-                        "originAttributes",
-                    ],
-                ),
+                columns: provenance_columns.clone(),
             },
             sensitivity: "sensitive".into(),
         });
@@ -423,6 +425,26 @@ pub fn parse_signons(
         login_field_length_expr(&columns, "l", "encryptedUsername"),
         bounded_login_field_expr(&columns, "l", "encryptedPassword"),
         login_field_length_expr(&columns, "l", "encryptedPassword"),
+    );
+    let provenance_columns = qualified_columns(
+        &columns,
+        "moz_logins",
+        &[
+            "id",
+            "hostname",
+            "httpRealm",
+            "formSubmitURL",
+            "usernameField",
+            "passwordField",
+            "guid",
+            "encType",
+            "timeCreated",
+            "timeLastUsed",
+            "timePasswordChanged",
+            "timesUsed",
+            "encryptedUsername",
+            "encryptedPassword",
+        ],
     );
     let mut statement = connection.prepare(&sql)?;
     let mut rows = statement.query([])?;
@@ -533,26 +555,7 @@ pub fn parse_signons(
                 table: "moz_logins".into(),
                 rowid: json!(id),
                 schema_version,
-                columns: qualified_columns(
-                    &columns,
-                    "moz_logins",
-                    &[
-                        "id",
-                        "hostname",
-                        "httpRealm",
-                        "formSubmitURL",
-                        "usernameField",
-                        "passwordField",
-                        "guid",
-                        "encType",
-                        "timeCreated",
-                        "timeLastUsed",
-                        "timePasswordChanged",
-                        "timesUsed",
-                        "encryptedUsername",
-                        "encryptedPassword",
-                    ],
-                ),
+                columns: provenance_columns.clone(),
             },
             sensitivity: if decrypted {
                 "highly_sensitive"
@@ -1229,6 +1232,19 @@ pub fn parse_formhistory(
         column_expr(&columns, "f", "lastUsed"),
         column_expr(&columns, "f", "guid"),
     );
+    let provenance_columns = qualified_columns(
+        &columns,
+        "moz_formhistory",
+        &[
+            "id",
+            "fieldname",
+            "value",
+            "timesUsed",
+            "firstUsed",
+            "lastUsed",
+            "guid",
+        ],
+    );
     let mut statement = connection.prepare(&sql)?;
     let mut rows = statement.query([])?;
     let mut completed = 0_u64;
@@ -1289,19 +1305,7 @@ pub fn parse_formhistory(
                 table: "moz_formhistory".into(),
                 rowid: json!(id),
                 schema_version,
-                columns: qualified_columns(
-                    &columns,
-                    "moz_formhistory",
-                    &[
-                        "id",
-                        "fieldname",
-                        "value",
-                        "timesUsed",
-                        "firstUsed",
-                        "lastUsed",
-                        "guid",
-                    ],
-                ),
+                columns: provenance_columns.clone(),
             },
             sensitivity: "sensitive".into(),
         });
@@ -1971,6 +1975,11 @@ fn parse_legacy_web_storage(
         column_expr(&columns, "s", "secure"),
         column_expr(&columns, "s", "owner"),
     );
+    let provenance_columns = qualified_columns(
+        &columns,
+        "webappsstore2",
+        &["scope", "key", "value", "secure", "owner"],
+    );
     let mut statement = connection.prepare(&sql)?;
     let mut rows = statement.query([])?;
     let mut completed = 0_u64;
@@ -2006,11 +2015,7 @@ fn parse_legacy_web_storage(
                 table: "webappsstore2".into(),
                 rowid: json!(row_id),
                 schema_version,
-                columns: qualified_columns(
-                    &columns,
-                    "webappsstore2",
-                    &["scope", "key", "value", "secure", "owner"],
-                ),
+                columns: provenance_columns.clone(),
             },
             sensitivity: "sensitive".into(),
         });
@@ -2060,6 +2065,25 @@ fn parse_modern_web_storage(
         compression_expr,
         column_expr(&data_columns, "d", "last_access_time"),
     );
+    let provenance_columns: Vec<String> = qualified_columns(
+        &data_columns,
+        "data",
+        &[
+            "key",
+            "value",
+            "utf16_length",
+            "conversion_type",
+            "compression_type",
+            "last_access_time",
+        ],
+    )
+    .into_iter()
+    .chain(qualified_columns(
+        &database_columns,
+        "database",
+        &["origin"],
+    ))
+    .collect();
     let mut statement = connection.prepare(&sql)?;
     let mut rows = statement.query([])?;
     let mut completed = 0_u64;
@@ -2116,25 +2140,7 @@ fn parse_modern_web_storage(
                 table: "database+data".into(),
                 rowid: json!(row_id),
                 schema_version,
-                columns: qualified_columns(
-                    &data_columns,
-                    "data",
-                    &[
-                        "key",
-                        "value",
-                        "utf16_length",
-                        "conversion_type",
-                        "compression_type",
-                        "last_access_time",
-                    ],
-                )
-                .into_iter()
-                .chain(qualified_columns(
-                    &database_columns,
-                    "database",
-                    &["origin"],
-                ))
-                .collect(),
+                columns: provenance_columns.clone(),
             },
             sensitivity: "sensitive".into(),
         });
@@ -2366,6 +2372,15 @@ pub fn parse_content_preferences(
          ORDER BY p.id",
         column_expr(&prefs, "p", "timestamp"),
     );
+    let provenance_columns: Vec<String> = qualified_columns(
+        &prefs,
+        "prefs",
+        &["id", "groupID", "settingID", "value", "timestamp"],
+    )
+    .into_iter()
+    .chain(qualified_columns(&groups, "groups", &["id", "name"]))
+    .chain(qualified_columns(&settings, "settings", &["id", "name"]))
+    .collect();
     let mut statement = connection.prepare(&sql)?;
     let mut rows = statement.query([])?;
     let mut completed = 0_u64;
@@ -2416,15 +2431,7 @@ pub fn parse_content_preferences(
                 table: "prefs+groups+settings".into(),
                 rowid: json!(id),
                 schema_version,
-                columns: qualified_columns(
-                    &prefs,
-                    "prefs",
-                    &["id", "groupID", "settingID", "value", "timestamp"],
-                )
-                .into_iter()
-                .chain(qualified_columns(&groups, "groups", &["id", "name"]))
-                .chain(qualified_columns(&settings, "settings", &["id", "name"]))
-                .collect(),
+                columns: provenance_columns.clone(),
             },
             sensitivity: if sensitive { "sensitive" } else { "private" }.into(),
         });
@@ -2490,6 +2497,21 @@ pub fn parse_permissions(
         column_expr(&columns, "p", "appId"),
         column_expr(&columns, "p", "isInBrowserElement"),
     );
+    let provenance_columns = qualified_columns(
+        &columns,
+        table,
+        &[
+            "id",
+            location_column,
+            "type",
+            "permission",
+            "expireType",
+            "expireTime",
+            "modificationTime",
+            "appId",
+            "isInBrowserElement",
+        ],
+    );
     let mut statement = connection.prepare(&sql)?;
     let mut rows = statement.query([])?;
     let mut completed = 0_u64;
@@ -2554,21 +2576,7 @@ pub fn parse_permissions(
                 table: table.into(),
                 rowid: json!(id),
                 schema_version,
-                columns: qualified_columns(
-                    &columns,
-                    table,
-                    &[
-                        "id",
-                        location_column,
-                        "type",
-                        "permission",
-                        "expireType",
-                        "expireTime",
-                        "modificationTime",
-                        "appId",
-                        "isInBrowserElement",
-                    ],
-                ),
+                columns: provenance_columns.clone(),
             },
             sensitivity: "private".into(),
         });

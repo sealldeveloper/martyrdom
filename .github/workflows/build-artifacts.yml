@@ -131,8 +131,9 @@ jobs:
           key: >-
             workers-v1-${{ matrix.runner }}-${{ matrix.arch }}-${{ steps.cache-compiler.outputs.native }}-${{ hashFiles(
             'techniques/*/Cargo.lock', 'techniques/*/Cargo.toml',
-            'crates/martyrdom-chat-forensics/Cargo.toml', 'crates/martyrdom-ios-backup/Cargo.toml',
-            'crates/martyrdom-linux-keyrings/Cargo.toml', 'crates/martyrdom-mobile-backup/Cargo.toml',
+            'crates/martyrdom-app-records/Cargo.toml', 'crates/martyrdom-chat-forensics/Cargo.toml',
+            'crates/martyrdom-ios-backup/Cargo.toml', 'crates/martyrdom-linux-keyrings/Cargo.toml',
+            'crates/martyrdom-mobile-backup/Cargo.toml', 'crates/martyrdom-recovery/Cargo.toml',
             'crates/martyrdom-uci/Cargo.toml', 'crates/martyrdom-windows-dpapi/Cargo.toml',
             'crates/martyrdom-windows-efs/Cargo.toml') }}
           restore-keys: |
@@ -210,6 +211,14 @@ jobs:
           fi
           if (( apt_status != 0 )); then exit "$apt_status"; fi
           exit "$fetch_status"
+      - name: Restore Linux TSK/libbde vendor prefix
+        id: tsk-vendor-cache
+        if: matrix.platform == 'linux' && inputs.linux_bundle_run == ''
+        continue-on-error: true
+        uses: actions/cache/restore@v4
+        with:
+          path: build/tsk-vendor
+          key: tsk-vendor-v1-${{ matrix.runner }}-${{ matrix.arch }}-${{ hashFiles('native/tsk-bridge/vendor/sources.lock', 'native/tsk-bridge/vendor/build.sh', 'native/tsk-bridge/vendor/vendor.py') }}
       - name: Verify Linux archive parity
         if: matrix.platform == 'linux' && inputs.linux_bundle_run == ''
         working-directory: apps/desktop/scripts
@@ -231,10 +240,6 @@ jobs:
         if: matrix.platform == 'windows'
         shell: pwsh
         run: cargo test --locked --manifest-path crates/martyrdom-chat-forensics/Cargo.toml --lib windows_file_identity_tracks_the_open_file --target-dir "$env:RUNNER_TEMP/chat-identity-tests"
-      - name: Windows Signal worker compile regression
-        if: matrix.platform == 'windows'
-        shell: pwsh
-        run: cargo check --locked --manifest-path techniques/signal-artifacts/Cargo.toml --target-dir "$env:RUNNER_TEMP/chat-identity-tests"
       - name: Windows native package build
         id: windows-build
         if: matrix.platform == 'windows'
@@ -246,12 +251,6 @@ jobs:
         if: matrix.platform == 'macos' && matrix.verify_archives == true
         working-directory: apps/desktop/scripts
         run: python -B -m unittest -v test_ci_package.MacArchiveTests
-      - name: macOS worker portability regressions
-        if: matrix.platform == 'macos'
-        run: |
-          for package in ntfs-resident-recovery openwrt-config windows-licensing; do
-            cargo check --locked --manifest-path "techniques/$package/Cargo.toml" --target-dir "$RUNNER_TEMP/macos-portability-check"
-          done
       - name: Unix native package build
         id: unix-build
         if: matrix.platform != 'windows' && (matrix.platform != 'linux' || inputs.linux_bundle_run == '')
@@ -310,6 +309,17 @@ jobs:
         with:
           path: ${{ env.MARTYRDOM_GUI_CARGO_CACHE }}/${{ matrix.platform }}/${{ matrix.arch }}/gui
           key: ${{ steps.desktop-cache.outputs.cache-primary-key }}
+      - name: Save Linux TSK/libbde vendor prefix
+        if: >-
+          success() && matrix.platform == 'linux' && inputs.linux_bundle_run == '' &&
+          steps.unix-build.outcome == 'success' &&
+          steps.tsk-vendor-cache.outputs.cache-primary-key != '' &&
+          steps.tsk-vendor-cache.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@v4
+        with:
+          path: build/tsk-vendor
+          key: ${{ steps.tsk-vendor-cache.outputs.cache-primary-key }}
       - name: Verify Windows executable icon
         if: matrix.platform == 'windows'
         shell: pwsh

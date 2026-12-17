@@ -391,35 +391,56 @@ fn parse_passwd(
     stats: &mut BTreeMap<String, ParseStats>,
 ) -> Result<(), PluginError> {
     let mut reader = BoundedLineReader::open(input, config, cancelled)?;
+    let stat = stats.entry(input.input_id.clone()).or_default();
     while let Some(line) = reader.next_line()? {
         if line.text.is_empty() || line.text.starts_with('#') {
             continue;
         }
-        let fields = line
-            .text
-            .split(':')
-            .map(ToOwned::to_owned)
-            .collect::<Vec<_>>();
-        stats
-            .entry(input.input_id.clone())
-            .or_default()
-            .records_seen += 1;
-        if fields.len() != 7 || fields[0].is_empty() || !decimal(&fields[2]) || !decimal(&fields[3])
-        {
+        stat.records_seen += 1;
+        let mut fields = line.text.split(':');
+        let (
+            Some(username),
+            Some(_password),
+            Some(uid),
+            Some(gid),
+            Some(gecos),
+            Some(home),
+            Some(shell),
+            None,
+        ) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        )
+        else {
+            continue;
+        };
+        if username.is_empty() || !decimal(uid) || !decimal(gid) {
             continue;
         }
+        let username = username.to_owned();
+        let uid = uid.to_owned();
+        let gid = gid.to_owned();
+        let gecos = gecos.to_owned();
+        let home = home.to_owned();
+        let shell = shell.to_owned();
         users.push(User {
             input: input.clone(),
             line,
-            username: fields[0].clone(),
-            uid: fields[2].clone(),
-            gid: fields[3].clone(),
-            gecos: fields[4].clone(),
-            home: fields[5].clone(),
-            shell: fields[6].clone(),
+            username,
+            uid,
+            gid,
+            gecos,
+            home,
+            shell,
         });
     }
-    stats.entry(input.input_id.clone()).or_default().bytes_read = reader.bytes_read();
+    stat.bytes_read = reader.bytes_read();
     Ok(())
 }
 
@@ -431,35 +452,41 @@ fn parse_group(
     stats: &mut BTreeMap<String, ParseStats>,
 ) -> Result<(), PluginError> {
     let mut reader = BoundedLineReader::open(input, config, cancelled)?;
+    let stat = stats.entry(input.input_id.clone()).or_default();
     while let Some(line) = reader.next_line()? {
         if line.text.is_empty() || line.text.starts_with('#') {
             continue;
         }
-        let fields = line
-            .text
-            .split(':')
-            .map(ToOwned::to_owned)
-            .collect::<Vec<_>>();
-        stats
-            .entry(input.input_id.clone())
-            .or_default()
-            .records_seen += 1;
-        if fields.len() != 4 || fields[0].is_empty() || !decimal(&fields[2]) {
+        stat.records_seen += 1;
+        let mut fields = line.text.split(':');
+        let (Some(name), Some(_password), Some(gid), Some(members_raw), None) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        ) else {
+            continue;
+        };
+        if name.is_empty() || !decimal(gid) {
             continue;
         }
+        let name = name.to_owned();
+        let gid = gid.to_owned();
+        let members = members_raw
+            .split(',')
+            .filter(|value| !value.is_empty())
+            .map(ToOwned::to_owned)
+            .collect();
         groups.push(Group {
             input: input.clone(),
             line,
-            name: fields[0].clone(),
-            gid: fields[2].clone(),
-            members: fields[3]
-                .split(',')
-                .filter(|value| !value.is_empty())
-                .map(ToOwned::to_owned)
-                .collect(),
+            name,
+            gid,
+            members,
         });
     }
-    stats.entry(input.input_id.clone()).or_default().bytes_read = reader.bytes_read();
+    stat.bytes_read = reader.bytes_read();
     Ok(())
 }
 
@@ -471,44 +498,67 @@ fn parse_shadow(
     stats: &mut BTreeMap<String, ParseStats>,
 ) -> Result<(), PluginError> {
     let mut reader = BoundedLineReader::open(input, config, cancelled)?;
+    let stat = stats.entry(input.input_id.clone()).or_default();
     while let Some(line) = reader.next_line()? {
         if line.text.is_empty() || line.text.starts_with('#') {
             continue;
         }
-        let fields = line
-            .text
-            .split(':')
-            .map(ToOwned::to_owned)
-            .collect::<Vec<_>>();
-        stats
-            .entry(input.input_id.clone())
-            .or_default()
-            .records_seen += 1;
-        if fields.len() < 8 || fields[0].is_empty() {
+        stat.records_seen += 1;
+        let mut fields = line.text.split(':');
+        let (
+            Some(username),
+            Some(password),
+            Some(last_change),
+            Some(min_days),
+            Some(max_days),
+            Some(warn_days),
+            Some(inactive_days),
+            Some(expiry_days),
+        ) = (
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+            fields.next(),
+        )
+        else {
+            continue;
+        };
+        if username.is_empty() {
             continue;
         }
-        let password_state = match fields[1].as_str() {
+        let password_state = match password {
             "" => "no-password-required",
             value if value.starts_with('!') => "locked",
             value if value.starts_with('*') => "login-disabled",
             _ => "password-set",
         };
+        let username = username.to_owned();
+        let last_change_days = optional_decimal(Some(last_change));
+        let minimum_days = optional_decimal(Some(min_days));
+        let maximum_days = optional_decimal(Some(max_days));
+        let warning_days = optional_decimal(Some(warn_days));
+        let inactive_days = optional_decimal(Some(inactive_days));
+        let expiry_days = optional_decimal(Some(expiry_days));
         shadows.insert(
-            fields[0].clone(),
+            username,
             Shadow {
                 input: input.clone(),
                 line,
                 password_state,
-                last_change_days: optional_decimal(fields.get(2).map(String::as_str)),
-                minimum_days: optional_decimal(fields.get(3).map(String::as_str)),
-                maximum_days: optional_decimal(fields.get(4).map(String::as_str)),
-                warning_days: optional_decimal(fields.get(5).map(String::as_str)),
-                inactive_days: optional_decimal(fields.get(6).map(String::as_str)),
-                expiry_days: optional_decimal(fields.get(7).map(String::as_str)),
+                last_change_days,
+                minimum_days,
+                maximum_days,
+                warning_days,
+                inactive_days,
+                expiry_days,
             },
         );
     }
-    stats.entry(input.input_id.clone()).or_default().bytes_read = reader.bytes_read();
+    stat.bytes_read = reader.bytes_read();
     Ok(())
 }
 

@@ -246,7 +246,9 @@ pub fn parse_input(
         sensitivity: "internal".into(),
     };
 
-    if serde_json::to_vec(&artifact)?.len() as u64 > MAX_OUTPUT_BYTES {
+    let mut counter = CountingWriter(0);
+    serde_json::to_writer(&mut counter, &artifact)?;
+    if counter.0 as u64 > MAX_OUTPUT_BYTES {
         return Err(PluginError::OutputLimit(MAX_OUTPUT_BYTES));
     }
     sink.artifact(artifact)?;
@@ -970,6 +972,19 @@ fn u64_at(data: &[u8], offset: usize, label: &str) -> Result<u64, PluginError> {
     Ok(u64::from_le_bytes(
         bytes.try_into().expect("checked eight-byte range"),
     ))
+}
+
+struct CountingWriter(usize);
+
+impl std::io::Write for CountingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
 }
 
 fn check_cancelled(cancelled: &AtomicBool) -> Result<(), PluginError> {

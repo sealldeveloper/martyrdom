@@ -1,5 +1,4 @@
 //! Disposable synthetic files only. No real evidence, jobs or API endpoints.
-#![cfg(target_os = "linux")]
 use axum::{
     body::Body,
     http::{Method, Request, StatusCode},

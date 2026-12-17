@@ -124,7 +124,13 @@ fn plist_tree(bytes: &[u8]) -> Result<Value> {
             Event::Data(d) => json!(format!("Binary data · {} bytes", d.len())),
             Event::Date(d) => json!(d.to_xml_format()),
             Event::Uid(u) => json!(format!("UID {}", u.get())),
-            Event::Integer(n) => json!(n),
+            Event::Integer(n) => {
+                if let Some(u) = n.as_unsigned() {
+                    json!(u)
+                } else {
+                    json!(n.as_signed())
+                }
+            }
             Event::Boolean(b) => json!(b),
             Event::Real(n) => json!(n),
             _ => return Err("Unsupported property list value".into()),

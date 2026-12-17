@@ -1,4 +1,4 @@
-use std::{collections::BTreeMap, path::PathBuf};
+use std::{borrow::Cow, collections::BTreeMap, path::PathBuf};
 
 use chrono::{DateTime, Utc};
 use serde::{Deserialize, Serialize};
@@ -154,14 +154,27 @@ pub fn source_path(input: &InputMessage) -> String {
 pub fn metadata_string(metadata: &Map<String, Value>, keys: &[&str]) -> Option<String> {
     keys.iter()
         .find_map(|key| metadata.get(*key).and_then(Value::as_str))
-        .map(|value| bounded_text(value, HARD_MAX_EVALUATED_STRING_BYTES))
+        .map(|value| bounded_text(value, HARD_MAX_EVALUATED_STRING_BYTES).into_owned())
 }
 
-pub fn bounded_text(value: &str, max_bytes: usize) -> String {
+pub fn bounded_text(value: &str, max_bytes: usize) -> Cow<'_, str> {
+    let needs_sanitizing = value.len() > max_bytes
+        || if value.is_ascii() {
+            value
+                .bytes()
+                .any(|b| b.is_ascii_control() && !matches!(b, b'\t' | b'\n' | b'\r'))
+        } else {
+            value
+                .chars()
+                .any(|character| character.is_control() && !matches!(character, '\t' | '\n' | '\r'))
+        };
+    if !needs_sanitizing {
+        return Cow::Borrowed(value);
+    }
     let mut output = String::with_capacity(value.len().min(max_bytes));
     for character in value.chars() {
         let replacement = if character.is_control() && !matches!(character, '\t' | '\n' | '\r') {
-            '�'
+            char::REPLACEMENT_CHARACTER
         } else {
             character
         };
@@ -170,5 +183,5 @@ pub fn bounded_text(value: &str, max_bytes: usize) -> String {
         }
         output.push(replacement);
     }
-    output
+    Cow::Owned(output)
 }

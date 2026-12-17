@@ -43,6 +43,7 @@ impl KeySnapshot {
 pub fn parse_registry_hive(
     input: &InputMessage,
     hive: &str,
+    staged_len: u64,
     config: ParseConfig,
     cancelled: &AtomicBool,
     sink: &mut dyn ArtifactSink,
@@ -58,11 +59,11 @@ pub fn parse_registry_hive(
         return Ok(stats);
     }
 
-    let mut total_bytes = std::fs::metadata(&input.staged_path)?.len();
+    let mut total_bytes = staged_len;
     let mut builder = ParserBuilder::from_path(input.staged_path.clone());
-    for companion in transaction_logs(input).into_iter().take(2) {
+    for (companion, companion_len) in transaction_logs(input).into_iter().take(2) {
         total_bytes = total_bytes
-            .checked_add(std::fs::metadata(companion)?.len())
+            .checked_add(companion_len)
             .ok_or(PluginError::InputTooLarge {
                 actual: u64::MAX,
                 limit: config.max_input_bytes,
@@ -92,30 +93,31 @@ pub fn parse_registry_hive(
             return Err(PluginError::RecordLimit(config.max_records));
         }
         stats.records_seen += 1;
-        let path = clean_key_path(&key);
-        let lower = path.to_ascii_lowercase();
+        let raw_path = key.get_pretty_path();
+        let trimmed = raw_path.trim_start_matches('\\');
+        let lower = trimmed.to_ascii_lowercase();
         match hive {
             "system" => {
                 if is_select_key(&lower) {
-                    let snapshot = snapshot_key(&key, path, lower);
+                    let snapshot = snapshot_key(&key, trimmed.to_owned(), lower);
                     selected_control_set = snapshot
                         .value("Current")
                         .and_then(cell_u64)
                         .and_then(|value| u32::try_from(value).ok());
                 } else if relevant_system_key(&lower) {
-                    system_keys.push(snapshot_key(&key, path, lower));
+                    system_keys.push(snapshot_key(&key, trimmed.to_owned(), lower));
                 }
             }
             "software" if relevant_software_key(&lower) => {
-                let snapshot = snapshot_key(&key, path, lower);
+                let snapshot = snapshot_key(&key, trimmed.to_owned(), lower);
                 parse_software_key(input, &snapshot, config, &mut stats, sink)?;
             }
             "security" if relevant_security_key(&lower) => {
-                let snapshot = snapshot_key(&key, path, lower);
+                let snapshot = snapshot_key(&key, trimmed.to_owned(), lower);
                 parse_security_key(input, &snapshot, config, &mut stats, sink)?;
             }
             "ntuser.dat" if relevant_ntuser_key(&lower) => {
-                let snapshot = snapshot_key(&key, path, lower);
+                let snapshot = snapshot_key(&key, trimmed.to_owned(), lower);
                 parse_ntuser_key(input, &snapshot, config, &mut stats, sink)?;
             }
             "software" | "security" | "ntuser.dat" => {}
@@ -974,7 +976,12 @@ fn parse_firewall_rule(raw: &str, max: usize) -> Map<String, Value> {
         .take(128)
         .enumerate()
     {
-        if index == 0 && component.to_ascii_lowercase().starts_with('v') && !component.contains('=')
+        if index == 0
+            && component
+                .as_bytes()
+                .first()
+                .is_some_and(|b| b.eq_ignore_ascii_case(&b'v'))
+            && !component.contains('=')
         {
             output.insert(
                 "format_version".into(),
@@ -985,31 +992,48 @@ fn parse_firewall_rule(raw: &str, max: usize) -> Map<String, Value> {
         let Some((name, value)) = component.split_once('=') else {
             continue;
         };
-        let lower_name = name.to_ascii_lowercase();
-        let canonical = match lower_name.as_str() {
-            "name" => "name",
-            "desc" => "description",
-            "action" => "action",
-            "active" => "active",
-            "dir" => "direction",
-            "protocol" => "protocol",
-            "lport" => "local_port",
-            "rport" => "remote_port",
-            "laddr" => "local_address",
-            "raddr" => "remote_address",
-            "app" => "application",
-            "svc" => "service",
-            "profile" => "profile",
-            "edge" => "edge_traversal",
-            "iftype" => "interface_type",
-            "security" => "security",
-            "platform" => "platform",
-            other => other,
+        let canonical = if name.eq_ignore_ascii_case("name") {
+            Some("name")
+        } else if name.eq_ignore_ascii_case("desc") {
+            Some("description")
+        } else if name.eq_ignore_ascii_case("action") {
+            Some("action")
+        } else if name.eq_ignore_ascii_case("active") {
+            Some("active")
+        } else if name.eq_ignore_ascii_case("dir") {
+            Some("direction")
+        } else if name.eq_ignore_ascii_case("protocol") {
+            Some("protocol")
+        } else if name.eq_ignore_ascii_case("lport") {
+            Some("local_port")
+        } else if name.eq_ignore_ascii_case("rport") {
+            Some("remote_port")
+        } else if name.eq_ignore_ascii_case("laddr") {
+            Some("local_address")
+        } else if name.eq_ignore_ascii_case("raddr") {
+            Some("remote_address")
+        } else if name.eq_ignore_ascii_case("app") {
+            Some("application")
+        } else if name.eq_ignore_ascii_case("svc") {
+            Some("service")
+        } else if name.eq_ignore_ascii_case("profile") {
+            Some("profile")
+        } else if name.eq_ignore_ascii_case("edge") {
+            Some("edge_traversal")
+        } else if name.eq_ignore_ascii_case("iftype") {
+            Some("interface_type")
+        } else if name.eq_ignore_ascii_case("security") {
+            Some("security")
+        } else if name.eq_ignore_ascii_case("platform") {
+            Some("platform")
+        } else {
+            None
         };
-        fields.insert(
-            truncate(canonical, 128),
-            Value::String(truncate(value, max)),
-        );
+        let field_name = match canonical {
+            Some(static_name) => static_name.to_owned(),
+            None => truncate(&name.to_ascii_lowercase(), 128),
+        };
+        fields.insert(field_name, Value::String(truncate(value, max)));
     }
     if !fields.is_empty() {
         output.insert("fields".into(), Value::Object(fields));
@@ -1107,11 +1131,11 @@ fn cell_length(value: &CellValue) -> u64 {
     }
 }
 
-fn clean_key_path(key: &CellKeyNode) -> String {
-    key.get_pretty_path().trim_start_matches('\\').to_owned()
-}
 fn path_ends(path: &str, suffix: &str) -> bool {
-    path == suffix || path.ends_with(&format!(r"\{suffix}"))
+    path == suffix
+        || (path.len() > suffix.len()
+            && path.as_bytes()[path.len() - suffix.len() - 1] == b'\\'
+            && path.ends_with(suffix))
 }
 fn truncate(value: &str, max: usize) -> String {
     if value.len() <= max {
@@ -1124,18 +1148,20 @@ fn truncate(value: &str, max: usize) -> String {
     value[..end].to_owned()
 }
 
-fn transaction_logs(input: &InputMessage) -> Vec<&std::path::PathBuf> {
+fn transaction_logs(input: &InputMessage) -> Vec<(&std::path::PathBuf, u64)> {
     input
         .companions
         .iter()
-        .filter(|path| {
-            path.file_name()
-                .and_then(|name| name.to_str())
-                .is_some_and(|name| {
-                    let name = name.to_ascii_lowercase();
-                    (name.ends_with(".log1") || name.ends_with(".log2"))
-                        && std::fs::metadata(path).is_ok_and(|metadata| metadata.len() > 0)
-                })
+        .filter_map(|path| {
+            let name = path.file_name()?.to_str()?;
+            if name.len() < 5
+                || !(name[name.len() - 5..].eq_ignore_ascii_case(".log1")
+                    || name[name.len() - 5..].eq_ignore_ascii_case(".log2"))
+            {
+                return None;
+            }
+            let len = std::fs::metadata(path).ok()?.len();
+            (len > 0).then_some((path, len))
         })
         .collect()
 }
@@ -1162,6 +1188,13 @@ fn control_set_relative(path: &str) -> Option<&str> {
     path.get(after..)
 }
 
+const DEFENDER_SERVICE_SUFFIXES: &[&str] = &[
+    r"\services\windefend",
+    r"\services\wdnissvc",
+    r"\services\securityhealthservice",
+    r"\services\sense",
+];
+
 fn relevant_system_key(path: &str) -> bool {
     control_set_number(path).is_some()
         && (path.contains(r"\services\sharedaccess\parameters\firewallpolicy")
@@ -1170,9 +1203,9 @@ fn relevant_system_key(path: &str) -> bool {
             || path.ends_with(r"\control\filesystem")
             || path.contains(r"\control\fve")
             || path.contains(r"\control\bitlocker")
-            || ["windefend", "wdnissvc", "securityhealthservice", "sense"]
+            || DEFENDER_SERVICE_SUFFIXES
                 .iter()
-                .any(|service| path.ends_with(&format!(r"\services\{service}"))))
+                .any(|suffix| path.ends_with(suffix)))
 }
 
 fn relevant_software_key(path: &str) -> bool {
@@ -1203,16 +1236,13 @@ fn is_defender_key(path: &str) -> bool {
         || contains_registry_path(path, r"policies\microsoft\windows defender")
 }
 fn is_defender_disable_setting(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "disableantispyware"
-            | "disableantivirus"
-            | "disablerealtimemonitoring"
-            | "disablebehaviormonitoring"
-            | "disableonaccessprotection"
-            | "disableioavprotection"
-            | "disablescriptscanning"
-    )
+    name.eq_ignore_ascii_case("disableantispyware")
+        || name.eq_ignore_ascii_case("disableantivirus")
+        || name.eq_ignore_ascii_case("disablerealtimemonitoring")
+        || name.eq_ignore_ascii_case("disablebehaviormonitoring")
+        || name.eq_ignore_ascii_case("disableonaccessprotection")
+        || name.eq_ignore_ascii_case("disableioavprotection")
+        || name.eq_ignore_ascii_case("disablescriptscanning")
 }
 fn defender_exclusion_group(path: &str) -> Option<&'static str> {
     if path.ends_with(r"\exclusions\paths") {
@@ -1251,9 +1281,9 @@ fn is_fve_key(path: &str) -> bool {
         || contains_registry_path(path, r"microsoft\windows\currentversion\bitlocker")
 }
 fn is_defender_service(relative: &str) -> bool {
-    ["windefend", "wdnissvc", "securityhealthservice", "sense"]
+    DEFENDER_SERVICE_SUFFIXES
         .iter()
-        .any(|service| relative.ends_with(&format!(r"\services\{service}")))
+        .any(|suffix| relative.ends_with(suffix))
 }
 
 fn security_center_provider(path: &str, lower: &str) -> Option<(String, String)> {
@@ -1261,24 +1291,41 @@ fn security_center_provider(path: &str, lower: &str) -> Option<(String, String)>
     let pos = lower.find(marker)? + marker.len();
     let rest_lower = &lower[pos..];
     let rest = &path[pos..];
-    let lower_parts = rest_lower.split('\\').collect::<Vec<_>>();
-    let parts = rest.split('\\').collect::<Vec<_>>();
-    if lower_parts.len() != 2 || parts.len() != 2 {
+    let (lower_provider, lower_id) = rest_lower.split_once('\\')?;
+    if lower_id.contains('\\') {
         return None;
     }
-    let provider = match lower_parts[0] {
+    let (_, raw_id) = rest.split_once('\\')?;
+    if raw_id.contains('\\') {
+        return None;
+    }
+    let provider = match lower_provider {
         "antivirus" => "antivirus",
         "antispyware" => "antispyware",
         "firewall" => "firewall",
         _ => return None,
     };
-    Some((provider.into(), parts[1].into()))
+    Some((provider.into(), raw_id.into()))
 }
 
 fn contains_registry_path(path: &str, needle: &str) -> bool {
-    path == needle
-        || path.starts_with(&format!("{needle}\\"))
-        || path.contains(&format!("\\{needle}"))
+    let bytes = path.as_bytes();
+    let nlen = needle.len();
+    if path == needle {
+        return true;
+    }
+    if path.starts_with(needle) && bytes.get(nlen) == Some(&b'\\') {
+        return true;
+    }
+    let mut start = 0;
+    while let Some(pos) = path[start..].find(needle) {
+        let abs = start + pos;
+        if abs > 0 && bytes[abs - 1] == b'\\' {
+            return true;
+        }
+        start = abs + 1;
+    }
+    false
 }
 
 fn lsa_secret_id(path: &str, lower: &str) -> Option<String> {

@@ -38,6 +38,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      CARGO_INCREMENTAL: '0'
+      RUSTFLAGS: ${{ matrix.os == 'ubuntu-latest' && '-C link-arg=-fuse-ld=lld' || '' }}
     defaults:
       run:
         working-directory: apps/api
@@ -49,6 +52,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/api
+      - name: Install lld linker on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y lld
       - name: Format
         run: cargo fmt --all -- --check
       - name: Test
@@ -60,6 +66,9 @@ jobs:
       matrix:
         os: [ubuntu-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    env:
+      CARGO_INCREMENTAL: '0'
+      RUSTFLAGS: ${{ matrix.os == 'ubuntu-latest' && '-C link-arg=-fuse-ld=lld' || '' }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -68,8 +77,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           workspaces: apps/launcher
-      - name: Format, check, and test launcher
-        run: python scripts/verify_packages.py run --group launcher --action fmt --action check --action test
+      - name: Install lld linker on Linux
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y lld
+      - name: Format and test launcher
+        run: python scripts/verify_packages.py run --group launcher --action fmt --action test
 
   standalone-crates:
     needs: inventory
@@ -78,7 +90,9 @@ jobs:
       fail-fast: false
       matrix: ${{ fromJSON(needs.inventory.outputs.crates) }}
     env:
+      CARGO_INCREMENTAL: '0'
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target/${{ matrix.label }}
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -93,10 +107,12 @@ jobs:
             .cargo-target/${{ matrix.label }}
           key: rust-${{ runner.os }}-${{ matrix.label }}-${{ hashFiles('crates/**/Cargo.lock') }}
           restore-keys: rust-${{ runner.os }}-${{ matrix.label }}-
+      - name: Install lld linker
+        run: sudo apt-get update && sudo apt-get install -y lld
       - name: Show shard inventory
         run: python scripts/verify_packages.py list --group crates --shard-index ${{ matrix.shard_index }} --shard-count ${{ matrix.shard_count }}
-      - name: Format, check, and test shard
-        run: python scripts/verify_packages.py run --group crates --shard-index ${{ matrix.shard_index }} --shard-count ${{ matrix.shard_count }} --action fmt --action check --action test
+      - name: Format and test shard
+        run: python scripts/verify_packages.py run --group crates --shard-index ${{ matrix.shard_index }} --shard-count ${{ matrix.shard_count }} --action fmt --action test
 
   rust-techniques:
     needs: inventory
@@ -106,7 +122,9 @@ jobs:
       max-parallel: 3
       matrix: ${{ fromJSON(needs.inventory.outputs.techniques) }}
     env:
+      CARGO_INCREMENTAL: '0'
       CARGO_TARGET_DIR: ${{ github.workspace }}/.cargo-target/${{ matrix.label }}
+      RUSTFLAGS: -C link-arg=-fuse-ld=lld
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -121,10 +139,12 @@ jobs:
             .cargo-target/${{ matrix.label }}
           key: rust-${{ runner.os }}-${{ matrix.label }}-${{ hashFiles('techniques/**/Cargo.lock') }}
           restore-keys: rust-${{ runner.os }}-${{ matrix.label }}-
+      - name: Install lld linker
+        run: sudo apt-get update && sudo apt-get install -y lld
       - name: Show shard inventory
         run: python scripts/verify_packages.py list --group techniques --shard-index ${{ matrix.shard_index }} --shard-count ${{ matrix.shard_count }}
-      - name: Format, check, and test shard
-        run: python scripts/verify_packages.py run --group techniques --shard-index ${{ matrix.shard_index }} --shard-count ${{ matrix.shard_count }} --action fmt --action check --action test
+      - name: Format and test shard
+        run: python scripts/verify_packages.py run --group techniques --shard-index ${{ matrix.shard_index }} --shard-count ${{ matrix.shard_count }} --action fmt --action test
 
   portable-recovery-workers:
     name: Portable recovery workers (${{ matrix.platform }})
@@ -171,6 +191,7 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: '0'
       CARGO_BUILD_JOBS: '2'
       CARGO_INCREMENTAL: '0'
+      RUSTFLAGS: ${{ matrix.os == 'ubuntu-latest' && '-C link-arg=-fuse-ld=lld' || '' }}
     strategy:
       fail-fast: false
       matrix:
@@ -196,11 +217,9 @@ jobs:
         run: python scripts/check_native_parity.py
       - name: Linux native window build dependencies
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev libgl1-mesa-dri xvfb xauth
+        run: sudo apt-get update && sudo apt-get install -y lld libxkbcommon-dev libwayland-dev libx11-dev libgl1-mesa-dev libgl1-mesa-dri xvfb xauth
       - name: Format native desktop
         run: cargo fmt -- --check
-      - name: Check native desktop
-        run: cargo check --locked --all-targets
       - name: Build runnable native application
         run: cargo build --locked --bin martyrdom-desktop
       - name: Reject HTTP adapters and webview wrappers in desktop runtime

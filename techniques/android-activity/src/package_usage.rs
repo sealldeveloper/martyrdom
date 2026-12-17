@@ -5,7 +5,11 @@ use crate::{
     PluginError, provenance,
 };
 use serde_json::{Map, Value, json};
-use std::{fs, sync::atomic::AtomicBool};
+use std::{
+    fs,
+    io::{BufRead, BufReader},
+    sync::atomic::AtomicBool,
+};
 
 pub fn parse_package_usage(
     input: &InputMessage,
@@ -21,10 +25,12 @@ pub fn parse_package_usage(
             limit,
         });
     }
-    let bytes = fs::read(&input.staged_path)?;
-    let text = String::from_utf8_lossy(&bytes);
-    let mut lines = text.lines();
-    let header = lines.next().unwrap_or_default().trim();
+    let file = fs::File::open(&input.staged_path)?;
+    let mut reader = BufReader::with_capacity(64 * 1024, file);
+    let mut line_buf = Vec::with_capacity(256);
+    let header_bytes = reader.read_until(b'\n', &mut line_buf)?;
+    let header_lossy = String::from_utf8_lossy(&line_buf[..header_bytes]);
+    let header = header_lossy.trim();
     if header != "PACKAGE_USAGE__VERSION_1" {
         return Err(PluginError::UnsupportedInput(format!(
             "unsupported package usage header {header:?}"
@@ -32,16 +38,26 @@ pub fn parse_package_usage(
     }
     let mut stats = ParseStats::default();
     let mut malformed = 0u64;
-    for (offset, line) in lines.enumerate() {
+    let mut offset = 0usize;
+    loop {
+        line_buf.clear();
+        let read = reader.read_until(b'\n', &mut line_buf)?;
+        if read == 0 {
+            break;
+        }
         check_cancelled(cancelled)?;
+        let line_lossy = String::from_utf8_lossy(&line_buf);
+        let line = line_lossy.trim_end_matches(&['\r', '\n'][..]);
         let fields = line.split_whitespace().collect::<Vec<_>>();
         if fields.len() < 2 {
             malformed += 1;
+            offset += 1;
             continue;
         }
         let package = fields[0];
         if package.len() > 1024 {
             malformed += 1;
+            offset += 1;
             continue;
         }
         let mut timestamps = Vec::new();
@@ -64,6 +80,7 @@ pub fn parse_package_usage(
             }
         }
         if timestamps.is_empty() {
+            offset += 1;
             continue;
         }
         let mut a = Map::new();
@@ -99,6 +116,7 @@ pub fn parse_package_usage(
             &mut stats,
             sink,
         )?;
+        offset += 1;
     }
     if malformed > 0 {
         emit_warning(

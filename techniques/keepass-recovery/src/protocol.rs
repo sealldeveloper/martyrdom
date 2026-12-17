@@ -16,9 +16,10 @@ use std::{
     },
     thread,
 };
-use zeroize::Zeroizing;
+use zeroize::{Zeroize, Zeroizing};
 
 const MAX_INPUTS: usize = 10_000;
+const RETAINED_ENCODE_CAPACITY: usize = 64 * 1024;
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase", deny_unknown_fields)]
 enum Command {
@@ -57,7 +58,7 @@ pub fn run_protocol<R: Read + Send + 'static, W: Write>(
     thread::Builder::new()
         .name("keepass-protocol-reader".into())
         .spawn(move || read_commands(BufReader::new(reader), sender, reader_cancelled))?;
-    let mut output = Output { writer, written: 0 };
+    let mut output = Output::new(writer);
     let mut config = None;
     let mut ids = HashSet::new();
     let mut started = false;
@@ -76,7 +77,7 @@ pub fn run_protocol<R: Read + Send + 'static, W: Write>(
                 }
                 started = true;
                 config = Some(requested);
-                output.frame(&Ready {
+                output.control_frame(&Ready {
                     frame_type: "ready",
                     plugin_version: PLUGIN_VERSION,
                 })?;
@@ -106,7 +107,7 @@ pub fn run_protocol<R: Read + Send + 'static, W: Write>(
                     output: &mut output,
                 };
                 match recover_input(&input, active, &cancelled, &mut sink) {
-                    Ok(stats) => output.frame(&Complete {
+                    Ok(stats) => output.control_frame(&Complete {
                         frame_type: "complete",
                         input_id: &input_id,
                         stats: &stats,
@@ -193,26 +194,55 @@ fn valid_id(value: &str) -> bool {
 
 struct Output<W> {
     writer: W,
+    encoded: Zeroizing<Vec<u8>>,
     written: u64,
 }
 impl<W: Write> Output<W> {
-    fn frame<T: Serialize>(&mut self, value: &T) -> Result<(), PluginError> {
-        let mut encoded = Zeroizing::new(serde_json::to_vec(value)?);
-        encoded.push(b'\n');
-        let next = self
-            .written
-            .checked_add(encoded.len() as u64)
-            .ok_or(PluginError::OutputLimit)?;
-        if next > MAX_OUTPUT_BYTES || encoded.len() > MAX_FRAME_BYTES {
-            return Err(PluginError::OutputLimit);
+    fn new(writer: W) -> Self {
+        Self {
+            writer,
+            encoded: Zeroizing::new(Vec::with_capacity(4096)),
+            written: 0,
         }
-        self.writer.write_all(&encoded)?;
-        self.writer.flush()?;
+    }
+    fn write_frame<T: Serialize>(&mut self, value: &T, flush: bool) -> Result<(), PluginError> {
+        self.encoded.zeroize();
+        if let Err(error) = serde_json::to_writer(&mut *self.encoded, value) {
+            self.reset_buffer();
+            return Err(error.into());
+        }
+        self.encoded.push(b'\n');
+        let len = self.encoded.len();
+        let next = match self.written.checked_add(len as u64) {
+            Some(next) if next <= MAX_OUTPUT_BYTES && len <= MAX_FRAME_BYTES => next,
+            _ => {
+                self.reset_buffer();
+                return Err(PluginError::OutputLimit);
+            }
+        };
+        let write_result = self.writer.write_all(&self.encoded);
+        self.reset_buffer();
+        write_result?;
+        if flush {
+            self.writer.flush()?;
+        }
         self.written = next;
         Ok(())
     }
+    fn control_frame<T: Serialize>(&mut self, value: &T) -> Result<(), PluginError> {
+        self.write_frame(value, true)
+    }
+    fn data_frame<T: Serialize>(&mut self, value: &T) -> Result<(), PluginError> {
+        self.write_frame(value, false)
+    }
+    fn reset_buffer(&mut self) {
+        self.encoded.zeroize();
+        if self.encoded.capacity() > RETAINED_ENCODE_CAPACITY {
+            self.encoded.shrink_to(RETAINED_ENCODE_CAPACITY);
+        }
+    }
     fn fail(&mut self, input_id: Option<&str>, error: PluginError) -> Result<(), PluginError> {
-        let _ = self.frame(&ErrorFrame {
+        let _ = self.control_frame(&ErrorFrame {
             frame_type: "error",
             input_id,
             code: error.code(),
@@ -227,7 +257,7 @@ struct ProtocolSink<'a, W> {
 }
 impl<W: Write> ArtifactSink for ProtocolSink<'_, W> {
     fn artifact(&mut self, input_id: &str, artifact: Artifact) -> Result<(), PluginError> {
-        self.output.frame(&ArtifactFrame {
+        self.output.data_frame(&ArtifactFrame {
             frame_type: "artifact",
             input_id,
             artifact: &artifact,

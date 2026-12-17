@@ -3,11 +3,11 @@ use std::{
     sync::{Arc, atomic::AtomicBool},
 };
 
-use chrono::{DateTime, FixedOffset, NaiveDateTime, TimeZone, Utc};
+use chrono::{DateTime, FixedOffset, NaiveDate, NaiveDateTime, NaiveTime, TimeZone, Utc};
 use serde_json::{Map, Value, json};
 
 use crate::{
-    model::{InputMessage, ParseConfig, ParseStats, PluginError},
+    model::{InputMessage, ParseConfig, ParseStats, PluginError, source_name},
     parser::{
         BoundedLineReader, Emitter, LineRecord, artifact_for_file, artifact_for_line,
         base_attributes, capped, line_provenance,
@@ -45,26 +45,27 @@ pub fn parse(
     stats: &mut ParseStats,
 ) -> Result<(), PluginError> {
     let mut reader = BoundedLineReader::open(input, config, cancelled)?;
+    let source = source_name(input);
     let mut failures: BTreeMap<String, Vec<(u64, Option<String>)>> = BTreeMap::new();
     let mut history = crate::packages::History::default();
     while let Some(line) = reader.next_line()? {
         emitter.seen_record(stats)?;
         if matches!(kind, "apt" | "dpkg" | "pacman" | "dnf" | "apk") {
-            history.parse(input, kind, &line, config, emitter, stats)?;
+            history.parse(input, &source, kind, &line, config, emitter, stats)?;
             continue;
         }
         if line.text.trim().is_empty() {
             continue;
         }
         match kind {
-            "audit" => parse_audit(input, &line, emitter, stats)?,
-            "auth" => parse_auth(input, &line, config, &mut failures, emitter, stats)?,
-            _ => parse_system(input, &line, config, emitter, stats)?,
+            "audit" => parse_audit(input, &source, &line, emitter, stats)?,
+            "auth" => parse_auth(input, &source, &line, config, &mut failures, emitter, stats)?,
+            _ => parse_system(input, &source, &line, config, emitter, stats)?,
         }
     }
-    stats.bytes_read = std::fs::metadata(&input.staged_path)?.len();
+    stats.bytes_read = reader.input_bytes();
     if kind == "auth" {
-        emit_failure_findings(input, failures, config, emitter, stats)?;
+        emit_failure_findings(input, &source, failures, config, emitter, stats)?;
     }
     if reader.decoded_bytes() == 0 && stats.bytes_read > 0 {
         emitter.warning(
@@ -79,20 +80,21 @@ pub fn parse(
 
 fn parse_auth(
     input: &InputMessage,
-    line: &LineRecord,
+    source: &str,
+    line: &LineRecord<'_>,
     c: ParseConfig,
     failures: &mut BTreeMap<String, Vec<(u64, Option<String>)>>,
     emitter: &mut Emitter<'_>,
     stats: &mut ParseStats,
 ) -> Result<(), PluginError> {
-    let Some(e) = parse_envelope(&line.text, c) else {
-        return parse_unframed_system(input, line, "auth-log", emitter, stats);
+    let Some(e) = parse_envelope(line.text, c) else {
+        return parse_unframed_system(input, source, line, "auth-log", emitter, stats);
     };
     let details = classify_auth(&e.message);
     if details.event.is_empty() {
-        return emit_system(input, line, "auth-log", e, emitter, stats);
+        return emit_system(input, source, line, "auth-log", e, emitter, stats);
     }
-    let mut a = envelope_attrs("os.authentication_event", input, &e, line);
+    let mut a = envelope_attrs("os.authentication_event", source, &e, line);
     a.insert("event".into(), json!(details.event));
     a.insert("outcome".into(), json!(details.outcome));
     optional(&mut a, "username", details.username.clone());
@@ -117,6 +119,7 @@ fn parse_auth(
         input,
         artifact_for_line(
             input,
+            source,
             "os.authentication_event",
             "linux authentication log",
             line,
@@ -153,8 +156,8 @@ fn classify_auth(message: &str) -> AuthDetails {
     if message.contains("authentication failure") {
         d.event = "authentication".into();
         d.outcome = "failure".into();
-        d.username = kv(message, "user");
-        d.source_address = kv(message, "rhost").filter(|v| !v.is_empty());
+        d.username = kv(message, "user=");
+        d.source_address = kv(message, "rhost=").filter(|v| !v.is_empty());
         return d;
     }
     if let Some(tail) = message.split("session opened for user ").nth(1) {
@@ -194,12 +197,35 @@ fn classify_auth(message: &str) -> AuthDetails {
             .map(str::to_owned);
         return d;
     }
-    let low = message.to_ascii_lowercase();
-    if low.contains("failed su") || low.contains("authentication failed") {
+    if contains_ascii_ignore_case(message, "failed su")
+        || contains_ascii_ignore_case(message, "authentication failed")
+    {
         d.event = "authentication".into();
         d.outcome = "failure".into();
     }
     d
+}
+fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    if h.len() < n.len() {
+        return false;
+    }
+    let first = n[0];
+    let first_upper = first.to_ascii_uppercase();
+    let mut i = 0;
+    let limit = h.len() - n.len();
+    while i <= limit {
+        let b = h[i];
+        if (b == first || b == first_upper) && h[i..i + n.len()].eq_ignore_ascii_case(n) {
+            return true;
+        }
+        i += 1;
+    }
+    false
 }
 fn parse_user_from(tail: &str, d: &mut AuthDetails) {
     let tail = tail.strip_prefix("invalid user ").unwrap_or(tail);
@@ -221,9 +247,8 @@ fn token(s: &str) -> String {
         .trim_matches(['\'', '"'])
         .to_owned()
 }
-fn kv(s: &str, key: &str) -> Option<String> {
-    let needle = format!("{key}=");
-    let rest = s.split(&needle).nth(1)?;
+fn kv(s: &str, needle: &str) -> Option<String> {
+    let rest = s.split(needle).nth(1)?;
     Some(token(rest))
 }
 fn field_after(s: &str, key: &str) -> Option<String> {
@@ -235,26 +260,28 @@ fn field_after(s: &str, key: &str) -> Option<String> {
 
 fn parse_system(
     input: &InputMessage,
-    line: &LineRecord,
+    source: &str,
+    line: &LineRecord<'_>,
     c: ParseConfig,
     emitter: &mut Emitter<'_>,
     stats: &mut ParseStats,
 ) -> Result<(), PluginError> {
-    if let Some(e) = parse_envelope(&line.text, c) {
-        emit_system(input, line, "syslog", e, emitter, stats)
+    if let Some(e) = parse_envelope(line.text, c) {
+        emit_system(input, source, line, "syslog", e, emitter, stats)
     } else {
-        parse_unframed_system(input, line, "system-log", emitter, stats)
+        parse_unframed_system(input, source, line, "system-log", emitter, stats)
     }
 }
 fn parse_unframed_system(
     input: &InputMessage,
-    line: &LineRecord,
+    source: &str,
+    line: &LineRecord<'_>,
     format: &str,
     emitter: &mut Emitter<'_>,
     stats: &mut ParseStats,
 ) -> Result<(), PluginError> {
-    let mut a = base_attributes("os.system_log_event", input);
-    a.insert("message".into(), json!(capped(&line.text, 256 * 1024)));
+    let mut a = base_attributes("os.system_log_event", source);
+    a.insert("message".into(), json!(capped(line.text, 256 * 1024)));
     a.insert("timestamp_status".into(), json!("unparsed"));
     a.insert(
         "field_provenance".into(),
@@ -264,6 +291,7 @@ fn parse_unframed_system(
         input,
         artifact_for_line(
             input,
+            source,
             "os.system_log_event",
             format,
             line,
@@ -276,17 +304,19 @@ fn parse_unframed_system(
 }
 fn emit_system(
     input: &InputMessage,
-    line: &LineRecord,
+    source: &str,
+    line: &LineRecord<'_>,
     format: &str,
     e: Envelope,
     emitter: &mut Emitter<'_>,
     stats: &mut ParseStats,
 ) -> Result<(), PluginError> {
-    let a = envelope_attrs("os.system_log_event", input, &e, line);
+    let a = envelope_attrs("os.system_log_event", source, &e, line);
     emitter.artifact(
         input,
         artifact_for_line(
             input,
+            source,
             "os.system_log_event",
             format,
             line,
@@ -299,11 +329,11 @@ fn emit_system(
 }
 fn envelope_attrs(
     t: &str,
-    input: &InputMessage,
+    source: &str,
     e: &Envelope,
-    line: &LineRecord,
+    line: &LineRecord<'_>,
 ) -> Map<String, Value> {
-    let mut a = base_attributes(t, input);
+    let mut a = base_attributes(t, source);
     a.insert("message".into(), json!(capped(&e.message, 256 * 1024)));
     a.insert("timestamp_raw".into(), json!(e.raw_timestamp));
     a.insert("timestamp_basis".into(), json!(e.timezone_basis));
@@ -320,21 +350,20 @@ fn envelope_attrs(
 fn parse_envelope(line: &str, c: ParseConfig) -> Option<Envelope> {
     let mut words = line.splitn(2, ' ');
     let first = words.next()?;
-    if DateTime::parse_from_rfc3339(first).is_ok() {
+    if let Ok(parsed) = DateTime::parse_from_rfc3339(first) {
         let rest = words.next()?;
-        let timestamp = DateTime::parse_from_rfc3339(first).ok().map(|v| {
-            v.with_timezone(&Utc)
-                .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
-        });
+        let timestamp = Some(
+            parsed
+                .with_timezone(&Utc)
+                .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+        );
         return split_envelope(first, timestamp, "explicit-offset", rest);
     }
     if line.len() >= 16 && line.is_ascii() {
         let raw = &line[..15];
-        if NaiveDateTime::parse_from_str(&format!("2000 {raw}"), "%Y %b %e %H:%M:%S").is_ok() {
+        if let Some((month, day, time)) = parse_bsd_syslog_parts(raw) {
             let timestamp = match (c.syslog_year, c.timezone_offset_minutes) {
-                (Some(y), Some(o)) => {
-                    normalize_naive(&format!("{y} {raw}"), "%Y %b %e %H:%M:%S", o)
-                }
+                (Some(y), Some(o)) => normalize_bsd_parts(y, month, day, time, o),
                 _ => None,
             };
             let basis = if timestamp.is_some() {
@@ -346,6 +375,60 @@ fn parse_envelope(line: &str, c: ParseConfig) -> Option<Envelope> {
         }
     }
     None
+}
+fn parse_bsd_syslog_parts(raw: &str) -> Option<(u32, u32, NaiveTime)> {
+    let b = raw.as_bytes();
+    if b.len() != 15 || b[3] != b' ' || b[6] != b' ' || b[9] != b':' || b[12] != b':' {
+        return None;
+    }
+    let month = match [
+        b[0].to_ascii_lowercase(),
+        b[1].to_ascii_lowercase(),
+        b[2].to_ascii_lowercase(),
+    ] {
+        [b'j', b'a', b'n'] => 1,
+        [b'f', b'e', b'b'] => 2,
+        [b'm', b'a', b'r'] => 3,
+        [b'a', b'p', b'r'] => 4,
+        [b'm', b'a', b'y'] => 5,
+        [b'j', b'u', b'n'] => 6,
+        [b'j', b'u', b'l'] => 7,
+        [b'a', b'u', b'g'] => 8,
+        [b's', b'e', b'p'] => 9,
+        [b'o', b'c', b't'] => 10,
+        [b'n', b'o', b'v'] => 11,
+        [b'd', b'e', b'c'] => 12,
+        _ => return None,
+    };
+    let day = if b[4] == b' ' {
+        digit(b[5])?
+    } else {
+        digit(b[4])? * 10 + digit(b[5])?
+    };
+    let hour = digit(b[7])? * 10 + digit(b[8])?;
+    let minute = digit(b[10])? * 10 + digit(b[11])?;
+    let second = digit(b[13])? * 10 + digit(b[14])?;
+    NaiveDate::from_ymd_opt(2000, month, day)?;
+    let time = NaiveTime::from_hms_opt(hour, minute, second)?;
+    Some((month, day, time))
+}
+fn digit(b: u8) -> Option<u32> {
+    b.is_ascii_digit().then(|| (b - b'0') as u32)
+}
+fn normalize_bsd_parts(
+    year: i32,
+    month: u32,
+    day: u32,
+    time: NaiveTime,
+    offset_minutes: i32,
+) -> Option<String> {
+    let date = NaiveDate::from_ymd_opt(year, month, day)?;
+    let n = NaiveDateTime::new(date, time);
+    let z = FixedOffset::east_opt(offset_minutes * 60)?;
+    z.from_local_datetime(&n).single().map(|v| {
+        v.with_timezone(&Utc)
+            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
+    })
 }
 fn split_envelope(
     raw: &str,
@@ -376,14 +459,15 @@ fn split_envelope(
 
 fn parse_audit(
     input: &InputMessage,
-    line: &LineRecord,
+    source: &str,
+    line: &LineRecord<'_>,
     emitter: &mut Emitter<'_>,
     stats: &mut ParseStats,
 ) -> Result<(), PluginError> {
-    let fields = parse_key_values(&line.text);
-    let raw = audit_epoch(&line.text);
+    let fields = parse_key_values(line.text);
+    let raw = audit_epoch(line.text);
     let timestamp = raw.as_deref().and_then(unix_fraction);
-    let mut a = base_attributes("os.audit_event", input);
+    let mut a = base_attributes("os.audit_event", source);
     if let Some(t) = fields.get("type") {
         a.insert("record_type".into(), json!(t));
     }
@@ -399,6 +483,7 @@ fn parse_audit(
         input,
         artifact_for_line(
             input,
+            source,
             "os.audit_event",
             "Linux audit log",
             line,
@@ -474,6 +559,7 @@ fn audit_epoch(line: &str) -> Option<String> {
 
 fn emit_failure_findings(
     input: &InputMessage,
+    source_path: &str,
     failures: BTreeMap<String, Vec<(u64, Option<String>)>>,
     c: ParseConfig,
     emitter: &mut Emitter<'_>,
@@ -483,7 +569,7 @@ fn emit_failure_findings(
         if (events.len() as u64) < c.repeated_failure_threshold {
             continue;
         }
-        let mut a = base_attributes("analysis.repeated_authentication_failures", input);
+        let mut a = base_attributes("analysis.repeated_authentication_failures", source_path);
         a.insert(
             "finding_kind".into(),
             json!("repeated-authentication-failures"),
@@ -515,6 +601,7 @@ fn emit_failure_findings(
             input,
             artifact_for_file(
                 input,
+                source_path,
                 "analysis.repeated_authentication_failures",
                 "linux authentication correlation",
                 format!("failed-auth-source:{source}"),
@@ -528,26 +615,24 @@ fn emit_failure_findings(
     Ok(())
 }
 
-fn normalize_naive(raw: &str, fmt: &str, offset_minutes: i32) -> Option<String> {
-    let n = NaiveDateTime::parse_from_str(raw, fmt).ok()?;
-    let z = FixedOffset::east_opt(offset_minutes * 60)?;
-    z.from_local_datetime(&n).single().map(|v| {
-        v.with_timezone(&Utc)
-            .to_rfc3339_opts(chrono::SecondsFormat::Secs, true)
-    })
-}
 fn unix_fraction(raw: &str) -> Option<String> {
     let (sec, frac) = raw.split_once('.').unwrap_or((raw, ""));
     let sec = sec.parse::<i64>().ok()?;
-    let mut digits = frac
-        .bytes()
-        .filter(|b| b.is_ascii_digit())
-        .take(9)
-        .collect::<Vec<_>>();
-    while digits.len() < 9 {
-        digits.push(b'0')
+    let mut nanos = 0u32;
+    let mut count = 0u32;
+    for b in frac.bytes() {
+        if b.is_ascii_digit() {
+            nanos = nanos * 10 + (b - b'0') as u32;
+            count += 1;
+            if count == 9 {
+                break;
+            }
+        }
     }
-    let nanos = String::from_utf8(digits).ok()?.parse().ok()?;
+    while count < 9 {
+        nanos *= 10;
+        count += 1;
+    }
     DateTime::<Utc>::from_timestamp(sec, nanos)
         .map(|v| v.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
 }

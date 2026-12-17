@@ -40,28 +40,30 @@ use crate::{
     events::DynEventBus,
     image::{TskCatalogTextKind, decode_tsk_catalog_text, inspect_tsk_catalog},
     image_content::{
-        DeletedFileCandidate, ImageCompanion, ImageNamedStream, TskImageContentReader,
-        UnallocatedRange,
+        DeletedFileCandidate, EfsImageGroup, ImageCompanion, ImageNamedStream,
+        TskImageContentReader, UnallocatedRange,
     },
     models::{
         ArtifactBatch, ArtifactRecord, DataSourceRecord, DerivedFileBatch, DerivedImportRecord,
         DerivedRelationshipRecord, EphemeralSecret, FileBatch, FileRecord, JobRecord,
         ModuleRunRecord,
     },
-    plugins::{PreparedFileMatch, TechniqueDefinition, TechniqueMode},
+    plugins::{PreparedCatalogMatcher, PreparedFileMatch, TechniqueDefinition, TechniqueMode},
 };
 
 const MAX_PROTOCOL_FRAME_BYTES: u64 = 4 * 1024 * 1024;
 // Cumulative disk/output budget, not an in-memory buffering allowance. Current
 // manifests declare up to 1 GiB; frames and queued batches remain independently bounded.
 const MAX_PROTOCOL_OUTPUT_BYTES: u64 = 1024 * 1024 * 1024;
-const PROTOCOL_QUEUE_FRAMES: usize = 2;
+const PROTOCOL_QUEUE_FRAMES: usize = 256;
 const MAX_ARTIFACT_BATCH_BYTES: usize = 8 * 1024 * 1024;
 const LIVE_ARTIFACT_BATCH_AGE: Duration = Duration::from_millis(500);
 const MAX_STDERR_BYTES: u64 = 256 * 1024;
 const ANALYSIS_CANCELLED: &str = "analysis cancelled by examiner";
 const FILE_TYPE_PREFIX_BYTES: u64 = 1024 * 1024;
 const FILE_TYPE_BATCH_INPUTS: usize = 256;
+const STREAMING_TECHNIQUE_BATCH_INPUTS: usize = 4_096;
+const MAX_STAGING_PARENT_CACHE_HANDLES: usize = 64;
 const EARLY_TECHNIQUE_INPUTS: usize = 1024;
 const STAGING_PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 mod capacity;
@@ -369,21 +371,49 @@ fn partition_candidates_by_size(
     (batches, oversized)
 }
 
+fn execution_batch_input_cap(id: &str) -> usize {
+    match id {
+        "org.martyrdom.hash.lookup"
+        | "org.martyrdom.yara.analyzer"
+        | "org.martyrdom.keyword.search"
+        | "org.martyrdom.interesting.files"
+        | "org.martyrdom.extension.mismatch" => STREAMING_TECHNIQUE_BATCH_INPUTS,
+        _ => FILE_TYPE_BATCH_INPUTS,
+    }
+}
+
 // A soft scheduling quantum never becomes an input-size rejection. A valid
 // larger singleton is dispatched alone; only the existing hard limit omits an
 // individually unstageable input. Even an all-oversized queue is examined in
 // bounded chunks so cancellation and other techniques retain scheduling turns.
+#[cfg(test)]
 fn take_execution_batch(
     pending: &mut VecDeque<TechniqueCandidate>,
     maximum_inputs: usize,
     hard_bytes: u64,
     prefix_bytes: Option<u64>,
 ) -> (Vec<TechniqueCandidate>, Vec<TechniqueCandidate>) {
+    take_execution_batch_with_cap(
+        pending,
+        maximum_inputs,
+        hard_bytes,
+        prefix_bytes,
+        FILE_TYPE_BATCH_INPUTS,
+    )
+}
+
+fn take_execution_batch_with_cap(
+    pending: &mut VecDeque<TechniqueCandidate>,
+    maximum_inputs: usize,
+    hard_bytes: u64,
+    prefix_bytes: Option<u64>,
+    examine_cap: usize,
+) -> (Vec<TechniqueCandidate>, Vec<TechniqueCandidate>) {
     let mut batch = Vec::new();
     let mut oversized = Vec::new();
     let mut bytes = 0_u64;
     let mut examined = 0_usize;
-    while batch.len() < maximum_inputs && examined < FILE_TYPE_BATCH_INPUTS {
+    while batch.len() < maximum_inputs && examined < examine_cap {
         let Some(input) = pending.front() else {
             break;
         };
@@ -672,6 +702,7 @@ struct ScheduledExecution {
     force_heavy: bool,
     selection_closed: bool,
     plan: Option<ReadyExecution>,
+    light_plan: Option<LightMaterializationPlan>,
     failure: Option<String>,
     completion: Option<TechniqueCompletion>,
     keychain_handoff_pending: bool,
@@ -825,6 +856,7 @@ impl ScheduledExecution {
         if self.finalized || self.adapter {
             return;
         }
+        let mut pushed = false;
         for candidate in candidates {
             self.continuation
                 .selected_inputs
@@ -837,7 +869,11 @@ impl ScheduledExecution {
                 && self.queued.insert(candidate.file_id.clone())
             {
                 self.pending.push_back(candidate);
+                pushed = true;
             }
+        }
+        if pushed {
+            self.light_plan = None;
         }
         self.continuation.matched_inputs = self.continuation.selected_inputs.len() as u64;
     }
@@ -935,25 +971,13 @@ impl IngestService {
         analytics: DynAnalyticsStore,
         events: DynEventBus,
         config: Arc<Config>,
+        image_content: Arc<TskImageContentReader>,
     ) -> Self {
         let ingest_slots = Arc::new(tokio::sync::Semaphore::new(config.max_ingest_jobs));
         let execution_governor = Arc::new(ExecutionGovernor::with_slot_limit(
             config.analysis_worker_slots,
         ));
         let artifact_batch_sequence = Arc::new(AtomicU64::new(analytics.watermark() + 1));
-        let image_content = Arc::new(TskImageContentReader::with_programs(
-            config.data_dir.clone(),
-            config
-                .tsk_icat_program
-                .as_ref()
-                .map(|program| program.as_os_str().to_owned())
-                .unwrap_or_else(|| "icat".into()),
-            config
-                .tsk_fls_program
-                .as_ref()
-                .map(|program| program.as_os_str().to_owned())
-                .unwrap_or_else(|| "fls".into()),
-        ));
         let service = Self {
             control,
             analytics,
@@ -1377,15 +1401,18 @@ impl IngestService {
         HashMap<String, Vec<TechniqueCandidate>>,
         HashMap<String, u64>,
     )> {
-        let matchers = techniques
+        let file_techniques = techniques
+            .iter()
+            .filter(|technique| {
+                technique.definition.uses_file_runner()
+                    && technique.definition.manifest.id != "org.martyrdom.windows.efs-recovery"
+            })
+            .collect::<Vec<_>>();
+        let matchers = file_techniques
             .iter()
             .map(|technique| technique.definition.prepared_matcher())
             .collect::<Vec<_>>();
-        let file_matchers = techniques
-            .iter()
-            .zip(&matchers)
-            .filter(|(technique, _)| technique.definition.uses_file_runner())
-            .collect::<Vec<_>>();
+        let catalog_matcher = PreparedCatalogMatcher::new(&matchers);
         let mut candidates = techniques
             .iter()
             .map(|technique| (technique.definition.manifest.id.clone(), Vec::new()))
@@ -1394,61 +1421,47 @@ impl IngestService {
             .iter()
             .map(|technique| (technique.definition.manifest.id.clone(), 0_u64))
             .collect::<HashMap<_, u64>>();
-        let mut cursor: Option<(String, String)> = None;
-        loop {
-            // Only technique-selection fields are needed here. The public
-            // result-page path computes a full COUNT and maps display metadata
-            // on every page, which is especially costly for large sources.
-            let (page, next_cursor) = self.analytics.candidate_file_page(
-                &source.case_id,
-                &source.id,
-                cursor
-                    .as_ref()
-                    .map(|(name, id)| (name.as_str(), id.as_str())),
-                5_000,
-            )?;
-            for file in page {
-                if !matches!(file.allocation.as_str(), "allocated" | "derived") {
-                    continue;
-                }
-                let Some(size) = file.size else {
-                    continue;
-                };
-                if file_matchers.is_empty() {
-                    continue;
-                }
-                let relative_path = PathBuf::from(&file.path);
-                let selector_path = if source.kind == "directory" {
-                    PathBuf::from(&source.canonical_path).join(&relative_path)
-                } else {
-                    relative_path.clone()
-                };
-                let selector = PreparedFileMatch::new(&selector_path, &relative_path);
-                for (technique, matcher) in &file_matchers {
-                    if technique.definition.manifest.id == "org.martyrdom.windows.efs-recovery" {
-                        continue;
+        if !file_techniques.is_empty() {
+            let canonical_root = Path::new(&source.canonical_path);
+            let mut matched_indices = Vec::new();
+            self.analytics
+                .scan_candidate_files(&source.case_id, &source.id, &mut |file| {
+                    if !matches!(file.allocation.as_str(), "allocated" | "derived") {
+                        return Ok(());
                     }
-                    if !matcher.matches(&selector, &file.mime_type, size) {
-                        continue;
-                    }
-                    let bucket = candidates
-                        .get_mut(&technique.definition.manifest.id)
-                        .expect("candidate bucket exists");
-                    bucket.push(TechniqueCandidate {
-                        file_id: file.id.clone(),
-                        relative_path: relative_path.clone(),
+                    let Some(size) = file.size else {
+                        return Ok(());
+                    };
+                    let relative_path = PathBuf::from(&file.path);
+                    let selector_path = if source.kind == "directory" {
+                        canonical_root.join(&relative_path)
+                    } else {
+                        relative_path.clone()
+                    };
+                    let selector = PreparedFileMatch::new(&selector_path, &relative_path);
+                    catalog_matcher.matching_indices_into(
+                        &selector,
+                        &file.mime_type,
                         size,
-                        content_path: file.content_path.as_deref().map(PathBuf::from),
-                        derivation_depth: file.derivation_depth,
-                        content_sha256: file.content_sha256.clone(),
-                        ancestry_hashes: file.ancestry_hashes.clone(),
-                    });
-                }
-            }
-            let Some(next) = next_cursor else {
-                break;
-            };
-            cursor = Some(next);
+                        &mut matched_indices,
+                    );
+                    for &matched_index in &matched_indices {
+                        let technique = file_techniques[matched_index];
+                        let bucket = candidates
+                            .get_mut(&technique.definition.manifest.id)
+                            .expect("candidate bucket exists");
+                        bucket.push(TechniqueCandidate {
+                            file_id: file.id.clone(),
+                            relative_path: relative_path.clone(),
+                            size,
+                            content_path: file.content_path.as_deref().map(PathBuf::from),
+                            derivation_depth: file.derivation_depth,
+                            content_sha256: file.content_sha256.clone(),
+                            ancestry_hashes: file.ancestry_hashes.clone(),
+                        });
+                    }
+                    Ok(())
+                })?;
         }
 
         if source.kind == "disk-image" {
@@ -1699,6 +1712,12 @@ impl IngestService {
                         continue;
                     }
                 };
+                if let Ok(file_type) = entry.file_type()
+                    && (file_type.is_symlink() || (!file_type.is_file() && !file_type.is_dir()))
+                {
+                    warnings += 1;
+                    continue;
+                }
                 let path = entry.path();
                 let metadata = match fs::symlink_metadata(&path) {
                     Ok(metadata) => metadata,
@@ -2350,6 +2369,7 @@ impl IngestService {
                     force_heavy: false,
                     selection_closed: !has_producers && early,
                     plan: None,
+                    light_plan: None,
                     failure: None,
                     completion: None,
                     keychain_handoff_pending,
@@ -2383,6 +2403,27 @@ impl IngestService {
         // These are status/selection templates only. Secrets have moved into the
         // exclusively owned records above; no ready request carries a secret.
         let templates = techniques.to_vec();
+        let derived_targets = templates
+            .iter()
+            .enumerate()
+            .filter_map(|(target, template)| {
+                (Some(target) != classifier
+                    && template.definition.uses_file_runner()
+                    && (classifier.is_none()
+                        || template
+                            .definition
+                            .manifest
+                            .selectors
+                            .iter()
+                            .all(|selector| selector.mime_type.is_none())))
+                .then_some(target)
+            })
+            .collect::<Vec<_>>();
+        let derived_matchers = derived_targets
+            .iter()
+            .map(|&target| templates[target].definition.prepared_matcher())
+            .collect::<Vec<_>>();
+        let derived_catalog_matcher = PreparedCatalogMatcher::new(&derived_matchers);
         let abort = Arc::new(AtomicBool::new(false));
         let mut aggregate = TechniqueOutcome {
             warnings: overflow
@@ -2425,6 +2466,7 @@ impl IngestService {
                     let node = &mut nodes[index];
                     node.in_flight = false;
                     node.plan = None;
+                    node.light_plan = None;
                     node.record = Some(result.record);
                     for input in &dispatched {
                         node.queued.remove(&input.file_id);
@@ -2477,6 +2519,7 @@ impl IngestService {
                     }
                     let children = result.outcome.derived.clone();
                     merge_outcome(&mut aggregate, result.outcome);
+                    let mut derived_matches = Vec::new();
                     for child in children {
                         // The classifier keeps one nonterminal run across the
                         // producer frontier. Signature MIME projection is
@@ -2490,27 +2533,21 @@ impl IngestService {
                                 projection_dirty = true;
                             }
                         }
-                        for target in 0..nodes.len() {
-                            if Some(target) == classifier
-                                || (nodes[target].producer && target < index)
-                            {
-                                continue;
-                            }
-                            let definition = &nodes[target].definition;
-                            if definition.uses_file_runner()
-                                && (classifier.is_none()
-                                    || definition
-                                        .manifest
-                                        .selectors
-                                        .iter()
-                                        .all(|selector| selector.mime_type.is_none()))
-                                && definition.matches_file_in_source(
-                                    &child.relative_path,
-                                    &child.relative_path,
-                                    &mime_for_candidate(&child),
-                                    child.size,
-                                )
-                            {
+                        if !derived_targets.is_empty() {
+                            let prepared_child =
+                                PreparedFileMatch::new(&child.relative_path, &child.relative_path);
+                            let child_mime = mime_for_candidate(&child);
+                            derived_catalog_matcher.matching_indices_into(
+                                &prepared_child,
+                                &child_mime,
+                                child.size,
+                                &mut derived_matches,
+                            );
+                            for &matched_pos in &derived_matches {
+                                let target = derived_targets[matched_pos];
+                                if nodes[target].producer && target < index {
+                                    continue;
+                                }
                                 nodes[target].enqueue([child.clone()]);
                             }
                         }
@@ -2698,6 +2735,13 @@ impl IngestService {
                 let first_producer = nodes
                     .iter()
                     .position(|node| node.producer && !node.finalized);
+                let active_nodes = nodes
+                    .iter()
+                    .filter(|node| {
+                        !node.finalized
+                            && (!node.pending.is_empty() || (node.adapter && !node.adapter_started))
+                    })
+                    .count();
                 let mut frontiers = [None, None];
                 for lane in 0..2 {
                     for step in 0..nodes.len() {
@@ -2735,7 +2779,12 @@ impl IngestService {
                                 self.config.max_technique_inputs,
                                 self.config.max_technique_stage_bytes,
                             );
-                            let maximum = max_inputs.min(FILE_TYPE_BATCH_INPUTS);
+                            let batch_cap = if active_nodes > 1 {
+                                FILE_TYPE_BATCH_INPUTS
+                            } else {
+                                execution_batch_input_cap(&node.definition.manifest.id)
+                            };
+                            let maximum = max_inputs.min(batch_cap);
                             let light = if !node.force_heavy
                                 && !node.adapter
                                 && (early_path_technique(&node.definition)
@@ -2749,15 +2798,14 @@ impl IngestService {
                                     &node.pending,
                                     maximum,
                                 )
-                                .map(|plan| plan.inputs)
                             } else {
                                 None
                             };
-                            node.plan = Some(match light {
-                                Some(inputs) => ReadyExecution {
+                            node.plan = Some(match &light {
+                                Some(plan) => ReadyExecution {
                                     index,
                                     heavy: false,
-                                    inputs,
+                                    inputs: plan.inputs,
                                 },
                                 None => ReadyExecution {
                                     index,
@@ -2765,6 +2813,7 @@ impl IngestService {
                                     inputs: maximum,
                                 },
                             });
+                            node.light_plan = light;
                         }
                         let request = node.plan.as_ref().expect("planned request");
                         if usize::from(!request.heavy) == lane {
@@ -2785,19 +2834,27 @@ impl IngestService {
                     let index = request.index;
                     let node = &mut nodes[index];
                     let light_plan = if request.heavy {
+                        node.light_plan = None;
                         None
                     } else {
-                        match self.light_materialization_plan(
-                            root,
-                            source,
-                            &node.definition,
-                            &node.pending,
-                            request.inputs,
-                        ) {
+                        let cached = node
+                            .light_plan
+                            .take()
+                            .filter(|plan| plan.inputs == request.inputs);
+                        match cached.or_else(|| {
+                            self.light_materialization_plan(
+                                root,
+                                source,
+                                &node.definition,
+                                &node.pending,
+                                request.inputs,
+                            )
+                        }) {
                             Some(plan) => Some(plan),
                             None => {
                                 node.force_heavy = true;
                                 node.plan = None;
+                                node.light_plan = None;
                                 drop(admission);
                                 continue;
                             }
@@ -2814,8 +2871,18 @@ impl IngestService {
                         self.config.max_technique_inputs,
                         technique_input_byte_limit(record, self.config.max_technique_stage_bytes),
                     );
-                    let (batch, oversized) =
-                        take_execution_batch(&mut node.pending, maximum, hard_bytes, prefix);
+                    let batch_cap = if active_nodes > 1 {
+                        FILE_TYPE_BATCH_INPUTS
+                    } else {
+                        execution_batch_input_cap(&node.definition.manifest.id)
+                    };
+                    let (batch, oversized) = take_execution_batch_with_cap(
+                        &mut node.pending,
+                        maximum,
+                        hard_bytes,
+                        prefix,
+                        batch_cap,
+                    );
                     for input in oversized {
                         node.queued.remove(&input.file_id);
                         node.attempted.insert(input.file_id);
@@ -2828,6 +2895,7 @@ impl IngestService {
                     node.attempted
                         .extend(batch.iter().map(|input| input.file_id.clone()));
                     node.plan = None;
+                    node.light_plan = None;
                     if batch.is_empty() && !node.adapter {
                         technique_cursor = (index + 1) % nodes.len();
                         drop(admission);
@@ -2906,11 +2974,41 @@ impl IngestService {
         nodes: &mut [ScheduledExecution],
         final_delta: bool,
     ) -> AppResult<()> {
-        let (mut selected, _) = self.collect_indexed_candidates(source, templates)?;
+        let active_templates = templates
+            .iter()
+            .zip(nodes.iter())
+            .filter(|(_, node)| {
+                !node.finalized
+                    && !node.adapter
+                    && node.definition.manifest.id != "org.martyrdom.file.type"
+                    && (final_delta
+                        || node
+                            .definition
+                            .manifest
+                            .selectors
+                            .iter()
+                            .any(|selector| selector.mime_type.is_some()))
+            })
+            .map(|(template, _)| template.clone())
+            .collect::<Vec<_>>();
+        if active_templates.is_empty() {
+            return Ok(());
+        }
+        let (mut selected, _) = self.collect_indexed_candidates(source, &active_templates)?;
         for node in nodes {
             if node.finalized
                 || node.adapter
                 || node.definition.manifest.id == "org.martyrdom.file.type"
+            {
+                continue;
+            }
+            if !final_delta
+                && !node
+                    .definition
+                    .manifest
+                    .selectors
+                    .iter()
+                    .any(|selector| selector.mime_type.is_some())
             {
                 continue;
             }
@@ -2919,6 +3017,7 @@ impl IngestService {
                 node.attempted.clear();
             }
             node.plan = None;
+            node.light_plan = None;
             node.enqueue(
                 selected
                     .remove(&node.definition.manifest.id)
@@ -2991,6 +3090,7 @@ impl IngestService {
         node.pending.clear();
         node.queued.clear();
         node.plan = None;
+        node.light_plan = None;
         node.finalized = true;
         warnings_added
     }
@@ -4431,6 +4531,7 @@ impl IngestService {
             geometry: HashMap::new(),
         };
         let mut bytes = 0_u64;
+        let mut parent_cache = HashMap::<PathBuf, EvidenceDirectory>::new();
         for candidate in candidates
             .iter()
             .take(maximum_inputs.min(LIGHT_EXECUTION_INPUTS))
@@ -4461,9 +4562,11 @@ impl IngestService {
                     return None;
                 }
             } else if let Some(evidence) = &evidence {
-                let parent = open_staging_parent(evidence, &candidate.relative_path).ok()?;
+                let parent =
+                    open_staging_parent_cached(evidence, &candidate.relative_path, &mut parent_cache)
+                        .ok()?;
                 let basename = candidate.relative_path.file_name()?;
-                let primary = open_staging_child(evidence, parent.as_ref(), basename).ok()?;
+                let primary = open_staging_child(evidence, parent, basename).ok()?;
                 primary.verify_geometry().ok()?;
                 if primary.len() != candidate.size {
                     return None;
@@ -4472,7 +4575,7 @@ impl IngestService {
                     for suffix in ["-wal", "-shm", "-journal"] {
                         let mut name = basename.to_os_string();
                         name.push(suffix);
-                        let companion = match open_staging_child(evidence, parent.as_ref(), &name) {
+                        let companion = match open_staging_child(evidence, parent, &name) {
                             Ok(file) => file,
                             Err(EvidenceError::Io { source, .. })
                                 if source.kind() == std::io::ErrorKind::NotFound =>
@@ -4577,6 +4680,7 @@ impl IngestService {
             technique_input_byte_limit(technique, self.config.max_technique_stage_bytes);
         let prefix_bytes = materialization_prefix_bytes(&technique.definition.manifest.id);
         let mut deferred_inputs = Vec::new();
+        let mut parent_cache = HashMap::<PathBuf, EvidenceDirectory>::new();
         'inputs: for (index, candidate) in candidates.iter().enumerate() {
             if self.technique_cancelled(technique) {
                 return Err(AppError::Unavailable(ANALYSIS_CANCELLED.into()));
@@ -4594,7 +4698,11 @@ impl IngestService {
                     }
                 }
             } else {
-                let parent = match open_staging_parent(&evidence_root, &candidate.relative_path) {
+                let parent = match open_staging_parent_cached(
+                    &evidence_root,
+                    &candidate.relative_path,
+                    &mut parent_cache,
+                ) {
                     Ok(parent) => parent,
                     Err(error) => {
                         warnings += 1;
@@ -4604,7 +4712,7 @@ impl IngestService {
                 };
                 let original = match open_staging_child(
                     &evidence_root,
-                    parent.as_ref(),
+                    parent,
                     candidate.relative_path.file_name().unwrap_or_default(),
                 ) {
                     Ok(original) => original,
@@ -4732,7 +4840,7 @@ impl IngestService {
                     companion_name.push(suffix);
                     let companion = match open_staging_child(
                         &evidence_root,
-                        parent.as_ref(),
+                        parent,
                         &companion_name,
                     ) {
                         Ok(companion) => companion,
@@ -4797,7 +4905,7 @@ impl IngestService {
             {
                 match self.stage_directory_keepass_keyfile(
                     &evidence_root,
-                    parent.as_ref(),
+                    parent,
                     &candidate.relative_path,
                     &input_directory,
                     &mut staged_bytes,
@@ -5140,7 +5248,7 @@ impl IngestService {
                 }
                 match self.stage_directory_windows_account_secret_hives(
                     &evidence_root,
-                    parent.as_ref(),
+                    parent,
                     &candidate.relative_path,
                     &input_directory,
                     &mut staged_bytes,
@@ -5177,7 +5285,7 @@ impl IngestService {
             {
                 match self.stage_directory_registry_transaction_logs(
                     &evidence_root,
-                    parent.as_ref(),
+                    parent,
                     &candidate.relative_path,
                     &input_directory,
                     &mut staged_bytes,
@@ -5205,7 +5313,7 @@ impl IngestService {
             {
                 match self.stage_directory_firefox_login_companions(
                     &evidence_root,
-                    parent.as_ref(),
+                    parent,
                     &candidate.relative_path,
                     &input_directory,
                     &mut staged_bytes,
@@ -5227,7 +5335,7 @@ impl IngestService {
             if cache2_group {
                 match self.stage_directory_firefox_cache2_group(
                     &evidence_root,
-                    parent.as_ref(),
+                    parent,
                     candidate,
                     &staged_path,
                     &input_directory,
@@ -5251,7 +5359,7 @@ impl IngestService {
             if cache_v1_group {
                 match self.stage_directory_firefox_cache_v1_group(
                     &evidence_root,
-                    parent.as_ref(),
+                    parent,
                     candidate,
                     &staged_path,
                     &input_directory,
@@ -7068,6 +7176,29 @@ impl IngestService {
         let prefix_bytes = materialization_prefix_bytes(&technique.definition.manifest.id);
         let mut last_progress = Instant::now();
 
+        let efs_groups: Option<Result<HashMap<String, EfsImageGroup>, String>> =
+            if technique.definition.manifest.id == "org.martyrdom.windows.efs-recovery" {
+                Some(
+                    self.image_content
+                        .ntfs_efs_groups(
+                            &source.case_id,
+                            source,
+                            self.config.max_technique_inputs,
+                            byte_limit,
+                            byte_limit,
+                        )
+                        .map(|groups| {
+                            groups
+                                .into_iter()
+                                .map(|group| (group.data_file_id.clone(), group))
+                                .collect()
+                        })
+                        .map_err(|error| error.to_string()),
+                )
+            } else {
+                None
+            };
+
         'inputs: for (index, candidate) in candidates.iter().enumerate() {
             if self.technique_cancelled(technique) {
                 return Err(AppError::Unavailable(ANALYSIS_CANCELLED.into()));
@@ -7087,41 +7218,30 @@ impl IngestService {
             }
             let materialized_size =
                 prefix_bytes.map_or(candidate.size, |limit| candidate.size.min(limit));
-            let efs_group =
-                if technique.definition.manifest.id == "org.martyrdom.windows.efs-recovery" {
-                    match self
-                        .image_content
-                        .ntfs_efs_groups(
-                            &source.case_id,
-                            source,
-                            self.config.max_technique_inputs,
-                            byte_limit,
-                            byte_limit,
-                        )
-                        .and_then(|groups| {
-                            groups
-                                .into_iter()
-                                .find(|group| group.data_file_id == candidate.file_id)
-                                .ok_or_else(|| {
-                                    AppError::Conflict(
-                                        "indexed EFS group changed before staging".into(),
-                                    )
-                                })
-                        }) {
-                        Ok(group) => Some(group),
-                        Err(error) => {
-                            warnings += 1;
-                            skipped_reasons.push(format!(
-                                "{} EFS group could not be revalidated: {}",
-                                candidate.relative_path.display(),
-                                truncate(&error.to_string(), 240)
-                            ));
-                            continue;
-                        }
+            let efs_group = match &efs_groups {
+                Some(Ok(groups)) => match groups.get(&candidate.file_id) {
+                    Some(group) => Some(group.clone()),
+                    None => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "{} EFS group could not be revalidated: {}",
+                            candidate.relative_path.display(),
+                            truncate("indexed EFS group changed before staging", 240)
+                        ));
+                        continue;
                     }
-                } else {
-                    None
-                };
+                },
+                Some(Err(message)) => {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "{} EFS group could not be revalidated: {}",
+                        candidate.relative_path.display(),
+                        truncate(message, 240)
+                    ));
+                    continue;
+                }
+                None => None,
+            };
             let staged_materialized_size = materialized_size
                 .checked_add(efs_group.as_ref().map_or(0, |group| group.efs_size))
                 .ok_or_else(|| AppError::BadRequest("EFS staging byte total overflowed".into()))?;
@@ -9053,7 +9173,9 @@ impl IngestService {
                 })?;
                 validate_artifact_payload(&frame, &technique.definition.manifest.outputs)?;
                 let artifact = normalize_artifact(source, technique, input, &frame)?;
-                let bytes = serde_json::to_vec(&artifact)?.len();
+                let mut counter = CountingWriter(0);
+                serde_json::to_writer(&mut counter, &artifact)?;
+                let bytes = counter.0;
                 if artifacts.bytes.saturating_add(bytes) > MAX_ARTIFACT_BATCH_BYTES {
                     artifacts.flush(self, source, technique)?;
                 }
@@ -9595,16 +9717,16 @@ impl IngestService {
         batch_sequence: u64,
         warnings: u64,
     ) -> AppResult<usize> {
-        let batch_rows = std::mem::take(rows);
-        let commit = self.analytics.append_file_batch_for_job(
-            &FileBatch {
-                case_id: job.case_id.clone(),
-                source_id: source.id.clone(),
-                rows: batch_rows,
-                batch_sequence,
-            },
-            &job.id,
-        )?;
+        let mut batch = FileBatch {
+            case_id: job.case_id.clone(),
+            source_id: source.id.clone(),
+            rows: std::mem::take(rows),
+            batch_sequence,
+        };
+        let result = self.analytics.append_file_batch_for_job(&batch, &job.id);
+        batch.rows.clear();
+        *rows = batch.rows;
+        let commit = result?;
         let receipt = commit.receipt.as_ref().ok_or_else(|| {
             AppError::Internal(
                 "file-batch analytics commit did not return a durable receipt".into(),
@@ -9696,7 +9818,9 @@ fn early_path_technique(definition: &TechniqueDefinition) -> bool {
 /// Prefix materialization is an exact coordinator policy, never a manifest opt-in.
 fn materialization_prefix_bytes(id: &str) -> Option<u64> {
     match id {
-        "org.martyrdom.file.type" => Some(FILE_TYPE_PREFIX_BYTES),
+        "org.martyrdom.file.type" | "org.martyrdom.extension.mismatch" => {
+            Some(FILE_TYPE_PREFIX_BYTES)
+        }
         "org.martyrdom.password.vault-inventory" => Some(64 * 1024),
         _ => None,
     }
@@ -10010,13 +10134,32 @@ fn skip_ordinary_companions(id: &str) -> bool {
         || keepass_recovery_technique(id)
         || electron_secret_technique(id)
         || zoom_native_db_technique(id)
+        || matches!(
+            id,
+            "org.martyrdom.hash.lookup"
+                | "org.martyrdom.extension.mismatch"
+                | "org.martyrdom.keyword.search"
+                | "org.martyrdom.interesting.files"
+                | "org.martyrdom.encryption.detection"
+                | "org.martyrdom.picture.analyzer"
+                | "org.martyrdom.image.perceptual"
+                | "org.martyrdom.document.metadata"
+                | "org.martyrdom.windows.prefetch"
+                | "org.martyrdom.windows.mft"
+                | "org.martyrdom.windows.event-logs"
+                | "org.martyrdom.windows.logfile"
+                | "org.martyrdom.pdf.revisions"
+                | "org.martyrdom.yara.analyzer"
+                | "org.martyrdom.malware.scanner"
+                | "org.martyrdom.steganography"
+        )
 }
 
 fn worker_batch_limits(id: &str, _image: bool, inputs: usize, bytes: u64) -> (usize, u64) {
     if chat_metadata_technique(id) {
         (inputs.min(16), bytes.min(32 * 1024 * 1024))
     } else if materialization_prefix_bytes(id).is_some() {
-        (inputs.min(FILE_TYPE_BATCH_INPUTS), bytes)
+        (inputs.min(execution_batch_input_cap(id)), bytes)
     } else {
         (inputs, bytes)
     }
@@ -10900,11 +11043,36 @@ fn materialize_verified_derived(
             ));
         }
         output.sync_all()?;
+        let temporary_meta = output.metadata()?;
         drop(output);
-        verify_file_identity(&temporary, size, sha256)?;
         set_read_only(&temporary)?;
         fs::rename(&temporary, destination)?;
-        verify_file_identity(destination, size, sha256)
+        let destination_meta = fs::symlink_metadata(destination)?;
+        if destination_meta.file_type().is_symlink()
+            || !destination_meta.is_file()
+            || destination_meta.len() != size
+        {
+            return Err(AppError::Conflict(
+                "derived file changed after materialization".into(),
+            ));
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            if destination_meta.dev() != temporary_meta.dev()
+                || destination_meta.ino() != temporary_meta.ino()
+            {
+                return Err(AppError::Conflict(
+                    "derived file identity changed after rename".into(),
+                ));
+            }
+            Ok(())
+        }
+        #[cfg(not(unix))]
+        {
+            let _ = temporary_meta;
+            verify_file_identity(destination, size, sha256)
+        }
     })();
     if result.is_err() {
         let _ = fs::remove_file(&temporary);
@@ -11045,25 +11213,28 @@ fn derived_file_record(
         .file_name()
         .map(|value| value.to_string_lossy().into_owned())
         .unwrap_or_else(|| "derived.bin".into());
+    let extension = Path::new(&name)
+        .extension()
+        .map(|value| value.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_default();
+    let mime_type = if extension.is_empty() {
+        "application/octet-stream".to_owned()
+    } else {
+        mime_guess::from_ext(&extension)
+            .first_or_octet_stream()
+            .essence_str()
+            .to_owned()
+    };
     FileRecord {
         id: child_file_id.into(),
         case_id: source.case_id.clone(),
         data_source_id: source.id.clone(),
         parent_id: Some(parent_file_id.into()),
-        name: name.clone(),
+        name,
         path: logical_path.into(),
-        extension: Path::new(&name)
-            .extension()
-            .map(|value| value.to_string_lossy().to_ascii_lowercase())
-            .unwrap_or_default(),
-        mime_type: mime_guess::from_path(&name)
-            .first_or_octet_stream()
-            .essence_str()
-            .to_owned(),
-        acquisition_mime_type: mime_guess::from_path(&name)
-            .first_or_octet_stream()
-            .essence_str()
-            .to_owned(),
+        extension,
+        mime_type: mime_type.clone(),
+        acquisition_mime_type: mime_type,
         detected_mime_type: None,
         detected_mime_confidence: None,
         detected_mime_parser: None,
@@ -12065,29 +12236,58 @@ fn write_protocol(
     )?;
     stdin.write_all(b"\n")?;
     stdin.flush()?;
-    let mut writer = BufWriter::new(stdin);
+    let mut writer = BufWriter::with_capacity(64 * 1024, stdin);
     for input in inputs {
         write_frame(
             &mut writer,
-            &json!({
-                "type": "input",
-                "input_id": input.input_id,
-                "object_id": input.file_id,
-                "staged_path": input.staged_path,
-                "companions": input.companions,
-                "metadata": input.metadata
-            }),
+            &InputFrame {
+                frame_type: "input",
+                input_id: &input.input_id,
+                object_id: &input.file_id,
+                staged_path: &input.staged_path,
+                companions: &input.companions,
+                metadata: &input.metadata,
+            },
         )?;
     }
-    write_frame(&mut writer, &json!({"type":"finish"}))?;
+    write_frame(&mut writer, &FinishFrame { frame_type: "finish" })?;
     writer.flush()?;
     Ok(())
 }
 
-fn write_frame(writer: &mut impl Write, value: &serde_json::Value) -> AppResult<()> {
+#[derive(Serialize)]
+struct InputFrame<'a> {
+    #[serde(rename = "type")]
+    frame_type: &'static str,
+    input_id: &'a str,
+    object_id: &'a str,
+    staged_path: &'a Path,
+    companions: &'a [PathBuf],
+    metadata: &'a serde_json::Map<String, serde_json::Value>,
+}
+
+#[derive(Serialize)]
+struct FinishFrame {
+    #[serde(rename = "type")]
+    frame_type: &'static str,
+}
+
+struct CountingWriter(usize);
+
+impl Write for CountingWriter {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn write_frame<T: Serialize>(writer: &mut impl Write, value: &T) -> AppResult<()> {
     serde_json::to_writer(&mut *writer, value)?;
     writer.write_all(b"\n")?;
-    writer.flush()?;
     Ok(())
 }
 
@@ -12096,10 +12296,16 @@ fn read_protocol(
     output_limit: u64,
     sender: mpsc::SyncSender<ProtocolRead>,
 ) -> AppResult<()> {
-    let mut reader = BufReader::new(stdout);
+    const MAX_RETAINED_FRAME_CAPACITY: usize = 64 * 1024;
+    let mut reader = BufReader::with_capacity(64 * 1024, stdout);
     let mut total = 0_u64;
+    let mut frame = Vec::new();
     loop {
-        let mut frame = Vec::new();
+        if frame.capacity() > MAX_RETAINED_FRAME_CAPACITY {
+            frame = Vec::new();
+        } else {
+            frame.clear();
+        }
         let read = reader
             .by_ref()
             .take(MAX_PROTOCOL_FRAME_BYTES + 1)
@@ -12181,6 +12387,8 @@ fn wait_after_protocol(
     deadline: Instant,
     cancelled: impl Fn() -> bool,
 ) -> AppResult<std::process::ExitStatus> {
+    const BACKOFF_MICROS: &[u64] = &[250, 500, 1_000, 2_000, 5_000, 10_000];
+    let mut attempt = 0_usize;
     loop {
         if cancelled() {
             let _ = child.kill();
@@ -12189,13 +12397,19 @@ fn wait_after_protocol(
         if let Some(status) = child.try_wait()? {
             return Ok(status);
         }
-        if Instant::now() >= deadline {
+        let now = Instant::now();
+        if now >= deadline {
             let _ = child.kill();
             return Err(AppError::Unavailable(
                 "worker exceeded its execution deadline while awaiting exit".into(),
             ));
         }
-        thread::sleep(Duration::from_millis(10));
+        let sleep_for = Duration::from_micros(
+            BACKOFF_MICROS[attempt.min(BACKOFF_MICROS.len() - 1)],
+        )
+        .min(deadline.saturating_duration_since(now));
+        attempt = attempt.saturating_add(1);
+        thread::sleep(sleep_for);
     }
 }
 
@@ -13635,6 +13849,9 @@ fn infer_domain(url: Option<&str>) -> Option<String> {
 }
 
 fn truncate(value: &str, max_chars: usize) -> String {
+    if value.len() <= max_chars {
+        return value.to_owned();
+    }
     value.chars().take(max_chars).collect()
 }
 
@@ -13781,6 +13998,13 @@ fn bitlocker_file_record(
     }
 }
 
+fn row_blob<'a>(row: &'a rusqlite::Row<'_>, col: usize) -> rusqlite::Result<&'a [u8]> {
+    let value = row.get_ref(col)?;
+    value.as_blob().map_err(|error| {
+        rusqlite::Error::FromSqlConversionFailure(col, value.data_type(), Box::new(error))
+    })
+}
+
 fn tsk_file_record(
     case_id: &str,
     source: &DataSourceRecord,
@@ -13789,13 +14013,10 @@ fn tsk_file_record(
     let object_id: i64 = row.get(0)?;
     let parent_object_id: Option<i64> = row.get(1)?;
     let fs_object_id: Option<i64> = row.get(2)?;
-    let stored_name =
-        decode_tsk_catalog_text(&row.get::<_, Vec<u8>>(3)?, TskCatalogTextKind::Component);
-    let parent_path = decode_tsk_catalog_text(&row.get::<_, Vec<u8>>(4)?, TskCatalogTextKind::Path);
-    let stored_extension =
-        decode_tsk_catalog_text(&row.get::<_, Vec<u8>>(5)?, TskCatalogTextKind::Component);
-    let stored_mime =
-        decode_tsk_catalog_text(&row.get::<_, Vec<u8>>(6)?, TskCatalogTextKind::Component);
+    let stored_name = decode_tsk_catalog_text(row_blob(row, 3)?, TskCatalogTextKind::Component);
+    let parent_path = decode_tsk_catalog_text(row_blob(row, 4)?, TskCatalogTextKind::Path);
+    let stored_extension = decode_tsk_catalog_text(row_blob(row, 5)?, TskCatalogTextKind::Component);
+    let stored_mime = decode_tsk_catalog_text(row_blob(row, 6)?, TskCatalogTextKind::Component);
     let stored_size: Option<i64> = row.get(7)?;
     let created: Option<i64> = row.get(8)?;
     let modified: Option<i64> = row.get(9)?;
@@ -13942,6 +14163,32 @@ fn open_staging_parent(
             .map(Some)
             .map_err(map_staging_evidence_error)
     }
+}
+
+fn open_staging_parent_cached<'a>(
+    root: &EvidenceRoot,
+    relative: &Path,
+    cache: &'a mut HashMap<PathBuf, EvidenceDirectory>,
+) -> AppResult<Option<&'a EvidenceDirectory>> {
+    // No basename means an indexed path is not a regular-file candidate.
+    if relative.file_name().is_none() {
+        return Err(AppError::BadRequest(
+            "original evidence has no basename".into(),
+        ));
+    }
+    let parent = relative.parent().unwrap_or(Path::new(""));
+    if parent.as_os_str().is_empty() {
+        root.verify_root().map_err(map_staging_evidence_error)?;
+        return Ok(None);
+    }
+    if !cache.contains_key(parent) {
+        if cache.len() >= MAX_STAGING_PARENT_CACHE_HANDLES {
+            cache.clear();
+        }
+        let dir = root.open_dir(parent).map_err(map_staging_evidence_error)?;
+        cache.insert(parent.to_path_buf(), dir);
+    }
+    Ok(cache.get(parent))
 }
 
 fn open_staging_child(
@@ -14135,8 +14382,10 @@ fn file_record(
     };
     let mime_type = if is_directory {
         "inode/directory".into()
+    } else if extension.is_empty() {
+        "application/octet-stream".into()
     } else {
-        mime_guess::from_path(absolute)
+        mime_guess::from_ext(&extension)
             .first_or_octet_stream()
             .essence_str()
             .to_owned()

@@ -12,7 +12,7 @@ use aes::{
 use rsa::{PrivateKey, pkcs8::DecodePrivateKey, traits::PublicKeyParts};
 use std::io::{Read, Write};
 use thiserror::Error;
-use zeroize::{Zeroize, Zeroizing};
+use zeroize::Zeroizing;
 
 pub const MAX_EFS_METADATA_BYTES: usize = 256 * 1024;
 pub const MAX_DDF_ENTRIES: usize = 64;
@@ -186,8 +186,8 @@ pub fn decrypt_aes256<R: Read, W: Write>(
     let cipher = Aes256::new_from_slice(fek).map_err(|_| EfsError::UnsupportedFek)?;
     let mut sector = Zeroizing::new([0u8; SECTOR_SIZE]);
     let mut written = 0u64;
-    for offset in (0..allocation_size).step_by(SECTOR_SIZE) {
-        if cancelled() {
+    for (sector_index, offset) in (0..allocation_size).step_by(SECTOR_SIZE).enumerate() {
+        if sector_index % 64 == 0 && cancelled() {
             return Err(EfsError::Io(std::io::Error::new(
                 std::io::ErrorKind::Interrupted,
                 "cancelled",
@@ -212,7 +212,6 @@ pub fn decrypt_aes256<R: Read, W: Write>(
         let take = (logical_size - written).min(SECTOR_SIZE as u64) as usize;
         output.write_all(&sector[..take])?;
         written += take as u64;
-        sector.zeroize();
     }
     Ok(())
 }

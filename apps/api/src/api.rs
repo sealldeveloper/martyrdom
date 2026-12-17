@@ -43,7 +43,7 @@ use crate::{
     content::{ContentOutcome, ContentRequest, ContentSlice, read_content},
     control::now,
     error::{AppError, AppResult},
-    favicon::render_favicon_preview,
+    favicon::render_favicon_preview_with_cache,
     image::image_type_for_path,
     models::{
         AnalysisJobActionResponse, AnalysisPlanRecord, AnalysisProgressAggregate,
@@ -2059,10 +2059,11 @@ async fn favicon_preview(
     let analytics = state.analytics.clone();
     let control = state.control.clone();
     let image_content = state.image_content.clone();
+    let favicon_cache = state.favicon_cache.clone();
     let data_dir = state.config.data_dir.clone();
     let maximum_stage_bytes = state.config.max_technique_stage_bytes;
     let preview = blocking(move || {
-        render_favicon_preview(
+        render_favicon_preview_with_cache(
             analytics,
             control,
             image_content,
@@ -2070,6 +2071,7 @@ async fn favicon_preview(
             &case_id,
             &artifact_id,
             maximum_stage_bytes,
+            Some(favicon_cache.as_ref()),
         )
     })
     .await?;

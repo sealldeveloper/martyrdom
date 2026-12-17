@@ -161,18 +161,50 @@ fn wal(i: &mut Input, b: &[u8]) -> Result {
     Ok(())
 }
 fn parse(i: &mut Input) -> Result {
-    let mut b = vec![];
-    std::fs::File::open(&i.path)?
-        .take((256 << 20) + 1)
+    let mut file = std::fs::File::open(&i.path)?;
+    let meta_len = file.metadata()?.len();
+    if meta_len > 256 << 20 {
+        return Err("Input exceeds 256 MiB".into());
+    }
+    let mut header = [0u8; 100];
+    let mut hlen = 0usize;
+    while hlen < header.len() {
+        let n = file.read(&mut header[hlen..])?;
+        if n == 0 {
+            break;
+        }
+        hlen += n;
+    }
+    let is_wal = hlen >= 32 && matches!(be(&header), 0x377f0682 | 0x377f0683);
+    if !is_wal {
+        if hlen < 100 || !header.starts_with(b"SQLite format 3\0") {
+            return Ok(());
+        }
+        let mut size = short(&header[16..]);
+        if size == 1 {
+            size = 65536
+        }
+        if !valid_size(size) || meta_len % size as u64 != 0 {
+            return Err("Invalid SQLite page size or length".into());
+        }
+        let trunk = be(&header[32..]);
+        if trunk == 0 {
+            let total = be(&header[36..]);
+            if total != 0 {
+                return Err("Incomplete freelist".into());
+            }
+            return Ok(());
+        }
+    }
+    let mut b = Vec::with_capacity(meta_len as usize);
+    b.extend_from_slice(&header[..hlen]);
+    file.take(((256 << 20) + 1 - hlen) as u64)
         .read_to_end(&mut b)?;
     if b.len() > 256 << 20 {
         return Err("Input exceeds 256 MiB".into());
     }
-    if b.len() >= 32 && matches!(be(&b), 0x377f0682 | 0x377f0683) {
+    if is_wal {
         return wal(i, &b);
-    }
-    if b.len() < 100 || !b.starts_with(b"SQLite format 3\0") {
-        return Ok(());
     }
     let mut size = short(&b[16..]);
     if size == 1 {

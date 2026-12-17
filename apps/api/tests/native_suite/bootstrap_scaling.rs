@@ -3,8 +3,8 @@
 use std::{sync::Arc, time::Instant};
 
 use martyrdom_api::{
+    AppState,
     analytics::OutboxAnalyticsAdapter,
-    api::AppState,
     config::Config,
     control::{ControlStore, SqliteControlStore},
     models::{CaseRecord, DataSourceRecord},

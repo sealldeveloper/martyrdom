@@ -6,6 +6,7 @@ use crate::{
     control::SqliteControlStore,
     error::{AppError, AppResult},
     events::DynEventBus,
+    favicon::FaviconCache,
     models::CaseEvent,
 };
 use serde::{Deserialize, Serialize};
@@ -138,13 +139,18 @@ pub struct DeletionService {
     pub admission: Arc<tokio::sync::Mutex<()>>,
     pub activity: Arc<ActivityRegistry>,
     config: Arc<Config>,
-    store: SqliteControlStore,
+    store: Arc<SqliteControlStore>,
     analytics: DynAnalyticsStore,
+    favicon_cache: Arc<FaviconCache>,
     supported: bool,
 }
 impl DeletionService {
-    pub fn new(config: Arc<Config>, analytics: DynAnalyticsStore) -> AppResult<Self> {
-        let store = SqliteControlStore::new(&config.control_db);
+    pub fn new(
+        config: Arc<Config>,
+        store: Arc<SqliteControlStore>,
+        analytics: DynAnalyticsStore,
+        favicon_cache: Arc<FaviconCache>,
+    ) -> AppResult<Self> {
         store.initialize_deletions()?;
         let supported = filesystem_available(&config.data_dir);
         Ok(Self {
@@ -153,6 +159,7 @@ impl DeletionService {
             config,
             store,
             analytics,
+            favicon_cache,
             supported,
         })
     }
@@ -164,7 +171,8 @@ impl DeletionService {
     }
     pub fn recover(&self) -> AppResult<()> {
         for intent in self.store.pending_deletions()? {
-            self.execute(&intent, None, None)?;
+            self.favicon_cache.evict_scope(&intent.scope);
+            self.execute(&intent, None, None, true)?;
         }
         Ok(())
     }
@@ -183,12 +191,16 @@ impl DeletionService {
             // cleanup, not its awaiting HTTP future, owns both fences.
             let _admission=admission;
             let _lease=lease;
+            // Evict cached favicon previews and staged SQLite handles for this
+            // scope before preflight/removal so no staged directory or open fd
+            // blocks deletion or leaks across scopes.
+            service.favicon_cache.evict_scope(&scope);
             // Both checks happen before the durable intent: unsafe trees and
             // cross-source dependencies are never partially deleted.
             service.store.check_delete_target(&scope)?;
             service.preflight(&scope)?;service.analytics.check_delete_scope(&scope)?;
             let intent=service.store.begin_deletion(&scope)?;
-            service.execute(&intent,Some(&events),None).map_err(|_|AppError::Conflict("deletion cleanup remains pending; resolve the storage problem and retry the same DELETE".into()))
+            service.execute(&intent,Some(&events),None,false).map_err(|_|AppError::Conflict("deletion cleanup remains pending; resolve the storage problem and retry the same DELETE".into()))
         }).await.map_err(|_|AppError::Task("deletion task failed; inspect pending cleanup".into()))?
     }
     fn preflight(&self, scope: &DeleteScope) -> AppResult<()> {
@@ -225,8 +237,11 @@ impl DeletionService {
         intent: &DeleteIntent,
         events: Option<&DynEventBus>,
         fault: Option<&str>,
+        run_initial_preflight: bool,
     ) -> AppResult<()> {
-        self.preflight(&intent.scope)?;
+        if run_initial_preflight {
+            self.preflight(&intent.scope)?;
+        }
         checkpoint(fault, "intent")?;
         self.analytics.delete_scope(&intent.scope)?;
         self.store.deletion_phase(&intent.id, "analytics")?;

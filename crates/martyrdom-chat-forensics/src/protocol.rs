@@ -2,7 +2,7 @@ use crate::{
     model::{MAX_OUTPUT, PROTOCOL},
     *,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
     collections::HashSet,
@@ -17,6 +17,50 @@ use std::{
 const MAX_FRAME: usize = 256 * 1024;
 const QUEUE: usize = 32;
 const ERROR_RESERVE: u64 = 2048;
+const MAX_RETAINED_ENCODED_CAP: usize = 64 * 1024;
+
+#[derive(Serialize)]
+struct ReadyFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    plugin_version: &'a str,
+}
+
+#[derive(Serialize)]
+struct CompleteFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    stats: &'a Stats,
+}
+
+#[derive(Serialize)]
+struct ArtifactFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    artifact: &'a Artifact,
+}
+
+#[derive(Serialize)]
+struct WarningFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    input_id: &'a str,
+    code: &'a str,
+    message: &'a str,
+}
+
+#[derive(Serialize)]
+struct ErrorFrame<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    input_id: Option<&'a str>,
+    code: &'static str,
+    message: String,
+    recoverable: bool,
+}
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
@@ -62,7 +106,8 @@ pub fn run(service: Service) -> Result<(), Error> {
         .spawn(move || read_commands(tx, reader_cancelled, reader_overflow))?;
     let stdout = io::stdout();
     let mut out = Output {
-        writer: BufWriter::new(stdout.lock()),
+        writer: BufWriter::with_capacity(64 * 1024, stdout.lock()),
+        encoded: Vec::new(),
         written: 0,
         limit: MAX_OUTPUT - ERROR_RESERVE,
     };
@@ -105,7 +150,10 @@ pub fn run(service: Service) -> Result<(), Error> {
                     let c = Config::from_json(&requested)?;
                     out.limit = c.max_output_bytes.min(MAX_OUTPUT - ERROR_RESERVE);
                     config = Some(c);
-                    out.frame(&json!({"type":"ready","plugin_version":VERSION}))?;
+                    out.control_frame(&ReadyFrame {
+                        kind: "ready",
+                        plugin_version: VERSION,
+                    })?;
                 }
                 Inbound::Command(Command::Input {
                     input_id,
@@ -170,7 +218,11 @@ pub fn run(service: Service) -> Result<(), Error> {
                     if cancelled.load(Ordering::Relaxed) {
                         return Err(Error::Cancelled);
                     }
-                    out.frame(&json!({"type":"complete","input_id":input_id,"stats":stats}))?;
+                    out.control_frame(&CompleteFrame {
+                        kind: "complete",
+                        input_id: &input_id,
+                        stats: &stats,
+                    })?;
                 }
                 Inbound::Command(Command::Cancel) => return Err(Error::Cancelled),
                 Inbound::Command(Command::Finish) | Inbound::End => {
@@ -267,37 +319,63 @@ fn bounded_line<R: BufRead>(reader: &mut R) -> Result<Option<Vec<u8>>, Error> {
 }
 struct Output<W> {
     writer: W,
+    encoded: Vec<u8>,
     written: u64,
     limit: u64,
 }
 impl<W: Write> Output<W> {
-    fn frame(&mut self, v: &Value) -> Result<(), Error> {
-        let mut encoded = serde_json::to_vec(v).map_err(|_| Error::Protocol("output encoding"))?;
-        encoded.push(b'\n');
-        if self.written + encoded.len() as u64 > self.limit {
+    fn prepare_buf(&mut self) {
+        if self.encoded.capacity() > MAX_RETAINED_ENCODED_CAP {
+            self.encoded = Vec::new();
+        } else {
+            self.encoded.clear();
+        }
+    }
+    fn write_frame<T: Serialize>(&mut self, frame: &T, flush: bool) -> Result<(), Error> {
+        self.prepare_buf();
+        serde_json::to_writer(&mut self.encoded, frame)
+            .map_err(|_| Error::Protocol("output encoding"))?;
+        self.encoded.push(b'\n');
+        let next_written = self
+            .written
+            .checked_add(self.encoded.len() as u64)
+            .ok_or(Error::Limit("output bytes"))?;
+        if next_written > self.limit {
             return Err(Error::Limit("output bytes"));
         }
-        self.writer.write_all(&encoded)?;
-        self.writer.flush()?;
-        self.written += encoded.len() as u64;
+        self.writer.write_all(&self.encoded)?;
+        if flush {
+            self.writer.flush()?;
+        }
+        self.written = next_written;
         Ok(())
+    }
+    fn frame<T: Serialize>(&mut self, frame: &T) -> Result<(), Error> {
+        self.write_frame(frame, false)
+    }
+    fn control_frame<T: Serialize>(&mut self, frame: &T) -> Result<(), Error> {
+        self.write_frame(frame, true)
     }
     fn error(&mut self, input_id: Option<&str>, e: &Error) -> Result<(), Error> {
         if self.error_emitted() {
             return Ok(());
         }
         // Fixed controlled error strings; evidence values and SQLite errors are not echoed.
-        let mut v =
-            json!({"type":"error","code":e.code(),"message":e.to_string(),"recoverable":false});
-        if let Some(id) = input_id {
-            v["input_id"] = json!(id);
-        }
-        let mut encoded = serde_json::to_vec(&v).map_err(|_| Error::Protocol("error encoding"))?;
-        encoded.push(b'\n');
-        if encoded.len() as u64 > ERROR_RESERVE {
+        let frame = ErrorFrame {
+            kind: "error",
+            input_id,
+            code: e.code(),
+            message: e.to_string(),
+            recoverable: false,
+        };
+        self.prepare_buf();
+        serde_json::to_writer(&mut self.encoded, &frame)
+            .map_err(|_| Error::Protocol("error encoding"))?;
+        self.encoded.push(b'\n');
+        if self.encoded.len() as u64 > ERROR_RESERVE {
             return Err(Error::Limit("error frame reserve"));
         }
-        self.writer.write_all(&encoded)?;
+        self.writer.write_all(&self.encoded)?;
         self.writer.flush()?;
         // High-bit marker is internal only; avoids a second error frame while
         // propagating the fatal result to the wrapper's nonzero exit status.
@@ -322,12 +400,84 @@ impl<W: Write> Sink for ProtocolSink<'_, W> {
         if self.cancelled.load(Ordering::Relaxed) {
             return Err(Error::Cancelled);
         }
-        self.out
-            .frame(&json!({"type":"artifact","input_id":self.input_id,"artifact":a}))
+        self.out.frame(&ArtifactFrame {
+            kind: "artifact",
+            input_id: self.input_id,
+            artifact: &a,
+        })
     }
     fn warning(&mut self, code: &str, message: &str) -> Result<(), Error> {
-        self.out.frame(
-            &json!({"type":"warning","input_id":self.input_id,"code":code,"message":message}),
-        )
+        self.out.frame(&WarningFrame {
+            kind: "warning",
+            input_id: self.input_id,
+            code,
+            message,
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct CountingFlushWriter {
+        bytes: Vec<u8>,
+        flushes: usize,
+    }
+    impl Write for CountingFlushWriter {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            self.bytes.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            self.flushes += 1;
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn data_frames_do_not_flush_and_control_frames_do_flush() {
+        let mut out = Output {
+            writer: CountingFlushWriter {
+                bytes: Vec::new(),
+                flushes: 0,
+            },
+            encoded: Vec::new(),
+            written: 0,
+            limit: MAX_OUTPUT - ERROR_RESERVE,
+        };
+        out.control_frame(&ReadyFrame {
+            kind: "ready",
+            plugin_version: VERSION,
+        })
+        .unwrap();
+        assert_eq!(out.writer.flushes, 1);
+
+        out.frame(&WarningFrame {
+            kind: "warning",
+            input_id: "in-1",
+            code: "TEST",
+            message: "msg",
+        })
+        .unwrap();
+        assert_eq!(out.writer.flushes, 1);
+
+        let large_msg = "x".repeat(MAX_RETAINED_ENCODED_CAP + 1024);
+        out.frame(&WarningFrame {
+            kind: "warning",
+            input_id: "in-1",
+            code: "BIG",
+            message: &large_msg,
+        })
+        .unwrap();
+        assert!(out.encoded.capacity() > MAX_RETAINED_ENCODED_CAP);
+        out.control_frame(&CompleteFrame {
+            kind: "complete",
+            input_id: "in-1",
+            stats: &Stats::default(),
+        })
+        .unwrap();
+        assert_eq!(out.writer.flushes, 2);
+        assert!(out.encoded.capacity() <= MAX_RETAINED_ENCODED_CAP);
     }
 }

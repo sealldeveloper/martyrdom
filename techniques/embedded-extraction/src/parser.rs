@@ -1,6 +1,6 @@
 use std::{
     fs::{self, File},
-    io::{Cursor, Read, Seek, SeekFrom, Write},
+    io::{BufReader, Cursor, Read, Seek, SeekFrom, Write},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -112,7 +112,7 @@ pub fn parse_input(
     extractor
         .sink
         .progress(0, None, "Inspecting embedded-file container")?;
-    let mut file = File::open(&input.staged_path)?;
+    let mut file = BufReader::with_capacity(64 * 1024, File::open(&input.staged_path)?);
     let format = detect_format(&mut file, &source)?;
     extractor.process_seekable(file, format, &source, 0, metadata.len())?;
     extractor.sink.progress(
@@ -139,6 +139,8 @@ struct ConsumedMember {
     size: u64,
     sha256: String,
     nested_bytes: Option<Vec<u8>>,
+    header: [u8; 512],
+    header_len: usize,
     derived: Option<DerivedFile>,
 }
 
@@ -234,7 +236,7 @@ impl Extractor<'_> {
             }
             self.check_declared_bounds(declared_size, compressed_size)?;
             let mut member = archive.by_index(index)?;
-            let consumed = self.consume_member(&mut member, &member_path, container)?;
+            let consumed = self.consume_member(&mut member, &member_path, container, depth)?;
             self.emit_member(
                 format,
                 container,
@@ -286,7 +288,7 @@ impl Extractor<'_> {
             }
             let declared_size = entry.size();
             self.check_declared_bounds(declared_size, declared_size)?;
-            let consumed = self.consume_member(&mut entry, &member_path, container)?;
+            let consumed = self.consume_member(&mut entry, &member_path, container, depth)?;
             self.emit_member(
                 ContainerFormat::Tar,
                 container,
@@ -325,7 +327,7 @@ impl Extractor<'_> {
                 return Ok(());
             }
         };
-        let consumed = self.consume_member(&mut decoder, &member_path, container)?;
+        let consumed = self.consume_member(&mut decoder, &member_path, container, depth)?;
         if let Err(error) = self.check_actual_ratio(consumed.size, compressed_size) {
             if let Some(derived) = &consumed.derived {
                 let _ = fs::remove_file(&derived.path);
@@ -348,6 +350,7 @@ impl Extractor<'_> {
         reader: &mut R,
         member_path: &str,
         container: &str,
+        depth: u32,
     ) -> Result<ConsumedMember, PluginError> {
         let sequence = self.next_entry;
         self.next_entry += 1;
@@ -358,7 +361,12 @@ impl Extractor<'_> {
             (None, None, None)
         };
         let mut hasher = Sha256::new();
-        let mut nested = Some(Vec::new());
+        let can_recurse = depth < self.config.max_nesting_depth;
+        let container_name = looks_like_container_name(member_path);
+        let mut nested = if can_recurse { Some(Vec::new()) } else { None };
+        let mut format_checked = container_name;
+        let mut header = [0_u8; 512];
+        let mut header_len = 0_usize;
         let mut size = 0_u64;
         let mut buffer = [0_u8; 64 * 1024];
         let result = (|| -> Result<(), PluginError> {
@@ -394,6 +402,17 @@ impl Extractor<'_> {
                 }
                 self.total_extracted = projected_total;
                 hasher.update(&buffer[..read]);
+                if header_len < header.len() {
+                    let take = (header.len() - header_len).min(read);
+                    header[header_len..header_len + take].copy_from_slice(&buffer[..take]);
+                    header_len += take;
+                }
+                if can_recurse && !format_checked && header_len >= 262 {
+                    format_checked = true;
+                    if detect_format_bytes(&header[..header_len], member_path).is_none() {
+                        nested = None;
+                    }
+                }
                 if let Some(collected) = &mut nested {
                     if collected.len().saturating_add(read)
                         <= self.config.max_nested_archive_bytes as usize
@@ -409,7 +428,6 @@ impl Extractor<'_> {
             }
             if let Some(file) = &mut output_file {
                 file.flush()?;
-                file.sync_data()?;
             }
             Ok(())
         })();
@@ -433,6 +451,8 @@ impl Extractor<'_> {
             size,
             sha256,
             nested_bytes: nested,
+            header,
+            header_len,
             derived,
         })
     }
@@ -506,10 +526,10 @@ impl Extractor<'_> {
             )?;
         }
 
-        match consumed.nested_bytes {
-            Some(bytes) => {
-                if let Some(nested_format) = detect_format_bytes(&bytes, member_path) {
-                    if depth < self.config.max_nesting_depth {
+        if depth < self.config.max_nesting_depth {
+            match consumed.nested_bytes {
+                Some(bytes) => {
+                    if let Some(nested_format) = detect_format_bytes(&bytes, member_path) {
                         let nested_container = format!("{container}!/{member_path}");
                         self.process_seekable(
                             Cursor::new(bytes),
@@ -518,18 +538,23 @@ impl Extractor<'_> {
                             depth + 1,
                             consumed.size,
                         )?;
-                    } else {
-                        self.emit_warning(
-                            "NESTING_DEPTH_LIMIT",
-                            format!(
-                                "did not recurse into {member_path:?}: maximum container depth is {}",
-                                self.config.max_nesting_depth
-                            ),
-                        )?;
                     }
                 }
+                None if consumed.size > self.config.max_nested_archive_bytes
+                    && looks_like_container_name(member_path) =>
+                {
+                    self.emit_warning(
+                        "NESTED_ARCHIVE_NOT_RECURSED",
+                        format!(
+                            "nested candidate {member_path:?} exceeded maxNestedArchiveBytes ({})",
+                            self.config.max_nested_archive_bytes
+                        ),
+                    )?;
+                }
+                None => {}
             }
-            None if looks_like_container_name(member_path) => {
+        } else if consumed.size > self.config.max_nested_archive_bytes {
+            if looks_like_container_name(member_path) {
                 self.emit_warning(
                     "NESTED_ARCHIVE_NOT_RECURSED",
                     format!(
@@ -538,7 +563,16 @@ impl Extractor<'_> {
                     ),
                 )?;
             }
-            None => {}
+        } else if detect_format_bytes(&consumed.header[..consumed.header_len], member_path)
+            .is_some()
+        {
+            self.emit_warning(
+                "NESTING_DEPTH_LIMIT",
+                format!(
+                    "did not recurse into {member_path:?}: maximum container depth is {}",
+                    self.config.max_nesting_depth
+                ),
+            )?;
         }
         Ok(())
     }

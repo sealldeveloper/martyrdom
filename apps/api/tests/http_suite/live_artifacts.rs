@@ -1,5 +1,4 @@
 //! Real coordinator, disposable directory source and gated protocol worker only.
-#![cfg(all(unix, feature = "http"))]
 
 use std::{collections::HashSet, fs, os::unix::fs::PermissionsExt, path::Path, time::Duration};
 

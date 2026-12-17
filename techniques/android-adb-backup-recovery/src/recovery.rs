@@ -1,5 +1,6 @@
 use std::{
     fs::{self, File},
+    io::{BufWriter, Write},
     sync::{Arc, atomic::AtomicBool},
 };
 
@@ -67,10 +68,11 @@ pub fn recover_input(
         &input.input_id,
         config.output_name.as_deref(),
     )?;
+    let mut writer = BufWriter::with_capacity(128 * 1024, &mut target.file);
     let result = recover_adb_backup(
         File::open(&input.staged_path)?,
         metadata.len(),
-        &mut target.file,
+        &mut writer,
         RecoveryOptions {
             password: config.password.as_deref().map(String::as_str),
             max_input_bytes: config.max_input_bytes,
@@ -80,8 +82,17 @@ pub fn recover_input(
         },
     );
     let recovered = match result {
-        Ok(value) => value,
+        Ok(value) => {
+            if let Err(error) = writer.flush() {
+                drop(writer);
+                target.discard();
+                return Err(error.into());
+            }
+            drop(writer);
+            value
+        }
         Err(error) => {
+            drop(writer);
             target.discard();
             return Err(map_error(error));
         }

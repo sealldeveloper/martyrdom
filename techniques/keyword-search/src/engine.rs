@@ -10,7 +10,8 @@ use crate::{
     extract::{ByteMapping, TextSegment, extract},
     model::{
         Artifact, HARD_MAX_MATCH_TEXT_BYTES, InputMessage, PLUGIN_ID, PLUGIN_VERSION, ParseStats,
-        PluginError, Provenance, Warning, basename, bounded_text, metadata_string, source_path,
+        PluginError, Provenance, Warning, basename, bounded_text_with_truncation, metadata_string,
+        source_path,
     },
 };
 
@@ -231,8 +232,8 @@ fn search_target(
         let (snippet, highlight_start, highlight_end, snippet_match_truncated) =
             snippet(&segment.text, hit.start, hit.end, config.snippet_chars);
         let raw_match = &segment.text[hit.start..hit.end];
-        let matched_text = bounded_text(raw_match, HARD_MAX_MATCH_TEXT_BYTES);
-        let matched_text_truncated = matched_text.chars().count() < raw_match.chars().count();
+        let (matched_text, matched_text_truncated) =
+            bounded_text_with_truncation(raw_match, HARD_MAX_MATCH_TEXT_BYTES);
 
         let mut attributes = Map::new();
         attributes.insert("source_path".into(), Value::String(source.to_owned()));

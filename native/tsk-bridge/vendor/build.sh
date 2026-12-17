@@ -23,45 +23,65 @@ rm -rf -- "$build_root" "$prefix"
 mkdir -p -- "$build_root/tsk" "$build_root/libbde" "$prefix"
 prefix=$(cd -- "$prefix" && pwd)
 
-# This intentionally builds only TSK raw/split-raw image support. Do not infer
-# EWF, AFF, VMDK, VHD, or VHDX capability from this private library.
+# Build sleuthkit and libbde configure+make in parallel subshells (separate
+# source and build trees), then run make install sequentially into $prefix.
+(
+  # This intentionally builds only TSK raw/split-raw image support. Do not infer
+  # EWF, AFF, VMDK, VHD, or VHDX capability from this private library.
+  cd "$build_root/tsk"
+  "$sources/sleuthkit/configure" \
+    --prefix="$prefix" \
+    --disable-java \
+    --disable-static \
+    --enable-shared \
+    --without-afflib \
+    --without-libewf \
+    --without-libvhdi \
+    --without-libvmdk
+  make -j"$jobs"
+) &
+tsk_pid=$!
+
+(
+  # codeload source archives do not carry generated autotools output. Local
+  # libyal dependency directories were prepared from locked archives by vendor.py;
+  # neither this build nor preparation invokes upstream's moving synclibs.sh.
+  (
+    cd "$sources/libbde"
+    ./autogen.sh
+  )
+  cd "$build_root/libbde"
+  "$sources/libbde/configure" \
+    --prefix="$prefix" \
+    --disable-python \
+    --disable-nls \
+    --enable-shared \
+    --disable-static
+  # Only the shared library and public headers are runtime dependencies. Building
+  # the top-level target also enters upstream's generated gettext `po` directory,
+  # whose out-of-tree Makefile embeds an invalid `/config.status` prerequisite in
+  # this pinned snapshot. Avoid tools, Python bindings, mount helpers, and NLS
+  # entirely rather than patching generated build output.
+  if ! make -j"$jobs"; then
+    # The only tolerated top-level failure is the pinned gettext Makefile after
+    # the shared library has linked. Never mask a compiler or linker failure.
+    [[ -f libbde/.libs/libbde.so ]] || exit 1
+  fi
+) &
+libbde_pid=$!
+
+tsk_status=0
+libbde_status=0
+wait "$tsk_pid" || tsk_status=$?
+wait "$libbde_pid" || libbde_status=$?
+if (( tsk_status != 0 )); then exit "$tsk_status"; fi
+if (( libbde_status != 0 )); then exit "$libbde_status"; fi
+
 pushd "$build_root/tsk" >/dev/null
-"$sources/sleuthkit/configure" \
-  --prefix="$prefix" \
-  --disable-java \
-  --disable-static \
-  --enable-shared \
-  --without-afflib \
-  --without-libewf \
-  --without-libvhdi \
-  --without-libvmdk
-make -j"$jobs"
 make install
 popd >/dev/null
 
-# codeload source archives do not carry generated autotools output. Local
-# libyal dependency directories were prepared from locked archives by vendor.py;
-# neither this build nor preparation invokes upstream's moving synclibs.sh.
-pushd "$sources/libbde" >/dev/null
-./autogen.sh
-popd >/dev/null
 pushd "$build_root/libbde" >/dev/null
-"$sources/libbde/configure" \
-  --prefix="$prefix" \
-  --disable-python \
-  --disable-nls \
-  --enable-shared \
-  --disable-static
-# Only the shared library and public headers are runtime dependencies. Building
-# the top-level target also enters upstream's generated gettext `po` directory,
-# whose out-of-tree Makefile embeds an invalid `/config.status` prerequisite in
-# this pinned snapshot. Avoid tools, Python bindings, mount helpers, and NLS
-# entirely rather than patching generated build output.
-if ! make -j"$jobs"; then
-  # The only tolerated top-level failure is the pinned gettext Makefile after
-  # the shared library has linked. Never mask a compiler or linker failure.
-  [[ -f libbde/.libs/libbde.so ]] || exit 1
-fi
 make -C libbde install
 make -C include install
 popd >/dev/null

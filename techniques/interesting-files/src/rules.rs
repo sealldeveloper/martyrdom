@@ -171,7 +171,7 @@ pub(crate) enum TextMatcher {
     StartsWith(String, bool),
     EndsWith(String, bool),
     Regex(Regex),
-    In(Vec<String>, bool),
+    In(HashSet<String>, bool),
     Exists,
     ComponentEquals(String, bool),
 }
@@ -769,22 +769,42 @@ fn compile_text_matcher(
     budget: &mut CompileBudget,
 ) -> Result<TextMatcher, PluginError> {
     match condition.operator {
-        Operator::Equals => Ok(TextMatcher::Equals(
-            required_string(condition.value.as_ref(), "value")?,
-            case_sensitive,
-        )),
-        Operator::Contains => Ok(TextMatcher::Contains(
-            required_string(condition.value.as_ref(), "value")?,
-            case_sensitive,
-        )),
-        Operator::StartsWith => Ok(TextMatcher::StartsWith(
-            required_string(condition.value.as_ref(), "value")?,
-            case_sensitive,
-        )),
-        Operator::EndsWith => Ok(TextMatcher::EndsWith(
-            required_string(condition.value.as_ref(), "value")?,
-            case_sensitive,
-        )),
+        Operator::Equals => {
+            let value = required_string(condition.value.as_ref(), "value")?;
+            let value = if case_sensitive {
+                value
+            } else {
+                value.to_ascii_lowercase()
+            };
+            Ok(TextMatcher::Equals(value, case_sensitive))
+        }
+        Operator::Contains => {
+            let value = required_string(condition.value.as_ref(), "value")?;
+            let value = if case_sensitive {
+                value
+            } else {
+                value.to_lowercase()
+            };
+            Ok(TextMatcher::Contains(value, case_sensitive))
+        }
+        Operator::StartsWith => {
+            let value = required_string(condition.value.as_ref(), "value")?;
+            let value = if case_sensitive {
+                value
+            } else {
+                value.to_lowercase()
+            };
+            Ok(TextMatcher::StartsWith(value, case_sensitive))
+        }
+        Operator::EndsWith => {
+            let value = required_string(condition.value.as_ref(), "value")?;
+            let value = if case_sensitive {
+                value
+            } else {
+                value.to_lowercase()
+            };
+            Ok(TextMatcher::EndsWith(value, case_sensitive))
+        }
         Operator::Regex => {
             let pattern = required_string(condition.value.as_ref(), "value")?;
             if pattern.len() > HARD_MAX_REGEX_BYTES {
@@ -810,13 +830,26 @@ fn compile_text_matcher(
         }
         Operator::In => {
             let values = required_strings(condition.values.as_ref())?;
-            Ok(TextMatcher::In(values, case_sensitive))
+            let set: HashSet<String> = if case_sensitive {
+                values.into_iter().collect()
+            } else {
+                values
+                    .into_iter()
+                    .map(|value| value.to_ascii_lowercase())
+                    .collect()
+            };
+            Ok(TextMatcher::In(set, case_sensitive))
         }
         Operator::Exists => Ok(TextMatcher::Exists),
-        Operator::ComponentEquals => Ok(TextMatcher::ComponentEquals(
-            required_string(condition.value.as_ref(), "value")?,
-            case_sensitive,
-        )),
+        Operator::ComponentEquals => {
+            let value = required_string(condition.value.as_ref(), "value")?;
+            let value = if case_sensitive {
+                value
+            } else {
+                value.to_ascii_lowercase()
+            };
+            Ok(TextMatcher::ComponentEquals(value, case_sensitive))
+        }
         other => Err(PluginError::InvalidRuleSet(format!(
             "operator {other:?} is not valid for text conditions"
         ))),

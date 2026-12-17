@@ -190,10 +190,16 @@ fn enrich_modern_data(
         check_cancelled(cancelled)?;
         let Some(id) = integer(row, 0)? else { continue };
         let mime_id = integer(row, 1)?;
-        let mime = string(row, 2)?
-            .or_else(|| mime_id.and_then(|id| mimetypes.get(&id).cloned()))
-            .unwrap_or_default()
-            .to_ascii_lowercase();
+        let mime_col = string(row, 2)?;
+        let mime_owned;
+        let mime: &str = if let Some(value) = mime_col {
+            mime_owned = value.to_ascii_lowercase();
+            &mime_owned
+        } else if let Some(value) = mime_id.and_then(|id| mimetypes.get(&id)) {
+            value.as_str()
+        } else {
+            ""
+        };
         let d1 = string(row, 3)?;
         let d2 = string(row, 4)?;
         let d3 = string(row, 5)?;
@@ -239,7 +245,7 @@ fn load_mimetypes(
     let mut rows = statement.query([])?;
     while let Some(row) = rows.next()? {
         if let (Some(id), Some(value)) = (integer(row, 0)?, string(row, 1)?) {
-            result.insert(id, value);
+            result.insert(id, value.to_ascii_lowercase());
         }
     }
     Ok(result)

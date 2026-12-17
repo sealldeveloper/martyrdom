@@ -79,67 +79,85 @@ impl Entry<'_> {
 }
 
 struct Directory<'a> {
-    bytes: &'a [u8],
     order: Order,
-    start: usize,
+    entries: [Option<Entry<'a>>; MAX_TAGS],
     count: usize,
 }
 
 impl<'a> Directory<'a> {
-    fn entry(&self, index: usize) -> Result<Entry<'a>, TiffPreflightError> {
-        let start = self.start + 2 + index * 12;
-        let record = &self.bytes[start..start + 12];
-        let tag = self.order.u16(record);
-        let kind = self.order.u16(&record[2..]);
-        // Recognized classic TIFF value widths. Unknown/exotic value types
-        // cannot be range-checked or faithfully mirrored, so reject them.
-        let stride: usize = match kind {
-            1 | 2 | 6 | 7 => 1,   // BYTE, ASCII, SBYTE, UNDEFINED
-            3 | 8 => 2,           // SHORT, SSHORT
-            4 | 9 | 11 | 13 => 4, // LONG, SLONG, FLOAT, IFD
-            5 | 10 | 12 => 8,     // RATIONAL, SRATIONAL, DOUBLE
-            _ => return Err(TiffPreflightError::UnsupportedLayout),
-        };
-        let count = usize::try_from(self.order.u32(&record[4..8]))
-            .map_err(|_| TiffPreflightError::Malformed)?;
-        let size = count
-            .checked_mul(stride)
-            .ok_or(TiffPreflightError::Malformed)?;
-        if count == 0 || count > MAX_TAG_ELEMENTS || size > MAX_TAG_BYTES {
-            return Err(TiffPreflightError::Malformed);
+    fn parse(
+        bytes: &'a [u8],
+        order: Order,
+        start: usize,
+        count: usize,
+    ) -> Result<Self, TiffPreflightError> {
+        use TiffPreflightError::{Malformed, UnsupportedLayout};
+        let mut entries: [Option<Entry<'a>>; MAX_TAGS] = [None; MAX_TAGS];
+        let mut tag_bytes = 0usize;
+        for i in 0..count {
+            let rec_start = start + 2 + i * 12;
+            let record = &bytes[rec_start..rec_start + 12];
+            let tag = order.u16(record);
+            let kind = order.u16(&record[2..]);
+            // Recognized classic TIFF value widths. Unknown/exotic value types
+            // cannot be range-checked or faithfully mirrored, so reject them.
+            let stride: usize = match kind {
+                1 | 2 | 6 | 7 => 1,   // BYTE, ASCII, SBYTE, UNDEFINED
+                3 | 8 => 2,           // SHORT, SSHORT
+                4 | 9 | 11 | 13 => 4, // LONG, SLONG, FLOAT, IFD
+                5 | 10 | 12 => 8,     // RATIONAL, SRATIONAL, DOUBLE
+                _ => return Err(UnsupportedLayout),
+            };
+            let elem_count = usize::try_from(order.u32(&record[4..8])).map_err(|_| Malformed)?;
+            let size = elem_count.checked_mul(stride).ok_or(Malformed)?;
+            if elem_count == 0 || elem_count > MAX_TAG_ELEMENTS || size > MAX_TAG_BYTES {
+                return Err(Malformed);
+            }
+            let values = if size <= 4 {
+                &record[8..8 + size]
+            } else {
+                let offset = usize::try_from(order.u32(&record[8..12])).map_err(|_| Malformed)?;
+                let end = offset.checked_add(size).ok_or(Malformed)?;
+                bytes.get(offset..end).ok_or(Malformed)?
+            };
+            // This is also the size used by the TIFF library for constructor tag
+            // materialization. Bound the entire directory, not just known tags.
+            tag_bytes = tag_bytes.checked_add(values.len()).ok_or(Malformed)?;
+            if tag_bytes > MAX_TOTAL_TAG_BYTES {
+                return Err(Malformed);
+            }
+            let entry = Entry {
+                tag,
+                kind,
+                count: elem_count,
+                values,
+            };
+            // The TIFF decoder inserts entries into a BTreeMap, last tag wins.
+            // Reject duplicates rather than accidentally validating a different one.
+            match entries[..i].binary_search_by_key(&tag, |e| e.expect("populated").tag) {
+                Ok(_) => return Err(Malformed),
+                Err(pos) => {
+                    entries.copy_within(pos..i, pos + 1);
+                    entries[pos] = Some(entry);
+                }
+            }
         }
-        let values = if size <= 4 {
-            &record[8..8 + size]
-        } else {
-            let offset = usize::try_from(self.order.u32(&record[8..12]))
-                .map_err(|_| TiffPreflightError::Malformed)?;
-            let end = offset
-                .checked_add(size)
-                .ok_or(TiffPreflightError::Malformed)?;
-            self.bytes
-                .get(offset..end)
-                .ok_or(TiffPreflightError::Malformed)?
-        };
-        Ok(Entry {
-            tag,
-            kind,
+        Ok(Self {
+            order,
+            entries,
             count,
-            values,
         })
     }
 
-    fn tag(&self, tag: u16) -> Result<Option<Entry<'a>>, TiffPreflightError> {
-        for index in 0..self.count {
-            let entry = self.entry(index)?;
-            if entry.tag == tag {
-                return Ok(Some(entry));
-            }
-        }
-        Ok(None)
+    fn tag(&self, tag: u16) -> Option<Entry<'a>> {
+        let idx = self.entries[..self.count]
+            .binary_search_by_key(&tag, |e| e.expect("populated").tag)
+            .ok()?;
+        self.entries[idx]
     }
 
     fn required(&self, tag: u16) -> Result<Entry<'a>, TiffPreflightError> {
-        self.tag(tag)?.ok_or(TiffPreflightError::Malformed)
+        self.tag(tag).ok_or(TiffPreflightError::Malformed)
     }
 
     fn scalar(&self, tag: u16) -> Result<u32, TiffPreflightError> {
@@ -151,7 +169,7 @@ impl<'a> Directory<'a> {
     }
 
     fn optional_scalar(&self, tag: u16, default: u32) -> Result<u32, TiffPreflightError> {
-        match self.tag(tag)? {
+        match self.tag(tag) {
             None => Ok(default),
             Some(entry) if entry.count == 1 => entry.unsigned(self.order, 0),
             _ => Err(TiffPreflightError::UnsupportedLayout),
@@ -197,29 +215,7 @@ pub fn check_tiff(bytes: &[u8]) -> Result<(u32, u32), TiffPreflightError> {
     if order.u32(&bytes[end - 4..end]) != 0 {
         return Err(UnsupportedLayout); // Do not expose chained/subsequent IFDs.
     }
-    let dir = Directory {
-        bytes,
-        order,
-        start,
-        count,
-    };
-    let mut tag_bytes = 0usize;
-    for i in 0..count {
-        let entry = dir.entry(i)?;
-        // This is also the size used by the TIFF library for constructor tag
-        // materialization. Bound the entire directory, not just known tags.
-        tag_bytes = tag_bytes.checked_add(entry.values.len()).ok_or(Malformed)?;
-        if tag_bytes > MAX_TOTAL_TAG_BYTES {
-            return Err(Malformed);
-        }
-        // The TIFF decoder inserts entries into a BTreeMap, last tag wins.
-        // Reject duplicates rather than accidentally validating a different one.
-        for j in 0..i {
-            if dir.entry(j)?.tag == entry.tag {
-                return Err(Malformed);
-            }
-        }
-    }
+    let dir = Directory::parse(bytes, order, start, count)?;
 
     let width = dir.scalar(256)?;
     let height = dir.scalar(257)?;
@@ -245,7 +241,7 @@ pub fn check_tiff(bytes: &[u8]) -> Result<(u32, u32), TiffPreflightError> {
     if !(1..=4).contains(&samples) || dir.optional_scalar(284, 1)? != 1 {
         return Err(UnsupportedLayout); // No planar multiband layout.
     }
-    let bits = if let Some(entry) = dir.tag(258)? {
+    let bits = if let Some(entry) = dir.tag(258) {
         if entry.count != 1 && entry.count != samples as usize {
             return Err(UnsupportedLayout);
         }
@@ -263,7 +259,7 @@ pub fn check_tiff(bytes: &[u8]) -> Result<(u32, u32), TiffPreflightError> {
         return Err(UnsupportedLayout);
     }
     for tag in [338, 339] {
-        if let Some(entry) = dir.tag(tag)? {
+        if let Some(entry) = dir.tag(tag) {
             if entry.count > samples as usize {
                 return Err(UnsupportedLayout);
             }
@@ -275,7 +271,7 @@ pub fn check_tiff(bytes: &[u8]) -> Result<(u32, u32), TiffPreflightError> {
             }
         }
     }
-    if let Some(entry) = dir.tag(530)? {
+    if let Some(entry) = dir.tag(530) {
         if entry.count != 2 || entry.unsigned(order, 0)? == 0 || entry.unsigned(order, 1)? == 0 {
             return Err(UnsupportedLayout);
         }
@@ -289,9 +285,13 @@ pub fn check_tiff(bytes: &[u8]) -> Result<(u32, u32), TiffPreflightError> {
         return Err(UnsupportedLayout);
     }
 
-    let strip = dir.tag(273)?.is_some() || dir.tag(279)?.is_some();
-    let tile = dir.tag(324)?.is_some() || dir.tag(325)?.is_some();
-    let (offsets, counts, expected, tile_dimensions) = match (strip, tile) {
+    let strip_offsets = dir.tag(273);
+    let strip_counts = dir.tag(279);
+    let tile_offsets = dir.tag(324);
+    let tile_counts = dir.tag(325);
+    let strip = strip_offsets.is_some() || strip_counts.is_some();
+    let tile = tile_offsets.is_some() || tile_counts.is_some();
+    let (offsets, counts, expected, tile_dimensions, strip_rows) = match (strip, tile) {
         (true, false) => {
             let rows = dir.optional_scalar(278, height)?;
             // TIFF writers may declare a strip capacity larger than the
@@ -303,10 +303,11 @@ pub fn check_tiff(bytes: &[u8]) -> Result<(u32, u32), TiffPreflightError> {
                 return Err(UnsupportedLayout);
             }
             (
-                dir.required(273)?,
-                dir.required(279)?,
+                strip_offsets.ok_or(Malformed)?,
+                strip_counts.ok_or(Malformed)?,
                 height.div_ceil(rows),
                 None,
+                rows,
             )
         }
         (false, true) => {
@@ -322,10 +323,11 @@ pub fn check_tiff(bytes: &[u8]) -> Result<(u32, u32), TiffPreflightError> {
             }
             let expected = u64::from(width.div_ceil(tw)) * u64::from(height.div_ceil(th));
             (
-                dir.required(324)?,
-                dir.required(325)?,
+                tile_offsets.ok_or(Malformed)?,
+                tile_counts.ok_or(Malformed)?,
                 u32::try_from(expected).map_err(|_| Malformed)?,
                 Some((tw, th)),
+                0,
             )
         }
         _ => return Err(UnsupportedLayout),
@@ -350,7 +352,7 @@ pub fn check_tiff(bytes: &[u8]) -> Result<(u32, u32), TiffPreflightError> {
     if compression == 1 {
         let (chunk_width, chunk_height) = match tile_dimensions {
             Some(dims) => dims,
-            None => (width, dir.optional_scalar(278, height)?),
+            None => (width, strip_rows),
         };
         let row_bytes = (u64::from(chunk_width) * u64::from(samples) * u64::from(bits)).div_ceil(8);
         for i in 0..expected as usize {

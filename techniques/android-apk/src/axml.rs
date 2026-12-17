@@ -103,6 +103,7 @@ fn parse_string_pool(data: &[u8], chunk: usize, size: usize) -> Result<Vec<Strin
     }
     let utf8 = flags & 0x100 != 0;
     let mut out = Vec::with_capacity(count);
+    let mut utf16_buf = Vec::new();
     for index in 0..count {
         let relative = u32le(data, offsets_start + index * 4)? as usize;
         let mut cursor = pool_start
@@ -138,11 +139,13 @@ fn parse_string_pool(data: &[u8], chunk: usize, size: usize) -> Result<Vec<Strin
                     "unterminated UTF-16 string".into(),
                 ));
             }
-            let words = bytes
-                .chunks_exact(2)
-                .map(|b| u16::from_le_bytes([b[0], b[1]]))
-                .collect::<Vec<_>>();
-            String::from_utf16_lossy(&words)
+            utf16_buf.clear();
+            utf16_buf.extend(
+                bytes
+                    .chunks_exact(2)
+                    .map(|b| u16::from_le_bytes([b[0], b[1]])),
+            );
+            String::from_utf16_lossy(&utf16_buf)
         };
         out.push(value);
     }

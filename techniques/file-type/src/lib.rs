@@ -18,4 +18,4 @@ pub use model::{
     Artifact, ByteRange, DEFAULT_MAX_READ_BYTES, HARD_MAX_READ_BYTES, InputMessage, PLUGIN_ID,
     PLUGIN_VERSION, ParseConfig, ParseStats, PluginError, Provenance, Warning,
 };
-pub use parser::{ArtifactSink, CollectingSink, parse_input};
+pub use parser::{ArtifactSink, CollectingSink, parse_input, parse_input_with_buffer};

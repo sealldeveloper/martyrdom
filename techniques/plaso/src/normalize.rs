@@ -33,18 +33,29 @@ pub fn stream_export(
         return Err(PluginError::ExportLimit(config.max_export_bytes));
     }
 
+    const EXPORT_READER_BYTES: usize = 64 * 1024;
+    const RETAINED_LINE_CAPACITY: usize = 64 * 1024;
+
     let file = File::open(path)?;
-    let mut reader = BufReader::new(file);
+    let mut reader = BufReader::with_capacity(EXPORT_READER_BYTES, file);
     let mut stats = ParseStats {
         backend: backend_name.into(),
         ..ParseStats::default()
     };
+    let source_path = input
+        .metadata
+        .get("source_path")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| input.staged_path.display().to_string());
+    let truncated_version = truncate(plaso_version, 512);
+    let mut line = Vec::with_capacity(4096);
     let mut line_number = 0_u64;
     loop {
         check_cancelled(cancelled)?;
-        let Some(line) = read_bounded_line(&mut reader, config.max_event_bytes)? else {
+        if !read_bounded_line_into(&mut reader, config.max_event_bytes, &mut line)? {
             break;
-        };
+        }
         line_number += 1;
         if line.iter().all(u8::is_ascii_whitespace) {
             continue;
@@ -60,9 +71,17 @@ pub fn stream_export(
                     code: "INVALID_PLASO_EVENT".into(),
                     message: format!("event line {line_number} was not valid JSON: {error}"),
                 })?;
+                if line.capacity() > RETAINED_LINE_CAPACITY {
+                    line.clear();
+                    line.shrink_to(RETAINED_LINE_CAPACITY);
+                }
                 continue;
             }
         };
+        if line.capacity() > RETAINED_LINE_CAPACITY {
+            line.clear();
+            line.shrink_to(RETAINED_LINE_CAPACITY);
+        }
         let Some(object) = event.as_object() else {
             stats.warnings += 1;
             sink.warning(Warning {
@@ -91,10 +110,11 @@ pub fn stream_export(
         let artifact = make_artifact(
             object,
             input,
+            &source_path,
             line_number,
             timestamp,
             raw_timestamp,
-            plaso_version,
+            &truncated_version,
             backend_name,
             &config.timezone,
         );
@@ -112,34 +132,50 @@ pub fn stream_export(
 }
 
 fn should_skip(event: &Map<String, Value>, config: &PlasoConfig) -> bool {
-    let source = string_field(event, &["source_short", "source", "source_name"])
-        .unwrap_or_default()
-        .to_ascii_uppercase();
-    if config.excluded_event_sources.contains(&source) {
-        return true;
+    if !config.excluded_event_sources.is_empty() {
+        let source = string_field(event, &["source_short", "source", "source_name"])
+            .unwrap_or_default();
+        let excluded = if source.bytes().all(|byte| !byte.is_ascii_lowercase()) {
+            config.excluded_event_sources.contains(source)
+        } else {
+            config
+                .excluded_event_sources
+                .contains(&source.to_ascii_uppercase())
+        };
+        if excluded {
+            return true;
+        }
     }
-    let description = string_field(
-        event,
-        &[
-            "timestamp_desc",
-            "timestamp_description",
-            "date_time_description",
-        ],
-    )
-    .unwrap_or_default()
-    .to_ascii_lowercase();
-    config
-        .excluded_timestamp_descriptions
-        .contains(&description)
+    if !config.excluded_timestamp_descriptions.is_empty() {
+        let description = string_field(
+            event,
+            &[
+                "timestamp_desc",
+                "timestamp_description",
+                "date_time_description",
+            ],
+        )
+        .unwrap_or_default();
+        return if description.bytes().all(|byte| !byte.is_ascii_uppercase()) {
+            config.excluded_timestamp_descriptions.contains(description)
+        } else {
+            config
+                .excluded_timestamp_descriptions
+                .contains(&description.to_ascii_lowercase())
+        };
+    }
+    false
 }
 
+#[allow(clippy::too_many_arguments)]
 fn make_artifact(
     event: &Map<String, Value>,
     input: &InputMessage,
+    source_path: &str,
     line_number: u64,
     timestamp: Option<String>,
     raw_timestamp: Option<Value>,
-    plaso_version: &str,
+    truncated_plaso_version: &str,
     backend_name: &str,
     source_timezone: &str,
 ) -> Artifact {
@@ -207,21 +243,15 @@ fn make_artifact(
     );
     attributes.insert(
         "plaso_version".into(),
-        Value::String(truncate(plaso_version, 512)),
+        Value::String(truncated_plaso_version.to_owned()),
     );
     attributes.insert("backend".into(), Value::String(backend_name.into()));
     if backend_name == "fake" {
         attributes.insert("test_only".into(), Value::Bool(true));
     }
 
-    let source_path = input
-        .metadata
-        .get("source_path")
-        .and_then(Value::as_str)
-        .map(str::to_owned)
-        .unwrap_or_else(|| input.staged_path.display().to_string());
     let mut provenance = Map::new();
-    provenance.insert("source_path".into(), Value::String(source_path));
+    provenance.insert("source_path".into(), Value::String(source_path.to_owned()));
     provenance.insert("exporter".into(), Value::String("psort/json_line".into()));
     provenance.insert("event_line".into(), Value::Number(line_number.into()));
     if let Some(object_id) = &input.object_id {
@@ -384,19 +414,16 @@ fn truncate(value: &str, maximum: usize) -> String {
     value[..boundary].to_owned()
 }
 
-fn read_bounded_line<R: BufRead>(
+fn read_bounded_line_into<R: BufRead>(
     reader: &mut R,
     maximum: usize,
-) -> Result<Option<Vec<u8>>, PluginError> {
-    let mut line = Vec::new();
+    line: &mut Vec<u8>,
+) -> Result<bool, PluginError> {
+    line.clear();
     loop {
         let available = reader.fill_buf()?;
         if available.is_empty() {
-            return if line.is_empty() {
-                Ok(None)
-            } else {
-                Ok(Some(line))
-            };
+            return Ok(!line.is_empty());
         }
         if let Some(position) = available.iter().position(|byte| *byte == b'\n') {
             let count = position + 1;
@@ -406,7 +433,7 @@ fn read_bounded_line<R: BufRead>(
             }
             line.extend_from_slice(&available[..position]);
             reader.consume(count);
-            return Ok(Some(line));
+            return Ok(true);
         }
         if line.len().saturating_add(available.len()) > maximum {
             let consumed = available.len();

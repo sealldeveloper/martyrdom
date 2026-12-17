@@ -564,6 +564,15 @@ fn source_context(path: &str) -> Result<SourceContext, PluginError> {
     vault_policy_context(path).map(SourceContext::Vault)
 }
 
+fn has_segment_sequence(parts: &[&str], pattern: &[&str]) -> bool {
+    parts.windows(pattern.len()).any(|window| {
+        window
+            .iter()
+            .zip(pattern.iter())
+            .all(|(a, b)| a.eq_ignore_ascii_case(b))
+    })
+}
+
 fn credential_source_context(path: &str) -> Result<CredentialContext, PluginError> {
     let parts = normalized_parts(path)?;
     let credentials = parts
@@ -579,13 +588,12 @@ fn credential_source_context(path: &str) -> Result<CredentialContext, PluginErro
     if credentials < 1 || !parts[credentials - 1].eq_ignore_ascii_case("Microsoft") {
         return Err(PluginError::InvalidContext);
     }
-    let normalized = format!("/{}/", parts.join("/").to_ascii_lowercase());
     if let Some(users) = parts
         .iter()
         .position(|part| part.eq_ignore_ascii_case("Users"))
     {
-        if !normalized.contains("/appdata/local/microsoft/credentials/")
-            && !normalized.contains("/appdata/roaming/microsoft/credentials/")
+        if !has_segment_sequence(&parts, &["appdata", "local", "microsoft", "credentials"])
+            && !has_segment_sequence(&parts, &["appdata", "roaming", "microsoft", "credentials"])
         {
             return Err(PluginError::InvalidContext);
         }
@@ -597,7 +605,7 @@ fn credential_source_context(path: &str) -> Result<CredentialContext, PluginErro
             principal: Principal::User(user.to_ascii_lowercase()),
         });
     }
-    if normalized.contains("/windows/system32/config/systemprofile/") {
+    if has_segment_sequence(&parts, &["windows", "system32", "config", "systemprofile"]) {
         return Ok(CredentialContext {
             principal: Principal::System,
         });
@@ -621,7 +629,9 @@ fn vault_record_context(path: &str) -> Option<VaultRecordContext> {
     let stem = filename
         .strip_suffix(".vcrd")
         .or_else(|| filename.strip_suffix(".VCRD"))?;
-    normalize_guid(stem)?;
+    if !is_valid_guid_slice(stem.trim_matches(|character| character == '{' || character == '}')) {
+        return None;
+    }
     Some(VaultRecordContext {
         principal,
         vault_id,
@@ -638,15 +648,14 @@ fn vault_path_context(path: &str) -> Result<(Principal, String, String), PluginE
     {
         return Err(PluginError::InvalidVault);
     }
-    let vault_id = normalize_guid(&parts[vault + 1]).ok_or(PluginError::InvalidVault)?;
-    let filename = parts[vault + 2].clone();
-    let normalized = format!("/{}/", parts.join("/").to_ascii_lowercase());
+    let vault_id = normalize_guid(parts[vault + 1]).ok_or(PluginError::InvalidVault)?;
+    let filename = parts[vault + 2].to_owned();
     let principal = if let Some(users) = parts
         .iter()
         .position(|part| part.eq_ignore_ascii_case("Users"))
     {
-        if !normalized.contains("/appdata/local/microsoft/vault/")
-            && !normalized.contains("/appdata/roaming/microsoft/vault/")
+        if !has_segment_sequence(&parts, &["appdata", "local", "microsoft", "vault"])
+            && !has_segment_sequence(&parts, &["appdata", "roaming", "microsoft", "vault"])
         {
             return Err(PluginError::InvalidVault);
         }
@@ -657,9 +666,19 @@ fn vault_path_context(path: &str) -> Result<(Principal, String, String), PluginE
                 .ok_or(PluginError::InvalidVault)?
                 .to_ascii_lowercase(),
         )
-    } else if normalized
-        .contains("/windows/system32/config/systemprofile/appdata/local/microsoft/vault/")
-    {
+    } else if has_segment_sequence(
+        &parts,
+        &[
+            "windows",
+            "system32",
+            "config",
+            "systemprofile",
+            "appdata",
+            "local",
+            "microsoft",
+            "vault",
+        ],
+    ) {
         Principal::System
     } else {
         return Err(PluginError::InvalidVault);
@@ -727,27 +746,29 @@ fn masterkey_context(path: &str) -> Option<MasterContext> {
     let protect = parts
         .iter()
         .position(|part| part.eq_ignore_ascii_case("Protect"))?;
-    let sid = parts.get(protect + 1)?.clone();
-    if !valid_sid(&sid) {
+    let sid = *parts.get(protect + 1)?;
+    if !valid_sid(sid) {
         return None;
     }
     let tail = &parts[protect + 2..];
     let name = if tail.len() == 1 {
-        &tail[0]
+        tail[0]
     } else if tail.len() == 2 && tail[0].eq_ignore_ascii_case("User") {
-        &tail[1]
+        tail[1]
     } else {
         return None;
     };
     let guid = normalize_guid(name)?;
-    let normalized = format!("/{}/", parts.join("/").to_ascii_lowercase());
     let principal = if sid == "S-1-5-18" {
-        if !normalized.contains("/windows/system32/microsoft/protect/s-1-5-18/") {
+        if !has_segment_sequence(
+            &parts,
+            &["windows", "system32", "microsoft", "protect", "s-1-5-18"],
+        ) {
             return None;
         }
         Principal::System
     } else {
-        if !normalized.contains("/appdata/roaming/microsoft/protect/") {
+        if !has_segment_sequence(&parts, &["appdata", "roaming", "microsoft", "protect"]) {
             return None;
         }
         let users = parts
@@ -757,7 +778,7 @@ fn masterkey_context(path: &str) -> Option<MasterContext> {
     };
     Some(MasterContext {
         principal,
-        sid,
+        sid: sid.to_owned(),
         guid,
     })
 }
@@ -766,18 +787,19 @@ fn masterkey_context(path: &str) -> Option<MasterContext> {
 fn same_principal(credential: &CredentialContext, master: &MasterContext) -> bool {
     credential.principal == master.principal
 }
-fn normalized_parts(path: &str) -> Result<Vec<String>, PluginError> {
+fn normalized_parts(path: &str) -> Result<Vec<&str>, PluginError> {
     if path.len() > 4096 || path.chars().any(char::is_control) {
         return Err(PluginError::InvalidContext);
     }
-    let parts = path
-        .replace('\\', "/")
-        .split('/')
-        .filter(|value| !value.is_empty() && *value != ".")
-        .map(str::to_owned)
-        .collect::<Vec<_>>();
-    if parts.iter().any(|value| value == "..") {
-        return Err(PluginError::InvalidContext);
+    let mut parts = Vec::new();
+    for value in path.split(['/', '\\']) {
+        if value.is_empty() || value == "." {
+            continue;
+        }
+        if value == ".." {
+            return Err(PluginError::InvalidContext);
+        }
+        parts.push(value);
     }
     Ok(parts)
 }
@@ -823,21 +845,34 @@ fn companion_source_path<'a>(value: &'a Value, staged: &Path, index: usize) -> O
     value.as_array()?.get(index)?.as_str()
 }
 fn valid_sid(value: &str) -> bool {
-    let parts = value.split('-').collect::<Vec<_>>();
-    parts.len() >= 4
-        && parts[0] == "S"
-        && parts[1..]
-            .iter()
-            .all(|part| !part.is_empty() && part.bytes().all(|byte| byte.is_ascii_digit()))
+    let mut parts = value.split('-');
+    if parts.next() != Some("S") {
+        return false;
+    }
+    let mut count = 0usize;
+    for part in parts {
+        if part.is_empty() || !part.bytes().all(|byte| byte.is_ascii_digit()) {
+            return false;
+        }
+        count += 1;
+    }
+    count >= 3
+}
+fn is_valid_guid_slice(value: &str) -> bool {
+    let mut groups = value.split('-');
+    for expected_len in [8usize, 4, 4, 4, 12] {
+        let Some(group) = groups.next() else {
+            return false;
+        };
+        if group.len() != expected_len || !group.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            return false;
+        }
+    }
+    groups.next().is_none()
 }
 fn normalize_guid(value: &str) -> Option<String> {
     let value = value.trim_matches(|character| character == '{' || character == '}');
-    let groups = value.split('-').collect::<Vec<_>>();
-    (groups.iter().map(|group| group.len()).eq([8, 4, 4, 4, 12])
-        && groups
-            .iter()
-            .all(|group| group.bytes().all(|byte| byte.is_ascii_hexdigit())))
-    .then(|| value.to_ascii_lowercase())
+    is_valid_guid_slice(value).then(|| value.to_ascii_lowercase())
 }
 fn map_crypto(error: DpapiCryptoError) -> PluginError {
     match error {

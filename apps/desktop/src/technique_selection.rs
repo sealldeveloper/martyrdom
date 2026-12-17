@@ -1,4 +1,5 @@
 use super::{TechniqueSummary, egui};
+use std::collections::HashSet;
 
 fn all(catalog: &[TechniqueSummary]) -> Vec<String> {
     catalog.iter().map(|t| t.id.clone()).collect()
@@ -11,7 +12,10 @@ pub fn presets(
     custom: &mut bool,
     selection: &mut Vec<String>,
 ) {
-    selection.retain(|id| catalog.iter().any(|t| &t.id == id));
+    if !selection.is_empty() {
+        let known: HashSet<&str> = catalog.iter().map(|t| t.id.as_str()).collect();
+        selection.retain(|id| known.contains(id.as_str()));
+    }
     if ui
         .add_enabled(!catalog.is_empty(), egui::Button::new("All techniques"))
         .on_hover_text(
@@ -24,20 +28,43 @@ pub fn presets(
     }
     if ui.button("All compatible techniques").clicked() {
         *custom = true;
-        *selection = runnable(catalog, kind, &all(catalog));
+        *selection = catalog
+            .iter()
+            .filter(|t| t.supported_source_kinds.iter().any(|k| k == kind))
+            .map(|t| t.id.clone())
+            .collect();
     }
 }
 
 // Source kinds are enforced by the coordinator. Keep the user's full selection
 // for review and source-kind changes, but never submit an unsupported ID.
-pub fn runnable(catalog: &[TechniqueSummary], kind: &str, selection: &[String]) -> Vec<String> {
+pub fn runnable_count(catalog: &[TechniqueSummary], kind: &str, selection: &[String]) -> usize {
+    if selection.is_empty() || catalog.is_empty() {
+        return 0;
+    }
+    let supported: HashSet<&str> = catalog
+        .iter()
+        .filter(|t| t.supported_source_kinds.iter().any(|k| k == kind))
+        .map(|t| t.id.as_str())
+        .collect();
     selection
         .iter()
-        .filter(|id| {
-            catalog
-                .iter()
-                .any(|t| &t.id == *id && t.supported_source_kinds.iter().any(|k| k == kind))
-        })
+        .filter(|id| supported.contains(id.as_str()))
+        .count()
+}
+
+pub fn runnable(catalog: &[TechniqueSummary], kind: &str, selection: &[String]) -> Vec<String> {
+    if selection.is_empty() || catalog.is_empty() {
+        return Vec::new();
+    }
+    let supported: HashSet<&str> = catalog
+        .iter()
+        .filter(|t| t.supported_source_kinds.iter().any(|k| k == kind))
+        .map(|t| t.id.as_str())
+        .collect();
+    selection
+        .iter()
+        .filter(|id| supported.contains(id.as_str()))
         .cloned()
         .collect()
 }
@@ -48,12 +75,19 @@ pub fn review(
     kind: &str,
     selection: &mut Vec<String>,
 ) {
-    let skipped: Vec<_> = catalog
-        .iter()
-        .filter(|t| {
-            selection.contains(&t.id) && !t.supported_source_kinds.iter().any(|k| k == kind)
-        })
-        .collect();
+    if selection.is_empty() {
+        return;
+    }
+    let skipped: Vec<_> = {
+        let selected: HashSet<&str> = selection.iter().map(String::as_str).collect();
+        catalog
+            .iter()
+            .filter(|t| {
+                selected.contains(t.id.as_str())
+                    && !t.supported_source_kinds.iter().any(|k| k == kind)
+            })
+            .collect()
+    };
     if skipped.is_empty() {
         return;
     }
@@ -104,10 +138,13 @@ mod tests {
         let selected = all(&catalog);
         assert_eq!(selected, ["optional", "container", "unscheduled"]);
         assert_eq!(runnable(&catalog, "directory", &selected), ["optional"]);
+        assert_eq!(runnable_count(&catalog, "directory", &selected), 1);
         assert_eq!(
             runnable(&catalog, "disk-image", &selected),
             ["optional", "container"]
         );
+        assert_eq!(runnable_count(&catalog, "disk-image", &selected), 2);
         assert!(runnable(&catalog, "directory", &selected[1..]).is_empty());
+        assert_eq!(runnable_count(&catalog, "directory", &selected[1..]), 0);
     }
 }

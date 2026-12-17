@@ -27,12 +27,64 @@ pub enum SummaryTab {
     Ingest,
 }
 
+#[derive(Debug)]
+struct CachedSnapshotMeta {
+    ptr: usize,
+    case_id: String,
+    source_id: String,
+    sequence: u64,
+    generated_at: String,
+    source_updated_at: String,
+    hashes_len: usize,
+    notable_len: usize,
+    validation: Result<(), String>,
+    sorted_hash_indices: Vec<usize>,
+    sorted_notable_indices: Vec<usize>,
+}
+
+impl CachedSnapshotMeta {
+    fn matches(&self, snapshot: &DataSourceSummarySnapshot) -> bool {
+        self.ptr == (snapshot as *const DataSourceSummarySnapshot as usize)
+            && self.case_id == snapshot.identity.case_id
+            && self.source_id == snapshot.identity.id
+            && self.sequence == snapshot.watermark.sequence.0
+            && self.generated_at == snapshot.watermark.generated_at
+            && self.source_updated_at == snapshot.watermark.source_updated_at
+            && self.hashes_len == snapshot.hashes.len()
+            && self.notable_len == snapshot.notable_results.items.len()
+    }
+
+    fn compute(snapshot: &DataSourceSummarySnapshot) -> Self {
+        let validation = snapshot.validate().map_err(|e| e.to_string());
+        let mut sorted_hash_indices: Vec<usize> = (0..snapshot.hashes.len()).collect();
+        sorted_hash_indices.sort_by_key(|&i| hash_state(snapshot.hashes[i].state).2);
+        let mut sorted_notable_indices: Vec<usize> =
+            (0..snapshot.notable_results.items.len()).collect();
+        sorted_notable_indices
+            .sort_by_key(|&i| severity(snapshot.notable_results.items[i].severity).2);
+        Self {
+            ptr: snapshot as *const DataSourceSummarySnapshot as usize,
+            case_id: snapshot.identity.case_id.clone(),
+            source_id: snapshot.identity.id.clone(),
+            sequence: snapshot.watermark.sequence.0,
+            generated_at: snapshot.watermark.generated_at.clone(),
+            source_updated_at: snapshot.watermark.source_updated_at.clone(),
+            hashes_len: snapshot.hashes.len(),
+            notable_len: snapshot.notable_results.items.len(),
+            validation,
+            sorted_hash_indices,
+            sorted_notable_indices,
+        }
+    }
+}
+
 /// The producer must call `select_source` for each source selection. Unlike a
 /// cached snapshot, these two identifiers cannot outlive a case switch.
 #[derive(Debug, Default)]
 pub struct SourceSummaryView {
     selected: Option<(String, String)>,
     tab: SummaryTab,
+    cached_meta: Option<CachedSnapshotMeta>,
 }
 
 /// Load state supplied by an asynchronous caller. Retaining a previous
@@ -61,6 +113,7 @@ impl SourceSummaryView {
         if changed {
             self.selected = Some((case_id.to_owned(), source_id.to_owned()));
             self.tab = SummaryTab::Overview;
+            self.cached_meta = None;
         }
         changed
     }
@@ -68,6 +121,7 @@ impl SourceSummaryView {
     pub fn clear(&mut self) {
         self.selected = None;
         self.tab = SummaryTab::Overview;
+        self.cached_meta = None;
     }
 
     pub fn tab(&self) -> SummaryTab {
@@ -120,7 +174,12 @@ impl SourceSummaryView {
                     }
                     // Snapshots must come from the validated, watermark-pinned core
                     // query. Refuse an invalid or internally inconsistent snapshot.
-                    if let Err(error) = snapshot.validate() {
+                    if !self.cached_meta.as_ref().is_some_and(|m| m.matches(snapshot)) {
+                        self.cached_meta = Some(CachedSnapshotMeta::compute(snapshot));
+                    }
+                    if let Some(Err(error)) =
+                        self.cached_meta.as_ref().map(|m| &m.validation)
+                    {
                         ui.colored_label(DANGER, format!("Invalid source summary: {error}"));
                         return ui.button("Retry this source").clicked();
                     }
@@ -284,10 +343,18 @@ impl SourceSummaryView {
                     source_id,
                     on_navigate,
                 };
+                let meta = self
+                    .cached_meta
+                    .as_ref()
+                    .expect("cached snapshot metadata populated above");
                 ui.push_id((case_id, source_id, self.tab as u8), |ui| match self.tab {
-                    SummaryTab::Overview => overview(ui, snapshot, &mut navigator),
+                    SummaryTab::Overview => {
+                        overview(ui, snapshot, &meta.sorted_hash_indices, &mut navigator)
+                    }
                     SummaryTab::Storage => storage(ui, snapshot, &mut navigator),
-                    SummaryTab::Activity => activity(ui, snapshot, &mut navigator),
+                    SummaryTab::Activity => {
+                        activity(ui, snapshot, &meta.sorted_notable_indices, &mut navigator)
+                    }
                     SummaryTab::Ingest => ingest(ui, snapshot),
                 });
                 refresh
@@ -329,15 +396,34 @@ fn optional<'a>(value: &'a Option<String>, fallback: &'a str) -> &'a str {
 }
 
 fn count(value: DecimalCount) -> String {
-    let raw = value.0.to_string();
-    let mut formatted = String::with_capacity(raw.len() + raw.len() / 3);
-    for (index, character) in raw.chars().enumerate() {
-        if index != 0 && (raw.len() - index) % 3 == 0 {
-            formatted.push(',');
+    let mut n = value.0;
+    if n < 1000 {
+        let mut buf = [0u8; 3];
+        let mut i = 3;
+        loop {
+            i -= 1;
+            buf[i] = b'0' + (n % 10) as u8;
+            n /= 10;
+            if n == 0 {
+                break;
+            }
         }
-        formatted.push(character);
+        return std::str::from_utf8(&buf[i..]).unwrap().to_owned();
     }
-    formatted
+    let mut buf = [0u8; 26];
+    let mut i = buf.len();
+    let mut digits = 0;
+    while n > 0 {
+        if digits > 0 && digits % 3 == 0 {
+            i -= 1;
+            buf[i] = b',';
+        }
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        digits += 1;
+    }
+    std::str::from_utf8(&buf[i..]).unwrap().to_owned()
 }
 
 fn bytes(value: Option<DecimalCount>) -> String {
@@ -411,14 +497,13 @@ fn nav(
     // Only style destinations the workbench can actually open as links.
     // The host also validates the target when handling a click.
     if let Some(target) = target
-        && crate::summary_navigation::destination(
+        && !crate::summary_navigation::is_routable(
             navigator.source_id,
             &target.data_source_id,
             &target.kind,
             target.object_id.as_deref(),
             &target.filter,
         )
-        .is_none()
     {
         ui.label(label);
         return;
@@ -590,6 +675,7 @@ fn ratio(part: DecimalCount, total: DecimalCount) -> f32 {
 fn overview(
     ui: &mut egui::Ui,
     snapshot: &DataSourceSummarySnapshot,
+    sorted_hashes: &[usize],
     navigator: &mut Navigator<'_, '_>,
 ) {
     let id = &snapshot.identity.id;
@@ -792,9 +878,8 @@ fn overview(
             if snapshot.hashes.is_empty() {
                 ui.label("No acquisition or computed hashes were recorded.");
             }
-            let mut hashes: Vec<_> = snapshot.hashes.iter().collect();
-            hashes.sort_by_key(|hash| hash_state(hash.state).2);
-            for hash in hashes {
+            for &idx in sorted_hashes {
+                let hash = &snapshot.hashes[idx];
                 let (label, color, _) = hash_state(hash.state);
                 ui.horizontal_wrapped(|ui| {
                     ui.strong(algorithm(hash.algorithm));
@@ -1053,6 +1138,7 @@ fn storage(
 fn activity(
     ui: &mut egui::Ui,
     snapshot: &DataSourceSummarySnapshot,
+    sorted_notable: &[usize],
     navigator: &mut Navigator<'_, '_>,
 ) {
     let timeline = &snapshot.timeline;
@@ -1114,9 +1200,8 @@ fn activity(
                 if snapshot.notable_results.items.is_empty() {
                     ui.label("No notable analysis-result groups were returned.");
                 }
-                let mut results: Vec<_> = snapshot.notable_results.items.iter().collect();
-                results.sort_by_key(|item| severity(item.severity).2);
-                for item in results {
+                for &idx in sorted_notable {
+                    let item = &snapshot.notable_results.items[idx];
                     let (label, color, _) = severity(item.severity);
                     ui.horizontal_wrapped(|ui| {
                         ui.colored_label(color, label);

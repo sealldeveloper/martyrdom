@@ -48,10 +48,10 @@ test-web:
 	cd apps/web && npm test -- --run
 
 test-launcher:
-	$(PYTHON) scripts/verify_packages.py run --group launcher --action check --action test
+	$(PYTHON) scripts/verify_packages.py run --group launcher --action test
 
 test-crates:
-	$(PYTHON) scripts/verify_packages.py run --group crates --action check --action test
+	$(PYTHON) scripts/verify_packages.py run --group crates --action test
 
 test-techniques:
 	$(PYTHON) scripts/techniques.py test

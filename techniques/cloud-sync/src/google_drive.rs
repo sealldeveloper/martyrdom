@@ -3,7 +3,13 @@
 //! Joun et al., DFRWS EU 2023. `stable_id` is additionally required by the schema gate,
 //! https://dfrws.org/wp-content/uploads/2023/03/Discovering_spoliation_of_evidence_through_identifying_traces_on_deleted_files_in_macOS.pdf
 //! Google's default cache parents: https://knowledge.workspace.google.com/admin/drive/advanced-drive-for-desktop-configuration
-use std::{fs, io::Read, sync::atomic::{AtomicBool, Ordering}};
+use std::{
+    ffi::OsString,
+    fs,
+    io::Read,
+    path::{Path, PathBuf},
+    sync::atomic::{AtomicBool, Ordering},
+};
 use rusqlite::{Connection, OpenFlags, OptionalExtension, types::ValueRef};
 use serde_json::{Map, Value};
 use crate::{model::{Artifact, InputMessage, ParseConfig, ParseStats, PluginError, Provenance, Warning, PLUGIN_ID, PLUGIN_VERSION}, parser::ArtifactSink};
@@ -82,9 +88,24 @@ pub(crate) fn parse(input: &InputMessage, config: ParseConfig, flag: &AtomicBool
     if header[18] != 1 || header[19] != 1 { return Err(malformed("unsupported SQLite journal header")); }
     if config.max_artifacts == 0 { return Err(PluginError::ArtifactLimit(0)); }
     sink.progress(0, Some(1), "Reading Google Drive metadata index")?;
-    let connection = Connection::open_with_flags(&input.staged_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(sqlite_error)?;
-    connection.pragma_update(None, "query_only", true).map_err(sqlite_error)?;
+    let immutable = !has_adjacent_journal_files(&input.staged_path);
+    let connection = if let Some(uri) = sqlite_uri(&input.staged_path, immutable) {
+        Connection::open_with_flags(
+            &uri,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_URI,
+        )
+    } else {
+        Connection::open_with_flags(
+            &input.staged_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+    }
+    .map_err(sqlite_error)?;
+    connection
+        .execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")
+        .map_err(sqlite_error)?;
     if !table_has_columns(&connection)? { return Err(unsupported("unknown DriveFS items schema")); }
     // Only schema-checked columns; no parent-path reconstruction and no dependence on
     // version-specific `is_folder`, timestamp, or cache-residency columns.
@@ -114,7 +135,7 @@ pub(crate) fn parse(input: &InputMessage, config: ParseConfig, flag: &AtomicBool
         attributes.insert("sqlite_table".into(), Value::String("items".into()));
         attributes.insert("sqlite_rowid".into(), Value::Number(sqlite_rowid.into()));
         attributes.insert("account_folder_id".into(), Value::String(account.clone()));
-        attributes.insert("stable_id".into(), Value::String(stable_id.clone()));
+        attributes.insert("stable_id".into(), Value::String(stable_id));
         attributes.insert("local_title".into(), Value::String(title.into()));
         if let ValueRef::Integer(size) = row.get_ref(3).map_err(sqlite_error)? {
             if size >= 0 { attributes.insert("indexed_file_size".into(), Value::Number(size.into())); }
@@ -132,6 +153,45 @@ pub(crate) fn parse(input: &InputMessage, config: ParseConfig, flag: &AtomicBool
     stats.formats.insert("drivefs-metadata-sqlite".into(), stats.artifacts);
     sink.progress(1, Some(1), "Parsed Google Drive metadata index")?;
     Ok(stats)
+}
+
+fn has_adjacent_journal_files(path: &Path) -> bool {
+    for suffix in ["-wal", "-shm", "-journal"] {
+        let mut candidate: OsString = path.as_os_str().to_owned();
+        candidate.push(suffix);
+        if fs::symlink_metadata(PathBuf::from(candidate)).is_ok() {
+            return true;
+        }
+    }
+    false
+}
+
+fn sqlite_uri(path: &Path, immutable: bool) -> Option<String> {
+    let canonical = path.canonicalize().ok()?;
+    let text = canonical.to_str()?;
+    #[cfg(windows)]
+    let text = text.strip_prefix(r"\\?\").unwrap_or(text);
+    let mut uri = String::with_capacity(text.len() + 32);
+    uri.push_str("file:");
+    #[cfg(windows)]
+    if text.as_bytes().get(1) == Some(&b':') {
+        uri.push('/');
+    }
+    for ch in text.chars() {
+        match ch {
+            '%' => uri.push_str("%25"),
+            '?' => uri.push_str("%3F"),
+            '#' => uri.push_str("%23"),
+            '\\' if cfg!(windows) => uri.push('/'),
+            _ => uri.push(ch),
+        }
+    }
+    if immutable {
+        uri.push_str("?mode=ro&immutable=1");
+    } else {
+        uri.push_str("?mode=ro");
+    }
+    Some(uri)
 }
 
 #[cfg(test)]

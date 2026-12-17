@@ -187,6 +187,8 @@ pub struct Window {
     filter: String,
     include_same: bool,
     page: usize,
+    cached_hits_key: Option<(u64, bool, bool, String)>,
+    cached_hits: Vec<usize>,
 }
 impl Window {
     pub fn receive(&mut self, r: Request, result: Result<Vec<Difference>>) {
@@ -194,6 +196,8 @@ impl Window {
         {
             self.result = Some(result);
             self.pending = false;
+            self.cached_hits_key = None;
+            self.cached_hits.clear();
         }
     }
     pub fn show(
@@ -246,12 +250,12 @@ impl Window {
                         .on_hover_text(selected.as_str());
                 }
             }
-            if old!=self.sources {self.result=None;self.pending=false;self.page=0;}
+            if old!=self.sources {self.result=None;self.pending=false;self.page=0;self.cached_hits_key=None;self.cached_hits.clear();}
             let ready=self.sources.iter().all(|id|!id.is_empty()) && self.sources[0]!=self.sources[1];
             let search_width = (ui.available_width() - 252.).clamp(120., 280.);
             ui.horizontal_wrapped(|ui|{
                 if ui.add_enabled(ready && !self.pending,egui::Button::new("Compare")).clicked(){
-                    self.epoch=self.epoch.wrapping_add(1);self.result=None;self.pending=true;self.page=0;
+                    self.epoch=self.epoch.wrapping_add(1);self.result=None;self.pending=true;self.page=0;self.cached_hits_key=None;self.cached_hits.clear();
                     request=Some(Request{case:case.into(),sources:self.sources.clone(),epoch:self.epoch});
                 }
                 if self.pending {ui.spinner();}
@@ -262,8 +266,34 @@ impl Window {
             match &self.result {
                 Some(Err(e))=>{ui.label(e);}
                 Some(Ok(rows))=>{
-                    let query=self.filter.to_lowercase();
-                    let hits:Vec<_>=rows.iter().filter(|d|(self.include_same || d.change!="Matching digest") && (query.is_empty() || d.path.to_lowercase().contains(&query) || d.change.to_lowercase().contains(&query))).collect();
+                    let needs_hits = self.cached_hits_key.as_ref().is_none_or(
+                        |(epoch, present, include_same, filter)| {
+                            *epoch != self.epoch
+                                || !*present
+                                || *include_same != self.include_same
+                                || *filter != self.filter
+                        },
+                    );
+                    if needs_hits {
+                        let query = self.filter.to_lowercase();
+                        self.cached_hits.clear();
+                        self.cached_hits.extend(
+                            rows.iter().enumerate().filter_map(|(idx, d)| {
+                                ((self.include_same || d.change != "Matching digest")
+                                    && (query.is_empty()
+                                        || d.path.to_lowercase().contains(&query)
+                                        || d.change.to_lowercase().contains(&query)))
+                                    .then_some(idx)
+                            }),
+                        );
+                        self.cached_hits_key = Some((
+                            self.epoch,
+                            true,
+                            self.include_same,
+                            self.filter.clone(),
+                        ));
+                    }
+                    let hits = &self.cached_hits;
                     ui.horizontal_wrapped(|ui|{
                         ui.label(format!("{} of {} · page {}", crate::grouped_count(hits.len() as u64), crate::count_label(rows.len() as u64, "path"), self.page+1));
                         if self.page>0 && ui.button("Previous").clicked(){self.page-=1;}
@@ -284,7 +314,8 @@ impl Window {
                         }
                     }
                     crate::theme::tool_results(ui, "snapshot-results", |ui|{
-                        for d in hits.iter().skip(self.page*100).take(100) {
+                        for &idx in hits.iter().skip(self.page*100).take(100) {
+                            let d = &rows[idx];
                             egui::CollapsingHeader::new(format!("{} · {}",d.change,d.path.replace(['\r', '\n'], " ")))
                                 .wrap_mode(egui::TextWrapMode::Truncate)
                                 .id_salt((case, &self.sources, &d.path)).show(ui, |ui| {

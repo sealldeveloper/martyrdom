@@ -37,16 +37,16 @@ pub fn c_string(data: &[u8], offset: usize, maximum: usize) -> Option<String> {
 pub fn utf16_nul(data: &[u8], offset: usize, maximum_bytes: usize) -> Option<String> {
     let tail = data.get(offset..)?;
     let bounded = &tail[..tail.len().min(maximum_bytes)];
-    let mut words = Vec::new();
-    for pair in bounded.chunks_exact(2) {
-        let word = u16::from_le_bytes([pair[0], pair[1]]);
-        if word == 0 {
-            break;
-        }
-        words.push(word);
+    let mut raw = String::new();
+    let iter = bounded
+        .chunks_exact(2)
+        .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
+        .take_while(|word| *word != 0);
+    for ch in char::decode_utf16(iter) {
+        raw.push(ch.unwrap_or(char::REPLACEMENT_CHARACTER));
     }
-    let value = String::from_utf16_lossy(&words).trim().to_owned();
-    (!value.is_empty()).then_some(value)
+    let value = raw.trim();
+    (!value.is_empty()).then(|| value.to_owned())
 }
 
 pub fn counted_string(
@@ -67,16 +67,22 @@ pub fn counted_string(
     let start = offset.checked_add(2)?;
     let end = start.checked_add(bytes)?;
     let raw = data.get(start..end)?;
-    let value = if unicode {
-        let words = raw
+    let mut value = if unicode {
+        let mut out = String::with_capacity(count);
+        let iter = raw
             .chunks_exact(2)
-            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]))
-            .collect::<Vec<_>>();
-        String::from_utf16_lossy(&words)
+            .map(|pair| u16::from_le_bytes([pair[0], pair[1]]));
+        for ch in char::decode_utf16(iter) {
+            out.push(ch.unwrap_or(char::REPLACEMENT_CHARACTER));
+        }
+        out
     } else {
         String::from_utf8_lossy(raw).into_owned()
     };
-    Some((value.trim_end_matches('\0').to_owned(), end))
+    while value.ends_with('\0') {
+        value.pop();
+    }
+    Some((value, end))
 }
 
 pub fn guid(data: &[u8], offset: usize) -> Option<String> {

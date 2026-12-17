@@ -147,6 +147,9 @@ pub struct BoundedLineReader {
     cancelled: Arc<AtomicBool>,
 }
 
+const READER_BUFFER_CAPACITY: usize = 64 * 1024;
+const MAX_RETAINED_LINE_CAPACITY: usize = 64 * 1024;
+
 impl BoundedLineReader {
     pub fn open(
         input: &InputMessage,
@@ -155,8 +158,11 @@ impl BoundedLineReader {
     ) -> Result<Self, PluginError> {
         validate_regular_file(input, config)?;
         Ok(Self {
-            reader: BufReader::new(File::open(&input.staged_path)?),
-            line: Vec::new(),
+            reader: BufReader::with_capacity(
+                READER_BUFFER_CAPACITY,
+                File::open(&input.staged_path)?,
+            ),
+            line: Vec::with_capacity(1024),
             number: 0,
             offset: 0,
             total_read: 0,
@@ -169,7 +175,11 @@ impl BoundedLineReader {
         if self.cancelled.load(Ordering::Relaxed) {
             return Err(PluginError::Cancelled);
         }
-        self.line.clear();
+        if self.line.capacity() > MAX_RETAINED_LINE_CAPACITY {
+            self.line = Vec::with_capacity(MAX_RETAINED_LINE_CAPACITY);
+        } else {
+            self.line.clear();
+        }
         let count = self.reader.read_until(b'\n', &mut self.line)?;
         if count == 0 {
             return Ok(None);
@@ -190,9 +200,14 @@ impl BoundedLineReader {
         self.number += 1;
         let offset = self.offset;
         self.offset = self.offset.saturating_add(count as u64);
-        let text = String::from_utf8_lossy(&self.line)
-            .trim_end_matches(['\r', '\n'])
-            .to_owned();
+        let mut end = self.line.len();
+        while end > 0 && matches!(self.line[end - 1], b'\r' | b'\n') {
+            end -= 1;
+        }
+        let text = match std::str::from_utf8(&self.line[..end]) {
+            Ok(valid) => valid.to_owned(),
+            Err(_) => String::from_utf8_lossy(&self.line[..end]).into_owned(),
+        };
         Ok(Some(LineRecord {
             number: self.number,
             offset,
@@ -361,8 +376,37 @@ pub fn parse_ini(
     Ok((entries, reader.bytes_read()))
 }
 
+pub fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    if h.len() < n.len() {
+        return false;
+    }
+    let first = n[0];
+    let first_upper = first.to_ascii_uppercase();
+    let mut i = 0;
+    let limit = h.len() - n.len();
+    while i <= limit {
+        let b = h[i];
+        if (b == first || b == first_upper) && h[i..i + n.len()].eq_ignore_ascii_case(n) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+pub fn starts_with_ascii_ignore_case(haystack: &str, prefix: &str) -> bool {
+    haystack
+        .as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|slice| slice.eq_ignore_ascii_case(prefix.as_bytes()))
+}
+
 pub fn redact_command(command: &str) -> (String, bool) {
-    let lower = command.to_ascii_lowercase();
     let sensitive = [
         "password",
         "passwd",
@@ -383,7 +427,7 @@ pub fn redact_command(command: &str) -> (String, bool) {
         "-p=",
     ]
     .iter()
-    .any(|needle| lower.contains(needle));
+    .any(|needle| contains_ascii_ignore_case(command, needle));
     if sensitive {
         (
             "[REDACTED: command contained credential-like material]".into(),
@@ -487,20 +531,23 @@ fn shell_tokens(command: &str) -> Vec<String> {
 }
 
 pub fn unusual_startup_reason(path: &str) -> Option<&'static str> {
-    let lower = path.to_ascii_lowercase();
-    if lower.starts_with("/tmp/")
-        || lower.starts_with("/var/tmp/")
-        || lower.starts_with("/dev/shm/")
+    if starts_with_ascii_ignore_case(path, "/tmp/")
+        || starts_with_ascii_ignore_case(path, "/var/tmp/")
+        || starts_with_ascii_ignore_case(path, "/dev/shm/")
     {
         Some("temporary-or-memory-backed-location")
-    } else if lower.contains("/downloads/") || lower.contains("/desktop/") {
+    } else if contains_ascii_ignore_case(path, "/downloads/")
+        || contains_ascii_ignore_case(path, "/desktop/")
+    {
         Some("user-download-or-desktop-location")
-    } else if lower.starts_with("/mnt/") || lower.starts_with("/media/") {
+    } else if starts_with_ascii_ignore_case(path, "/mnt/")
+        || starts_with_ascii_ignore_case(path, "/media/")
+    {
         Some("removable-or-mounted-location")
-    } else if lower.starts_with("/run/user/") {
+    } else if starts_with_ascii_ignore_case(path, "/run/user/") {
         Some("per-user-runtime-location")
-    } else if lower.starts_with("/home/")
-        && lower
+    } else if starts_with_ascii_ignore_case(path, "/home/")
+        && path
             .split('/')
             .any(|part| part.starts_with('.') && part.len() > 1)
     {

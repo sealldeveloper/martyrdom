@@ -3,7 +3,7 @@ use std::{
     fs::File,
     io::{Read, Seek},
     sync::{
-        Arc,
+        Arc, LazyLock,
         atomic::{AtomicBool, Ordering},
     },
 };
@@ -15,6 +15,32 @@ use serde_json::{Map, Value, json};
 use zip::ZipArchive;
 
 use crate::model::*;
+
+static PDF_FIELD_REGEXES: LazyLock<[(&'static str, Regex); 9]> = LazyLock::new(|| {
+    [
+        ("title", "Title"),
+        ("author", "Author"),
+        ("subject", "Subject"),
+        ("keywords", "Keywords"),
+        ("creator", "Creator"),
+        ("producer", "Producer"),
+        ("created", "CreationDate"),
+        ("modified", "ModDate"),
+        ("trapped", "Trapped"),
+    ]
+    .map(|(field, pdf_key)| {
+        let pattern = format!(
+            r"(?s)/{}\s*(\((?:\\.|[^\\)])*\)|<[0-9A-Fa-f\s]+>|/[^\s<>\[\]()]+)",
+            regex::escape(pdf_key)
+        );
+        (field, Regex::new(&pattern).expect("static PDF field regex"))
+    })
+});
+
+static PDF_URI_REGEX: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?s)/URI\s*(\((?:\\.|[^\\)])*\)|<[0-9A-Fa-f\s]+>)")
+        .expect("static PDF URI regex")
+});
 
 pub trait ArtifactSink {
     fn artifact(&mut self, artifact: Artifact) -> Result<(), PluginError>;
@@ -78,36 +104,20 @@ fn parse_pdf(
     let mut metadata = Map::new();
     let mut raw_timestamps = Map::new();
     let mut sources = Vec::new();
-    let fields = [
-        ("title", "Title"),
-        ("author", "Author"),
-        ("subject", "Subject"),
-        ("keywords", "Keywords"),
-        ("creator", "Creator"),
-        ("producer", "Producer"),
-        ("created", "CreationDate"),
-        ("modified", "ModDate"),
-        ("trapped", "Trapped"),
-    ];
-    for (field, pdf_key) in fields {
+    for (field, regex) in PDF_FIELD_REGEXES.iter() {
         check_cancel(&cancelled)?;
-        let pattern = format!(
-            r"(?s)/{}\s*(\((?:\\.|[^\\)])*\)|<[0-9A-Fa-f\s]+>|/[^\s<>\[\]()]+)",
-            regex::escape(pdf_key)
-        );
-        let regex = Regex::new(&pattern).map_err(|e| PluginError::Malformed(e.to_string()))?;
         if let Some(capture) = regex.captures(&data) {
             if let Some(value_match) = capture.get(1) {
                 let decoded = decode_pdf_value(value_match.as_bytes(), config.max_string_chars);
                 if !decoded.is_empty() {
-                    if field == "created" || field == "modified" {
+                    if *field == "created" || *field == "modified" {
                         raw_timestamps
                             .insert(format!("{field}_raw"), Value::String(decoded.clone()));
                         if let Some(normalized) = normalize_pdf_date(&decoded) {
                             metadata.insert(format!("{field}_at"), Value::String(normalized));
                         }
                     } else {
-                        metadata.insert(field.into(), Value::String(decoded));
+                        metadata.insert((*field).into(), Value::String(decoded));
                     }
                     sources.push(json!({
                         "field":field,
@@ -156,12 +166,16 @@ fn parse_pdf(
         },
     )?;
 
-    let uri_regex = Regex::new(r"(?s)/URI\s*(\((?:\\.|[^\\)])*\)|<[0-9A-Fa-f\s]+>)").unwrap();
     let mut seen = BTreeSet::new();
-    for capture in uri_regex.captures_iter(&data) {
+    let mut uri_matches = 0usize;
+    for capture in PDF_URI_REGEX.captures_iter(&data) {
         check_cancel(&cancelled)?;
+        uri_matches += 1;
         if stats.external_references as usize >= config.max_external_references {
-            break;
+            if uri_matches > config.max_external_references {
+                break;
+            }
+            continue;
         }
         let Some(m) = capture.get(1) else {
             continue;
@@ -184,7 +198,7 @@ fn parse_pdf(
         )?;
     }
     if stats.external_references as usize >= config.max_external_references
-        && uri_regex.find_iter(&data).count() > config.max_external_references
+        && uri_matches > config.max_external_references
     {
         warn(
             sink,
@@ -193,7 +207,7 @@ fn parse_pdf(
             "additional PDF external references were omitted",
         )?;
     }
-    if !data.windows(5).any(|window| window == b"%%EOF") {
+    if !data.windows(5).rev().any(|window| window == b"%%EOF") {
         warn(
             sink,
             &mut stats,

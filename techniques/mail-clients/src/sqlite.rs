@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::{InputMessage, ParseConfig, ParseStats, PluginError};
 
 pub struct ReadOnlySqlite {
-    _temporary: tempfile::TempDir,
+    _temporary: Option<tempfile::TempDir>,
     pub connection: Connection,
 }
 
@@ -27,59 +27,55 @@ impl ReadOnlySqlite {
         stats: &mut ParseStats,
         database_name: &str,
     ) -> Result<Self, PluginError> {
+        check_cancelled(&cancelled)?;
+        let metadata = std::fs::symlink_metadata(&input.staged_path)?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(PluginError::Malformed(format!(
+                "{} is not an allocated regular file",
+                input.staged_path.display()
+            )));
+        }
+        if metadata.len() > config.max_input_bytes {
+            return Err(PluginError::InputTooLarge {
+                actual: metadata.len(),
+                limit: config.max_input_bytes,
+            });
+        }
         validate_header(&input.staged_path)?;
-        let temporary = tempfile::Builder::new()
-            .prefix("martyrdom-mail-sqlite-")
-            .tempdir()?;
-        let target = temporary.path().join(database_name);
-        let mut total = copy_bounded(
-            &input.staged_path,
-            &target,
-            config.max_input_bytes,
-            cancelled.clone(),
-        )?;
-        stats.bytes_read = stats.bytes_read.saturating_add(total);
-        let mut candidates = input.companions.clone();
-        for suffix in ["-wal", "-shm"] {
-            let mut name: OsString = input.staged_path.as_os_str().to_owned();
-            name.push(suffix);
-            candidates.push(PathBuf::from(name));
-        }
-        let mut seen = HashSet::new();
-        for candidate in candidates {
-            let Ok(canonical) = candidate.canonicalize() else {
-                continue;
-            };
-            if !seen.insert(canonical.clone()) || canonical == input.staged_path {
-                continue;
-            }
-            let lower = candidate
-                .file_name()
-                .and_then(|value| value.to_str())
-                .unwrap_or_default()
-                .to_ascii_lowercase();
-            let target_name = if lower.ends_with("-wal") {
-                format!("{database_name}-wal")
-            } else if lower.ends_with("-shm") {
-                format!("{database_name}-shm")
+        let companions = discover_wal_shm_companions(input, database_name, &cancelled)?;
+        let (temporary, mut connection) = if companions.is_empty()
+            && !has_adjacent_journal(&input.staged_path)
+        {
+            if let Some(uri) = sqlite_uri(&input.staged_path, true) {
+                stats.bytes_read = stats.bytes_read.saturating_add(metadata.len());
+                let connection = Connection::open_with_flags(
+                    &uri,
+                    OpenFlags::SQLITE_OPEN_READ_ONLY
+                        | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                        | OpenFlags::SQLITE_OPEN_URI,
+                )
+                .map_err(|error| PluginError::Sqlite(error.to_string()))?;
+                (None, connection)
             } else {
-                continue;
-            };
-            let remaining = config.max_input_bytes.saturating_sub(total);
-            let copied = copy_bounded(
-                &candidate,
-                &temporary.path().join(target_name),
-                remaining,
+                open_via_temp_copy(
+                    input,
+                    &companions,
+                    database_name,
+                    config,
+                    cancelled.clone(),
+                    stats,
+                )?
+            }
+        } else {
+            open_via_temp_copy(
+                input,
+                &companions,
+                database_name,
+                config,
                 cancelled.clone(),
-            )?;
-            total = total.saturating_add(copied);
-            stats.bytes_read = stats.bytes_read.saturating_add(copied);
-        }
-        let mut connection = Connection::open_with_flags(
-            &target,
-            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-        )
-        .map_err(|error| PluginError::Sqlite(error.to_string()))?;
+                stats,
+            )?
+        };
         let progress_cancelled = cancelled.clone();
         connection
             .progress_handler(
@@ -97,21 +93,136 @@ impl ReadOnlySqlite {
     }
 }
 
-pub fn table_names(connection: &Connection) -> Result<Vec<String>, PluginError> {
-    let mut statement = connection
-        .prepare("SELECT name FROM sqlite_schema WHERE type='table' ORDER BY name LIMIT 2048")
-        .map_err(|error| PluginError::Sqlite(error.to_string()))?;
-    statement
-        .query_map([], |row| row.get::<_, String>(0))
-        .map_err(|error| PluginError::Sqlite(error.to_string()))?
-        .collect::<Result<Vec<_>, _>>()
-        .map_err(|error| PluginError::Sqlite(error.to_string()))
+fn discover_wal_shm_companions(
+    input: &InputMessage,
+    database_name: &str,
+    cancelled: &AtomicBool,
+) -> Result<Vec<(PathBuf, String)>, PluginError> {
+    let mut candidates = input.companions.clone();
+    for suffix in ["-wal", "-shm"] {
+        let mut name: OsString = input.staged_path.as_os_str().to_owned();
+        name.push(suffix);
+        candidates.push(PathBuf::from(name));
+    }
+    let staged_canonical = input.staged_path.canonicalize().ok();
+    let mut seen = HashSet::new();
+    let mut companions = Vec::new();
+    for candidate in candidates {
+        check_cancelled(cancelled)?;
+        let Ok(canonical) = candidate.canonicalize() else {
+            continue;
+        };
+        if !seen.insert(canonical.clone()) || staged_canonical.as_ref() == Some(&canonical) {
+            continue;
+        }
+        let lower = candidate
+            .file_name()
+            .and_then(|value| value.to_str())
+            .unwrap_or_default()
+            .to_ascii_lowercase();
+        let target_name = if lower.ends_with("-wal") {
+            format!("{database_name}-wal")
+        } else if lower.ends_with("-shm") {
+            format!("{database_name}-shm")
+        } else {
+            continue;
+        };
+        companions.push((candidate, target_name));
+    }
+    Ok(companions)
+}
+
+fn has_adjacent_journal(path: &Path) -> bool {
+    let mut candidate: OsString = path.as_os_str().to_owned();
+    candidate.push("-journal");
+    std::fs::symlink_metadata(PathBuf::from(candidate)).is_ok()
+}
+
+fn open_via_temp_copy(
+    input: &InputMessage,
+    companions: &[(PathBuf, String)],
+    database_name: &str,
+    config: ParseConfig,
+    cancelled: Arc<AtomicBool>,
+    stats: &mut ParseStats,
+) -> Result<(Option<tempfile::TempDir>, Connection), PluginError> {
+    let temporary = tempfile::Builder::new()
+        .prefix("martyrdom-mail-sqlite-")
+        .tempdir()?;
+    let target = temporary.path().join(database_name);
+    let mut total = copy_bounded(
+        &input.staged_path,
+        &target,
+        config.max_input_bytes,
+        cancelled.clone(),
+    )?;
+    stats.bytes_read = stats.bytes_read.saturating_add(total);
+    for (candidate, target_name) in companions {
+        let remaining = config.max_input_bytes.saturating_sub(total);
+        let copied = copy_bounded(
+            candidate,
+            &temporary.path().join(target_name),
+            remaining,
+            cancelled.clone(),
+        )?;
+        total = total.saturating_add(copied);
+        stats.bytes_read = stats.bytes_read.saturating_add(copied);
+    }
+    let connection = Connection::open_with_flags(
+        &target,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )
+    .map_err(|error| PluginError::Sqlite(error.to_string()))?;
+    Ok((Some(temporary), connection))
+}
+
+fn sqlite_uri(path: &Path, immutable: bool) -> Option<String> {
+    let canonical = path.canonicalize().ok()?;
+    let text = canonical.to_str()?;
+    #[cfg(windows)]
+    let text = text.strip_prefix(r"\\?\").unwrap_or(text);
+    let mut uri = String::with_capacity(text.len() + 32);
+    uri.push_str("file:");
+    #[cfg(windows)]
+    if text.as_bytes().get(1) == Some(&b':') {
+        uri.push('/');
+    }
+    for ch in text.chars() {
+        match ch {
+            '%' => uri.push_str("%25"),
+            '?' => uri.push_str("%3F"),
+            '#' => uri.push_str("%23"),
+            '\\' if cfg!(windows) => uri.push('/'),
+            _ => uri.push(ch),
+        }
+    }
+    if immutable {
+        uri.push_str("?mode=ro&immutable=1");
+    } else {
+        uri.push_str("?mode=ro");
+    }
+    Some(uri)
 }
 
 pub fn find_table(connection: &Connection, wanted: &str) -> Result<Option<String>, PluginError> {
-    Ok(table_names(connection)?
-        .into_iter()
-        .find(|name| name.eq_ignore_ascii_case(wanted)))
+    let mut statement = connection
+        .prepare(
+            "SELECT name FROM sqlite_schema WHERE type='table' AND lower(name) = lower(?1) ORDER BY name LIMIT 1",
+        )
+        .map_err(|error| PluginError::Sqlite(error.to_string()))?;
+    let mut rows = statement
+        .query([wanted])
+        .map_err(|error| PluginError::Sqlite(error.to_string()))?;
+    if let Some(row) = rows
+        .next()
+        .map_err(|error| PluginError::Sqlite(error.to_string()))?
+    {
+        return row
+            .get::<_, String>(0)
+            .map(Some)
+            .map_err(|error| PluginError::Sqlite(error.to_string()));
+    }
+    Ok(None)
 }
 
 pub fn read_table(
@@ -166,6 +277,11 @@ pub fn read_table(
 }
 
 pub fn find<'a>(row: &'a BTreeMap<String, Value>, names: &[&str]) -> Option<&'a Value> {
+    for wanted in names {
+        if let Some(value) = row.get(*wanted) {
+            return Some(value);
+        }
+    }
     row.iter()
         .find(|(name, _)| names.iter().any(|wanted| name.eq_ignore_ascii_case(wanted)))
         .map(|(_, value)| value)
@@ -215,7 +331,7 @@ fn copy_bounded(
     }
     let mut reader = std::fs::File::open(source)?;
     let mut writer = std::fs::File::create(target)?;
-    let mut buffer = [0_u8; 1024 * 1024];
+    let mut buffer = vec![0_u8; 64 * 1024];
     let mut copied = 0;
     loop {
         check_cancelled(&cancelled)?;
@@ -242,10 +358,10 @@ fn sqlite_value(value: ValueRef<'_>, max_text_chars: usize) -> Value {
         ValueRef::Real(value) => json!(value.to_string()),
         ValueRef::Text(value) => {
             let text = String::from_utf8_lossy(value);
-            if text.chars().count() > max_text_chars {
+            if value.len() > max_text_chars && text.chars().count() > max_text_chars {
                 json!({"omitted":true,"byteLength":value.len().to_string()})
             } else {
-                json!(text)
+                Value::String(text.into_owned())
             }
         }
         ValueRef::Blob(value) => {

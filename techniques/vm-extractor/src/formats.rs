@@ -83,18 +83,19 @@ pub(crate) fn parse_vmx(
                 }
             }
         }
-        match key.to_ascii_lowercase().as_str() {
+        let lower_key = key.to_ascii_lowercase();
+        match lower_key.as_str() {
             "displayname" => details.name = Some(value.to_string()),
             "guestos" => details.guest_os = Some(value.to_string()),
             "firmware" => details.firmware = Some(value.to_string()),
-            _ if is_vmware_disk_key(key, value) => {
+            _ if is_vmware_disk_key_lower(&lower_key, value) => {
                 push_reference(
                     &mut details.references,
                     config,
                     DiskReference {
                         raw: value.to_string(),
                         normalized: safe_relative_reference(value),
-                        relationship: if key.to_ascii_lowercase().contains("parent") {
+                        relationship: if lower_key.contains("parent") {
                             "snapshot_parent".into()
                         } else {
                             "configured_disk".into()
@@ -135,8 +136,7 @@ fn snapshot_field(key: &str) -> Option<(&str, &str)> {
     Some((index, field))
 }
 
-fn is_vmware_disk_key(key: &str, value: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
+fn is_vmware_disk_key_lower(lower: &str, value: &str) -> bool {
     let filename_key = lower.ends_with(".filename") || lower.ends_with(".diskname");
     let excluded_device = lower.contains("nvram")
         || lower.contains("floppy")
@@ -641,18 +641,39 @@ fn probe_vdi(head: &[u8]) -> Result<DiskDetails, PluginError> {
 }
 
 pub(crate) fn is_disk_name(name: &str) -> bool {
-    matches!(
-        name.rsplit('.')
-            .next()
-            .map(str::to_ascii_lowercase)
-            .as_deref(),
-        Some("vmdk" | "vhd" | "vhdx" | "avhd" | "avhdx" | "vdi" | "qcow" | "qcow2")
-    )
+    name.rsplit('.').next().is_some_and(|ext| {
+        ext.eq_ignore_ascii_case("vmdk")
+            || ext.eq_ignore_ascii_case("vhd")
+            || ext.eq_ignore_ascii_case("vhdx")
+            || ext.eq_ignore_ascii_case("avhd")
+            || ext.eq_ignore_ascii_case("avhdx")
+            || ext.eq_ignore_ascii_case("vdi")
+            || ext.eq_ignore_ascii_case("qcow")
+            || ext.eq_ignore_ascii_case("qcow2")
+    })
 }
 
 pub(crate) fn format_from_name(name: &str) -> Option<String> {
-    let extension = name.rsplit('.').next()?.to_ascii_lowercase();
-    is_disk_name(name).then_some(extension)
+    let ext = name.rsplit('.').next()?;
+    if ext.eq_ignore_ascii_case("vmdk") {
+        Some("vmdk".into())
+    } else if ext.eq_ignore_ascii_case("vhd") {
+        Some("vhd".into())
+    } else if ext.eq_ignore_ascii_case("vhdx") {
+        Some("vhdx".into())
+    } else if ext.eq_ignore_ascii_case("avhd") {
+        Some("avhd".into())
+    } else if ext.eq_ignore_ascii_case("avhdx") {
+        Some("avhdx".into())
+    } else if ext.eq_ignore_ascii_case("vdi") {
+        Some("vdi".into())
+    } else if ext.eq_ignore_ascii_case("qcow") {
+        Some("qcow".into())
+    } else if ext.eq_ignore_ascii_case("qcow2") {
+        Some("qcow2".into())
+    } else {
+        None
+    }
 }
 
 fn le_u32(bytes: &[u8], offset: usize) -> Option<u32> {

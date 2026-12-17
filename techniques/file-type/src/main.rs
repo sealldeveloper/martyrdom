@@ -10,7 +10,7 @@ use std::{
 
 use martyrdom_file_type::{
     Artifact, ArtifactSink, InputMessage, PLUGIN_VERSION, ParseConfig, PluginError, Warning,
-    parse_input,
+    parse_input_with_buffer,
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
@@ -65,8 +65,12 @@ fn run() -> Result<(), PluginError> {
         .map_err(PluginError::Io)?;
 
     let stdout = io::stdout();
-    let mut output = ProtocolOutput::new(BufWriter::new(stdout.lock()), MAX_OUTPUT_BYTES);
+    let mut output = ProtocolOutput::new(
+        BufWriter::with_capacity(64 * 1024, stdout.lock()),
+        MAX_OUTPUT_BYTES,
+    );
     let mut config: Option<ParseConfig> = None;
+    let mut read_buf = Vec::new();
 
     while let Ok(message) = receiver.recv() {
         match message {
@@ -128,7 +132,13 @@ fn run() -> Result<(), PluginError> {
                 let input_id = input.input_id.as_str();
                 let (result, emitted_artifacts, emitted_warnings) = {
                     let mut sink = ProtocolSink::new(input_id, &mut output);
-                    let result = parse_input(&input, active_config, cancelled.clone(), &mut sink);
+                    let result = parse_input_with_buffer(
+                        &input,
+                        active_config,
+                        &cancelled,
+                        &mut sink,
+                        &mut read_buf,
+                    );
                     (result, sink.artifacts, sink.warnings)
                 };
                 match result {
@@ -254,6 +264,18 @@ impl<W: Write> ProtocolOutput<W> {
     }
 
     fn frame(&mut self, value: &impl serde::Serialize) -> Result<(), PluginError> {
+        self.write_frame(value, true)
+    }
+
+    fn frame_buffered(&mut self, value: &impl serde::Serialize) -> Result<(), PluginError> {
+        self.write_frame(value, false)
+    }
+
+    fn write_frame(
+        &mut self,
+        value: &impl serde::Serialize,
+        flush: bool,
+    ) -> Result<(), PluginError> {
         // Reuse ordinary frame storage, but don't pin an oversized message.
         let encoded = &mut self.encoded;
         if encoded.capacity() > 64 * 1024 {
@@ -270,7 +292,9 @@ impl<W: Write> ProtocolOutput<W> {
             return Err(PluginError::OutputLimit(self.limit));
         }
         self.writer.write_all(encoded)?;
-        self.writer.flush()?;
+        if flush {
+            self.writer.flush()?;
+        }
         self.written = next;
         Ok(())
     }
@@ -440,7 +464,7 @@ impl<W: Write> ArtifactSink for ProtocolSink<'_, W> {
             signature_id,
             source,
         };
-        self.output.frame(&Frame {
+        self.output.frame_buffered(&Frame {
             artifact: Body {
                 attributes,
                 category,
@@ -456,7 +480,7 @@ impl<W: Write> ArtifactSink for ProtocolSink<'_, W> {
     }
 
     fn warning(&mut self, warning: Warning) -> Result<(), PluginError> {
-        self.output.frame(&json!({
+        self.output.frame_buffered(&json!({
             "type":"warning",
             "input_id":self.input_id,
             "code":warning.code,
@@ -480,7 +504,7 @@ impl<W: Write> ArtifactSink for ProtocolSink<'_, W> {
             total: Option<u64>,
             r#type: &'static str,
         }
-        self.output.frame(&Progress {
+        self.output.frame_buffered(&Progress {
             completed,
             input_id: self.input_id,
             message,

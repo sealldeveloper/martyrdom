@@ -54,6 +54,21 @@ pub struct StringsUiOutcome {
 }
 
 #[derive(Debug)]
+struct CachedRow {
+    preview: String,
+    escaped: bool,
+    offset: String,
+    stacked_meta: String,
+}
+
+#[derive(Debug)]
+struct CachedPageDisplay {
+    font_size_bits: u32,
+    digits: usize,
+    rows: Vec<CachedRow>,
+}
+
+#[derive(Debug)]
 pub struct StringsView {
     scope: Option<(String, String)>,
     query: StringsQuery,
@@ -61,6 +76,7 @@ pub struct StringsView {
     history: VecDeque<Option<String>>,
     page_number: u64,
     page: Option<StringsPage>,
+    cached_display: Option<CachedPageDisplay>,
     selected: HashSet<usize>,
     generation: u64,
     pending: Option<StringsRequest>,
@@ -78,6 +94,7 @@ impl Default for StringsView {
             history: VecDeque::new(),
             page_number: 0,
             page: None,
+            cached_display: None,
             selected: HashSet::new(),
             generation: 0,
             pending: None,
@@ -117,6 +134,7 @@ impl StringsView {
         self.scope = None;
         self.pending = None;
         self.page = None;
+        self.cached_display = None;
         self.history.clear();
         self.page_number = 0;
         self.selected.clear();
@@ -173,6 +191,7 @@ impl StringsView {
         };
         self.pending = Some(request.clone());
         self.page = None;
+        self.cached_display = None;
         self.error = None;
         self.notice = None;
         self.selected.clear();
@@ -195,11 +214,13 @@ impl StringsView {
                 .any(|item| item.text.chars().count() > 4096 || item.byte_length > 98_304)
         {
             self.page = None;
+            self.cached_display = None;
             self.error =
                 Some("The strings worker exceeded the bounded native page contract".into());
             return false;
         }
         self.page = Some(page);
+        self.cached_display = None;
         true
     }
 
@@ -209,6 +230,7 @@ impl StringsView {
         }
         self.pending = None;
         self.page = None;
+        self.cached_display = None;
         self.error = Some(error.into());
         true
     }
@@ -469,13 +491,46 @@ impl StringsView {
         // The inspector already scrolls. Let the bounded page and each wrapped
         // preview take their natural height instead of nesting a fixed viewport.
         let font = egui::TextStyle::Monospace.resolve(ui.style());
-        let digits = page
-            .items
-            .iter()
-            .map(|item| item.byte_offset)
-            .max()
-            .unwrap_or(0);
-        let digits = format!("{digits:08X}").len();
+        let font_size_bits = font.size.to_bits();
+        let cache_valid = self.cached_display.as_ref().is_some_and(|cached| {
+            cached.font_size_bits == font_size_bits && cached.rows.len() == page.items.len()
+        });
+        if !cache_valid {
+            let max_offset = page
+                .items
+                .iter()
+                .map(|item| item.byte_offset)
+                .max()
+                .unwrap_or(0);
+            let digits = format!("{max_offset:08X}").len();
+            let rows = ui.fonts_mut(|fonts| {
+                page.items
+                    .iter()
+                    .map(|item| {
+                        let (mut preview, escaped) =
+                            string_preview(&item.text, |ch| fonts.has_glyph(&font, ch));
+                        if item.truncated {
+                            preview.push_str(" [window/length truncated]");
+                        }
+                        let offset = format!("0x{:0digits$X}", item.byte_offset);
+                        let stacked_meta = format!("{offset} · {}", item.encoding.label());
+                        CachedRow {
+                            preview,
+                            escaped,
+                            offset,
+                            stacked_meta,
+                        }
+                    })
+                    .collect()
+            });
+            self.cached_display = Some(CachedPageDisplay {
+                font_size_bits,
+                digits,
+                rows,
+            });
+        }
+        let cached = self.cached_display.as_ref().unwrap();
+        let digits = cached.digits;
         let offset_width = font.size * (digits + 2) as f32 * 0.7;
         let encoding_width = font.size * 5.8;
         let stacked = ui.available_width() < offset_width + encoding_width + font.size * 15.;
@@ -487,13 +542,7 @@ impl StringsView {
                 ui.strong("String");
             });
         }
-        for (index, item) in page.items.iter().enumerate() {
-            let (mut text, escaped) =
-                ui.fonts_mut(|fonts| string_preview(&item.text, |ch| fonts.has_glyph(&font, ch)));
-            if item.truncated {
-                text.push_str(" [window/length truncated]");
-            }
-            let offset = format!("0x{:0digits$X}", item.byte_offset);
+        for (index, (item, cached_row)) in page.items.iter().zip(cached.rows.iter()).enumerate() {
             let encoding = item.encoding.label();
             let selected = self.selected.contains(&index);
             let fill = if selected {
@@ -507,24 +556,28 @@ impl StringsView {
                 .fill(fill)
                 .show(ui, |ui| {
                     ui.set_min_width(ui.available_width());
-                    let preview = egui::Label::new(RichText::new(text).monospace())
-                        .selectable(false)
-                        .wrap();
+                    let preview =
+                        egui::Label::new(RichText::new(cached_row.preview.as_str()).monospace())
+                            .selectable(false)
+                            .wrap();
                     if stacked {
-                        let meta = format!("{offset} · {encoding}");
                         ui.add(
-                            egui::Label::new(RichText::new(meta).monospace().weak())
-                                .selectable(false)
-                                .wrap(),
+                            egui::Label::new(
+                                RichText::new(cached_row.stacked_meta.as_str())
+                                    .monospace()
+                                    .weak(),
+                            )
+                            .selectable(false)
+                            .wrap(),
                         );
                         ui.add(preview);
                     } else {
                         ui.horizontal(|ui| {
-                            let cell = |s| {
+                            let cell = |s: &str| {
                                 egui::Label::new(RichText::new(s).monospace()).selectable(false)
                             };
-                            ui.add_sized([offset_width, 0.], cell(offset));
-                            ui.add_sized([encoding_width, 0.], cell(encoding.to_owned()));
+                            ui.add_sized([offset_width, 0.], cell(&cached_row.offset));
+                            ui.add_sized([encoding_width, 0.], cell(encoding));
                             ui.add(preview);
                         });
                     }
@@ -533,7 +586,7 @@ impl StringsView {
             let row = response
                 .interact(egui::Sense::click())
                 .on_hover_cursor(egui::CursorIcon::PointingHand);
-            if escaped {
+            if cached_row.escaped {
                 row.clone().on_hover_text("Unsupported characters are shown as Unicode code points [U+…]. Copy selected keeps the original text.");
             }
             if row.clicked() && !self.selected.insert(index) {

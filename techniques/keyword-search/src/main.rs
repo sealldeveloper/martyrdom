@@ -11,7 +11,7 @@ use std::{
 use martyrdom_keyword_search::{
     Artifact, ArtifactSink, InputMessage, KeywordSearchConfig, PluginError, Warning, analyze_input,
 };
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 const PROTOCOL: &str = "martyrdom.plugin/v1";
@@ -65,7 +65,10 @@ fn run() -> Result<(), PluginError> {
         .map_err(PluginError::Io)?;
 
     let stdout = io::stdout();
-    let mut output = ProtocolOutput::new(BufWriter::new(stdout.lock()), MAX_OUTPUT_BYTES);
+    let mut output = ProtocolOutput::new(
+        BufWriter::with_capacity(64 * 1024, stdout.lock()),
+        MAX_OUTPUT_BYTES,
+    );
     let mut config: Option<KeywordSearchConfig> = None;
 
     while let Ok(message) = receiver.recv() {
@@ -217,6 +220,7 @@ fn read_commands(sender: mpsc::Sender<Inbound>, cancelled: Arc<AtomicBool>) {
 
 struct ProtocolOutput<W> {
     writer: W,
+    encoded: Vec<u8>,
     written: u64,
     limit: u64,
 }
@@ -225,23 +229,38 @@ impl<W: Write> ProtocolOutput<W> {
     fn new(writer: W, limit: u64) -> Self {
         Self {
             writer,
+            encoded: Vec::new(),
             written: 0,
             limit,
         }
     }
 
-    fn frame(&mut self, value: &Value) -> Result<(), PluginError> {
-        let mut encoded = serde_json::to_vec(value)?;
-        encoded.push(b'\n');
+    fn frame(&mut self, value: &impl Serialize) -> Result<(), PluginError> {
+        self.write_frame(value, true)
+    }
+
+    fn frame_buffered(&mut self, value: &impl Serialize) -> Result<(), PluginError> {
+        self.write_frame(value, false)
+    }
+
+    fn write_frame(&mut self, value: &impl Serialize, flush: bool) -> Result<(), PluginError> {
+        if self.encoded.capacity() > 64 * 1024 {
+            self.encoded = Vec::new();
+        }
+        self.encoded.clear();
+        serde_json::to_writer(&mut self.encoded, value)?;
+        self.encoded.push(b'\n');
         let next = self
             .written
-            .checked_add(encoded.len() as u64)
+            .checked_add(self.encoded.len() as u64)
             .ok_or(PluginError::OutputLimit(self.limit))?;
         if next > self.limit {
             return Err(PluginError::OutputLimit(self.limit));
         }
-        self.writer.write_all(&encoded)?;
-        self.writer.flush()?;
+        self.writer.write_all(&self.encoded)?;
+        if flush {
+            self.writer.flush()?;
+        }
         self.written = next;
         Ok(())
     }
@@ -269,24 +288,48 @@ impl<'a, W> ProtocolSink<'a, W> {
     }
 }
 
+#[derive(Serialize)]
+struct ArtifactFrame<'a> {
+    artifact: &'a Artifact,
+    input_id: &'a str,
+    r#type: &'static str,
+}
+
+#[derive(Serialize)]
+struct WarningFrame<'a> {
+    code: &'a str,
+    input_id: &'a str,
+    message: &'a str,
+    r#type: &'static str,
+}
+
+#[derive(Serialize)]
+struct ProgressFrame<'a> {
+    completed: u64,
+    input_id: &'a str,
+    message: &'a str,
+    total: Option<u64>,
+    r#type: &'static str,
+}
+
 impl<W: Write> ArtifactSink for ProtocolSink<'_, W> {
     fn artifact(&mut self, artifact: Artifact) -> Result<(), PluginError> {
-        self.output.frame(&json!({
-            "type":"artifact",
-            "input_id":self.input_id,
-            "artifact":artifact
-        }))?;
+        self.output.frame_buffered(&ArtifactFrame {
+            artifact: &artifact,
+            input_id: self.input_id,
+            r#type: "artifact",
+        })?;
         self.artifacts += 1;
         Ok(())
     }
 
     fn warning(&mut self, warning: Warning) -> Result<(), PluginError> {
-        self.output.frame(&json!({
-            "type":"warning",
-            "input_id":self.input_id,
-            "code":warning.code,
-            "message":warning.message
-        }))?;
+        self.output.frame_buffered(&WarningFrame {
+            code: &warning.code,
+            input_id: self.input_id,
+            message: &warning.message,
+            r#type: "warning",
+        })?;
         self.warnings += 1;
         Ok(())
     }
@@ -297,12 +340,12 @@ impl<W: Write> ArtifactSink for ProtocolSink<'_, W> {
         total: Option<u64>,
         message: &str,
     ) -> Result<(), PluginError> {
-        self.output.frame(&json!({
-            "type":"progress",
-            "input_id":self.input_id,
-            "completed":completed,
-            "total":total,
-            "message":message
-        }))
+        self.output.frame_buffered(&ProgressFrame {
+            completed,
+            input_id: self.input_id,
+            message,
+            total,
+            r#type: "progress",
+        })
     }
 }

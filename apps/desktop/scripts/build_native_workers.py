@@ -264,7 +264,8 @@ def build(catalog_root: Path | str, output: Path | str, platform: str, target: s
         records = []
         environment = os.environ.copy()
         environment.update({"RUSTC": str(rustc_path), "CARGO_INCREMENTAL": "0",
-                            "CARGO_TARGET_DIR": str(target_dir), "CARGO_NET_OFFLINE": "true"})
+                            "CARGO_TARGET_DIR": str(target_dir), "CARGO_NET_OFFLINE": "true",
+                            "CARGO_PROFILE_RELEASE_STRIP": "symbols"})
         for index, entry in enumerate(entries, start=1):
             program = entry["program"]
             filename = packaging.worker_filename(program, platform)
@@ -294,17 +295,19 @@ def build(catalog_root: Path | str, output: Path | str, platform: str, target: s
                 cargo_times.append(time.monotonic() - started)
             built = target_dir / target / "release" / filename
             verify_binary(built, platform, arch)
-            for path in source_paths:
+            worker_paths = (entry["manifest"], entry["cargo_manifest"], entry["lock"], *entry["sources"])
+            for path in worker_paths:
                 if packaging.fingerprint(path) != original[path]:
                     raise BuildError(f"source changed during worker build: {path}")
             source_hash = packaging.fingerprint(built)
-            packaging.copy_pinned(built, scratch / filename, source_hash)
-            verify_binary(scratch / filename, platform, arch)
+            staged = scratch / filename
+            packaging.copy_pinned(built, staged, source_hash)
+            verify_binary(staged, platform, arch)
             records.append({"id": entry["id"], "program": program, "filename": filename,
                             "manifest_sha256": entry["manifest_sha256"],
                             "cargo_manifest_sha256": original[entry["cargo_manifest"]][-1],
                             "cargo_lock_sha256": original[entry["lock"]][-1],
-                            "worker_sha256": packaging.fingerprint(scratch / filename)[-1]})
+                            "worker_sha256": source_hash[-1]})
         for path in source_paths:
             if packaging.fingerprint(path) != original[path]:
                 raise BuildError(f"source changed before publication: {path}")

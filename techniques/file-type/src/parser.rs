@@ -66,8 +66,20 @@ pub fn parse_input(
     cancelled: Arc<AtomicBool>,
     sink: &mut dyn ArtifactSink,
 ) -> Result<ParseStats, PluginError> {
-    check_cancelled(&cancelled)?;
-    let file_metadata = std::fs::metadata(&input.staged_path)?;
+    let mut read_buf = Vec::new();
+    parse_input_with_buffer(input, config, &cancelled, sink, &mut read_buf)
+}
+
+pub fn parse_input_with_buffer(
+    input: &InputMessage,
+    config: &ParseConfig,
+    cancelled: &AtomicBool,
+    sink: &mut dyn ArtifactSink,
+    read_buf: &mut Vec<u8>,
+) -> Result<ParseStats, PluginError> {
+    check_cancelled(cancelled)?;
+    let mut file = File::open(&input.staged_path)?;
+    let file_metadata = file.metadata()?;
     if !file_metadata.is_file() {
         return Err(PluginError::UnsupportedInput(format!(
             "{} is not a regular file",
@@ -78,15 +90,17 @@ pub fn parse_input(
     // Validate the explicit contract before any progress, warning, or artifact.
     let materialized_size = materialized_logical_size(&input.metadata, staged_size, config)?;
     let logical_size = materialized_size.unwrap_or(staged_size);
-    let (prefix, bytes_read) = read_prefix(
-        &input.staged_path,
+    let bytes_read = read_prefix_into(
+        &mut file,
         staged_size,
         config,
-        &cancelled,
+        cancelled,
         sink,
         materialized_size.is_some(),
+        read_buf,
     )?;
-    check_cancelled(&cancelled)?;
+    check_cancelled(cancelled)?;
+    let prefix = &read_buf[..bytes_read as usize];
 
     let declared_size = metadata_u64(&input.metadata, &["size", "declared_size", "declaredSize"]);
     let partial_input =
@@ -106,7 +120,7 @@ pub fn parse_input(
         stats.warnings += 1;
     }
 
-    let detection = detect_type(&prefix, logical_size, &config.signatures);
+    let detection = detect_type(prefix, logical_size, &config.signatures);
     let source = source_path(input);
     let mut attributes = Map::new();
     attributes.insert(
@@ -210,31 +224,28 @@ pub fn parse_input(
     Ok(stats)
 }
 
-fn read_prefix(
-    path: &std::path::Path,
+fn read_prefix_into(
+    file: &mut File,
     staged_size: u64,
     config: &ParseConfig,
     cancelled: &AtomicBool,
     sink: &mut dyn ArtifactSink,
     intentional_prefix: bool,
-) -> Result<(Vec<u8>, u64), PluginError> {
+    buffer: &mut Vec<u8>,
+) -> Result<u64, PluginError> {
     let limit = config
         .max_read_bytes
         .min(usize::try_from(staged_size).unwrap_or(usize::MAX));
-    let mut output = vec![0_u8; limit];
-    let mut used = 0;
-    let mut file = File::open(path)?;
-    if intentional_prefix && file.metadata()?.len() != staged_size {
-        return Err(PluginError::Protocol(
-            "materialized prefix changed size before reading".into(),
-        ));
+    if buffer.len() < limit {
+        buffer.resize(limit, 0);
     }
+    let mut used = 0;
     let mut next_progress = config.progress_interval_bytes;
     while used < limit {
         check_cancelled(cancelled)?;
         let remaining = limit - used;
         let read_size = remaining.min(config.read_chunk_bytes);
-        let count = match file.read(&mut output[used..used + read_size]) {
+        let count = match file.read(&mut buffer[used..used + read_size]) {
             Ok(0) => break,
             Ok(count) => count,
             Err(error) if error.kind() == ErrorKind::Interrupted => continue,
@@ -251,14 +262,37 @@ fn read_prefix(
             next_progress = next_progress.saturating_add(config.progress_interval_bytes);
         }
     }
-    output.truncate(used);
     let bytes_read = used as u64;
     if intentional_prefix && (bytes_read != limit as u64 || file.metadata()?.len() != staged_size) {
         return Err(PluginError::Protocol(
             "materialized prefix changed size while reading".into(),
         ));
     }
-    Ok((output, bytes_read))
+    Ok(bytes_read)
+}
+
+#[cfg(test)]
+fn read_prefix(
+    path: &std::path::Path,
+    staged_size: u64,
+    config: &ParseConfig,
+    cancelled: &AtomicBool,
+    sink: &mut dyn ArtifactSink,
+    intentional_prefix: bool,
+) -> Result<(Vec<u8>, u64), PluginError> {
+    let mut file = File::open(path)?;
+    let mut buffer = Vec::new();
+    let bytes_read = read_prefix_into(
+        &mut file,
+        staged_size,
+        config,
+        cancelled,
+        sink,
+        intentional_prefix,
+        &mut buffer,
+    )?;
+    buffer.truncate(bytes_read as usize);
+    Ok((buffer, bytes_read))
 }
 
 #[test]

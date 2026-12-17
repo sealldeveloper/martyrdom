@@ -9,6 +9,7 @@
 //! `NativeCore::list_files(&request.case_id, request.query())`, and echoes the
 //! *entire request* with its `Page<FileRecord>` or error. Never run I/O in `ui`.
 
+use std::borrow::Cow;
 use std::collections::{HashSet, VecDeque};
 
 use eframe::egui::{self, Color32};
@@ -531,7 +532,9 @@ impl DeletedFilesView {
                     page.items.len(),
                     super::count_label(page.total, "file")
                 ))
-                .on_hover_text(format!("Index snapshot {} · {help}", page.as_of_watermark));
+                .on_hover_ui(|ui| {
+                    ui.label(format!("Index snapshot {} · {help}", page.as_of_watermark));
+                });
             }
         });
         // A changed filter wins over a simultaneous refresh: one request only.
@@ -656,35 +659,51 @@ impl DeletedFilesView {
                             let file = &page.items[index];
                             row.set_selected(self.highlighted == Some(index));
                             row.col(|ui| {
+                                let label = file_label(&file.name);
                                 ui.add(
-                                    egui::Label::new(file_label(&file.name))
+                                    egui::Label::new(label.as_ref())
                                         .selectable(false)
                                         .truncate(),
                                 )
-                                .on_hover_text(format!(
-                                    "{}\n{} · {}\nClick or press Enter to view in Files",
-                                    short(&file.name, 256),
-                                    short(&file.kind, 24),
-                                    short(&file.path, 512)
-                                ));
+                                .on_hover_ui(|ui| {
+                                    ui.label(format!(
+                                        "{}\n{} · {}\nClick or press Enter to view in Files",
+                                        short(&file.name, 256),
+                                        short(&file.kind, 24),
+                                        short(&file.path, 512)
+                                    ));
+                                });
                             });
+                            let path = short(&file.path, 512);
+                            let mime = short(&file.mime_type, 128);
+                            let mut size_buf = [0u8; 20];
+                            let size_text = file
+                                .size
+                                .map_or("", |size| format_u64(size, &mut size_buf));
+                            let modified = file
+                                .modified_at
+                                .as_deref()
+                                .map_or(Cow::Borrowed(""), |v| short(v, 64));
+                            let mut art_buf = [0u8; 20];
+                            let art_text = format_u64(file.artifact_count, &mut art_buf);
+                            let source_alloc = format!(
+                                "{} · {}",
+                                short(&file.data_source_id, 128),
+                                short(&file.allocation, 20)
+                            );
                             for text in [
-                                short(&file.path, 512),
-                                short(&file.mime_type, 128),
-                                file.size.map_or_else(String::new, |size| size.to_string()),
-                                file.modified_at
-                                    .as_deref()
-                                    .map_or_else(String::new, |v| short(v, 64)),
-                                file.artifact_count.to_string(),
-                                format!(
-                                    "{} · {}",
-                                    short(&file.data_source_id, 128),
-                                    short(&file.allocation, 20)
-                                ),
+                                path.as_ref(),
+                                mime.as_ref(),
+                                size_text,
+                                modified.as_ref(),
+                                art_text,
+                                source_alloc.as_str(),
                             ] {
                                 row.col(|ui| {
-                                    ui.add(egui::Label::new(&text).selectable(false).truncate())
-                                        .on_hover_text(text);
+                                    ui.add(egui::Label::new(text).selectable(false).truncate())
+                                        .on_hover_ui(|ui| {
+                                            ui.label(text);
+                                        });
                                 });
                             }
                             if row
@@ -712,17 +731,36 @@ impl DeletedFilesView {
 fn identifier(id: &str) -> bool {
     !id.is_empty() && id.len() <= MAX_ID && !id.chars().any(char::is_control)
 }
-fn file_label(name: &str) -> String {
-    short(super::display_file_name(name), 72).replace(['\r', '\n'], " ")
+fn format_u64(mut n: u64, buf: &mut [u8; 20]) -> &str {
+    let mut i = buf.len();
+    loop {
+        i -= 1;
+        buf[i] = b'0' + (n % 10) as u8;
+        n /= 10;
+        if n == 0 {
+            break;
+        }
+    }
+    std::str::from_utf8(&buf[i..]).unwrap()
 }
 
-fn short(text: &str, chars: usize) -> String {
-    let mut iter = text.chars();
-    let value: String = iter.by_ref().take(chars).collect();
-    if iter.next().is_some() {
-        format!("{value}…")
+fn file_label(name: &str) -> Cow<'_, str> {
+    let truncated = short(super::display_file_name(name), 72);
+    if truncated.contains(['\r', '\n']) {
+        Cow::Owned(truncated.replace(['\r', '\n'], " "))
     } else {
-        value
+        truncated
+    }
+}
+
+fn short(text: &str, chars: usize) -> Cow<'_, str> {
+    if let Some((idx, _)) = text.char_indices().nth(chars) {
+        let mut value = String::with_capacity(idx + '…'.len_utf8());
+        value.push_str(&text[..idx]);
+        value.push('…');
+        Cow::Owned(value)
+    } else {
+        Cow::Borrowed(text)
     }
 }
 

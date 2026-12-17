@@ -47,6 +47,9 @@ pub struct Lab {
     pending: bool,
     result: Option<(Request, Result<Report>)>,
     filter: String,
+    filter_cache_key: Option<(u64, String)>,
+    filtered_indices: Vec<usize>,
+    filtered_multiline: bool,
     reveal_report: bool,
 }
 impl Lab {
@@ -60,6 +63,9 @@ impl Lab {
         if self.pending && request.epoch == self.epoch {
             self.pending = false;
             self.reveal_report = matches!(request.action, Action::Rows(..) | Action::Schema);
+            self.filter_cache_key = None;
+            self.filtered_indices.clear();
+            self.filtered_multiline = false;
             self.result = Some((request, result));
         }
     }
@@ -72,7 +78,12 @@ impl Lab {
         {
             action = Some(Action::Schema);
         }
-        if file.mime_type == "application/pdf" || file.name.to_ascii_lowercase().ends_with(".pdf") {
+        if file.mime_type == "application/pdf"
+            || file
+                .name
+                .rsplit_once('.')
+                .is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("pdf"))
+        {
             ui.add_enabled_ui(!self.pending, |ui| {
                 ui.horizontal_wrapped(|ui| {
                     self.pdf_page = self.pdf_page.max(1);
@@ -222,59 +233,121 @@ impl Lab {
                                 self.filter.clear();
                             }
                         });
-                        let query = self.filter.to_lowercase();
-                        let mut visible = 0;
                         let schema = matches!(request.action, Action::Schema);
                         let row_page = matches!(request.action, Action::Rows(..));
-                        let scroll = if schema {
+                        let cache_hit = self
+                            .filter_cache_key
+                            .as_ref()
+                            .is_some_and(|(ep, f)| *ep == request.epoch && f == &self.filter);
+                        if !cache_hit {
+                            self.filtered_indices.clear();
+                            self.filtered_multiline = false;
+                            let start_idx = usize::from(row_page);
+                            if self.filter.is_empty() {
+                                self.filtered_indices.extend(start_idx..report.lines.len());
+                                self.filtered_multiline = report
+                                    .lines
+                                    .iter()
+                                    .skip(start_idx)
+                                    .any(|l| l.contains('\n'));
+                            } else {
+                                let query = self.filter.to_lowercase();
+                                let ascii = query.is_ascii();
+                                let needle = query.as_bytes();
+                                for (i, line) in report.lines.iter().enumerate().skip(start_idx) {
+                                    let matched = if ascii && line.is_ascii() {
+                                        line.as_bytes()
+                                            .windows(needle.len())
+                                            .any(|w| w.eq_ignore_ascii_case(needle))
+                                    } else {
+                                        line.to_lowercase().contains(&query)
+                                    };
+                                    if matched {
+                                        if line.contains('\n') {
+                                            self.filtered_multiline = true;
+                                        }
+                                        self.filtered_indices.push(i);
+                                    }
+                                }
+                            }
+                            self.filter_cache_key = Some((request.epoch, self.filter.clone()));
+                        }
+                        if schema {
                             egui::ScrollArea::vertical()
+                                .id_salt(("lab-results", request.epoch))
+                                .max_height(320.)
+                                .show(ui, |ui| {
+                                    for &i in &self.filtered_indices {
+                                        let line = &report.lines[i];
+                                        if let Some(t) = report.tables.get(i) {
+                                            ui.horizontal(|ui| {
+                                                let title = format!(
+                                                    "Browse {}",
+                                                    t.replace(['\n', '\r'], " ")
+                                                );
+                                                if ui
+                                                    .add(egui::Button::new(title).truncate())
+                                                    .on_hover_text(t)
+                                                    .clicked()
+                                                {
+                                                    action = Some(Action::Rows(t.clone(), 0));
+                                                }
+                                            });
+                                            egui::CollapsingHeader::new("Table definition")
+                                                .id_salt((request.epoch, i))
+                                                .show(ui, |ui| {
+                                                    ui.add(
+                                                        egui::Label::new(
+                                                            egui::RichText::new(line).monospace(),
+                                                        )
+                                                        .wrap(),
+                                                    );
+                                                });
+                                        } else {
+                                            ui.monospace(line);
+                                        }
+                                    }
+                                    if self.filtered_indices.is_empty() && !self.filter.is_empty() {
+                                        ui.weak("No matches on this page.");
+                                    }
+                                });
+                        } else if !self.filtered_multiline && !row_page {
+                            if self.filtered_indices.is_empty() && !self.filter.is_empty() {
+                                ui.weak("No matches on this page.");
+                            } else {
+                                let row_height =
+                                    ui.text_style_height(&egui::TextStyle::Monospace);
+                                egui::ScrollArea::both()
+                                    .id_salt(("lab-results", request.epoch))
+                                    .max_height(320.)
+                                    .show_rows(
+                                        ui,
+                                        row_height,
+                                        self.filtered_indices.len(),
+                                        |ui, range| {
+                                            for &i in &self.filtered_indices[range] {
+                                                ui.monospace(&report.lines[i]);
+                                            }
+                                        },
+                                    );
+                            }
                         } else {
                             egui::ScrollArea::both()
-                        };
-                        scroll
-                            .id_salt(("lab-results", request.epoch))
-                            .max_height(320.)
-                            .show(ui, |ui| {
-                                for (i, line) in report.lines.iter().enumerate() {
-                                    if row_page && i == 0 {
-                                        ui.monospace(egui::RichText::new(line).strong());
+                                .id_salt(("lab-results", request.epoch))
+                                .max_height(320.)
+                                .show(ui, |ui| {
+                                    if row_page && let Some(header) = report.lines.first() {
+                                        ui.monospace(egui::RichText::new(header).strong());
                                         ui.separator();
-                                        continue;
                                     }
-                                    if !query.is_empty() && !line.to_lowercase().contains(&query) {
-                                        continue;
+                                    for &i in &self.filtered_indices {
+                                        ui.monospace(&report.lines[i]);
                                     }
-                                    visible += 1;
-                                    if schema && let Some(t) = report.tables.get(i) {
-                                        ui.horizontal(|ui| {
-                                            let title =
-                                                format!("Browse {}", t.replace(['\n', '\r'], " "));
-                                            if ui
-                                                .add(egui::Button::new(title).truncate())
-                                                .on_hover_text(t)
-                                                .clicked()
-                                            {
-                                                action = Some(Action::Rows(t.clone(), 0));
-                                            }
-                                        });
-                                        egui::CollapsingHeader::new("Table definition")
-                                            .id_salt((request.epoch, i))
-                                            .show(ui, |ui| {
-                                                ui.add(
-                                                    egui::Label::new(
-                                                        egui::RichText::new(line).monospace(),
-                                                    )
-                                                    .wrap(),
-                                                );
-                                            });
-                                    } else {
-                                        ui.monospace(line);
+                                    if self.filtered_indices.is_empty() && !self.filter.is_empty() {
+                                        ui.weak("No matches on this page.");
                                     }
-                                }
-                                if visible == 0 && !query.is_empty() {
-                                    ui.weak("No matches on this page.");
-                                }
-                            });
+                                });
+                        }
                     }
                 }
             });

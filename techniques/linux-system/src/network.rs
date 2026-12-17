@@ -488,7 +488,6 @@ fn unescape_mount(value: &str) -> String {
 }
 
 fn sensitive_network_key(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
     [
         "password",
         "passwd",
@@ -499,7 +498,7 @@ fn sensitive_network_key(key: &str) -> bool {
         "pin",
     ]
     .iter()
-    .any(|needle| lower.contains(needle))
+    .any(|needle| crate::parser::contains_ascii_ignore_case(key, needle))
 }
 
 fn ini_first<'a>(entries: &'a [IniEntry], section: &str, key: &str) -> Option<&'a IniEntry> {

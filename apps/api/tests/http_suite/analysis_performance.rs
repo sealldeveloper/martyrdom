@@ -1,5 +1,4 @@
 //! Disposable process-protocol regressions. No original evidence or external service is used.
-#![cfg(all(unix, feature = "http"))]
 
 use std::{
     fs,

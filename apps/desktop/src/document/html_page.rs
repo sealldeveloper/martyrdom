@@ -4,11 +4,35 @@ use eframe::egui::{self, Color32, Id, RichText, Ui};
 use scraper::ElementRef;
 use std::collections::HashMap;
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Arc, Mutex};
 
 #[derive(Debug)]
 pub struct Page {
     id: Id,
     body: Vec<Item>,
+    top_items: Vec<TopItem>,
+    anchors: HashMap<Id, usize>,
+}
+
+#[derive(Debug)]
+enum TopItem {
+    Block {
+        parent: Vec<usize>,
+        index: usize,
+    },
+    InlineRun {
+        parent: Vec<usize>,
+        start: usize,
+        end: usize,
+    },
+}
+
+#[derive(Default)]
+struct HeightCache {
+    width_bits: u32,
+    ppp_bits: u32,
+    heights: Vec<Option<f32>>,
+    pending_jump: Option<(usize, u8)>,
 }
 
 #[derive(Debug)]
@@ -338,6 +362,78 @@ fn project(
     Ok(())
 }
 
+fn collect_item_anchors(item: &Item, block_idx: usize, anchors: &mut HashMap<Id, usize>) {
+    match item {
+        Item::Anchor(id) => {
+            anchors.entry(*id).or_insert(block_idx);
+        }
+        Item::Block(_, children) => {
+            for child in children {
+                collect_item_anchors(child, block_idx, anchors);
+            }
+        }
+        Item::Text(..) | Item::Check { .. } => {}
+    }
+}
+
+fn flatten_top_items(
+    items: &[Item],
+    parent: &mut Vec<usize>,
+    top_items: &mut Vec<TopItem>,
+    anchors: &mut HashMap<Id, usize>,
+) {
+    let mut i = 0;
+    while i < items.len() {
+        match &items[i] {
+            Item::Block(Block::Group, children) => {
+                parent.push(i);
+                flatten_top_items(children, parent, top_items, anchors);
+                parent.pop();
+                i += 1;
+            }
+            Item::Block(_, _) => {
+                let block_idx = top_items.len();
+                collect_item_anchors(&items[i], block_idx, anchors);
+                top_items.push(TopItem::Block {
+                    parent: parent.clone(),
+                    index: i,
+                });
+                i += 1;
+            }
+            Item::Anchor(id) => {
+                anchors.entry(*id).or_insert(top_items.len());
+                i += 1;
+            }
+            _ => {
+                let start = i;
+                let block_idx = top_items.len();
+                while i < items.len() && !matches!(items[i], Item::Block(..)) {
+                    if let Item::Anchor(id) = items[i] {
+                        anchors.entry(id).or_insert(block_idx);
+                    }
+                    i += 1;
+                }
+                top_items.push(TopItem::InlineRun {
+                    parent: parent.clone(),
+                    start,
+                    end: i,
+                });
+            }
+        }
+    }
+}
+
+fn resolve_slice<'a>(body: &'a [Item], parent: &[usize]) -> &'a [Item] {
+    let mut slice = body;
+    for &idx in parent {
+        match slice.get(idx) {
+            Some(Item::Block(_, children)) => slice = children,
+            _ => return &[],
+        }
+    }
+    slice
+}
+
 impl Page {
     pub(super) fn parse(source: &str) -> Result<Self, String> {
         let dom = scraper::Html::parse_document(source);
@@ -350,23 +446,57 @@ impl Page {
             &mut 0,
             None,
         )?;
+        let mut top_items = Vec::new();
+        let mut anchors = HashMap::new();
+        anchors.insert(Id::unique(""), 0);
+        flatten_top_items(&body, &mut Vec::new(), &mut top_items, &mut anchors);
         // Do not put raw source into egui's debug ID registry.
         let mut hash = DefaultHasher::new();
         source.hash(&mut hash);
         Ok(Self {
             id: Id::unique(("offline-html", hash.finish())),
             body,
+            top_items,
+            anchors,
         })
     }
 
     pub(super) fn show(&self, ui: &mut Ui) {
+        let view_id = ui.make_persistent_id(self.id);
         let mut view = View {
-            id: ui.make_persistent_id(self.id),
-            anchors: HashMap::new(),
+            id: view_id,
             jump: None,
         };
         let width = ui.available_width().min(860.);
         let pad = (width * 0.045).min(32.) as i8;
+        let width_bits = width.to_bits();
+        let ppp_bits = ui.ctx().pixels_per_point().to_bits();
+        let cache_id = view_id.with("html-heights");
+        let cache_arc = ui
+            .ctx()
+            .data_mut(|d| d.get_temp_mut_or_default::<Arc<Mutex<HeightCache>>>(cache_id).clone());
+        let mut cache = cache_arc.lock().unwrap();
+        if cache.width_bits != width_bits
+            || cache.ppp_bits != ppp_bits
+            || cache.heights.len() != self.top_items.len()
+        {
+            cache.width_bits = width_bits;
+            cache.ppp_bits = ppp_bits;
+            cache.heights = vec![None; self.top_items.len()];
+        }
+        let (mut sum_h, mut count_h) = (0.0_f32, 0usize);
+        for h in cache.heights.iter().flatten() {
+            if *h > 0.0 {
+                sum_h += *h;
+                count_h += 1;
+            }
+        }
+        let default_est = if count_h > 0 {
+            (sum_h / count_h as f32).clamp(16.0, 200.0)
+        } else {
+            24.0
+        };
+        let mut top_pos = ui.next_widget_position();
         ui.horizontal_top(|ui| {
             ui.add_space(((ui.available_width() - width) / 2.).max(0.));
             ui.vertical(|ui| {
@@ -378,52 +508,120 @@ impl Page {
                     .show(ui, |ui| {
                         ui.set_width(ui.available_width());
                         ui.spacing_mut().item_spacing.y = 5.;
-                        view.anchors
-                            .insert(Id::unique(""), ui.next_widget_position());
+                        top_pos = ui.next_widget_position();
                         if self.body.is_empty() {
                             ui.weak("No readable HTML body. Open Text to inspect the source.");
+                            return;
                         }
-                        view.flow(ui, &self.body);
+                        let clip = ui.clip_rect();
+                        let mut pending_space = 0.0_f32;
+                        let mut pending_skip = 0usize;
+                        for (idx, top_item) in self.top_items.iter().enumerate() {
+                            let cursor_y = ui.next_widget_position().y + pending_space;
+                            if let Some(h) = cache.heights[idx] {
+                                if cursor_y + h < clip.top() || cursor_y > clip.bottom() {
+                                    pending_space += h;
+                                    pending_skip += 1;
+                                    continue;
+                                }
+                            } else if cursor_y > clip.bottom() {
+                                pending_space += default_est;
+                                pending_skip += 1;
+                                continue;
+                            }
+                            if pending_space > 0.0 {
+                                ui.add_space(pending_space);
+                                pending_space = 0.0;
+                            }
+                            if pending_skip > 0 {
+                                ui.skip_ahead_auto_ids(pending_skip);
+                                pending_skip = 0;
+                            }
+                            let y0 = ui.next_widget_position().y;
+                            ui.push_id(idx, |ui| match top_item {
+                                TopItem::Block { parent, index } => {
+                                    let slice = resolve_slice(&self.body, parent);
+                                    if let Some(Item::Block(kind, children)) = slice.get(*index) {
+                                        view.block(ui, kind, children);
+                                    }
+                                }
+                                TopItem::InlineRun { parent, start, end } => {
+                                    let slice = resolve_slice(&self.body, parent);
+                                    if let Some(run) = slice.get(*start..*end) {
+                                        view.inline_run(ui, run);
+                                    }
+                                }
+                            });
+                            let y1 = ui.next_widget_position().y;
+                            cache.heights[idx] = Some((y1 - y0).max(0.0));
+                        }
+                        if pending_space > 0.0 {
+                            ui.add_space(pending_space);
+                        }
+                        if pending_skip > 0 {
+                            ui.skip_ahead_auto_ids(pending_skip);
+                        }
                     });
             });
         });
-        // Resolve after layout so both forward and backward links use this frame's positions.
-        if let Some(pos) = view.jump.and_then(|id| view.anchors.get(&id)) {
+        // Resolve fragments from pre-indexed block positions without per-frame HashMap rebuilds.
+        let jump_target = if let Some(fragment) = view.jump {
+            self.anchors.get(&fragment).copied().map(|idx| {
+                let measured = idx < cache.heights.len() && cache.heights[idx].is_some();
+                (idx, if measured { 0u8 } else { 1u8 })
+            })
+        } else {
+            cache.pending_jump.take()
+        };
+        if let Some((target_idx, refine)) = jump_target {
+            let mut y = top_pos.y;
+            for h in cache.heights.iter().take(target_idx) {
+                y += h.unwrap_or(default_est);
+            }
+            let target_h = cache
+                .heights
+                .get(target_idx)
+                .and_then(|h| *h)
+                .unwrap_or(default_est)
+                .max(1.0);
             ui.scroll_to_rect(
-                egui::Rect::from_min_size(*pos, egui::Vec2::ZERO),
+                egui::Rect::from_min_size(egui::pos2(top_pos.x, y), egui::vec2(1.0, target_h)),
                 Some(egui::Align::Min),
             );
+            if refine > 0 {
+                cache.pending_jump = Some((target_idx, refine - 1));
+                ui.ctx().request_repaint();
+            }
         }
     }
 }
 
 struct View {
     id: Id,
-    anchors: HashMap<Id, egui::Pos2>,
     jump: Option<Id>,
 }
 
 impl View {
+    fn inline_run(&mut self, ui: &mut Ui, items: &[Item]) {
+        ui.horizontal_wrapped(|ui| {
+            ui.spacing_mut().item_spacing.x = 0.;
+            for item in items {
+                self.inline(ui, item);
+            }
+        });
+    }
+
     fn flow(&mut self, ui: &mut Ui, mut items: &[Item]) {
         while let Some((first, rest)) = items.split_first() {
             match first {
                 Item::Block(kind, children) => self.block(ui, kind, children),
-                Item::Anchor(id) => {
-                    self.anchors
-                        .entry(*id)
-                        .or_insert_with(|| ui.next_widget_position());
-                }
+                Item::Anchor(_) => {}
                 _ => {
                     let n = items
                         .iter()
                         .take_while(|x| !matches!(x, Item::Block(..)))
                         .count();
-                    ui.horizontal_wrapped(|ui| {
-                        ui.spacing_mut().item_spacing.x = 0.;
-                        for item in &items[..n] {
-                            self.inline(ui, item);
-                        }
-                    });
+                    self.inline_run(ui, &items[..n]);
                     items = &items[n..];
                     continue;
                 }
@@ -443,11 +641,7 @@ impl View {
                     ui.add(egui::Label::new(style.rich(s)).wrap());
                 }
             }
-            Item::Anchor(id) => {
-                self.anchors
-                    .entry(*id)
-                    .or_insert_with(|| ui.next_widget_position());
-            }
+            Item::Anchor(_) => {}
             Item::Check {
                 key,
                 checked,
@@ -470,10 +664,7 @@ impl View {
     }
 
     fn block(&mut self, ui: &mut Ui, kind: &Block, children: &[Item]) {
-        let children = if let Some((Item::Anchor(id), rest)) = children.split_first() {
-            self.anchors
-                .entry(*id)
-                .or_insert_with(|| ui.next_widget_position());
+        let children = if let Some((Item::Anchor(_), rest)) = children.split_first() {
             rest
         } else {
             children
@@ -636,5 +827,19 @@ mod tests {
             &cells[..],
             [Item::Block(Block::Cell, _), Item::Block(Block::Cell, _)]
         ));
+    }
+
+    #[test]
+    fn anchors_are_preindexed_across_groups() {
+        let page = Page::parse(concat!(
+            "<div><p id='first'>One</p><p id='second'>Two</p></div>",
+            "<h2 id='third'>Three</h2>"
+        ))
+        .unwrap();
+        assert_eq!(page.top_items.len(), 3);
+        assert_eq!(page.anchors.get(&Id::unique("")), Some(&0));
+        assert_eq!(page.anchors.get(&Id::unique("first")), Some(&0));
+        assert_eq!(page.anchors.get(&Id::unique("second")), Some(&1));
+        assert_eq!(page.anchors.get(&Id::unique("third")), Some(&2));
     }
 }

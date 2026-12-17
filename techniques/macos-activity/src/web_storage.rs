@@ -6,7 +6,7 @@ use crate::{
     warning,
 };
 use chrono::{DateTime, Utc};
-use rusqlite::{Connection, OpenFlags, types::ValueRef};
+use rusqlite::{Connection, types::ValueRef};
 use serde_json::{Map, Value, json};
 use std::sync::atomic::AtomicBool;
 
@@ -186,12 +186,7 @@ pub(crate) fn parse(
         }
     };
     let app = application(&source_name(input), schema.folder);
-    let dir = tempfile::tempdir()?;
-    let (path, bytes_read) = crate::sqlite::copy_database(input, dir.path(), config, cancelled)?;
-    let conn = Connection::open_with_flags(
-        path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
+    let (_dir, conn, bytes_read) = crate::sqlite::open_readonly(input, config, cancelled, false)?;
     conn.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF;")?;
     let mut stmt = conn.prepare(&projection(&conn, schema)?)?;
     let mut rows = stmt.query([config.max_text_bytes as i64])?;

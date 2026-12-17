@@ -187,7 +187,8 @@ impl TskCommandRunner for CliTskCommandRunner {
         })?;
 
         loop {
-            match stdout_receiver.try_recv() {
+            let wait = POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now()));
+            match stdout_receiver.recv_timeout(wait) {
                 Ok(Ok(bytes)) => {
                     child.finish()?;
                     return Ok(bytes);
@@ -197,7 +198,7 @@ impl TskCommandRunner for CliTskCommandRunner {
                     let stderr = child.finish()?;
                     return Err(command_failure(status.success(), &stderr, Some(error)));
                 }
-                Err(mpsc::TryRecvError::Disconnected) => {
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
                     let stderr = child.finish()?;
                     return Err(command_failure(
                         false,
@@ -207,7 +208,7 @@ impl TskCommandRunner for CliTskCommandRunner {
                         )),
                     ));
                 }
-                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
 
             if let Some(status) = child.try_wait()? {
@@ -239,7 +240,6 @@ impl TskCommandRunner for CliTskCommandRunner {
                     detail
                 )));
             }
-            thread::sleep(POLL_INTERVAL);
         }
     }
 
@@ -298,7 +298,8 @@ impl TskCommandRunner for CliTskCommandRunner {
         })?;
 
         loop {
-            match stdout_receiver.try_recv() {
+            let wait = POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now()));
+            match stdout_receiver.recv_timeout(wait) {
                 Ok(Err(error)) => {
                     let stderr = child.finish()?;
                     return Err(command_failure(false, &stderr, Some(error)));
@@ -312,7 +313,7 @@ impl TskCommandRunner for CliTskCommandRunner {
                         Err(command_failure(false, &stderr, None))
                     };
                 }
-                Err(mpsc::TryRecvError::Disconnected) => {
+                Err(mpsc::RecvTimeoutError::Disconnected) => {
                     let stderr = child.finish()?;
                     return Err(command_failure(
                         false,
@@ -322,7 +323,7 @@ impl TskCommandRunner for CliTskCommandRunner {
                         )),
                     ));
                 }
-                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
             }
             if let Some(status) = child.try_wait()? {
                 let output = stdout_receiver
@@ -351,7 +352,6 @@ impl TskCommandRunner for CliTskCommandRunner {
                     stderr_detail(&stderr)
                 )));
             }
-            thread::sleep(POLL_INTERVAL);
         }
     }
 
@@ -544,7 +544,8 @@ impl TskCommandRunner for CliTskCommandRunner {
             })?;
 
             loop {
-                match stdout_receiver.try_recv() {
+                let wait = POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now()));
+                match stdout_receiver.recv_timeout(wait) {
                     Ok(Ok(())) => {
                         child.finish()?;
                         return Ok(());
@@ -554,7 +555,7 @@ impl TskCommandRunner for CliTskCommandRunner {
                         let stderr = child.finish()?;
                         return Err(command_failure(status.success(), &stderr, Some(error)));
                     }
-                    Err(mpsc::TryRecvError::Disconnected) => {
+                    Err(mpsc::RecvTimeoutError::Disconnected) => {
                         let stderr = child.finish()?;
                         return Err(command_failure(
                             false,
@@ -564,7 +565,7 @@ impl TskCommandRunner for CliTskCommandRunner {
                             )),
                         ));
                     }
-                    Err(mpsc::TryRecvError::Empty) => {}
+                    Err(mpsc::RecvTimeoutError::Timeout) => {}
                 }
                 if let Some(status) = child.try_wait()? {
                     let output = stdout_receiver
@@ -593,7 +594,6 @@ impl TskCommandRunner for CliTskCommandRunner {
                         stderr_detail(&stderr)
                     )));
                 }
-                thread::sleep(POLL_INTERVAL);
             }
         })();
         if result.is_err() {
@@ -946,7 +946,8 @@ fn run_bounded_tsk_output(
     );
     let output = child.start_io(label, move |stdout| read_limited(stdout, maximum_bytes))?;
     loop {
-        match output.try_recv() {
+        let wait = POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now()));
+        match output.recv_timeout(wait) {
             Ok(Ok(bytes)) => {
                 let status = wait_until(&mut child, deadline)?;
                 let stderr = child.finish()?;
@@ -960,7 +961,7 @@ fn run_bounded_tsk_output(
                 let stderr = child.finish()?;
                 return Err(command_failure(false, &stderr, Some(error)));
             }
-            Err(mpsc::TryRecvError::Disconnected) => {
+            Err(mpsc::RecvTimeoutError::Disconnected) => {
                 let stderr = child.finish()?;
                 return Err(command_failure(
                     false,
@@ -970,7 +971,7 @@ fn run_bounded_tsk_output(
                     ))),
                 ));
             }
-            Err(mpsc::TryRecvError::Empty) => {}
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
         }
         if Instant::now() >= deadline {
             let stderr = child.finish()?;
@@ -980,21 +981,27 @@ fn run_bounded_tsk_output(
                 stderr_detail(&stderr)
             )));
         }
-        thread::sleep(POLL_INTERVAL);
     }
 }
 
 fn wait_until(child: &mut TskExecution, deadline: Instant) -> AppResult<std::process::ExitStatus> {
+    let mut delay = Duration::from_millis(1);
     loop {
         if let Some(status) = child.try_wait()? {
             return Ok(status);
         }
-        if Instant::now() >= deadline {
+        let remaining = deadline.saturating_duration_since(Instant::now());
+        if remaining.is_zero() {
             return Err(AppError::Unavailable(
                 "The Sleuth Kit content reader timed out after incomplete output".into(),
             ));
         }
-        thread::sleep(POLL_INTERVAL);
+        thread::sleep(delay.min(remaining));
+        delay = match delay.as_millis() {
+            1 => Duration::from_millis(2),
+            2 => Duration::from_millis(5),
+            _ => POLL_INTERVAL,
+        };
     }
 }
 
@@ -1291,6 +1298,132 @@ pub struct ImageNamedStream {
     pub size: u64,
 }
 
+const MAX_CATALOG_POOL_CONNECTIONS: usize = 8;
+
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+struct CatalogFileIdentity {
+    len: u64,
+    modified_ns: Option<u128>,
+    #[cfg(unix)]
+    dev: u64,
+    #[cfg(unix)]
+    ino: u64,
+    #[cfg(unix)]
+    ctime: i64,
+    #[cfg(unix)]
+    ctime_nsec: i64,
+}
+
+impl CatalogFileIdentity {
+    fn from_path(path: &Path) -> AppResult<Self> {
+        let metadata = fs::symlink_metadata(path).map_err(|error| {
+            AppError::Conflict(format!("image catalog is not available: {error}"))
+        })?;
+        if metadata.file_type().is_symlink() || !metadata.is_file() {
+            return Err(AppError::Conflict(
+                "image catalog is not a real regular file".into(),
+            ));
+        }
+        let modified_ns = metadata
+            .modified()
+            .ok()
+            .and_then(|time| time.duration_since(std::time::UNIX_EPOCH).ok())
+            .map(|duration| duration.as_nanos());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::MetadataExt;
+            Ok(Self {
+                len: metadata.len(),
+                modified_ns,
+                dev: metadata.dev(),
+                ino: metadata.ino(),
+                ctime: metadata.ctime(),
+                ctime_nsec: metadata.ctime_nsec(),
+            })
+        }
+        #[cfg(not(unix))]
+        {
+            Ok(Self {
+                len: metadata.len(),
+                modified_ns,
+            })
+        }
+    }
+}
+
+struct PooledCatalogConnection {
+    key: (PathBuf, CatalogFileIdentity),
+    connection: Connection,
+}
+
+#[derive(Default)]
+struct CatalogConnectionPool {
+    idle: std::sync::Mutex<Vec<PooledCatalogConnection>>,
+}
+
+struct CatalogConnectionGuard {
+    pool: Arc<CatalogConnectionPool>,
+    entry: Option<PooledCatalogConnection>,
+}
+
+impl std::ops::Deref for CatalogConnectionGuard {
+    type Target = Connection;
+
+    fn deref(&self) -> &Self::Target {
+        &self
+            .entry
+            .as_ref()
+            .expect("pooled catalog connection present")
+            .connection
+    }
+}
+
+impl Drop for CatalogConnectionGuard {
+    fn drop(&mut self) {
+        if let Some(entry) = self.entry.take()
+            && CatalogFileIdentity::from_path(&entry.key.0)
+                .is_ok_and(|current| current == entry.key.1)
+            && let Ok(mut idle) = self.pool.idle.lock()
+        {
+            if idle.len() >= MAX_CATALOG_POOL_CONNECTIONS {
+                idle.remove(0);
+            }
+            idle.push(entry);
+        }
+    }
+}
+
+impl CatalogConnectionPool {
+    fn checkout(self: &Arc<Self>, catalog_path: &Path) -> AppResult<CatalogConnectionGuard> {
+        let identity = CatalogFileIdentity::from_path(catalog_path)?;
+        let key = (catalog_path.to_path_buf(), identity);
+        if let Ok(mut idle) = self.idle.lock() {
+            idle.retain(|entry| entry.key.0 != key.0 || entry.key.1 == key.1);
+            if let Some(position) = idle.iter().rposition(|entry| entry.key == key) {
+                let entry = idle.remove(position);
+                return Ok(CatalogConnectionGuard {
+                    pool: Arc::clone(self),
+                    entry: Some(entry),
+                });
+            }
+        }
+        let connection = Connection::open_with_flags(
+            catalog_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        Ok(CatalogConnectionGuard {
+            pool: Arc::clone(self),
+            entry: Some(PooledCatalogConnection { key, connection }),
+        })
+    }
+
+    fn invalidate(&self, catalog_path: &Path) {
+        if let Ok(mut idle) = self.idle.lock() {
+            idle.retain(|entry| entry.key.0 != catalog_path);
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct TskImageContentReader {
     data_dir: PathBuf,
@@ -1300,6 +1433,7 @@ pub struct TskImageContentReader {
     blkcat_program: OsString,
     timeout: Duration,
     runner: Arc<dyn TskCommandRunner>,
+    catalog_pool: Arc<CatalogConnectionPool>,
 }
 
 impl TskImageContentReader {
@@ -1334,6 +1468,7 @@ impl TskImageContentReader {
                 .unwrap_or_else(|| "blkcat".into()),
             timeout: Duration::from_secs(30),
             runner: Arc::new(CliTskCommandRunner),
+            catalog_pool: Arc::new(CatalogConnectionPool::default()),
         }
     }
 
@@ -1347,6 +1482,7 @@ impl TskImageContentReader {
             blkcat_program: "mock-blkcat".into(),
             timeout: Duration::from_secs(1),
             runner,
+            catalog_pool: Arc::new(CatalogConnectionPool::default()),
         }
     }
 
@@ -1385,7 +1521,10 @@ impl TskImageContentReader {
             )?
             .read(offset, length as u64);
         }
-        let invocation = load_locator_invocation(&catalog_path, &locator, expected_size)?;
+        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        let invocation =
+            load_locator_invocation_with_connection(&connection, &locator, expected_size)?;
+        drop(connection);
         self.run_range(source, invocation, offset, length)
     }
 
@@ -1414,7 +1553,10 @@ impl TskImageContentReader {
             ));
         };
         let catalog = catalog_path(&self.data_dir, case_id, &source.id)?;
-        let invocation = load_catalog_invocation(&catalog, object_id, expected_size, true)?;
+        let connection = self.catalog_pool.checkout(&catalog)?;
+        let invocation =
+            load_catalog_invocation_with_connection(&connection, object_id, expected_size, true)?;
+        drop(connection);
         self.run_range(source, invocation, offset, length)
     }
 
@@ -1472,7 +1614,10 @@ impl TskImageContentReader {
             )?
             .stage(target, expected_size);
         }
-        let invocation = load_locator_invocation(&catalog_path, &locator, expected_size)?;
+        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        let invocation =
+            load_locator_invocation_with_connection(&connection, &locator, expected_size)?;
+        drop(connection);
         let spec = resolve_image(&self.data_dir, source)?;
         if let Err(error) = self.runner.extract_to(
             &self.program,
@@ -1545,7 +1690,10 @@ impl TskImageContentReader {
             )?
             .stage(target, expected_logical_size.min(prefix_length as u64));
         }
-        let invocation = load_locator_invocation(&catalog_path, &locator, expected_logical_size)?;
+        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        let invocation =
+            load_locator_invocation_with_connection(&connection, &locator, expected_logical_size)?;
+        drop(connection);
         let spec = resolve_image(&self.data_dir, source)?;
         let length = expected_logical_size.min(prefix_length as u64) as usize;
 
@@ -1723,6 +1871,7 @@ impl TskImageContentReader {
             self.timeout,
             self.runner.as_ref(),
         )?;
+        self.catalog_pool.invalidate(&catalog);
         load_verified_efs_groups(
             &catalog,
             &source.id,
@@ -1777,7 +1926,10 @@ impl TskImageContentReader {
         }
 
         let data_id = parse_object_id(&source.id, &group.data_file_id)?;
-        let mut invocation = load_invocation(&catalog, data_id, group.logical_size)?;
+        let connection = self.catalog_pool.checkout(&catalog)?;
+        let mut invocation =
+            load_catalog_invocation_with_connection(&connection, data_id, group.logical_size, false)?;
+        drop(connection);
         invocation.slack = true;
         let spec = resolve_image(&self.data_dir, source)?;
         invocation.segments = spec.segments;
@@ -1858,14 +2010,16 @@ impl TskImageContentReader {
         if crate::image::is_ad1(&spec.primary) {
             return Ok(Vec::new());
         }
-        discover_ntfs_usn_journal_streams(
+        let streams = discover_ntfs_usn_journal_streams(
             &catalog_path,
             &source.id,
             &spec.segments,
             &self.fls_program,
             self.timeout,
             self.runner.as_ref(),
-        )
+        )?;
+        self.catalog_pool.invalidate(&catalog_path);
+        Ok(streams)
     }
 
     /// Enumerate exact, filesystem-backed free-space extents from TSK's virtual
@@ -1980,6 +2134,7 @@ impl TskImageContentReader {
              ON tsk_files(fs_obj_id,meta_addr,COALESCE(attr_type,-1),COALESCE(attr_id,-1),obj_id) \
              WHERE type=0;",
         )?;
+        self.catalog_pool.invalidate(&catalog_path);
         Ok(())
     }
 
@@ -1994,7 +2149,8 @@ impl TskImageContentReader {
         }
         let object_id = parse_object_id(&source.id, file_id)?;
         let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
-        load_keepass_keyfile_companion(&catalog_path, &source.id, object_id)
+        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        load_keepass_keyfile_companion_with_connection(&connection, &source.id, object_id)
     }
 
     pub fn sqlite_companions(
@@ -2008,7 +2164,8 @@ impl TskImageContentReader {
         }
         let object_id = parse_object_id(&source.id, file_id)?;
         let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
-        load_sqlite_companions(&catalog_path, &source.id, object_id)
+        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        load_sqlite_companions_with_connection(&connection, &source.id, object_id)
     }
 
     pub fn electron_profile_companions(
@@ -2188,7 +2345,8 @@ impl TskImageContentReader {
         }
         let object_id = parse_object_id(&source.id, file_id)?;
         let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
-        load_registry_transaction_log_companions(&catalog_path, &source.id, object_id)
+        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        load_registry_transaction_log_companions_with_connection(&connection, &source.id, object_id)
     }
 
     pub fn windows_account_secret_companions(
@@ -4245,6 +4403,7 @@ fn keepass_keyfile_names(primary_name: &str) -> AppResult<[String; 2]> {
     Ok([format!("{stem}.keyx"), format!("{stem}.key")])
 }
 
+#[cfg(test)]
 fn load_keepass_keyfile_companion(
     catalog_path: &Path,
     source_id: &str,
@@ -4254,32 +4413,49 @@ fn load_keepass_keyfile_companion(
         catalog_path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
-    let (fs_object_id, parent_path, primary_name): (Option<i64>, String, String) = connection
-        .query_row(
-            "SELECT fs_obj_id, COALESCE(parent_path,''), name FROM tsk_files WHERE obj_id=?",
-            params![object_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
+    load_keepass_keyfile_companion_with_connection(&connection, source_id, object_id)
+}
+
+fn load_keepass_keyfile_companion_with_connection(
+    connection: &Connection,
+    source_id: &str,
+    object_id: i64,
+) -> AppResult<Option<ImageCompanion>> {
+    let mut lookup = connection.prepare_cached(
+        "SELECT fs_obj_id, COALESCE(parent_path,''), name FROM tsk_files WHERE obj_id=?",
+    )?;
+    let (fs_object_id, parent_path, primary_name): (Option<i64>, String, String) = lookup
+        .query_row(params![object_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
         .optional()?
         .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
     let fs_object_id = fs_object_id.ok_or_else(|| {
         AppError::BadRequest("image catalog file does not belong to a filesystem".into())
     })?;
     let wanted = keepass_keyfile_names(&primary_name)?;
-    let mut statement = connection.prepare(
+    let wanted_lower = [
+        wanted[0].to_ascii_lowercase(),
+        wanted[1].to_ascii_lowercase(),
+    ];
+    let mut statement = connection.prepare_cached(
         "SELECT obj_id,name,COALESCE(size,0) FROM tsk_files \
-         WHERE fs_obj_id=? AND COALESCE(parent_path,'')=? AND type=0 \
+         WHERE fs_obj_id=? AND COALESCE(parent_path,'')=? AND lower(name) IN (?, ?) \
+           AND type=0 \
            AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 \
            AND (COALESCE(dir_flags,0) & 2)=0 AND (COALESCE(meta_flags,0) & 2)=0 \
          ORDER BY obj_id",
     )?;
-    let rows = statement.query_map(params![fs_object_id, parent_path], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, i64>(2)?,
-        ))
-    })?;
+    let rows = statement.query_map(
+        params![fs_object_id, parent_path, wanted_lower[0], wanted_lower[1]],
+        |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        },
+    )?;
     let mut matches = Vec::new();
     for row in rows {
         let (id, name, size) = row?;
@@ -4313,28 +4489,25 @@ fn load_keepass_keyfile_companion(
     }))
 }
 
-fn load_sqlite_companions(
-    catalog_path: &Path,
+fn load_sqlite_companions_with_connection(
+    connection: &Connection,
     source_id: &str,
     object_id: i64,
 ) -> AppResult<Vec<ImageCompanion>> {
-    let connection = Connection::open_with_flags(
-        catalog_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    let mut lookup = connection.prepare_cached(
+        "SELECT fs_obj_id, COALESCE(parent_path,''), name FROM tsk_files WHERE obj_id=?",
     )?;
-    let (fs_object_id, parent_path, name): (Option<i64>, String, String) = connection
-        .query_row(
-            "SELECT fs_obj_id, COALESCE(parent_path,''), name FROM tsk_files WHERE obj_id=?",
-            params![object_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
+    let (fs_object_id, parent_path, name): (Option<i64>, String, String) = lookup
+        .query_row(params![object_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
         .optional()?
         .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
     let fs_object_id = fs_object_id.ok_or_else(|| {
         AppError::BadRequest("image catalog file does not belong to a filesystem".into())
     })?;
     let wanted = ["-wal", "-shm", "-journal"].map(|suffix| format!("{name}{suffix}"));
-    let mut statement = connection.prepare(
+    let mut statement = connection.prepare_cached(
         "SELECT obj_id,name,COALESCE(size,0) FROM tsk_files \
          WHERE fs_obj_id=? AND COALESCE(parent_path,'')=? \
            AND name IN (?,?,?) AND type=0 \
@@ -4380,21 +4553,18 @@ fn load_sqlite_companions(
     Ok(companions)
 }
 
-fn load_registry_transaction_log_companions(
-    catalog_path: &Path,
+fn load_registry_transaction_log_companions_with_connection(
+    connection: &Connection,
     source_id: &str,
     object_id: i64,
 ) -> AppResult<Vec<ImageCompanion>> {
-    let connection = Connection::open_with_flags(
-        catalog_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    let mut lookup = connection.prepare_cached(
+        "SELECT fs_obj_id, COALESCE(parent_path,''), name FROM tsk_files WHERE obj_id=?",
     )?;
-    let (fs_object_id, parent_path, primary_name): (Option<i64>, String, String) = connection
-        .query_row(
-            "SELECT fs_obj_id, COALESCE(parent_path,''), name FROM tsk_files WHERE obj_id=?",
-            params![object_id],
-            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-        )
+    let (fs_object_id, parent_path, primary_name): (Option<i64>, String, String) = lookup
+        .query_row(params![object_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
         .optional()?
         .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
     if !crate::registry_catalog::is_registry_hive_basename(&primary_name) {
@@ -4407,20 +4577,24 @@ fn load_registry_transaction_log_companions(
         format!("{primary_name}.log1").to_ascii_lowercase(),
         format!("{primary_name}.log2").to_ascii_lowercase(),
     ];
-    let mut statement = connection.prepare(
+    let mut statement = connection.prepare_cached(
         "SELECT obj_id,name,COALESCE(size,0) FROM tsk_files \
-         WHERE fs_obj_id=? AND COALESCE(parent_path,'')=? AND type=0 \
+         WHERE fs_obj_id=? AND COALESCE(parent_path,'')=? AND lower(name) IN (?, ?) \
+           AND type=0 \
            AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 \
            AND (COALESCE(dir_flags,0) & 2)=0 AND (COALESCE(meta_flags,0) & 2)=0 \
          ORDER BY obj_id",
     )?;
-    let rows = statement.query_map(params![fs_object_id, parent_path], |row| {
-        Ok((
-            row.get::<_, i64>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, i64>(2)?,
-        ))
-    })?;
+    let rows = statement.query_map(
+        params![fs_object_id, parent_path, wanted[0], wanted[1]],
+        |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+            ))
+        },
+    )?;
     let mut available = std::collections::HashMap::new();
     for row in rows {
         let (id, candidate_name, size) = row?;
@@ -5577,22 +5751,22 @@ fn parse_object_id(source_id: &str, file_id: &str) -> AppResult<i64> {
     }
 }
 
-fn load_locator_invocation(
-    catalog_path: &Path,
+fn load_locator_invocation_with_connection(
+    connection: &Connection,
     locator: &ImageLocator,
     expected_size: u64,
 ) -> AppResult<TskInvocation> {
     match locator {
         ImageLocator::Catalog(object_id) => {
-            load_invocation(catalog_path, *object_id, expected_size)
+            load_catalog_invocation_with_connection(connection, *object_id, expected_size, false)
         }
         ImageLocator::NtfsStream {
             filesystem_object_id,
             metadata_address,
             attribute_type,
             attribute_id,
-        } => load_ntfs_stream_invocation(
-            catalog_path,
+        } => load_ntfs_stream_invocation_with_connection(
+            connection,
             *filesystem_object_id,
             *metadata_address,
             *attribute_type,
@@ -5603,8 +5777,8 @@ fn load_locator_invocation(
             filesystem_object_id,
             metadata_address,
             attribute_id,
-        } => load_ntfs_efs_stream_invocation(
-            catalog_path,
+        } => load_ntfs_efs_stream_invocation_with_connection(
+            connection,
             *filesystem_object_id,
             *metadata_address,
             *attribute_id,
@@ -5613,18 +5787,14 @@ fn load_locator_invocation(
     }
 }
 
-fn load_ntfs_efs_stream_invocation(
-    catalog_path: &Path,
+fn load_ntfs_efs_stream_invocation_with_connection(
+    connection: &Connection,
     filesystem_object_id: i64,
     metadata_address: i64,
     attribute_id: i64,
     expected_size: u64,
 ) -> AppResult<TskInvocation> {
-    let connection = Connection::open_with_flags(
-        catalog_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
-    let record = connection.query_row(
+    let mut statement = connection.prepare_cached(
         "SELECT stream.efs_size,fs.img_offset,COALESCE(NULLIF(img.ssize,0),512)
            FROM martyrdom_ntfs_efs_streams stream
            JOIN tsk_fs_info fs ON fs.obj_id=stream.fs_obj_id
@@ -5632,9 +5802,20 @@ fn load_ntfs_efs_stream_invocation(
                 AND data.type=0 AND data.attr_type=128 AND data.attr_id=stream.data_attr_id
            JOIN tsk_image_info img ON img.obj_id=data.data_source_obj_id
           WHERE stream.fs_obj_id=? AND stream.meta_addr=? AND stream.efs_attr_id=?",
-        params![filesystem_object_id,metadata_address,attribute_id],
-        |row| Ok((row.get::<_, i64>(0)?,row.get::<_, i64>(1)?,row.get::<_, i64>(2)?)),
-    ).optional()?.ok_or_else(|| AppError::NotFound("NTFS EFS stream catalog entry".into()))?;
+    )?;
+    let record = statement
+        .query_row(
+            params![filesystem_object_id, metadata_address, attribute_id],
+            |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            },
+        )
+        .optional()?
+        .ok_or_else(|| AppError::NotFound("NTFS EFS stream catalog entry".into()))?;
     let size = u64::try_from(record.0)
         .map_err(|_| AppError::Conflict("EFS stream has a negative size".into()))?;
     if size != expected_size {
@@ -5665,38 +5846,35 @@ fn load_ntfs_efs_stream_invocation(
     })
 }
 
-fn load_ntfs_stream_invocation(
-    catalog_path: &Path,
+fn load_ntfs_stream_invocation_with_connection(
+    connection: &Connection,
     filesystem_object_id: i64,
     metadata_address: i64,
     attribute_type: i64,
     attribute_id: i64,
     expected_size: u64,
 ) -> AppResult<TskInvocation> {
-    let connection = Connection::open_with_flags(
-        catalog_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
-    let table_exists = connection.query_row(
+    let mut exists_stmt = connection.prepare_cached(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master
          WHERE type='table' AND name='martyrdom_ntfs_usn_streams')",
-        [],
-        |row| row.get::<_, bool>(0),
     )?;
+    let table_exists = exists_stmt.query_row([], |row| row.get::<_, bool>(0))?;
     if !table_exists {
         return Err(AppError::NotFound("NTFS USN stream catalog entry".into()));
     }
-    let record = connection
+    let mut statement = connection.prepare_cached(
+        "SELECT stream.size,fs.img_offset,COALESCE(NULLIF(img.ssize,0),512),stream.name
+         FROM martyrdom_ntfs_usn_streams stream
+         JOIN tsk_fs_info fs ON fs.obj_id=stream.fs_obj_id
+         JOIN tsk_image_info img ON img.obj_id=(
+            SELECT data_source_obj_id FROM tsk_files
+             WHERE fs_obj_id=stream.fs_obj_id LIMIT 1
+         )
+         WHERE stream.fs_obj_id=? AND stream.meta_addr=?
+           AND stream.attr_type=? AND stream.attr_id=?",
+    )?;
+    let record = statement
         .query_row(
-            "SELECT stream.size,fs.img_offset,COALESCE(NULLIF(img.ssize,0),512),stream.name
-             FROM martyrdom_ntfs_usn_streams stream
-             JOIN tsk_fs_info fs ON fs.obj_id=stream.fs_obj_id
-             JOIN tsk_image_info img ON img.obj_id=(
-                SELECT data_source_obj_id FROM tsk_files
-                 WHERE fs_obj_id=stream.fs_obj_id LIMIT 1
-             )
-             WHERE stream.fs_obj_id=? AND stream.meta_addr=?
-               AND stream.attr_type=? AND stream.attr_id=?",
             params![
                 filesystem_object_id,
                 metadata_address,
@@ -5766,24 +5944,25 @@ const LOAD_INVOCATION_SQL: &str = "SELECT f.fs_obj_id, f.attr_type, f.attr_id, f
      LEFT JOIN tsk_image_info img ON img.obj_id=f.data_source_obj_id \
      WHERE f.obj_id=?";
 
+#[cfg(test)]
 fn load_invocation(
     catalog_path: &Path,
     object_id: i64,
     expected_size: u64,
 ) -> AppResult<TskInvocation> {
-    load_catalog_invocation(catalog_path, object_id, expected_size, false)
-}
-
-fn load_catalog_invocation(
-    catalog_path: &Path,
-    object_id: i64,
-    expected_size: u64,
-    recover_deleted: bool,
-) -> AppResult<TskInvocation> {
     let connection = Connection::open_with_flags(
         catalog_path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
+    load_catalog_invocation_with_connection(&connection, object_id, expected_size, false)
+}
+
+fn load_catalog_invocation_with_connection(
+    connection: &Connection,
+    object_id: i64,
+    expected_size: u64,
+    recover_deleted: bool,
+) -> AppResult<TskInvocation> {
     // icat addresses an inode, not its generation. Require both name and
     // metadata to be unallocated, and reject competing records (including
     // other generations) in the same snapshot rather than guessing a stream.
@@ -5803,8 +5982,9 @@ fn load_catalog_invocation(
     } else {
         LOAD_INVOCATION_SQL
     };
-    let record = connection
-        .query_row(sql, params![object_id], |row| {
+    let mut statement = connection.prepare_cached(sql)?;
+    let record = statement
+        .query_row(params![object_id], |row| {
             Ok(CatalogRecord {
                 fs_object_id: row.get(0)?,
                 attribute_type: row.get(1)?,

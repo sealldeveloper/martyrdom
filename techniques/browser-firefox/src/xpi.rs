@@ -1,7 +1,7 @@
 //! Metadata-only parser for installed Firefox extension packages. Never executes package code.
 use std::{
     fs::File,
-    io::Read,
+    io::{BufReader, Read},
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
 };
@@ -35,7 +35,8 @@ pub fn parse_xpi(
     if length > MAX_XPI_BYTES || length > limits.max_input_bytes {
         bail!("Firefox XPI exceeds the configured package size limit");
     }
-    let mut archive = ZipArchive::new(file).context("parse Firefox XPI ZIP")?;
+    let mut archive = ZipArchive::new(BufReader::with_capacity(64 * 1024, file))
+        .context("parse Firefox XPI ZIP")?;
     if archive.len() > MAX_ENTRIES {
         bail!("Firefox XPI has too many members");
     }

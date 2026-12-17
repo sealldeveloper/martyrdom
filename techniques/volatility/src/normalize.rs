@@ -7,12 +7,28 @@ use chrono::{DateTime, NaiveDateTime, SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 use std::{
+    borrow::Cow,
     fs::File,
-    io::{BufRead, BufReader},
+    io::{self, BufRead, BufReader, Write},
     path::Path,
     sync::atomic::{AtomicBool, Ordering},
     time::Instant,
 };
+
+const EXPORT_READER_BYTES: usize = 64 * 1024;
+const RETAINED_LINE_CAPACITY: usize = 64 * 1024;
+
+struct Sha256Writer(Sha256);
+
+impl Write for Sha256Writer {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.update(buf);
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
 
 #[derive(serde::Deserialize)]
 struct Table {
@@ -33,8 +49,14 @@ pub fn stream_export(
     total: &mut u64,
     sink: &mut dyn ArtifactSink,
 ) -> Result<ParseStats, PluginError> {
-    let mut reader = BufReader::new(File::open(path)?);
+    let mut reader = BufReader::with_capacity(EXPORT_READER_BYTES, File::open(path)?);
     let mut stats = ParseStats::default();
+    let source_path = input
+        .metadata
+        .get("source_path")
+        .and_then(Value::as_str)
+        .map(str::to_owned)
+        .unwrap_or_else(|| input.staged_path.display().to_string());
     let mut emit = |index: usize, row: Option<Map<String, Value>>| -> Result<(), PluginError> {
         check_runtime(cancelled, deadline)?;
         if *total >= config.max_rows {
@@ -56,7 +78,9 @@ pub fn stream_export(
             .get("create_time")
             .or_else(|| attrs.get("created"))
             .and_then(timestamp);
-        let digest = Sha256::digest(serde_json::to_vec(&attrs)?);
+        let mut hasher = Sha256Writer(Sha256::new());
+        serde_json::to_writer(&mut hasher, &attrs)?;
+        let digest = hasher.0.finalize();
         attrs.insert(
             "engine_version".into(),
             json!(if config.profile.is_some() { 2 } else { 3 }),
@@ -67,17 +91,7 @@ pub fn stream_export(
             attrs.insert("test_only".into(), json!(true));
         }
         let mut provenance = Map::new();
-        provenance.insert(
-            "source_path".into(),
-            json!(
-                input
-                    .metadata
-                    .get("source_path")
-                    .and_then(Value::as_str)
-                    .map(str::to_owned)
-                    .unwrap_or_else(|| input.staged_path.display().to_string())
-            ),
-        );
+        provenance.insert("source_path".into(), json!(source_path));
         if let Some(id) = &input.object_id
             && (id.is_number() || id.is_string())
         {
@@ -125,10 +139,15 @@ pub fn stream_export(
         }
     } else {
         let mut index = 0;
-        while let Some(line) = read_bounded_line(&mut reader, config.max_row_bytes)? {
+        let mut line = Vec::with_capacity(4096);
+        while read_bounded_line_into(&mut reader, config.max_row_bytes, &mut line)? {
             index += 1;
             if !line.iter().all(u8::is_ascii_whitespace) {
                 emit(index, serde_json::from_slice(&line).ok())?;
+            }
+            if line.capacity() > RETAINED_LINE_CAPACITY {
+                line.clear();
+                line.shrink_to(RETAINED_LINE_CAPACITY);
             }
         }
     }
@@ -196,9 +215,11 @@ fn project(row: &Map<String, Value>, kind: PluginCategory) -> Map<String, Value>
     let offset = ("offset", ["Offset", "Offset(V)", "Offset(P)"].as_slice());
     for (target, aliases) in columns.iter().chain([&offset]) {
         if let Some(v) = aliases.iter().find_map(|name| {
-            row.iter()
-                .find(|(k, _)| k.eq_ignore_ascii_case(name))
-                .map(|(_, v)| v)
+            row.get(*name).or_else(|| {
+                row.iter()
+                    .find(|(k, _)| k.eq_ignore_ascii_case(name))
+                    .map(|(_, v)| v)
+            })
         }) && (v.is_number() || v.is_boolean() || v.as_str().is_some_and(|s| s.len() <= 4096))
         {
             result.insert((*target).into(), v.clone());
@@ -227,12 +248,18 @@ fn project(row: &Map<String, Value>, kind: PluginCategory) -> Map<String, Value>
 }
 fn timestamp(value: &Value) -> Option<String> {
     let t = if let Some(s) = value.as_str() {
-        let s = s.trim().replace(" UTC+", "+");
-        DateTime::parse_from_rfc3339(&s)
-            .or_else(|_| DateTime::parse_from_str(&s, "%Y-%m-%d %H:%M:%S%.f%z"))
+        let trimmed = s.trim();
+        let normalized: Cow<'_, str> = if trimmed.contains(" UTC+") {
+            Cow::Owned(trimmed.replace(" UTC+", "+"))
+        } else {
+            Cow::Borrowed(trimmed)
+        };
+        let s = normalized.as_ref();
+        DateTime::parse_from_rfc3339(s)
+            .or_else(|_| DateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f%z"))
             .map(|d| d.with_timezone(&Utc))
             .or_else(|_| {
-                NaiveDateTime::parse_from_str(&s, "%Y-%m-%d %H:%M:%S%.f").map(|d| d.and_utc())
+                NaiveDateTime::parse_from_str(s, "%Y-%m-%d %H:%M:%S%.f").map(|d| d.and_utc())
             })
             .ok()?
     } else {
@@ -240,16 +267,17 @@ fn timestamp(value: &Value) -> Option<String> {
     };
     Some(t.to_rfc3339_opts(SecondsFormat::Micros, true))
 }
-pub(crate) fn read_bounded_line<R: BufRead>(
+pub(crate) fn read_bounded_line_into<R: BufRead>(
     reader: &mut R,
     max: usize,
-) -> Result<Option<Vec<u8>>, PluginError> {
-    let mut line = Vec::new();
-    let n = std::io::Read::take(reader, max as u64 + 1).read_until(b'\n', &mut line)?;
+    line: &mut Vec<u8>,
+) -> Result<bool, PluginError> {
+    line.clear();
+    let n = std::io::Read::take(reader, max as u64 + 1).read_until(b'\n', line)?;
     if n > max {
         return Err(PluginError::RowTooLarge(max));
     }
-    Ok((n > 0).then_some(line))
+    Ok(n > 0)
 }
 pub(crate) fn check_runtime(cancelled: &AtomicBool, deadline: Instant) -> Result<(), PluginError> {
     if cancelled.load(Ordering::Relaxed) {

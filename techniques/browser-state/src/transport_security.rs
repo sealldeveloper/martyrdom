@@ -1,4 +1,8 @@
-use std::sync::{Arc, atomic::AtomicBool};
+use std::{
+    fs::File,
+    io::BufReader,
+    sync::{Arc, atomic::AtomicBool},
+};
 
 use serde_json::Value;
 
@@ -16,20 +20,21 @@ pub(crate) fn parse_transport_security(
     sink: &mut dyn ArtifactSink,
 ) -> Result<ParseStats, PluginError> {
     check_cancelled(cancelled)?;
-    let bytes = std::fs::read(&input.staged_path)?;
-    let root: Value = serde_json::from_slice(&bytes)?;
+    let reader = BufReader::with_capacity(64 * 1024, File::open(&input.staged_path)?);
+    let root: Value = serde_json::from_reader(reader)?;
     let version = root.get("version").and_then(numeric_i64);
     let mut stats = ParseStats::default();
     let Some(entries) = root.get("sts").and_then(Value::as_array) else {
         return Ok(stats);
     };
+    let base_context = browser_context(input);
 
     for (index, entry) in entries.iter().enumerate() {
         check_cancelled(cancelled)?;
         let Some(host_hash) = entry.get("host").and_then(Value::as_str) else {
             continue;
         };
-        let mut attributes = browser_context(input);
+        let mut attributes = base_context.clone();
         attributes.insert(
             "name".into(),
             Value::String(format!("HSTS policy: {host_hash}")),

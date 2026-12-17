@@ -1,15 +1,39 @@
 use super::{Desktop, ResultsTab, mcp::Bridge};
 use eframe::egui;
 use serde_json::json;
-use std::time::{Duration, Instant};
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 
 pub const SKILL: &str = include_str!("../skills/martyrdom/SKILL.md");
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SnapshotStamp {
+    case_hash: u64,
+    source_filter_hash: u64,
+    source_filtered: bool,
+    tab: ResultsTab,
+    available_mask: u8,
+    active_jobs: usize,
+    sources_verified: bool,
+    sources_len: usize,
+    sources_hash: u64,
+    facets_ready: bool,
+    facets_loading: bool,
+    observed_len: usize,
+    observed_hash: u64,
+}
+
+fn hash_str(value: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    value.hash(&mut hasher);
+    hasher.finish()
+}
 
 #[derive(Default)]
 pub struct Integration {
     pub open: bool,
     session: Option<(String, Bridge)>,
-    refreshed: Option<Instant>,
+    snapshot_stamp: Option<SnapshotStamp>,
     message: &'static str,
 }
 
@@ -37,7 +61,7 @@ impl Desktop {
             open,
             session,
             message,
-            refreshed,
+            snapshot_stamp,
         } = &mut self.mcp;
         if *open {
             egui::Window::new("MCP integration").open(open).default_width(420.).resizable(false).show(ctx, |ui| {
@@ -57,13 +81,15 @@ impl Desktop {
                     });
                     if ui.button("Disable").clicked() {
                         *session = None;
+                        *snapshot_stamp = None;
                         *message = "Access revoked.";
                     }
                 } else if ui.button("Enable for this session").clicked() {
-                    match Bridge::start() {
+                    let wake_ctx = ctx.clone();
+                    match Bridge::start_with_wake(move || wake_ctx.request_repaint()) {
                         Ok(bridge) => {
                             *session = Some((case.into(), bridge));
-                            *refreshed = None;
+                            *snapshot_stamp = None;
                             *message = "";
                         }
                         Err(_) => *message = "Could not start the local MCP connection.",
@@ -81,40 +107,102 @@ impl Desktop {
             });
         }
         let Some((_, bridge)) = session else { return };
-        let interval = Duration::from_millis(250);
-        ctx.request_repaint_after(interval);
-        if refreshed.is_none_or(|time| time.elapsed() >= interval) {
-            *refreshed = Some(Instant::now());
-            let sources = self.sources_verified.then(|| self.sources.iter().filter(|s| s.case_id == case).take(256).map(|s| {
-                json!({"kind":s.kind,"status":s.status,"files":s.file_count,"artifacts":s.artifact_count})
-            }).collect::<Vec<_>>());
-            let facets = &self.artifact_facets_view;
-            let counts = (self.sources_verified
-                && facets.scope() == Some((case, self.source_filter.as_deref()))
-                && facets.tree().is_some())
-            .then(|| {
-                facets
-                    .observed_types()
+        let available_tabs = [
+            ResultsTab::Files,
+            ResultsTab::Artifacts,
+            ResultsTab::Accounts,
+            ResultsTab::Registry,
+            ResultsTab::Summary,
+        ];
+        let available_mask = available_tabs
+            .iter()
+            .enumerate()
+            .fold(0u8, |mask, (bit, &tab)| {
+                if self.navigation.visible(tab) {
+                    mask | (1u8 << bit)
+                } else {
+                    mask
+                }
+            });
+        let active_jobs = self
+            .jobs
+            .iter()
+            .filter(|j| matches!(j.status.as_str(), "queued" | "running"))
+            .count();
+        let sources_hash = if self.sources_verified {
+            let mut hasher = DefaultHasher::new();
+            let mut count = 0usize;
+            for s in self.sources.iter().filter(|s| s.case_id == case).take(256) {
+                count += 1;
+                s.kind.hash(&mut hasher);
+                s.status.hash(&mut hasher);
+                s.file_count.hash(&mut hasher);
+                s.artifact_count.hash(&mut hasher);
+            }
+            count.hash(&mut hasher);
+            hasher.finish()
+        } else {
+            0
+        };
+        let facets = &self.artifact_facets_view;
+        let facets_ready = self.sources_verified
+            && facets.scope() == Some((case, self.source_filter.as_deref()))
+            && facets.tree().is_some();
+        let observed = facets.observed_types();
+        let observed_hash = if facets_ready {
+            let mut hasher = DefaultHasher::new();
+            for t in observed.iter().take(1024) {
+                t.artifact_type.hash(&mut hasher);
+                t.count.hash(&mut hasher);
+            }
+            hasher.finish()
+        } else {
+            0
+        };
+        let stamp = SnapshotStamp {
+            case_hash: hash_str(case),
+            source_filter_hash: self.source_filter.as_deref().map_or(0, hash_str),
+            source_filtered: self.source_filter.is_some(),
+            tab: self.tab,
+            available_mask,
+            active_jobs,
+            sources_verified: self.sources_verified,
+            sources_len: self.sources.len(),
+            sources_hash,
+            facets_ready,
+            facets_loading: facets.is_loading(),
+            observed_len: observed.len(),
+            observed_hash,
+        };
+        if *snapshot_stamp != Some(stamp) {
+            *snapshot_stamp = Some(stamp);
+            let sources = self.sources_verified.then(|| {
+                self.sources
+                    .iter()
+                    .filter(|s| s.case_id == case)
+                    .take(256)
+                    .map(|s| {
+                        json!({"kind":s.kind,"status":s.status,"files":s.file_count,"artifacts":s.artifact_count})
+                    })
+                    .collect::<Vec<_>>()
+            });
+            let counts = facets_ready.then(|| {
+                observed
                     .iter()
                     .take(1024)
                     .map(|t| json!({"type":t.artifact_type,"count":t.count}))
                     .collect::<Vec<_>>()
             });
-            let available: Vec<_> = [
-                ResultsTab::Files,
-                ResultsTab::Artifacts,
-                ResultsTab::Accounts,
-                ResultsTab::Registry,
-                ResultsTab::Summary,
-            ]
-            .into_iter()
-            .filter(|tab| self.navigation.visible(*tab))
-            .map(|tab| format!("{tab:?}").to_lowercase())
-            .collect();
+            let available: Vec<_> = available_tabs
+                .into_iter()
+                .enumerate()
+                .filter(|(bit, _)| available_mask & (1u8 << bit) != 0)
+                .map(|(_, tab)| format!("{tab:?}").to_lowercase())
+                .collect();
             bridge.update(json!({
-                "status":{"available_views":available,"case_open":true,"view":format!("{:?}",self.tab).to_lowercase(),"active_jobs":self.jobs.iter().filter(|j| matches!(j.status.as_str(), "queued" | "running")).count()},
+                "status":{"available_views":available,"case_open":true,"view":format!("{:?}",self.tab).to_lowercase(),"active_jobs":active_jobs},
                 "sources":{"items":sources,"truncated":self.sources.len()>256},
-                "artifact_counts":{"items":counts,"source_filtered":self.source_filter.is_some(),"refreshing":facets.is_loading(),"truncated":facets.observed_types().len()>1024}
+                "artifact_counts":{"items":counts,"source_filtered":self.source_filter.is_some(),"refreshing":facets.is_loading(),"truncated":observed.len()>1024}
             }));
         }
         if ctx.memory(|m| m.top_modal_layer().is_some())

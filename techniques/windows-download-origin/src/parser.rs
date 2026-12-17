@@ -1,7 +1,8 @@
 use std::{
+    borrow::Cow,
     collections::BTreeMap,
     fs::File,
-    io::Read,
+    io::{self, Read, Write},
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
@@ -21,6 +22,26 @@ use crate::model::{
 const MAX_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
 const ZONE_IDENTIFIER_SUFFIX: &str = ":zone.identifier";
 const ZONE_IDENTIFIER_SIDECAR_SUFFIX: &str = ".zone.identifier";
+
+#[derive(Default)]
+struct CountingWriter(usize);
+
+impl Write for CountingWriter {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0 = self.0.saturating_add(buf.len());
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+fn serialized_len<T: serde::Serialize>(value: &T) -> Result<u64, PluginError> {
+    let mut counter = CountingWriter::default();
+    serde_json::to_writer(&mut counter, value)?;
+    Ok(counter.0 as u64)
+}
 
 pub trait ArtifactSink {
     fn artifact(&mut self, artifact: Artifact) -> Result<(), PluginError>;
@@ -276,7 +297,7 @@ pub fn parse_input(
         },
         sensitivity: "private".into(),
     };
-    if serde_json::to_vec(&artifact)?.len() as u64 > MAX_OUTPUT_BYTES {
+    if serialized_len(&artifact)? > MAX_OUTPUT_BYTES {
         return Err(PluginError::OutputLimit(MAX_OUTPUT_BYTES));
     }
     sink.artifact(artifact)?;
@@ -446,12 +467,9 @@ fn parse_ini(
         if !active {
             continue;
         }
-        let Some((key, value, value_offset, value_length)) =
+        let Some((canonical, value, value_offset, value_length)) =
             parse_assignment(bytes, encoding, offset, length)?
         else {
-            continue;
-        };
-        let Some(canonical) = canonical_field(&key) else {
             continue;
         };
         if value_length > config.max_field_bytes {
@@ -576,7 +594,7 @@ fn parse_assignment(
     encoding: TextEncoding,
     offset: usize,
     length: usize,
-) -> Result<Option<(String, String, usize, usize)>, PluginError> {
+) -> Result<Option<(&'static str, String, usize, usize)>, PluginError> {
     let end = offset + length;
     let (equals, unit_width) = match encoding {
         TextEncoding::Utf8 => {
@@ -601,12 +619,14 @@ fn parse_assignment(
             (found, 2)
         }
     };
-    let key = decode_range(bytes, encoding, offset, equals - offset)?
-        .trim()
-        .to_owned();
+    let key = decode_range(bytes, encoding, offset, equals - offset)?;
+    let key = key.trim();
     if key.is_empty() {
         return Ok(None);
     }
+    let Some(canonical) = canonical_field(key) else {
+        return Ok(None);
+    };
     let mut value_start = equals + unit_width;
     let mut value_end = end;
     match encoding {
@@ -631,8 +651,8 @@ fn parse_assignment(
             }
         }
     }
-    let value = decode_range(bytes, encoding, value_start, value_end - value_start)?;
-    Ok(Some((key, value, value_start, value_end - value_start)))
+    let value = decode_range(bytes, encoding, value_start, value_end - value_start)?.into_owned();
+    Ok(Some((canonical, value, value_start, value_end - value_start)))
 }
 
 fn decode_range(
@@ -640,13 +660,13 @@ fn decode_range(
     encoding: TextEncoding,
     offset: usize,
     length: usize,
-) -> Result<String, PluginError> {
+) -> Result<Cow<'_, str>, PluginError> {
     let range = bytes
         .get(offset..offset + length)
         .ok_or_else(|| PluginError::Malformed("text range is outside input".into()))?;
     match encoding {
         TextEncoding::Utf8 => std::str::from_utf8(range)
-            .map(ToOwned::to_owned)
+            .map(Cow::Borrowed)
             .map_err(|_| PluginError::Malformed("input is not valid UTF-8".into())),
         TextEncoding::Utf16Le | TextEncoding::Utf16Be => {
             if range.len() % 2 != 0 {
@@ -654,16 +674,19 @@ fn decode_range(
                     "UTF-16 text range has an odd byte length".into(),
                 ));
             }
-            let units = range
-                .chunks_exact(2)
-                .map(|pair| match encoding {
-                    TextEncoding::Utf16Le => u16::from_le_bytes([pair[0], pair[1]]),
-                    TextEncoding::Utf16Be => u16::from_be_bytes([pair[0], pair[1]]),
-                    TextEncoding::Utf8 => unreachable!(),
-                })
-                .collect::<Vec<_>>();
-            String::from_utf16(&units)
-                .map_err(|_| PluginError::Malformed("input is not valid UTF-16".into()))
+            let mut out = String::with_capacity(range.len() / 2);
+            let iter = range.chunks_exact(2).map(|pair| match encoding {
+                TextEncoding::Utf16Le => u16::from_le_bytes([pair[0], pair[1]]),
+                TextEncoding::Utf16Be => u16::from_be_bytes([pair[0], pair[1]]),
+                TextEncoding::Utf8 => unreachable!(),
+            });
+            for decoded in char::decode_utf16(iter) {
+                out.push(
+                    decoded
+                        .map_err(|_| PluginError::Malformed("input is not valid UTF-16".into()))?,
+                );
+            }
+            Ok(Cow::Owned(out))
         }
     }
 }
@@ -876,13 +899,17 @@ fn zone_name(value: u32) -> &'static str {
 
 fn safe_url_summary(value: &str) -> Value {
     let fingerprint = hex_sha256(value.as_bytes());
-    let base = json!({
-        "rawValueEmitted":false,
-        "valueSha256":fingerprint,
-        "valueLengthBytes":value.len().to_string(),
-        "redactionPolicy":"userinfo, path, query, and fragment values are never emitted"
-    });
-    let mut object = base.as_object().cloned().unwrap_or_default();
+    let mut object = Map::new();
+    object.insert("rawValueEmitted".into(), Value::Bool(false));
+    object.insert("valueSha256".into(), Value::String(fingerprint));
+    object.insert(
+        "valueLengthBytes".into(),
+        Value::String(value.len().to_string()),
+    );
+    object.insert(
+        "redactionPolicy".into(),
+        Value::String("userinfo, path, query, and fragment values are never emitted".into()),
+    );
     if value.is_empty() || has_disallowed_control(value) {
         object.insert("parseStatus".into(), json!("invalid"));
         object.insert("safeDisplay".into(), json!("[redacted-invalid-url]"));
@@ -893,8 +920,9 @@ fn safe_url_summary(value: &str) -> Value {
         object.insert("safeDisplay".into(), json!("[redacted-invalid-url]"));
         return Value::Object(object);
     };
+    let scheme = url.scheme().to_ascii_lowercase();
     object.insert("parseStatus".into(), json!("parsed"));
-    object.insert("scheme".into(), json!(url.scheme().to_ascii_lowercase()));
+    object.insert("scheme".into(), Value::String(scheme.clone()));
     let userinfo_redacted = !url.username().is_empty() || url.password().is_some();
     let path_redacted = !url.path().is_empty() && url.path() != "/";
     let query_redacted = url.query().is_some();
@@ -905,21 +933,16 @@ fn safe_url_summary(value: &str) -> Value {
     object.insert("fragmentRedacted".into(), json!(fragment_redacted));
 
     if let Some(host) = url.host_str() {
-        object.insert("host".into(), json!(host.to_ascii_lowercase()));
+        let lower_host = host.to_ascii_lowercase();
+        object.insert("host".into(), Value::String(lower_host.clone()));
+        let mut origin = format!("{scheme}://{lower_host}");
         if let Some(port) = url.port() {
             object.insert("port".into(), json!(port));
+            use std::fmt::Write as _;
+            let _ = write!(&mut origin, ":{port}");
         }
-        let mut origin = format!(
-            "{}://{}",
-            url.scheme().to_ascii_lowercase(),
-            host.to_ascii_lowercase()
-        );
-        if let Some(port) = url.port() {
-            origin.push(':');
-            origin.push_str(&port.to_string());
-        }
-        object.insert("origin".into(), json!(origin));
         let mut display = format!("{origin}/");
+        object.insert("origin".into(), Value::String(origin));
         if path_redacted {
             display.push_str("[path-redacted]");
         }
@@ -929,14 +952,11 @@ fn safe_url_summary(value: &str) -> Value {
         if fragment_redacted {
             display.push_str("#[fragment-redacted]");
         }
-        object.insert("safeDisplay".into(), json!(display));
+        object.insert("safeDisplay".into(), Value::String(display));
     } else {
         object.insert(
             "safeDisplay".into(),
-            json!(format!(
-                "{}:[resource-redacted]",
-                url.scheme().to_ascii_lowercase()
-            )),
+            Value::String(format!("{scheme}:[resource-redacted]")),
         );
     }
     Value::Object(object)

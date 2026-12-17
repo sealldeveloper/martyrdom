@@ -63,18 +63,19 @@ pub fn parse_input(
         });
     }
 
+    let staged_len = metadata.len();
     let name = basename(input);
     let path = source_name(input).replace('\\', "/");
     let lower_path = path.to_ascii_lowercase();
     let mut stats = match name.as_str() {
         "system" | "software" | "security" | "ntuser.dat" => {
-            registry::parse_registry_hive(input, &name, config, &cancelled, sink)?
+            registry::parse_registry_hive(input, &name, staged_len, config, &cancelled, sink)?
         }
         _ if audit::is_audit_policy_csv(&name, &lower_path) => {
-            audit::parse_audit_policy_csv(input, config, &cancelled, sink)?
+            audit::parse_audit_policy_csv(input, staged_len, config, &cancelled, sink)?
         }
         _ if credential::is_credential_metadata_path(&lower_path) => {
-            credential::parse_credential_metadata_file(input, config, &cancelled, sink)?
+            credential::parse_credential_metadata_file(input, staged_len, config, &cancelled, sink)?
         }
         _ => return Err(PluginError::UnsupportedInput(path)),
     };

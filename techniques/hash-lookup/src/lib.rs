@@ -11,5 +11,5 @@ mod model;
 
 pub use catalog::{HashCatalog, HashCatalogSummary};
 pub use config::{HashAlgorithm, HashLookupConfig, HashSetFormat, HashSetKind, HashSetSpec};
-pub use engine::{ArtifactSink, CollectingSink, analyze_input};
+pub use engine::{ArtifactSink, CollectingSink, analyze_input, analyze_input_with_buffer};
 pub use model::{Artifact, InputMessage, ParseStats, PluginError, Provenance, Warning};

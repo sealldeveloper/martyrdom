@@ -100,32 +100,35 @@ pub(crate) fn extract(
         }
     }
 
-    if let Some((text, offset, method, mapping)) = decode_text(source_name, &bytes) {
-        let mut result = ExtractedContent {
-            bytes_read: bytes.len() as u64,
-            method: method.clone(),
-            ..ExtractedContent::default()
-        };
-        let text = truncate_at_char_boundary(text, config.max_extracted_text_bytes);
-        result.truncated = text.len() < bytes.len().saturating_sub(offset as usize)
-            && mapping == ByteMapping::Direct;
-        result.extracted_text_bytes = text.len();
-        result.segments.push(TextSegment {
-            source_byte_offset: offset,
-            source_byte_length: bytes.len().saturating_sub(offset as usize) as u64,
-            text,
-            method,
-            unit: None,
-            mapping,
-        });
-        return Ok(result);
+    match decode_text(source_name, bytes) {
+        Ok((text, offset, method, mapping, total_bytes)) => {
+            let mut result = ExtractedContent {
+                bytes_read: total_bytes as u64,
+                method: method.clone(),
+                ..ExtractedContent::default()
+            };
+            let text = truncate_at_char_boundary(text, config.max_extracted_text_bytes);
+            result.truncated = text.len() < total_bytes.saturating_sub(offset as usize)
+                && mapping == ByteMapping::Direct;
+            result.extracted_text_bytes = text.len();
+            result.segments.push(TextSegment {
+                source_byte_offset: offset,
+                source_byte_length: total_bytes.saturating_sub(offset as usize) as u64,
+                text,
+                method,
+                unit: None,
+                mapping,
+            });
+            return Ok(result);
+        }
+        Err(bytes) => {
+            let mut result = extract_binary_strings(&bytes, config, cancelled)?;
+            if let Some(warning) = zip_warning {
+                result.warnings.push(warning);
+            }
+            Ok(result)
+        }
     }
-
-    let mut result = extract_binary_strings(&bytes, config, cancelled)?;
-    if let Some(warning) = zip_warning {
-        result.warnings.push(warning);
-    }
-    Ok(result)
 }
 
 fn read_bounded(
@@ -139,44 +142,75 @@ fn read_bounded(
     })?;
     let mut output = Vec::with_capacity(capacity.min(16 * 1024 * 1024));
     let mut file = File::open(path)?;
-    let mut buffer = vec![0u8; READ_CHUNK_BYTES];
-    loop {
-        check_cancelled(cancelled)?;
-        let count = file.read(&mut buffer)?;
-        if count == 0 {
-            break;
+    if capacity <= 8192 {
+        let mut stack_buf = [0u8; 8192];
+        loop {
+            check_cancelled(cancelled)?;
+            let count = file.read(&mut stack_buf)?;
+            if count == 0 {
+                break;
+            }
+            output.extend_from_slice(&stack_buf[..count]);
         }
-        output.extend_from_slice(&buffer[..count]);
+    } else {
+        let chunk_size = capacity.min(READ_CHUNK_BYTES);
+        let mut buffer = vec![0u8; chunk_size];
+        loop {
+            check_cancelled(cancelled)?;
+            let count = file.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            output.extend_from_slice(&buffer[..count]);
+        }
     }
     Ok(output)
 }
 
-fn decode_text(source_name: &str, bytes: &[u8]) -> Option<(String, u64, String, ByteMapping)> {
+fn decode_text(
+    source_name: &str,
+    mut bytes: Vec<u8>,
+) -> Result<(String, u64, String, ByteMapping, usize), Vec<u8>> {
+    let total_bytes = bytes.len();
     if bytes.starts_with(&[0xef, 0xbb, 0xbf]) {
-        let text = std::str::from_utf8(&bytes[3..]).ok()?.to_owned();
-        return Some((text, 3, "utf-8-text".into(), ByteMapping::Direct));
+        if std::str::from_utf8(&bytes[3..]).is_ok() {
+            bytes.drain(..3);
+            // SAFETY: bytes[3..] was validated as UTF-8 above.
+            let text = unsafe { String::from_utf8_unchecked(bytes) };
+            return Ok((text, 3, "utf-8-text".into(), ByteMapping::Direct, total_bytes));
+        }
+        return Err(bytes);
     }
     if bytes.starts_with(&[0xff, 0xfe]) {
-        return Some((
-            decode_utf16(&bytes[2..], true),
+        let text = decode_utf16(&bytes[2..], true);
+        return Ok((
+            text,
             2,
             "utf-16le-text".into(),
             ByteMapping::Decoded,
+            total_bytes,
         ));
     }
     if bytes.starts_with(&[0xfe, 0xff]) {
-        return Some((
-            decode_utf16(&bytes[2..], false),
+        let text = decode_utf16(&bytes[2..], false);
+        return Ok((
+            text,
             2,
             "utf-16be-text".into(),
             ByteMapping::Decoded,
+            total_bytes,
         ));
     }
-    let text = std::str::from_utf8(bytes).ok()?;
-    if likely_text_extension(source_name) || printable_ratio(text) >= 0.85 {
-        return Some((text.to_owned(), 0, "utf-8-text".into(), ByteMapping::Direct));
+    match String::from_utf8(bytes) {
+        Ok(text) => {
+            if likely_text_extension(source_name) || printable_ratio(&text) >= 0.85 {
+                Ok((text, 0, "utf-8-text".into(), ByteMapping::Direct, total_bytes))
+            } else {
+                Err(text.into_bytes())
+            }
+        }
+        Err(err) => Err(err.into_bytes()),
     }
-    None
 }
 
 fn decode_utf16(bytes: &[u8], little_endian: bool) -> String {
@@ -591,6 +625,12 @@ fn extract_utf16_strings(
     cancelled: &AtomicBool,
     result: &mut ExtractedContent,
 ) -> Result<(), PluginError> {
+    let (lo_idx, hi_idx) = if little_endian { (0, 1) } else { (1, 0) };
+    let method = if little_endian {
+        "utf-16le-strings"
+    } else {
+        "utf-16be-strings"
+    };
     for alignment in 0..=1 {
         let mut offset = alignment;
         while offset + 1 < bytes.len() {
@@ -598,23 +638,14 @@ fn extract_utf16_strings(
                 check_cancelled(cancelled)?;
             }
             let start = offset;
-            let mut text = String::new();
-            while offset + 1 < bytes.len() {
-                let unit = if little_endian {
-                    u16::from_le_bytes([bytes[offset], bytes[offset + 1]])
-                } else {
-                    u16::from_be_bytes([bytes[offset], bytes[offset + 1]])
-                };
-                let Some(character) = char::from_u32(unit as u32) else {
-                    break;
-                };
-                if !is_string_character(character) {
-                    break;
-                }
-                text.push(character);
+            while offset + 1 < bytes.len()
+                && bytes[offset + hi_idx] == 0
+                && is_ascii_string_byte(bytes[offset + lo_idx])
+            {
                 offset += 2;
             }
-            if text.chars().count() >= config.min_string_chars {
+            let run_chars = (offset - start) / 2;
+            if run_chars >= config.min_string_chars {
                 let remaining = config
                     .max_extracted_text_bytes
                     .saturating_sub(result.extracted_text_bytes);
@@ -622,18 +653,20 @@ fn extract_utf16_strings(
                     result.truncated = true;
                     return Ok(());
                 }
-                let text = truncate_at_char_boundary(text, remaining);
+                let take_chars = run_chars.min(remaining);
+                let mut text = String::with_capacity(take_chars);
+                let mut pos = start;
+                let end_copy = start + take_chars * 2;
+                while pos < end_copy {
+                    text.push(bytes[pos + lo_idx] as char);
+                    pos += 2;
+                }
                 result.extracted_text_bytes += text.len();
                 result.segments.push(TextSegment {
                     text,
                     source_byte_offset: start as u64,
-                    source_byte_length: offset.saturating_sub(start) as u64,
-                    method: if little_endian {
-                        "utf-16le-strings"
-                    } else {
-                        "utf-16be-strings"
-                    }
-                    .into(),
+                    source_byte_length: (offset - start) as u64,
+                    method: method.into(),
                     unit: None,
                     mapping: ByteMapping::Decoded,
                 });
@@ -646,10 +679,6 @@ fn extract_utf16_strings(
 
 fn is_ascii_string_byte(byte: u8) -> bool {
     matches!(byte, b'\t' | b'\n' | b'\r' | 0x20..=0x7e)
-}
-
-fn is_string_character(character: char) -> bool {
-    character.is_ascii_graphic() || matches!(character, ' ' | '\t' | '\n' | '\r')
 }
 
 fn truncate_at_char_boundary(mut text: String, limit: usize) -> String {

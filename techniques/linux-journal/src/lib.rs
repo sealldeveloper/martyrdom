@@ -3,6 +3,7 @@ mod model;
 pub use model::*;
 
 use std::{
+    borrow::Cow,
     fs::File,
     io::{BufRead, BufReader, Read},
     process::{Child, Command, Stdio},
@@ -19,6 +20,9 @@ use chrono::{DateTime, SecondsFormat, Utc};
 use serde_json::{Map, Value, json};
 
 const JOURNAL_MAGIC: &[u8; 8] = b"LPKSHHRH";
+const READER_BUFFER_CAPACITY: usize = 64 * 1024;
+const LINE_CHANNEL_CAPACITY: usize = 64;
+const MAX_RECYCLED_LINE_CAPACITY: usize = 64 * 1024;
 const OUTPUT_FIELDS: &str = "MESSAGE,MESSAGE_ID,PRIORITY,SYSLOG_FACILITY,SYSLOG_IDENTIFIER,SYSLOG_PID,_TRANSPORT,_HOSTNAME,_SYSTEMD_UNIT,_SYSTEMD_USER_UNIT,_SYSTEMD_SLICE,_SYSTEMD_CGROUP,_SYSTEMD_INVOCATION_ID,_COMM,_EXE,_CMDLINE,_PID,_UID,_GID,_AUDIT_TYPE,_AUDIT_SESSION,_AUDIT_LOGINUID,_SELINUX_CONTEXT,CODE_FILE,CODE_LINE,CODE_FUNC";
 const FIELD_NAMES: &[&str] = &[
     "MESSAGE",
@@ -184,12 +188,18 @@ pub fn parse_input(
         .stderr
         .take()
         .ok_or_else(|| PluginError::AdapterFailed("stderr pipe unavailable".into()))?;
-    let (tx, rx) = mpsc::channel::<Result<Option<Vec<u8>>, std::io::Error>>();
+    let (tx, rx) = mpsc::sync_channel::<Result<Option<Vec<u8>>, std::io::Error>>(LINE_CHANNEL_CAPACITY);
+    let (recycle_tx, recycle_rx) = mpsc::sync_channel::<Vec<u8>>(LINE_CHANNEL_CAPACITY);
     let max_line = config.max_record_bytes;
     let reader = thread::spawn(move || {
-        let mut reader = BufReader::new(stdout);
+        let mut reader = BufReader::with_capacity(READER_BUFFER_CAPACITY, stdout);
         loop {
-            let item = read_bounded_line(&mut reader, max_line);
+            let mut buffer = recycle_rx.try_recv().unwrap_or_default();
+            let item = match read_bounded_line(&mut reader, max_line, &mut buffer) {
+                Ok(true) => Ok(Some(buffer)),
+                Ok(false) => Ok(None),
+                Err(error) => Err(error),
+            };
             let done = matches!(item, Ok(None));
             if tx.send(item).is_err() || done {
                 break;
@@ -209,6 +219,8 @@ pub fn parse_input(
     let mut limit_reached = false;
     loop {
         if cancelled.load(Ordering::Relaxed) {
+            drop(rx);
+            drop(recycle_tx);
             let _ = child.kill();
             let _ = child.wait();
             child.armed = false;
@@ -216,9 +228,15 @@ pub fn parse_input(
             let _ = stderr_reader.join();
             return Err(PluginError::Cancelled);
         }
-        match rx.recv_timeout(Duration::from_millis(100)) {
-            Ok(Ok(Some(line))) => {
+        let next = match rx.try_recv() {
+            Ok(item) => Ok(item),
+            Err(mpsc::TryRecvError::Empty) => rx.recv_timeout(Duration::from_millis(100)),
+            Err(mpsc::TryRecvError::Disconnected) => Err(mpsc::RecvTimeoutError::Disconnected),
+        };
+        match next {
+            Ok(Ok(Some(mut line))) => {
                 if line.is_empty() {
+                    recycle_line_buffer(&recycle_tx, line);
                     continue;
                 }
                 if stats.records_seen >= config.max_records
@@ -229,7 +247,10 @@ pub fn parse_input(
                     break;
                 }
                 stats.records_seen = stats.records_seen.saturating_add(1);
-                match serde_json::from_slice::<Value>(&line) {
+                let parsed = serde_json::from_slice::<Value>(&line);
+                line.clear();
+                recycle_line_buffer(&recycle_tx, line);
+                match parsed {
                     Ok(record) => {
                         if let Some(artifact) = parse_record(
                             &record,
@@ -281,6 +302,8 @@ pub fn parse_input(
                 )?;
             }
             Ok(Err(error)) => {
+                drop(rx);
+                drop(recycle_tx);
                 let _ = child.kill();
                 return Err(PluginError::Io(error));
             }
@@ -292,6 +315,8 @@ pub fn parse_input(
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
+    drop(rx);
+    drop(recycle_tx);
     let status = child.wait()?;
     child.armed = false;
     let _ = reader.join();
@@ -328,22 +353,33 @@ pub fn parse_input(
     Ok(stats)
 }
 
-fn read_bounded_line<R: BufRead>(reader: &mut R, limit: usize) -> std::io::Result<Option<Vec<u8>>> {
-    let mut output = Vec::new();
+fn recycle_line_buffer(recycle_tx: &mpsc::SyncSender<Vec<u8>>, mut buffer: Vec<u8>) {
+    buffer.clear();
+    if buffer.capacity() <= MAX_RECYCLED_LINE_CAPACITY {
+        let _ = recycle_tx.try_send(buffer);
+    }
+}
+
+fn read_bounded_line<R: BufRead>(
+    reader: &mut R,
+    limit: usize,
+    output: &mut Vec<u8>,
+) -> std::io::Result<bool> {
+    output.clear();
     let mut oversized = false;
     let mut saw = false;
     loop {
         let available = reader.fill_buf()?;
         if available.is_empty() {
             return if !saw {
-                Ok(None)
+                Ok(false)
             } else if oversized {
                 Err(std::io::Error::new(
                     std::io::ErrorKind::InvalidData,
                     "record too large",
                 ))
             } else {
-                Ok(Some(output))
+                Ok(true)
             };
         }
         saw = true;
@@ -374,7 +410,7 @@ fn read_bounded_line<R: BufRead>(reader: &mut R, limit: usize) -> std::io::Resul
                     "record too large",
                 ))
             } else {
-                Ok(Some(output))
+                Ok(true)
             };
         }
     }
@@ -455,38 +491,38 @@ pub fn parse_record(
 }
 
 fn classify(object: &Map<String, Value>) -> (&'static str, &'static str) {
-    let transport = string_field(object, "_TRANSPORT")
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let identifier = string_field(object, "SYSLOG_IDENTIFIER")
-        .or_else(|| string_field(object, "_COMM"))
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    let message = string_field(object, "MESSAGE")
-        .unwrap_or_default()
-        .to_ascii_lowercase();
-    if transport == "audit"
-        || object.contains_key("_AUDIT_TYPE")
-        || identifier == "audit"
-        || identifier == "auditd"
+    let transport = str_field(object, "_TRANSPORT");
+    let identifier = str_field(object, "SYSLOG_IDENTIFIER").or_else(|| str_field(object, "_COMM"));
+    if object.contains_key("_AUDIT_TYPE")
+        || transport
+            .as_deref()
+            .is_some_and(|v| v.eq_ignore_ascii_case("audit"))
+        || identifier
+            .as_deref()
+            .is_some_and(|v| v.eq_ignore_ascii_case("audit") || v.eq_ignore_ascii_case("auditd"))
     {
         return (
             "os.audit_event",
             "journal audit transport or audit metadata",
         );
     }
-    let auth_program = matches!(
-        identifier.as_str(),
-        "sshd"
-            | "ssh"
-            | "sudo"
-            | "su"
-            | "login"
-            | "systemd-logind"
-            | "polkitd"
-            | "gdm-password"
-            | "lightdm"
-    );
+    let auth_program = identifier.as_deref().is_some_and(|id| {
+        [
+            "sshd",
+            "ssh",
+            "sudo",
+            "su",
+            "login",
+            "systemd-logind",
+            "polkitd",
+            "gdm-password",
+            "lightdm",
+        ]
+        .iter()
+        .any(|candidate| id.eq_ignore_ascii_case(candidate))
+    });
+    let message = str_field(object, "MESSAGE");
+    let msg = message.as_deref().unwrap_or("");
     let auth_message = [
         "pam_unix",
         "authentication failure",
@@ -498,16 +534,18 @@ fn classify(object: &Map<String, Value>) -> (&'static str, &'static str) {
         "session closed",
     ]
     .iter()
-    .any(|needle| message.contains(needle));
+    .any(|needle| contains_ascii_ignore_case(msg, needle));
     if auth_program || auth_message {
         return (
             "os.authentication_event",
             "recognized authentication/authorization producer or PAM/login message",
         );
     }
-    let systemd = identifier == "systemd"
-        || identifier == "systemd-user"
-        || string_field(object, "_COMM").is_some_and(|value| value == "systemd");
+    let systemd = identifier.as_deref().is_some_and(|id| {
+        id.eq_ignore_ascii_case("systemd") || id.eq_ignore_ascii_case("systemd-user")
+    }) || str_field(object, "_COMM")
+        .as_deref()
+        .is_some_and(|value| value == "systemd");
     let service_state = [
         "starting ",
         "started ",
@@ -517,7 +555,7 @@ fn classify(object: &Map<String, Value>) -> (&'static str, &'static str) {
         "reached target ",
     ]
     .iter()
-    .any(|needle| message.starts_with(needle));
+    .any(|needle| starts_with_ascii_ignore_case(msg, needle));
     if systemd
         && (service_state
             || object.contains_key("_SYSTEMD_UNIT")
@@ -531,15 +569,49 @@ fn classify(object: &Map<String, Value>) -> (&'static str, &'static str) {
     ("os.system_log_event", "general systemd journal record")
 }
 
-fn string_field(object: &Map<String, Value>, key: &str) -> Option<String> {
+fn contains_ascii_ignore_case(haystack: &str, needle: &str) -> bool {
+    let h = haystack.as_bytes();
+    let n = needle.as_bytes();
+    if n.is_empty() {
+        return true;
+    }
+    if h.len() < n.len() {
+        return false;
+    }
+    let first = n[0];
+    let first_upper = first.to_ascii_uppercase();
+    let mut i = 0;
+    let limit = h.len() - n.len();
+    while i <= limit {
+        let b = h[i];
+        if (b == first || b == first_upper) && h[i..i + n.len()].eq_ignore_ascii_case(n) {
+            return true;
+        }
+        i += 1;
+    }
+    false
+}
+
+fn starts_with_ascii_ignore_case(haystack: &str, prefix: &str) -> bool {
+    haystack
+        .as_bytes()
+        .get(..prefix.len())
+        .is_some_and(|slice| slice.eq_ignore_ascii_case(prefix.as_bytes()))
+}
+
+fn str_field<'a>(object: &'a Map<String, Value>, key: &str) -> Option<Cow<'a, str>> {
     match object.get(key)? {
-        Value::String(value) => Some(value.clone()),
-        Value::Number(value) => Some(value.to_string()),
+        Value::String(value) => Some(Cow::Borrowed(value.as_str())),
+        Value::Number(value) => Some(Cow::Owned(value.to_string())),
         Value::Array(values) => values
             .iter()
-            .find_map(|value| value.as_str().map(ToOwned::to_owned)),
+            .find_map(|value| value.as_str().map(Cow::Borrowed)),
         _ => None,
     }
+}
+
+fn string_field(object: &Map<String, Value>, key: &str) -> Option<String> {
+    str_field(object, key).map(Cow::into_owned)
 }
 
 fn sanitize_value(value: &Value, limit: usize) -> Option<(Value, bool)> {
@@ -550,19 +622,17 @@ fn sanitize_value(value: &Value, limit: usize) -> Option<(Value, bool)> {
         }
         Value::Number(_) | Value::Bool(_) | Value::Null => Some((value.clone(), false)),
         Value::Array(values) => {
-            let mut bytes = Vec::with_capacity(values.len().min(limit));
+            const HEX: &[u8; 16] = b"0123456789abcdef";
+            let count = values.len().min(limit);
+            let mut hex = String::with_capacity(count * 2);
             for value in values.iter().take(limit) {
-                bytes.push(
-                    value
-                        .as_u64()
-                        .and_then(|n| u8::try_from(n).ok())
-                        .unwrap_or(b'?'),
-                );
+                let byte = value
+                    .as_u64()
+                    .and_then(|n| u8::try_from(n).ok())
+                    .unwrap_or(b'?');
+                hex.push(HEX[(byte >> 4) as usize] as char);
+                hex.push(HEX[(byte & 0x0f) as usize] as char);
             }
-            let hex = bytes
-                .iter()
-                .map(|byte| format!("{byte:02x}"))
-                .collect::<String>();
             Some((
                 json!({"encoding":"hex-prefix","original_length":values.len(),"value":hex}),
                 values.len() > limit,

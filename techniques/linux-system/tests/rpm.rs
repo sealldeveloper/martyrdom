@@ -68,6 +68,92 @@ fn parses_sqlite_rpmdb_and_real_file_paths() {
     assert_eq!(artifact.provenance.locator, "Packages.hnum=1");
 }
 
+#[test]
+fn parses_sqlite_rpmdb_with_uri_special_chars_and_wal_companion() {
+    let directory = tempdir().unwrap();
+    let special_dir = directory.path().join("dir #1 ?% 100%");
+    std::fs::create_dir_all(&special_dir).unwrap();
+    let database = special_dir.join("rpmdb.sqlite");
+    let connection = Connection::open(&database).unwrap();
+    connection
+        .execute_batch("CREATE TABLE Packages(hnum INTEGER PRIMARY KEY, blob BLOB NOT NULL);")
+        .unwrap();
+    connection
+        .execute(
+            "INSERT INTO Packages(hnum, blob) VALUES (1, ?1)",
+            params![rpm_header()],
+        )
+        .unwrap();
+    drop(connection);
+
+    let mut metadata = Map::new();
+    metadata.insert(
+        "source_path".into(),
+        Value::String("/var/lib/rpm/rpmdb.sqlite".into()),
+    );
+    metadata.insert("basename".into(), Value::String("rpmdb.sqlite".into()));
+    let mut run = LinuxRun::new(ParseConfig::default(), Arc::new(AtomicBool::new(false)));
+    run.ingest(InputMessage {
+        input_id: "rpm-special".into(),
+        object_id: None,
+        staged_path: database,
+        companions: Vec::new(),
+        metadata: metadata.clone(),
+    })
+    .unwrap();
+    let mut sink = CollectingSink::default();
+    run.finish(&mut sink).unwrap();
+    assert_eq!(
+        sink.artifacts
+            .iter()
+            .filter(|(_, a)| a.artifact_type == "os.installed_application")
+            .count(),
+        1
+    );
+
+    // WAL-mode database with live -wal companion must NOT use immutable=1 and must see WAL rows.
+    let wal_db = directory.path().join("wal-rpmdb.sqlite");
+    let writer = Connection::open(&wal_db).unwrap();
+    writer
+        .execute_batch(
+            "PRAGMA journal_mode=WAL;
+             PRAGMA wal_autocheckpoint=0;
+             CREATE TABLE Packages(hnum INTEGER PRIMARY KEY, blob BLOB NOT NULL);",
+        )
+        .unwrap();
+    writer
+        .execute(
+            "INSERT INTO Packages(hnum, blob) VALUES (1, ?1)",
+            params![rpm_header()],
+        )
+        .unwrap();
+    let mut wal_path = wal_db.as_os_str().to_os_string();
+    wal_path.push("-wal");
+    assert!(std::path::Path::new(&wal_path).exists());
+
+    let mut wal_run = LinuxRun::new(ParseConfig::default(), Arc::new(AtomicBool::new(false)));
+    wal_run
+        .ingest(InputMessage {
+            input_id: "rpm-wal".into(),
+            object_id: None,
+            staged_path: wal_db,
+            companions: Vec::new(),
+            metadata,
+        })
+        .unwrap();
+    let mut wal_sink = CollectingSink::default();
+    wal_run.finish(&mut wal_sink).unwrap();
+    drop(writer);
+    assert_eq!(
+        wal_sink
+            .artifacts
+            .iter()
+            .filter(|(_, a)| a.artifact_type == "os.installed_application")
+            .count(),
+        1
+    );
+}
+
 fn rpm_header() -> Vec<u8> {
     let mut store = Vec::new();
     let mut indexes = Vec::<(u32, u32, u32, u32)>::new();

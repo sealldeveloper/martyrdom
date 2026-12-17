@@ -2,7 +2,7 @@ use std::{
     cmp::Ordering,
     collections::{HashMap, HashSet},
     fs::{self, File},
-    io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    io::{BufRead, BufReader, Read},
     path::Path,
     sync::{
         Arc,
@@ -44,11 +44,9 @@ impl DigestValue {
     pub fn from_hex(value: &str) -> Option<Self> {
         let value = value.trim();
         let algorithm = HashAlgorithm::from_hex_len(value.len())?;
-        if !value.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            return None;
-        }
-        let decoded = hex::decode(value).ok()?;
-        Self::from_bytes(algorithm, &decoded)
+        let mut bytes = [0_u8; 32];
+        hex::decode_to_slice(value, &mut bytes[..algorithm.byte_len()]).ok()?;
+        Some(Self { algorithm, bytes })
     }
 
     pub fn hex(&self) -> String {
@@ -180,18 +178,19 @@ impl HashCatalog {
                 });
             }
 
-            let content_sha256 =
-                hash_resource(&spec.path, config.read_buffer_bytes, cancelled.as_ref())?;
             let detected_format = detect_format(spec)?;
             let include_comments = spec.include_comments.unwrap_or(config.include_comments);
             let mut parsed = parse_set(
                 spec,
                 detected_format,
+                metadata.len(),
+                config.read_buffer_bytes,
                 include_comments,
                 config.max_comment_bytes,
                 config.max_hash_entries.saturating_sub(entries.len()),
                 cancelled.as_ref(),
             )?;
+            let content_sha256 = parsed.content_sha256;
             if entries.len().saturating_add(parsed.entries.len()) > config.max_hash_entries {
                 return Err(PluginError::HashEntryLimit(config.max_hash_entries));
             }
@@ -355,17 +354,52 @@ fn redacted_resource_name(_path: &Path) -> String {
     "<hash-set resource>".into()
 }
 
+struct HashingReader<R> {
+    inner: R,
+    hasher: Sha256,
+}
+
+impl<R: Read> HashingReader<R> {
+    fn new(inner: R) -> Self {
+        Self {
+            inner,
+            hasher: Sha256::new(),
+        }
+    }
+
+    fn finish(mut self, cancelled: &AtomicBool) -> Result<String, PluginError> {
+        let mut drain = [0_u8; 64 * 1024];
+        loop {
+            check_cancelled(cancelled)?;
+            let read = self.inner.read(&mut drain)?;
+            if read == 0 {
+                break;
+            }
+            self.hasher.update(&drain[..read]);
+        }
+        Ok(hex::encode(self.hasher.finalize()))
+    }
+}
+
+impl<R: Read> Read for HashingReader<R> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        let read = self.inner.read(buf)?;
+        self.hasher.update(&buf[..read]);
+        Ok(read)
+    }
+}
+
 fn hash_resource(
     path: &Path,
     buffer_size: usize,
     cancelled: &AtomicBool,
 ) -> Result<String, PluginError> {
-    let mut reader = BufReader::with_capacity(buffer_size, File::open(path)?);
+    let mut file = File::open(path)?;
     let mut buffer = vec![0_u8; buffer_size];
     let mut hasher = Sha256::new();
     loop {
         check_cancelled(cancelled)?;
-        let read = reader.read(&mut buffer)?;
+        let read = file.read(&mut buffer)?;
         if read == 0 {
             break;
         }
@@ -379,9 +413,9 @@ fn detect_format(spec: &HashSetSpec) -> Result<HashSetFormat, PluginError> {
         return Ok(spec.format);
     }
     let mut file = File::open(&spec.path)?;
-    let mut head = vec![0_u8; 8 * 1024];
-    let read = file.read(&mut head)?;
-    head.truncate(read);
+    let mut head_buf = [0_u8; 8 * 1024];
+    let read = file.read(&mut head_buf)?;
+    let head = &head_buf[..read];
     if head.starts_with(b"SQLite format 3\0") {
         return Ok(HashSetFormat::Kdb);
     }
@@ -394,7 +428,7 @@ fn detect_format(spec: &HashSetSpec) -> Result<HashSetFormat, PluginError> {
         .and_then(|value| value.to_str())
         .unwrap_or_default()
         .to_ascii_lowercase();
-    if extension == "idx" || looks_like_tsk_index(&head) {
+    if extension == "idx" || looks_like_tsk_index(head) {
         return Ok(HashSetFormat::TskIndex);
     }
     if extension == "hsh" {
@@ -406,7 +440,7 @@ fn detect_format(spec: &HashSetSpec) -> Result<HashSetFormat, PluginError> {
     if extension == "hash" {
         return Ok(HashSetFormat::Encase);
     }
-    let header = String::from_utf8_lossy(&head);
+    let header = String::from_utf8_lossy(head);
     let first_line = header.lines().next().unwrap_or_default();
     let normalized = normalize_header(first_line);
     if normalized.contains("sha1") && normalized.contains("md5") {
@@ -441,11 +475,15 @@ struct ParsedSet {
     entries: Vec<HashEntry>,
     invalid_records: u64,
     comments_truncated: bool,
+    content_sha256: String,
 }
 
+#[allow(clippy::too_many_arguments)]
 fn parse_set(
     spec: &HashSetSpec,
     format: HashSetFormat,
+    file_len: u64,
+    read_buffer_bytes: usize,
     include_comments: bool,
     max_comment_bytes: usize,
     remaining_entries: usize,
@@ -478,12 +516,13 @@ fn parse_set(
         ),
         HashSetFormat::Kdb => parse_kdb(
             &spec.path,
+            read_buffer_bytes,
             include_comments,
             max_comment_bytes,
             remaining_entries,
             cancelled,
         ),
-        HashSetFormat::Encase => parse_encase(&spec.path, remaining_entries, cancelled),
+        HashSetFormat::Encase => parse_encase(&spec.path, file_len, remaining_entries, cancelled),
     }
 }
 
@@ -496,15 +535,16 @@ fn parse_text(
     cancelled: &AtomicBool,
 ) -> Result<ParsedSet, PluginError> {
     let file = File::open(path)?;
-    let mut reader = BufReader::new(file);
+    let mut reader = BufReader::with_capacity(64 * 1024, HashingReader::new(file));
     let mut entries = Vec::new();
     let mut invalid_records = 0_u64;
     let mut line_number = 0_u64;
     let mut comment_bytes = 0_usize;
     let mut comments_truncated = false;
+    let mut line = Vec::new();
     loop {
         check_cancelled(cancelled)?;
-        let mut line = Vec::new();
+        line.clear();
         let read = reader
             .by_ref()
             .take(MAX_LINE_BYTES + 1)
@@ -551,10 +591,12 @@ fn parse_text(
             locator: EntryLocator::Line(line_number),
         });
     }
+    let content_sha256 = reader.into_inner().finish(cancelled)?;
     Ok(ParsedSet {
         entries,
         invalid_records,
         comments_truncated,
+        content_sha256,
     })
 }
 
@@ -619,11 +661,11 @@ fn parse_csv(
     remaining_entries: usize,
     cancelled: &AtomicBool,
 ) -> Result<ParsedSet, PluginError> {
-    validate_single_line_csv(path, cancelled)?;
+    let content_sha256 = validate_single_line_csv(path, cancelled)?;
     let mut reader = csv::ReaderBuilder::new()
         .flexible(true)
         .trim(csv::Trim::All)
-        .from_path(path)?;
+        .from_reader(BufReader::with_capacity(64 * 1024, File::open(path)?));
     let headers = reader.headers()?.clone();
     let normalized = headers.iter().map(normalize_header).collect::<Vec<_>>();
     let md5 = find_header(&normalized, &["md5"]);
@@ -707,20 +749,22 @@ fn parse_csv(
         entries,
         invalid_records,
         comments_truncated,
+        content_sha256,
     })
 }
 
-fn validate_single_line_csv(path: &Path, cancelled: &AtomicBool) -> Result<(), PluginError> {
-    let mut reader = BufReader::new(File::open(path)?);
+fn validate_single_line_csv(path: &Path, cancelled: &AtomicBool) -> Result<String, PluginError> {
+    let mut reader = BufReader::with_capacity(64 * 1024, HashingReader::new(File::open(path)?));
+    let mut line = Vec::new();
     loop {
         check_cancelled(cancelled)?;
-        let mut line = Vec::new();
+        line.clear();
         let read = reader
             .by_ref()
             .take(MAX_LINE_BYTES + 1)
             .read_until(b'\n', &mut line)?;
         if read == 0 {
-            return Ok(());
+            return reader.into_inner().finish(cancelled);
         }
         if read as u64 > MAX_LINE_BYTES {
             return Err(PluginError::InvalidHashSet(format!(
@@ -765,11 +809,13 @@ fn find_header(headers: &[String], candidates: &[&str]) -> Option<usize> {
 
 fn parse_kdb(
     path: &Path,
+    read_buffer_bytes: usize,
     include_comments: bool,
     max_comment_bytes: usize,
     remaining_entries: usize,
     cancelled: &AtomicBool,
 ) -> Result<ParsedSet, PluginError> {
+    let content_sha256 = hash_resource(path, read_buffer_bytes, cancelled)?;
     let connection = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -876,6 +922,7 @@ fn parse_kdb(
         entries,
         invalid_records,
         comments_truncated,
+        content_sha256,
     })
 }
 
@@ -900,12 +947,14 @@ fn table_exists(connection: &Connection, table: &str) -> Result<bool, PluginErro
 
 fn parse_encase(
     path: &Path,
+    file_len: u64,
     remaining_entries: usize,
     cancelled: &AtomicBool,
 ) -> Result<ParsedSet, PluginError> {
-    let mut file = File::open(path)?;
+    let file = File::open(path)?;
+    let mut reader = BufReader::with_capacity(64 * 1024, HashingReader::new(file));
     let mut header = [0_u8; 0x14];
-    file.read_exact(&mut header)?;
+    reader.read_exact(&mut header)?;
     if !header.starts_with(ENCASE_HEADER) {
         return Err(PluginError::InvalidHashSet(format!(
             "{} does not have an EnCase HASH header",
@@ -919,18 +968,19 @@ fn parse_encase(
     let expected = ENCASE_RECORD_OFFSET
         .checked_add((count as u64).saturating_mul(ENCASE_RECORD_BYTES))
         .ok_or_else(|| PluginError::InvalidHashSet("EnCase record count overflow".into()))?;
-    if file.metadata()?.len() < expected {
+    if file_len < expected {
         return Err(PluginError::InvalidHashSet(format!(
             "{} is truncated",
             redacted_resource_name(path)
         )));
     }
-    file.seek(SeekFrom::Start(ENCASE_RECORD_OFFSET))?;
+    let mut padding = [0_u8; ENCASE_RECORD_OFFSET as usize - 0x14];
+    reader.read_exact(&mut padding)?;
     let mut entries = Vec::with_capacity(count);
     for index in 0..count {
         check_cancelled(cancelled)?;
         let mut record = [0_u8; ENCASE_RECORD_BYTES as usize];
-        file.read_exact(&mut record)?;
+        reader.read_exact(&mut record)?;
         let digest = DigestValue::from_bytes(HashAlgorithm::Md5, &record[..16])
             .expect("fixed-size MD5 record");
         entries.push(HashEntry {
@@ -940,10 +990,12 @@ fn parse_encase(
             locator: EntryLocator::Index(index as u64),
         });
     }
+    let content_sha256 = reader.into_inner().finish(cancelled)?;
     Ok(ParsedSet {
         entries,
         invalid_records: 0,
         comments_truncated: false,
+        content_sha256,
     })
 }
 

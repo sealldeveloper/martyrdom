@@ -278,12 +278,10 @@ fn parse_path_list(
     stats: &mut BTreeMap<String, ParseStats>,
 ) -> Result<Vec<String>, PluginError> {
     let mut reader = BoundedLineReader::open(input, config, cancelled)?;
+    let stat = stats.entry(input.input_id.clone()).or_default();
     let mut paths = Vec::new();
     while let Some(line) = reader.next_line()? {
-        stats
-            .entry(input.input_id.clone())
-            .or_default()
-            .records_seen += 1;
+        stat.records_seen += 1;
         let path = line.text.trim();
         if valid_absolute_path(path) {
             paths.push(path.to_owned());
@@ -292,7 +290,7 @@ fn parse_path_list(
             break;
         }
     }
-    stats.entry(input.input_id.clone()).or_default().bytes_read = reader.bytes_read();
+    stat.bytes_read = reader.bytes_read();
     Ok(paths)
 }
 
@@ -306,6 +304,7 @@ fn parse_dpkg_status(
     stats: &mut BTreeMap<String, ParseStats>,
 ) -> Result<(), PluginError> {
     let mut reader = BoundedLineReader::open(input, config, cancelled)?;
+    let stat = stats.entry(input.input_id.clone()).or_default();
     let mut fields = BTreeMap::<String, String>::new();
     let mut record_line = None;
     let mut last_key = None::<String>;
@@ -326,10 +325,7 @@ fn parse_dpkg_status(
         if record_line.is_none() {
             record_line = Some(line.clone());
         }
-        stats
-            .entry(input.input_id.clone())
-            .or_default()
-            .records_seen += 1;
+        stat.records_seen += 1;
         if line.text.starts_with(' ') {
             if let Some(key) = &last_key {
                 if key == "Description" {
@@ -348,7 +344,7 @@ fn parse_dpkg_status(
         }
     }
     emit_dpkg_record(input, &fields, record_line, dpkg_paths, apt_auto, packages);
-    stats.entry(input.input_id.clone()).or_default().bytes_read = reader.bytes_read();
+    stat.bytes_read = reader.bytes_read();
     Ok(())
 }
 
@@ -414,13 +410,11 @@ fn parse_apt_extended(
     stats: &mut BTreeMap<String, ParseStats>,
 ) -> Result<(), PluginError> {
     let mut reader = BoundedLineReader::open(input, config, cancelled)?;
+    let stat = stats.entry(input.input_id.clone()).or_default();
     let mut package = None;
     let mut auto = false;
     while let Some(line) = reader.next_line()? {
-        stats
-            .entry(input.input_id.clone())
-            .or_default()
-            .records_seen += 1;
+        stat.records_seen += 1;
         if line.text.is_empty() {
             if auto {
                 if let Some(package) = package.take() {
@@ -440,7 +434,7 @@ fn parse_apt_extended(
             automatic.insert(package);
         }
     }
-    stats.entry(input.input_id.clone()).or_default().bytes_read = reader.bytes_read();
+    stat.bytes_read = reader.bytes_read();
     Ok(())
 }
 
@@ -517,13 +511,11 @@ fn parse_percent_sections(
     stats: &mut BTreeMap<String, ParseStats>,
 ) -> Result<BTreeMap<String, Vec<String>>, PluginError> {
     let mut reader = BoundedLineReader::open(input, config, cancelled)?;
+    let stat = stats.entry(input.input_id.clone()).or_default();
     let mut section = None;
     let mut values = BTreeMap::<String, Vec<String>>::new();
     while let Some(line) = reader.next_line()? {
-        stats
-            .entry(input.input_id.clone())
-            .or_default()
-            .records_seen += 1;
+        stat.records_seen += 1;
         let text = line.text.trim();
         if text.starts_with('%') && text.ends_with('%') && text.len() > 2 {
             section = Some(text.trim_matches('%').to_owned());
@@ -536,7 +528,7 @@ fn parse_percent_sections(
             }
         }
     }
-    stats.entry(input.input_id.clone()).or_default().bytes_read = reader.bytes_read();
+    stat.bytes_read = reader.bytes_read();
     Ok(values)
 }
 
@@ -552,6 +544,7 @@ fn parse_apk_installed(
     stats: &mut BTreeMap<String, ParseStats>,
 ) -> Result<(), PluginError> {
     let mut reader = BoundedLineReader::open(input, config, cancelled)?;
+    let stat = stats.entry(input.input_id.clone()).or_default();
     let mut fields = BTreeMap::<char, String>::new();
     let mut paths = Vec::new();
     let mut current_dir = String::new();
@@ -567,33 +560,32 @@ fn parse_apk_installed(
         if record_line.is_none() {
             record_line = Some(line.clone());
         }
-        stats
-            .entry(input.input_id.clone())
-            .or_default()
-            .records_seen += 1;
+        stat.records_seen += 1;
         if line.text.len() >= 2 && line.text.as_bytes()[1] == b':' {
             let key = line.text.as_bytes()[0] as char;
-            let value = line.text[2..].to_owned();
+            let value = &line.text[2..];
             match key {
                 'F' => current_dir = value.trim_matches('/').to_owned(),
                 'R' => {
-                    let path = if current_dir.is_empty() {
-                        format!("/{}", value.trim_start_matches('/'))
-                    } else {
-                        format!("/{}/{}", current_dir, value.trim_start_matches('/'))
-                    };
-                    if paths.len() < config.max_paths_per_artifact && valid_absolute_path(&path) {
-                        paths.push(path);
+                    if paths.len() < config.max_paths_per_artifact {
+                        let path = if current_dir.is_empty() {
+                            format!("/{}", value.trim_start_matches('/'))
+                        } else {
+                            format!("/{}/{}", current_dir, value.trim_start_matches('/'))
+                        };
+                        if valid_absolute_path(&path) {
+                            paths.push(path);
+                        }
                     }
                 }
                 _ => {
-                    fields.insert(key, value);
+                    fields.insert(key, value.to_owned());
                 }
             }
         }
     }
     emit_apk_record(input, &fields, &paths, record_line, packages);
-    stats.entry(input.input_id.clone()).or_default().bytes_read = reader.bytes_read();
+    stat.bytes_read = reader.bytes_read();
     Ok(())
 }
 
@@ -781,6 +773,43 @@ fn parse_flatpak(
     Ok(())
 }
 
+fn has_sqlite_wal_or_shm_companion(input: &InputMessage) -> bool {
+    let has_companion = |suffix: &str| {
+        let mut candidate = input.staged_path.as_os_str().to_os_string();
+        candidate.push(suffix);
+        std::fs::symlink_metadata(std::path::Path::new(&candidate)).is_ok()
+    };
+    if has_companion("-wal") || has_companion("-shm") {
+        return true;
+    }
+    input.companions.iter().any(|path| {
+        path.file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.ends_with("-wal") || name.ends_with("-shm"))
+    })
+}
+
+fn sqlite_immutable_uri(path: &std::path::Path) -> Option<String> {
+    const HEX: &[u8; 16] = b"0123456789ABCDEF";
+    let raw = path.to_str()?;
+    if raw.starts_with("//") {
+        return None;
+    }
+    let mut uri = String::with_capacity(raw.len() + 28);
+    uri.push_str("file:");
+    for byte in raw.bytes() {
+        if byte < 0x20 || byte >= 0x7f || matches!(byte, b'%' | b'?' | b'#') {
+            uri.push('%');
+            uri.push(HEX[(byte >> 4) as usize] as char);
+            uri.push(HEX[(byte & 0x0f) as usize] as char);
+        } else {
+            uri.push(byte as char);
+        }
+    }
+    uri.push_str("?mode=ro&immutable=1");
+    Some(uri)
+}
+
 fn parse_rpm_sqlite(
     input: &InputMessage,
     config: ParseConfig,
@@ -788,6 +817,7 @@ fn parse_rpm_sqlite(
     packages: &mut Vec<Package>,
     stats: &mut BTreeMap<String, ParseStats>,
 ) -> Result<(), PluginError> {
+    let size = crate::parser::validate_regular_file(input, config)?;
     let mut header = [0_u8; 16];
     File::open(&input.staged_path)?.read_exact(&mut header)?;
     if &header != b"SQLite format 3\0" {
@@ -795,10 +825,21 @@ fn parse_rpm_sqlite(
             "rpmdb.sqlite has no SQLite header".into(),
         ));
     }
-    let mut connection = Connection::open_with_flags(
-        &input.staged_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )
+    let mut connection = if !has_sqlite_wal_or_shm_companion(input)
+        && let Some(uri) = sqlite_immutable_uri(&input.staged_path)
+    {
+        Connection::open_with_flags(
+            uri,
+            OpenFlags::SQLITE_OPEN_READ_ONLY
+                | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                | OpenFlags::SQLITE_OPEN_URI,
+        )
+    } else {
+        Connection::open_with_flags(
+            &input.staged_path,
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+    }
     .map_err(|error| PluginError::Sqlite(error.to_string()))?;
     let cancel = cancelled.clone();
     connection
@@ -826,7 +867,8 @@ fn parse_rpm_sqlite(
         .query([])
         .map_err(|error| PluginError::Sqlite(error.to_string()))?;
     let stat = stats.entry(input.input_id.clone()).or_default();
-    stat.bytes_read = std::fs::metadata(&input.staged_path)?.len();
+    stat.bytes_read = size;
+    let source = source_name(input);
     while let Some(row) = rows
         .next()
         .map_err(|error| PluginError::Sqlite(error.to_string()))?
@@ -842,9 +884,13 @@ fn parse_rpm_sqlite(
             .get::<_, i64>(0)
             .map_err(|error| PluginError::Sqlite(error.to_string()))?;
         let blob = row
-            .get::<_, Vec<u8>>(1)
+            .get_ref(1)
+            .map_err(|error| PluginError::Sqlite(error.to_string()))?
+            .as_blob()
             .map_err(|error| PluginError::Sqlite(error.to_string()))?;
-        if let Some(package) = rpm_package(input, hnum, &blob, config.max_paths_per_artifact)? {
+        if let Some(package) =
+            rpm_package(input, &source, hnum, blob, config.max_paths_per_artifact)?
+        {
             packages.push(package);
         }
     }
@@ -853,6 +899,7 @@ fn parse_rpm_sqlite(
 
 fn rpm_package(
     input: &InputMessage,
+    source: &str,
     hnum: i64,
     blob: &[u8],
     max_paths: usize,
@@ -898,7 +945,20 @@ fn rpm_package(
         return Ok(None);
     }
     let store = &blob[store_start..store_end];
-    let mut entries = BTreeMap::<u32, (u32, usize, usize)>::new();
+    let mut tag_name = None;
+    let mut tag_version = None;
+    let mut tag_release = None;
+    let mut tag_summary = None;
+    let mut tag_installtime = None;
+    let mut tag_size = None;
+    let mut tag_vendor = None;
+    let mut tag_license = None;
+    let mut tag_packager = None;
+    let mut tag_url = None;
+    let mut tag_arch = None;
+    let mut tag_dirindexes = None;
+    let mut tag_basenames = None;
+    let mut tag_dirnames = None;
     for index in 0..index_count {
         let offset = indexes_start + index * 16;
         let tag = be_u32(blob, offset)?;
@@ -906,23 +966,40 @@ fn rpm_package(
         let data_offset = be_u32(blob, offset + 8)? as usize;
         let count = be_u32(blob, offset + 12)? as usize;
         if data_offset <= store.len() {
-            entries.insert(tag, (kind, data_offset, count));
+            let entry = Some((kind, data_offset, count));
+            match tag {
+                1000 => tag_name = entry,
+                1001 => tag_version = entry,
+                1002 => tag_release = entry,
+                1004 => tag_summary = entry,
+                1008 => tag_installtime = entry,
+                1009 => tag_size = entry,
+                1011 => tag_vendor = entry,
+                1014 => tag_license = entry,
+                1015 => tag_packager = entry,
+                1020 => tag_url = entry,
+                1022 => tag_arch = entry,
+                1116 => tag_dirindexes = entry,
+                1117 => tag_basenames = entry,
+                1118 => tag_dirnames = entry,
+                _ => {}
+            }
         }
     }
-    let Some(name) = rpm_string(store, entries.get(&1000).copied()) else {
+    let Some(name) = rpm_string(store, tag_name) else {
         return Ok(None);
     };
-    let version = rpm_string(store, entries.get(&1001).copied());
-    let release = rpm_string(store, entries.get(&1002).copied());
+    let version = rpm_string(store, tag_version);
+    let release = rpm_string(store, tag_release);
     let version = match (version, release) {
         (Some(version), Some(release)) => Some(format!("{version}-{release}")),
         (version, _) => version,
     };
-    let directories = rpm_strings(store, entries.get(&1118).copied());
-    let basenames = rpm_strings(store, entries.get(&1117).copied());
-    let indexes = rpm_int32s(store, entries.get(&1116).copied());
-    let mut install_paths = Vec::new();
-    for (position, basename) in basenames.into_iter().enumerate().take(max_paths) {
+    let directories = rpm_strings(store, tag_dirnames, 1_000_000);
+    let basenames = rpm_strings(store, tag_basenames, max_paths);
+    let indexes = rpm_int32s(store, tag_dirindexes, max_paths);
+    let mut install_paths = Vec::with_capacity(basenames.len().min(indexes.len()));
+    for (position, basename) in basenames.into_iter().enumerate() {
         let Some(directory_index) = indexes.get(position).copied().map(|value| value as usize)
         else {
             break;
@@ -935,15 +1012,13 @@ fn rpm_package(
             install_paths.push(path);
         }
     }
-    let install_raw = rpm_int32s(store, entries.get(&1008).copied())
-        .first()
-        .map(ToString::to_string);
+    let install_raw = rpm_first_int32(store, tag_installtime).map(|value| value.to_string());
     let install_timestamp = install_raw.as_deref().and_then(unix_time);
     let mut extra = Map::new();
-    if let Some(value) = rpm_string(store, entries.get(&1014).copied()) {
+    if let Some(value) = rpm_string(store, tag_license) {
         extra.insert("license".into(), json!(value));
     }
-    if let Some(value) = rpm_int32s(store, entries.get(&1009).copied()).first() {
+    if let Some(value) = rpm_first_int32(store, tag_size) {
         extra.insert("installed_size_bytes".into(), json!(value.to_string()));
     }
     Ok(Some(Package {
@@ -953,16 +1028,15 @@ fn rpm_package(
         manager: "rpm".into(),
         name,
         version,
-        architecture: rpm_string(store, entries.get(&1022).copied()),
-        description: rpm_string(store, entries.get(&1004).copied()),
-        publisher: rpm_string(store, entries.get(&1011).copied())
-            .or_else(|| rpm_string(store, entries.get(&1015).copied())),
-        package_url: rpm_string(store, entries.get(&1020).copied()),
+        architecture: rpm_string(store, tag_arch),
+        description: rpm_string(store, tag_summary),
+        publisher: rpm_string(store, tag_vendor).or_else(|| rpm_string(store, tag_packager)),
+        package_url: rpm_string(store, tag_url),
         install_timestamp_raw: install_raw,
         install_timestamp,
         executable_paths: executable_paths(&install_paths),
         install_paths,
-        path_evidence_sources: vec![source_name(input)],
+        path_evidence_sources: vec![source.to_owned()],
         extra,
     }))
 }
@@ -981,15 +1055,16 @@ fn rpm_string(store: &[u8], entry: Option<(u32, usize, usize)>) -> Option<String
         .filter(|value| !value.is_empty())
 }
 
-fn rpm_strings(store: &[u8], entry: Option<(u32, usize, usize)>) -> Vec<String> {
+fn rpm_strings(store: &[u8], entry: Option<(u32, usize, usize)>, max_items: usize) -> Vec<String> {
     let Some((kind, mut offset, count)) = entry else {
         return Vec::new();
     };
     if !matches!(kind, 6 | 8 | 9) || offset >= store.len() {
         return Vec::new();
     }
-    let mut values = Vec::new();
-    for _ in 0..count.min(1_000_000) {
+    let take = count.min(max_items).min(1_000_000);
+    let mut values = Vec::with_capacity(take.min(1024));
+    for _ in 0..take {
         let Some(length) = store[offset..].iter().position(|byte| *byte == 0) else {
             break;
         };
@@ -1002,14 +1077,23 @@ fn rpm_strings(store: &[u8], entry: Option<(u32, usize, usize)>) -> Vec<String> 
     values
 }
 
-fn rpm_int32s(store: &[u8], entry: Option<(u32, usize, usize)>) -> Vec<u32> {
+fn rpm_first_int32(store: &[u8], entry: Option<(u32, usize, usize)>) -> Option<u32> {
+    let (kind, offset, count) = entry?;
+    if kind != 4 || count == 0 || offset >= store.len() {
+        return None;
+    }
+    be_u32(store, offset).ok()
+}
+
+fn rpm_int32s(store: &[u8], entry: Option<(u32, usize, usize)>, max_items: usize) -> Vec<u32> {
     let Some((kind, offset, count)) = entry else {
         return Vec::new();
     };
     if kind != 4 || offset >= store.len() {
         return Vec::new();
     }
-    (0..count.min(1_000_000))
+    let take = count.min(max_items).min(1_000_000);
+    (0..take)
         .filter_map(|index| be_u32(store, offset.checked_add(index * 4)?).ok())
         .collect()
 }

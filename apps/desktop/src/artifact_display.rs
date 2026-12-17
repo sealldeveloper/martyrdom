@@ -1,6 +1,8 @@
 use super::{ArtifactRecord, egui};
 use martyrdom_api::models::ArtifactSecretReveal;
 use serde_json::Value;
+use std::borrow::Cow;
+use std::sync::Arc;
 
 mod memory;
 mod windows;
@@ -193,15 +195,13 @@ impl<'a> SensitiveContext<'a> {
         }
     }
 
-    fn declares_secret(self, path: &[String], key: &str) -> bool {
-        let mut candidate = path.to_vec();
-        candidate.push(key.to_owned());
+    fn declares_secret(self, path: &[&str], key: &str) -> bool {
         self.declared_secret_fields.is_some_and(|fields| {
             fields.iter().filter_map(Value::as_str).any(|field| {
                 let Some(declared) = declared_path(field) else {
                     return false;
                 };
-                normalized_path_prefix(&declared, &candidate)
+                normalized_path_prefix(&declared, path, key)
                     // Preserve masking for old rows whose simple declaration
                     // was rendered before the UI tracked canonical roots.
                     || path.is_empty()
@@ -269,11 +269,11 @@ fn declared_path(field: &str) -> Option<Vec<String>> {
     Some(parts)
 }
 
-fn normalized_path_prefix(prefix: &[String], path: &[String]) -> bool {
-    prefix.len() <= path.len()
+fn normalized_path_prefix(prefix: &[String], path: &[&str], key: &str) -> bool {
+    prefix.len() <= path.len() + 1
         && prefix
             .iter()
-            .zip(path)
+            .zip(path.iter().copied().chain(std::iter::once(key)))
             .all(|(left, right)| compact_key(left) == compact_key(right))
 }
 
@@ -428,12 +428,12 @@ fn sensitive_record_kind(record_kind: &str) -> bool {
     .any(|part| kind.contains(part))
 }
 
-fn path_has(path: &[String], needle: &str) -> bool {
+fn path_has(path: &[&str], needle: &str) -> bool {
     path.iter()
         .any(|part| normalized_key(part).contains(needle))
 }
 
-fn sensitive_field(context: SensitiveContext<'_>, path: &[String], key: &str) -> bool {
+fn sensitive_field(context: SensitiveContext<'_>, path: &[&str], key: &str) -> bool {
     let key = normalized_key(key);
     if key != "secret_fields" && context.declares_secret(path, &key) {
         return true;
@@ -592,17 +592,17 @@ fn sensitive_field(context: SensitiveContext<'_>, path: &[String], key: &str) ->
         )
 }
 
-fn has_sensitive_value(
-    value: &Value,
+fn has_sensitive_value<'a>(
+    value: &'a Value,
     context: SensitiveContext<'_>,
-    path: &mut Vec<String>,
+    path: &mut Vec<&'a str>,
 ) -> bool {
     match value {
         Value::Object(object) => object.iter().any(|(key, value)| {
             if sensitive_field(context, path, key) && !value.is_null() {
                 return value.as_str().is_none_or(|value| !value.is_empty());
             }
-            path.push(key.clone());
+            path.push(key.as_str());
             let found = has_sensitive_value(value, context, path);
             path.pop();
             found
@@ -615,18 +615,18 @@ fn has_sensitive_value(
 }
 
 fn candidate_is_sensitive(row: &ArtifactRecord, candidate: &str) -> bool {
-    fn contains(
-        value: &Value,
+    fn contains<'a>(
+        value: &'a Value,
         candidate: &str,
         context: SensitiveContext<'_>,
-        path: &mut Vec<String>,
+        path: &mut Vec<&'a str>,
     ) -> bool {
         match value {
             Value::Object(object) => object.iter().any(|(key, value)| {
-                if sensitive_field(context, path, key) && value.as_str() == Some(candidate) {
+                if value.as_str() == Some(candidate) && sensitive_field(context, path, key) {
                     return true;
                 }
-                path.push(key.clone());
+                path.push(key.as_str());
                 let found = contains(value, candidate, context, path);
                 path.pop();
                 found
@@ -826,14 +826,18 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
     }
 }
 
-pub(super) fn single_line(value: &str) -> String {
+pub fn single_line_cow(value: &str) -> Cow<'_, str> {
     if !value.contains('\n') && !value.contains('\r') {
-        return value.to_owned();
+        return Cow::Borrowed(value);
     }
     // Each ASCII break is a UTF-8 boundary and takes exactly one space.
     let mut line = String::with_capacity(value.len());
     push_single_line(&mut line, value);
-    line
+    Cow::Owned(line)
+}
+
+pub fn single_line(value: &str) -> String {
+    single_line_cow(value).into_owned()
 }
 
 pub(super) fn push_single_line(line: &mut String, value: &str) {
@@ -865,15 +869,19 @@ fn single_line_preserves_each_break_and_other_whitespace() {
     }
 }
 
-pub fn path(raw: &str) -> String {
+pub fn path_cow(raw: &str) -> Cow<'_, str> {
     if path_prefix(raw).is_empty() {
-        raw.into()
+        Cow::Borrowed(raw)
     } else {
         let mut rooted = String::with_capacity(raw.len() + 1);
         rooted.push('/');
         rooted.push_str(raw);
-        rooted
+        Cow::Owned(rooted)
     }
+}
+
+pub fn path(raw: &str) -> String {
+    path_cow(raw).into_owned()
 }
 
 pub(super) fn path_prefix(raw: &str) -> &'static str {
@@ -892,9 +900,13 @@ pub(super) fn path_prefix(raw: &str) -> &'static str {
 fn root_evidence_paths_once() {
     assert_eq!(path("etc/passwd"), "/etc/passwd");
     assert_eq!(path("山/λ.txt"), "/山/λ.txt");
+    assert!(matches!(path_cow("etc/passwd"), Cow::Owned(ref s) if s == "/etc/passwd"));
     for s in ["", "/etc/passwd", "C:/Users", "https://example.test"] {
         assert_eq!(path(s), s);
+        assert!(matches!(path_cow(s), Cow::Borrowed(b) if b == s));
     }
+    assert!(matches!(single_line_cow("plain"), Cow::Borrowed("plain")));
+    assert!(matches!(single_line_cow("a\r\nb"), Cow::Owned(ref s) if s == "a  b"));
 }
 
 fn schema(
@@ -1067,9 +1079,11 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
     let field = |key: &str| a[key].as_str().and_then(text);
     let file = row.source.rsplit(['/', '\\']).next().unwrap_or_default();
     let kind = row.artifact_type.as_str();
-    let title = text(&row.title).filter(|s| *s != kind && !candidate_is_sensitive(row, s));
-    let value = text(&row.value)
-        .filter(|s| *s != kind && !sensitive_artifact(row) && !candidate_is_sensitive(row, s));
+    let title = || text(&row.title).filter(|s| *s != kind && !candidate_is_sensitive(row, s));
+    let value = || {
+        text(&row.value)
+            .filter(|s| *s != kind && !sensitive_artifact(row) && !candidate_is_sensitive(row, s))
+    };
     let profile = field("profile_name").or(field("profile")).unwrap_or(file);
     let address = |key: &str| {
         a[key][0]["address"]
@@ -1089,7 +1103,7 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
             (
                 field("member_username")
                     .or(field("member_name"))
-                    .or(title)
+                    .or_else(title)
                     .unwrap_or(file),
                 field("member_uid").unwrap_or(""),
                 field("group_name").or(field("group_id")).unwrap_or(""),
@@ -1098,15 +1112,15 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
         "os.account" => (
             field("username")
                 .or(field("name"))
-                .or(title)
+                .or_else(title)
                 .unwrap_or(file),
-            value.unwrap_or(""),
+            value().unwrap_or(""),
             row.source.as_str(),
         ),
         "communications.contact" => (
             field("first_name")
                 .or(field("last_name"))
-                .or(title)
+                .or_else(title)
                 .unwrap_or(file),
             field("organization").unwrap_or(""),
             field("unique_id").unwrap_or(""),
@@ -1143,13 +1157,13 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
         "document.external_reference" => {
             last = &row.source;
             (
-                field("target").or(value).unwrap_or(file),
+                field("target").or_else(value).unwrap_or(file),
                 field("format").unwrap_or(""),
                 file,
             )
         }
         "email.message" => (
-            field("subject").or(title).unwrap_or(file),
+            field("subject").or_else(title).unwrap_or(file),
             address("from"),
             address("to"),
         ),
@@ -1198,18 +1212,18 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
         "network.wifi" => {
             last = &row.source;
             (
-                field("ssid").or(title).unwrap_or(file),
+                field("ssid").or_else(title).unwrap_or(file),
                 file,
                 row.parser_id.as_str(),
             )
         }
         "web.extension" => (
-            field("name").or(title).unwrap_or(file),
+            field("name").or_else(title).unwrap_or(file),
             field("version").unwrap_or(""),
             profile,
         ),
         "web.cookie" => (
-            field("name").or(title).unwrap_or("Cookie"),
+            field("name").or_else(title).unwrap_or("Cookie"),
             field("domain")
                 .or(field("host"))
                 .or(row.domain.as_deref())
@@ -1222,7 +1236,7 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
                 .or(field("signon_realm"))
                 .or(row.domain.as_deref())
                 .unwrap_or("Login"),
-            if SensitiveContext::new(row).declares_secret(&["attributes".into()], "username") {
+            if SensitiveContext::new(row).declares_secret(&["attributes"], "username") {
                 MASKED_VALUE
             } else {
                 field("username").unwrap_or("")
@@ -1232,19 +1246,19 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
         "web.autofill" => (
             field("name")
                 .or(field("record_kind"))
-                .or(title)
+                .or_else(title)
                 .unwrap_or("Autofill record"),
             field("record_kind").unwrap_or(""),
             profile,
         ),
         "web.permission" => (
-            field("origin").or(title).unwrap_or(file),
+            field("origin").or_else(title).unwrap_or(file),
             field("permission_type").or(field("type")).unwrap_or(""),
             profile,
         ),
         "web.preference" => (
-            field("key").or(field("name")).or(title).unwrap_or(file),
-            field("value").or(value).unwrap_or(""),
+            field("key").or(field("name")).or_else(title).unwrap_or(file),
+            field("value").or_else(value).unwrap_or(""),
             field("profile_dir").unwrap_or(profile),
         ),
         "document.metadata" => (
@@ -1302,11 +1316,11 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
             (
                 field("product_name")
                     .or(field("product_name_pretty"))
-                    .or(title)
+                    .or_else(title)
                     .unwrap_or(file),
                 field("version")
                     .or(field("version_id"))
-                    .or(value)
+                    .or_else(value)
                     .unwrap_or(""),
                 field("kernel_version").unwrap_or(""),
             )
@@ -1314,7 +1328,7 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
         "os.volume_mount" => {
             last = &row.source;
             (
-                field("mount_point").or(title).unwrap_or(file),
+                field("mount_point").or_else(title).unwrap_or(file),
                 field("filesystem_type").unwrap_or(""),
                 field("device").or(field("source")).unwrap_or(""),
             )
@@ -1322,7 +1336,7 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
         "os.service" => {
             last = &row.source;
             (
-                field("name").or(title).unwrap_or(file),
+                field("name").or_else(title).unwrap_or(file),
                 field("description").unwrap_or(""),
                 field("manager").or(field("service_manager")).unwrap_or(""),
             )
@@ -1336,7 +1350,7 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
             (
                 field("package")
                     .or(field("operation"))
-                    .or(title)
+                    .or_else(title)
                     .unwrap_or(file),
                 field("action").or(field("mode")).unwrap_or(""),
                 field("version")
@@ -1348,13 +1362,13 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
         "os.webkit_origin" | "os.http_storage" => {
             last = &row.source;
             (
-                field("domain").or(title).unwrap_or(""),
+                field("domain").or_else(title).unwrap_or(""),
                 field("app").unwrap_or(""),
                 file,
             )
         }
         "os.developer_activity" => (
-            field("item").or(title).unwrap_or(file),
+            field("item").or_else(title).unwrap_or(file),
             field("application_name").unwrap_or(""),
             field("evidence_kind").unwrap_or(""),
         ),
@@ -1363,7 +1377,7 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
             (
                 field("application_name")
                     .or(field("bundle_identifier"))
-                    .or(title)
+                    .or_else(title)
                     .unwrap_or(file),
                 field("evidence_kind").unwrap_or(""),
                 field("version").unwrap_or(""),
@@ -1372,8 +1386,8 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
         "os.installed_application" => (
             field("name")
                 .or(field("package_name"))
-                .or(title)
-                .or(value)
+                .or_else(title)
+                .or_else(value)
                 .unwrap_or(file),
             field("version").unwrap_or(""),
             field("publisher")
@@ -1384,9 +1398,9 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
         "os.ds_store_entry" => {
             last = &row.source;
             (
-                field("filename").or(title).unwrap_or(file),
+                field("filename").or_else(title).unwrap_or(file),
                 field("record_code").unwrap_or(""),
-                field("display_value").or(value).unwrap_or(""),
+                field("display_value").or_else(value).unwrap_or(""),
             )
         }
         "os.shell_history" if !mixed && a.get("lines").is_some() => {
@@ -1394,34 +1408,34 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
             (file, field("shell").unwrap_or(""), row.value.as_str())
         }
         "os.shell_history" => (
-            field("command").or(value).or(title).unwrap_or(file),
+            field("command").or_else(value).or_else(title).unwrap_or(file),
             field("shell").unwrap_or(""),
             row.source.as_str(),
         ),
         "web.history" | "web.bookmark" | "web.tab" => {
-            let url = field("url").or(field("page_url")).or(value).unwrap_or("");
-            let page = [
-                field("title"),
-                field("page_title"),
-                title,
-                row.domain.as_deref(),
-            ]
-            .into_iter()
-            .flatten()
-            .find(|s| *s != url && *s != profile)
-            .unwrap_or(profile);
+            let url = field("url")
+                .or(field("page_url"))
+                .or_else(value)
+                .unwrap_or("");
+            let distinct = |s: &&str| *s != url && *s != profile;
+            let page = field("title")
+                .filter(distinct)
+                .or_else(|| field("page_title").filter(distinct))
+                .or_else(|| title().filter(distinct))
+                .or_else(|| row.domain.as_deref().filter(distinct))
+                .unwrap_or(profile);
             (page, field("browser").unwrap_or(""), url)
         }
         "web.favicon" => (
             field("icon_url")
-                .or(value)
+                .or_else(value)
                 .or(field("url"))
                 .unwrap_or(file)
                 .trim_start_matches("fake-favicon-uri:"),
             field("browser").unwrap_or(""),
             field("profile_name")
                 .or(field("profile"))
-                .or(title)
+                .or_else(title)
                 .unwrap_or(""),
         ),
         _ if sensitive_artifact(row) => (
@@ -1429,15 +1443,16 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
                 .or(field("record_kind"))
                 .or(field("url"))
                 .or(row.domain.as_deref())
-                .or(title)
+                .or_else(title)
                 .unwrap_or("Sensitive record"),
             field("record_kind").or(field("username")).unwrap_or(""),
             profile,
         ),
         _ => {
+            let value = value();
             let item = field("title")
                 .or(field("name"))
-                .or(title)
+                .or_else(title)
                 .or(value)
                 .or(field("url"))
                 .unwrap_or(file);
@@ -1690,7 +1705,17 @@ fn application_trace_shows_evidence_and_falls_back_to_bundle_id() {
     assert_eq!(cells(&row, true)[1], "org.example.app");
 }
 
-fn encode_pointer(path: &[String]) -> String {
+const ARRAY_INDICES: [&str; 101] = [
+    "0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "10", "11", "12", "13", "14", "15", "16",
+    "17", "18", "19", "20", "21", "22", "23", "24", "25", "26", "27", "28", "29", "30", "31", "32",
+    "33", "34", "35", "36", "37", "38", "39", "40", "41", "42", "43", "44", "45", "46", "47", "48",
+    "49", "50", "51", "52", "53", "54", "55", "56", "57", "58", "59", "60", "61", "62", "63", "64",
+    "65", "66", "67", "68", "69", "70", "71", "72", "73", "74", "75", "76", "77", "78", "79", "80",
+    "81", "82", "83", "84", "85", "86", "87", "88", "89", "90", "91", "92", "93", "94", "95", "96",
+    "97", "98", "99", "100",
+];
+
+fn encode_pointer(path: &[&str]) -> String {
     path.iter().fold(String::new(), |mut pointer, part| {
         pointer.push('/');
         pointer.push_str(&part.replace('~', "~0").replace('/', "~1"));
@@ -1700,7 +1725,7 @@ fn encode_pointer(path: &[String]) -> String {
 
 fn field_is_hidden(
     context: SensitiveContext<'_>,
-    path: &[String],
+    path: &[&str],
     key: &str,
     value: &Value,
 ) -> bool {
@@ -1772,7 +1797,7 @@ fn field_row(
     row: &ArtifactRecord,
     _context: SensitiveContext<'_>,
     name: &str,
-    path: &[String],
+    path: &[&str],
     stored: &Value,
     hidden: bool,
     reveal_state: &mut RevealState,
@@ -1824,32 +1849,32 @@ fn field_row(
     });
 }
 
-fn fields(
+fn fields<'a>(
     ui: &mut egui::Ui,
     row: &ArtifactRecord,
-    data: &Value,
+    data: &'a Value,
     depth: usize,
     context: SensitiveContext<'_>,
     reveal_state: &mut RevealState,
     request: &mut Option<RevealRequest>,
-    path: &mut Vec<String>,
+    path: &mut Vec<&'a str>,
 ) {
     if depth > 8 {
         ui.weak("See raw record for deeper fields");
         return;
     }
-    let mut entry = |display_name: String, segment: String, value: &Value| {
+    let mut entry = |display_name: &'a str, segment: &'a str, value: &'a Value| {
         if value.is_null() {
             return;
         }
-        let hidden = field_is_hidden(context, path, &segment, value);
-        path.push(segment.clone());
+        let hidden = field_is_hidden(context, path, segment, value);
+        path.push(segment);
         if hidden {
             field_row(
                 ui,
                 row,
                 context,
-                &display_name,
+                display_name,
                 path,
                 value,
                 true,
@@ -1864,7 +1889,7 @@ fn fields(
                 .unwrap_or(0);
             if count > 0 {
                 let pointer = encode_pointer(path);
-                egui::CollapsingHeader::new(format!("{} ({count})", human(&display_name)))
+                egui::CollapsingHeader::new(format!("{} ({count})", human(display_name)))
                     .id_salt(pointer)
                     .default_open(display_name == "metadata")
                     .show(ui, |ui| {
@@ -1885,7 +1910,7 @@ fn fields(
                 ui,
                 row,
                 context,
-                &display_name,
+                display_name,
                 path,
                 value,
                 false,
@@ -1897,16 +1922,16 @@ fn fields(
     };
     if let Some(object) = data.as_object() {
         if let Some(metadata) = object.get("metadata") {
-            entry("metadata".into(), "metadata".into(), metadata);
+            entry("metadata", "metadata", metadata);
         }
         for (key, value) in object {
             if key != "metadata" {
-                entry(key.clone(), key.clone(), value);
+                entry(key.as_str(), key.as_str(), value);
             }
         }
     } else if let Some(array) = data.as_array() {
         for (index, value) in array.iter().take(100).enumerate() {
-            entry((index + 1).to_string(), index.to_string(), value);
+            entry(ARRAY_INDICES[index + 1], ARRAY_INDICES[index], value);
         }
         if array.len() > 100 {
             ui.weak("First 100 entries shown; see raw record for all entries.");
@@ -1914,7 +1939,11 @@ fn fields(
     }
 }
 
-fn redacted_json(value: &Value, context: SensitiveContext<'_>, path: &mut Vec<String>) -> Value {
+fn redacted_json<'a>(
+    value: &'a Value,
+    context: SensitiveContext<'_>,
+    path: &mut Vec<&'a str>,
+) -> Value {
     match value {
         Value::Object(object) => Value::Object(
             object
@@ -1923,7 +1952,7 @@ fn redacted_json(value: &Value, context: SensitiveContext<'_>, path: &mut Vec<St
                     let value = if sensitive_field(context, path, key) && !value.is_null() {
                         Value::String(REDACTED_VALUE.into())
                     } else {
-                        path.push(key.clone());
+                        path.push(key.as_str());
                         let redacted = redacted_json(value, context, path);
                         path.pop();
                         redacted
@@ -1962,11 +1991,70 @@ fn raw_record(row: &ArtifactRecord) -> String {
         &row.value
     };
     let details = redacted_json(&row.details, context, &mut Vec::new());
-    let provenance = redacted_json(&row.provenance, context, &mut vec!["provenance".into()]);
+    let provenance = redacted_json(&row.provenance, context, &mut vec!["provenance"]);
     format!(
         "{}\n{}\n{}\n{details:#}\n{provenance:#}",
         row.artifact_type, title, value
     )
+}
+
+struct CachedRawRecord {
+    id: String,
+    case_id: String,
+    data_source_id: String,
+    artifact_type: String,
+    title: String,
+    value: String,
+    source: String,
+    timestamp: Option<String>,
+    domain: Option<String>,
+    details: Value,
+    provenance: Value,
+    rendered: String,
+}
+
+impl CachedRawRecord {
+    fn matches(&self, row: &ArtifactRecord) -> bool {
+        self.id == row.id
+            && self.case_id == row.case_id
+            && self.data_source_id == row.data_source_id
+            && self.artifact_type == row.artifact_type
+            && self.title == row.title
+            && self.value == row.value
+            && self.source == row.source
+            && self.timestamp == row.timestamp
+            && self.domain == row.domain
+            && self.details == row.details
+            && self.provenance == row.provenance
+    }
+}
+
+fn cached_raw_record(ui: &egui::Ui, row: &ArtifactRecord) -> Arc<CachedRawRecord> {
+    let cache_id = egui::Id::unique("artifact_display.raw_record");
+    if let Some(cached) = ui
+        .ctx()
+        .data(|d| d.get_temp::<Arc<CachedRawRecord>>(cache_id))
+        && cached.matches(row)
+    {
+        return cached;
+    }
+    let cached = Arc::new(CachedRawRecord {
+        id: row.id.clone(),
+        case_id: row.case_id.clone(),
+        data_source_id: row.data_source_id.clone(),
+        artifact_type: row.artifact_type.clone(),
+        title: row.title.clone(),
+        value: row.value.clone(),
+        source: row.source.clone(),
+        timestamp: row.timestamp.clone(),
+        domain: row.domain.clone(),
+        details: row.details.clone(),
+        provenance: row.provenance.clone(),
+        rendered: raw_record(row),
+    });
+    ui.ctx()
+        .data_mut(|d| d.insert_temp(cache_id, Arc::clone(&cached)));
+    cached
 }
 
 pub(crate) fn redacted_record(row: &ArtifactRecord) -> String {
@@ -1983,12 +2071,12 @@ pub(crate) fn redacted_record(row: &ArtifactRecord) -> String {
     record
 }
 
-fn inspector_path(raw: &str) -> String {
+fn inspector_path(raw: &str) -> Cow<'_, str> {
     let rooted = raw.strip_prefix('/').unwrap_or(raw);
     if let Some(relative) = rooted.strip_prefix("[root]/") {
-        format!("/{}", relative.trim_start_matches('/'))
+        Cow::Owned(format!("/{}", relative.trim_start_matches('/')))
     } else {
-        path(raw)
+        path_cow(raw)
     }
 }
 
@@ -2027,12 +2115,12 @@ pub fn source_line(ui: &mut egui::Ui, row: &ArtifactRecord, can_open: bool) -> b
                     .on_hover_text("Open source file in Files")
                     .clicked();
                 ui.with_layout(egui::Layout::top_down(egui::Align::Min), |ui| {
-                    ui.add(egui::Label::new(&source).wrap().selectable(true))
+                    ui.add(egui::Label::new(source.as_ref()).wrap().selectable(true))
                         .on_hover_text(&row.source);
                 });
             });
         } else {
-            ui.add(egui::Label::new(&source).wrap().selectable(true))
+            ui.add(egui::Label::new(source.as_ref()).wrap().selectable(true))
                 .on_hover_text(&row.source);
         }
     });
@@ -2084,7 +2172,7 @@ pub fn details(
     let has_sensitive = title_hidden
         || value_hidden
         || has_sensitive_value(&row.details, context, &mut Vec::new())
-        || has_sensitive_value(&row.provenance, context, &mut vec!["provenance".into()]);
+        || has_sensitive_value(&row.provenance, context, &mut vec!["provenance"]);
     if has_sensitive {
         ui.horizontal_wrapped(|ui| {
             if reveal_state.pending() {
@@ -2114,7 +2202,7 @@ pub fn details(
             row,
             context,
             "title",
-            &["title".into()],
+            &["title"],
             &Value::String(row.title.clone()),
             true,
             reveal_state,
@@ -2127,7 +2215,7 @@ pub fn details(
             row,
             context,
             "value",
-            &["value".into()],
+            &["value"],
             &Value::String(row.value.clone()),
             true,
             reveal_state,
@@ -2151,8 +2239,8 @@ pub fn details(
         let (attributes, mut attribute_path) = row
             .details
             .get("attributes")
-            .map(|attributes| (attributes, vec!["attributes".into()]))
-            .unwrap_or((&row.details, vec!["details".into()]));
+            .map(|attributes| (attributes, vec!["attributes"]))
+            .unwrap_or((&row.details, vec!["details"]));
         fields(
             ui,
             row,
@@ -2173,11 +2261,12 @@ pub fn details(
                 context,
                 reveal_state,
                 &mut request,
-                &mut vec!["provenance".into()],
+                &mut vec!["provenance"],
             );
         });
         ui.collapsing("Raw record", |ui| {
-            ui.monospace(raw_record(row));
+            let raw = cached_raw_record(ui, row);
+            ui.monospace(&raw.rendered);
             if reveal_state.revealed.is_some() {
                 ui.weak("The raw record remains redacted after a field reveal.");
             }
@@ -2397,7 +2486,7 @@ mod secret_tests {
             let key = expected.rsplit('/').next().unwrap();
             assert!(field_is_hidden(
                 context,
-                &["attributes".into()],
+                &["attributes"],
                 key,
                 &row.details["attributes"][key],
             ));
@@ -2427,19 +2516,19 @@ mod secret_tests {
         let context = SensitiveContext::new(&row);
         assert!(!field_is_hidden(
             context,
-            &["attributes".into()],
+            &["attributes"],
             "application",
             &row.details["attributes"]["application"],
         ));
         assert!(!field_is_hidden(
             context,
-            &["attributes".into()],
+            &["attributes"],
             "source_store",
             &row.details["attributes"]["source_store"],
         ));
         assert!(field_is_hidden(
             context,
-            &["attributes".into()],
+            &["attributes"],
             "future_material",
             &row.details["attributes"]["future_material"],
         ));

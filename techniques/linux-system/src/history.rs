@@ -58,14 +58,13 @@ fn parse_history(
     stats_by_input: &mut BTreeMap<String, ParseStats>,
 ) -> Result<(), PluginError> {
     let mut reader = BoundedLineReader::open(input, config, cancelled)?;
+    let stats = stats_by_input.entry(input.input_id.clone()).or_default();
+    let username = username_from_path(&source_name(input));
     let mut pending_bash_time = None;
     let mut pending_fish = None;
     while let Some(line) = reader.next_line()? {
-        stats_by_input
-            .entry(input.input_id.clone())
-            .or_default()
-            .records_seen += 1;
-        let text = line.text.trim_end().to_owned();
+        stats.records_seen += 1;
+        let text = line.text.trim_end();
         if text.is_empty() {
             continue;
         }
@@ -77,13 +76,14 @@ fn parse_history(
                     emit_command(
                         input,
                         kind,
-                        line,
-                        &text,
+                        username.as_deref(),
+                        &line,
+                        text,
                         pending_bash_time.take(),
                         None,
                         config,
                         emitter,
-                        stats_by_input,
+                        stats,
                     )?;
                 }
             }
@@ -99,17 +99,17 @@ fn parse_history(
                             .next()
                             .filter(|value| decimal(value))
                             .map(ToOwned::to_owned);
-                        let command = command.to_owned();
                         emit_command(
                             input,
                             kind,
-                            line,
-                            &command,
+                            username.as_deref(),
+                            &line,
+                            command,
                             epoch,
                             duration,
                             config,
                             emitter,
-                            stats_by_input,
+                            stats,
                         )?;
                         continue;
                     }
@@ -117,13 +117,14 @@ fn parse_history(
                 emit_command(
                     input,
                     kind,
-                    line,
-                    &text,
+                    username.as_deref(),
+                    &line,
+                    text,
                     None,
                     None,
                     config,
                     emitter,
-                    stats_by_input,
+                    stats,
                 )?;
             }
             "fish_history" => {
@@ -139,13 +140,14 @@ fn parse_history(
                         emit_command(
                             input,
                             kind,
-                            command_line,
+                            username.as_deref(),
+                            &command_line,
                             &command,
                             Some(epoch.to_owned()),
                             None,
                             config,
                             emitter,
-                            stats_by_input,
+                            stats,
                         )?;
                     }
                 }
@@ -157,19 +159,17 @@ fn parse_history(
         emit_command(
             input,
             kind,
-            line,
+            username.as_deref(),
+            &line,
             &command,
             None,
             None,
             config,
             emitter,
-            stats_by_input,
+            stats,
         )?;
     }
-    stats_by_input
-        .entry(input.input_id.clone())
-        .or_default()
-        .bytes_read = reader.bytes_read();
+    stats.bytes_read = reader.bytes_read();
     Ok(())
 }
 
@@ -177,15 +177,15 @@ fn parse_history(
 fn emit_command(
     input: &InputMessage,
     kind: &str,
-    line: crate::parser::LineRecord,
+    username: Option<&str>,
+    line: &crate::parser::LineRecord,
     command: &str,
     epoch: Option<String>,
     duration: Option<String>,
     config: ParseConfig,
     emitter: &mut Emitter<'_>,
-    stats_by_input: &mut BTreeMap<String, ParseStats>,
+    stats: &mut ParseStats,
 ) -> Result<(), PluginError> {
-    let stats = stats_by_input.entry(input.input_id.clone()).or_default();
     let (safe, redacted) = redact_command(command);
     let mut attributes = base_attributes("os.shell_history", input);
     attributes.insert(
@@ -206,12 +206,12 @@ fn emit_command(
     if let Some(duration) = duration {
         attributes.insert("duration_seconds".into(), json!(duration));
     }
-    if let Some(username) = username_from_path(&source_name(input)) {
+    if let Some(username) = username {
         attributes.insert("username".into(), json!(username));
     }
     attributes.insert(
         "field_provenance".into(),
-        json!({"command":line_provenance(&line,"command")}),
+        json!({"command":line_provenance(line,"command")}),
     );
     let timestamp = epoch.as_deref().and_then(unix_time);
     emitter.artifact(
@@ -220,7 +220,7 @@ fn emit_command(
             input,
             "os.shell_history",
             "shell history",
-            &line,
+            line,
             timestamp,
             attributes,
             "restricted",

@@ -4,10 +4,7 @@
 //! [`Person`]. Only explicit merge/split operations change confirmed people,
 //! and each operation appends an immutable before/after audit event.
 
-use std::{
-    cmp::Ordering,
-    collections::{BTreeMap, BTreeSet},
-};
+use std::collections::{BTreeMap, BTreeSet};
 
 use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
 use serde::{Deserialize, Serialize};
@@ -204,9 +201,8 @@ impl DisjointSet {
         Ok(root)
     }
 
-    fn group(&mut self, id: &str) -> Result<BTreeSet<String>, PersonaError> {
-        let root = self.find(id)?;
-        Ok(self.members.get(&root).cloned().unwrap_or_default())
+    fn group_members(&self, root: &str) -> Option<&BTreeSet<String>> {
+        self.members.get(root)
     }
 
     fn union(&mut self, left: &str, right: &str) -> Result<(), PersonaError> {
@@ -228,16 +224,16 @@ impl DisjointSet {
         Ok(())
     }
 
-    fn groups(self) -> impl Iterator<Item = BTreeSet<String>> {
-        self.members.into_values()
+    fn into_groups(self) -> impl Iterator<Item = (String, BTreeSet<String>)> {
+        self.members.into_iter()
     }
 }
 
-fn pair_key(left: &str, right: &str) -> (String, String) {
+fn ordered_pair<'a>(left: &'a str, right: &'a str) -> (&'a str, &'a str) {
     if left <= right {
-        (left.to_owned(), right.to_owned())
+        (left, right)
     } else {
-        (right.to_owned(), left.to_owned())
+        (right, left)
     }
 }
 
@@ -273,7 +269,7 @@ pub fn cluster_candidates(
             return Err(PersonaError::UnknownSubject);
         }
     }
-    let mut blocked = BTreeSet::new();
+    let mut blocked: BTreeSet<(&str, &str)> = BTreeSet::new();
     let mut forced = Vec::new();
     for constraint in constraints {
         if !by_id.contains_key(&constraint.left_subject_id)
@@ -285,7 +281,7 @@ pub fn cluster_candidates(
         }
         match constraint.kind {
             ConstraintKind::ConfirmedDifferent => {
-                blocked.insert(pair_key(
+                blocked.insert(ordered_pair(
                     &constraint.left_subject_id,
                     &constraint.right_subject_id,
                 ));
@@ -293,16 +289,25 @@ pub fn cluster_candidates(
             ConstraintKind::ConfirmedSame => forced.push(constraint),
         }
     }
-    forced.sort_by_key(|item| pair_key(&item.left_subject_id, &item.right_subject_id));
+    forced.sort_by_key(|item| ordered_pair(&item.left_subject_id, &item.right_subject_id));
     let mut set = DisjointSet::new(by_id.keys().cloned());
     let groups_conflict =
         |set: &mut DisjointSet, left: &str, right: &str| -> Result<bool, PersonaError> {
-            let left_group = set.group(left)?;
-            let right_group = set.group(right)?;
+            if blocked.is_empty() {
+                return Ok(false);
+            }
+            let left_root = set.find(left)?;
+            let right_root = set.find(right)?;
+            let Some(left_group) = set.group_members(&left_root) else {
+                return Ok(false);
+            };
+            let Some(right_group) = set.group_members(&right_root) else {
+                return Ok(false);
+            };
             Ok(left_group.iter().any(|a| {
                 right_group
                     .iter()
-                    .any(|b| blocked.contains(&pair_key(a, b)))
+                    .any(|b| blocked.contains(&ordered_pair(a.as_str(), b.as_str())))
             }))
         };
     for constraint in forced {
@@ -324,29 +329,42 @@ pub fn cluster_candidates(
             .cmp(&left.confidence_basis_points)
             .then_with(|| left.id.cmp(&right.id))
     });
-    let mut blocked_unions = Vec::new();
+    let mut blocked_unions: Vec<(&str, &str)> = Vec::new();
     for signal in ordered_signals {
         if set.find(&signal.left_subject_id)? == set.find(&signal.right_subject_id)? {
             continue;
         }
         if groups_conflict(&mut set, &signal.left_subject_id, &signal.right_subject_id)? {
             blocked_unions.push((
-                signal.left_subject_id.clone(),
-                signal.right_subject_id.clone(),
+                signal.left_subject_id.as_str(),
+                signal.right_subject_id.as_str(),
             ));
             continue;
         }
         set.union(&signal.left_subject_id, &signal.right_subject_id)?;
     }
 
+    let mut signals_by_root: BTreeMap<String, Vec<&EvidenceSignal>> = BTreeMap::new();
+    for signal in signals {
+        let left_root = set.find(&signal.left_subject_id)?;
+        let right_root = set.find(&signal.right_subject_id)?;
+        if left_root == right_root {
+            signals_by_root.entry(left_root).or_default().push(signal);
+        }
+    }
+    let mut blocked_counts_by_root: BTreeMap<String, u64> = BTreeMap::new();
+    for &(left, right) in &blocked_unions {
+        let left_root = set.find(left)?;
+        let right_root = set.find(right)?;
+        *blocked_counts_by_root.entry(left_root.clone()).or_insert(0) += 1;
+        if right_root != left_root {
+            *blocked_counts_by_root.entry(right_root).or_insert(0) += 1;
+        }
+    }
+
     let mut output = Vec::new();
-    for group in set.groups().filter(|group| group.len() > 1) {
-        let mut relevant: Vec<&EvidenceSignal> = signals
-            .iter()
-            .filter(|signal| {
-                group.contains(&signal.left_subject_id) && group.contains(&signal.right_subject_id)
-            })
-            .collect();
+    for (root, group) in set.into_groups().filter(|(_, group)| group.len() > 1) {
+        let mut relevant = signals_by_root.remove(&root).unwrap_or_default();
         relevant.sort_by(|left, right| left.id.cmp(&right.id));
         let confidence = if relevant.is_empty() {
             10_000
@@ -373,10 +391,7 @@ pub fn cluster_candidates(
             .collect::<BTreeSet<_>>()
             .into_iter()
             .collect();
-        let blocked_union_count = blocked_unions
-            .iter()
-            .filter(|(left, right)| group.contains(left) || group.contains(right))
-            .count() as u64;
+        let blocked_union_count = blocked_counts_by_root.get(&root).copied().unwrap_or(0);
         let subject_ids: Vec<String> = group.into_iter().collect();
         let signal_ids: Vec<String> = relevant.iter().map(|signal| signal.id.clone()).collect();
         let mut hasher = blake3::Hasher::new();
@@ -621,12 +636,13 @@ impl PersonaIndex {
         } else {
             0
         };
+        let query = request.filter.query.trim().to_lowercase();
         let mut people: Vec<&Person> = self
             .people
             .values()
-            .filter(|person| matches_filter(person, &request.filter))
+            .filter(|person| matches_filter(person, &request.filter, &query))
             .collect();
-        people.sort_by(|left, right| compare_people(left, right, request.sort));
+        sort_people(&mut people, request.sort);
         let total = people.len();
         let items = people
             .iter()
@@ -928,7 +944,7 @@ fn make_audit_event(
     }
 }
 
-fn matches_filter(person: &Person, filter: &PersonFilter) -> bool {
+fn matches_filter(person: &Person, filter: &PersonFilter, query: &str) -> bool {
     if filter.active_only && person.status != PersonStatus::Active {
         return false;
     }
@@ -938,29 +954,43 @@ fn matches_filter(person: &Person, filter: &PersonFilter) -> bool {
     if !filter.sensitivities.is_empty() && !filter.sensitivities.contains(&person.sensitivity) {
         return false;
     }
-    let query = filter.query.trim().to_lowercase();
     query.is_empty()
-        || person.canonical_label.to_lowercase().contains(&query)
+        || person.canonical_label.to_lowercase().contains(query)
         || person
             .aliases
             .iter()
-            .any(|alias| alias.to_lowercase().contains(&query))
+            .any(|alias| alias.to_lowercase().contains(query))
         || person
             .members
             .iter()
-            .any(|member| member.id.to_lowercase().contains(&query))
+            .any(|member| member.id.to_lowercase().contains(query))
 }
 
-fn compare_people(left: &Person, right: &Person, sort: PersonSort) -> Ordering {
+fn sort_people<'a>(people: &mut [&'a Person], sort: PersonSort) {
     match sort {
-        PersonSort::Label => left
-            .canonical_label
-            .to_lowercase()
-            .cmp(&right.canonical_label.to_lowercase()),
-        PersonSort::RecentlyChanged => right.revision.cmp(&left.revision),
-        PersonSort::EvidenceDescending => right.members.len().cmp(&left.members.len()),
+        PersonSort::Label => {
+            people.sort_by_cached_key(|person| {
+                (person.canonical_label.to_lowercase(), person.id.as_str())
+            });
+        }
+        PersonSort::RecentlyChanged => {
+            people.sort_by(|left, right| {
+                right
+                    .revision
+                    .cmp(&left.revision)
+                    .then_with(|| left.id.cmp(&right.id))
+            });
+        }
+        PersonSort::EvidenceDescending => {
+            people.sort_by(|left, right| {
+                right
+                    .members
+                    .len()
+                    .cmp(&left.members.len())
+                    .then_with(|| left.id.cmp(&right.id))
+            });
+        }
     }
-    .then_with(|| left.id.cmp(&right.id))
 }
 
 fn query_fingerprint(filter: &PersonFilter, sort: PersonSort) -> Result<String, PersonaError> {
@@ -1347,5 +1377,59 @@ mod tests {
                 actual: 1
             })
         );
+    }
+
+    #[test]
+    fn list_people_case_insensitive_filter_and_sort_modes() {
+        let mut index = PersonaIndex::new();
+        let mut alpha = person("p-2", &["acc-1", "acc-2"]);
+        alpha.canonical_label = "alpha".into();
+        alpha.revision = 5;
+        let mut beta = person("p-1", &["acc-3"]);
+        beta.canonical_label = "BETA".into();
+        beta.revision = 10;
+        let mut alpha_upper = person("p-0", &["acc-4", "acc-5", "acc-6"]);
+        alpha_upper.canonical_label = "Alpha".into();
+        alpha_upper.revision = 2;
+        index.upsert_people([alpha, beta, alpha_upper]).unwrap();
+
+        let by_label = index
+            .list_people(PersonPageRequest {
+                filter: PersonFilter {
+                    query: "  ALPHA ".into(),
+                    ..PersonFilter::default()
+                },
+                sort: PersonSort::Label,
+                cursor: None,
+                expected_watermark: 1,
+                limit: 10,
+            })
+            .unwrap();
+        let label_ids: Vec<&str> = by_label.items.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(label_ids, vec!["p-0", "p-2"]);
+
+        let by_recent = index
+            .list_people(PersonPageRequest {
+                filter: PersonFilter::default(),
+                sort: PersonSort::RecentlyChanged,
+                cursor: None,
+                expected_watermark: 1,
+                limit: 10,
+            })
+            .unwrap();
+        let recent_ids: Vec<&str> = by_recent.items.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(recent_ids, vec!["p-1", "p-2", "p-0"]);
+
+        let by_evidence = index
+            .list_people(PersonPageRequest {
+                filter: PersonFilter::default(),
+                sort: PersonSort::EvidenceDescending,
+                cursor: None,
+                expected_watermark: 1,
+                limit: 10,
+            })
+            .unwrap();
+        let evidence_ids: Vec<&str> = by_evidence.items.iter().map(|p| p.id.as_str()).collect();
+        assert_eq!(evidence_ids, vec!["p-0", "p-2", "p-1"]);
     }
 }

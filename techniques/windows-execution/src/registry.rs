@@ -122,33 +122,48 @@ pub fn parse_registry_hive(
             return Err(PluginError::RecordLimit(config.max_records));
         }
         stats.records_seen += 1;
-        let snapshot = snapshot_key(&key);
+        let path = clean_key_path(&key);
+        let lower_path = path.to_ascii_lowercase();
         match hive {
             "amcache.hve" => {
-                parse_amcache_key(input, &snapshot, config, &mut stats, sink)?;
+                if amcache_key_kind(&lower_path).is_some() {
+                    let snapshot = snapshot_key_with_path(&key, path, lower_path);
+                    parse_amcache_key(input, &snapshot, config, &mut stats, sink)?;
+                }
             }
             "software" => {
-                if run_key_kind(&snapshot.lower_path).is_some() {
+                if run_key_kind(&lower_path).is_some() {
+                    let snapshot = snapshot_key_with_path(&key, path, lower_path);
                     parse_run_key(input, hive, &snapshot, config, &mut stats, sink)?;
                 }
             }
             "ntuser.dat" => {
-                if run_key_kind(&snapshot.lower_path).is_some() {
-                    parse_run_key(input, hive, &snapshot, config, &mut stats, sink)?;
-                }
-                if classify_mru_key(&snapshot.lower_path).is_some() {
-                    parse_mru_key(input, hive, &snapshot, config, &mut stats, sink)?;
+                let is_run = run_key_kind(&lower_path).is_some();
+                let is_mru = classify_mru_key(&lower_path).is_some();
+                if is_run || is_mru {
+                    let snapshot = snapshot_key_with_path(&key, path, lower_path);
+                    if is_run {
+                        parse_run_key(input, hive, &snapshot, config, &mut stats, sink)?;
+                    }
+                    if is_mru {
+                        parse_mru_key(input, hive, &snapshot, config, &mut stats, sink)?;
+                    }
                 }
             }
             "system" => {
-                if is_select_key(&snapshot.lower_path) {
-                    selected_control_set = snapshot
-                        .value("current")
-                        .and_then(cell_u64)
-                        .map(|v| v as u32);
-                }
-                if is_relevant_system_key(&snapshot.lower_path) {
-                    system_keys.push(snapshot);
+                let is_select = is_select_key(&lower_path);
+                let is_relevant = is_relevant_system_key(&lower_path);
+                if is_select || is_relevant {
+                    let snapshot = snapshot_key_with_path(&key, path, lower_path);
+                    if is_select {
+                        selected_control_set = snapshot
+                            .value("current")
+                            .and_then(cell_u64)
+                            .map(|v| v as u32);
+                    }
+                    if is_relevant {
+                        system_keys.push(snapshot);
+                    }
                 }
             }
             _ => return Err(PluginError::UnsupportedInput(hive.into())),
@@ -177,8 +192,11 @@ pub fn parse_registry_hive(
     Ok(stats)
 }
 
-fn snapshot_key(key: &CellKeyNode) -> KeySnapshot {
-    let path = key.get_pretty_path().trim_start_matches('\\').to_owned();
+fn clean_key_path(key: &CellKeyNode) -> String {
+    key.get_pretty_path().trim_start_matches('\\').to_owned()
+}
+
+fn snapshot_key_with_path(key: &CellKeyNode, path: String, lower_path: String) -> KeySnapshot {
     let values = key
         .value_iter()
         .map(|value| {
@@ -194,11 +212,28 @@ fn snapshot_key(key: &CellKeyNode) -> KeySnapshot {
         })
         .collect();
     KeySnapshot {
-        lower_path: path.to_ascii_lowercase(),
+        lower_path,
         path,
         offset: key.file_offset_absolute as u64,
         last_write_raw: key.detail.last_key_written_date_and_time(),
         values,
+    }
+}
+
+fn amcache_key_kind(lower_path: &str) -> Option<&'static str> {
+    // Pretty paths may omit the hive root. Match one exact record shape only.
+    let path = lower_path.rsplit_once(r"\root\").map_or(
+        lower_path.strip_prefix(r"root\").unwrap_or(lower_path),
+        |(_, tail)| tail,
+    );
+    let mut parts = path.split('\\');
+    match (parts.next(), parts.next(), parts.next(), parts.next()) {
+        (_, None | Some(""), _, _) => None,
+        (Some("inventoryapplicationfile"), _, None, _) => Some("amcache_inventory_application_file"),
+        (Some("inventoryapplication"), _, None, _) => Some("amcache_inventory_application"),
+        (Some("programs"), _, None, _) => Some("amcache_program_legacy"),
+        (Some("file"), _, Some(id), None) if !id.is_empty() => Some("amcache_file_entry_legacy"),
+        _ => None,
     }
 }
 
@@ -209,21 +244,8 @@ fn parse_amcache_key(
     stats: &mut ParseStats,
     sink: &mut dyn ArtifactSink,
 ) -> Result<(), PluginError> {
-    // Pretty paths may omit the hive root. Match one exact record shape only.
-    let path = key.lower_path.rsplit_once(r"\root\").map_or(
-        key.lower_path
-            .strip_prefix(r"root\")
-            .unwrap_or(&key.lower_path),
-        |(_, tail)| tail,
-    );
-    let mut parts = path.split('\\');
-    let kind = match (parts.next(), parts.next(), parts.next(), parts.next()) {
-        (_, None | Some(""), _, _) => return Ok(()),
-        (Some("inventoryapplicationfile"), _, None, _) => "amcache_inventory_application_file",
-        (Some("inventoryapplication"), _, None, _) => "amcache_inventory_application",
-        (Some("programs"), _, None, _) => "amcache_program_legacy",
-        (Some("file"), _, Some(id), None) if !id.is_empty() => "amcache_file_entry_legacy",
-        _ => return Ok(()),
+    let Some(kind) = amcache_key_kind(&key.lower_path) else {
+        return Ok(());
     };
 
     let mut attributes = base_attributes("os.program_presence", kind, "context_only", false);

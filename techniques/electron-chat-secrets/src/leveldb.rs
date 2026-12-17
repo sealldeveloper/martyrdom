@@ -246,7 +246,7 @@ fn parse_log_file(
     collector: &mut Collector,
     result: &mut LevelDbResult,
 ) -> Result<(), PluginError> {
-    let mut reader = BufReader::new(File::open(path)?);
+    let mut reader = BufReader::with_capacity(64 * 1024, File::open(path)?);
     let mut block = vec![0_u8; LOG_BLOCK_BYTES];
     let mut file_offset = 0_u64;
     let mut fragmented = Vec::new();
@@ -686,10 +686,12 @@ fn read_table_block(
             ),
         );
     }
-    let contents = &encoded[..handle.size as usize];
     match compression {
-        0 => Ok(Some(contents.to_vec())),
-        1 => match snappy_decompress(contents, HARD_MAX_LEVELDB_BLOCK_BYTES) {
+        0 => {
+            encoded.truncate(handle.size as usize);
+            Ok(Some(encoded))
+        }
+        1 => match snappy_decompress(&encoded[..handle.size as usize], HARD_MAX_LEVELDB_BLOCK_BYTES) {
             Ok(value) => Ok(Some(value)),
             Err(message) => {
                 push_warning(

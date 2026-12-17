@@ -44,25 +44,112 @@ pub struct SameRunSafeStorageScope {
     pub macos_user: String,
 }
 
-#[derive(Clone)]
-struct SecretContext {
-    artifact_type: String,
-    record_kind: String,
-    declared: Vec<Vec<String>>,
+struct DeclaredSegment {
+    raw: String,
+    is_numeric: bool,
+    compacted: String,
 }
 
-impl SecretContext {
-    fn new(record: &ArtifactRecord) -> Self {
+struct SecretContext<'a> {
+    #[allow(dead_code)]
+    artifact_type: &'a str,
+    fail_closed: bool,
+    is_cookie: bool,
+    is_login_or_password_note: bool,
+    is_sensitive_autofill_or_payment: bool,
+    declared: Vec<Vec<DeclaredSegment>>,
+}
+
+impl<'a> SecretContext<'a> {
+    fn new(artifact_type: &'a str, details: &Value) -> Self {
+        let record_kind = details
+            .get("attributes")
+            .and_then(|attributes| attributes.get("record_kind"))
+            .and_then(Value::as_str)
+            .unwrap_or_default();
+        let compact_kind = if record_kind.is_empty() {
+            String::new()
+        } else {
+            compact_key(record_kind)
+        };
+        let fail_closed = fail_closed_credential_artifact(artifact_type);
+        let is_cookie = artifact_type == "web.cookie";
+        let is_login_or_password_note =
+            artifact_type == "web.login" || compact_kind.contains("passwordnote");
+        let is_sensitive_autofill_or_payment = (artifact_type == "web.autofill"
+            || artifact_type.contains("payment"))
+            && sensitive_compacted_record_kind(&compact_kind);
         Self {
-            artifact_type: record.artifact_type.clone(),
-            record_kind: record
-                .details
-                .get("attributes")
-                .and_then(|attributes| attributes.get("record_kind"))
-                .and_then(Value::as_str)
-                .unwrap_or_default()
-                .to_owned(),
-            declared: declared_secret_paths(&record.details),
+            artifact_type,
+            fail_closed,
+            is_cookie,
+            is_login_or_password_note,
+            is_sensitive_autofill_or_payment,
+            declared: declared_secret_paths(details),
+        }
+    }
+}
+
+struct PathCursor {
+    depth: usize,
+    is_attributes_root: bool,
+    keys: Vec<String>,
+    declared_segments: Vec<(String, bool)>,
+}
+
+impl PathCursor {
+    fn root(name: &str, track_declared: bool) -> Self {
+        let mut declared_segments = Vec::new();
+        if track_declared {
+            declared_segments.push((compact_key(name), false));
+        }
+        Self {
+            depth: 1,
+            is_attributes_root: name == "attributes",
+            keys: Vec::new(),
+            declared_segments,
+        }
+    }
+
+    fn push_key(&mut self, name: &str, track_declared: bool) -> bool {
+        self.depth += 1;
+        let is_numeric = name.bytes().all(|byte| byte.is_ascii_digit());
+        if is_numeric {
+            if track_declared {
+                self.declared_segments.push((name.to_owned(), true));
+            }
+            false
+        } else {
+            let compacted = compact_key(name);
+            if track_declared {
+                self.declared_segments.push((compacted.clone(), false));
+            }
+            self.keys.push(compacted);
+            true
+        }
+    }
+
+    fn pop_key(&mut self, pushed_key: bool, track_declared: bool) {
+        self.depth -= 1;
+        if pushed_key {
+            self.keys.pop();
+        }
+        if track_declared {
+            self.declared_segments.pop();
+        }
+    }
+
+    fn push_index(&mut self, index: usize, track_declared: bool) {
+        self.depth += 1;
+        if track_declared {
+            self.declared_segments.push((index.to_string(), true));
+        }
+    }
+
+    fn pop_index(&mut self, track_declared: bool) {
+        self.depth -= 1;
+        if track_declared {
+            self.declared_segments.pop();
         }
     }
 }
@@ -70,50 +157,58 @@ impl SecretContext {
 /// Apply the canonical recursive secret classifier to every generic artifact
 /// response. The same classifier gates exact reveals below.
 pub(crate) fn redact_artifact_for_generic_read(record: &mut ArtifactRecord) -> bool {
-    let context = SecretContext::new(record);
+    let context = SecretContext::new(&record.artifact_type, &record.details);
+    let track_declared = !context.declared.is_empty();
     let mut redacted_values = Vec::new();
     let mut redacted = false;
 
     if let Some(details) = record.details.as_object_mut() {
         for (name, value) in details.iter_mut() {
-            let mut path = if name == "attributes" {
-                vec!["attributes".to_owned()]
+            if name == "attributes" {
+                let mut cursor = PathCursor::root("attributes", track_declared);
+                redacted |= redact_tree(value, &context, &mut cursor, &mut redacted_values);
             } else {
-                vec!["details".to_owned(), name.clone()]
-            };
-            redacted |= redact_tree(value, &context, &mut path, &mut redacted_values);
+                let mut cursor = PathCursor::root("details", track_declared);
+                let pushed = cursor.push_key(name, track_declared);
+                redacted |= redact_tree(value, &context, &mut cursor, &mut redacted_values);
+                cursor.pop_key(pushed, track_declared);
+            }
         }
     }
-    let mut provenance_path = vec!["provenance".to_owned()];
+    let mut provenance_cursor = PathCursor::root("provenance", track_declared);
     redacted |= redact_tree(
         &mut record.provenance,
         &context,
-        &mut provenance_path,
+        &mut provenance_cursor,
         &mut redacted_values,
     );
-    if sensitive_path(&context, &["title".into()]) {
-        redacted_values.push(record.title.clone());
-        record.title = REDACTED_VALUE.into();
-        redacted = true;
-    }
-    if sensitive_path(&context, &["value".into()]) {
-        redacted_values.push(record.value.clone());
-        record.value = REDACTED_VALUE.into();
-        redacted = true;
+    if track_declared {
+        if sensitive_declared_single(&context, "title") {
+            redacted_values.push(record.title.clone());
+            record.title = REDACTED_VALUE.into();
+            redacted = true;
+        }
+        if sensitive_declared_single(&context, "value") {
+            redacted_values.push(record.value.clone());
+            record.value = REDACTED_VALUE.into();
+            redacted = true;
+        }
     }
 
     // A producer must never duplicate a recovered value into a summary or
     // provenance label. Remove exact/embedded copies even when their key has a
     // harmless name; exact reveal remains confined to the classified field.
-    redact_matching_strings(&mut record.details, &redacted_values, &mut redacted);
-    redact_matching_strings(&mut record.provenance, &redacted_values, &mut redacted);
-    if contains_secret(&record.title, &redacted_values) {
-        record.title = REDACTED_VALUE.into();
-        redacted = true;
-    }
-    if contains_secret(&record.value, &redacted_values) {
-        record.value = REDACTED_VALUE.into();
-        redacted = true;
+    if !redacted_values.is_empty() {
+        redact_matching_strings(&mut record.details, &redacted_values, &mut redacted);
+        redact_matching_strings(&mut record.provenance, &redacted_values, &mut redacted);
+        if contains_secret(&record.title, &redacted_values) {
+            record.title = REDACTED_VALUE.into();
+            redacted = true;
+        }
+        if contains_secret(&record.value, &redacted_values) {
+            record.value = REDACTED_VALUE.into();
+            redacted = true;
+        }
     }
     if redacted
         && let Some(attributes) = record
@@ -134,7 +229,7 @@ pub(crate) fn reveal_artifact_secret(
     requested_path: &str,
 ) -> AppResult<ArtifactSecretReveal> {
     let path = parse_requested_path(requested_path)?;
-    let context = SecretContext::new(record);
+    let context = SecretContext::new(&record.artifact_type, &record.details);
     let value = resolve_path(record, &path)
         .filter(|value| !value.is_null())
         .ok_or_else(|| AppError::NotFound("artifact secret field".into()))?;
@@ -296,11 +391,11 @@ pub(crate) fn canonical_macos_user(path: &str) -> Option<&str> {
 
 fn redact_tree(
     value: &mut Value,
-    context: &SecretContext,
-    path: &mut Vec<String>,
+    context: &SecretContext<'_>,
+    cursor: &mut PathCursor,
     redacted_values: &mut Vec<String>,
 ) -> bool {
-    if path.len() > 1 && sensitive_path(context, path) {
+    if cursor.depth > 1 && sensitive_cursor(context, cursor) {
         if value.is_null() {
             return false;
         }
@@ -308,25 +403,26 @@ fn redact_tree(
         *value = Value::String(REDACTED_VALUE.into());
         return true;
     }
+    let track_declared = !context.declared.is_empty();
     match value {
         Value::Object(object) => {
             let mut redacted = false;
             for (name, child) in object.iter_mut() {
-                if path.as_slice() == ["attributes"] && name == "secret_fields" {
+                if cursor.is_attributes_root && cursor.depth == 1 && name == "secret_fields" {
                     continue;
                 }
-                path.push(name.clone());
-                redacted |= redact_tree(child, context, path, redacted_values);
-                path.pop();
+                let pushed = cursor.push_key(name, track_declared);
+                redacted |= redact_tree(child, context, cursor, redacted_values);
+                cursor.pop_key(pushed, track_declared);
             }
             redacted
         }
         Value::Array(array) => {
             let mut redacted = false;
             for (index, child) in array.iter_mut().enumerate() {
-                path.push(index.to_string());
-                redacted |= redact_tree(child, context, path, redacted_values);
-                path.pop();
+                cursor.push_index(index, track_declared);
+                redacted |= redact_tree(child, context, cursor, redacted_values);
+                cursor.pop_index(track_declared);
             }
             redacted
         }
@@ -334,14 +430,34 @@ fn redact_tree(
     }
 }
 
-fn sensitive_path(context: &SecretContext, path: &[String]) -> bool {
+fn sensitive_declared_single(context: &SecretContext<'_>, segment: &str) -> bool {
+    context.declared.iter().any(|declared| {
+        declared.is_empty()
+            || (declared.len() == 1 && !declared[0].is_numeric && declared[0].compacted == segment)
+    })
+}
+
+fn sensitive_cursor(context: &SecretContext<'_>, cursor: &PathCursor) -> bool {
+    if !context.declared.is_empty()
+        && context
+            .declared
+            .iter()
+            .any(|declared| normalized_prefix_cursor(declared, &cursor.declared_segments))
+    {
+        return true;
+    }
+    sensitive_keys(context, &cursor.keys)
+}
+
+fn sensitive_path(context: &SecretContext<'_>, path: &[String]) -> bool {
     if path.is_empty() {
         return false;
     }
-    if context
-        .declared
-        .iter()
-        .any(|declared| normalized_prefix(declared, path))
+    if !context.declared.is_empty()
+        && context
+            .declared
+            .iter()
+            .any(|declared| normalized_prefix_slice(declared, path))
     {
         return true;
     }
@@ -354,6 +470,10 @@ fn sensitive_path(context: &SecretContext, path: &[String]) -> bool {
         .filter(|part| !part.bytes().all(|byte| byte.is_ascii_digit()))
         .map(|part| compact_key(part))
         .collect::<Vec<_>>();
+    sensitive_keys(context, &keys)
+}
+
+fn sensitive_keys(context: &SecretContext<'_>, keys: &[String]) -> bool {
     if keys.iter().any(|key| known_secret_key(key)) {
         return true;
     }
@@ -362,14 +482,8 @@ fn sensitive_path(context: &SecretContext, path: &[String]) -> bool {
     };
     // Strict credential artifacts use an explicit safe-metadata allowlist.
     // Declared fields and known secret aliases above always override it.
-    if fail_closed_credential_artifact(&context.artifact_type) {
-        let metadata_key = path
-            .iter()
-            .skip(1)
-            .find(|part| !part.bytes().all(|byte| byte.is_ascii_digit()))
-            .map(|key| compact_key(key))
-            .unwrap_or_default();
-        return !credential_metadata_key(&metadata_key);
+    if context.fail_closed {
+        return !credential_metadata_key(keys[0].as_str());
     }
     if secret_metadata_key(key) {
         return false;
@@ -388,17 +502,13 @@ fn sensitive_path(context: &SecretContext, path: &[String]) -> bool {
     {
         return true;
     }
-    if context.artifact_type == "web.cookie" && key == "value" {
+    if context.is_cookie && key == "value" {
         return true;
     }
-    if (context.artifact_type == "web.login"
-        || compact_key(&context.record_kind).contains("passwordnote"))
-        && matches!(key, "value" | "note")
-    {
+    if context.is_login_or_password_note && matches!(key, "value" | "note") {
         return true;
     }
-    if (context.artifact_type == "web.autofill" || context.artifact_type.contains("payment"))
-        && sensitive_record_kind(&context.record_kind)
+    if context.is_sensitive_autofill_or_payment
         && matches!(key, "value" | "decryptedvalue" | "secret" | "data")
     {
         return true;
@@ -478,8 +588,10 @@ fn fail_closed_credential_artifact(artifact_type: &str) -> bool {
     ) || artifact_type.starts_with("app.") && artifact_type.ends_with(".credential")
 }
 
-fn sensitive_record_kind(record_kind: &str) -> bool {
-    let kind = compact_key(record_kind);
+fn sensitive_compacted_record_kind(kind: &str) -> bool {
+    if kind.is_empty() {
+        return false;
+    }
     [
         "card",
         "payment",
@@ -609,7 +721,7 @@ fn secret_metadata_key(key: &str) -> bool {
         || key.ends_with("sha256")
 }
 
-fn declared_secret_paths(details: &Value) -> Vec<Vec<String>> {
+fn declared_secret_paths(details: &Value) -> Vec<Vec<DeclaredSegment>> {
     details
         .get("attributes")
         .and_then(|attributes| attributes.get("secret_fields"))
@@ -618,6 +730,24 @@ fn declared_secret_paths(details: &Value) -> Vec<Vec<String>> {
         .flatten()
         .filter_map(Value::as_str)
         .filter_map(parse_declared_path)
+        .map(|segments| {
+            segments
+                .into_iter()
+                .map(|raw| {
+                    let is_numeric = raw.bytes().all(|byte| byte.is_ascii_digit());
+                    let compacted = if is_numeric {
+                        String::new()
+                    } else {
+                        compact_key(&raw)
+                    };
+                    DeclaredSegment {
+                        raw,
+                        is_numeric,
+                        compacted,
+                    }
+                })
+                .collect()
+        })
         .collect()
 }
 
@@ -763,23 +893,27 @@ fn duplicates_classified_secret(record: &ArtifactRecord, candidate: &Value) -> b
     let Value::String(candidate) = candidate else {
         return false;
     };
-    let context = SecretContext::new(record);
+    let context = SecretContext::new(&record.artifact_type, &record.details);
+    let track_declared = !context.declared.is_empty();
     let mut secrets = Vec::new();
     if let Some(details) = record.details.as_object() {
         for (name, value) in details {
-            let mut path = if name == "attributes" {
-                vec!["attributes".to_owned()]
+            if name == "attributes" {
+                let mut cursor = PathCursor::root("attributes", track_declared);
+                collect_classified_strings(value, &context, &mut cursor, &mut secrets);
             } else {
-                vec!["details".to_owned(), name.clone()]
-            };
-            collect_classified_strings(value, &context, &mut path, &mut secrets);
+                let mut cursor = PathCursor::root("details", track_declared);
+                let pushed = cursor.push_key(name, track_declared);
+                collect_classified_strings(value, &context, &mut cursor, &mut secrets);
+                cursor.pop_key(pushed, track_declared);
+            }
         }
     }
-    let mut provenance_path = vec!["provenance".to_owned()];
+    let mut provenance_cursor = PathCursor::root("provenance", track_declared);
     collect_classified_strings(
         &record.provenance,
         &context,
-        &mut provenance_path,
+        &mut provenance_cursor,
         &mut secrets,
     );
     contains_secret(candidate, &secrets)
@@ -787,55 +921,88 @@ fn duplicates_classified_secret(record: &ArtifactRecord, candidate: &Value) -> b
 
 fn collect_classified_strings(
     value: &Value,
-    context: &SecretContext,
-    path: &mut Vec<String>,
+    context: &SecretContext<'_>,
+    cursor: &mut PathCursor,
     output: &mut Vec<String>,
 ) {
-    if path.len() > 1 && sensitive_path(context, path) {
+    if cursor.depth > 1 && sensitive_cursor(context, cursor) {
         collect_scalar_strings(value, output);
         return;
     }
+    let track_declared = !context.declared.is_empty();
     match value {
         Value::Object(object) => {
             for (name, child) in object {
-                if path.as_slice() == ["attributes"] && name == "secret_fields" {
+                if cursor.is_attributes_root && cursor.depth == 1 && name == "secret_fields" {
                     continue;
                 }
-                path.push(name.clone());
-                collect_classified_strings(child, context, path, output);
-                path.pop();
+                let pushed = cursor.push_key(name, track_declared);
+                collect_classified_strings(child, context, cursor, output);
+                cursor.pop_key(pushed, track_declared);
             }
         }
         Value::Array(array) => {
             for (index, child) in array.iter().enumerate() {
-                path.push(index.to_string());
-                collect_classified_strings(child, context, path, output);
-                path.pop();
+                cursor.push_index(index, track_declared);
+                collect_classified_strings(child, context, cursor, output);
+                cursor.pop_index(track_declared);
             }
         }
         _ => {}
     }
 }
 
-fn normalized_prefix(prefix: &[String], path: &[String]) -> bool {
+fn normalized_prefix_cursor(
+    prefix: &[DeclaredSegment],
+    segments: &[(String, bool)],
+) -> bool {
+    prefix.len() <= segments.len()
+        && prefix
+            .iter()
+            .zip(segments)
+            .all(|(left, (right, right_is_numeric))| {
+                if left.is_numeric && *right_is_numeric {
+                    left.raw == *right
+                } else if left.is_numeric || *right_is_numeric {
+                    false
+                } else {
+                    left.compacted == *right
+                }
+            })
+}
+
+fn normalized_prefix_slice(prefix: &[DeclaredSegment], path: &[String]) -> bool {
     prefix.len() <= path.len()
         && prefix.iter().zip(path).all(|(left, right)| {
-            if left.bytes().all(|byte| byte.is_ascii_digit())
-                || right.bytes().all(|byte| byte.is_ascii_digit())
-            {
-                left == right
+            let right_is_numeric = right.bytes().all(|byte| byte.is_ascii_digit());
+            if left.is_numeric && right_is_numeric {
+                left.raw == *right
+            } else if left.is_numeric || right_is_numeric {
+                false
             } else {
-                compact_key(left) == compact_key(right)
+                left.compacted == compact_key(right)
             }
         })
 }
 
 fn compact_key(value: &str) -> String {
-    value
-        .chars()
-        .filter(|character| character.is_ascii_alphanumeric())
-        .flat_map(char::to_lowercase)
-        .collect()
+    let mut output = String::with_capacity(value.len());
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() {
+            output.push(byte.to_ascii_lowercase() as char);
+        }
+    }
+    output
+}
+
+fn eq_compact_key(value: &str, target_lower_alnum: &str) -> bool {
+    let mut target = target_lower_alnum.bytes();
+    for byte in value.bytes() {
+        if byte.is_ascii_alphanumeric() && target.next() != Some(byte.to_ascii_lowercase()) {
+            return false;
+        }
+    }
+    target.next().is_none()
 }
 
 fn collect_scalar_strings(value: &Value, output: &mut Vec<String>) {
@@ -876,7 +1043,7 @@ fn redact_matching_strings(value: &mut Value, secrets: &[String], redacted: &mut
         }
         Value::Object(values) => {
             for (name, value) in values.iter_mut() {
-                if compact_key(name) == "secretfields" {
+                if eq_compact_key(name, "secretfields") {
                     continue;
                 }
                 redact_matching_strings(value, secrets, redacted);

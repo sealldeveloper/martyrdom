@@ -87,10 +87,10 @@ pub fn parse_automatic(
             vec!["AutomaticDestinations compound file has no DestList stream".into()],
         ),
     };
-    let by_id = entries
+    let by_id: HashMap<u64, &DestEntry> = entries
         .iter()
-        .map(|entry| (format!("{:x}", entry.entry_id), entry.clone()))
-        .collect::<HashMap<_, _>>();
+        .map(|entry| (entry.entry_id, entry))
+        .collect();
     let mut records = Vec::new();
     for (stream_name, bytes) in link_streams {
         let mut parsed = match parse_lnk(&bytes, 0, max_string_bytes) {
@@ -100,19 +100,16 @@ pub fn parse_automatic(
                 continue;
             }
         };
-        let entry = parse_hex_stream_id(&stream_name)
-            .and_then(|id| by_id.get(&format!("{id:x}")))
-            .map(Clone::clone);
+        let entry = parse_hex_stream_id(&stream_name).and_then(|id| by_id.get(&id).copied());
         enrich_jump_attributes(
             &mut parsed,
             app_id,
             "automatic",
             &stream_name,
             version,
-            entry.as_ref(),
+            entry,
         );
         let timestamp = entry
-            .as_ref()
             .and_then(|value| filetime_to_rfc3339(value.last_modified_raw))
             .or(parsed.timestamp);
         let mut record_warnings = parsed.warnings;
@@ -233,7 +230,15 @@ pub fn parse_custom(
 }
 
 fn find_next_lnk(data: &[u8]) -> Option<usize> {
-    (0..data.len().saturating_sub(20)).find(|offset| is_lnk(data, *offset))
+    let limit = data.len().saturating_sub(20);
+    let mut offset = 0;
+    while offset < limit {
+        if data[offset] == 0x4c && is_lnk(data, offset) {
+            return Some(offset);
+        }
+        offset += 1;
+    }
+    None
 }
 
 fn enrich_jump_attributes(

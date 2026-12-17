@@ -5,7 +5,7 @@ use super::{
     geo_catalog_matches, geo_source_catalog,
 };
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::HashMap;
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Mode {
     Downloads,
@@ -90,25 +90,35 @@ fn url(a: &Value) -> Option<&str> {
     .or_else(|| a["url_chain"].get(0)?.as_str())
 }
 #[derive(Default)]
-struct Matches(BTreeMap<(String, String), Vec<String>>);
+struct Matches(HashMap<String, HashMap<String, Vec<String>>>);
 impl Matches {
-    fn add(&mut self, source: &str, key: String, label: String) {
-        let rows = self.0.entry((source.into(), key)).or_default();
-        if rows.len() < 8 {
-            rows.push(label)
+    fn add_with(&mut self, source: &str, key: String, label: impl FnOnce() -> String) {
+        if let Some(by_key) = self.0.get_mut(source) {
+            let rows = by_key.entry(key).or_default();
+            if rows.len() < 8 {
+                rows.push(label());
+            }
+            return;
         }
+        let mut by_key = HashMap::new();
+        by_key.insert(key, vec![label()]);
+        self.0.insert(source.to_owned(), by_key);
+    }
+
+    fn get(&self, source: &str, key: &str) -> Option<&[String]> {
+        self.0.get(source)?.get(key).map(Vec::as_slice)
     }
 }
-type Groups = BTreeMap<String, BTreeMap<String, Vec<String>>>;
+type Groups = HashMap<String, HashMap<String, Vec<String>>>;
 fn identity(groups: &mut Groups, key: String, source: &str, record: String) {
-    let rows = groups
-        .entry(key)
-        .or_default()
-        .entry(source.into())
-        .or_default();
-    if rows.len() < 8 {
-        rows.push(record)
+    let by_source = groups.entry(key).or_default();
+    if let Some(rows) = by_source.get_mut(source) {
+        if rows.len() < 8 {
+            rows.push(record);
+        }
+        return;
     }
+    by_source.insert(source.to_owned(), vec![record]);
 }
 fn device_keys(kind: &str, parser: &str, a: &Value) -> Vec<String> {
     let mut keys = vec![];
@@ -158,11 +168,9 @@ pub fn run(core: &NativeCore, r: &Request) -> Result<Report> {
         for f in page.items {
             report.scanned += 1;
             if r.mode == Mode::Downloads {
-                matches.add(
-                    &f.data_source_id,
-                    path_key(&f.path),
-                    format!("Path candidate · file {} · {}", f.id, clip(&f.path)),
-                )
+                matches.add_with(&f.data_source_id, path_key(&f.path), || {
+                    format!("Path candidate · file {} · {}", f.id, clip(&f.path))
+                })
             } else if let Some(hash) = f.hash.filter(|s| {
                 s.len() == 64
                     && s.bytes().all(|b| b.is_ascii_hexdigit())
@@ -211,31 +219,39 @@ pub fn run(core: &NativeCore, r: &Request) -> Result<Report> {
                 let a = row.details.get("attributes").unwrap_or(&row.details);
                 let src = &row.data_source_id;
                 let stamp = row.timestamp.as_deref().unwrap_or("Time unavailable");
-                let evidence = format!(
-                    "{} · {} · artifact {} · {}",
-                    stamp, row.parser_id, row.id, src
-                );
+                let make_evidence = || {
+                    format!(
+                        "{} · {} · artifact {} · {}",
+                        stamp, row.parser_id, row.id, src
+                    )
+                };
                 match kind {
                     None => {
-                        for key in device_keys(&row.artifact_type, &row.parser_id, a) {
-                            identity(&mut groups, key, src, evidence.clone())
+                        let keys = device_keys(&row.artifact_type, &row.parser_id, a);
+                        if !keys.is_empty() {
+                            let evidence = make_evidence();
+                            let mut iter = keys.into_iter();
+                            if let Some(first_key) = iter.next() {
+                                for key in iter {
+                                    identity(&mut groups, key, src, evidence.clone());
+                                }
+                                identity(&mut groups, first_key, src, evidence);
+                            }
                         }
                     }
                     Some("os.download_origin") => {
                         if let Some(path) = a["parentEvidence"]["path"].as_str() {
-                            matches.add(
-                                src,
-                                path_key(path),
-                                format!("Origin path candidate · {evidence}"),
-                            )
+                            matches.add_with(src, path_key(path), || {
+                                format!("Origin path candidate · {}", make_evidence())
+                            })
                         }
                     }
                     Some("fs.usn_record") => {
                         if let Some(name) = a["filename"].as_str() {
-                            matches.add(
+                            matches.add_with(
                                 src,
                                 format!("name:{}", name.to_ascii_lowercase()),
-                                format!("USN filename only · {evidence}"),
+                                || format!("USN filename only · {}", make_evidence()),
                             )
                         }
                     }
@@ -247,7 +263,7 @@ pub fn run(core: &NativeCore, r: &Request) -> Result<Report> {
                             row.parser_id,
                             clip(dest.or(link).unwrap_or(&row.title))
                         );
-                        let mut details = vec![evidence];
+                        let mut details = vec![make_evidence()];
                         if let Some(link) = link {
                             details.push(format!("URL: {}", clip(link)))
                         }
@@ -280,7 +296,7 @@ pub fn run(core: &NativeCore, r: &Request) -> Result<Report> {
                                 .unwrap_or_default()
                                 .to_ascii_lowercase();
                             for k in [key, format!("name:{name}")] {
-                                if let Some(rows) = matches.0.get(&(src.clone(), k)) {
+                                if let Some(rows) = matches.get(src, &k) {
                                     details.extend(rows.iter().cloned())
                                 }
                             }
@@ -296,12 +312,16 @@ pub fn run(core: &NativeCore, r: &Request) -> Result<Report> {
         }
         report.partial |= cursor.is_some()
     }
-    for (label, by_source) in groups {
-        if by_source.len() < 2 {
-            continue;
-        }
+    let mut sorted_groups: Vec<_> = groups
+        .into_iter()
+        .filter(|(_, by_source)| by_source.len() >= 2)
+        .collect();
+    sorted_groups.sort_unstable_by(|a, b| a.0.cmp(&b.0));
+    for (label, by_source) in sorted_groups {
+        let mut sorted_sources: Vec<_> = by_source.into_iter().collect();
+        sorted_sources.sort_unstable_by(|a, b| a.0.cmp(&b.0));
         let mut details = vec![];
-        for (src, rows) in by_source {
+        for (src, rows) in sorted_sources {
             details.push(format!("Source: {src}"));
             details.extend(rows)
         }

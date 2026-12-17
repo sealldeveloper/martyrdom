@@ -1,5 +1,8 @@
 use eframe::egui;
 use egui::text::LayoutJob;
+use std::collections::HashSet;
+use std::collections::hash_map::DefaultHasher;
+use std::hash::{Hash, Hasher};
 use std::sync::{Arc, Mutex, OnceLock};
 use syntect::{easy::HighlightLines, highlighting::ThemeSet, parsing::SyntaxSet};
 
@@ -61,10 +64,17 @@ fn language(name: &str, mime: &str, text: &str) -> &'static str {
     detect(settings(), name, mime, text)
 }
 
+fn hash_text(text: &str) -> u64 {
+    let mut hasher = DefaultHasher::new();
+    text.hash(&mut hasher);
+    hasher.finish()
+}
+
 struct Request {
     name: String,
     mime: String,
     text: String,
+    text_hash: u64,
     font: egui::FontId,
     dark: bool,
 }
@@ -72,6 +82,27 @@ struct Request {
 struct Highlight {
     language: &'static str,
     job: Option<LayoutJob>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct SourceGalleyKey {
+    text_len: usize,
+    text_hash: u64,
+    highlight_ptr: usize,
+    wrap_width_bits: u32,
+    pixels_per_point_bits: u32,
+    dark_mode: bool,
+    font_size_bits: u32,
+    text_color: egui::Color32,
+}
+
+#[derive(Clone)]
+struct CachedSourceGalley {
+    key: SourceGalleyKey,
+    // Retain the highlighted Arc while cached so pointer reuse cannot alias a stale key.
+    _highlight: Option<Arc<Highlight>>,
+    galley: Arc<egui::Galley>,
+    newlines: usize,
 }
 
 fn colorize(req: &Request, lang: &str, cancelled: impl Fn() -> bool) -> Option<LayoutJob> {
@@ -160,7 +191,13 @@ fn run(queue: Arc<Mutex<Queue>>, ctx: egui::Context) {
     }
 }
 
-fn highlight(ui: &egui::Ui, name: &str, mime: &str, text: &str) -> Option<Arc<Highlight>> {
+fn highlight(
+    ui: &egui::Ui,
+    name: &str,
+    mime: &str,
+    text: &str,
+    text_hash: u64,
+) -> Option<Arc<Highlight>> {
     let id = egui::Id::new("document.highlight");
     let queue = ui
         .ctx()
@@ -173,7 +210,13 @@ fn highlight(ui: &egui::Ui, name: &str, mime: &str, text: &str) -> Option<Arc<Hi
         return None;
     }
     if q.latest.as_ref().is_some_and(|r| {
-        r.name == name && r.mime == mime && r.dark == dark && r.font == font && r.text == text
+        r.name == name
+            && r.mime == mime
+            && r.dark == dark
+            && r.font == font
+            && r.text.len() == text.len()
+            && r.text_hash == text_hash
+            && r.text == text
     }) {
         return q.ready.clone();
     }
@@ -181,6 +224,7 @@ fn highlight(ui: &egui::Ui, name: &str, mime: &str, text: &str) -> Option<Arc<Hi
         name: name.into(),
         mime: mime.into(),
         text: text.into(),
+        text_hash,
         font,
         dark,
     })));
@@ -198,7 +242,8 @@ pub fn source(ui: &mut egui::Ui, name: &str, mime: &str, text: &str) {
 }
 
 pub fn source_at(ui: &mut egui::Ui, name: &str, mime: &str, text: &str, first_line: usize) {
-    let result = highlight(ui, name, mime, text);
+    let text_hash = hash_text(text);
+    let result = highlight(ui, name, mime, text, text_hash);
     let line_id = egui::Id::new("document.line_numbers");
     let mut numbers = ui
         .ctx()
@@ -217,22 +262,30 @@ pub fn source_at(ui: &mut egui::Ui, name: &str, mime: &str, text: &str, first_li
     });
     // Never shorten the source to fit the highlighting budget.
     let font = egui::TextStyle::Monospace.resolve(ui.style());
-    let mut job = result
-        .as_ref()
-        .and_then(|r| r.job.clone())
-        .unwrap_or_else(|| {
-            LayoutJob::simple(
-                text.into(),
-                font.clone(),
-                ui.visuals().text_color(),
-                f32::INFINITY,
-            )
-        });
+    let galley_id = egui::Id::unique("document.source_galley");
+    let cached = ui
+        .ctx()
+        .data(|d| d.get_temp::<CachedSourceGalley>(galley_id));
+    let cached_matches_text = cached.as_ref().is_some_and(|c| {
+        c.key.text_len == text.len()
+            && c.key.text_hash == text_hash
+            && c.galley.text() == text
+    });
+    let newlines = if cached_matches_text {
+        cached.as_ref().unwrap().newlines
+    } else {
+        text.as_bytes().iter().filter(|&&b| b == b'\n').count()
+    };
     let first_line = first_line.max(1);
     let color = ui.visuals().weak_text_color();
+    let text_color = ui.visuals().text_color();
+    let dark_mode = ui.visuals().dark_mode;
+    let pixels_per_point_bits = ui.ctx().pixels_per_point().to_bits();
+    let font_size_bits = font.size.to_bits();
+    let highlight_ptr = result.as_ref().map_or(0, |r| Arc::as_ptr(r) as usize);
     ui.horizontal_top(|ui| {
         let gutter = numbers.then(|| {
-            let last = first_line.saturating_add(text.matches('\n').count());
+            let last = first_line.saturating_add(newlines);
             let width = ui
                 .painter()
                 .layout_no_wrap(last.to_string(), font.clone(), color)
@@ -241,8 +294,43 @@ pub fn source_at(ui: &mut egui::Ui, name: &str, mime: &str, text: &str, first_li
             ui.allocate_space(egui::vec2(width, 0.0)).1.right()
         });
         let width = ui.available_width().max(1.0);
-        job.wrap.max_width = if wrap { width } else { f32::INFINITY };
-        let galley = ui.painter().layout_job(job);
+        let wrap_width = if wrap { width } else { f32::INFINITY };
+        let key = SourceGalleyKey {
+            text_len: text.len(),
+            text_hash,
+            highlight_ptr,
+            wrap_width_bits: wrap_width.to_bits(),
+            pixels_per_point_bits,
+            dark_mode,
+            font_size_bits,
+            text_color,
+        };
+        let galley = if cached_matches_text
+            && cached.as_ref().is_some_and(|c| c.key == key)
+        {
+            Arc::clone(&cached.as_ref().unwrap().galley)
+        } else {
+            let mut job = result
+                .as_ref()
+                .and_then(|r| r.job.clone())
+                .unwrap_or_else(|| {
+                    LayoutJob::simple(text.into(), font.clone(), text_color, f32::INFINITY)
+                });
+            job.wrap.max_width = wrap_width;
+            let galley = ui.painter().layout_job(job);
+            ui.ctx().data_mut(|d| {
+                d.insert_temp(
+                    galley_id,
+                    CachedSourceGalley {
+                        key,
+                        _highlight: result.clone(),
+                        galley: Arc::clone(&galley),
+                        newlines,
+                    },
+                );
+            });
+            galley
+        };
         let label = egui::Label::new(galley.clone()).selectable(true);
         let response = if wrap {
             ui.add(label)
@@ -312,21 +400,191 @@ pub fn format(name: &str, mime: &str) -> Option<Format> {
     })
 }
 
+#[derive(Clone, Copy)]
+struct FlatTreeRow {
+    parent_row: u32,
+    child_idx: u32,
+    node_id: u64,
+    depth: u16,
+    is_branch: bool,
+    open: bool,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+struct TreeSignature {
+    root_label_hash: u64,
+    root_label_len: usize,
+    root_children_len: usize,
+    first_child_hash: u64,
+    last_child_hash: u64,
+}
+
+impl TreeSignature {
+    fn of(root: &Node) -> Self {
+        let child_sig = |n: Option<&Node>| match n {
+            Some(c) => {
+                let mut h = DefaultHasher::new();
+                c.0.hash(&mut h);
+                c.1.len().hash(&mut h);
+                h.finish()
+            }
+            None => 0,
+        };
+        Self {
+            root_label_hash: hash_text(&root.0),
+            root_label_len: root.0.len(),
+            root_children_len: root.1.len(),
+            first_child_hash: child_sig(root.1.first()),
+            last_child_hash: child_sig(root.1.last()),
+        }
+    }
+}
+
+#[derive(Default)]
+struct TreeViewState {
+    sig: Option<TreeSignature>,
+    /// Node IDs whose open state differs from the default (`depth == 0`).
+    toggled: HashSet<u64>,
+    visible: Arc<Vec<FlatTreeRow>>,
+}
+
+fn mix_node_id(parent_id: u64, child_idx: usize) -> u64 {
+    let mut x =
+        parent_id.wrapping_mul(0x9E37_79B9_7F4A_7C15) ^ (child_idx as u64).wrapping_add(1);
+    x ^= x >> 30;
+    x = x.wrapping_mul(0xBF58_476D_1CE4_E5B9);
+    x ^= x >> 27;
+    x = x.wrapping_mul(0x94D0_49BB_1331_11EB);
+    x ^ (x >> 31)
+}
+
+fn flatten_visible(root: &Node, toggled: &HashSet<u64>) -> Vec<FlatTreeRow> {
+    let mut rows = Vec::new();
+    let mut stack: Vec<(&Node, u32, u32, u64, u16)> = Vec::with_capacity(64);
+    stack.push((root, u32::MAX, 0, 0, 0));
+    while let Some((node, parent_row, child_idx, node_id, depth)) = stack.pop() {
+        let is_branch = !node.1.is_empty();
+        let open = is_branch && ((depth == 0) ^ toggled.contains(&node_id));
+        let row_idx = rows.len() as u32;
+        rows.push(FlatTreeRow {
+            parent_row,
+            child_idx,
+            node_id,
+            depth,
+            is_branch,
+            open,
+        });
+        if open {
+            let child_depth = depth.saturating_add(1);
+            for (i, child) in node.1.iter().enumerate().rev() {
+                let cid = mix_node_id(node_id, i);
+                stack.push((child, row_idx, i as u32, cid, child_depth));
+            }
+        }
+    }
+    rows
+}
+
+fn resolve_node<'a>(
+    root: &'a Node,
+    rows: &[FlatTreeRow],
+    row_idx: usize,
+    path: &mut Vec<usize>,
+) -> Option<&'a Node> {
+    path.clear();
+    let mut cur = row_idx;
+    while let Some(row) = rows.get(cur) {
+        if row.parent_row == u32::MAX {
+            break;
+        }
+        path.push(row.child_idx as usize);
+        cur = row.parent_row as usize;
+    }
+    let mut node = root;
+    for &idx in path.iter().rev() {
+        node = node.1.get(idx)?;
+    }
+    Some(node)
+}
+
 #[derive(Debug)]
 pub struct Node(String, Vec<Node>);
 impl Node {
-    fn show(&self, ui: &mut egui::Ui, depth: usize) {
-        if self.1.is_empty() {
-            ui.add(egui::Label::new(&self.0).selectable(true).wrap());
-            return;
-        }
-        egui::CollapsingHeader::new(egui::RichText::new(&self.0).strong())
-            .default_open(depth == 0)
-            .show(ui, |ui| {
-                for (i, n) in self.1.iter().enumerate() {
-                    ui.push_id(i, |ui| n.show(ui, depth + 1));
+    fn show(&self, ui: &mut egui::Ui) {
+        let cache_id = ui.make_persistent_id("document.tree.state");
+        let cache = ui
+            .ctx()
+            .data_mut(|d| d.get_temp_mut_or_default::<Arc<Mutex<TreeViewState>>>(cache_id).clone());
+        let sig = TreeSignature::of(self);
+        let visible = {
+            let mut state = cache.lock().unwrap();
+            if state.sig != Some(sig) || state.visible.is_empty() {
+                state.toggled.clear();
+                state.sig = Some(sig);
+                state.visible = Arc::new(flatten_visible(self, &state.toggled));
+            }
+            Arc::clone(&state.visible)
+        };
+        let row_height = ui.text_style_height(&egui::TextStyle::Body).max(18.0);
+        let indent_step = ui.spacing().indent;
+        let indent_cap = (ui.available_width() * 0.45).max(0.0);
+        let icon_size = ui.spacing().icon_width;
+        let mut toggled_id: Option<u64> = None;
+        let mut path_buf = Vec::with_capacity(16);
+        egui::ScrollArea::vertical()
+            .id_salt("document-tree-scroll")
+            .auto_shrink([false, true])
+            .min_scrolled_height(0.0)
+            .show_rows(ui, row_height, visible.len(), |ui, range| {
+                for row_idx in range {
+                    let row = visible[row_idx];
+                    let Some(node) = resolve_node(self, &visible, row_idx, &mut path_buf) else {
+                        continue;
+                    };
+                    let indent = (f32::from(row.depth) * indent_step).min(indent_cap);
+                    if row.is_branch {
+                        ui.horizontal(|ui| {
+                            if indent > 0.0 {
+                                ui.add_space(indent);
+                            }
+                            let (_, icon_resp) = ui.allocate_exact_size(
+                                egui::vec2(icon_size, row_height),
+                                egui::Sense::click(),
+                            );
+                            egui::collapsing_header::paint_default_icon(
+                                ui,
+                                if row.open { 1.0 } else { 0.0 },
+                                &icon_resp,
+                            );
+                            let text_resp = ui.add(
+                                egui::Label::new(egui::RichText::new(&node.0).strong())
+                                    .sense(egui::Sense::click()),
+                            );
+                            if icon_resp.hovered() || text_resp.hovered() {
+                                ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+                            }
+                            if icon_resp.clicked() || text_resp.clicked() {
+                                toggled_id = Some(row.node_id);
+                            }
+                        });
+                    } else {
+                        ui.horizontal_top(|ui| {
+                            if indent > 0.0 {
+                                ui.add_space(indent);
+                            }
+                            ui.add(egui::Label::new(&node.0).selectable(true).wrap());
+                        });
+                    }
                 }
             });
+        if let Some(node_id) = toggled_id {
+            let mut state = cache.lock().unwrap();
+            if !state.toggled.remove(&node_id) {
+                state.toggled.insert(node_id);
+            }
+            state.visible = Arc::new(flatten_visible(self, &state.toggled));
+            ui.ctx().request_repaint();
+        }
     }
 }
 fn xml(n: roxmltree::Node<'_, '_>, depth: usize) -> Result<Node, String> {
@@ -440,10 +698,19 @@ impl Document {
             Format::Code => Err("Use Text for source".into()),
         }
     }
+    #[allow(dead_code)]
+    pub fn manages_scroll(&self) -> bool {
+        match self {
+            Self::Tree(_) => true,
+            Self::Wifi(lines) => lines.len() > 64,
+            Self::Html(_) => false,
+        }
+    }
+
     pub fn show(&self, ui: &mut egui::Ui) {
         match self {
             Self::Wifi(lines) => {
-                for (tag, line) in lines {
+                let render_line = |ui: &mut egui::Ui, (tag, line): &(String, String)| {
                     if tag.is_empty() {
                         ui.strong(line);
                     } else {
@@ -458,9 +725,27 @@ impl Document {
                             .wrap(),
                         );
                     }
+                };
+                if lines.len() > 64 {
+                    let row_height = ui
+                        .text_style_height(&egui::TextStyle::Monospace)
+                        .max(ui.text_style_height(&egui::TextStyle::Body));
+                    egui::ScrollArea::vertical()
+                        .id_salt("document-wifi-scroll")
+                        .auto_shrink([false, true])
+                        .min_scrolled_height(0.0)
+                        .show_rows(ui, row_height, lines.len(), |ui, range| {
+                            for entry in &lines[range] {
+                                render_line(ui, entry);
+                            }
+                        });
+                } else {
+                    for entry in lines {
+                        render_line(ui, entry);
+                    }
                 }
             }
-            Self::Tree(root) => root.show(ui, 0),
+            Self::Tree(root) => root.show(ui),
             Self::Html(page) => page.show(ui),
         }
     }
@@ -474,6 +759,7 @@ mod tests {
             name: "a.rs".into(),
             mime: String::new(),
             text: text.into(),
+            text_hash: hash_text(text),
             font: egui::FontId::monospace(12.0),
             dark: true,
         })
@@ -534,5 +820,33 @@ mod tests {
             };
             assert!(n.1[0].1[0].0.contains("one"));
         }
+    }
+
+    #[test]
+    fn tree_flatten_and_toggle_resolve_nodes() {
+        let Document::Tree(root) =
+            Document::parse(Format::Xml, "<root><branch><leaf>value</leaf></branch></root>")
+                .unwrap()
+        else {
+            panic!()
+        };
+        let mut toggled = HashSet::new();
+        let rows = flatten_visible(&root, &toggled);
+        assert_eq!(rows.len(), 2);
+        assert!(rows[0].open);
+        assert!(!rows[1].open);
+        let mut path = Vec::new();
+        assert_eq!(resolve_node(&root, &rows, 0, &mut path).unwrap().0, "<root>");
+        assert_eq!(
+            resolve_node(&root, &rows, 1, &mut path).unwrap().0,
+            "<branch>"
+        );
+        toggled.insert(rows[1].node_id);
+        let expanded = flatten_visible(&root, &toggled);
+        assert_eq!(expanded.len(), 3);
+        assert_eq!(
+            resolve_node(&root, &expanded, 2, &mut path).unwrap().0,
+            "<leaf>"
+        );
     }
 }

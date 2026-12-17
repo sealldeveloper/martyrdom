@@ -1,5 +1,6 @@
 use std::{
-    fs,
+    fs::{self, File},
+    io::{BufReader, Read},
     sync::atomic::{AtomicBool, Ordering},
 };
 
@@ -21,11 +22,11 @@ pub(crate) fn check_cancel(cancelled: &AtomicBool) -> Result<(), PluginError> {
     }
 }
 
-pub(crate) fn read_bounded(
+pub(crate) fn open_bounded_reader(
     input: &InputMessage,
     config: ParseConfig,
     cancelled: &AtomicBool,
-) -> Result<Vec<u8>, PluginError> {
+) -> Result<BufReader<std::io::Take<File>>, PluginError> {
     check_cancel(cancelled)?;
     let metadata = fs::metadata(&input.staged_path)?;
     if !metadata.is_file() {
@@ -41,9 +42,8 @@ pub(crate) fn read_bounded(
             limit: config.max_input_bytes,
         });
     }
-    let bytes = fs::read(&input.staged_path)?;
-    check_cancel(cancelled)?;
-    Ok(bytes)
+    let file = File::open(&input.staged_path)?;
+    Ok(BufReader::with_capacity(64 * 1024, file.take(actual)))
 }
 
 pub(crate) fn metadata_string(input: &InputMessage, keys: &[&str]) -> Option<String> {
@@ -65,7 +65,7 @@ pub(crate) fn normalized_source_path(input: &InputMessage) -> String {
 }
 
 pub(crate) fn truncate(value: &str, maximum: usize) -> String {
-    if value.chars().count() <= maximum {
+    if value.len() <= maximum || value.chars().count() <= maximum {
         return value.to_owned();
     }
     value.chars().take(maximum).collect()

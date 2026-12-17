@@ -28,16 +28,7 @@ pub fn parse_store(
     cancelled: &AtomicBool,
     sink: &mut dyn ArtifactSink,
 ) -> Result<ParseStats, PluginError> {
-    validate_sqlite_header(&input.staged_path)?;
-    let temporary = tempfile::Builder::new()
-        .prefix("martyrdom-macos-pim-")
-        .tempdir()?;
-    let (database_path, bytes_read) =
-        prepare_sqlite_copy(input, temporary.path(), config, cancelled)?;
-    let connection = Connection::open_with_flags(
-        &database_path,
-        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
-    )?;
+    let (_temporary, connection, bytes_read) = open_readonly_store(input, config, cancelled)?;
     connection.execute_batch(
         "PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA foreign_keys=OFF;",
     )?;
@@ -47,12 +38,28 @@ pub fn parse_store(
         ..ParseStats::default()
     };
     if tables.contains("ZABCDRECORD") {
-        parse_contacts(&connection, input, config, cancelled, sink, &mut stats)?;
+        parse_contacts(
+            &connection,
+            &tables,
+            input,
+            config,
+            cancelled,
+            sink,
+            &mut stats,
+        )?;
     } else if tables.contains("ZCALENDARITEM")
         && tables.contains("ZATTENDEE")
         && tables.contains("ZALARM")
     {
-        parse_calendar(&connection, input, config, cancelled, sink, &mut stats)?;
+        parse_calendar(
+            &connection,
+            &tables,
+            input,
+            config,
+            cancelled,
+            sink,
+            &mut stats,
+        )?;
     } else {
         metadata::parse(
             &connection,
@@ -69,6 +76,7 @@ pub fn parse_store(
 
 fn parse_contacts(
     connection: &Connection,
+    tables: &HashSet<String>,
     input: &InputMessage,
     config: ParseConfig,
     cancelled: &AtomicBool,
@@ -77,7 +85,7 @@ fn parse_contacts(
 ) -> Result<(), PluginError> {
     let record_columns = columns(connection, "ZABCDRECORD")?;
     require_columns(&record_columns, &["Z_PK", "Z_ENT"], "ZABCDRECORD")?;
-    let entities = entity_hierarchy(connection)?;
+    let entities = entity_hierarchy(connection, tables)?;
     let contact_ids = descendant_entities(&entities, &["ABCDContact"]);
     if contact_ids.is_empty() {
         return Err(PluginError::Malformed(
@@ -103,6 +111,103 @@ fn parse_contacts(
         "ZEXTERNALUUID",
     ];
     let selected = existing(&record_columns, &wanted);
+    let mut related_queries = Vec::with_capacity(5);
+    if let Some(q) = PreparedRelated::prepare(
+        connection,
+        tables,
+        "ZABCDEMAILADDRESS",
+        &[
+            "ZADDRESS",
+            "ZLABEL",
+            "ZISPRIMARY",
+            "ZISPRIVATE",
+            "ZORDERINGINDEX",
+            "ZUNIQUEID",
+        ],
+        "email_addresses",
+    )? {
+        related_queries.push(q);
+    }
+    if let Some(q) = PreparedRelated::prepare(
+        connection,
+        tables,
+        "ZABCDPHONENUMBER",
+        &[
+            "ZFULLNUMBER",
+            "ZLABEL",
+            "ZISPRIMARY",
+            "ZISPRIVATE",
+            "ZCOUNTRYCODE",
+            "ZEXTENSION",
+            "ZORDERINGINDEX",
+            "ZUNIQUEID",
+        ],
+        "phone_numbers",
+    )? {
+        related_queries.push(q);
+    }
+    if let Some(q) = PreparedRelated::prepare(
+        connection,
+        tables,
+        "ZABCDURLADDRESS",
+        &[
+            "ZURL",
+            "ZLABEL",
+            "ZISPRIMARY",
+            "ZISPRIVATE",
+            "ZORDERINGINDEX",
+            "ZUNIQUEID",
+        ],
+        "urls",
+    )? {
+        related_queries.push(q);
+    }
+    if config.include_contact_addresses {
+        if let Some(q) = PreparedRelated::prepare(
+            connection,
+            tables,
+            "ZABCDPOSTALADDRESS",
+            &[
+                "ZSTREET",
+                "ZCITY",
+                "ZSUBLOCALITY",
+                "ZSTATE",
+                "ZREGION",
+                "ZZIPCODE",
+                "ZCOUNTRYNAME",
+                "ZCOUNTRYCODE",
+                "ZLABEL",
+                "ZISPRIMARY",
+                "ZISPRIVATE",
+                "ZORDERINGINDEX",
+                "ZUNIQUEID",
+            ],
+            "postal_addresses",
+        )? {
+            related_queries.push(q);
+        }
+    }
+    if let Some(q) = PreparedRelated::prepare(
+        connection,
+        tables,
+        "ZABCDSOCIALPROFILE",
+        &[
+            "ZSERVICENAME",
+            "ZUSERNAME",
+            "ZUSERIDENTIFIER",
+            "ZDISPLAYNAME",
+            "ZURLSTRING",
+            "ZLABEL",
+            "ZISPRIMARY",
+            "ZISPRIVATE",
+            "ZORDERINGINDEX",
+            "ZUNIQUEID",
+        ],
+        "social_profiles",
+    )? {
+        related_queries.push(q);
+    }
+
     let sql = format!(
         "SELECT {} FROM \"ZABCDRECORD\" WHERE \"Z_ENT\" IN ({}) ORDER BY \"Z_PK\"",
         select_list(&selected),
@@ -144,111 +249,9 @@ fn parse_contacts(
         );
         add_apple_timestamp(&values, &mut attrs, "ZBIRTHDAY", "birthday_time");
 
-        add_related_array(
-            connection,
-            "ZABCDEMAILADDRESS",
-            pk,
-            &[
-                "ZADDRESS",
-                "ZLABEL",
-                "ZISPRIMARY",
-                "ZISPRIVATE",
-                "ZORDERINGINDEX",
-                "ZUNIQUEID",
-            ],
-            "email_addresses",
-            config,
-            cancelled,
-            stats,
-            &mut attrs,
-        )?;
-        add_related_array(
-            connection,
-            "ZABCDPHONENUMBER",
-            pk,
-            &[
-                "ZFULLNUMBER",
-                "ZLABEL",
-                "ZISPRIMARY",
-                "ZISPRIVATE",
-                "ZCOUNTRYCODE",
-                "ZEXTENSION",
-                "ZORDERINGINDEX",
-                "ZUNIQUEID",
-            ],
-            "phone_numbers",
-            config,
-            cancelled,
-            stats,
-            &mut attrs,
-        )?;
-        add_related_array(
-            connection,
-            "ZABCDURLADDRESS",
-            pk,
-            &[
-                "ZURL",
-                "ZLABEL",
-                "ZISPRIMARY",
-                "ZISPRIVATE",
-                "ZORDERINGINDEX",
-                "ZUNIQUEID",
-            ],
-            "urls",
-            config,
-            cancelled,
-            stats,
-            &mut attrs,
-        )?;
-        if config.include_contact_addresses {
-            add_related_array(
-                connection,
-                "ZABCDPOSTALADDRESS",
-                pk,
-                &[
-                    "ZSTREET",
-                    "ZCITY",
-                    "ZSUBLOCALITY",
-                    "ZSTATE",
-                    "ZREGION",
-                    "ZZIPCODE",
-                    "ZCOUNTRYNAME",
-                    "ZCOUNTRYCODE",
-                    "ZLABEL",
-                    "ZISPRIMARY",
-                    "ZISPRIVATE",
-                    "ZORDERINGINDEX",
-                    "ZUNIQUEID",
-                ],
-                "postal_addresses",
-                config,
-                cancelled,
-                stats,
-                &mut attrs,
-            )?;
+        for related in &mut related_queries {
+            related.add_to_attrs(pk, config, cancelled, stats, &mut attrs)?;
         }
-        add_related_array(
-            connection,
-            "ZABCDSOCIALPROFILE",
-            pk,
-            &[
-                "ZSERVICENAME",
-                "ZUSERNAME",
-                "ZUSERIDENTIFIER",
-                "ZDISPLAYNAME",
-                "ZURLSTRING",
-                "ZLABEL",
-                "ZISPRIMARY",
-                "ZISPRIVATE",
-                "ZORDERINGINDEX",
-                "ZUNIQUEID",
-            ],
-            "social_profiles",
-            config,
-            cancelled,
-            stats,
-            &mut attrs,
-        )?;
         attrs.insert(
             "omitted_sensitive_fields".into(),
             json!([
@@ -279,6 +282,7 @@ fn parse_contacts(
 
 fn parse_calendar(
     connection: &Connection,
+    tables: &HashSet<String>,
     input: &InputMessage,
     config: ParseConfig,
     cancelled: &AtomicBool,
@@ -287,13 +291,50 @@ fn parse_calendar(
 ) -> Result<(), PluginError> {
     let item_columns = columns(connection, "ZCALENDARITEM")?;
     require_columns(&item_columns, &["Z_PK", "Z_ENT"], "ZCALENDARITEM")?;
-    let entities = entity_hierarchy(connection)?;
+    let entities = entity_hierarchy(connection, tables)?;
     let event_ids = descendant_entities(&entities, &["Event"]);
     if event_ids.is_empty() {
         return Err(PluginError::Malformed(
             "Calendar schema has no Event entity in Z_PRIMARYKEY".into(),
         ));
     }
+    let mut calendar_node_query = PreparedOneMap::prepare(
+        connection,
+        tables,
+        "ZNODE",
+        "Z_PK",
+        &[
+            "Z_PK",
+            "ZTITLE",
+            "ZUID",
+            "ZCOLORSTRING",
+            "ZSYMBOLICCOLORNAME",
+            "ZTIMEZONESTRING",
+            "ZOWNERDISPLAYNAME",
+            "ZISEVENTCONTAINER",
+            "ZISENABLED",
+        ],
+    )?;
+    let mut location_query = PreparedOneMap::prepare(
+        connection,
+        tables,
+        "ZLOCATION",
+        "Z_PK",
+        &[
+            "Z_PK",
+            "ZADDRESS",
+            "ZDISPLAYNAME",
+            "ZGEOURLSTRING",
+            "ZTITLE",
+            "ZROUTETYPE",
+            "ZRADIUS",
+            "ZUUID",
+            "ZABURLSTRING",
+        ],
+    )?;
+    let mut attendees_query = PreparedAttendees::prepare(connection)?;
+    let mut alarms_query = PreparedAlarms::prepare(connection)?;
+
     let wanted = [
         "Z_PK",
         "Z_ENT",
@@ -390,18 +431,25 @@ fn parse_calendar(
             "recurrence_end_time",
         );
         attrs.insert("time_interpretation".into(), json!({"storage_epoch":"Apple absolute seconds since 2001-01-01T00:00:00Z", "normalized_zone":"UTC", "display_zone":"preserved only when the source ZTIMEZONE/ZENDTIMEZONE field is present", "all_day":"ZISALLDAY is preserved; UTC instants are not relabelled as local midnight"}));
-        if let Some(calendar_pk) = integer(&values, "ZCALENDAR") {
-            if let Some(calendar) = calendar_node(connection, calendar_pk, config.max_text_bytes)? {
+        if let (Some(calendar_pk), Some(query)) =
+            (integer(&values, "ZCALENDAR"), calendar_node_query.as_mut())
+        {
+            if let Some(calendar) = query.query_one(calendar_pk, config.max_text_bytes)? {
                 attrs.insert("calendar".into(), Value::Object(calendar));
             }
         }
-        if let Some(location_pk) = integer(&values, "ZSTRUCTUREDLOCATION") {
-            if let Some(location) = location(connection, location_pk, config.max_text_bytes)? {
+        if let (Some(location_pk), Some(query)) = (
+            integer(&values, "ZSTRUCTUREDLOCATION"),
+            location_query.as_mut(),
+        ) {
+            if let Some(location) = query.query_one(location_pk, config.max_text_bytes)? {
                 attrs.insert("location".into(), Value::Object(location));
             }
         }
-        if let Some(location_pk) = integer(&values, "ZENDLOCATION") {
-            if let Some(location) = location(connection, location_pk, config.max_text_bytes)? {
+        if let (Some(location_pk), Some(query)) =
+            (integer(&values, "ZENDLOCATION"), location_query.as_mut())
+        {
+            if let Some(location) = query.query_one(location_pk, config.max_text_bytes)? {
                 attrs.insert("end_location".into(), Value::Object(location));
             }
         }
@@ -420,441 +468,456 @@ fn parse_calendar(
             stats,
             sink,
         )?;
-        parse_attendees(connection, input, pk, config, cancelled, sink, stats)?;
-        parse_alarms(connection, input, pk, config, cancelled, sink, stats)?;
+        if let Some(query) = attendees_query.as_mut() {
+            query.parse_for_event(input, pk, config, cancelled, sink, stats)?;
+        }
+        if let Some(query) = alarms_query.as_mut() {
+            query.parse_for_event(input, pk, config, cancelled, sink, stats)?;
+        }
         progress_if_due(config, stats, sink, "parsing macOS calendar events")?;
     }
     Ok(())
 }
 
-fn parse_attendees(
-    connection: &Connection,
-    input: &InputMessage,
-    event_pk: i64,
-    config: ParseConfig,
-    cancelled: &AtomicBool,
-    sink: &mut dyn ArtifactSink,
-    stats: &mut ParseStats,
-) -> Result<(), PluginError> {
-    let cols = columns(connection, "ZATTENDEE")?;
-    if !cols.contains("ZEVENT") || !cols.contains("Z_PK") {
-        return Ok(());
-    }
-    let wanted = [
-        "Z_PK",
-        "ZADDRESSSTRING",
-        "ZCOMMONNAME",
-        "ZEMAIL",
-        "ZPHONENUMBER",
-        "ZROLE",
-        "ZSTATUS",
-        "ZRSVP",
-        "ZTYPE",
-        "ZISSELFINVITED",
-        "ZINVITERNAME",
-        "ZPROPOSALSTATUS",
-        "ZPROPOSALSTARTDATE",
-        "ZPROPOSALENDDATE",
-        "ZSTATUSMODIFIEDDATE",
-        "ZSCHEDULEAGENT",
-        "ZSCHEDULESTATUS",
-    ];
-    let selected = existing(&cols, &wanted);
-    let sql = format!(
-        "SELECT {} FROM \"ZATTENDEE\" WHERE \"ZEVENT\"=?1 ORDER BY \"Z_PK\" LIMIT ?2",
-        select_list(&selected)
-    );
-    let mut statement = connection.prepare(&sql)?;
-    let mut rows = statement.query(params![
-        event_pk,
-        (config.max_related_per_record + 1) as i64
-    ])?;
-    let mut emitted = 0_u64;
-    while let Some(row) = rows.next()? {
-        check_cancelled(cancelled)?;
-        if emitted >= config.max_related_per_record {
-            emit_warning(
-                "RELATED_RECORD_LIMIT",
-                format!(
-                    "event {event_pk} has more than {} attendees; remaining attendees were not emitted",
-                    config.max_related_per_record
-                ),
-                stats,
-                sink,
-            )?;
-            break;
+struct PreparedAttendees<'a> {
+    selected: Vec<String>,
+    statement: rusqlite::Statement<'a>,
+}
+
+impl<'a> PreparedAttendees<'a> {
+    fn prepare(connection: &'a Connection) -> Result<Option<Self>, PluginError> {
+        let cols = columns(connection, "ZATTENDEE")?;
+        if !cols.contains("ZEVENT") || !cols.contains("Z_PK") {
+            return Ok(None);
         }
-        see_record(config, stats)?;
-        emitted += 1;
-        let values = row_map(row, &selected, config.max_text_bytes)?;
-        let attendee_pk = integer(&values, "Z_PK").unwrap_or_default();
-        let mut attrs = base_attrs("calendar_attendee");
-        attrs.insert("event_record_id".into(), Value::from(event_pk));
-        transfer_strings(
-            &values,
-            &mut attrs,
-            &[
-                ("ZADDRESSSTRING", "address"),
-                ("ZCOMMONNAME", "common_name"),
-                ("ZEMAIL", "email"),
-                ("ZPHONENUMBER", "phone"),
-                ("ZROLE", "role"),
-                ("ZSTATUS", "status"),
-                ("ZINVITERNAME", "inviter_name"),
-                ("ZPROPOSALSTATUS", "proposal_status"),
-                ("ZSCHEDULEAGENT", "schedule_agent"),
-                ("ZSCHEDULESTATUS", "schedule_status"),
-            ],
-        );
-        transfer_values(
-            &values,
-            &mut attrs,
-            &[
-                ("ZRSVP", "rsvp"),
-                ("ZTYPE", "attendee_type"),
-                ("ZISSELFINVITED", "is_self_invited"),
-            ],
-        );
-        let timestamp = add_apple_timestamp(
-            &values,
-            &mut attrs,
-            "ZSTATUSMODIFIEDDATE",
-            "status_modification_time",
-        );
-        add_apple_timestamp(
-            &values,
-            &mut attrs,
+        let wanted = [
+            "Z_PK",
+            "ZADDRESSSTRING",
+            "ZCOMMONNAME",
+            "ZEMAIL",
+            "ZPHONENUMBER",
+            "ZROLE",
+            "ZSTATUS",
+            "ZRSVP",
+            "ZTYPE",
+            "ZISSELFINVITED",
+            "ZINVITERNAME",
+            "ZPROPOSALSTATUS",
             "ZPROPOSALSTARTDATE",
-            "proposal_start_time",
+            "ZPROPOSALENDDATE",
+            "ZSTATUSMODIFIEDDATE",
+            "ZSCHEDULEAGENT",
+            "ZSCHEDULESTATUS",
+        ];
+        let selected = existing(&cols, &wanted);
+        let sql = format!(
+            "SELECT {} FROM \"ZATTENDEE\" WHERE \"ZEVENT\"=?1 ORDER BY \"Z_PK\" LIMIT ?2",
+            select_list(&selected)
         );
-        add_apple_timestamp(&values, &mut attrs, "ZPROPOSALENDDATE", "proposal_end_time");
-        emit_artifact(
-            artifact(
-                input,
-                "calendar.attendee",
-                "calendar",
-                timestamp,
-                attrs,
-                "sqlite/apple-calendar-coredata",
-                format!("ZATTENDEE.Z_PK={attendee_pk};ZEVENT={event_pk}"),
-            ),
-            config,
-            stats,
-            sink,
-        )?;
+        let statement = connection.prepare(&sql)?;
+        Ok(Some(Self {
+            selected,
+            statement,
+        }))
     }
-    Ok(())
-}
 
-fn parse_alarms(
-    connection: &Connection,
-    input: &InputMessage,
-    event_pk: i64,
-    config: ParseConfig,
-    cancelled: &AtomicBool,
-    sink: &mut dyn ArtifactSink,
-    stats: &mut ParseStats,
-) -> Result<(), PluginError> {
-    let cols = columns(connection, "ZALARM")?;
-    if !cols.contains("Z_PK") {
-        return Ok(());
-    }
-    let relation_columns: Vec<_> = [
-        "ZITEMCUSTOMALARM",
-        "Z4_ITEMCUSTOMALARM",
-        "ZITEMLOCALDEFAULTALARM",
-        "Z4_ITEMLOCALDEFAULTALARM",
-        "ZITEMSERVERDEFAULTALARM",
-        "Z4_ITEMSERVERDEFAULTALARM",
-    ]
-    .into_iter()
-    .filter(|name| cols.contains(*name))
-    .collect();
-    if relation_columns.is_empty() {
-        return Ok(());
-    }
-    let wanted = [
-        "Z_PK",
-        "ZABSOLUTETRIGGER",
-        "ZRELATIVETRIGGER",
-        "ZACKNOWLEDGED",
-        "ZACTION",
-        "ZEMAILADDRESS",
-        "ZMESSAGE",
-        "ZPROXIMITY",
-        "ZRELATEDTO",
-        "ZSOUND",
-        "ZSUBJECT",
-        "ZUID",
-        "ZURLSTRING",
-        "ZISDEFAULTALARM",
-        "ZISTIMETOLEAVEALARM",
-        "ZTIMETOLEAVEDATE",
-        "ZTIMETOLEAVEESTIMATEDTRAVELTIME",
-        "ZTIMETOLEAVETRANSPORTTYPE",
-    ];
-    let selected = existing(&cols, &wanted);
-    let predicates = relation_columns
-        .iter()
-        .map(|name| format!("{}=?1", quote_identifier(name)))
-        .collect::<Vec<_>>()
-        .join(" OR ");
-    let sql = format!(
-        "SELECT {} FROM \"ZALARM\" WHERE {predicates} ORDER BY \"Z_PK\" LIMIT ?2",
-        select_list(&selected)
-    );
-    let mut statement = connection.prepare(&sql)?;
-    let mut rows = statement.query(params![
-        event_pk,
-        (config.max_related_per_record + 1) as i64
-    ])?;
-    let mut emitted = 0_u64;
-    while let Some(row) = rows.next()? {
-        check_cancelled(cancelled)?;
-        if emitted >= config.max_related_per_record {
-            emit_warning(
-                "RELATED_RECORD_LIMIT",
-                format!(
-                    "event {event_pk} has more than {} alarms; remaining alarms were not emitted",
-                    config.max_related_per_record
+    fn parse_for_event(
+        &mut self,
+        input: &InputMessage,
+        event_pk: i64,
+        config: ParseConfig,
+        cancelled: &AtomicBool,
+        sink: &mut dyn ArtifactSink,
+        stats: &mut ParseStats,
+    ) -> Result<(), PluginError> {
+        let mut rows = self.statement.query(params![
+            event_pk,
+            (config.max_related_per_record + 1) as i64
+        ])?;
+        let mut emitted = 0_u64;
+        while let Some(row) = rows.next()? {
+            check_cancelled(cancelled)?;
+            if emitted >= config.max_related_per_record {
+                emit_warning(
+                    "RELATED_RECORD_LIMIT",
+                    format!(
+                        "event {event_pk} has more than {} attendees; remaining attendees were not emitted",
+                        config.max_related_per_record
+                    ),
+                    stats,
+                    sink,
+                )?;
+                break;
+            }
+            see_record(config, stats)?;
+            emitted += 1;
+            let values = row_map(row, &self.selected, config.max_text_bytes)?;
+            let attendee_pk = integer(&values, "Z_PK").unwrap_or_default();
+            let mut attrs = base_attrs("calendar_attendee");
+            attrs.insert("event_record_id".into(), Value::from(event_pk));
+            transfer_strings(
+                &values,
+                &mut attrs,
+                &[
+                    ("ZADDRESSSTRING", "address"),
+                    ("ZCOMMONNAME", "common_name"),
+                    ("ZEMAIL", "email"),
+                    ("ZPHONENUMBER", "phone"),
+                    ("ZROLE", "role"),
+                    ("ZSTATUS", "status"),
+                    ("ZINVITERNAME", "inviter_name"),
+                    ("ZPROPOSALSTATUS", "proposal_status"),
+                    ("ZSCHEDULEAGENT", "schedule_agent"),
+                    ("ZSCHEDULESTATUS", "schedule_status"),
+                ],
+            );
+            transfer_values(
+                &values,
+                &mut attrs,
+                &[
+                    ("ZRSVP", "rsvp"),
+                    ("ZTYPE", "attendee_type"),
+                    ("ZISSELFINVITED", "is_self_invited"),
+                ],
+            );
+            let timestamp = add_apple_timestamp(
+                &values,
+                &mut attrs,
+                "ZSTATUSMODIFIEDDATE",
+                "status_modification_time",
+            );
+            add_apple_timestamp(
+                &values,
+                &mut attrs,
+                "ZPROPOSALSTARTDATE",
+                "proposal_start_time",
+            );
+            add_apple_timestamp(&values, &mut attrs, "ZPROPOSALENDDATE", "proposal_end_time");
+            emit_artifact(
+                artifact(
+                    input,
+                    "calendar.attendee",
+                    "calendar",
+                    timestamp,
+                    attrs,
+                    "sqlite/apple-calendar-coredata",
+                    format!("ZATTENDEE.Z_PK={attendee_pk};ZEVENT={event_pk}"),
                 ),
+                config,
                 stats,
                 sink,
             )?;
-            break;
         }
-        see_record(config, stats)?;
-        emitted += 1;
-        let values = row_map(row, &selected, config.max_text_bytes)?;
-        let alarm_pk = integer(&values, "Z_PK").unwrap_or_default();
-        let mut attrs = base_attrs("calendar_alarm");
-        attrs.insert("event_record_id".into(), Value::from(event_pk));
-        transfer_strings(
-            &values,
-            &mut attrs,
-            &[
-                ("ZACTION", "action"),
-                ("ZEMAILADDRESS", "email"),
-                ("ZMESSAGE", "message"),
-                ("ZPROXIMITY", "proximity"),
-                ("ZRELATEDTO", "related_to"),
-                ("ZSOUND", "sound"),
-                ("ZSUBJECT", "subject"),
-                ("ZUID", "uid"),
-                ("ZURLSTRING", "url"),
-            ],
-        );
-        transfer_values(
-            &values,
-            &mut attrs,
-            &[
-                ("ZRELATIVETRIGGER", "relative_trigger_seconds"),
-                ("ZISDEFAULTALARM", "is_default"),
-                ("ZISTIMETOLEAVEALARM", "is_time_to_leave"),
-                (
-                    "ZTIMETOLEAVEESTIMATEDTRAVELTIME",
-                    "estimated_travel_seconds",
-                ),
-                ("ZTIMETOLEAVETRANSPORTTYPE", "transport_type"),
-            ],
-        );
-        let timestamp = add_apple_timestamp(
-            &values,
-            &mut attrs,
-            "ZABSOLUTETRIGGER",
-            "absolute_trigger_time",
-        );
-        add_apple_timestamp(&values, &mut attrs, "ZACKNOWLEDGED", "acknowledged_time");
-        add_apple_timestamp(
-            &values,
-            &mut attrs,
-            "ZTIMETOLEAVEDATE",
-            "time_to_leave_time",
-        );
-        emit_artifact(
-            artifact(
-                input,
-                "calendar.alarm",
-                "calendar",
-                timestamp,
-                attrs,
-                "sqlite/apple-calendar-coredata",
-                format!("ZALARM.Z_PK={alarm_pk};event={event_pk}"),
-            ),
-            config,
-            stats,
-            sink,
-        )?;
+        Ok(())
     }
-    Ok(())
 }
 
-fn add_related_array(
-    connection: &Connection,
-    table: &str,
-    owner_pk: i64,
-    wanted: &[&str],
-    output_key: &str,
-    config: ParseConfig,
-    cancelled: &AtomicBool,
-    stats: &mut ParseStats,
-    attrs: &mut Map<String, Value>,
-) -> Result<(), PluginError> {
-    let tables = table_names(connection)?;
-    if !tables.contains(table) {
-        return Ok(());
-    }
-    let cols = columns(connection, table)?;
-    let owner_columns: Vec<_> = cols
-        .iter()
-        .filter(|name| *name == "ZOWNER" || name.ends_with("_OWNER"))
-        .cloned()
-        .collect();
-    if owner_columns.is_empty() {
-        return Ok(());
-    }
-    let selected = existing(&cols, wanted);
-    if selected.is_empty() {
-        return Ok(());
-    }
-    let predicates = owner_columns
-        .iter()
-        .map(|name| format!("{}=?1", quote_identifier(name)))
-        .collect::<Vec<_>>()
-        .join(" OR ");
-    let order = if cols.contains("ZORDERINGINDEX") {
-        " ORDER BY \"ZORDERINGINDEX\", \"Z_PK\""
-    } else if cols.contains("Z_PK") {
-        " ORDER BY \"Z_PK\""
-    } else {
-        ""
-    };
-    let sql = format!(
-        "SELECT {} FROM {} WHERE {predicates}{order} LIMIT ?2",
-        select_list(&selected),
-        quote_identifier(table)
-    );
-    let mut statement = connection.prepare(&sql)?;
-    let mut rows = statement.query(params![
-        owner_pk,
-        (config.max_related_per_record + 1) as i64
-    ])?;
-    let mut values = Vec::new();
-    let mut truncated = false;
-    while let Some(row) = rows.next()? {
-        check_cancelled(cancelled)?;
-        if values.len() as u64 >= config.max_related_per_record {
-            truncated = true;
-            break;
-        }
-        see_record(config, stats)?;
-        let map = row_map(row, &selected, config.max_text_bytes)?;
-        let mut normalized = Map::new();
-        for (key, value) in map {
-            let key = key.trim_start_matches('Z').to_ascii_lowercase();
-            normalized.insert(key, value);
-        }
-        if !normalized.is_empty() {
-            values.push(Value::Object(normalized));
-        }
-    }
-    if !values.is_empty() {
-        attrs.insert(output_key.into(), Value::Array(values));
-    }
-    if truncated {
-        attrs.insert(format!("{output_key}_truncated"), Value::Bool(true));
-    }
-    Ok(())
+struct PreparedAlarms<'a> {
+    selected: Vec<String>,
+    statement: rusqlite::Statement<'a>,
 }
 
-fn calendar_node(
-    connection: &Connection,
-    pk: i64,
-    max_text: usize,
-) -> Result<Option<Map<String, Value>>, PluginError> {
-    let tables = table_names(connection)?;
-    if !tables.contains("ZNODE") {
-        return Ok(None);
-    }
-    let cols = columns(connection, "ZNODE")?;
-    if !cols.contains("Z_PK") {
-        return Ok(None);
-    }
-    let selected = existing(
-        &cols,
-        &[
-            "Z_PK",
-            "ZTITLE",
-            "ZUID",
-            "ZCOLORSTRING",
-            "ZSYMBOLICCOLORNAME",
-            "ZTIMEZONESTRING",
-            "ZOWNERDISPLAYNAME",
-            "ZISEVENTCONTAINER",
-            "ZISENABLED",
-        ],
-    );
-    query_one_map(connection, "ZNODE", "Z_PK", pk, &selected, max_text)
-}
-
-fn location(
-    connection: &Connection,
-    pk: i64,
-    max_text: usize,
-) -> Result<Option<Map<String, Value>>, PluginError> {
-    let tables = table_names(connection)?;
-    if !tables.contains("ZLOCATION") {
-        return Ok(None);
-    }
-    let cols = columns(connection, "ZLOCATION")?;
-    if !cols.contains("Z_PK") {
-        return Ok(None);
-    }
-    let selected = existing(
-        &cols,
-        &[
-            "Z_PK",
-            "ZADDRESS",
-            "ZDISPLAYNAME",
-            "ZGEOURLSTRING",
-            "ZTITLE",
-            "ZROUTETYPE",
-            "ZRADIUS",
-            "ZUUID",
-            "ZABURLSTRING",
-        ],
-    );
-    query_one_map(connection, "ZLOCATION", "Z_PK", pk, &selected, max_text)
-}
-
-fn query_one_map(
-    connection: &Connection,
-    table: &str,
-    key: &str,
-    pk: i64,
-    selected: &[String],
-    max_text: usize,
-) -> Result<Option<Map<String, Value>>, PluginError> {
-    if selected.is_empty() {
-        return Ok(None);
-    }
-    let sql = format!(
-        "SELECT {} FROM {} WHERE {}=?1 LIMIT 1",
-        select_list(selected),
-        quote_identifier(table),
-        quote_identifier(key)
-    );
-    let mut statement = connection.prepare(&sql)?;
-    let mut rows = statement.query([pk])?;
-    let Some(row) = rows.next()? else {
-        return Ok(None);
-    };
-    let map = row_map(row, selected, max_text)?;
-    let normalized = map
+impl<'a> PreparedAlarms<'a> {
+    fn prepare(connection: &'a Connection) -> Result<Option<Self>, PluginError> {
+        let cols = columns(connection, "ZALARM")?;
+        if !cols.contains("Z_PK") {
+            return Ok(None);
+        }
+        let relation_columns: Vec<_> = [
+            "ZITEMCUSTOMALARM",
+            "Z4_ITEMCUSTOMALARM",
+            "ZITEMLOCALDEFAULTALARM",
+            "Z4_ITEMLOCALDEFAULTALARM",
+            "ZITEMSERVERDEFAULTALARM",
+            "Z4_ITEMSERVERDEFAULTALARM",
+        ]
         .into_iter()
-        .map(|(key, value)| (key.trim_start_matches('Z').to_ascii_lowercase(), value))
+        .filter(|name| cols.contains(*name))
         .collect();
-    Ok(Some(normalized))
+        if relation_columns.is_empty() {
+            return Ok(None);
+        }
+        let wanted = [
+            "Z_PK",
+            "ZABSOLUTETRIGGER",
+            "ZRELATIVETRIGGER",
+            "ZACKNOWLEDGED",
+            "ZACTION",
+            "ZEMAILADDRESS",
+            "ZMESSAGE",
+            "ZPROXIMITY",
+            "ZRELATEDTO",
+            "ZSOUND",
+            "ZSUBJECT",
+            "ZUID",
+            "ZURLSTRING",
+            "ZISDEFAULTALARM",
+            "ZISTIMETOLEAVEALARM",
+            "ZTIMETOLEAVEDATE",
+            "ZTIMETOLEAVEESTIMATEDTRAVELTIME",
+            "ZTIMETOLEAVETRANSPORTTYPE",
+        ];
+        let selected = existing(&cols, &wanted);
+        let predicates = relation_columns
+            .iter()
+            .map(|name| format!("{}=?1", quote_identifier(name)))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let sql = format!(
+            "SELECT {} FROM \"ZALARM\" WHERE {predicates} ORDER BY \"Z_PK\" LIMIT ?2",
+            select_list(&selected)
+        );
+        let statement = connection.prepare(&sql)?;
+        Ok(Some(Self {
+            selected,
+            statement,
+        }))
+    }
+
+    fn parse_for_event(
+        &mut self,
+        input: &InputMessage,
+        event_pk: i64,
+        config: ParseConfig,
+        cancelled: &AtomicBool,
+        sink: &mut dyn ArtifactSink,
+        stats: &mut ParseStats,
+    ) -> Result<(), PluginError> {
+        let mut rows = self.statement.query(params![
+            event_pk,
+            (config.max_related_per_record + 1) as i64
+        ])?;
+        let mut emitted = 0_u64;
+        while let Some(row) = rows.next()? {
+            check_cancelled(cancelled)?;
+            if emitted >= config.max_related_per_record {
+                emit_warning(
+                    "RELATED_RECORD_LIMIT",
+                    format!(
+                        "event {event_pk} has more than {} alarms; remaining alarms were not emitted",
+                        config.max_related_per_record
+                    ),
+                    stats,
+                    sink,
+                )?;
+                break;
+            }
+            see_record(config, stats)?;
+            emitted += 1;
+            let values = row_map(row, &self.selected, config.max_text_bytes)?;
+            let alarm_pk = integer(&values, "Z_PK").unwrap_or_default();
+            let mut attrs = base_attrs("calendar_alarm");
+            attrs.insert("event_record_id".into(), Value::from(event_pk));
+            transfer_strings(
+                &values,
+                &mut attrs,
+                &[
+                    ("ZACTION", "action"),
+                    ("ZEMAILADDRESS", "email"),
+                    ("ZMESSAGE", "message"),
+                    ("ZPROXIMITY", "proximity"),
+                    ("ZRELATEDTO", "related_to"),
+                    ("ZSOUND", "sound"),
+                    ("ZSUBJECT", "subject"),
+                    ("ZUID", "uid"),
+                    ("ZURLSTRING", "url"),
+                ],
+            );
+            transfer_values(
+                &values,
+                &mut attrs,
+                &[
+                    ("ZRELATIVETRIGGER", "relative_trigger_seconds"),
+                    ("ZISDEFAULTALARM", "is_default"),
+                    ("ZISTIMETOLEAVEALARM", "is_time_to_leave"),
+                    (
+                        "ZTIMETOLEAVEESTIMATEDTRAVELTIME",
+                        "estimated_travel_seconds",
+                    ),
+                    ("ZTIMETOLEAVETRANSPORTTYPE", "transport_type"),
+                ],
+            );
+            let timestamp = add_apple_timestamp(
+                &values,
+                &mut attrs,
+                "ZABSOLUTETRIGGER",
+                "absolute_trigger_time",
+            );
+            add_apple_timestamp(&values, &mut attrs, "ZACKNOWLEDGED", "acknowledged_time");
+            add_apple_timestamp(
+                &values,
+                &mut attrs,
+                "ZTIMETOLEAVEDATE",
+                "time_to_leave_time",
+            );
+            emit_artifact(
+                artifact(
+                    input,
+                    "calendar.alarm",
+                    "calendar",
+                    timestamp,
+                    attrs,
+                    "sqlite/apple-calendar-coredata",
+                    format!("ZALARM.Z_PK={alarm_pk};event={event_pk}"),
+                ),
+                config,
+                stats,
+                sink,
+            )?;
+        }
+        Ok(())
+    }
+}
+
+struct PreparedRelated<'a> {
+    output_key: &'static str,
+    truncated_key: String,
+    normalized_keys: Vec<String>,
+    statement: rusqlite::Statement<'a>,
+}
+
+impl<'a> PreparedRelated<'a> {
+    fn prepare(
+        connection: &'a Connection,
+        tables: &HashSet<String>,
+        table: &str,
+        wanted: &[&str],
+        output_key: &'static str,
+    ) -> Result<Option<Self>, PluginError> {
+        if !tables.contains(table) {
+            return Ok(None);
+        }
+        let cols = columns(connection, table)?;
+        let owner_columns: Vec<_> = cols
+            .iter()
+            .filter(|name| *name == "ZOWNER" || name.ends_with("_OWNER"))
+            .cloned()
+            .collect();
+        if owner_columns.is_empty() {
+            return Ok(None);
+        }
+        let selected = existing(&cols, wanted);
+        if selected.is_empty() {
+            return Ok(None);
+        }
+        let predicates = owner_columns
+            .iter()
+            .map(|name| format!("{}=?1", quote_identifier(name)))
+            .collect::<Vec<_>>()
+            .join(" OR ");
+        let order = if cols.contains("ZORDERINGINDEX") {
+            " ORDER BY \"ZORDERINGINDEX\", \"Z_PK\""
+        } else if cols.contains("Z_PK") {
+            " ORDER BY \"Z_PK\""
+        } else {
+            ""
+        };
+        let sql = format!(
+            "SELECT {} FROM {} WHERE {predicates}{order} LIMIT ?2",
+            select_list(&selected),
+            quote_identifier(table)
+        );
+        let statement = connection.prepare(&sql)?;
+        let normalized_keys = selected
+            .iter()
+            .map(|key| key.trim_start_matches('Z').to_ascii_lowercase())
+            .collect();
+        Ok(Some(Self {
+            output_key,
+            truncated_key: format!("{output_key}_truncated"),
+            normalized_keys,
+            statement,
+        }))
+    }
+
+    fn add_to_attrs(
+        &mut self,
+        owner_pk: i64,
+        config: ParseConfig,
+        cancelled: &AtomicBool,
+        stats: &mut ParseStats,
+        attrs: &mut Map<String, Value>,
+    ) -> Result<(), PluginError> {
+        let mut rows = self.statement.query(params![
+            owner_pk,
+            (config.max_related_per_record + 1) as i64
+        ])?;
+        let mut values = Vec::new();
+        let mut truncated = false;
+        while let Some(row) = rows.next()? {
+            check_cancelled(cancelled)?;
+            if values.len() as u64 >= config.max_related_per_record {
+                truncated = true;
+                break;
+            }
+            see_record(config, stats)?;
+            let normalized = row_map(row, &self.normalized_keys, config.max_text_bytes)?;
+            if !normalized.is_empty() {
+                values.push(Value::Object(normalized));
+            }
+        }
+        if !values.is_empty() {
+            attrs.insert(self.output_key.into(), Value::Array(values));
+        }
+        if truncated {
+            attrs.insert(self.truncated_key.clone(), Value::Bool(true));
+        }
+        Ok(())
+    }
+}
+
+struct PreparedOneMap<'a> {
+    normalized_keys: Vec<String>,
+    statement: rusqlite::Statement<'a>,
+}
+
+impl<'a> PreparedOneMap<'a> {
+    fn prepare(
+        connection: &'a Connection,
+        tables: &HashSet<String>,
+        table: &str,
+        key: &str,
+        wanted: &[&str],
+    ) -> Result<Option<Self>, PluginError> {
+        if !tables.contains(table) {
+            return Ok(None);
+        }
+        let cols = columns(connection, table)?;
+        if !cols.contains(key) {
+            return Ok(None);
+        }
+        let selected = existing(&cols, wanted);
+        if selected.is_empty() {
+            return Ok(None);
+        }
+        let sql = format!(
+            "SELECT {} FROM {} WHERE {}=?1 LIMIT 1",
+            select_list(&selected),
+            quote_identifier(table),
+            quote_identifier(key)
+        );
+        let statement = connection.prepare(&sql)?;
+        let normalized_keys = selected
+            .iter()
+            .map(|name| name.trim_start_matches('Z').to_ascii_lowercase())
+            .collect();
+        Ok(Some(Self {
+            normalized_keys,
+            statement,
+        }))
+    }
+
+    fn query_one(
+        &mut self,
+        pk: i64,
+        max_text: usize,
+    ) -> Result<Option<Map<String, Value>>, PluginError> {
+        let mut rows = self.statement.query([pk])?;
+        let Some(row) = rows.next()? else {
+            return Ok(None);
+        };
+        Ok(Some(row_map(row, &self.normalized_keys, max_text)?))
+    }
 }
 
 fn progress_if_due(
@@ -973,8 +1036,10 @@ struct Entity {
     parent: i64,
 }
 
-fn entity_hierarchy(connection: &Connection) -> Result<Vec<Entity>, PluginError> {
-    let tables = table_names(connection)?;
+fn entity_hierarchy(
+    connection: &Connection,
+    tables: &HashSet<String>,
+) -> Result<Vec<Entity>, PluginError> {
     if !tables.contains("Z_PRIMARYKEY") {
         return Ok(Vec::new());
     }
@@ -1089,26 +1154,80 @@ fn validate_sqlite_header(path: &Path) -> Result<(), PluginError> {
     Ok(())
 }
 
-fn prepare_sqlite_copy(
+fn open_readonly_store(
     input: &InputMessage,
-    directory: &Path,
     config: ParseConfig,
     cancelled: &AtomicBool,
-) -> Result<(PathBuf, u64), PluginError> {
-    let target = directory.join("store.sqlite");
-    let mut total = copy_bounded(
-        &input.staged_path,
-        &target,
-        config.max_input_bytes,
-        cancelled,
+) -> Result<(Option<tempfile::TempDir>, Connection, u64), PluginError> {
+    let metadata = fs::symlink_metadata(&input.staged_path)?;
+    if metadata.file_type().is_symlink() || !metadata.is_file() {
+        return Err(PluginError::Malformed(format!(
+            "SQLite component {} is not a regular non-symlink file",
+            input.staged_path.display()
+        )));
+    }
+    if metadata.len() > config.max_input_bytes {
+        return Err(PluginError::InputTooLarge {
+            actual: metadata.len(),
+            limit: config.max_input_bytes,
+        });
+    }
+    validate_sqlite_header(&input.staged_path)?;
+    let companions = discover_wal_shm_companions(input, cancelled)?;
+    if companions.is_empty() {
+        if let Some(uri) = sqlite_immutable_uri(&input.staged_path) {
+            let connection = Connection::open_with_flags(
+                &uri,
+                OpenFlags::SQLITE_OPEN_READ_ONLY
+                    | OpenFlags::SQLITE_OPEN_NO_MUTEX
+                    | OpenFlags::SQLITE_OPEN_URI,
+            )?;
+            return Ok((None, connection, metadata.len()));
+        }
+    }
+    let temporary = tempfile::Builder::new()
+        .prefix("martyrdom-macos-pim-")
+        .tempdir()?;
+    let (database_path, bytes_read) =
+        prepare_sqlite_copy(input, &companions, temporary.path(), config, cancelled)?;
+    let connection = Connection::open_with_flags(
+        &database_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )?;
+    Ok((Some(temporary), connection, bytes_read))
+}
+
+fn sqlite_immutable_uri(path: &Path) -> Option<String> {
+    let canonical = path.canonicalize().ok()?;
+    let text = canonical.to_str()?;
+    let mut uri = String::with_capacity(text.len() + 32);
+    uri.push_str("file:");
+    for ch in text.chars() {
+        match ch {
+            '%' => uri.push_str("%25"),
+            '?' => uri.push_str("%3F"),
+            '#' => uri.push_str("%23"),
+            '\\' if cfg!(windows) => uri.push('/'),
+            _ => uri.push(ch),
+        }
+    }
+    uri.push_str("?mode=ro&immutable=1");
+    Some(uri)
+}
+
+fn discover_wal_shm_companions(
+    input: &InputMessage,
+    cancelled: &AtomicBool,
+) -> Result<Vec<(PathBuf, &'static str)>, PluginError> {
     let mut candidates = input.companions.clone();
     for suffix in ["-wal", "-shm"] {
         let mut path: OsString = input.staged_path.as_os_str().to_owned();
         path.push(suffix);
         candidates.push(PathBuf::from(path));
     }
+    let staged_canonical = input.staged_path.canonicalize().ok();
     let mut seen = HashSet::new();
+    let mut companions = Vec::new();
     for candidate in candidates {
         check_cancelled(cancelled)?;
         let Ok(canonical) = candidate.canonicalize() else {
@@ -1117,7 +1236,7 @@ fn prepare_sqlite_copy(
         if !seen.insert(canonical.clone()) {
             continue;
         }
-        if input.staged_path.canonicalize().ok().as_ref() == Some(&canonical) {
+        if staged_canonical.as_ref() == Some(&canonical) {
             continue;
         }
         let name = candidate
@@ -1132,6 +1251,27 @@ fn prepare_sqlite_copy(
         } else {
             continue;
         };
+        companions.push((candidate, target_name));
+    }
+    Ok(companions)
+}
+
+fn prepare_sqlite_copy(
+    input: &InputMessage,
+    companions: &[(PathBuf, &'static str)],
+    directory: &Path,
+    config: ParseConfig,
+    cancelled: &AtomicBool,
+) -> Result<(PathBuf, u64), PluginError> {
+    let target = directory.join("store.sqlite");
+    let mut total = copy_bounded(
+        &input.staged_path,
+        &target,
+        config.max_input_bytes,
+        cancelled,
+    )?;
+    for (candidate, target_name) in companions {
+        check_cancelled(cancelled)?;
         let remaining =
             config
                 .max_input_bytes
@@ -1141,7 +1281,7 @@ fn prepare_sqlite_copy(
                     limit: config.max_input_bytes,
                 })?;
         total += copy_bounded(
-            &candidate,
+            candidate,
             &directory.join(target_name),
             remaining,
             cancelled,
