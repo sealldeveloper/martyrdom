@@ -1,0 +1,26 @@
+{
+  "$schema":"https://json-schema.org/draft/2020-12/schema",
+  "type":"object",
+  "required":["type","category","sensitivity","attributes","provenance"],
+  "properties":{
+    "type":{"const":"network.router_observation"},
+    "category":{"const":"data"},"sensitivity":{"const":"private"},
+    "attributes":{
+      "type":"object","required":["name","observation"],"additionalProperties":false,
+      "properties":{
+        "name":{"type":"string"},"observation":{"enum":["dnsmasq","arp","resolver","netdev"]},
+        "mac":{"type":"string","pattern":"^([0-9a-f]{2}:){5}[0-9a-f]{2}$"},
+        "hostname":{"type":["string","null"]},"address":{"type":"string"},"interface":{"type":"string"},
+        "expiryRaw":{"type":"integer"},"rxBytes":{"type":"integer"},"txBytes":{"type":"integer"},
+        "rxPackets":{"type":"integer"},"txPackets":{"type":"integer"}
+      },
+      "oneOf":[
+        {"properties":{"observation":{"const":"dnsmasq"}},"required":["address","mac","expiryRaw","hostname"]},
+        {"properties":{"observation":{"const":"arp"}},"required":["address","mac"]},
+        {"properties":{"observation":{"const":"resolver"}},"required":["address"]},
+        {"properties":{"observation":{"const":"netdev"}},"required":["interface","rxBytes","txBytes","rxPackets","txPackets"]}
+      ]
+    },
+    "provenance":{"type":"object","required":["source","sourceSha256","byteOffset","byteLength","startLine","endLine","parser","format"]}
+  }
+}

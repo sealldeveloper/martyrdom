@@ -10672,7 +10672,10 @@ impl Desktop {
                         self.source_path = root;
                         self.source_name = name;
                         self.custom_techniques = true;
-                        self.selected_techniques = vec!["org.martyrdom.linux.openwrt".into(), "org.martyrdom.linux.system".into()];
+                        self.selected_techniques = self.techniques.iter()
+                            .filter(|t| matches!(t.id.as_str(), "org.martyrdom.linux.openwrt" | "org.martyrdom.linux.system" | "org.martyrdom.linux.logs")
+                                && t.supported_source_kinds.contains(&self.source_kind))
+                            .map(|t| t.id.clone()).collect();
                         ctx.request_repaint();
                     }
                     return;

@@ -10,10 +10,20 @@ It executes no commands and makes no network requests or companion-file reads.
 `etc/openwrt_release` (64 KiB) produces `os.firmware_release` when both the distribution ID and release are present. Revision, target and architecture are optional. Only literal identifiers are accepted; the worker never sources the file. These fields describe the selected layer, not necessarily the running system. The record includes the file hash and byte span.
 
 Other selectors accept `etc/config/{network,wireless,firewall,dhcp,dropbear,
-system,uhttpd,rpcd,fstab}` (1 MiB each), and `usr/lib/opkg/status` or
+system,uhttpd,rpcd,fstab,openvpn}` (1 MiB each), and `usr/lib/opkg/status` or
 `var/lib/opkg/status` (16 MiB). Inputs require canonical `source_path` metadata;
 the worker verifies the supported path suffix, not only the staged filename.
 No extension-based guessing or recursive evidence traversal occurs.
+
+Snapshots of `tmp/dhcp.leases`, `var/lib/misc/dnsmasq.leases`, `proc/net/arp`,
+`proc/net/dev`, `etc/resolv.conf` and `tmp/resolv.conf.d/resolv.conf.auto` (1 MiB each)
+produce `network.router_observation` records. These files are often absent in flash.
+Match normalized MAC and IP addresses across complete ARP entries and DHCP leases;
+they are not proof of device identity. `expiryRaw` is the first dnsmasq field, not
+necessarily an absolute timestamp. Opaque client IDs are omitted. Interface byte and
+packet counters are cumulative, not rates. Resolver addresses do not imply queries.
+Lines over 4096 bytes or unrecognized records are skipped; more than 4096 observations
+reject the input. OpenVPN UCI options describe configuration only, not peer activity.
 
 UCI sections become interface/device, route, Wi-Fi, firewall, or generic router
 configuration artifacts. `options` contains only package-specific allowlisted
@@ -34,7 +44,7 @@ emitted. A recognized three-token opkg status tuple with final state `installed`
 other/missing/unknown statuses become `os.package_state` with their raw status
 retained. `installed:false` means installation is **not established by this
 status parser**, not proof no files exist. Installation/executable paths are
-always empty: status evidence alone does not establish them. All seven output
+always empty: status evidence alone does not establish them. All nine output
 types have self-contained, versioned JSON Schemas in `schemas/`.
 
 All observations include source SHA-256 and exact record/section byte and line

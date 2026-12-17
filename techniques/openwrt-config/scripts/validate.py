@@ -56,6 +56,7 @@ def main():
     inputs = [(ROOT/'fixtures'/name, f'etc/config/{name}') for name in ('network','wireless','firewall','system')]
     inputs.append((ROOT/'fixtures/status', 'usr/lib/opkg/status'))
     inputs.append((ROOT/'fixtures/openwrt_release', 'etc/openwrt_release'))
+    inputs.append((ROOT/'fixtures/dhcp.leases', 'tmp/dhcp.leases'))
     counts, _ = validate_run(args.binary, inputs, schemas)
     assert set(counts) == set(manifest['outputs']), 'synthetic coverage must exercise every output schema'
     print(json.dumps({'synthetic_inputs':len(inputs), 'synthetic_artifacts':sum(counts.values()), 'types':dict(sorted(counts.items())), 'schemas_checked':len(schemas)}, sort_keys=True))

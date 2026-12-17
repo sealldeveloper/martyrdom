@@ -1,3 +1,4 @@
+mod runtime;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::{
@@ -30,7 +31,7 @@ fn allowed(package: &str, key: &str) -> bool {
             "name src dest src_ip dest_ip src_port dest_port proto family target enabled input output forward masq mtu_fix syn_flood flow_offloading flow_offloading_hw fullcone fullcone6 reflection limit icmp_type network device ipset"
         }
         "dhcp" => {
-            "interface start limit leasetime ignore ra ra_flags ra_slaac dhcpv4 dhcpv6 domain local address server authoritative domainneeded expandhosts readethers localise_queries rebind_protection rebind_localhost localservice cachesize min_cache_ttl max_preferred_lifetime max_valid_lifetime ednspacket_max maindhcp"
+            "name mac ip interface start limit leasetime ignore ra ra_flags ra_slaac dhcpv4 dhcpv6 domain local address server authoritative domainneeded expandhosts readethers localise_queries rebind_protection rebind_localhost localservice cachesize min_cache_ttl max_preferred_lifetime max_valid_lifetime ednspacket_max maindhcp"
         }
         "system" => {
             "hostname timezone zonename server enabled enable_server log_size log_ip log_port ttylogin lang ipv6"
@@ -41,6 +42,7 @@ fn allowed(package: &str, key: &str) -> bool {
         "uhttpd" => {
             "listen_http listen_https home redirect_https rfc1918_filter cert key cgi_prefix lua_prefix script_timeout network_timeout tcp_keepalive http_keepalive max_requests max_connections ubus_prefix bits days key_type ec_curve country state location commonname"
         }
+        "openvpn" => "enabled dev proto port mode topology client server keepalive persist_tun persist_key",
         "rpcd" => "socket timeout username read write",
         "fstab" => {
             "target uuid device fstype enabled anon_mount anon_swap auto_mount auto_swap check_fs delay_root"
@@ -412,14 +414,21 @@ pub fn audit_file_limited(
         .rsplit('/')
         .next()
         .ok_or("missing source basename")?;
-    let artifacts = if normalized.ends_with("/etc/openwrt_release") {
+    let observation = [
+        ("/tmp/dhcp.leases", "dnsmasq"), ("/var/lib/misc/dnsmasq.leases", "dnsmasq"),
+        ("/proc/net/arp", "arp"), ("/proc/net/dev", "netdev"),
+        ("/etc/resolv.conf", "resolver"), ("/tmp/resolv.conf.d/resolv.conf.auto", "resolver"),
+    ].into_iter().find(|(suffix,_)| normalized.ends_with(suffix));
+    let artifacts = if let Some((_,kind)) = observation {
+        runtime::parse(text, source, kind, cancelled)?
+    } else if normalized.ends_with("/etc/openwrt_release") {
         release(text, source)?
     } else if normalized.ends_with("/usr/lib/opkg/status")
         || normalized.ends_with("/var/lib/opkg/status")
     {
         parse_opkg(text, source, cancelled)?
     } else if [
-        "network", "firewall", "wireless", "system", "dhcp", "dropbear", "rpcd", "uhttpd", "fstab",
+        "network", "firewall", "wireless", "system", "dhcp", "dropbear", "rpcd", "uhttpd", "fstab", "openvpn",
     ]
     .contains(&name)
         && normalized.ends_with(&format!("/etc/config/{name}"))

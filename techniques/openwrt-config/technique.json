@@ -7,6 +7,13 @@
   "executable":["martyrdom-openwrt-config"],
   "mode":"file",
   "selectors":[
+    {"basename":"openvpn","pathContains":"/etc/config/","maximumBytes":1048576},
+    {"basename":"dhcp.leases","pathContains":"/tmp/","maximumBytes":1048576},
+    {"basename":"dnsmasq.leases","pathContains":"/var/lib/misc/","maximumBytes":1048576},
+    {"basename":"arp","pathContains":"/proc/net/","maximumBytes":1048576},
+    {"basename":"dev","pathContains":"/proc/net/","maximumBytes":1048576},
+    {"basename":"resolv.conf","pathContains":"/etc/","maximumBytes":1048576},
+    {"basename":"resolv.conf.auto","pathContains":"/tmp/resolv.conf.d/","maximumBytes":1048576},
     {"basename":"openwrt_release","pathContains":"/etc/","maximumBytes":65536},
     {"basename":"network","pathContains":"/etc/config/","maximumBytes":1048576},
     {"basename":"wireless","pathContains":"/etc/config/","maximumBytes":1048576},
@@ -20,7 +27,7 @@
     {"basename":"status","pathContains":"/usr/lib/opkg/","maximumBytes":16777216},
     {"basename":"status","pathContains":"/var/lib/opkg/","maximumBytes":16777216}
   ],
-  "outputs":["os.firmware_release","network.openwrt_interface","network.openwrt_route","network.openwrt_wifi","network.openwrt_firewall","os.router_configuration","os.installed_application","os.package_state"],
+  "outputs":["network.router_observation","os.firmware_release","network.openwrt_interface","network.openwrt_route","network.openwrt_wifi","network.openwrt_firewall","os.router_configuration","os.installed_application","os.package_state"],
   "network":false,
   "limits":{"memoryMb":256,"timeoutSeconds":240,"maxOutputMb":32}
 }
