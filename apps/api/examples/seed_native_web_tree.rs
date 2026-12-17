@@ -193,7 +193,21 @@ fn main() -> Result<(), Box<dyn Error>> {
     ] {
         let mut files = files;
         let mut artifacts = artifacts;
-        if env::var_os("MARTYRDOM_FIXTURE_LINKS").is_some() {
+        if env::var_os("MARTYRDOM_FIXTURE_INVESTIGATION").is_some() {
+            for (n, a) in artifacts.iter_mut().enumerate() {
+                a.file_id = Some(files[n].id.clone());
+                files[n].hash = Some("ac".repeat(32));
+                if source_id == SOURCE_A && n < 2 {
+                    a.artifact_type = "chat.message".into();
+                    a.title = format!("Fixture message {}", n + 1);
+                    a.details = json!({"attributes":{"conversation_id":"sample-thread", "platform":"demo", "sender_id":"synthetic-alice", "text": if n == 0 {"Meet at noon"} else {"Bring the map"}}});
+                } else {
+                    a.artifact_type = "image.perceptual_hash".into();
+                    a.title = format!("Image {source_id}");
+                    a.details = json!({"attributes":{"algorithm":"triangle-gray-dct32-v1","phash":if n == 0 {"123456789abcdef0"} else {"123456789abcdef1"},"ahash":"ffaa00ff00ff00ff","dhash":"1111222233334444"}});
+                }
+            }
+        } else if env::var_os("MARTYRDOM_FIXTURE_LINKS").is_some() {
             for (n, a) in artifacts.iter_mut().enumerate() {
                 a.artifact_type = "web.download".into();
                 a.parser_id = if source_id == SOURCE_B { "synthetic.future" } else { ["chromium", "firefox", "safari"][n] }.into();
@@ -219,7 +233,9 @@ fn main() -> Result<(), Box<dyn Error>> {
 
     // Assert the projection and the exact queries used by the browser's two
     // distinct navigation routes before offering this workspace to the GUI.
-    if env::var_os("MARTYRDOM_FIXTURE_LINKS").is_none() {
+    if env::var_os("MARTYRDOM_FIXTURE_LINKS").is_none()
+        && env::var_os("MARTYRDOM_FIXTURE_INVESTIGATION").is_none()
+    {
         verify_workspace(&state)?;
     }
     drop(state);
