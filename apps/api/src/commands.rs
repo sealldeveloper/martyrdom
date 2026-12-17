@@ -5,11 +5,13 @@
 //! it: ingest scheduling spawns bounded background workers on that runtime.
 
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap, HashSet},
     path::{Path, PathBuf},
 };
 
-use serde::Serialize;
+use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+use chrono::{DateTime, SecondsFormat, Utc};
+use serde::{Deserialize, Serialize};
 use serde_json::json;
 use ulid::Ulid;
 
@@ -17,15 +19,19 @@ use crate::{
     AppState, Config,
     control::now,
     error::{AppError, AppResult},
-    image::validate_disk_image,
+    image::{image_type_for_path, validate_disk_image},
     ingest::{ScheduledTechnique, TechniqueRunConfig, validate_directory_root},
     models::{
-        AnalysisJobActionResponse, AnalysisPlanRecord, AnalysisRunResponse, AnalysisSecretInput,
+        AnalysisJobActionResponse, AnalysisPlanRecord, AnalysisProgressAggregate,
+        AnalysisProgressItem, AnalysisProgressSnapshot, AnalysisRunResponse, AnalysisSecretInput,
         AnalysisSecretKind, ArtifactDeclarationFacet, ArtifactFacetsResponse,
-        ArtifactObservedFacet, BitlockerProbeResponse, CaseRecord, CreateAnalysisRun,
-        CreateDataSource, DataSourceRecord, EphemeralSecret, JobRecord, ModuleRunRecord,
-        ProbeBitlockerSource, UpdateCase,
+        ArtifactObservedFacet, AuditEventRecord, BitlockerProbeResponse, BrowseEntry, BrowseQuery,
+        BrowseResponse, CaseRecord, CreateAnalysisRun, CreateDataSource, DataSourceRecord,
+        EmailClientsResponse, EphemeralSecret, FileTypeFacetItem, FileTypeFacetsResponse,
+        FileTypeQueryLink, HealthCapabilities, JobRecord, ModuleRunRecord, ProbeBitlockerSource,
+        ProgressCounts, ProgressValue, UpdateCase,
     },
+    native::HealthSnapshot,
     portability::{
         MAX_PACKAGE_BYTES, PortableCasePackage, build_package, export_audit_details,
         import_audit_details, validate_and_remap_package,
@@ -592,7 +598,9 @@ pub(crate) fn create_configured_source(
     let has_bitlocker_unlock = bitlocker_unlock.is_some();
     if let Some(unlock) = bitlocker_unlock {
         let spec = validate_disk_image(Path::new(&source.canonical_path))?;
-        crate::bitlocker::unlock_and_register(&source.id, &spec, unlock)?;
+        state
+            .bitlocker_leases
+            .unlock_and_register(&source.id, &spec, unlock)?;
     }
 
     let stored_technique_jobs = scheduled
@@ -609,7 +617,7 @@ pub(crate) fn create_configured_source(
             .create_source_with_plan(&source, &job, &stored_technique_jobs, &stored_runs)
     {
         if has_bitlocker_unlock {
-            crate::bitlocker::remove_lease(&source.id);
+            state.bitlocker_leases.remove_lease(&source.id);
         }
         return Err(error);
     }
@@ -641,7 +649,7 @@ pub(crate) fn create_configured_source(
                 .ingest
                 .start_bitlocker_image(source.clone(), job, scheduled)
             {
-                crate::bitlocker::remove_lease(&source.id);
+                state.bitlocker_leases.remove_lease(&source.id);
                 return Err(error);
             }
         }
@@ -1769,4 +1777,788 @@ pub(crate) fn retry_analysis_job_command(
             zoom_decrypt: zoom_selected.then_some(plan.zoom_decrypt),
         },
     )
+}
+
+pub(crate) fn health_snapshot_command(state: &AppState) -> HealthSnapshot {
+    let capable = state.deletion.capable();
+    HealthSnapshot {
+        status: "ok".into(),
+        service: "martyrdom-api".into(),
+        version: env!("CARGO_PKG_VERSION").into(),
+        analytics: state.analytics.engine_name().into(),
+        capabilities: HealthCapabilities {
+            delete_cases: capable,
+            delete_data_sources: capable,
+        },
+    }
+}
+
+pub(crate) fn list_audit_events_command(
+    state: &AppState,
+    case_id: &str,
+    limit: usize,
+) -> AppResult<Vec<AuditEventRecord>> {
+    state
+        .control
+        .get_case(case_id)?
+        .ok_or_else(|| AppError::NotFound("case".into()))?;
+    state.control.list_audit_events(case_id, limit)
+}
+
+pub(crate) fn list_technique_runs_command(
+    state: &AppState,
+    case_id: &str,
+    source_id: &str,
+) -> AppResult<Vec<ModuleRunRecord>> {
+    state
+        .control
+        .get_case(case_id)?
+        .ok_or_else(|| AppError::NotFound("case".into()))?;
+    state.control.list_module_runs(case_id, source_id)
+}
+
+pub(crate) fn analysis_progress_snapshot_command(
+    state: &AppState,
+    case_id: &str,
+    source_id: Option<&str>,
+) -> AppResult<AnalysisProgressSnapshot> {
+    state
+        .control
+        .get_case(case_id)?
+        .ok_or_else(|| AppError::NotFound("case".into()))?;
+    let source_filter = source_id.map(str::trim).filter(|value| !value.is_empty());
+    let mut sources = state.control.list_sources(case_id)?;
+    if let Some(source_id) = source_filter {
+        if !sources.iter().any(|source| source.id == source_id) {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        sources.retain(|source| source.id == source_id);
+    }
+    let jobs = state
+        .control
+        .list_progress_jobs(case_id, source_filter, 5_000)?;
+    let runs = state
+        .control
+        .list_case_module_runs(case_id, source_filter, 5_000)?;
+    let plans = state.control.list_analysis_plans(case_id, source_filter)?;
+    let watermark = state.control.event_watermark(case_id)?;
+    let technique_names = state
+        .techniques
+        .summaries()
+        .into_iter()
+        .map(|technique| (technique.id, technique.name))
+        .collect::<HashMap<_, _>>();
+    let active_analysis_jobs = plans
+        .iter()
+        .filter(|plan| state.ingest.is_analysis_cancellable(&plan.job_id))
+        .map(|plan| plan.job_id.clone())
+        .collect::<HashSet<_>>();
+    Ok(build_progress_snapshot(
+        case_id,
+        sources,
+        jobs,
+        runs,
+        plans,
+        active_analysis_jobs,
+        watermark,
+        &technique_names,
+    ))
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+struct FileTypeCursor {
+    version: u8,
+    case_id: String,
+    data_source_id: Option<String>,
+    watermark: String,
+    offset: usize,
+}
+
+pub(crate) fn file_type_facets_command(
+    state: &AppState,
+    case_id: &str,
+    source_id: Option<&str>,
+    cursor: Option<&str>,
+    limit: Option<u16>,
+) -> AppResult<FileTypeFacetsResponse> {
+    let source_id = source_id.map(str::trim).filter(|value| !value.is_empty());
+    if state.deletion.pending(case_id, source_id)? {
+        return Err(AppError::Conflict(
+            "deletion cleanup remains pending; retry the same DELETE after resolving the cause"
+                .into(),
+        ));
+    }
+    let _lease = state.deletion.activity.track(case_id, source_id)?;
+    state
+        .control
+        .get_case(case_id)?
+        .ok_or_else(|| AppError::NotFound("case".into()))?;
+    if let Some(source_id) = source_id {
+        state
+            .control
+            .get_source(case_id, source_id)?
+            .ok_or_else(|| AppError::NotFound("data source".into()))?;
+    }
+    let counts = state
+        .analytics
+        .detected_file_type_counts(case_id, source_id)?;
+    let watermark = state.analytics.watermark();
+    let mut families = BTreeMap::<String, (u64, u64)>::new();
+    let mut exact_items = Vec::new();
+    let mut total_files = 0_u64;
+    for count in counts {
+        let family = count
+            .mime_type
+            .split_once('/')
+            .map(|(family, _)| family)
+            .unwrap_or("other")
+            .to_ascii_lowercase();
+        let size = count.size_bytes.unwrap_or(0);
+        let family_count = families.entry(family.clone()).or_default();
+        family_count.0 = family_count.0.saturating_add(count.count);
+        family_count.1 = family_count.1.saturating_add(size);
+        total_files = total_files.saturating_add(count.count);
+        exact_items.push(FileTypeFacetItem {
+            id: format!("mime:{}", count.mime_type),
+            family: family.clone(),
+            label: count.mime_type.clone(),
+            mime_type: Some(count.mime_type.clone()),
+            count: count.count.to_string(),
+            size_bytes: count.size_bytes.map(|value| value.to_string()),
+            query: FileTypeQueryLink {
+                family,
+                mime_type: Some(count.mime_type),
+            },
+        });
+    }
+    let mut items = Vec::with_capacity(families.len() + exact_items.len());
+    for (family, (count, size)) in families {
+        items.push(FileTypeFacetItem {
+            id: format!("family:{family}"),
+            family: family.clone(),
+            label: mime_family_label(&family),
+            mime_type: None,
+            count: count.to_string(),
+            size_bytes: Some(size.to_string()),
+            query: FileTypeQueryLink {
+                family,
+                mime_type: None,
+            },
+        });
+    }
+    exact_items.sort_by(|left, right| {
+        left.family
+            .cmp(&right.family)
+            .then_with(|| left.mime_type.cmp(&right.mime_type))
+    });
+    items.extend(exact_items);
+    items.sort_by(|left, right| {
+        left.family
+            .cmp(&right.family)
+            .then_with(|| left.mime_type.is_some().cmp(&right.mime_type.is_some()))
+            .then_with(|| left.mime_type.cmp(&right.mime_type))
+    });
+    let total_items = items.len();
+    let expected_cursor = FileTypeCursor {
+        version: 1,
+        case_id: case_id.to_owned(),
+        data_source_id: source_id.map(str::to_owned),
+        watermark: watermark.to_string(),
+        offset: 0,
+    };
+    let offset = cursor
+        .map(|cursor| decode_file_type_cursor(cursor, &expected_cursor))
+        .transpose()?
+        .unwrap_or(0);
+    if offset > total_items {
+        return Err(AppError::BadRequest("invalid file type cursor".into()));
+    }
+    let limit = usize::from(limit.unwrap_or(100).clamp(1, 500));
+    let end = offset.saturating_add(limit).min(total_items);
+    let page = items[offset..end].to_vec();
+    let next_cursor = (end < total_items)
+        .then(|| {
+            encode_file_type_cursor(&FileTypeCursor {
+                offset: end,
+                ..expected_cursor
+            })
+        })
+        .transpose()?;
+    Ok(FileTypeFacetsResponse {
+        schema_version: "1".into(),
+        watermark: watermark.to_string(),
+        items: page,
+        next_cursor,
+        total_items: total_items.to_string(),
+        total_files: total_files.to_string(),
+    })
+}
+
+pub(crate) fn email_clients_command(
+    state: &AppState,
+    case_id: &str,
+    source_id: Option<&str>,
+) -> AppResult<EmailClientsResponse> {
+    let source_id = source_id.map(str::trim).filter(|value| !value.is_empty());
+    if state.deletion.pending(case_id, source_id)? {
+        return Err(AppError::Conflict(
+            "deletion cleanup remains pending; retry the same DELETE after resolving the cause"
+                .into(),
+        ));
+    }
+    let _lease = state.deletion.activity.track(case_id, source_id)?;
+    state
+        .control
+        .get_case(case_id)?
+        .ok_or_else(|| AppError::NotFound("case".into()))?;
+    if let Some(source_id) = source_id {
+        state
+            .control
+            .get_source(case_id, source_id)?
+            .ok_or_else(|| AppError::NotFound("data source".into()))?;
+    }
+    state.analytics.email_client_tree(case_id, source_id)
+}
+
+pub(crate) fn browse_local_filesystem(query: BrowseQuery) -> AppResult<BrowseResponse> {
+    const MAX_ENTRIES: usize = 2_000;
+    const MAX_SCANNED: usize = 20_000;
+
+    let mode = query.mode.as_deref().unwrap_or("directory");
+    if !matches!(mode, "directory" | "disk-image") {
+        return Err(AppError::BadRequest(
+            "browse mode must be 'directory' or 'disk-image'".into(),
+        ));
+    }
+    let requested = query
+        .path
+        .filter(|value| !value.trim().is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(default_browse_path);
+    let metadata = std::fs::symlink_metadata(&requested)
+        .map_err(|error| AppError::BadRequest(format!("browse path is not accessible: {error}")))?;
+    if metadata.file_type().is_symlink() || !metadata.is_dir() {
+        return Err(AppError::BadRequest(
+            "browse path must be a real directory".into(),
+        ));
+    }
+    let current = requested.canonicalize()?;
+    let mut entries = Vec::new();
+    let mut truncated = false;
+
+    for (index, entry) in std::fs::read_dir(&current)?.enumerate() {
+        if index >= MAX_SCANNED {
+            truncated = true;
+            break;
+        }
+        let Ok(entry) = entry else {
+            continue;
+        };
+        let path = entry.path();
+        let Ok(metadata) = std::fs::symlink_metadata(&path) else {
+            continue;
+        };
+        if metadata.file_type().is_symlink() {
+            continue;
+        }
+        let is_directory = metadata.is_dir();
+        let image_type = (!is_directory)
+            .then(|| image_type_for_path(&path).map(str::to_owned))
+            .flatten();
+        if !is_directory && (mode == "directory" || image_type.is_none() || !metadata.is_file()) {
+            continue;
+        }
+        entries.push(BrowseEntry {
+            name: entry.file_name().to_string_lossy().into_owned(),
+            path: path.display().to_string(),
+            kind: if is_directory { "directory" } else { "file" }.into(),
+            size: (!is_directory).then_some(metadata.len()),
+            modified_at: metadata.modified().ok().map(|value| {
+                DateTime::<Utc>::from(value).to_rfc3339_opts(SecondsFormat::Millis, true)
+            }),
+            image_type,
+        });
+    }
+    entries.sort_by(|left, right| {
+        left.kind
+            .cmp(&right.kind)
+            .then_with(|| left.name.to_lowercase().cmp(&right.name.to_lowercase()))
+            .then_with(|| left.name.cmp(&right.name))
+    });
+    if entries.len() > MAX_ENTRIES {
+        entries.truncate(MAX_ENTRIES);
+        truncated = true;
+    }
+    let parent_path = current
+        .parent()
+        .filter(|parent| *parent != current)
+        .map(|parent| parent.display().to_string());
+    Ok(BrowseResponse {
+        current_path: current.display().to_string(),
+        parent_path,
+        entries,
+        truncated,
+    })
+}
+
+fn default_browse_path() -> PathBuf {
+    std::env::var_os("HOME")
+        .or_else(|| std::env::var_os("USERPROFILE"))
+        .map(PathBuf::from)
+        .unwrap_or_else(|| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
+}
+
+const MAX_PROGRESS_ITEMS: usize = 500;
+
+fn build_progress_snapshot(
+    _case_id: &str,
+    mut sources: Vec<DataSourceRecord>,
+    mut jobs: Vec<JobRecord>,
+    mut runs: Vec<ModuleRunRecord>,
+    plans: Vec<AnalysisPlanRecord>,
+    active_analysis_jobs: HashSet<String>,
+    watermark: u64,
+    technique_names: &HashMap<String, String>,
+) -> AnalysisProgressSnapshot {
+    jobs.sort_by(|left, right| {
+        left.created_at
+            .cmp(&right.created_at)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    runs.sort_by(|left, right| {
+        left.created_at
+            .cmp(&right.created_at)
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    let plans_by_job = plans
+        .into_iter()
+        .map(|plan| (plan.job_id.clone(), plan))
+        .collect::<HashMap<_, _>>();
+    let jobs_by_id = jobs
+        .iter()
+        .map(|job| (job.id.clone(), job))
+        .collect::<HashMap<_, _>>();
+    let queued_positions = jobs
+        .iter()
+        .filter(|job| normalize_progress_state(&job.status) == "queued")
+        .enumerate()
+        .map(|(index, job)| (job.id.clone(), (index + 1).to_string()))
+        .collect::<HashMap<_, _>>();
+
+    let mut counts = ProgressCounter::default();
+    let mut aggregate_current = 0_u64;
+    let mut aggregate_total = 0_u64;
+    let mut aggregate_determinate = true;
+    let mut started_at: Option<String> = None;
+    let mut updated_at = now();
+    let mut finished_at: Option<String> = None;
+    for job in &jobs {
+        let state = normalize_progress_state(&job.status);
+        counts.record(state);
+        aggregate_current = aggregate_current.saturating_add(job.processed);
+        match job.total {
+            Some(total) => aggregate_total = aggregate_total.saturating_add(total),
+            None if matches!(state, "queued" | "running") => aggregate_determinate = false,
+            None => {}
+        }
+        update_min_timestamp(&mut started_at, job.started_at.as_deref());
+        update_max_timestamp(
+            &mut updated_at,
+            job.completed_at
+                .as_deref()
+                .or(job.started_at.as_deref())
+                .unwrap_or(&job.created_at),
+        );
+        update_max_optional_timestamp(&mut finished_at, job.completed_at.as_deref());
+    }
+    for source in &sources {
+        update_max_timestamp(&mut updated_at, &source.updated_at);
+    }
+
+    let aggregate_state = counts.aggregate_state().to_owned();
+    let active = counts.queued > 0 || counts.running > 0;
+    if active {
+        finished_at = None;
+    }
+
+    sources.sort_by(|left, right| {
+        progress_state_rank(normalize_source_progress_state(&left.status))
+            .cmp(&progress_state_rank(normalize_source_progress_state(
+                &right.status,
+            )))
+            .then_with(|| left.created_at.cmp(&right.created_at))
+            .then_with(|| left.id.cmp(&right.id))
+    });
+    let mut runs_by_job = HashMap::<String, Vec<ModuleRunRecord>>::new();
+    for run in runs.drain(..) {
+        runs_by_job.entry(run.job_id.clone()).or_default().push(run);
+    }
+    let mut root_jobs_by_source = HashMap::<String, Vec<JobRecord>>::new();
+    let mut child_jobs_by_parent = HashMap::<String, Vec<JobRecord>>::new();
+    for job in jobs.iter().cloned() {
+        if let Some(parent) = job.parent_job_id.as_ref() {
+            child_jobs_by_parent
+                .entry(parent.clone())
+                .or_default()
+                .push(job);
+        } else {
+            root_jobs_by_source
+                .entry(job.data_source_id.clone())
+                .or_default()
+                .push(job);
+        }
+    }
+
+    let estimated_items = sources
+        .len()
+        .saturating_add(jobs.len())
+        .saturating_add(runs_by_job.values().map(Vec::len).sum::<usize>());
+    let mut items = Vec::with_capacity(estimated_items.min(MAX_PROGRESS_ITEMS));
+    for source in sources {
+        if items.len() >= MAX_PROGRESS_ITEMS {
+            break;
+        }
+        let source_item_id = format!("source:{}", source.id);
+        items.push(AnalysisProgressItem {
+            id: source_item_id.clone(),
+            parent_id: None,
+            kind: "data-source".into(),
+            label: source.name.clone(),
+            detail: Some(source.kind.clone()),
+            order: String::new(),
+            queue_position: None,
+            state: normalize_source_progress_state(&source.status).into(),
+            progress: ProgressValue {
+                current: source.file_count.to_string(),
+                total: None,
+            },
+            phase: Some(source.status.clone()),
+            message: source.error.clone(),
+            created_at: source.created_at.clone(),
+            started_at: None,
+            finished_at: matches!(
+                normalize_source_progress_state(&source.status),
+                "complete" | "failed" | "cancelled"
+            )
+            .then_some(source.updated_at.clone()),
+            cancellable: false,
+            retryable: false,
+        });
+        let mut roots = root_jobs_by_source.remove(&source.id).unwrap_or_default();
+        roots.sort_by(|left, right| {
+            left.created_at
+                .cmp(&right.created_at)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        for root in roots {
+            if !append_job_progress_tree(
+                &mut items,
+                &root,
+                &source_item_id,
+                &mut child_jobs_by_parent,
+                &mut runs_by_job,
+                &queued_positions,
+                technique_names,
+                &jobs_by_id,
+                &plans_by_job,
+                &active_analysis_jobs,
+            ) {
+                break;
+            }
+        }
+    }
+    for (index, item) in items.iter_mut().enumerate() {
+        item.order = index.to_string();
+    }
+
+    AnalysisProgressSnapshot {
+        schema_version: "1".into(),
+        watermark: watermark.to_string(),
+        display: if items.is_empty() {
+            "hidden".into()
+        } else if active {
+            "active".into()
+        } else {
+            "summary".into()
+        },
+        connection: "live".into(),
+        connection_message: (estimated_items > MAX_PROGRESS_ITEMS).then(|| {
+            format!(
+                "Progress snapshot is limited to the first {MAX_PROGRESS_ITEMS} parent-qualified items"
+            )
+        }),
+        aggregate: AnalysisProgressAggregate {
+            state: aggregate_state,
+            progress: ProgressValue {
+                current: aggregate_current.to_string(),
+                total: aggregate_determinate.then(|| aggregate_total.to_string()),
+            },
+            counts: counts.into_model(),
+            started_at,
+            updated_at,
+            finished_at,
+        },
+        items,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+fn append_job_progress_tree(
+    items: &mut Vec<AnalysisProgressItem>,
+    job: &JobRecord,
+    parent_id: &str,
+    children: &mut HashMap<String, Vec<JobRecord>>,
+    runs_by_job: &mut HashMap<String, Vec<ModuleRunRecord>>,
+    queue_positions: &HashMap<String, String>,
+    technique_names: &HashMap<String, String>,
+    jobs_by_id: &HashMap<String, &JobRecord>,
+    plans_by_job: &HashMap<String, AnalysisPlanRecord>,
+    active_analysis_jobs: &HashSet<String>,
+) -> bool {
+    if items.len() >= MAX_PROGRESS_ITEMS {
+        return false;
+    }
+    let job_item_id = format!("job:{}", job.id);
+    let label = job
+        .technique_id
+        .as_deref()
+        .and_then(|id| technique_names.get(id))
+        .cloned()
+        .or_else(|| job.technique_id.clone())
+        .unwrap_or_else(|| "Data source ingest".into());
+    let state = normalize_progress_state(&job.status);
+    items.push(AnalysisProgressItem {
+        id: job_item_id.clone(),
+        parent_id: Some(parent_id.into()),
+        kind: "job".into(),
+        label,
+        detail: job.technique_version.clone(),
+        order: String::new(),
+        queue_position: queue_positions.get(&job.id).cloned(),
+        state: state.into(),
+        progress: ProgressValue {
+            current: job.processed.to_string(),
+            total: job.total.map(|total| total.to_string()),
+        },
+        phase: (!job.phase.is_empty()).then(|| job.phase.clone()),
+        message: (!job.message.is_empty())
+            .then(|| job.message.clone())
+            .or_else(|| job.error.clone()),
+        created_at: job.created_at.clone(),
+        started_at: job.started_at.clone(),
+        finished_at: job.completed_at.clone(),
+        cancellable: job.parent_job_id.is_none()
+            && active_analysis_jobs.contains(&job.id)
+            && matches!(state, "queued" | "running"),
+        retryable: matches!(state, "failed" | "skipped" | "cancelled")
+            && job
+                .parent_job_id
+                .as_deref()
+                .or(Some(job.id.as_str()))
+                .and_then(|parent| plans_by_job.get(parent))
+                .is_some_and(|plan| plan.replayable),
+    });
+
+    if let Some(mut runs) = runs_by_job.remove(&job.id) {
+        runs.sort_by(|left, right| {
+            left.created_at
+                .cmp(&right.created_at)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        for run in runs {
+            if items.len() >= MAX_PROGRESS_ITEMS {
+                return false;
+            }
+            let linked_job = jobs_by_id.get(&run.job_id).copied().unwrap_or(job);
+            let state = normalize_progress_state(&run.status);
+            items.push(AnalysisProgressItem {
+                id: format!("run:{}", run.id),
+                parent_id: Some(job_item_id.clone()),
+                kind: "technique-run".into(),
+                label: technique_names
+                    .get(&run.technique_id)
+                    .cloned()
+                    .unwrap_or_else(|| run.technique_id.clone()),
+                detail: Some(run.technique_version.clone()),
+                order: String::new(),
+                queue_position: queue_positions.get(&run.job_id).cloned(),
+                state: state.into(),
+                progress: ProgressValue {
+                    current: run.processed.to_string(),
+                    total: linked_job.total.map(|total| total.to_string()),
+                },
+                phase: (!linked_job.phase.is_empty()).then(|| linked_job.phase.clone()),
+                message: (!run.message.is_empty())
+                    .then(|| run.message.clone())
+                    .or_else(|| run.error.clone()),
+                created_at: run.created_at.clone(),
+                started_at: run.started_at.clone(),
+                finished_at: run.completed_at.clone(),
+                cancellable: false,
+                retryable: false,
+            });
+        }
+    }
+
+    if let Some(mut child_jobs) = children.remove(&job.id) {
+        child_jobs.sort_by(|left, right| {
+            left.created_at
+                .cmp(&right.created_at)
+                .then_with(|| left.id.cmp(&right.id))
+        });
+        for child in child_jobs {
+            if !append_job_progress_tree(
+                items,
+                &child,
+                &job_item_id,
+                children,
+                runs_by_job,
+                queue_positions,
+                technique_names,
+                jobs_by_id,
+                plans_by_job,
+                active_analysis_jobs,
+            ) {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+#[derive(Debug, Default)]
+struct ProgressCounter {
+    queued: u64,
+    running: u64,
+    complete: u64,
+    skipped: u64,
+    failed: u64,
+    cancelled: u64,
+}
+
+impl ProgressCounter {
+    fn record(&mut self, state: &str) {
+        match state {
+            "queued" => self.queued = self.queued.saturating_add(1),
+            "running" => self.running = self.running.saturating_add(1),
+            "complete" => self.complete = self.complete.saturating_add(1),
+            "skipped" => self.skipped = self.skipped.saturating_add(1),
+            "failed" => self.failed = self.failed.saturating_add(1),
+            "cancelled" => self.cancelled = self.cancelled.saturating_add(1),
+            _ => self.failed = self.failed.saturating_add(1),
+        }
+    }
+
+    fn aggregate_state(&self) -> &'static str {
+        if self.running > 0 {
+            "running"
+        } else if self.queued > 0 {
+            "queued"
+        } else if self.failed > 0 {
+            "failed"
+        } else if self.cancelled > 0 {
+            "cancelled"
+        } else if self.complete > 0 {
+            "complete"
+        } else {
+            "skipped"
+        }
+    }
+
+    fn into_model(self) -> ProgressCounts {
+        ProgressCounts {
+            queued: self.queued.to_string(),
+            running: self.running.to_string(),
+            complete: self.complete.to_string(),
+            skipped: self.skipped.to_string(),
+            failed: self.failed.to_string(),
+            cancelled: self.cancelled.to_string(),
+        }
+    }
+}
+
+fn normalize_progress_state(status: &str) -> &'static str {
+    match status {
+        "queued" | "pending" => "queued",
+        "running" | "analyzing" | "ingesting" => "running",
+        "complete" | "completed" | "ready" => "complete",
+        "skipped" => "skipped",
+        "cancelled" | "canceled" => "cancelled",
+        "failed" | "error" => "failed",
+        _ => "failed",
+    }
+}
+
+fn normalize_source_progress_state(status: &str) -> &'static str {
+    normalize_progress_state(status)
+}
+
+fn progress_state_rank(state: &str) -> u8 {
+    match state {
+        "running" => 0,
+        "queued" => 1,
+        "failed" => 2,
+        "cancelled" => 3,
+        "skipped" => 4,
+        _ => 5,
+    }
+}
+
+fn update_min_timestamp(target: &mut Option<String>, value: Option<&str>) {
+    let Some(value) = value else { return };
+    if target.as_deref().is_none_or(|current| value < current) {
+        *target = Some(value.to_owned());
+    }
+}
+
+fn update_max_timestamp(target: &mut String, value: &str) {
+    if value > target.as_str() {
+        *target = value.to_owned();
+    }
+}
+
+fn update_max_optional_timestamp(target: &mut Option<String>, value: Option<&str>) {
+    let Some(value) = value else { return };
+    if target.as_deref().is_none_or(|current| value > current) {
+        *target = Some(value.to_owned());
+    }
+}
+
+fn mime_family_label(family: &str) -> String {
+    match family {
+        "application" => "Applications",
+        "audio" => "Audio",
+        "font" => "Fonts",
+        "image" => "Images",
+        "message" => "Messages",
+        "model" => "Models",
+        "multipart" => "Multipart",
+        "text" => "Text",
+        "video" => "Video",
+        _ => "Other",
+    }
+    .into()
+}
+
+fn encode_file_type_cursor(cursor: &FileTypeCursor) -> AppResult<String> {
+    Ok(URL_SAFE_NO_PAD.encode(serde_json::to_vec(cursor)?))
+}
+
+fn decode_file_type_cursor(encoded: &str, scope: &FileTypeCursor) -> AppResult<usize> {
+    let bytes = URL_SAFE_NO_PAD
+        .decode(encoded)
+        .map_err(|_| AppError::BadRequest("invalid file type cursor".into()))?;
+    let cursor: FileTypeCursor = serde_json::from_slice(&bytes)
+        .map_err(|_| AppError::BadRequest("invalid file type cursor".into()))?;
+    if cursor.version != scope.version
+        || cursor.case_id != scope.case_id
+        || cursor.data_source_id != scope.data_source_id
+        || cursor.watermark != scope.watermark
+    {
+        return Err(AppError::BadRequest(
+            "file type cursor belongs to another snapshot or query".into(),
+        ));
+    }
+    Ok(cursor.offset)
 }

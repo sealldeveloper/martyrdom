@@ -9,6 +9,7 @@ use martyrdom_outbox::{CommitCoordinator, RunConsistency};
 
 use crate::{
     analytics::{DuckDbAnalyticsStore, DynAnalyticsStore, OutboxAnalyticsAdapter},
+    bitlocker::BitlockerLeases,
     commands::{database_lock_path, normalize_storage_path},
     config::Config,
     control::{DynControlStore, SqliteControlStore, now},
@@ -33,6 +34,7 @@ pub struct AppState {
     pub ingest: IngestService,
     pub deletion: Arc<crate::deletion::DeletionService>,
     pub(crate) image_content: Arc<TskImageContentReader>,
+    pub(crate) bitlocker_leases: BitlockerLeases,
     pub(crate) favicon_cache: Arc<FaviconCache>,
     pub(crate) artifact_declaration_facets: Arc<OnceLock<Vec<ArtifactDeclarationFacet>>>,
     registry: Arc<RegistryApiService>,
@@ -107,19 +109,23 @@ impl AppState {
             ));
         }
         let techniques = Arc::new(TechniqueCatalog::discover(&technique_roots)?);
-        let image_content = Arc::new(TskImageContentReader::with_programs(
-            config.data_dir.clone(),
-            config
-                .tsk_icat_program
-                .as_ref()
-                .map(|program| program.as_os_str().to_owned())
-                .unwrap_or_else(|| "icat".into()),
-            config
-                .tsk_fls_program
-                .as_ref()
-                .map(|program| program.as_os_str().to_owned())
-                .unwrap_or_else(|| "fls".into()),
-        ));
+        let bitlocker_leases = BitlockerLeases::default();
+        let image_content = Arc::new(
+            TskImageContentReader::with_programs(
+                config.data_dir.clone(),
+                config
+                    .tsk_icat_program
+                    .as_ref()
+                    .map(|program| program.as_os_str().to_owned())
+                    .unwrap_or_else(|| "icat".into()),
+                config
+                    .tsk_fls_program
+                    .as_ref()
+                    .map(|program| program.as_os_str().to_owned())
+                    .unwrap_or_else(|| "fls".into()),
+            )
+            .with_bitlocker_leases(bitlocker_leases.clone()),
+        );
         let ingest = IngestService::new(
             control.clone(),
             analytics.clone(),
@@ -127,7 +133,8 @@ impl AppState {
             config.clone(),
             image_content.clone(),
         )
-        .with_activity(deletion.activity.clone());
+        .with_activity(deletion.activity.clone())
+        .with_bitlocker_leases(bitlocker_leases.clone());
         let registry = Arc::new(build_registry_service(
             analytics.clone(),
             control.clone(),
@@ -144,6 +151,7 @@ impl AppState {
             ingest,
             deletion,
             image_content,
+            bitlocker_leases,
             favicon_cache,
             artifact_declaration_facets: Arc::new(OnceLock::new()),
             registry,

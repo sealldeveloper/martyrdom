@@ -16,17 +16,23 @@ use martyrdom_registry_view::{
     RegistrySearchHit, RegistryValue, SearchRequest, ValuePageRequest,
 };
 use martyrdom_source_summary::DataSourceSummarySnapshot;
+use serde::{Deserialize, Serialize};
 use serde_json::json;
-use std::sync::Arc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 use ulid::Ulid;
 
 use crate::{
     AppState, Config,
     commands::{
-        PortableImportResult, artifact_facets_command, cancel_analysis_job_command,
-        create_source_command, export_portable_case_command, import_portable_case_command,
-        probe_bitlocker_source_command, retry_analysis_job_command, start_analysis_command,
-        update_case_command,
+        PortableImportResult, analysis_progress_snapshot_command, artifact_facets_command,
+        browse_local_filesystem, cancel_analysis_job_command, create_source_command,
+        email_clients_command, export_portable_case_command, file_type_facets_command,
+        health_snapshot_command, import_portable_case_command, list_audit_events_command,
+        list_technique_runs_command, probe_bitlocker_source_command, retry_analysis_job_command,
+        start_analysis_command, update_case_command,
     },
     content::{ContentOutcome, ContentRequest, ContentSlice, read_content},
     control::now,
@@ -34,11 +40,13 @@ use crate::{
     error::{AppError, AppResult},
     hierarchy,
     models::{
-        AnalysisJobActionResponse, AnalysisRunResponse, ArtifactFacetsResponse, ArtifactQuery,
-        ArtifactRecord, ArtifactSecretReveal, BitlockerProbeResponse, CaseRecord,
-        CreateAnalysisRun, CreateCase, CreateDataSource, DataSourceRecord, FileHierarchyQuery,
-        FileQuery, FileRecord, HealthCapabilities, JobRecord, ModuleRunRecord, Page,
-        ProbeBitlockerSource, TechniqueSummary, UpdateCase, WebArtifactTree,
+        AnalysisJobActionResponse, AnalysisProgressSnapshot, AnalysisRunResponse,
+        ArtifactFacetsResponse, ArtifactQuery, ArtifactRecord, ArtifactSecretReveal,
+        AuditEventRecord, BitlockerProbeResponse, BrowseQuery, BrowseResponse, CaseEvent,
+        CaseRecord, CreateAnalysisRun, CreateCase, CreateDataSource, DataSourceRecord,
+        EmailClientsResponse, FileHierarchyQuery, FileQuery, FileRecord, FileTypeFacetsResponse,
+        HealthCapabilities, JobRecord, ModuleRunRecord, Page, ProbeBitlockerSource,
+        TechniqueSummary, UpdateCase, WebArtifactTree,
     },
     registry::map_registry_error,
     strings::{self, StringsPage, StringsQuery},
@@ -47,7 +55,19 @@ use crate::{
     },
 };
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HealthSnapshot {
+    pub status: String,
+    pub service: String,
+    pub version: String,
+    pub analytics: String,
+    #[serde(default)]
+    pub capabilities: HealthCapabilities,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct FileTypeGroup {
     pub label: &'static str,
     /// Opaque detected_mime_family selection, distinct from raw MIME families.
@@ -57,7 +77,8 @@ pub struct FileTypeGroup {
 }
 
 /// Indexed results available in a case or a single source, before UI filters.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NavigationPresence {
     pub files: bool,
     pub file_types: Vec<FileTypeGroup>,
@@ -85,10 +106,54 @@ pub struct NativeCore {
 
 /// Bounded coordinator projections, not an atomic snapshot. Keep job and run
 /// messages, errors and warning counts separate, even when both are present.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct NativeProgress {
     pub jobs: Vec<JobRecord>,
     pub runs: Vec<ModuleRunRecord>,
     pub at_limit: bool,
+}
+
+/// Active live-event subscription backed by a dedicated forwarder thread.
+///
+/// Calling `unsubscribe()` (or dropping the handle) stops delivery and waits
+/// until the background forwarder has exited so no callback can run afterward.
+/// If dropped or unsubscribed from the callback thread itself, it marks the
+/// subscription stopped and returns without joining to avoid self-deadlock.
+pub struct NativeEventSubscription {
+    stop_flag: Arc<AtomicBool>,
+    stop_tx: tokio::sync::watch::Sender<bool>,
+    handle: Option<std::thread::JoinHandle<()>>,
+}
+
+impl std::fmt::Debug for NativeEventSubscription {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeEventSubscription")
+            .field("stopped", &self.stop_flag.load(Ordering::Acquire))
+            .finish()
+    }
+}
+
+impl NativeEventSubscription {
+    pub fn unsubscribe(mut self) {
+        self.stop_and_wait();
+    }
+
+    fn stop_and_wait(&mut self) {
+        self.stop_flag.store(true, Ordering::SeqCst);
+        let _ = self.stop_tx.send(true);
+        if let Some(handle) = self.handle.take()
+            && handle.thread().id() != std::thread::current().id()
+        {
+            let _ = handle.join();
+        }
+    }
+}
+
+impl Drop for NativeEventSubscription {
+    fn drop(&mut self) {
+        self.stop_and_wait();
+    }
 }
 
 /// Stable desktop-facing name for the native coordinator handle.
@@ -169,6 +234,11 @@ impl NativeCore {
         Ok(record)
     }
 
+    /// Report coordinator health, analytics engine, and deletion capabilities.
+    pub fn health(&self) -> HealthSnapshot {
+        health_snapshot_command(&self.state)
+    }
+
     /// Report the same fail-closed filesystem capabilities as HTTP health.
     /// On platforms without verified safe owned-tree removal, both are false.
     pub fn deletion_capabilities(&self) -> HealthCapabilities {
@@ -199,7 +269,7 @@ impl NativeCore {
             self.state.events.clone(),
         ))?;
         for source_id in source_ids {
-            crate::bitlocker::remove_lease(&source_id);
+            self.state.bitlocker_leases.remove_lease(&source_id);
         }
         Ok(())
     }
@@ -212,7 +282,7 @@ impl NativeCore {
             DeleteScope::source(case_id.to_owned(), source_id.to_owned()),
             self.state.events.clone(),
         ))?;
-        crate::bitlocker::remove_lease(source_id);
+        self.state.bitlocker_leases.remove_lease(source_id);
         Ok(())
     }
 
@@ -991,6 +1061,151 @@ impl NativeCore {
             ContentOutcome::Unsatisfiable { .. } => Err(AppError::RangeNotSatisfiable(
                 "requested range starts beyond the opened evidence file".into(),
             )),
+        }
+    }
+
+    /// Browse local filesystem directories and supported disk images using the
+    /// same bounded, symlink-excluding traversal as HTTP.
+    pub fn browse_filesystem(path: Option<&str>, mode: Option<&str>) -> AppResult<BrowseResponse> {
+        browse_local_filesystem(BrowseQuery {
+            path: path.map(str::to_owned),
+            mode: mode.map(str::to_owned),
+        })
+    }
+
+    pub fn list_audit_events(
+        &self,
+        case_id: &str,
+        limit: usize,
+    ) -> AppResult<Vec<AuditEventRecord>> {
+        list_audit_events_command(&self.state, case_id, limit)
+    }
+
+    pub fn list_technique_runs(
+        &self,
+        case_id: &str,
+        source_id: &str,
+    ) -> AppResult<Vec<ModuleRunRecord>> {
+        list_technique_runs_command(&self.state, case_id, source_id)
+    }
+
+    pub fn analysis_progress_snapshot(
+        &self,
+        case_id: &str,
+        source_id: Option<&str>,
+    ) -> AppResult<AnalysisProgressSnapshot> {
+        analysis_progress_snapshot_command(&self.state, case_id, source_id)
+    }
+
+    pub fn file_type_facets(
+        &self,
+        case_id: &str,
+        source_id: Option<&str>,
+        cursor: Option<&str>,
+        limit: Option<u16>,
+    ) -> AppResult<FileTypeFacetsResponse> {
+        file_type_facets_command(&self.state, case_id, source_id, cursor, limit)
+    }
+
+    pub fn email_clients(
+        &self,
+        case_id: &str,
+        source_id: Option<&str>,
+    ) -> AppResult<EmailClientsResponse> {
+        email_clients_command(&self.state, case_id, source_id)
+    }
+
+    pub fn list_events_after(
+        &self,
+        case_id: &str,
+        after: u64,
+        limit: usize,
+    ) -> AppResult<Vec<CaseEvent>> {
+        self.get_case(case_id)?;
+        let events = self.state.events.backlog(case_id, after, limit)?;
+        let mut visible = Vec::with_capacity(events.len());
+        for event in events {
+            if self.state.deletion.event_visible(case_id, &event)? {
+                visible.push(event);
+            }
+        }
+        Ok(visible)
+    }
+
+    pub fn recent_events(&self, case_id: &str, limit: usize) -> AppResult<Vec<CaseEvent>> {
+        self.get_case(case_id)?;
+        let events = self.state.events.recent(case_id, limit)?;
+        let mut visible = Vec::with_capacity(events.len());
+        for event in events {
+            if self.state.deletion.event_visible(case_id, &event)? {
+                visible.push(event);
+            }
+        }
+        Ok(visible)
+    }
+
+    pub fn subscribe_events(
+        &self,
+        case_id: Option<String>,
+        callback: impl Fn(crate::events::PublishedEvent) + Send + 'static,
+    ) -> NativeEventSubscription {
+        use tokio::sync::broadcast::error::RecvError;
+
+        let mut receiver = self.state.events.subscribe();
+        let deletion = self.state.deletion.clone();
+        let runtime = self.runtime.clone();
+        let stop_flag = Arc::new(AtomicBool::new(false));
+        let (stop_tx, mut stop_rx) = tokio::sync::watch::channel(false);
+        let worker_stop = stop_flag.clone();
+        let handle = std::thread::Builder::new()
+            .name("martyrdom-event-subscription".into())
+            .spawn(move || {
+                loop {
+                    if worker_stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    let next = runtime.block_on(async {
+                        if *stop_rx.borrow() {
+                            return None;
+                        }
+                        tokio::select! {
+                            biased;
+                            _ = stop_rx.changed() => None,
+                            result = receiver.recv() => Some(result),
+                        }
+                    });
+                    if worker_stop.load(Ordering::Acquire) {
+                        break;
+                    }
+                    match next {
+                        None => break,
+                        Some(Ok(published)) => {
+                            if let Some(filter) = case_id.as_deref()
+                                && published.case_id != filter
+                            {
+                                continue;
+                            }
+                            if !deletion
+                                .event_visible(&published.case_id, &published.event)
+                                .unwrap_or(false)
+                            {
+                                continue;
+                            }
+                            if worker_stop.load(Ordering::Acquire) {
+                                break;
+                            }
+                            callback(published);
+                        }
+                        Some(Err(RecvError::Lagged(_))) => continue,
+                        Some(Err(RecvError::Closed)) => break,
+                    }
+                }
+            })
+            .expect("spawn Martyrdom event subscription forwarder");
+        NativeEventSubscription {
+            stop_flag,
+            stop_tx,
+            handle: Some(handle),
         }
     }
 
@@ -2075,5 +2290,477 @@ mod tests {
                 .total,
             0
         );
+    }
+
+    #[test]
+    fn native_parity_methods_cover_health_audit_progress_facets_email_browse_and_events() {
+        let temp = tempdir().unwrap();
+        let evidence = temp.path().join("evidence");
+        std::fs::create_dir_all(evidence.join("subdir")).unwrap();
+        std::fs::write(evidence.join("notes.txt"), b"plain text").unwrap();
+        std::fs::write(evidence.join("disk.dd"), vec![0u8; 512]).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(evidence.join("subdir"), evidence.join("link-dir")).unwrap();
+
+        let core = NativeCore::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+
+        // health() and camelCase serialization of native structs
+        let health = core.health();
+        assert_eq!(health.status, "ok");
+        assert_eq!(health.service, "martyrdom-api");
+        assert_eq!(health.version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(health.analytics, "duckdb");
+        let caps = core.deletion_capabilities();
+        assert_eq!(health.capabilities.delete_cases, caps.delete_cases);
+        assert_eq!(
+            health.capabilities.delete_data_sources,
+            caps.delete_data_sources
+        );
+        let health_json = serde_json::to_value(&health).unwrap();
+        assert_eq!(health_json["status"], "ok");
+        assert_eq!(
+            health_json["capabilities"]["deleteCases"],
+            caps.delete_cases
+        );
+        let presence_json = serde_json::to_value(&NavigationPresence {
+            files: true,
+            file_types: vec![FileTypeGroup {
+                label: "Images",
+                filter: "image".into(),
+                count: 2,
+                types: vec![("image/png".into(), 2)],
+            }],
+            browser_tag: true,
+            ..Default::default()
+        })
+        .unwrap();
+        assert_eq!(presence_json["fileTypes"][0]["label"], "Images");
+        assert_eq!(presence_json["browserTag"], true);
+
+        // browse_filesystem()
+        let dir_listing =
+            NativeCore::browse_filesystem(Some(&evidence.display().to_string()), Some("directory"))
+                .unwrap();
+        assert_eq!(
+            dir_listing.entries.iter().map(|e| e.name.as_str()).collect::<Vec<_>>(),
+            vec!["subdir"]
+        );
+        let image_listing = NativeCore::browse_filesystem(
+            Some(&evidence.display().to_string()),
+            Some("disk-image"),
+        )
+        .unwrap();
+        assert_eq!(
+            image_listing
+                .entries
+                .iter()
+                .map(|e| e.name.as_str())
+                .collect::<Vec<_>>(),
+            vec!["subdir", "disk.dd"]
+        );
+        assert!(matches!(
+            NativeCore::browse_filesystem(Some(&evidence.display().to_string()), Some("bogus")),
+            Err(AppError::BadRequest(_))
+        ));
+        assert!(matches!(
+            NativeCore::browse_filesystem(
+                Some(&evidence.join("notes.txt").display().to_string()),
+                None
+            ),
+            Err(AppError::BadRequest(_))
+        ));
+
+        let case = core
+            .create_case(CreateCase {
+                name: "Parity case".into(),
+                number: String::new(),
+                examiner: String::new(),
+                description: String::new(),
+            })
+            .unwrap();
+
+        // list_audit_events()
+        let audit = core.list_audit_events(&case.id, 10).unwrap();
+        assert!(audit.iter().any(|event| event.action == "case.created"));
+        assert!(matches!(
+            core.list_audit_events("missing", 10),
+            Err(AppError::NotFound(_))
+        ));
+
+        let source_id = "parity-source";
+        let source = DataSourceRecord {
+            id: source_id.into(),
+            case_id: case.id.clone(),
+            name: "Parity source".into(),
+            path: evidence.display().to_string(),
+            canonical_path: evidence.display().to_string(),
+            kind: "directory".into(),
+            status: "ready".into(),
+            file_count: 3,
+            artifact_count: 0,
+            technique_ids: vec!["org.martyrdom.test".into()],
+            error: None,
+            created_at: case.created_at.clone(),
+            updated_at: case.updated_at.clone(),
+        };
+        let parent_job = JobRecord {
+            id: "job-parent".into(),
+            case_id: case.id.clone(),
+            data_source_id: source_id.into(),
+            technique_id: None,
+            technique_version: None,
+            parent_job_id: None,
+            status: "complete".into(),
+            phase: "complete".into(),
+            processed: 3,
+            total: Some(3),
+            warning_count: 0,
+            message: "Indexed".into(),
+            error: None,
+            created_at: case.created_at.clone(),
+            started_at: Some(case.created_at.clone()),
+            completed_at: Some(case.updated_at.clone()),
+        };
+        let child_job = JobRecord {
+            id: "job-child".into(),
+            case_id: case.id.clone(),
+            data_source_id: source_id.into(),
+            technique_id: Some("org.martyrdom.test".into()),
+            technique_version: Some("1.0.0".into()),
+            parent_job_id: Some("job-parent".into()),
+            status: "complete".into(),
+            phase: "complete".into(),
+            processed: 3,
+            total: Some(3),
+            warning_count: 0,
+            message: "Finished".into(),
+            error: None,
+            created_at: case.created_at.clone(),
+            started_at: Some(case.created_at.clone()),
+            completed_at: Some(case.updated_at.clone()),
+        };
+        let run = ModuleRunRecord {
+            id: "run-1".into(),
+            case_id: case.id.clone(),
+            data_source_id: source_id.into(),
+            job_id: "job-child".into(),
+            technique_id: "org.martyrdom.test".into(),
+            technique_version: "1.0.0".into(),
+            status: "complete".into(),
+            processed: 3,
+            artifact_count: 0,
+            warning_count: 0,
+            message: "Done".into(),
+            error: None,
+            created_at: case.created_at.clone(),
+            started_at: Some(case.created_at.clone()),
+            completed_at: Some(case.updated_at.clone()),
+        };
+        core.state
+            .control
+            .create_source_with_plan(&source, &parent_job, &[child_job], &[run])
+            .unwrap();
+
+        // list_technique_runs()
+        let runs = core.list_technique_runs(&case.id, source_id).unwrap();
+        assert_eq!(runs.len(), 1);
+        assert_eq!(runs[0].id, "run-1");
+        assert!(matches!(
+            core.list_technique_runs("missing", source_id),
+            Err(AppError::NotFound(_))
+        ));
+
+        // analysis_progress_snapshot() and NativeProgress serialization
+        let snapshot = core
+            .analysis_progress_snapshot(&case.id, Some(source_id))
+            .unwrap();
+        assert_eq!(snapshot.schema_version, "1");
+        assert_eq!(snapshot.display, "summary");
+        assert_eq!(snapshot.aggregate.state, "complete");
+        assert_eq!(snapshot.aggregate.counts.complete, "2");
+        assert!(snapshot.items.iter().any(|item| item.id == "source:parity-source"));
+        assert!(snapshot.items.iter().any(|item| item.id == "job:job-parent"));
+        assert!(snapshot.items.iter().any(|item| item.id == "job:job-child"));
+        assert!(snapshot.items.iter().any(|item| item.id == "run:run-1"));
+        assert!(matches!(
+            core.analysis_progress_snapshot(&case.id, Some("missing-source")),
+            Err(AppError::NotFound(_))
+        ));
+        let native_progress = core.analysis_progress(&case.id, Some(source_id)).unwrap();
+        let progress_json = serde_json::to_value(&native_progress).unwrap();
+        assert_eq!(progress_json["atLimit"], false);
+
+        // file_type_facets() with pagination and deletion fence
+        let make_file = |id: &str, name: &str, detected: &str, size: u64| FileRecord {
+            id: id.into(),
+            case_id: case.id.clone(),
+            data_source_id: source_id.into(),
+            parent_id: None,
+            name: name.into(),
+            path: name.into(),
+            extension: String::new(),
+            mime_type: detected.into(),
+            acquisition_mime_type: detected.into(),
+            detected_mime_type: Some(detected.into()),
+            detected_mime_confidence: Some(100),
+            detected_mime_parser: Some("test".into()),
+            detected_mime_version: Some("1".into()),
+            size: Some(size),
+            modified_at: None,
+            created_at: None,
+            accessed_at: None,
+            hash: None,
+            kind: "file".into(),
+            allocation: "allocated".into(),
+            artifact_count: 0,
+            tags: vec![],
+            owner: None,
+            permissions: None,
+            preview_text: None,
+            content_path: None,
+            derivation_depth: 0,
+            content_sha256: None,
+            ancestry_hashes: vec![],
+        };
+        core.state
+            .analytics
+            .append_file_batch(&FileBatch {
+                case_id: case.id.clone(),
+                source_id: source_id.into(),
+                batch_sequence: 1,
+                rows: vec![
+                    make_file("f1", "a.png", "image/png", 100),
+                    make_file("f2", "b.jpg", "image/jpeg", 200),
+                    make_file("f3", "c.txt", "text/plain", 50),
+                ],
+            })
+            .unwrap();
+        let page1 = core
+            .file_type_facets(&case.id, Some(source_id), None, Some(2))
+            .unwrap();
+        assert_eq!(page1.total_files, "3");
+        // Families: image, text (2) + exact: image/jpeg, image/png, text/plain (3) = 5 items
+        assert_eq!(page1.total_items, "5");
+        assert_eq!(page1.items.len(), 2);
+        assert_eq!(page1.items[0].id, "family:image");
+        assert_eq!(page1.items[0].count, "2");
+        assert_eq!(page1.items[1].id, "mime:image/jpeg");
+        let page2 = core
+            .file_type_facets(
+                &case.id,
+                Some(source_id),
+                page1.next_cursor.as_deref(),
+                Some(10),
+            )
+            .unwrap();
+        assert_eq!(page2.items.len(), 3);
+        assert_eq!(page2.items[0].id, "mime:image/png");
+        assert_eq!(page2.items[1].id, "family:text");
+        assert_eq!(page2.items[2].id, "mime:text/plain");
+        assert!(page2.next_cursor.is_none());
+        assert!(matches!(
+            core.file_type_facets(&case.id, Some(source_id), Some("not-valid-cursor"), Some(10)),
+            Err(AppError::BadRequest(_))
+        ));
+
+        // email_clients()
+        let email = core.email_clients(&case.id, Some(source_id)).unwrap();
+        assert!(email.clients.is_empty());
+        assert!(matches!(
+            core.email_clients(&case.id, Some("missing-source")),
+            Err(AppError::NotFound(_))
+        ));
+
+        // Pending deletion fence blocks file_type_facets() and email_clients()
+        let db = rusqlite::Connection::open(&core.state.config.control_db).unwrap();
+        db.execute(
+            "INSERT INTO deletion_intents VALUES('parity-pending', ?, ?, 'intent')",
+            rusqlite::params![&case.id, source_id],
+        )
+        .unwrap();
+        assert!(matches!(
+            core.file_type_facets(&case.id, Some(source_id), None, None),
+            Err(AppError::Conflict(_))
+        ));
+        assert!(matches!(
+            core.email_clients(&case.id, Some(source_id)),
+            Err(AppError::Conflict(_))
+        ));
+        db.execute(
+            "DELETE FROM deletion_intents WHERE id='parity-pending'",
+            [],
+        )
+        .unwrap();
+
+        // list_events_after() and recent_events()
+        let ev1 = core
+            .state
+            .events
+            .publish(&case.id, "case.notice", &json!({"n": 1}))
+            .unwrap();
+        let ev2 = core
+            .state
+            .events
+            .publish(&case.id, "case.notice", &json!({"n": 2}))
+            .unwrap();
+        let after = core.list_events_after(&case.id, ev1.sequence, 10).unwrap();
+        assert_eq!(after.len(), 1);
+        assert_eq!(after[0].sequence, ev2.sequence);
+        let recent = core.recent_events(&case.id, 2).unwrap();
+        assert_eq!(recent.len(), 2);
+        assert_eq!(recent[0].sequence, ev1.sequence);
+        assert_eq!(recent[1].sequence, ev2.sequence);
+        assert!(matches!(
+            core.list_events_after("missing", 0, 10),
+            Err(AppError::NotFound(_))
+        ));
+        assert!(matches!(
+            core.recent_events("missing", 10),
+            Err(AppError::NotFound(_))
+        ));
+    }
+
+    #[test]
+    fn native_subscribe_events_filters_and_guarantees_quiet_teardown() {
+        use std::sync::{
+            Mutex,
+            atomic::{AtomicUsize, Ordering},
+            mpsc,
+        };
+
+        let temp = tempdir().unwrap();
+        let core = NativeCore::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let case_a = core
+            .create_case(CreateCase {
+                name: "Case A".into(),
+                number: String::new(),
+                examiner: String::new(),
+                description: String::new(),
+            })
+            .unwrap();
+        let case_b = core
+            .create_case(CreateCase {
+                name: "Case B".into(),
+                number: String::new(),
+                examiner: String::new(),
+                description: String::new(),
+            })
+            .unwrap();
+
+        // Case-filtered vs all-cases subscription
+        let (a_tx, a_rx) = mpsc::channel();
+        let (all_tx, all_rx) = mpsc::channel();
+        let sub_a = core.subscribe_events(Some(case_a.id.clone()), move |ev| {
+            let _ = a_tx.send((ev.case_id, ev.event.sequence));
+        });
+        let sub_all = core.subscribe_events(None, move |ev| {
+            let _ = all_tx.send((ev.case_id, ev.event.sequence));
+        });
+
+        let ev_b = core
+            .state
+            .events
+            .publish(&case_b.id, "case.notice", &json!({"which": "b"}))
+            .unwrap();
+        let ev_a = core
+            .state
+            .events
+            .publish(&case_a.id, "case.notice", &json!({"which": "a"}))
+            .unwrap();
+
+        assert_eq!(
+            a_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            (case_a.id.clone(), ev_a.sequence)
+        );
+        assert_eq!(
+            all_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            (case_b.id.clone(), ev_b.sequence)
+        );
+        assert_eq!(
+            all_rx.recv_timeout(Duration::from_secs(5)).unwrap(),
+            (case_a.id.clone(), ev_a.sequence)
+        );
+        sub_a.unsubscribe();
+        sub_all.unsubscribe();
+
+        // Guaranteed quiet teardown: unsubscribe() waits for an in-flight callback
+        // and no callback can fire after unsubscribe() returns.
+        let (entered_tx, entered_rx) = mpsc::channel();
+        let (release_tx, release_rx) = mpsc::channel();
+        let release_rx = Arc::new(Mutex::new(Some(release_rx)));
+        let callback_count = Arc::new(AtomicUsize::new(0));
+        let count_clone = callback_count.clone();
+        let sub = core.subscribe_events(Some(case_a.id.clone()), move |_| {
+            let n = count_clone.fetch_add(1, Ordering::SeqCst);
+            if n == 0 {
+                let _ = entered_tx.send(());
+                if let Some(rx) = release_rx.lock().unwrap().take() {
+                    let _ = rx.recv_timeout(Duration::from_secs(5));
+                }
+            }
+        });
+        core.state
+            .events
+            .publish(&case_a.id, "case.notice", &json!({"phase": "in-flight"}))
+            .unwrap();
+        entered_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+
+        // Queue a second event while callback #0 is blocked, then call unsubscribe()
+        // from another thread and verify it waits until callback #0 finishes.
+        core.state
+            .events
+            .publish(&case_a.id, "case.notice", &json!({"phase": "queued"}))
+            .unwrap();
+        let (unsub_done_tx, unsub_done_rx) = mpsc::channel();
+        let unsub_thread = std::thread::spawn(move || {
+            sub.unsubscribe();
+            let _ = unsub_done_tx.send(());
+        });
+        // While callback #0 is still running, unsubscribe() must not have returned.
+        assert!(
+            unsub_done_rx
+                .recv_timeout(Duration::from_millis(50))
+                .is_err()
+        );
+        release_tx.send(()).unwrap();
+        unsub_done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        unsub_thread.join().unwrap();
+        assert_eq!(callback_count.load(Ordering::SeqCst), 1);
+
+        // Publishing further events after unsubscribe() must never invoke the callback.
+        for i in 0..5 {
+            core.state
+                .events
+                .publish(&case_a.id, "case.notice", &json!({"after": i}))
+                .unwrap();
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(callback_count.load(Ordering::SeqCst), 1);
+
+        // Self-unsubscribe from inside the callback thread must NOT deadlock.
+        let slot: Arc<Mutex<Option<NativeEventSubscription>>> = Arc::new(Mutex::new(None));
+        let slot_for_cb = slot.clone();
+        let (self_done_tx, self_done_rx) = mpsc::channel();
+        let self_calls = Arc::new(AtomicUsize::new(0));
+        let self_calls_cb = self_calls.clone();
+        let sub_self = core.subscribe_events(Some(case_a.id.clone()), move |_| {
+            self_calls_cb.fetch_add(1, Ordering::SeqCst);
+            if let Some(sub) = slot_for_cb.lock().unwrap().take() {
+                sub.unsubscribe();
+            }
+            let _ = self_done_tx.send(());
+        });
+        *slot.lock().unwrap() = Some(sub_self);
+        core.state
+            .events
+            .publish(&case_a.id, "case.notice", &json!({"self": 1}))
+            .unwrap();
+        self_done_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        core.state
+            .events
+            .publish(&case_a.id, "case.notice", &json!({"self": 2}))
+            .unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(self_calls.load(Ordering::SeqCst), 1);
     }
 }

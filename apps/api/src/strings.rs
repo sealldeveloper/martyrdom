@@ -5,6 +5,7 @@
 //! absence from one page is never evidence that a string is absent elsewhere.
 //! The caller supplies a case-scoped, deletion-leased bounded byte reader.
 
+use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::{
@@ -16,7 +17,8 @@ pub const WINDOW_BYTES: u64 = 65_536;
 pub const BOUNDARY_BYTES: u64 = 16_384;
 const MAXIMUM_CHARACTERS: usize = 4_096;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub enum StringEncoding {
     Latin1,
     Utf8,
@@ -35,7 +37,8 @@ impl StringEncoding {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
 pub struct StringsQuery {
     pub minimum_length: usize,
     pub encodings: Vec<StringEncoding>,
@@ -83,7 +86,8 @@ impl StringsQuery {
     }
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ExtractedString {
     pub byte_offset: u64,
     pub byte_length: usize,
@@ -93,7 +97,8 @@ pub struct ExtractedString {
     pub truncated: bool,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct StringsPage {
     pub items: Vec<ExtractedString>,
     pub next_cursor: Option<String>,
@@ -567,5 +572,40 @@ mod tests {
             },
         );
         assert!(matches!(result, Err(AppError::Unavailable(_))));
+    }
+
+    #[test]
+    fn strings_types_serialize_camel_case_and_default_partial_query() {
+        let empty: StringsQuery = serde_json::from_str("{}").unwrap();
+        assert_eq!(empty, StringsQuery::default());
+
+        let partial: StringsQuery =
+            serde_json::from_str(r#"{"minimumLength": 6, "search": "token"}"#).unwrap();
+        assert_eq!(partial.minimum_length, 6);
+        assert_eq!(partial.search, "token");
+        assert_eq!(partial.encodings, StringsQuery::default().encodings);
+        assert_eq!(partial.scripts, Vec::<String>::new());
+        assert_eq!(partial.page_size, 200);
+
+        let page = StringsPage {
+            items: vec![ExtractedString {
+                byte_offset: 128,
+                byte_length: 10,
+                text: "hello".into(),
+                encoding: StringEncoding::Utf16Le,
+                scripts: vec!["latin".into()],
+                truncated: false,
+            }],
+            next_cursor: Some("cursor-1".into()),
+            scanned_bytes: 1024,
+        };
+        let encoded = serde_json::to_value(&page).unwrap();
+        assert_eq!(encoded["nextCursor"], "cursor-1");
+        assert_eq!(encoded["scannedBytes"], 1024);
+        assert_eq!(encoded["items"][0]["byteOffset"], 128);
+        assert_eq!(encoded["items"][0]["byteLength"], 10);
+        assert_eq!(encoded["items"][0]["encoding"], "utf16Le");
+        let decoded: StringsPage = serde_json::from_value(encoded).unwrap();
+        assert_eq!(decoded, page);
     }
 }

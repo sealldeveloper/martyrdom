@@ -1117,6 +1117,7 @@ fn open_staging_target(path: &Path) -> IoResult<File> {
 }
 
 fn stage_bitlocker_object(
+    leases: &crate::bitlocker::BitlockerLeases,
     source_id: &str,
     object_id: &str,
     expected_logical_size: u64,
@@ -1134,7 +1135,7 @@ fn stage_bitlocker_object(
         while offset < materialized_size {
             let request = usize::try_from((materialized_size - offset).min(1024 * 1024))
                 .unwrap_or(1024 * 1024);
-            let bytes = crate::bitlocker::read(source_id, object_id, offset, request)?;
+            let bytes = leases.read(source_id, object_id, offset, request)?;
             if bytes.is_empty() || bytes.len() > request {
                 return Err(AppError::Unavailable(
                     "BitLocker worker returned an incomplete staged file".into(),
@@ -1434,6 +1435,7 @@ pub struct TskImageContentReader {
     timeout: Duration,
     runner: Arc<dyn TskCommandRunner>,
     catalog_pool: Arc<CatalogConnectionPool>,
+    bitlocker_leases: crate::bitlocker::BitlockerLeases,
 }
 
 impl TskImageContentReader {
@@ -1469,7 +1471,16 @@ impl TskImageContentReader {
             timeout: Duration::from_secs(30),
             runner: Arc::new(CliTskCommandRunner),
             catalog_pool: Arc::new(CatalogConnectionPool::default()),
+            bitlocker_leases: crate::bitlocker::BitlockerLeases::default(),
         }
+    }
+
+    pub(crate) fn with_bitlocker_leases(
+        mut self,
+        bitlocker_leases: crate::bitlocker::BitlockerLeases,
+    ) -> Self {
+        self.bitlocker_leases = bitlocker_leases;
+        self
     }
 
     #[cfg(test)]
@@ -1483,6 +1494,7 @@ impl TskImageContentReader {
             timeout: Duration::from_secs(1),
             runner,
             catalog_pool: Arc::new(CatalogConnectionPool::default()),
+            bitlocker_leases: crate::bitlocker::BitlockerLeases::default(),
         }
     }
 
@@ -1507,7 +1519,7 @@ impl TskImageContentReader {
                     "invalid BitLocker file range".into(),
                 ));
             }
-            return crate::bitlocker::read(&source.id, &object_id?, offset, length);
+            return self.bitlocker_leases.read(&source.id, &object_id?, offset, length);
         }
         let locator = parse_image_locator(&source.id, file_id)?;
         let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
@@ -1595,6 +1607,7 @@ impl TskImageContentReader {
         validate_stage_target(&self.data_dir, case_id, &source.id, target)?;
         if let Some(object_id) = crate::bitlocker::decoded_object_id(&source.id, file_id) {
             return stage_bitlocker_object(
+                &self.bitlocker_leases,
                 &source.id,
                 &object_id?,
                 expected_size,
@@ -1671,6 +1684,7 @@ impl TskImageContentReader {
         validate_stage_target(&self.data_dir, case_id, &source.id, target)?;
         if let Some(object_id) = crate::bitlocker::decoded_object_id(&source.id, file_id) {
             return stage_bitlocker_object(
+                &self.bitlocker_leases,
                 &source.id,
                 &object_id?,
                 expected_logical_size,

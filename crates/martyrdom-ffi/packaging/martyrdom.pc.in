@@ -1,0 +1,10 @@
+prefix=@PREFIX@
+exec_prefix=${prefix}
+libdir=${exec_prefix}/lib
+includedir=${prefix}/include
+
+Name: martyrdom
+Description: Stable C ABI shared library for the Martyrdom forensic engine
+Version: 1.0.2
+Libs: -L${libdir} -lmartyrdom
+Cflags: -I${includedir}

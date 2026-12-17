@@ -1,0 +1,6 @@
+{
+  global:
+    martyrdom_*;
+  local:
+    *;
+};

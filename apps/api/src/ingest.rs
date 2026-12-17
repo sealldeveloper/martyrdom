@@ -946,6 +946,7 @@ pub struct IngestService {
     artifact_batch_sequence: Arc<AtomicU64>,
     analysis_cancellations: Arc<Mutex<HashMap<String, Arc<AnalysisCancellation>>>>,
     activity: Arc<crate::deletion::ActivityRegistry>,
+    bitlocker_leases: crate::bitlocker::BitlockerLeases,
 }
 
 fn indexing_summary(entries: u64, batches: u64, image: bool) -> String {
@@ -993,6 +994,7 @@ impl IngestService {
             artifact_batch_sequence,
             analysis_cancellations: Arc::new(Mutex::new(HashMap::new())),
             activity: Arc::new(crate::deletion::ActivityRegistry::default()),
+            bitlocker_leases: crate::bitlocker::BitlockerLeases::default(),
         };
         if let Err(error) = service.recover_pending_derived_imports() {
             tracing::error!(error = %error, "could not replay pending derived-file imports");
@@ -1005,6 +1007,14 @@ impl IngestService {
         activity: Arc<crate::deletion::ActivityRegistry>,
     ) -> Self {
         self.activity = activity;
+        self
+    }
+
+    pub(crate) fn with_bitlocker_leases(
+        mut self,
+        bitlocker_leases: crate::bitlocker::BitlockerLeases,
+    ) -> Self {
+        self.bitlocker_leases = bitlocker_leases;
         self
     }
 
@@ -1022,7 +1032,7 @@ impl IngestService {
                 Ok(permit) => permit,
                 Err(error) => {
                     tracing::error!(source_id = %source.id, job_id = %job.id, error = %error, "ingest scheduler closed");
-                    crate::bitlocker::remove_lease(&source.id);
+                    service.bitlocker_leases.remove_lease(&source.id);
                     return;
                 }
             };
@@ -1041,7 +1051,7 @@ impl IngestService {
                     );
                     let source_id = source.id.clone();
                     worker.mark_failed(source, job, error);
-                    crate::bitlocker::remove_lease(&source_id);
+                    worker.bitlocker_leases.remove_lease(&source_id);
                 }
             })
             .await;
@@ -1869,7 +1879,7 @@ impl IngestService {
         self.publish_nonfatal(&job.case_id, "source.updated", &source);
         self.publish_nonfatal(&job.case_id, "job.updated", &job);
 
-        let roots = crate::bitlocker::root_objects(&source.id)?;
+        let roots = self.bitlocker_leases.root_objects(&source.id)?;
         let mut parents = VecDeque::<String>::new();
         let mut root_ids = HashSet::<String>::new();
         let mut directory_paths = HashMap::<String, String>::new();
@@ -1904,7 +1914,8 @@ impl IngestService {
             let mut cursor = None;
             loop {
                 let (objects, next) =
-                    crate::bitlocker::enumerate(&source.id, Some(&parent), cursor.as_deref())?;
+                    self.bitlocker_leases
+                        .enumerate(&source.id, Some(&parent), cursor.as_deref())?;
                 for mut object in objects {
                     if !seen_objects.insert(object.object_id.clone()) {
                         continue;

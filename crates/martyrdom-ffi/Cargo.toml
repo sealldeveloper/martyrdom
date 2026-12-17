@@ -1,0 +1,44 @@
+[package]
+name = "martyrdom-ffi"
+version = "1.0.2"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Stable C ABI shared library for the Martyrdom forensic coordinator and workbench"
+
+[lib]
+name = "martyrdom"
+crate-type = ["cdylib", "rlib"]
+path = "src/lib.rs"
+
+[dependencies]
+martyrdom-accounts = { path = "../martyrdom-accounts" }
+martyrdom-api = { path = "../../apps/api", default-features = false }
+martyrdom-core = { path = "../martyrdom-core" }
+martyrdom-evidence = { path = "../martyrdom-evidence" }
+martyrdom-registry-view = { path = "../martyrdom-registry-view" }
+# notatin 1.0.1 permits nom >=6 but uses nom 7's callable-parser API.
+nom = "=7.1.3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+zeroize = "1"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.dev.package.libduckdb-sys]
+opt-level = 2
+debug = false
+
+[profile.dev.package.libsqlite3-sys]
+opt-level = 2
+debug = false
+
+[profile.release]
+lto = "thin"
+strip = true

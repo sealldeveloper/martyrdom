@@ -5,7 +5,7 @@ use std::{
     io::{BufRead, BufReader, BufWriter, Write},
     path::Path,
     process::{Child, ChildStdin, Command, Stdio},
-    sync::{Arc, Mutex, OnceLock, mpsc},
+    sync::{Arc, Mutex, mpsc},
     thread,
     time::Duration,
 };
@@ -36,11 +36,9 @@ pub(crate) const fn max_read_bytes() -> u64 {
 const REQUEST_TIMEOUT: Duration = Duration::from_secs(60);
 
 type SharedClient = Arc<Mutex<TskWorkerClient>>;
-static LEASES: OnceLock<Mutex<HashMap<String, SharedClient>>> = OnceLock::new();
 
-fn leases() -> &'static Mutex<HashMap<String, SharedClient>> {
-    LEASES.get_or_init(|| Mutex::new(HashMap::new()))
-}
+#[derive(Clone, Default)]
+pub(crate) struct BitlockerLeases(Arc<Mutex<HashMap<String, SharedClient>>>);
 
 #[derive(Debug, Clone)]
 pub(crate) struct BitlockerObject {
@@ -117,162 +115,185 @@ pub(crate) fn probe_path(path: &str) -> AppResult<BitlockerProbeResponse> {
     })
 }
 
-/// Freshly re-probes and opens the evidence, requires an exact current root
-/// volume object, performs the one-shot unlock, then transfers the live worker
-/// into the in-process lease registry. Nothing secret or selector-bearing is
-/// persisted. A coordinator restart deliberately invalidates every lease.
-pub(crate) fn unlock_and_register(
-    source_id: &str,
-    spec: &DiskImageSpec,
-    unlock: BitlockerSourceUnlock,
-) -> AppResult<()> {
-    let mut client = TskWorkerClient::spawn()?;
-    let capabilities = client.capabilities()?;
-    if !capabilities
-        .get("supports_bitlocker_recovery_password")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        return Err(AppError::Unavailable(
-            "the configured TSK worker does not advertise BitLocker recovery-password support"
-                .into(),
-        ));
+impl BitlockerLeases {
+    /// Freshly re-probes and opens the evidence, requires an exact current root
+    /// volume object, performs the one-shot unlock, then transfers the live worker
+    /// into this instance's lease registry. Nothing secret or selector-bearing is
+    /// persisted. A coordinator restart deliberately invalidates every lease.
+    pub(crate) fn unlock_and_register(
+        &self,
+        source_id: &str,
+        spec: &DiskImageSpec,
+        unlock: BitlockerSourceUnlock,
+    ) -> AppResult<()> {
+        self.unlock_and_register_with_program(source_id, spec, unlock, worker_program())
     }
-    if !capabilities
-        .get("bitlocker_random_access_only")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        return Err(AppError::Unavailable(
-            "the configured BitLocker bridge does not enforce random-access-only unlocking".into(),
-        ));
-    }
-    let probe = client.probe(spec)?;
-    if !probe
-        .get("open_supported")
-        .and_then(Value::as_bool)
-        .unwrap_or(false)
-    {
-        return Err(AppError::Unavailable(
-            "the configured TSK worker cannot open this image format".into(),
-        ));
-    }
-    let opened = client.open(spec)?;
-    let opened_identity = opened
-        .pointer("/identity/source_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| AppError::Unavailable("TSK worker open omitted source identity".into()))?;
-    let probed_identity = probe
-        .pointer("/identity/source_id")
-        .and_then(Value::as_str)
-        .ok_or_else(|| AppError::Unavailable("TSK worker probe omitted source identity".into()))?;
-    if opened_identity != probed_identity {
-        return Err(AppError::Conflict(
-            "disk image identity changed between BitLocker probe and open".into(),
-        ));
-    }
-    let roots = opened
-        .get("root_objects")
-        .and_then(Value::as_array)
-        .ok_or_else(|| AppError::Unavailable("TSK worker open omitted root objects".into()))?;
-    let matches = roots
-        .iter()
-        .filter(|object| {
-            object.get("object_id").and_then(Value::as_str)
-                == Some(unlock.volume_object_id.as_str())
-                && object.pointer("/kind").and_then(Value::as_str) == Some("volume")
-        })
-        .count();
-    if matches != 1 {
-        return Err(AppError::BadRequest(
-            "BitLocker volumeObjectId must identify exactly one current root volume".into(),
-        ));
-    }
-    let unlocked = client.unlock(&unlock.volume_object_id, unlock.recovery_password)?;
-    if unlocked.get("read_only").and_then(Value::as_bool) != Some(true)
-        || unlocked.get("random_access").and_then(Value::as_bool) != Some(true)
-    {
-        return Err(AppError::Unavailable(
-            "BitLocker bridge did not confirm read-only random-access operation".into(),
-        ));
-    }
-    if !client
-        .unlocked_roots
-        .iter()
-        .any(|object| object.metadata.get("kind").and_then(Value::as_str) == Some("file_system"))
-    {
-        return Err(AppError::Unavailable(
-            "BitLocker authentication succeeded, but the selected volume exposed only a raw decrypted-volume projection and no enumerable filesystem"
-                .into(),
-        ));
-    }
-    let mut registry = leases()
-        .lock()
-        .map_err(|_| AppError::Internal("BitLocker lease registry is poisoned".into()))?;
-    if registry
-        .insert(source_id.to_owned(), Arc::new(Mutex::new(client)))
-        .is_some()
-    {
-        return Err(AppError::Conflict(
-            "BitLocker source lease already exists".into(),
-        ));
-    }
-    Ok(())
-}
 
-pub(crate) fn remove_lease(source_id: &str) {
-    if let Ok(mut registry) = leases().lock() {
-        registry.remove(source_id);
-    }
-}
-
-pub(crate) fn root_objects(source_id: &str) -> AppResult<Vec<BitlockerObject>> {
-    with_client(source_id, |client| Ok(client.unlocked_roots.clone()))
-}
-
-pub(crate) fn enumerate(
-    source_id: &str,
-    parent_id: Option<&str>,
-    cursor: Option<&str>,
-) -> AppResult<(Vec<BitlockerObject>, Option<String>)> {
-    with_client(source_id, |client| client.enumerate(parent_id, cursor))
-}
-
-pub(crate) fn read(
-    source_id: &str,
-    object_id: &str,
-    offset: u64,
-    length: usize,
-) -> AppResult<Vec<u8>> {
-    if length as u64 > MAX_READ_BYTES {
-        return Err(AppError::PayloadTooLarge(format!(
-            "BitLocker read exceeds the {MAX_READ_BYTES}-byte worker bound"
-        )));
-    }
-    with_client(source_id, |client| {
-        client.read(object_id, offset, length as u64)
-    })
-}
-
-fn with_client<T>(
-    source_id: &str,
-    operation: impl FnOnce(&mut TskWorkerClient) -> AppResult<T>,
-) -> AppResult<T> {
-    let client = leases()
-        .lock()
-        .map_err(|_| AppError::Internal("BitLocker lease registry is poisoned".into()))?
-        .get(source_id)
-        .cloned()
-        .ok_or_else(|| {
-            AppError::Unavailable(
-                "BitLocker unlock lease is unavailable; re-add the source after coordinator restart"
+    fn unlock_and_register_with_program(
+        &self,
+        source_id: &str,
+        spec: &DiskImageSpec,
+        unlock: BitlockerSourceUnlock,
+        program: OsString,
+    ) -> AppResult<()> {
+        let mut client = TskWorkerClient::spawn_with_program(program)?;
+        let capabilities = client.capabilities()?;
+        if !capabilities
+            .get("supports_bitlocker_recovery_password")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            return Err(AppError::Unavailable(
+                "the configured TSK worker does not advertise BitLocker recovery-password support"
                     .into(),
-            )
-        })?;
-    let mut client = client
-        .lock()
-        .map_err(|_| AppError::Internal("BitLocker worker lease is poisoned".into()))?;
-    operation(&mut client)
+            ));
+        }
+        if !capabilities
+            .get("bitlocker_random_access_only")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            return Err(AppError::Unavailable(
+                "the configured BitLocker bridge does not enforce random-access-only unlocking"
+                    .into(),
+            ));
+        }
+        let probe = client.probe(spec)?;
+        if !probe
+            .get("open_supported")
+            .and_then(Value::as_bool)
+            .unwrap_or(false)
+        {
+            return Err(AppError::Unavailable(
+                "the configured TSK worker cannot open this image format".into(),
+            ));
+        }
+        let opened = client.open(spec)?;
+        let opened_identity = opened
+            .pointer("/identity/source_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                AppError::Unavailable("TSK worker open omitted source identity".into())
+            })?;
+        let probed_identity = probe
+            .pointer("/identity/source_id")
+            .and_then(Value::as_str)
+            .ok_or_else(|| {
+                AppError::Unavailable("TSK worker probe omitted source identity".into())
+            })?;
+        if opened_identity != probed_identity {
+            return Err(AppError::Conflict(
+                "disk image identity changed between BitLocker probe and open".into(),
+            ));
+        }
+        let roots = opened
+            .get("root_objects")
+            .and_then(Value::as_array)
+            .ok_or_else(|| AppError::Unavailable("TSK worker open omitted root objects".into()))?;
+        let matches = roots
+            .iter()
+            .filter(|object| {
+                object.get("object_id").and_then(Value::as_str)
+                    == Some(unlock.volume_object_id.as_str())
+                    && object.pointer("/kind").and_then(Value::as_str) == Some("volume")
+            })
+            .count();
+        if matches != 1 {
+            return Err(AppError::BadRequest(
+                "BitLocker volumeObjectId must identify exactly one current root volume".into(),
+            ));
+        }
+        let unlocked = client.unlock(&unlock.volume_object_id, unlock.recovery_password)?;
+        if unlocked.get("read_only").and_then(Value::as_bool) != Some(true)
+            || unlocked.get("random_access").and_then(Value::as_bool) != Some(true)
+        {
+            return Err(AppError::Unavailable(
+                "BitLocker bridge did not confirm read-only random-access operation".into(),
+            ));
+        }
+        if !client
+            .unlocked_roots
+            .iter()
+            .any(|object| object.metadata.get("kind").and_then(Value::as_str) == Some("file_system"))
+        {
+            return Err(AppError::Unavailable(
+                "BitLocker authentication succeeded, but the selected volume exposed only a raw decrypted-volume projection and no enumerable filesystem"
+                    .into(),
+            ));
+        }
+        let mut registry = self
+            .0
+            .lock()
+            .map_err(|_| AppError::Internal("BitLocker lease registry is poisoned".into()))?;
+        if registry
+            .insert(source_id.to_owned(), Arc::new(Mutex::new(client)))
+            .is_some()
+        {
+            return Err(AppError::Conflict(
+                "BitLocker source lease already exists".into(),
+            ));
+        }
+        Ok(())
+    }
+
+    pub(crate) fn remove_lease(&self, source_id: &str) {
+        if let Ok(mut registry) = self.0.lock() {
+            registry.remove(source_id);
+        }
+    }
+
+    pub(crate) fn root_objects(&self, source_id: &str) -> AppResult<Vec<BitlockerObject>> {
+        self.with_client(source_id, |client| Ok(client.unlocked_roots.clone()))
+    }
+
+    pub(crate) fn enumerate(
+        &self,
+        source_id: &str,
+        parent_id: Option<&str>,
+        cursor: Option<&str>,
+    ) -> AppResult<(Vec<BitlockerObject>, Option<String>)> {
+        self.with_client(source_id, |client| client.enumerate(parent_id, cursor))
+    }
+
+    pub(crate) fn read(
+        &self,
+        source_id: &str,
+        object_id: &str,
+        offset: u64,
+        length: usize,
+    ) -> AppResult<Vec<u8>> {
+        if length as u64 > MAX_READ_BYTES {
+            return Err(AppError::PayloadTooLarge(format!(
+                "BitLocker read exceeds the {MAX_READ_BYTES}-byte worker bound"
+            )));
+        }
+        self.with_client(source_id, |client| {
+            client.read(object_id, offset, length as u64)
+        })
+    }
+
+    fn with_client<T>(
+        &self,
+        source_id: &str,
+        operation: impl FnOnce(&mut TskWorkerClient) -> AppResult<T>,
+    ) -> AppResult<T> {
+        let client = self
+            .0
+            .lock()
+            .map_err(|_| AppError::Internal("BitLocker lease registry is poisoned".into()))?
+            .get(source_id)
+            .cloned()
+            .ok_or_else(|| {
+                AppError::Unavailable(
+                    "BitLocker unlock lease is unavailable; re-add the source after coordinator restart"
+                        .into(),
+                )
+            })?;
+        let mut client = client
+            .lock()
+            .map_err(|_| AppError::Internal("BitLocker worker lease is poisoned".into()))?;
+        operation(&mut client)
+    }
 }
 
 #[derive(Serialize)]
@@ -296,7 +317,10 @@ struct TskWorkerClient {
 
 impl TskWorkerClient {
     fn spawn() -> AppResult<Self> {
-        let program = worker_program();
+        Self::spawn_with_program(worker_program())
+    }
+
+    fn spawn_with_program(program: OsString) -> AppResult<Self> {
         let mut command = Command::new(&program);
         crate::configure_background_child(&mut command);
         let mut child = command
@@ -779,5 +803,137 @@ mod tests {
         let rendered = format!("{unlock:?}");
         assert!(rendered.contains("[REDACTED]"));
         assert!(!rendered.contains("000000-"));
+    }
+
+    #[test]
+    fn bitlocker_leases_are_instance_scoped_and_isolated() {
+        let leases_a = BitlockerLeases::default();
+        let leases_b = BitlockerLeases::default();
+        assert!(matches!(
+            leases_a.root_objects("source-1"),
+            Err(AppError::Unavailable(_))
+        ));
+        assert!(matches!(
+            leases_a.read("source-1", "file-1", 0, (MAX_READ_BYTES as usize) + 1),
+            Err(AppError::PayloadTooLarge(_))
+        ));
+
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+
+            let temp = tempfile::tempdir().unwrap();
+            let image_path = temp.path().join("disk.dd");
+            std::fs::write(&image_path, vec![0u8; 4096]).unwrap();
+            let worker_path = temp.path().join("mock-tsk-worker.sh");
+            let script = r#"#!/bin/sh
+while IFS= read -r line; do
+  rid=$(printf '%s\n' "$line" | sed -n 's/.*"request_id":"\([^"]*\)".*/\1/p')
+  case "$line" in
+    *'"type":"hello"'*)
+      printf '{"type":"ready","request_id":"%s","protocol":"martyrdom.tsk-worker/v1"}\n' "$rid"
+      ;;
+    *'"type":"capabilities"'*)
+      printf '{"type":"capabilities","request_id":"%s","capabilities":{"supports_bitlocker_recovery_password":true,"bitlocker_random_access_only":true}}\n' "$rid"
+      ;;
+    *'"type":"probe"'*)
+      printf '{"type":"probe_result","request_id":"%s","probe":{"open_supported":true,"detected_format":"raw","identity":{"source_id":"img-1"}}}\n' "$rid"
+      ;;
+    *'"type":"open"'*)
+      printf '{"type":"opened","request_id":"%s","opened":{"handle":"h1","identity":{"source_id":"img-1"},"root_objects":[{"object_id":"vol-1","kind":"volume","name":"Vol1","path":"/vol1","offset":0,"length":4096,"description":"BitLocker","allocated":true}]}}\n' "$rid"
+      ;;
+    *'"type":"unlock_bitlocker"'*)
+      printf '{"type":"unlocked","request_id":"%s","unlocked":{"handle":"h2","read_only":true,"random_access":true,"root_objects":[{"object_id":"fs-1","kind":"file_system","name":"NTFS","path":"/","allocation":"allocated"}]}}\n' "$rid"
+      ;;
+    *'"type":"enumerate"'*)
+      printf '{"type":"objects","request_id":"%s","page":{"objects":[{"object_id":"file-1","parent_id":"fs-1","kind":"file","name":"note.txt","path":"/note.txt","allocation":"allocated"}],"next_cursor":null}}\n' "$rid"
+      ;;
+    *'"type":"read"'*)
+      printf '{"type":"bytes","request_id":"%s","read":{"offset":0,"requested_length":5,"returned_length":5,"data_base64":"aGVsbG8=","sha256":"2cf24dba5fb0a30e26e83b2ac5b9e29e1b161e5c1fa7425e73043362938b9824"}}\n' "$rid"
+      ;;
+    *'"type":"close"'*)
+      printf '{"type":"closed","request_id":"%s","handle":"h2"}\n' "$rid"
+      ;;
+    *'"type":"shutdown"'*)
+      printf '{"type":"complete","request_id":"%s"}\n' "$rid"
+      exit 0
+      ;;
+  esac
+done
+"#;
+            std::fs::write(&worker_path, script).unwrap();
+            let mut perms = std::fs::metadata(&worker_path).unwrap().permissions();
+            perms.set_mode(0o755);
+            std::fs::set_permissions(&worker_path, perms).unwrap();
+
+            let spec = validate_disk_image(&image_path).unwrap();
+            let make_unlock = || -> BitlockerSourceUnlock {
+                serde_json::from_value(json!({
+                    "volumeObjectId": "vol-1",
+                    "recoveryPassword": "000000-000000-000000-000000-000000-000000-000000-000000"
+                }))
+                .unwrap()
+            };
+
+            leases_a
+                .unlock_and_register_with_program(
+                    "source-1",
+                    &spec,
+                    make_unlock(),
+                    worker_path.as_os_str().to_owned(),
+                )
+                .unwrap();
+
+            // A clone shares the same registry instance.
+            let leases_a_clone = leases_a.clone();
+            assert_eq!(leases_a_clone.root_objects("source-1").unwrap().len(), 1);
+            let (objects, next) = leases_a_clone
+                .enumerate("source-1", Some("fs-1"), None)
+                .unwrap();
+            assert_eq!(objects.len(), 1);
+            assert!(next.is_none());
+            assert_eq!(
+                leases_a_clone.read("source-1", "file-1", 0, 5).unwrap(),
+                b"hello"
+            );
+
+            // A separate instance does not see leases_a's registration.
+            assert!(matches!(
+                leases_b.root_objects("source-1"),
+                Err(AppError::Unavailable(_))
+            ));
+            assert!(matches!(
+                leases_b.enumerate("source-1", Some("fs-1"), None),
+                Err(AppError::Unavailable(_))
+            ));
+            assert!(matches!(
+                leases_b.read("source-1", "file-1", 0, 5),
+                Err(AppError::Unavailable(_))
+            ));
+
+            // Removing from leases_b does not affect leases_a.
+            leases_b.remove_lease("source-1");
+            assert_eq!(leases_a.read("source-1", "file-1", 0, 5).unwrap(), b"hello");
+
+            // leases_b can register the same source_id independently without conflict.
+            leases_b
+                .unlock_and_register_with_program(
+                    "source-1",
+                    &spec,
+                    make_unlock(),
+                    worker_path.as_os_str().to_owned(),
+                )
+                .unwrap();
+            assert_eq!(leases_b.read("source-1", "file-1", 0, 5).unwrap(), b"hello");
+
+            // Removing from leases_a removes from its clone, leaving leases_b intact.
+            leases_a.remove_lease("source-1");
+            assert!(matches!(
+                leases_a_clone.read("source-1", "file-1", 0, 5),
+                Err(AppError::Unavailable(_))
+            ));
+            assert_eq!(leases_b.read("source-1", "file-1", 0, 5).unwrap(), b"hello");
+            leases_b.remove_lease("source-1");
+        }
     }
 }
