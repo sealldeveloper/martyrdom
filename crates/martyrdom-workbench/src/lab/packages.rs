@@ -290,7 +290,12 @@ fn mesh(data: &[u8]) -> Result<Vec<String>> {
     if vertices == 0 {
         return Err("No mesh vertices found".into());
     }
-    out.insert(0,format!("{format} · {vertices} vertex records · {faces} faces · bounds {min:?} to {max:?} (file units)"));
+    out.insert(
+        0,
+        format!(
+            "{format} · {vertices} vertex records · {faces} faces · bounds {min:?} to {max:?} (file units)"
+        ),
+    );
     Ok(out)
 }
 

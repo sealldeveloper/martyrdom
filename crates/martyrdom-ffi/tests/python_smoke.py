@@ -120,9 +120,83 @@ def main() -> int:
     ]
     lib.martyrdom_delete_case.restype = ctypes.c_int
 
+    lib.martyrdom_lab_list_readers.argtypes = [
+        ctypes.POINTER(MartyrdomBuffer),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.martyrdom_lab_list_readers.restype = ctypes.c_int
+
+    lib.martyrdom_hex_search_file.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_void_p,
+        ctypes.POINTER(MartyrdomBuffer),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.martyrdom_hex_search_file.restype = ctypes.c_int
+
+    lib.martyrdom_investigation_snapshot_load.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.martyrdom_investigation_snapshot_load.restype = ctypes.c_int
+
+    lib.martyrdom_investigation_snapshot_summary.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(MartyrdomBuffer),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.martyrdom_investigation_snapshot_summary.restype = ctypes.c_int
+
+    lib.martyrdom_investigation_query.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_size_t,
+        ctypes.POINTER(MartyrdomBuffer),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.martyrdom_investigation_query.restype = ctypes.c_int
+
+    lib.martyrdom_investigation_snapshot_free.argtypes = [ctypes.c_void_p]
+
+    lib.martyrdom_notebook_upsert.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(MartyrdomBuffer),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.martyrdom_notebook_upsert.restype = ctypes.c_int
+
+    lib.martyrdom_notebook_remove.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(MartyrdomBuffer),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.martyrdom_notebook_remove.restype = ctypes.c_int
+
+    lib.martyrdom_report_render_html.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(MartyrdomBuffer),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.martyrdom_report_render_html.restype = ctypes.c_int
+
     assert lib.martyrdom_abi_version() == 1
     assert lib.martyrdom_version().decode("utf-8") == "1.0.2"
-    assert lib.martyrdom_capabilities() & 1
+    caps = lib.martyrdom_capabilities()
+    assert caps & 1
+    assert caps & (1 << 5)
 
     def check(status: int, err: ctypes.c_void_p, label: str) -> None:
         if status != 0:
@@ -188,6 +262,61 @@ def main() -> int:
             content = buf_to_bytes(sl.bytes)
             lib.martyrdom_content_slice_free(sl)
             assert content == b"Python ctypes smoke fixture", f"unexpected content: {content!r}"
+
+            # Workbench smoke checks
+            check(lib.martyrdom_lab_list_readers(ctypes.byref(buf), ctypes.byref(err)), err, "lab_list_readers")
+            readers = json.loads(buf_to_bytes(buf))
+            lib.martyrdom_buffer_free(buf)
+            assert any(r["id"] == "notes" for r in readers), f"missing notes reader: {readers!r}"
+
+            hex_req = json.dumps({"query": "ctypes smoke", "mode": "text", "startOffset": 0, "maxMatches": 4}).encode("utf-8")
+            check(
+                lib.martyrdom_hex_search_file(core, case_id, note["id"].encode("utf-8"), hex_req, None, ctypes.byref(buf), ctypes.byref(err)),
+                err,
+                "hex_search_file",
+            )
+            hex_report = json.loads(buf_to_bytes(buf))
+            lib.martyrdom_buffer_free(buf)
+            assert hex_report["matches"] and hex_report["matches"][0]["start"] == 7, f"unexpected hex matches: {hex_report!r}"
+
+            snap = ctypes.c_void_p()
+            check(lib.martyrdom_investigation_snapshot_load(core, case_id, ctypes.byref(snap), ctypes.byref(err)), err, "snapshot_load")
+            try:
+                check(lib.martyrdom_investigation_snapshot_summary(snap, ctypes.byref(buf), ctypes.byref(err)), err, "snapshot_summary")
+                summary = json.loads(buf_to_bytes(buf))
+                lib.martyrdom_buffer_free(buf)
+                assert summary["caseId"] == case["id"] and summary["rowCount"] >= 1, f"unexpected summary: {summary!r}"
+
+                check(lib.martyrdom_investigation_query(snap, b"note.txt", 20, ctypes.byref(buf), ctypes.byref(err)), err, "investigation_query")
+                qrep = json.loads(buf_to_bytes(buf))
+                lib.martyrdom_buffer_free(buf)
+                assert qrep["totalMatches"] >= 1, f"unexpected query report: {qrep!r}"
+            finally:
+                lib.martyrdom_investigation_snapshot_free(snap)
+
+            source_id = sources[0]["id"].encode("utf-8")
+            nb_entry = json.dumps({
+                "source": sources[0]["id"],
+                "kind": "file",
+                "id": note["id"],
+                "title": "Python Finding",
+                "note": "Smoke test annotation",
+            }).encode("utf-8")
+            check(lib.martyrdom_notebook_upsert(core, case_id, nb_entry, ctypes.byref(buf), ctypes.byref(err)), err, "notebook_upsert")
+            book = json.loads(buf_to_bytes(buf))
+            lib.martyrdom_buffer_free(buf)
+            assert len(book["entries"]) == 1
+
+            rep_opts = json.dumps({"title": "Python Report", "author": "Smoke", "includeNotes": True}).encode("utf-8")
+            check(lib.martyrdom_report_render_html(core, case_id, rep_opts, ctypes.byref(buf), ctypes.byref(err)), err, "report_render_html")
+            html = buf_to_bytes(buf).decode("utf-8")
+            lib.martyrdom_buffer_free(buf)
+            assert "default-src 'none'" in html and "Python Finding" in html and "Smoke test annotation" in html
+
+            check(lib.martyrdom_notebook_remove(core, case_id, source_id, b"file", note["id"].encode("utf-8"), ctypes.byref(buf), ctypes.byref(err)), err, "notebook_remove")
+            book_after = json.loads(buf_to_bytes(buf))
+            lib.martyrdom_buffer_free(buf)
+            assert book_after["entries"] == []
 
             check(lib.martyrdom_export_case(core, case_id, ctypes.byref(buf), ctypes.byref(err)), err, "export_case")
             assert buf.len > 0

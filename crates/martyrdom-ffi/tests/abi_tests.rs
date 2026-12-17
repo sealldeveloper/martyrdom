@@ -12,8 +12,8 @@ use martyrdom::{
     martyrdom_secret_buffer_free,
     secrets::{martyrdom_secret_bag_add_analysis_secret, martyrdom_secret_bag_free, martyrdom_secret_bag_new},
     types::{
-        MARTYRDOM_ABI_VERSION, MartyrdomBuffer, MartyrdomCore, MartyrdomError,
-        MartyrdomSecretBuffer, MartyrdomSecretKind, MartyrdomStatus,
+        MARTYRDOM_ABI_VERSION, MARTYRDOM_CAP_WORKBENCH, MartyrdomBuffer, MartyrdomCore,
+        MartyrdomError, MartyrdomSecretBuffer, MartyrdomSecretKind, MartyrdomStatus,
     },
 };
 
@@ -44,7 +44,11 @@ fn header_and_def_exports_match_exactly() {
         }
     }
 
-    assert!(!def_symbols.is_empty());
+    assert_eq!(
+        def_symbols.len(),
+        132,
+        "Milestone 2 C ABI must export exactly 132 symbols"
+    );
     assert_eq!(
         def_symbols, header_symbols,
         "exports/martyrdom.def and include/martyrdom.h must declare the exact same symbol set"
@@ -104,7 +108,7 @@ fn secret_bag_enforces_limit_and_null_guards() {
 #[test]
 fn ffi_lifecycle_health_and_case_roundtrip() {
     assert_eq!(martyrdom_abi_version(), MARTYRDOM_ABI_VERSION);
-    assert_ne!(martyrdom_capabilities(), 0);
+    assert_ne!(martyrdom_capabilities() & MARTYRDOM_CAP_WORKBENCH, 0);
 
     let temp = tempfile::tempdir().unwrap();
     let techniques = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../techniques");

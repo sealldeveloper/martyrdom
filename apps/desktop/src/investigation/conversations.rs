@@ -1,7 +1,10 @@
 //! Explore message records without inferring participants from display names.
 use super::Item;
 use eframe::egui;
-use serde_json::Value;
+use martyrdom_workbench::investigation::conversations::{
+    ConversationThreadKey as Thread, body, identifier, is_message, preview, thread,
+    timestamp_sort_key as timestamp,
+};
 use std::collections::BTreeMap;
 
 #[derive(Default)]
@@ -9,94 +12,6 @@ pub(super) struct View {
     filter: String,
     selected: Option<Thread>,
     page: usize,
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
-struct Thread {
-    source: String,
-    parser: String,
-    store: String,
-    account: Option<String>,
-    field: &'static str,
-    value: String,
-}
-
-pub(super) fn identifier(v: &Value) -> Option<String> {
-    match v {
-        Value::Number(n) if n.is_i64() || n.is_u64() => Some(n.to_string()),
-        Value::String(s)
-            if s.len() <= 256
-                && !s.trim().is_empty()
-                && !s.chars().any(char::is_control)
-                && !["unknown", "null", "none", "n/a"]
-                    .iter()
-                    .any(|k| s.trim().eq_ignore_ascii_case(k)) =>
-        {
-            Some(s.clone())
-        }
-        _ => None,
-    }
-}
-
-fn thread(source: &str, parser: &str, store: &str, a: &Value) -> Option<Thread> {
-    if [source, parser, store]
-        .iter()
-        .any(|s| s.trim().is_empty() || s.len() > 512)
-    {
-        return None;
-    }
-    let account = match a.get("account_id") {
-        None | Some(Value::Null) => None,
-        Some(v) => Some(identifier(v)?),
-    };
-    for field in ["conversation_id", "thread_id", "chat_id", "channel_id"] {
-        if let Some(v) = a.get(field).filter(|v| !v.is_null()) {
-            return Some(Thread {
-                source: source.into(),
-                parser: parser.into(),
-                store: store.into(),
-                account,
-                field,
-                value: identifier(v)?,
-            });
-        }
-    }
-    None
-}
-
-fn is_message(kind: &str) -> bool {
-    matches!(
-        kind,
-        "chat.message"
-            | "mobile.message"
-            | "communications.message"
-            | "macos.message"
-            | "macos.mail_message"
-            | "email.message"
-            | "phone.message"
-            | "ai.message"
-    )
-}
-
-fn body(r: &Item) -> &str {
-    ["body", "text", "content", "snippet", "subject"]
-        .iter()
-        .find_map(|&k| r.attrs[k].as_str().filter(|s| !s.is_empty()))
-        .unwrap_or(if r.text.is_empty() { &r.title } else { &r.text })
-}
-
-fn timestamp(s: &str) -> (bool, Option<chrono::DateTime<chrono::FixedOffset>>) {
-    let parsed = chrono::DateTime::parse_from_rfc3339(s).ok();
-    (parsed.is_none(), parsed)
-}
-
-fn preview(s: &str) -> String {
-    let cut = s.floor_char_boundary(1024.min(s.len()));
-    if cut == s.len() {
-        s.to_owned()
-    } else {
-        format!("{}…", &s[..cut])
-    }
 }
 
 impl View {

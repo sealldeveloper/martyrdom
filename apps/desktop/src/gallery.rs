@@ -1,7 +1,9 @@
 //! Session-scoped media collections; only explicitly selected images are OCR'd.
-use super::{ArtifactQuery, DataSourceRecord, FileRecord, NativeCore, Result, egui, lab};
-use image::{RgbaImage, imageops};
-use sha2::{Digest, Sha256};
+use super::{DataSourceRecord, FileRecord, NativeCore, Result, egui};
+use image::RgbaImage;
+#[cfg(test)]
+use martyrdom_workbench::gallery::fingerprint;
+use martyrdom_workbench::gallery::{analyze_file_record, parse_fingerprint_hex, within_km};
 use std::collections::HashMap;
 
 #[derive(Clone, Debug)]
@@ -21,23 +23,6 @@ pub struct Item {
     gps: Vec<(f64, f64)>,
 }
 
-fn within_km(point: (f64, f64), center: (f64, f64), radius: f64) -> bool {
-    let (a, b) = (point.0.to_radians(), center.0.to_radians());
-    let longitude = (point.1 - center.1).to_radians();
-    let h = ((a - b) / 2.).sin().powi(2) + a.cos() * b.cos() * (longitude / 2.).sin().powi(2);
-    12742.0 * h.clamp(0., 1.).sqrt().asin() <= radius
-}
-fn fingerprint(image: &RgbaImage) -> u64 {
-    let small = imageops::resize(image, 9, 8, imageops::FilterType::Triangle);
-    let gray = imageops::grayscale(&small);
-    let mut hash = 0;
-    for y in 0..8 {
-        for x in 0..8 {
-            hash = (hash << 1) | u64::from(gray.get_pixel(x, y)[0] > gray.get_pixel(x + 1, y)[0]);
-        }
-    }
-    hash
-}
 fn group(a: &Item, b: &Item) -> Option<&'static str> {
     if a.digest == b.digest {
         return Some("Matching SHA-256");
@@ -49,102 +34,25 @@ fn group(a: &Item, b: &Item) -> Option<&'static str> {
     }
     None
 }
-#[derive(Default)]
-struct PhotoMetadata {
-    models: std::collections::BTreeSet<String>,
-    gps: Vec<(f64, f64)>,
-}
-impl PhotoMetadata {
-    fn append(&mut self, target: (&str, &str, &str), a: &super::ArtifactRecord, info: &mut String) {
-        let (case, source, file) = target;
-        if a.case_id != case || a.data_source_id != source || a.file_id.as_deref() != Some(file) {
-            return;
-        }
-        let d = a.details.get("attributes").unwrap_or(&a.details);
-        if let Some(model) = d.get("camera_model").and_then(|v| v.as_str()) {
-            let model: String = model.trim().chars().take(128).collect();
-            if !model.is_empty() && self.models.insert(model.to_lowercase()) {
-                info.push_str(&format!(" · {model}"));
-            }
-        }
-        if let Some(lat) = d.get("latitude").and_then(|v| v.as_f64())
-            && let Some(lon) = d.get("longitude").and_then(|v| v.as_f64())
-            && (-90.0..=90.0).contains(&lat)
-            && (-180.0..=180.0).contains(&lon)
-            && !self.gps.contains(&(lat, lon))
-        {
-            self.gps.push((lat, lon));
-            info.push_str(&format!(" · {lat:.6}, {lon:.6}"));
-        }
-    }
-}
+
 pub fn run(core: &NativeCore, cap: u64, r: &Request) -> Result<Item> {
-    let f = &r.file;
-    let (data, mime) = lab::read_media(core, cap, f)?;
-    let digest = format!("{:x}", Sha256::digest(&data));
-    let (image, hash, text, mut info) = if mime.starts_with("video/") {
-        let (lines, sheet) = lab::media::video(&data)?;
-        (
-            image::DynamicImage::ImageRgb8(sheet).to_rgba8(),
-            None,
-            lines.join("\n"),
-            "Video contact sheet".to_owned(),
-        )
-    } else {
-        let pixels = lab::vision::raster(&data, &f.name, &f.mime_type, &mime)?;
-        let (width, height) = pixels.dimensions();
-        let text = if r.ocr {
-            lab::vision::recognize(&pixels, false)?.join("\n")
-        } else {
-            String::new()
-        };
-        let hash = fingerprint(&pixels);
-        let scale = (320. / width as f64).min(240. / height as f64).min(1.);
-        let thumb = imageops::thumbnail(
-            &pixels,
-            (scale * width as f64).max(1.) as u32,
-            (scale * height as f64).max(1.) as u32,
-        );
-        (thumb, Some(hash), text, format!("{width}x{height}"))
-    };
-    let mut metadata = PhotoMetadata::default();
-    if f.artifact_count > 0 {
-        let mut cursor = None;
-        for _ in 0..20 {
-            let page = core
-                .list_artifacts(
-                    &f.case_id,
-                    ArtifactQuery {
-                        cursor: cursor.take(),
-                        data_source_id: Some(f.data_source_id.clone()),
-                        limit: Some(250),
-                        ..Default::default()
-                    },
-                )
-                .map_err(|e| e.to_string())?;
-            for a in &page.items {
-                metadata.append((&f.case_id, &f.data_source_id, &f.id), a, &mut info);
-                if info.len() > 1024 {
-                    break;
-                }
-            }
-            cursor = page.next_cursor;
-            if cursor.is_none() || info.len() > 1024 {
-                break;
-            }
-        }
-        if cursor.is_some() || info.len() > 1024 {
-            info.push_str(" · metadata scan partial");
-        }
-    }
+    let analyzed = analyze_file_record(core, cap, &r.file, r.ocr)?;
+    let image = analyzed
+        .rgba
+        .and_then(|(w, h, raw)| RgbaImage::from_raw(w, h, raw));
+    let fp = analyzed
+        .summary
+        .fingerprint_hex
+        .as_deref()
+        .and_then(parse_fingerprint_hex);
     Ok(Item {
-        file: f.clone(),
-        digest,
-        image: Some(image),
-        fingerprint: hash,
-        text,
-        info,
-        gps: metadata.gps,
+        file: r.file.clone(),
+        digest: analyzed.summary.digest,
+        image,
+        fingerprint: fp,
+        text: analyzed.summary.text,
+        info: analyzed.summary.info,
+        gps: analyzed.summary.gps,
     })
 }
 #[derive(Clone, PartialEq, Eq)]
@@ -461,6 +369,7 @@ impl Gallery {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use image::imageops;
     #[test]
     fn gallery_reset_and_clear_have_distinct_effects() {
         let mut gallery = Gallery {
@@ -489,43 +398,6 @@ mod tests {
         assert!(gallery.open && gallery.case == "demo");
     }
 
-    #[test]
-    fn photo_metadata_is_scoped_and_deduplicated() {
-        let mut a = crate::ArtifactRecord {
-            id: "image".into(),
-            case_id: "c".into(),
-            data_source_id: "s".into(),
-            file_id: Some("f".into()),
-            artifact_type: "picture".into(),
-            title: String::new(),
-            value: String::new(),
-            source: String::new(),
-            timestamp: None,
-            domain: None,
-            parser_id: "picture-analyzer".into(),
-            parser_version: String::new(),
-            provenance: serde_json::Value::Null,
-            details: serde_json::json!({"attributes":{"camera_model":" Cam X ","latitude":-33.5,"longitude":151.0}}),
-        };
-        let mut data = PhotoMetadata::default();
-        let mut info = String::new();
-        for target in [
-            ("other", "s", "f"),
-            ("c", "other", "f"),
-            ("c", "s", "other"),
-        ] {
-            data.append(target, &a, &mut info);
-        }
-        assert!(info.is_empty() && data.gps.is_empty());
-        let target = ("c", "s", "f");
-        data.append(target, &a, &mut info);
-        a.details = serde_json::json!({"camera_model":"CAM X","latitude":-33.5,"longitude":151.0});
-        data.append(target, &a, &mut info);
-        a.details["latitude"] = serde_json::json!(91);
-        data.append(target, &a, &mut info);
-        assert_eq!(info, " · Cam X · -33.500000, 151.000000");
-        assert_eq!(data.gps, [(-33.5, 151.0)]);
-    }
     #[test]
     fn geographic_filter_handles_dateline_and_poles() {
         assert!(within_km((0., 179.99), (0., -179.99), 3.));

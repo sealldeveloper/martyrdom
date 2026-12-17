@@ -174,6 +174,16 @@ impl NativeCore {
         })
     }
 
+    /// Returns the workspace data directory configured for this coordinator.
+    pub fn data_dir(&self) -> &std::path::Path {
+        &self.state.config.data_dir
+    }
+
+    /// Returns the bounded per-read content limit configured for this coordinator.
+    pub fn max_content_bytes(&self) -> u64 {
+        self.state.config.max_content_bytes
+    }
+
     /// Advisory wakeup only. Keep polling as a fallback for missed broadcasts;
     /// consumers must refresh through the usual scoped queries.
     pub fn on_parent_complete(&self, notify: impl Fn(String, String) + Send + 'static) {

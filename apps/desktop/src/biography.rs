@@ -27,36 +27,8 @@ pub struct History {
     linked_sources: std::collections::BTreeSet<String>,
 }
 
-fn relation(file: &FileRecord, other: &FileRecord) -> Option<(&'static str, bool)> {
-    if file.case_id != other.case_id || file.id == other.id {
-        return None;
-    }
-    if file.parent_id.as_ref() == Some(&other.id) {
-        return Some(("Parent", false));
-    }
-    if other.parent_id.as_ref() == Some(&file.id) {
-        return Some(("Child", false));
-    }
-    if let Some((a, b)) = file.hash.as_ref().zip(other.hash.as_ref())
-        && !a.is_empty()
-        && a.eq_ignore_ascii_case(b)
-    {
-        return Some(("Matching digest", false));
-    }
-    if file.name == other.name && file.size.is_some() && file.size == other.size {
-        return Some(("Same name and size", true));
-    }
-    None
-}
-// Keep the original timestamp for display. Only timestamps
-// with an explicit zone can be ordered on the same absolute timeline.
-pub(crate) fn time_key(raw: Option<&str>) -> (u8, i64, u32) {
-    let Some(raw) = raw else { return (2, 0, 0) };
-    match chrono::DateTime::parse_from_rfc3339(raw) {
-        Ok(t) => (0, t.timestamp(), t.timestamp_subsec_nanos()),
-        Err(_) => (1, 0, 0),
-    }
-}
+pub(crate) use martyrdom_workbench::biography::time_key;
+use martyrdom_workbench::biography::relation;
 fn short(s: &str) -> String {
     s.chars().take(1024).collect()
 }

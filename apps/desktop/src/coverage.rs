@@ -1,64 +1,9 @@
 //! Case-level coverage is derived from reported jobs, not inferred from file counts.
 use super::{DataSourceRecord, JobRecord, TechniqueSummary, egui};
+pub(super) use martyrdom_workbench::coverage::SourceCoverage;
+use martyrdom_workbench::coverage::{attention, history_limit_reached, shortfall};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::hash::{Hash, Hasher};
-
-#[derive(Default)]
-pub(super) struct SourceCoverage<'a> {
-    pub complete: usize,
-    pub skipped: usize,
-    pub active: usize,
-    pub missing: Vec<&'a str>,
-    pub total: usize,
-}
-
-impl<'a> SourceCoverage<'a> {
-    pub fn new(
-        source: &DataSourceRecord,
-        techniques: &'a [TechniqueSummary],
-        latest: &[JobRecord],
-    ) -> Self {
-        let states: HashMap<_, _> = latest
-            .iter()
-            .filter(|j| {
-                j.case_id == source.case_id
-                    && j.data_source_id == source.id
-                    && j.parent_job_id.is_some()
-            })
-            .filter_map(|j| {
-                Some((
-                    (j.technique_id.as_deref()?, j.technique_version.as_deref()?),
-                    j.status.as_str(),
-                ))
-            })
-            .collect();
-        let mut result = Self::default();
-        for t in techniques
-            .iter()
-            .filter(|t| t.supported_source_kinds.contains(&source.kind))
-        {
-            result.total += 1;
-            match states.get(&(t.id.as_str(), t.version.as_str())).copied() {
-                Some("complete") => result.complete += 1,
-                Some("skipped") => result.skipped += 1,
-                Some("running" | "queued") => result.active += 1,
-                _ => result.missing.push(t.id.as_str()),
-            }
-        }
-        result
-    }
-
-    pub fn caption(&self) -> String {
-        format!(
-            "Source coverage: {}/{} complete · {} skipped · {} active · {} missing",
-            self.complete,
-            self.total,
-            self.skipped,
-            self.active,
-            self.missing.len()
-        )
-    }
-}
 
 #[derive(PartialEq, Eq)]
 struct CacheKey {
@@ -309,16 +254,6 @@ fn build_projection(
     }
 }
 
-fn attention(status: &str, warnings: u64, error: bool) -> bool {
-    warnings > 0 || error || !matches!(status, "complete" | "completed" | "succeeded" | "success")
-}
-
-fn shortfall(processed: u64, total: Option<u64>) -> Option<u64> {
-    total
-        .and_then(|expected| expected.checked_sub(processed))
-        .filter(|n| *n > 0)
-}
-
 #[cfg(test)]
 fn scoped_jobs<'a>(
     case: &str,
@@ -340,14 +275,6 @@ fn group_jobs<'a>(jobs: &[&'a JobRecord]) -> HashMap<&'a str, Vec<&'a JobRecord>
             .push(job);
     }
     groups
-}
-
-fn history_limit_reached(case: &str, jobs: &[JobRecord]) -> bool {
-    // ControlStore::list_jobs caps the case before we filter removed sources.
-    jobs.iter()
-        .filter(|job| job.case_id == case)
-        .nth(499)
-        .is_some()
 }
 
 impl CacheKey {

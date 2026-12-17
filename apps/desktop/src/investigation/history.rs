@@ -1,16 +1,12 @@
 //! Browse indexed historical evidence, not a synthetic reconstruction of a mounted volume.
 use super::Item;
 use eframe::egui;
+use martyrdom_workbench::investigation::history::{
+    HistoryCategory as Category, classify, hint, parse_timestamp as stamp, subject,
+};
+#[cfg(test)]
 use serde_json::Value;
 use std::cmp::Reverse;
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Category {
-    Version,
-    Deleted,
-    Metadata,
-    File,
-}
 
 #[derive(Default)]
 pub(super) struct View {
@@ -18,57 +14,6 @@ pub(super) struct View {
     search: String,
     focus: Option<(String, String)>,
     newest: bool,
-}
-
-fn classify(kind: &str, deleted: bool, a: &Value) -> Option<Category> {
-    use Category::*;
-    Some(match kind {
-        "file" if deleted => Deleted,
-        "file" => File,
-        "os.deleted_item" | "file.deleted_recovery" => Deleted,
-        "fs.usn_record" if a["lifecycle"]["fileDeleteReasonPresent"] == true => Deleted,
-        "editor.version"
-        | "editor.snapshot"
-        | "editor.backup"
-        | "office.recovery"
-        | "pdf.revision"
-        | "file.resident_recovery" => Version,
-        "fs.mft_record"
-        | "fs.log_transaction"
-        | "fs.usn_record"
-        | "vss.snapshot"
-        | "vss.preserved_block" => Metadata,
-        _ => return None,
-    })
-}
-
-// Never use a USN journal's own path as the path of a deleted object.
-fn subject<'a>(kind: &str, path: &'a str, a: &'a Value) -> Option<&'a str> {
-    let field = |key: &str| a.get(key)?.as_str().filter(|s| !s.is_empty());
-    match kind {
-        "file" | "pdf.revision" => (!path.is_empty()).then_some(path),
-        "editor.version" | "editor.snapshot" | "editor.backup" => {
-            field("resource").or_else(|| field("version_path"))
-        }
-        "os.deleted_item" | "file.deleted_recovery" | "file.resident_recovery" => {
-            field("original_path").or_else(|| field("originalPath"))
-        }
-        _ => None,
-    }
-}
-
-fn hint(r: &Item) -> Option<&str> {
-    match r.kind.as_str() {
-        "fs.usn_record" => r.attrs["filename"].as_str(),
-        "fs.mft_record" => r.attrs["fileNames"][0]["filename"].as_str(),
-        "office.recovery" => r.attrs["filename_hint"].as_str(),
-        "vss.snapshot" | "vss.preserved_block" => r.attrs["store_id_le"].as_str(),
-        _ => None,
-    }
-}
-
-fn stamp(time: &str) -> Option<chrono::DateTime<chrono::FixedOffset>> {
-    chrono::DateTime::parse_from_rfc3339(time).ok()
 }
 
 impl View {

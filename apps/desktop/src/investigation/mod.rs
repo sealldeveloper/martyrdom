@@ -1,9 +1,10 @@
 //! Investigation techniques consume an immutable case index, not original files.
 use super::{
-    ArtifactQuery, DataSourceRecord, FileQuery, GeoSourceStamp, NativeCore, Result, egui,
-    geo_catalog_matches, geo_source_catalog,
+    DataSourceRecord, GeoSourceStamp, NativeCore, Result, egui, geo_catalog_matches,
+    geo_source_catalog,
 };
-use serde_json::Value;
+pub use martyrdom_workbench::investigation::InvestigationSnapshot as Snapshot;
+use martyrdom_workbench::investigation::{InvestigationItem as Item, limited, load_snapshot};
 mod conversations;
 mod graph;
 mod history;
@@ -12,133 +13,14 @@ mod query;
 mod report;
 mod similarity;
 mod timeline;
-#[derive(Default, Clone, Debug)]
-struct Item {
-    id: String,
-    source: String,
-    kind: String,
-    title: String,
-    path: String,
-    time: String,
-    text: String,
-    hash: String,
-    parser: String,
-    file_id: String,
-    size: Option<u64>,
-    deleted: bool,
-    attrs: Value,
-}
 #[derive(Clone, Debug, PartialEq)]
 pub struct Request {
     case: String,
     catalog: Vec<GeoSourceStamp>,
     epoch: u64,
 }
-#[derive(Default)]
-pub struct Snapshot {
-    rows: Vec<Item>,
-    partial: bool,
-}
-fn limited(s: &str, n: usize) -> String {
-    s[..s.floor_char_boundary(n)].to_string()
-}
 pub fn load(core: &NativeCore, r: &Request) -> Result<Snapshot> {
-    let mut snap = Snapshot::default();
-    let mut cursor = None;
-    for _ in 0..80 {
-        let page = core
-            .list_files(
-                &r.case,
-                FileQuery {
-                    cursor: cursor.take(),
-                    limit: Some(250),
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| e.to_string())?;
-        for f in page.items {
-            if f.case_id != r.case {
-                return Err("Case changed during file scan".into());
-            }
-            snap.rows.push(Item {
-                id: f.id.clone(),
-                source: f.data_source_id,
-                kind: "file".into(),
-                title: f.name,
-                path: f.path,
-                time: f.modified_at.unwrap_or_default(),
-                hash: f.hash.unwrap_or_default(),
-                size: f.size,
-                file_id: f.id,
-                deleted: matches!(f.allocation.as_str(), "deleted" | "unallocated"),
-                ..Default::default()
-            })
-        }
-        cursor = page.next_cursor;
-        if cursor.is_none() {
-            break;
-        }
-    }
-    snap.partial = cursor.is_some();
-    cursor = None;
-    let mut budget = 48usize << 20;
-    for _ in 0..80 {
-        let page = core
-            .list_artifacts(
-                &r.case,
-                ArtifactQuery {
-                    cursor: cursor.take(),
-                    limit: Some(250),
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| e.to_string())?;
-        for mut a in page.items {
-            if a.case_id != r.case {
-                return Err("Case changed during artifact scan".into());
-            }
-            let mut attrs = a
-                .details
-                .get_mut("attributes")
-                .map(Value::take)
-                .unwrap_or(a.details);
-            let bytes = serde_json::to_vec(&attrs).map_err(|e| e.to_string())?.len();
-            if bytes > 65536 || budget < bytes {
-                attrs = Value::Null;
-                snap.partial = true
-            } else {
-                budget -= bytes
-            }
-            let text = limited(
-                attrs["text"]
-                    .as_str()
-                    .or(attrs["body"].as_str())
-                    .unwrap_or(&a.value),
-                4096,
-            );
-            snap.rows.push(Item {
-                id: a.id,
-                source: a.data_source_id,
-                kind: a.artifact_type,
-                title: limited(&a.title, 512),
-                path: limited(attrs["source_path"].as_str().unwrap_or(&a.source), 2048),
-                time: a.timestamp.unwrap_or_default(),
-                text,
-                hash: attrs["sha256"].as_str().unwrap_or_default().into(),
-                parser: a.parser_id,
-                file_id: a.file_id.unwrap_or_default(),
-                size: attrs["size"].as_u64(),
-                deleted: attrs["deleted"].as_bool().unwrap_or(false),
-                attrs,
-            })
-        }
-        cursor = page.next_cursor;
-        if cursor.is_none() {
-            break;
-        }
-    }
-    snap.partial |= cursor.is_some();
-    Ok(snap)
+    load_snapshot(core, &r.case)
 }
 #[derive(Default)]
 struct Views {

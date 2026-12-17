@@ -1,88 +1,18 @@
 //! Read-only, source-scoped time clusters. No attribution to a user or process.
-use super::{ArtifactQuery, DataSourceRecord, NativeCore, Result, egui};
+use super::{DataSourceRecord, NativeCore, Result, egui};
+#[cfg(test)]
+use martyrdom_workbench::sessions::SessionEvent as Row;
+pub use martyrdom_workbench::sessions::{SessionsReport as Report, grouped_ranges};
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct Request {
     case: String,
     source: Option<String>,
     generation: u64,
 }
-struct Row {
-    source: String,
-    when: i64,
-    label: String,
-    evidence: String,
-}
-#[derive(Default)]
-pub struct Report {
-    rows: Vec<Row>,
-    skipped: usize,
-    partial: bool,
-}
+
 pub fn run(core: &NativeCore, r: &Request) -> Result<Report> {
-    let mut report = Report::default();
-    let mut cursor = None;
-    for _ in 0..40 {
-        let page = core
-            .list_artifacts(
-                &r.case,
-                ArtifactQuery {
-                    data_source_id: r.source.clone(),
-                    cursor: cursor.take(),
-                    limit: Some(250),
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| e.to_string())?;
-        for a in page.items {
-            let Some(t) = a
-                .timestamp
-                .as_deref()
-                .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
-            else {
-                report.skipped += 1;
-                continue;
-            };
-            let title = a.title.chars().take(120).collect::<String>();
-            report.rows.push(Row {
-                source: a.data_source_id,
-                when: t.timestamp_millis(),
-                label: format!(
-                    "{} · {} · {}",
-                    t.to_utc().format("%H:%M:%S"),
-                    a.artifact_type,
-                    title
-                ),
-                evidence: format!(
-                    "Artifact: {}\nFile: {}\nParser: {}\nOriginal time: {}\nSource: {}",
-                    a.id,
-                    a.file_id.as_deref().unwrap_or("Not linked"),
-                    a.parser_id,
-                    t,
-                    a.source.chars().take(512).collect::<String>()
-                ),
-            });
-        }
-        cursor = page.next_cursor;
-        if cursor.is_none() {
-            break;
-        }
-    }
-    report.partial = cursor.is_some();
-    report
-        .rows
-        .sort_by(|a, b| (&a.source, a.when).cmp(&(&b.source, b.when)));
-    Ok(report)
-}
-fn grouped_ranges(rows: &[Row], gap: i64) -> Vec<(usize, usize)> {
-    let mut ranges = Vec::new();
-    let mut start = 0;
-    for chunk in rows.chunk_by(|a, b| a.source == b.source && b.when - a.when <= gap * 60000) {
-        let end = start + chunk.len();
-        ranges.push((start, end));
-        start = end;
-    }
-    ranges.sort_by_key(|&(s, _)| rows[s].when);
-    ranges
+    martyrdom_workbench::sessions::run(core, &r.case, r.source.as_deref())
 }
 
 #[cfg(test)]
@@ -104,6 +34,7 @@ pub struct Workspace {
     cached_groups_key: Option<(u64, i64)>,
     cached_groups: Vec<(usize, usize)>,
 }
+
 impl Workspace {
     pub fn receive(&mut self, r: Request, result: Result<Report>) {
         if self.request.as_ref() == Some(&r) {
@@ -112,6 +43,7 @@ impl Workspace {
             self.cached_groups.clear();
         }
     }
+
     pub fn show(
         &mut self,
         ctx: &egui::Context,
@@ -152,7 +84,7 @@ impl Workspace {
  ui.label(format!("{} sessions · {} events · {} without a usable time",groups.len(),report.rows.len(),report.skipped));if report.partial{ui.label("Partial results: scan limited to 10,000 records.");}if groups.is_empty(){ui.label("No timestamped artifacts in this selection.");return}
  ui.horizontal(|ui|{if ui.add_enabled(self.offset>0,egui::Button::new("Previous")).clicked(){self.offset=self.offset.saturating_sub(50)}ui.label(format!("{} to {}",self.offset+1,(self.offset+50).min(groups.len())));if ui.add_enabled(self.offset+50<groups.len(),egui::Button::new("Next")).clicked(){self.offset+=50}});
  egui::ScrollArea::vertical().show(ui,|ui|{for (idx,&(start,end)) in groups.iter().enumerate().skip(self.offset).take(50){let g=&report.rows[start..end];let first=&g[0];let name=sources.iter().find(|s|s.id==first.source).map_or(first.source.as_str(),|s|s.name.as_str());let fmt=|ms|chrono::DateTime::from_timestamp_millis(ms).unwrap().format("%F %R").to_string();
- egui::CollapsingHeader::new(format!("{} to {} · {name} · {} events",fmt(first.when),fmt(g.last().unwrap().when),g.len())).id_salt((self.generation,self.gap,idx)).show(ui,|ui|{for row in g{ui.push_id(&row.evidence,|ui|{ui.collapsing(&row.label,|ui|{ui.label(&row.evidence);ui.label(format!("Source ID: {}",row.source));});});}});}});
+ egui::CollapsingHeader::new(format!("{} to {} · {name} · {} events",fmt(first.when_ms),fmt(g.last().unwrap().when_ms),g.len())).id_salt((self.generation,self.gap,idx)).show(ui,|ui|{for row in g{ui.push_id(&row.evidence,|ui|{ui.collapsing(&row.label,|ui|{ui.label(&row.evidence);ui.label(format!("Source ID: {}",row.source));});});}});}});
  });
         if !refresh {
             return None;
@@ -171,11 +103,15 @@ impl Workspace {
         Some(r)
     }
 }
+
 #[test]
 fn gaps_and_sources() {
-    let row = |s: &str, when| Row {
+    let row = |s: &str, when_ms| Row {
         source: s.into(),
-        when,
+        when_ms,
+        timestamp: String::new(),
+        artifact_id: String::new(),
+        artifact_type: String::new(),
         label: String::new(),
         evidence: String::new(),
     };

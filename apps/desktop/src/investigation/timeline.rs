@@ -1,37 +1,13 @@
 //! UTC timeline over an immutable investigation snapshot. Keep original row indices.
 use super::Item;
-use chrono::{DateTime, Utc};
 use eframe::egui;
+use martyrdom_workbench::investigation::timeline::{
+    Event, compute_buckets as buckets, format_utc_stamp, parse_event as event,
+};
 use std::ops::Range;
 
-type Event = (DateTime<Utc>, usize);
-fn event(time: &str, i: usize) -> Option<Event> {
-    let t = DateTime::parse_from_rfc3339(time).ok()?;
-    Some((t.with_timezone(&Utc), i))
-}
-
-// Half-open buckets, including both endpoints of the observed interval. Partition
-// the sorted slice rather than walking the whole timeline on every repaint.
-fn buckets(events: &[Event], n: usize) -> Vec<Range<usize>> {
-    if events.is_empty() {
-        return vec![];
-    }
-    let start = events[0].0.timestamp_millis();
-    let span = events.last().unwrap().0.timestamp_millis() - start + 1;
-    let count = n.clamp(1, 64).min(span.try_into().unwrap_or(64));
-    let mut left = 0;
-    (1..=count)
-        .map(|i| {
-            let boundary = start + span * i as i64 / count as i64;
-            let right = events.partition_point(|e| e.0.timestamp_millis() < boundary);
-            let bucket = left..right;
-            left = right;
-            bucket
-        })
-        .collect()
-}
 fn stamp(e: Event) -> String {
-    e.0.format("%Y-%m-%d %H:%M:%S%.f").to_string()
+    format_utc_stamp(e.0)
 }
 
 fn histogram(ui: &mut egui::Ui, events: &[Event]) -> Option<Range<usize>> {

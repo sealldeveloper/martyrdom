@@ -1,140 +1,9 @@
 //! Examiner-authored annotations live outside both evidence and UI preferences.
 use eframe::egui;
-use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
-use std::{
-    collections::HashSet,
-    fs,
-    io::{self, Read, Write},
-    path::{Path, PathBuf},
+use martyrdom_workbench::investigation::notebook::{
+    MAX_NOTE, NotebookBook as Book, NotebookEntry as Entry,
 };
-
-const MAX_BYTES: u64 = 4 * 1024 * 1024;
-const MAX_NOTE: usize = 8192;
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Entry {
-    source: String,
-    kind: String,
-    id: String,
-    title: String,
-    note: String,
-}
-
-impl Entry {
-    fn key(&self) -> (&str, &str, &str) {
-        (&self.source, &self.kind, &self.id)
-    }
-}
-
-#[derive(Clone, Debug, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct Book {
-    version: u8,
-    case: String,
-    entries: Vec<Entry>,
-}
-
-fn invalid() -> io::Error {
-    io::Error::new(
-        io::ErrorKind::InvalidData,
-        "Invalid notebook or limit exceeded",
-    )
-}
-
-fn valid_id(id: &str) -> bool {
-    !id.trim().is_empty() && id.len() <= 512 && !id.chars().any(char::is_control)
-}
-
-impl Book {
-    fn validate(&self, case: &str) -> io::Result<()> {
-        if self.version != 1 || self.case != case || !valid_id(case) || self.entries.len() > 4096 {
-            return Err(invalid());
-        }
-        let mut keys = HashSet::new();
-        for e in &self.entries {
-            if !keys.insert(e.key())
-                || !valid_id(&e.id)
-                || !valid_id(&e.kind)
-                || !valid_id(&e.source)
-                || e.title.chars().count() > 256
-                || e.note.chars().count() > MAX_NOTE
-            {
-                return Err(invalid());
-            }
-        }
-        Ok(())
-    }
-
-    fn path(root: &Path, case: &str) -> io::Result<PathBuf> {
-        if !valid_id(case) {
-            return Err(invalid());
-        }
-        let dir = root.join("investigation-notebooks");
-        match fs::create_dir(&dir) {
-            Ok(()) => (),
-            Err(e) if e.kind() == io::ErrorKind::AlreadyExists => (),
-            Err(e) => return Err(e),
-        }
-        if !dir.symlink_metadata()?.is_dir() {
-            return Err(invalid());
-        }
-        Ok(dir.join(format!("{:x}.json", Sha256::digest(case.as_bytes()))))
-    }
-
-    fn load(root: &Path, case: &str) -> io::Result<Self> {
-        let path = Self::path(root, case)?;
-        match path.symlink_metadata() {
-            Err(e) if e.kind() == io::ErrorKind::NotFound => {
-                return Ok(Self {
-                    version: 1,
-                    case: case.into(),
-                    entries: vec![],
-                });
-            }
-            Err(e) => return Err(e),
-            Ok(m) if !m.is_file() || m.len() > MAX_BYTES => return Err(invalid()),
-            Ok(_) => (),
-        }
-        let mut bytes = Vec::new();
-        fs::File::open(path)?
-            .take(MAX_BYTES + 1)
-            .read_to_end(&mut bytes)?;
-        if bytes.len() as u64 > MAX_BYTES {
-            return Err(invalid());
-        }
-        let book: Self = serde_json::from_slice(&bytes).map_err(|_| invalid())?;
-        book.validate(case)?;
-        Ok(book)
-    }
-
-    // Never publish a draft to reports until the atomic replacement succeeds.
-    fn commit(&mut self, root: &Path, entry: &Entry, remove: bool) -> io::Result<()> {
-        let mut next = self.clone();
-        next.entries.retain(|e| e.key() != entry.key());
-        if !remove {
-            next.entries.push(entry.clone());
-        }
-        next.validate(&self.case)?;
-        let path = Self::path(root, &self.case)?;
-        let mut temp = tempfile::NamedTempFile::new_in(path.parent().ok_or_else(invalid)?)?;
-        let bytes = serde_json::to_vec(&next).map_err(|_| invalid())?;
-        if bytes.len() as u64 > MAX_BYTES {
-            return Err(invalid());
-        }
-        temp.write_all(&bytes)?;
-        temp.as_file().sync_all()?;
-        if Self::load(root, &self.case)? != *self {
-            return Err(io::Error::other(
-                "Notebook changed on disk; reopen before editing",
-            ));
-        }
-        temp.persist(path).map_err(|e| e.error)?;
-        *self = next;
-        Ok(())
-    }
-}
+use std::path::PathBuf;
 
 #[derive(Default)]
 pub(super) struct Notebook {
@@ -153,7 +22,7 @@ impl Notebook {
                 ..Self::default()
             };
             if let Ok(config) = crate::desktop_config()
-                && let Ok(book) = Book::load(&config.data_dir, case)
+                && let Ok(book) = Book::load_io(&config.data_dir, case)
             {
                 self.store = Some((config.data_dir, book));
             }
@@ -165,16 +34,7 @@ impl Notebook {
         let Some((_, book)) = &self.store else {
             return vec![];
         };
-        book.entries
-            .iter()
-            .map(|e| {
-                (
-                    format!("Source: {} · {} · ID: {}", e.source, e.kind, e.id),
-                    e.title.clone(),
-                    e.note.clone(),
-                )
-            })
-            .collect()
+        book.formatted_entries()
     }
 
     pub(super) fn show(&mut self, ui: &mut egui::Ui, case: &str, selected: Option<&super::Item>) {
@@ -305,6 +165,7 @@ impl Notebook {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
     fn entry() -> Entry {
         Entry {
@@ -320,34 +181,37 @@ mod tests {
     fn isolated_restart_edit_and_remove() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let mut a = Book::load(root, "../a").unwrap();
+        let mut a = Book::load_io(root, "../a").unwrap();
         let mut item = entry();
         a.commit(root, &item, false).unwrap();
-        assert_eq!(Book::load(root, "../a").unwrap(), a);
-        assert!(Book::load(root, "b").unwrap().entries.is_empty());
+        assert_eq!(Book::load_io(root, "../a").unwrap(), a);
+        assert!(Book::load_io(root, "b").unwrap().entries.is_empty());
         item.note = "Updated".into();
         a.commit(root, &item, false).unwrap();
         item.source = "source-b".into();
         a.commit(root, &item, false).unwrap();
         assert_eq!(a.entries.len(), 2);
         a.commit(root, &item, true).unwrap();
-        assert_eq!(Book::load(root, "../a").unwrap().entries[0].note, "Updated");
+        assert_eq!(
+            Book::load_io(root, "../a").unwrap().entries[0].note,
+            "Updated"
+        );
     }
 
     #[test]
     fn wrong_case_corruption_and_failed_save_leave_state_intact() {
         let dir = tempfile::tempdir().unwrap();
         let root = dir.path();
-        let mut a = Book::load(root, "a").unwrap();
+        let mut a = Book::load_io(root, "a").unwrap();
         let mut stale = a.clone();
         a.commit(root, &entry(), false).unwrap();
         assert!(stale.commit(root, &entry(), true).is_err());
         assert!(stale.entries.is_empty());
         let other = Book::path(root, "b").unwrap();
         fs::copy(Book::path(root, "a").unwrap(), &other).unwrap();
-        assert!(Book::load(root, "b").is_err());
+        assert!(Book::load_io(root, "b").is_err());
         fs::write(&other, b"{").unwrap();
-        assert!(Book::load(root, "b").is_err());
+        assert!(Book::load_io(root, "b").is_err());
         let mut large = entry();
         large.note = "x".repeat(MAX_NOTE + 1);
         assert!(a.commit(root, &large, false).is_err());

@@ -1,7 +1,7 @@
 //! Compare indexed worker fingerprints; never load image bytes on the UI thread.
 use super::Item;
 use eframe::egui;
-use serde_json::Value;
+use martyrdom_workbench::investigation::similarity::{fingerprint, label, rank};
 
 pub(super) struct View {
     reference: Option<(String, String)>,
@@ -21,34 +21,6 @@ impl Default for View {
             other_sources: false,
         }
     }
-}
-
-fn fingerprint(attrs: &Value, metric: &str) -> Option<u64> {
-    if attrs["algorithm"] != "triangle-gray-dct32-v1" {
-        return None;
-    }
-    let hex = attrs[metric].as_str()?;
-    if hex.len() != 16 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return None;
-    }
-    u64::from_str_radix(hex, 16).ok()
-}
-
-fn rank(images: &[(usize, u64)], reference: (usize, u64), limit: u32) -> Vec<(u32, usize)> {
-    let mut hits = Vec::new();
-    for &(i, bits) in images {
-        let distance = (bits ^ reference.1).count_ones();
-        if i != reference.0 && distance <= limit {
-            hits.push((distance, i));
-        }
-    }
-    hits.sort_unstable();
-    hits
-}
-
-fn label(r: &Item) -> String {
-    let name = if r.path.is_empty() { &r.title } else { &r.path };
-    format!("{name} · {} · {}", r.source, r.id)
 }
 
 impl View {

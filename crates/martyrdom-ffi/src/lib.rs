@@ -8,6 +8,7 @@ pub mod registry;
 pub mod secrets;
 pub mod sources;
 pub mod types;
+pub mod workbench;
 
 use std::{
     ffi::{CStr, c_char},
@@ -22,9 +23,10 @@ use crate::{
     config::FfiConfig,
     types::{
         MARTYRDOM_ABI_VERSION, MARTYRDOM_CAP_ACCOUNTS, MARTYRDOM_CAP_COORDINATOR,
-        MARTYRDOM_CAP_EVENTS, MARTYRDOM_CAP_REGISTRY, MARTYRDOM_CAP_SECRETS, MartyrdomBuffer,
-        MartyrdomCancelToken, MartyrdomContentSlice, MartyrdomCore, MartyrdomError,
-        MartyrdomSecretBuffer, MartyrdomStatus, guard_ffi, parse_json_or_default, require_out_ptr,
+        MARTYRDOM_CAP_EVENTS, MARTYRDOM_CAP_REGISTRY, MARTYRDOM_CAP_SECRETS,
+        MARTYRDOM_CAP_WORKBENCH, MartyrdomBuffer, MartyrdomCancelToken, MartyrdomContentSlice,
+        MartyrdomCore, MartyrdomError, MartyrdomSecretBuffer, MartyrdomStatus, guard_ffi,
+        parse_json_or_default, require_out_ptr,
     },
 };
 
@@ -47,6 +49,7 @@ pub extern "C" fn martyrdom_capabilities() -> u64 {
         | MARTYRDOM_CAP_EVENTS
         | MARTYRDOM_CAP_REGISTRY
         | MARTYRDOM_CAP_ACCOUNTS
+        | MARTYRDOM_CAP_WORKBENCH
 }
 
 #[unsafe(no_mangle)]

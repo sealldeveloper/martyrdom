@@ -1,6 +1,11 @@
 //! One-hop evidence graph. A value node represents a recorded field, never a person.
-use super::{Item, conversations::identifier};
+use super::Item;
 use eframe::egui;
+#[cfg(test)]
+use martyrdom_workbench::investigation::graph::digest;
+use martyrdom_workbench::investigation::graph::{
+    FIELDS, caption, field_value as value, matches_query, same_scope, scope,
+};
 
 #[derive(Default)]
 pub(super) struct View {
@@ -8,75 +13,6 @@ pub(super) struct View {
     focus: Option<(String, String)>,
     field: Option<&'static str>,
     page: usize,
-}
-
-const FIELDS: [&str; 10] = [
-    "email",
-    "device_id",
-    "account_id",
-    "conversation_id",
-    "thread_id",
-    "sender_id",
-    "recipient_id",
-    "message_id",
-    "resource_id",
-    "phone_number",
-];
-
-fn digest(s: &str) -> Option<String> {
-    (s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit()) && s.bytes().any(|b| b != b'0'))
-        .then(|| s.to_ascii_lowercase())
-}
-
-fn value(r: &Item, key: &str) -> Option<String> {
-    match key {
-        "digest" => digest(&r.hash),
-        "file" => {
-            let id = if r.kind == "file" { &r.id } else { &r.file_id };
-            (!id.trim().is_empty() && id.len() <= 256 && !r.source.is_empty()).then(|| id.clone())
-        }
-        "email" => identifier(&r.attrs[key]).filter(|v| {
-            v.split_once('@')
-                .is_some_and(|(a, b)| !a.is_empty() && !b.is_empty() && !b.contains('@'))
-        }),
-        _ if r.source.is_empty() || r.parser.is_empty() || r.file_id.is_empty() => None,
-        _ => identifier(&r.attrs[key]),
-    }
-}
-
-fn same_scope(key: &str, left: (&str, &str, &str), right: (&str, &str, &str)) -> bool {
-    match key {
-        "digest" | "email" => true,
-        "file" => left.0 == right.0,
-        _ => left == right,
-    }
-}
-fn scope(r: &Item) -> (&str, &str, &str) {
-    (&r.source, &r.parser, &r.file_id)
-}
-fn caption(r: &Item) -> String {
-    format!(
-        "{} · {} · {} · {}",
-        r.kind,
-        r.title.chars().take(100).collect::<String>(),
-        r.source,
-        r.id
-    )
-}
-
-fn matches_query(r: &Item, needle: &str) -> bool {
-    let contains = |s: &str| {
-        s[..s.floor_char_boundary(s.len().min(512))]
-            .to_lowercase()
-            .contains(needle)
-    };
-    needle.is_empty()
-        || [&r.id, &r.title, &r.kind, &r.source, &r.hash, &r.file_id]
-            .iter()
-            .any(|s| contains(s))
-        || FIELDS
-            .iter()
-            .any(|&k| identifier(&r.attrs[k]).is_some_and(|s| contains(&s)))
 }
 
 impl View {

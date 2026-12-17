@@ -9,6 +9,7 @@ use martyrdom_api::{
     native::NativeEventSubscription,
 };
 use martyrdom_registry_view::CancellationToken as RegistryCancellationToken;
+use martyrdom_workbench::investigation::InvestigationSnapshot;
 use serde::{Serialize, de::DeserializeOwned};
 use zeroize::Zeroize;
 
@@ -18,7 +19,6 @@ pub const MARTYRDOM_CAP_SECRETS: u64 = 1 << 1;
 pub const MARTYRDOM_CAP_EVENTS: u64 = 1 << 2;
 pub const MARTYRDOM_CAP_REGISTRY: u64 = 1 << 3;
 pub const MARTYRDOM_CAP_ACCOUNTS: u64 = 1 << 4;
-#[allow(dead_code)]
 pub const MARTYRDOM_CAP_WORKBENCH: u64 = 1 << 5;
 
 #[repr(C)]
@@ -49,6 +49,13 @@ pub enum MartyrdomSecretKind {
     RecoveryPassword = 1,
     RawKeyHex = 2,
     Text = 3,
+}
+
+#[repr(C)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MartyrdomSafePreviewKind {
+    ImageRgba = 0,
+    HtmlSource = 1,
 }
 
 #[repr(C)]
@@ -180,6 +187,31 @@ impl Default for MartyrdomContentSlice {
     }
 }
 
+#[repr(C)]
+pub struct MartyrdomSafePreview {
+    pub kind: MartyrdomSafePreviewKind,
+    pub width: u32,
+    pub height: u32,
+    pub data: MartyrdomBuffer,
+}
+
+impl Default for MartyrdomSafePreview {
+    fn default() -> Self {
+        Self::empty()
+    }
+}
+
+impl MartyrdomSafePreview {
+    pub const fn empty() -> Self {
+        Self {
+            kind: MartyrdomSafePreviewKind::ImageRgba,
+            width: 0,
+            height: 0,
+            data: MartyrdomBuffer::empty(),
+        }
+    }
+}
+
 pub struct MartyrdomCore {
     pub(crate) inner: NativeCore,
 }
@@ -197,8 +229,15 @@ pub struct MartyrdomSubscription {
     pub(crate) inner: Option<NativeEventSubscription>,
 }
 
+pub struct MartyrdomInvestigationSnapshot {
+    pub(crate) inner: InvestigationSnapshot,
+}
+
 pub type MartyrdomEventCallback =
     Option<unsafe extern "C" fn(event_json: *const u8, event_len: usize, user_data: *mut c_void)>;
+
+pub type MartyrdomExtractProgressCallback =
+    Option<unsafe extern "C" fn(bytes: u64, files: u64, folders: u64, user_data: *mut c_void)>;
 
 pub(crate) struct FfiError {
     pub(crate) code: MartyrdomStatus,
@@ -225,6 +264,18 @@ impl FfiError {
             code: MartyrdomStatus::Json,
             message: format!("JSON error: {error}"),
         }
+    }
+
+    pub(crate) fn from_workbench(message: String) -> Self {
+        let lower = message.to_ascii_lowercase();
+        let code = if lower.contains("cancel") {
+            MartyrdomStatus::Canceled
+        } else if lower.contains("not found") {
+            MartyrdomStatus::NotFound
+        } else {
+            MartyrdomStatus::BadRequest
+        };
+        Self { code, message }
     }
 
     pub(crate) fn from_app(error: AppError) -> Self {
@@ -321,6 +372,15 @@ pub(crate) unsafe fn require_core<'a>(core: *const MartyrdomCore) -> FfiResult<&
         return Err(FfiError::invalid_arg("core handle must not be null"));
     }
     Ok(unsafe { &(*core).inner })
+}
+
+pub(crate) unsafe fn require_snapshot<'a>(
+    snapshot: *const MartyrdomInvestigationSnapshot,
+) -> FfiResult<&'a InvestigationSnapshot> {
+    if snapshot.is_null() {
+        return Err(FfiError::invalid_arg("snapshot handle must not be null"));
+    }
+    Ok(unsafe { &(*snapshot).inner })
 }
 
 pub(crate) unsafe fn require_cstr<'a>(ptr: *const c_char, name: &str) -> FfiResult<&'a str> {

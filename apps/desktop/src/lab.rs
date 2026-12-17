@@ -1,14 +1,8 @@
 //! Bounded, on-demand analysis of the selected evidence file, never its host path.
 use super::{FileRecord, NativeCore, Result, egui};
-use rusqlite::{Connection, OpenFlags, limits::Limit, types::ValueRef};
-use std::io::Write;
-mod activity;
-mod catalog;
-mod fitness;
+pub use martyrdom_workbench::lab::LabReport as Report;
 pub(crate) mod media;
-mod packages;
 mod records;
-mod torrent;
 pub(crate) mod vision;
 
 #[derive(Clone, Debug)]
@@ -31,13 +25,6 @@ enum Action {
     Video,
     Audio,
     Records(records::Reader),
-}
-#[derive(Debug)]
-pub struct Report {
-    lines: Vec<String>,
-    tables: Vec<String>,
-    more: bool,
-    sheet: Option<image::RgbImage>,
 }
 #[derive(Default)]
 pub struct Lab {
@@ -177,13 +164,13 @@ impl Lab {
                         ui.label(e);
                     }
                     Ok(report) => {
-                        if let Some(sheet) = &report.sheet {
+                        if let Some((width, height, raw)) = &report.sheet_rgb {
                             let texture = self.texture.get_or_insert_with(|| {
                                 ui.ctx().load_texture(
                                     "contact-sheet",
                                     egui::ColorImage::from_rgb(
-                                        [sheet.width() as usize, sheet.height() as usize],
-                                        sheet.as_raw(),
+                                        [*width as usize, *height as usize],
+                                        raw,
                                     ),
                                     egui::TextureOptions::LINEAR,
                                 )
@@ -376,25 +363,6 @@ impl Lab {
     }
 }
 
-pub(crate) fn read_media(
-    core: &NativeCore,
-    cap: u64,
-    file: &FileRecord,
-) -> Result<(Vec<u8>, String)> {
-    read_bytes(
-        core,
-        cap,
-        &Request {
-            epoch: 0,
-            case: file.case_id.clone(),
-            file: file.id.clone(),
-            size: file.size.unwrap_or_default(),
-            name: file.name.clone(),
-            mime: file.mime_type.clone(),
-            action: Action::Ocr,
-        },
-    )
-}
 fn read_bytes(core: &NativeCore, cap: u64, r: &Request) -> Result<(Vec<u8>, String)> {
     if r.size == 0 || r.size > 128 * 1024 * 1024 || cap == 0 {
         return Err("Requires a known, nonzero file size up to 128 MiB".into());
@@ -423,139 +391,37 @@ fn read_bytes(core: &NativeCore, cap: u64, r: &Request) -> Result<(Vec<u8>, Stri
     }
     Ok((data, mime))
 }
+
 pub fn run(core: &NativeCore, cap: u64, r: &Request) -> Result<Report> {
     if matches!(r.action, Action::Audio) {
         // Do not read or retain evidence while the model chooser is open.
         let model = media::local_model()?;
         let (data, _) = read_bytes(core, cap, r)?;
-        return Ok(Report {
-            lines: media::transcribe(&data, &model)?,
-            sheet: None,
-            tables: vec![],
-            more: false,
-        });
+        return Ok(Report::from_lines(media::transcribe(&data, &model)?));
     }
     let (data, mime) = read_bytes(core, cap, r)?;
-    if matches!(r.action, Action::Video) {
-        let (lines, sheet) = media::video(&data)?;
-        return Ok(Report {
-            lines,
-            sheet: Some(sheet),
-            tables: vec![],
-            more: false,
-        });
+    match &r.action {
+        Action::Video => {
+            let (lines, sheet) = media::video(&data)?;
+            Ok(Report::with_sheet(lines, sheet))
+        }
+        Action::Pdf(page, codes) => vision::pdf(&data, *page, *codes),
+        Action::Ocr => vision::analyze(false, &data, &r.name, &r.mime, &mime),
+        Action::Barcode => vision::analyze(true, &data, &r.name, &r.mime, &mime),
+        Action::Records(reader) => reader.read(&data),
+        Action::Schema => martyrdom_workbench::lab::run_sqlite_schema(&data),
+        Action::Rows(table, offset) => {
+            martyrdom_workbench::lab::run_sqlite_rows(&data, table, *offset)
+        }
+        Action::Audio => unreachable!(),
     }
-    if let Action::Pdf(page, codes) = r.action {
-        return vision::pdf(&data, page, codes);
-    }
-    if matches!(r.action, Action::Ocr | Action::Barcode) {
-        return vision::analyze(&r.action, &data, &r.name, &r.mime, &mime);
-    }
-    if let Action::Records(reader) = &r.action {
-        return reader.read(&data);
-    }
-    sqlite(&data, &r.action).map_err(|e| e.to_string())
 }
-fn sqlite(data: &[u8], action: &Action) -> std::result::Result<Report, Box<dyn std::error::Error>> {
-    if !data.starts_with(b"SQLite format 3\0") {
-        return Err("Not a plain SQLite database".into());
-    }
-    let dir = private_workspace()?;
-    let path = dir.path().join("copy.db");
-    std::fs::File::create_new(&path)?.write_all(data)?;
-    let mut db = Connection::open_with_flags(path, OpenFlags::SQLITE_OPEN_READ_ONLY)?;
-    db.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA temp_store=MEMORY;")?;
-    db.set_limit(Limit::SQLITE_LIMIT_LENGTH, 4 << 20)?;
-    db.set_limit(Limit::SQLITE_LIMIT_COLUMN, 512)?;
-    let start = std::time::Instant::now();
-    db.progress_handler(1000, Some(move || start.elapsed().as_secs() >= 3))?;
-    let mut report = Report {
-        lines: vec![],
-        tables: vec![],
-        more: false,
-        sheet: None,
-    };
-    let mut schema=db.prepare("SELECT name,substr(sql,1,4096) FROM main.sqlite_schema WHERE type='table' AND rootpage>0 ORDER BY name LIMIT 513")?;
-    let mut rows = schema.query([])?;
-    while let Some(row) = rows.next()? {
-        if report.tables.len() == 512 {
-            report.lines.push("Table list limited to 512".into());
-            break;
-        }
-        let name: String = row.get(0)?;
-        if name.len() > 1024 {
-            return Err("Table name exceeds 1024 bytes".into());
-        }
-        report.tables.push(name);
-        report.lines.push(row.get(1)?);
-    }
-    if let Action::Records(reader) = action {
-        return catalog::project(&db, &report.tables, *reader);
-    }
-    if report.tables.is_empty() {
-        report.lines.push("No ordinary tables".into());
-    }
-    if let Action::Rows(name, offset) = action {
-        if !report.tables.contains(name) {
-            return Err("Table no longer present".into());
-        }
-        let mut stmt = db.prepare(&format!(
-            "SELECT * FROM main.\"{}\" LIMIT 51 OFFSET ?1",
-            name.replace('"', "\"\"")
-        ))?;
-        let n = stmt.column_count();
-        report.tables.clear();
-        report.lines = vec![stmt.column_names().collect::<Vec<_>>().join(" | ")];
-        let mut rows = stmt.query([i64::try_from(*offset)?])?;
-        while let Some(row) = rows.next()? {
-            if report.lines.len() > 50 {
-                report.more = true;
-                break;
-            }
-            let mut cells = vec![];
-            for i in 0..n {
-                cells.push(match row.get_ref(i)? {
-                    ValueRef::Null => "NULL".into(),
-                    ValueRef::Integer(v) => v.to_string(),
-                    ValueRef::Real(v) => v.to_string(),
-                    ValueRef::Blob(v) => format!("[{} bytes]", v.len()),
-                    ValueRef::Text(v) => format!(
-                        "{:?}{}",
-                        String::from_utf8_lossy(&v[..v.len().min(256)]),
-                        if v.len() > 256 { "…" } else { "" }
-                    ),
-                });
-            }
-            report.lines.push(cells.join(" | "));
-        }
-    }
-    Ok(report)
-}
-fn private_workspace() -> std::io::Result<tempfile::TempDir> {
-    let mut builder = tempfile::Builder::new();
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        builder.permissions(std::fs::Permissions::from_mode(0o700));
-    }
-    builder.prefix("martyrdom-analysis-").tempdir()
-}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    #[cfg(unix)]
-    #[test]
-    fn analysis_workspace_is_private_and_removed() {
-        use std::os::unix::fs::PermissionsExt;
-        let workspace = private_workspace().unwrap();
-        let path = workspace.path().to_owned();
-        assert_eq!(
-            std::fs::metadata(&path).unwrap().permissions().mode() & 0o077,
-            0
-        );
-        drop(workspace);
-        assert!(!path.exists());
-    }
+    use rusqlite::Connection;
+
     #[test]
     fn native_file_reader_round_trip() {
         use crate::{Config, CreateCase, CreateDataSource, FileQuery};
@@ -575,7 +441,12 @@ mod tests {
         let folder = temp.path().join("input");
         std::fs::create_dir(&folder).unwrap();
         let path = folder.join("catalog.db");
-        Connection::open(&path).unwrap().execute_batch("CREATE TABLE Files(fileID,relativePath); INSERT INTO Files VALUES (42,'Documents/Example.txt');").unwrap();
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE Files(fileID,relativePath); INSERT INTO Files VALUES (42,'Documents/Example.txt');",
+            )
+            .unwrap();
         let original = std::fs::read(&path).unwrap();
         let source = core
             .create_source(
@@ -646,25 +517,31 @@ mod tests {
         assert!(run(&core, 1024, &request).is_err());
         assert_eq!(std::fs::read(path).unwrap(), original);
     }
+
     #[test]
     fn quoted_table_pages() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("test.db");
-        Connection::open(&path).unwrap().execute_batch("CREATE TABLE \"a\"\"b\"(n); WITH RECURSIVE t(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM t WHERE x<51) INSERT INTO \"a\"\"b\" SELECT x FROM t;").unwrap();
+        Connection::open(&path)
+            .unwrap()
+            .execute_batch(
+                "CREATE TABLE \"a\"\"b\"(n); WITH RECURSIVE t(x) AS (VALUES(1) UNION ALL SELECT x+1 FROM t WHERE x<51) INSERT INTO \"a\"\"b\" SELECT x FROM t;",
+            )
+            .unwrap();
         let bytes = std::fs::read(path).unwrap();
-        let schema = sqlite(&bytes, &Action::Schema).unwrap();
+        let schema = martyrdom_workbench::lab::run_sqlite_schema(&bytes).unwrap();
         assert_eq!(schema.tables, ["a\"b"]);
         assert!(
-            sqlite(&bytes, &Action::Rows("a\"b".into(), 0))
+            martyrdom_workbench::lab::run_sqlite_rows(&bytes, "a\"b", 0)
                 .unwrap()
                 .more
         );
         assert_eq!(
-            sqlite(&bytes, &Action::Rows("a\"b".into(), 50))
+            martyrdom_workbench::lab::run_sqlite_rows(&bytes, "a\"b", 50)
                 .unwrap()
                 .lines,
             ["n", "51"]
         );
-        assert!(sqlite(b"invalid", &Action::Schema).is_err());
+        assert!(martyrdom_workbench::lab::run_sqlite_schema(b"invalid").is_err());
     }
 }

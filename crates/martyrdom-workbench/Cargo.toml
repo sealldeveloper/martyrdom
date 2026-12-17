@@ -1,0 +1,41 @@
+[package]
+name = "martyrdom-workbench"
+version = "1.0.2"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Headless forensic workbench engines shared by Martyrdom Desktop and libmartyrdom C ABI"
+
+[dependencies]
+chrono = { version = "=0.4.46", default-features = false, features = ["std"] }
+image = { version = "=0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
+martyrdom-api = { path = "../../apps/api", default-features = false }
+martyrdom-core = { path = "../martyrdom-core" }
+martyrdom-macos-activity = { path = "../../techniques/macos-activity" }
+nom = "=7.1.3"
+plist = { version = "~1.10", default-features = false, features = ["enable_unstable_features_that_may_break_with_minor_version_bumps"] }
+quick-xml = "=0.41.0"
+roxmltree = "=0.21.2"
+rusqlite = { version = "=0.43.0", features = ["hooks", "limits"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "=0.10.9"
+tempfile = "3"
+zip = { version = "=9.0.5", default-features = false, features = ["deflate-flate2"] }
+
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+[profile.dev.package.libduckdb-sys]
+opt-level = 2
+debug = false
+
+[profile.dev.package.libsqlite3-sys]
+opt-level = 2
+debug = false
+
+[profile.release]
+lto = "thin"
+strip = true

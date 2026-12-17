@@ -1,6 +1,6 @@
 //! Project recognized columns from ordinary catalog tables. Table and column names
 //! in statements are constants, never input from the case or editable SQL.
-use super::{Report, records::Reader};
+use super::{LabReport, records::Reader};
 use rusqlite::Connection;
 
 type Projection = (&'static str, &'static str, &'static [&'static str]);
@@ -201,7 +201,7 @@ pub(super) fn project(
     db: &Connection,
     tables: &[String],
     reader: Reader,
-) -> Result<Report, Box<dyn std::error::Error>> {
+) -> Result<LabReport, Box<dyn std::error::Error>> {
     let profiles = match reader {
         Reader::Cloud => CLOUD,
         Reader::Backup => BACKUP,
@@ -254,7 +254,9 @@ pub(super) fn project(
             .join(",");
         let mut stmt = db.prepare(&format!("SELECT {selection} FROM main.[{table}] LIMIT 101"))?;
         let mut rows = stmt.query([])?;
-        lines.push(format!("{label} schema match · {table} · raw dates · first 512 characters per field · main database only"));
+        lines.push(format!(
+            "{label} schema match · {table} · raw dates · first 512 characters per field · main database only"
+        ));
         let mut count = 0;
         while let Some(row) = rows.next()? {
             if count == 100 {
@@ -277,12 +279,7 @@ pub(super) fn project(
             bytes += line.len();
             if bytes > 512 * 1024 {
                 lines.push("Display limit reached".into());
-                return Ok(Report {
-                    lines,
-                    tables: vec![],
-                    more: false,
-                    sheet: None,
-                });
+                return Ok(LabReport::from_lines(lines));
             }
             lines.push(line);
         }
@@ -290,12 +287,7 @@ pub(super) fn project(
     if lines.is_empty() {
         return Err("No recognized catalog tables".into());
     }
-    Ok(Report {
-        lines,
-        tables: vec![],
-        more: false,
-        sheet: None,
-    })
+    Ok(LabReport::from_lines(lines))
 }
 
 #[cfg(test)]

@@ -57,12 +57,18 @@ typedef enum MartyrdomSecretKind {
     MARTYRDOM_SECRET_TEXT = 3
 } MartyrdomSecretKind;
 
+typedef enum MartyrdomSafePreviewKind {
+    MARTYRDOM_PREVIEW_IMAGE_RGBA = 0,
+    MARTYRDOM_PREVIEW_HTML_SOURCE = 1
+} MartyrdomSafePreviewKind;
+
 /* Opaque handles owned by libmartyrdom. */
 typedef struct MartyrdomCore MartyrdomCore;
 typedef struct MartyrdomError MartyrdomError;
 typedef struct MartyrdomCancelToken MartyrdomCancelToken;
 typedef struct MartyrdomSecretBag MartyrdomSecretBag;
 typedef struct MartyrdomSubscription MartyrdomSubscription;
+typedef struct MartyrdomInvestigationSnapshot MartyrdomInvestigationSnapshot;
 
 /*
  * Heap buffer allocated by libmartyrdom.
@@ -103,6 +109,21 @@ typedef struct MartyrdomContentSlice {
 } MartyrdomContentSlice;
 
 /*
+ * Safe bounded preview returned by martyrdom_decode_safe_preview().
+ * For MARTYRDOM_PREVIEW_IMAGE_RGBA, data holds row-major RGBA8 pixels
+ * (width * height * 4 bytes).
+ * For MARTYRDOM_PREVIEW_HTML_SOURCE, data holds NUL-terminated UTF-8 literal
+ * source text (width == 0, height == 0).
+ * Free with martyrdom_safe_preview_free().
+ */
+typedef struct MartyrdomSafePreview {
+    MartyrdomSafePreviewKind kind;
+    uint32_t width;
+    uint32_t height;
+    MartyrdomBuffer data;
+} MartyrdomSafePreview;
+
+/*
  * Callback invoked on a background thread for each matching case event.
  * event_json is a NUL-terminated UTF-8 JSON object:
  *   {"caseId":"...","event":{...CaseEvent...}}
@@ -113,6 +134,16 @@ typedef struct MartyrdomContentSlice {
 typedef void (*MartyrdomEventCallback)(
     const uint8_t *event_json,
     size_t event_len,
+    void *user_data);
+
+/*
+ * Optional progress callback invoked synchronously during
+ * martyrdom_extract_file() with cumulative extracted counts.
+ */
+typedef void (*MartyrdomExtractProgressCallback)(
+    uint64_t bytes,
+    uint64_t files,
+    uint64_t folders,
     void *user_data);
 
 /* ============================================================================
@@ -695,6 +726,381 @@ MARTYRDOM_API MartyrdomStatus martyrdom_subscribe_events(
  * returning, guaranteeing no callback invocations occur after this returns.
  */
 MARTYRDOM_API void martyrdom_subscription_free(MartyrdomSubscription *subscription);
+
+/* ============================================================================
+ * Workbench: Extraction & Hex Search
+ * ============================================================================ */
+
+/*
+ * Extract an indexed disk-image file or directory into an existing destination
+ * directory. max_content_bytes == 0 uses the coordinator's max_content_bytes.
+ * cancel_or_null and progress_cb_or_null are optional.
+ */
+MARTYRDOM_API MartyrdomStatus martyrdom_extract_file(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *file_id,
+    const char *destination_path,
+    uint64_t max_content_bytes,
+    const MartyrdomCancelToken *cancel_or_null,
+    MartyrdomExtractProgressCallback progress_cb_or_null,
+    void *user_data,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+/*
+ * Bounded byte/text search over an indexed evidence file (up to 16 MiB).
+ * request_json: {"query":"...","mode":"hex"|"text","startOffset":0,"maxMatches":64}
+ * mode is optional; when omitted, hex:/text: prefixes or implicit detection apply.
+ */
+MARTYRDOM_API MartyrdomStatus martyrdom_hex_search_file(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *file_id,
+    const char *request_json,
+    const MartyrdomCancelToken *cancel_or_null,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+/* ============================================================================
+ * Workbench: Previews & Classifiers
+ * ============================================================================ */
+
+MARTYRDOM_API MartyrdomStatus martyrdom_classify_file(
+    const char *mime_type,
+    const char *file_name,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+/* max_bytes == 0 uses the coordinator's max_content_bytes. */
+MARTYRDOM_API MartyrdomStatus martyrdom_decode_safe_preview(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *file_id,
+    uint64_t max_bytes,
+    MartyrdomSafePreview *out_preview,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API void martyrdom_safe_preview_free(MartyrdomSafePreview preview);
+
+/* max_bytes == 0 uses the coordinator's max_content_bytes. */
+MARTYRDOM_API MartyrdomStatus martyrdom_structured_preview(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *file_id,
+    uint64_t max_bytes,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_parse_i30(
+    const uint8_t *bytes,
+    size_t len,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_parse_sqlite_preview(
+    const uint8_t *bytes,
+    size_t len,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_parse_finder_preview(
+    const char *file_name,
+    const uint8_t *bytes,
+    size_t len,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+/*
+ * target_json: {"start":null|offset,"keys":[["SSID","..."],...]}
+ * max_bytes == 0 uses the coordinator's max_content_bytes.
+ */
+MARTYRDOM_API MartyrdomStatus martyrdom_wifi_preview(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *file_id,
+    const char *target_json,
+    uint64_t max_bytes,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+/* ============================================================================
+ * Workbench: Lab Analyzers
+ * ============================================================================ */
+
+MARTYRDOM_API MartyrdomStatus martyrdom_lab_list_readers(
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+/*
+ * Run a bounded on-demand Lab analyzer action against an indexed file.
+ * action_json examples: {"kind":"schema"}, {"kind":"rows","table":"t","offset":0},
+ * {"kind":"ocr"}, {"kind":"barcode"}, {"kind":"pdf","page":1,"barcode":false},
+ * {"kind":"video"}, {"kind":"audio","modelPath":null}, {"kind":"records","reader":"..."}.
+ * out_sheet_rgb_or_null receives raw RGB24 bytes when a contact sheet is generated.
+ */
+MARTYRDOM_API MartyrdomStatus martyrdom_lab_run_action(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *file_id,
+    const char *action_json,
+    MartyrdomBuffer *out_report_json,
+    MartyrdomBuffer *out_sheet_rgb_or_null,
+    MartyrdomError **out_error);
+
+/* ============================================================================
+ * Workbench: Investigation Workspaces
+ * ============================================================================ */
+
+MARTYRDOM_API MartyrdomStatus martyrdom_file_biography(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *file_id,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_compare_snapshots(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *source_a_id,
+    const char *source_b_id,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+/* gap_minutes <= 0 uses the default (30 minutes). */
+MARTYRDOM_API MartyrdomStatus martyrdom_activity_sessions(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *source_id_or_null,
+    int64_t gap_minutes,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+/* mode must be "downloads" or "devices". */
+MARTYRDOM_API MartyrdomStatus martyrdom_evidence_links(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *source_id_or_null,
+    const char *mode,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+/* out_rgba_or_null receives optional thumbnail RGBA8 bytes when non-NULL. */
+MARTYRDOM_API MartyrdomStatus martyrdom_gallery_analyze_file(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *file_id,
+    bool ocr,
+    MartyrdomBuffer *out_json,
+    MartyrdomBuffer *out_rgba_or_null,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_gallery_cluster(
+    const char *items_json,
+    const char *filter_json_or_null,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_case_coverage(
+    const MartyrdomCore *core,
+    const char *case_id,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_geolocation_extract(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *query_json_or_null,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+/* ============================================================================
+ * Workbench: Investigation Snapshot, Views, Notebook & HTML Report
+ * ============================================================================ */
+
+MARTYRDOM_API MartyrdomStatus martyrdom_investigation_snapshot_load(
+    const MartyrdomCore *core,
+    const char *case_id,
+    MartyrdomInvestigationSnapshot **out_snapshot,
+    MartyrdomError **out_error);
+
+/* Returns {"caseId":"...","rowCount":N,"partial":bool}. */
+MARTYRDOM_API MartyrdomStatus martyrdom_investigation_snapshot_summary(
+    const MartyrdomInvestigationSnapshot *snapshot,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API void martyrdom_investigation_snapshot_free(
+    MartyrdomInvestigationSnapshot *snapshot);
+
+/* limit == 0 uses 500. */
+MARTYRDOM_API MartyrdomStatus martyrdom_investigation_query(
+    const MartyrdomInvestigationSnapshot *snapshot,
+    const char *query,
+    size_t limit,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_investigation_timeline(
+    const MartyrdomInvestigationSnapshot *snapshot,
+    const char *request_json_or_null,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_investigation_conversations(
+    const MartyrdomInvestigationSnapshot *snapshot,
+    const char *request_json_or_null,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+/* limit == 0 uses 100. */
+MARTYRDOM_API MartyrdomStatus martyrdom_investigation_graph_anchors(
+    const MartyrdomInvestigationSnapshot *snapshot,
+    const char *query_or_null,
+    size_t limit,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_investigation_graph_neighbors(
+    const MartyrdomInvestigationSnapshot *snapshot,
+    const char *request_json,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+/* metric must be "phash", "dhash", or "ahash". limit == 0 uses 200. */
+MARTYRDOM_API MartyrdomStatus martyrdom_investigation_similarity_references(
+    const MartyrdomInvestigationSnapshot *snapshot,
+    const char *metric,
+    const char *filter_or_null,
+    size_t limit,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_investigation_similarity_find(
+    const MartyrdomInvestigationSnapshot *snapshot,
+    const char *request_json,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_investigation_history(
+    const MartyrdomInvestigationSnapshot *snapshot,
+    const char *request_json_or_null,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_notebook_load(
+    const MartyrdomCore *core,
+    const char *case_id,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_notebook_upsert(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *entry_json,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_notebook_remove(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *source_id,
+    const char *kind,
+    const char *entry_id,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_report_render_html(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *options_json_or_null,
+    MartyrdomBuffer *out_html_utf8,
+    MartyrdomError **out_error);
+
+/* ============================================================================
+ * Workbench: Memory, Linux Snapshot & Firmware
+ * ============================================================================ */
+
+MARTYRDOM_API MartyrdomStatus martyrdom_linux_snapshot_build(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *source_id,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_memory_explorer_load(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *primary_source_id,
+    const char *other_source_id_or_null,
+    bool other_is_disk,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_memory_compare_sources(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *before_source_id,
+    const char *after_source_id,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_memory_timeline(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *source_id,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_memory_process_tree(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *source_id,
+    const char *filter_json_or_null,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_memory_related_evidence(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *memory_source_id,
+    const char *disk_source_id_or_null,
+    const char *filter_json_or_null,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_memory_snapshot_run(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *source_id,
+    const char *workspace_dir,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_firmware_scan(
+    const char *image_path,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_firmware_import(
+    const char *image_path,
+    const char *destination_dir,
+    const char *options_json_or_null,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_firmware_inspect_tree(
+    const char *root_dir,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_firmware_merge_overlay(
+    const char *lower_dir,
+    const char *upper_dir,
+    const char *output_dir,
+    bool compare,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
 
 #ifdef __cplusplus
 }
