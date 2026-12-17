@@ -36,6 +36,8 @@ mod memory_explorer;
 mod memory_process;
 mod memory_related;
 mod memory_snapshot;
+#[cfg(target_os = "linux")]
+mod firmware;
 mod memory_view;
 mod menu_history;
 mod navigation;
@@ -2895,6 +2897,8 @@ struct Desktop {
     source_path: String,
     source_name: String,
     source_kind: String,
+    #[cfg(target_os = "linux")]
+    firmware: firmware::Dialog,
     source_bitlocker_password: String,
     source_bitlocker_probe: Option<BitlockerProbeResponse>,
     source_bitlocker_probe_path: String,
@@ -3162,6 +3166,8 @@ impl Desktop {
             source_path: String::new(),
             source_name: String::new(),
             source_kind: "directory".into(),
+            #[cfg(target_os = "linux")]
+            firmware: Default::default(),
             source_bitlocker_password: String::new(),
             source_bitlocker_probe: None,
             source_bitlocker_probe_path: String::new(),
@@ -10481,6 +10487,8 @@ impl Desktop {
     }
 
     fn source_dialog(&mut self, ctx: &egui::Context) {
+        #[cfg(target_os = "linux")]
+        if !self.new_source || self.source_kind != "firmware" { self.firmware = Default::default(); }
         if !self.new_source {
             return;
         }
@@ -10518,6 +10526,10 @@ impl Desktop {
                     if ui.radio_value(&mut self.source_kind, "memory-dump".to_owned(), "Memory dump").changed() {
                         self.clear_source_bitlocker();
                     }
+                    #[cfg(target_os = "linux")]
+                    if ui.radio_value(&mut self.source_kind, "firmware".to_owned(), "Firmware dump").changed() {
+                        self.clear_source_bitlocker();
+                    }
                     if self.source_kind == "disk-image" { ui.weak("VMDK and AD1 · drag and drop supported"); }
                 });
                 let path_label = ui.strong("Absolute local path");
@@ -10530,6 +10542,8 @@ impl Desktop {
                     if ui.add_sized([80., 26.], egui::Button::new("Browse…")).on_hover_text("Open the operating system's native file or folder picker").clicked() {
                         let picked = if self.source_kind == "directory" {
                             rfd::FileDialog::new().pick_folder()
+                        } else if self.source_kind == "firmware" {
+                            rfd::FileDialog::new().add_filter("Firmware", &["bin", "img", "rom", "hsqs", "squashfs", "trx"]).add_filter("All files", &["*"]).pick_file()
                         } else if self.source_kind == "memory-dump" {
                             rfd::FileDialog::new().add_filter("Memory dumps", &["raw","vmem","vmsn","vmss","sav","mem","dmp","mdmp","dump","lime","core","bin","img","aff4","e01","E01"])
                                 .add_filter("All files", &["*"]).pick_file()
@@ -10651,6 +10665,18 @@ impl Desktop {
                 } else if self.source_kind == "memory-dump" {
                     self.memory_options.ui(ui);
                 }
+                #[cfg(target_os = "linux")]
+                if self.source_kind == "firmware" {
+                    if let Some((root, name)) = self.firmware.ui(ui, self.source_path.trim()) {
+                        self.source_kind = "directory".into();
+                        self.source_path = root;
+                        self.source_name = name;
+                        self.custom_techniques = true;
+                        self.selected_techniques = vec!["org.martyrdom.linux.openwrt".into(), "org.martyrdom.linux.system".into()];
+                        ctx.request_repaint();
+                    }
+                    return;
+                }
                 let name_label = ui.strong("Display name (optional)");
                 let field = ui.add(egui::TextEdit::singleline(&mut self.source_name)
                     .id_salt("source-display-name").desired_width(f32::INFINITY))
@@ -10693,7 +10719,7 @@ impl Desktop {
                                     })
                             })
                     );
-                    let ready = editable && self.online && self.sources_verified && !self.source_path.trim().is_empty()
+                    let ready = self.source_kind != "firmware" && editable && self.online && self.sources_verified && !self.source_path.trim().is_empty()
                         && (memory_config.is_none() || self.memory_options.valid()) && bitlocker_ready;
                     if ui.add_enabled(ready, egui::Button::new("Add source").fill(theme::PRIMARY)).clicked() {
                         let bitlocker_unlock = bitlocker_requested.then(|| BitlockerSourceUnlock {

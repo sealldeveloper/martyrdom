@@ -1,4 +1,4 @@
-# OpenWrt configuration and opkg forensics
+# OpenWrt firmware, configuration and opkg forensics
 
 `org.martyrdom.linux.openwrt` is an opt-in file-mode JSONL worker. It uses the
 independent `crates/martyrdom-uci` grammar, not OpenWrt/libuci code. First-party
@@ -7,7 +7,9 @@ It executes no commands and makes no network requests or companion-file reads.
 
 ## Inputs and observations
 
-Manifest selectors accept `etc/config/{network,wireless,firewall,dhcp,dropbear,
+`etc/openwrt_release` (64 KiB) produces `os.firmware_release` when both the distribution ID and release are present. Revision, target and architecture are optional. Only literal identifiers are accepted; the worker never sources the file. These fields describe the selected layer, not necessarily the running system. The record includes the file hash and byte span.
+
+Other selectors accept `etc/config/{network,wireless,firewall,dhcp,dropbear,
 system,uhttpd,rpcd,fstab}` (1 MiB each), and `usr/lib/opkg/status` or
 `var/lib/opkg/status` (16 MiB). Inputs require canonical `source_path` metadata;
 the worker verifies the supported path suffix, not only the staged filename.

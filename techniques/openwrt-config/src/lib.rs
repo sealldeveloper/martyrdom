@@ -316,6 +316,41 @@ pub fn parse_opkg(text: &str, source: &str, cancelled: &AtomicBool) -> Result<Ve
     Ok(out)
 }
 
+// Parse literal identification fields only. Never evaluate shell syntax or
+// copy unrelated settings from an evidence file into artifact attributes.
+fn release(text: &str, source: &str) -> Result<Vec<Value>> {
+    if text.len() > 65536 || text.contains('\0') {
+        return Err("invalid OpenWrt release file");
+    }
+    let mut fields = serde_json::Map::new();
+    for line in text.lines() {
+        let Some((key, raw)) = line.trim().split_once('=') else { continue };
+        let field = match key {
+            "DISTRIB_ID" => "distribution",
+            "DISTRIB_RELEASE" => "version",
+            "DISTRIB_REVISION" => "revision",
+            "DISTRIB_TARGET" => "target",
+            "DISTRIB_ARCH" => "architecture",
+            _ => continue,
+        };
+        let value = raw.strip_prefix('\'').and_then(|v| v.strip_suffix('\''))
+            .or_else(|| raw.strip_prefix('"').and_then(|v| v.strip_suffix('"')))
+            .unwrap_or(raw);
+        if value.is_empty() || value.len() > 128
+            || !value.bytes().all(|c| c.is_ascii_alphanumeric() || b"._+-/".contains(&c))
+            || fields.insert(field.to_owned(), json!(value)).is_some()
+        {
+            return Err("invalid or duplicate OpenWrt release field");
+        }
+    }
+    if !fields.contains_key("version") || !fields.contains_key("distribution") {
+        return Ok(Vec::new());
+    }
+    let span = martyrdom_uci::Span { offset: 0, length: text.len(), start_line: 1, end_line: text.lines().count() };
+    let digest = format!("{:x}", Sha256::digest(text.as_bytes()));
+    Ok(vec![artifact("os.firmware_release", source, Value::Object(fields), span, &digest, "openwrt_release")])
+}
+
 pub fn audit_file_limited(
     path: &Path,
     source: &str,
@@ -377,7 +412,9 @@ pub fn audit_file_limited(
         .rsplit('/')
         .next()
         .ok_or("missing source basename")?;
-    let artifacts = if normalized.ends_with("/usr/lib/opkg/status")
+    let artifacts = if normalized.ends_with("/etc/openwrt_release") {
+        release(text, source)?
+    } else if normalized.ends_with("/usr/lib/opkg/status")
         || normalized.ends_with("/var/lib/opkg/status")
     {
         parse_opkg(text, source, cancelled)?

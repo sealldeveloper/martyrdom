@@ -154,6 +154,27 @@ fn malformed_inputs_duplicates_and_bounds_fail_closed() {
     );
 }
 #[test]
+fn firmware_identity_is_literal_and_path_scoped() {
+    let temp = tempfile::tempdir().unwrap();
+    let path = temp.path().join("staged");
+    let parse = |source| audit_file_limited(&path, source, None, &AtomicBool::new(false), MAX_BYTES, &[]);
+    let text = include_str!("../fixtures/openwrt_release");
+    std::fs::write(&path, text).unwrap();
+    let rows = parse("etc/openwrt_release").unwrap();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(rows[0]["type"], "os.firmware_release");
+    assert_eq!(rows[0]["attributes"]["version"], "23.05.0");
+    assert_eq!(rows[0]["attributes"]["architecture"], "mips_24kc");
+    assert_eq!(rows[0]["provenance"]["byteLength"], text.len());
+    assert!(!rows[0].to_string().contains("not-for-output"));
+    assert!(parse("tmp/openwrt_release").is_err());
+    for extra in ["DISTRIB_RELEASE=duplicate", "DISTRIB_ID=$(invalid)", "\0"] {
+        std::fs::write(&path, format!("{text}{extra}")).unwrap();
+        assert!(parse("etc/openwrt_release").is_err());
+    }
+}
+
+#[test]
 fn bounded_regular_file_boundary_rejects_symlinks() {
     let temp = tempfile::tempdir().unwrap();
     let path = temp.path().join("network");

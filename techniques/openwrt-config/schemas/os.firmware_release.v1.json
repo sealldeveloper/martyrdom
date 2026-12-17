@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "type": "object", "additionalProperties": false,
+  "required": ["type", "category", "sensitivity", "attributes", "provenance"],
+  "$defs": {"field": {"type": "string", "pattern": "^[a-zA-Z0-9._+/\\-]{1,128}$"}},
+  "properties": {
+    "type": {"const": "os.firmware_release"},
+    "category": {"const": "data"}, "sensitivity": {"const": "private"},
+    "attributes": {
+      "type": "object", "additionalProperties": false,
+      "required": ["distribution", "version"],
+      "properties": {
+        "distribution": {"$ref": "#/$defs/field"}, "version": {"$ref": "#/$defs/field"},
+        "revision": {"$ref": "#/$defs/field"}, "target": {"$ref": "#/$defs/field"},
+        "architecture": {"$ref": "#/$defs/field"}
+      }
+    },
+    "provenance": {
+      "type": "object", "required": ["source", "sourceSha256", "format", "byteOffset", "byteLength"],
+      "properties": {
+        "source": {"type": "string"}, "sourceSha256": {"type": "string", "pattern": "^[a-f0-9]{64}$"},
+        "format": {"const": "openwrt_release"}, "byteOffset": {"const": 0},
+        "byteLength": {"type": "integer", "minimum": 1, "maximum": 65536}
+      }
+    }
+  }
+}

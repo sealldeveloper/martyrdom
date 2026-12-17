@@ -45,6 +45,20 @@ Select a file and open **Preview** for expandable binary or XML property lists, 
 
 Expand a category to select an exact type. Hover a label to see its stored type ID. Counts use the current case or source, not just the visible page. **Artifact catalog** retains the combined list. In both **Add source** and **Run analysis**, explicit technique selection is grouped by category. Expand a group to select or clear its compatible techniques, then review individual choices before submitting.
 
+## Firmware dumps (Linux)
+
+Choose **Add data source → Firmware dump**, select a local dump and press **Scan firmware**. The desktop scans a temporary copy using Binwalk 2 signature mode, not automatic extraction. Review the SHA-256 and choose a little-endian SquashFS 4.0 candidate by byte offset. Other reported signatures such as JFFS2 are informational only. A base image is not the device's merged runtime state: writable overlays can contain different settings.
+
+Choose an existing, private output folder outside the workspace. **Extract and review directory** writes a new `martyrdom-firmware-*` folder containing `rootfs/` and a sibling `firmware.json` with the original path, snapshot hash, offsets and file counts. Keep this folder: the case references the extracted directory, not the dump. Cancelling after extraction does not delete it. Review the selected OpenWrt and Linux techniques before pressing **Add source**. OpenWrt reads `/etc/openwrt_release`, UCI configuration and opkg status; firmware identity reflects the file's claims, not authenticated hardware identity.
+
+Requires `/usr/bin/{binwalk,unsquashfs,bwrap,timeout,prlimit}` and working unprivileged Bubblewrap namespaces. Only regular files and directories are materialized. Regular-file modification times are copied; ownership, modes, extended attributes, links, special files and directory timestamps are not reproduced. The importer does not mount filesystems or run programs from the dump. Limits: 512 MiB each for input and decoder output, 8 MiB UTF-8 listing, 50,000 records, 64 path components, 64 candidates and 120 seconds per tool. Unsupported paths, damaged filesystems and exceeded bounds may prevent import.
+
+### Repeating the firmware checks
+
+From `apps/desktop`, run `cargo test --locked firmware::tests`. With `mksquashfs` and `mkfs.jffs2` installed, run `cargo test --locked firmware::tests::openwrt_flash_layout -- --ignored` to generate a disposable XZ-compressed OpenWrt base and a separate JFFS2 overlay. This checks layer separation, skipped symlinks, snapshot identity and a scan with no supported filesystem.
+
+For the optional [HatLab IoT CTF 2021](https://github.com/DasSecurity-HatLab/IoT-CTF-2021/tree/bd6510748f6384e14de4da270e324e9dcb123857/CHALLENGE) test, place `tinyhttpd.hsqs`, `diagnosis.hsqs` and `XHLink.hsqs` from the corresponding `CTF-IOT-PWN-*/attachment` directories in a disposable folder. Run `MARTYRDOM_HATLAB_DIR=/absolute/folder cargo test --locked firmware::tests::hatlab_images -- --ignored`. The test checks pinned hashes, standalone filesystems and a concatenated dump with a 123-byte prefix. No challenge files are bundled or executed.
+
 ## BitLocker source admission
 
 For a local **Disk image**, **Add source** can probe the read-only TSK bridge before admission. Linux release packages bundle the native-feature worker, private bridge, pinned TSK/libbde libraries, and their source/license inventory; the worker launcher supplies only the package-private bridge and library paths. Windows and macOS packages currently do not advertise this backend and fail closed unless an independently reviewed compatible worker and bridge are configured. If the bridge reports recovery-password support, select one current root volume and enter its 48-digit numerical recovery password. The desktop masks the password, removes it from egui undo history, and consumes it into a non-serializable request value when **Add source** is pressed. Changing the path or source kind, clearing the unlock, cancelling, or closing the dialog zeroizes the desktop copy and invalidates the probe result.
