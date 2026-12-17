@@ -46,6 +46,7 @@ fn skype_directory_analysis_uses_real_worker_and_excludes_sidecar() {
         examiner: String::new(), description: String::new(),
     }).unwrap();
     let source = core.create_source(&case.id, CreateDataSource {
+        bitlocker_unlock: None,
         name: None, path: root.to_string_lossy().into_owned(), kind: "directory".into(),
         technique_ids: Some(vec![]),
     }).unwrap();

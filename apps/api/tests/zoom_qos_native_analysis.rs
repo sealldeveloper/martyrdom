@@ -45,6 +45,7 @@ fn zoom_qos_ingests_only_direct_tpstat_log_without_private_fields_or_utc() {
         examiner: String::new(), description: String::new(),
     }).unwrap();
     let source = core.create_source(&case.id, CreateDataSource {
+        bitlocker_unlock: None,
         name: None, path: root.to_string_lossy().into_owned(), kind: "directory".into(),
         technique_ids: Some(vec![]),
     }).unwrap();

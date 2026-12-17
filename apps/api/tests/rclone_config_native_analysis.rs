@@ -48,6 +48,7 @@ fn rclone_config_ingests_only_direct_user_file_and_omits_secrets() {
         examiner: String::new(), description: String::new(),
     }).unwrap();
     let source = core.create_source(&case.id, CreateDataSource {
+        bitlocker_unlock: None,
         name: None, path: root.to_string_lossy().into_owned(), kind: "directory".into(),
         technique_ids: Some(vec![]),
     }).unwrap();

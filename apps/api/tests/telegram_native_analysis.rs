@@ -61,6 +61,7 @@ done
         examiner: String::new(), description: String::new(),
     }).unwrap();
     let source = core.create_source(&case.id, CreateDataSource {
+        bitlocker_unlock: None,
         name: None, path: evidence.to_string_lossy().into_owned(),
         kind: "directory".into(), technique_ids: Some(vec![]),
     }).unwrap();
