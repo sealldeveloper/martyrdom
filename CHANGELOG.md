@@ -1,46 +1,41 @@
-# Martyrdom Desktop 1.0.1
+# Martyrdom Desktop 1.0.2
 
-Changes since the public [1.0.0 release](https://github.com/sealldeveloper/martyrdom/releases/tag/v1.0.0).
+Changes since the public [1.0.1 release](https://github.com/sealldeveloper/martyrdom/releases/tag/v1.0.1).
 
-## Start analysis
+## Performance improvements
 
-Select **Analyse** on a data source to open Quick Start. Run the source defaults, fill gaps in coverage, run all compatible techniques, or open **Custom selection** for the full Workbench.
+Three rounds of zero-regression performance work across the desktop UI, embedded coordinator, shared crates, forensic workers, and native build pipeline:
 
-- Search by name or ID, filter by category or selection, and select or clear visible results. Switching from a preset keeps its selection.
-- Inspect the selected module's description, version, status and settings together. On narrow windows the editor moves below the list.
-- Amber markers and a count identify missing or invalid settings. **Start analysis** lists the affected modules and opens the first editor. Configure each module or go back to change the selection. No job starts until validation passes and you confirm.
-- Optional inputs remain optional. For example, AES key and IV fields can both be left blank. Sensitive inputs are masked; each module explains how supplied values affect a run.
+- **Desktop UI:** Cached shaped text galleys, UTF-8 content buffers, decoded artifact records, strings previews, autorun layouts, flat tree rows, and snapshot-versioned projections across memory, registry, geolocation, gallery, favicon, sessions, biography, coverage, progress, and web tree views. Virtualized Quick Search, tree/Wi-Fi documents, and OS Accounts credentials; pre-indexed HTML anchors with block-height culling; switched the MCP bridge to event-driven wake; and removed per-frame allocations across pickers, dialogs, and preview workers.
+- **Backend storage, ingest and core crates:** Pooled SQLite control and TSK catalog connections with WAL-once initialization and prepared statement caching; dropped unused mixed-case DuckDB ART indexes; batched outbox receipt lookups; vectorized artifact run reconciliation and single-UPDATE promotion; added a bounded two-tier favicon cache with deletion eviction; shared image content readers and control stores; and optimized ingest batching, 64 KiB worker IPC buffering, catalog matching, streaming SHA-256/BLAKE3 hashing, AD1 decompression, strings scanning, registry LRU caching, Tantivy index writer reuse, and correlation queries.
+- **Forensic techniques and recovery workers:** Optimized hot paths across more than 80 standalone techniques and recovery crates with buffered/streaming I/O, precompiled matchers, prepared SQLite statements, zero-copy parsing, and reduced allocations while keeping forensic outputs byte-identical.
+- **Build, CI and dependencies:** Trimmed unused Cargo features and tuned dev/release profiles (8x smaller debug desktop binary, 18x smaller debug `libduckdb-sys`, stripped worker binaries), consolidated 29 `apps/api` integration test binaries into two suites (13.8x smaller test artifacts, 2.7x faster build and link), parallelized CI worker/vendor/packaging stages with `tsk-vendor` caching and `lld`, fixed quadratic source hashing in worker builds, and unified `rusqlite` (`0.43.0` across all 42 non-SQLCipher packages) and `chrono` (`0.4.46` across all 79 lockfiles).
 
-## Evidence views and desktop updates
+## Native investigation views and firmware analysis
 
-- Added activity sessions, browser download evidence links and cross-device correlations.
-- Improved progress reporting, live ingestion responsiveness, navigation and large result views. Updated gallery, geolocation, document viewing and artifact display.
-- Added native update prompts and confirmation before downloading. The updater checks package size and SHA-256 against the official release and preserves AppImage and Windows installer checks.
+- Added eight native case investigation views, local bookmarks, and HTML reporting (timeline, graph, query, conversations, similarity, history, notebook, and report export).
+- Added embedded firmware filesystem layer import and comparison, including Linux SquashFS snapshot extraction, firmware inventory, and OpenWrt runtime and router observations.
 
-## 26 new techniques
+## 16 new techniques
 
-The catalogue grew from 93 to **119 manifests**, including one metadata-only example. The packaged desktop includes 118 worker programs. Availability depends on source type, platform, installed components and optional dependencies.
+The catalogue grew from 119 to **135 manifests**, including one metadata-only example. The packaged desktop includes **134 worker programs**. Availability depends on source type, platform, installed components, and optional dependencies.
 
 | Area | Additions |
 | --- | --- |
-| Communication | AI chat history, WhatsApp artifacts, Zoom native database |
-| Cloud services | Cloud client configuration and indexed metadata, Google Drive, OneDrive, Dropbox |
-| Developer environments | Docker, Git history, VS Code history, Windows Subsystem for Linux |
-| Connectivity | Bluetooth history, remote access artifacts, torrent artifacts |
-| Documents and media | Office AutoRecovery, PDF revision recovery, perceptual hashing, audio transcription |
-| Storage | LevelDB recovery, SQLite recovery, NTFS LogFile |
-| Windows activity | Notifications, Phone Link, print history, shadow copies, Sticky Notes |
+| Communication and AI agents | Classic Skype (`main.db`), Classic Teams desktop settings, Telegram Desktop main-log lifecycle markers, mIRC historic user-log sessions, Cline VS Code task-history message structure, OpenCode structured log severity (experimental, opt-in) |
+| Cloud services and file transfer | Dropbox desktop sync profile, OneDrive local ODL log timestamps, Legacy Google Drive sync log timestamps, MEGAsync log structure, Syncthing folder configuration, FileZilla Client saved and recent server settings, rclone saved backend declarations (experimental, opt-in) |
+| Password managers | KeePass 2 recent database references, KeePassXC recent vault state |
+| Conferencing telemetry | Zoom autosaved QoS observations (experimental, opt-in) |
 
-## Existing techniques and platform support
+## Existing techniques, KAPE boundaries and privacy
 
-- Expanded browser recognition to Arc, Opera GX, Yandex Browser, Firefox-family profiles, SeaMonkey and Pale Moon. Improved browser extension packages, state and local storage handling.
-- Refined macOS FSEvents disk-log parsing and VMware snapshot metadata inventory. Updated Windows Wi-Fi evidence handling and protected-data configuration.
-- Retained Windows file identity checks, macOS filesystem portability fixes and dependency security updates for ZIP, RSA and Tantivy.
-- Updated the project's licensing to GPL-3.0-only. Imported components retain their notices and licenses. Previously published versions retain their original terms.
+- Added pinned KAPE target acquisition gates across cloud, chat, transfer, and password-store workers to enforce direct collection boundaries and prevent unintended sidecar staging.
+- Hardened linked artifact labels in the desktop UI so private profile paths are hidden across KAPE-gated and sensitive artifact categories.
+- Expanded Signal and Slack profile extraction and updated native worker fixtures for the current directory source API.
 
 ## Distribution
 
-- Updated native builds for Linux, Windows and macOS on x86-64 and ARM64, including Windows installer and icon checks, Linux packaging, worker validation, build diagnostics and Cargo cache compatibility.
+- Updated native builds for Linux, Windows, and macOS on x86-64 and ARM64, with parallelized vendor/packaging stages, stripped native worker binaries, and unified dependency caches.
 - Check downloaded files against the release's `SHA256SUMS`. Windows packages are unsigned. macOS builds use ad-hoc signing, not a Developer ID signature.
 
-[Full public source comparison](https://github.com/sealldeveloper/martyrdom/compare/v1.0.0...v1.0.1)
+[Full public source comparison](https://github.com/sealldeveloper/martyrdom/compare/v1.0.1...v1.0.2)

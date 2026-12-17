@@ -18,9 +18,9 @@ The supported application is the native Rust desktop in [`apps/desktop`](apps/de
 
 > Use Martyrdom only with evidence and systems you are authorized to examine. Source evidence is treated as read-only; recovered credentials and decrypted derivatives are sensitive case material.
 
-## Release 1.0.1
+## Release 1.0.2
 
-See the [changelog](CHANGELOG.md) for the new analysis workflow, 26 added techniques, desktop updates and packaging changes.
+See the [changelog](CHANGELOG.md) for the native investigation and firmware views, 16 added techniques, KAPE acquisition boundaries, and stack-wide performance improvements across the desktop UI, backend storage, workers, and release builds.
 
 Release builds are produced for Linux, Windows, and macOS on x86-64 and ARM64. Linux release assets include portable archives, AppImage, Flatpak, DEB, and RPM packages. Platform packaging is automated by [Build native artifacts](.github/workflows/build-artifacts.yml).
 
