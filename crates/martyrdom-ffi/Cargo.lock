@@ -1449,7 +1449,9 @@ dependencies = [
 name = "martyrdom-workbench"
 version = "1.0.2"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
+ "getrandom 0.4.4",
  "image",
  "martyrdom-api",
  "martyrdom-core",
@@ -1464,6 +1466,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "zeroize",
  "zip",
 ]
 

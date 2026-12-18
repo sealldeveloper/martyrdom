@@ -52,7 +52,8 @@ class VersionBenchmarkTests(unittest.TestCase):
         data = (Path(__file__).resolve().parents[1] / 'build.rs').read_bytes()
         (self.original / 'build.rs').write_bytes(data)
         def probe(command, **kwargs):
-            return json.dumps({'result': {'serverInfo': {'version': command[0].read_text()}}})
+            self.assertEqual(command[1:], ['--version'])
+            return f'martyrdom {command[0].read_text()}\n'
         output = io.StringIO()
         with patch.object(bench.subprocess, 'run', side_effect=self.build), \
                 patch.object(bench.subprocess, 'check_output', side_effect=probe), \
@@ -83,14 +84,14 @@ class VersionBenchmarkTests(unittest.TestCase):
                 out.mkdir(parents=True)
                 exe.rename(out / exe.name)
         with patch.dict(bench.os.environ, BUILD_VERSION='9.9.9'), patch.object(bench.subprocess, 'run', side_effect=build), \
-                patch.object(bench.subprocess, 'check_output', side_effect=lambda cmd, **kw: json.dumps(
-                    {'result': {'serverInfo': {'version': cmd[0].read_text()}}})), contextlib.redirect_stdout(io.StringIO()) as output:
+                patch.object(bench.subprocess, 'check_output', side_effect=lambda cmd, **kw: f'martyrdom {cmd[0].read_text()}\n'), \
+                contextlib.redirect_stdout(io.StringIO()) as output:
             bench.benchmark(self.root, self.scratch, 1, cached=True)
         self.assertEqual(set(json.loads(output.getvalue().splitlines()[-1])['median_seconds']),
                          {'build-desktop-fast', 'build-desktop-version'})
 
     def test_wrong_binary_rejected_before_timing_is_reported(self):
-        stale = json.dumps({'result': {'serverInfo': {'version': '1.0.100'}}})
+        stale = 'martyrdom 1.0.100\n'
         with patch.object(bench.subprocess, 'run', side_effect=self.build), \
                 patch.object(bench.subprocess, 'check_output', return_value=stale), \
                 self.assertRaisesRegex(RuntimeError, 'Wrong version'):

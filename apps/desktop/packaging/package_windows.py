@@ -108,14 +108,12 @@ def smoke_test(installer, bundle):
                         if hashlib.file_digest(left, 'sha256').digest() != hashlib.file_digest(right, 'sha256').digest():
                             raise RuntimeError(f'Installed file differs: {source.relative_to(bundle)}')
             verified_at = finish_phase('Verify payload', installed_at)
-            request = {'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {
-                'protocolVersion': '2025-03-26', 'clientInfo': {'name': 'installer-check', 'version': '1'}, 'capabilities': {}}}
             env = {**os.environ, 'HOME': str(home), 'USERPROFILE': str(home),
                    'APPDATA': str(home / 'appdata'), 'LOCALAPPDATA': str(home / 'localappdata')}
-            reply = subprocess.check_output([str(installed / 'martyrdom-desktop.exe'), '--mcp'],
-                                            input=json.dumps(request) + '\n', text=True, encoding='utf-8',
+            reply = subprocess.check_output([str(installed / 'martyrdom-desktop.exe'), '--version'],
+                                            text=True, encoding='utf-8',
                                             timeout=40, env=env, cwd=home)
-            if json.loads(reply)['result']['serverInfo']['name'] != 'martyrdom':
+            if not reply.strip().startswith('martyrdom '):
                 raise RuntimeError('Installed GUI initialization failed')
             if not uninstaller.is_file():
                 raise RuntimeError('Installer omitted its uninstaller')

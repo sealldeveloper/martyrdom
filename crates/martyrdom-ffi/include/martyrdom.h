@@ -29,7 +29,8 @@ extern "C" {
 #define MARTYRDOM_CAP_EVENTS      (UINT64_C(1) << 2)
 #define MARTYRDOM_CAP_REGISTRY    (UINT64_C(1) << 3)
 #define MARTYRDOM_CAP_ACCOUNTS    (UINT64_C(1) << 4)
-#define MARTYRDOM_CAP_WORKBENCH   (UINT64_C(1) << 5)
+#define MARTYRDOM_CAP_WORKBENCH    (UINT64_C(1) << 5)
+#define MARTYRDOM_CAP_LIVE_SESSION (UINT64_C(1) << 6)
 
 typedef enum MartyrdomStatus {
     MARTYRDOM_STATUS_OK = 0,
@@ -47,7 +48,8 @@ typedef enum MartyrdomStatus {
     MARTYRDOM_STATUS_JSON = 12,
     MARTYRDOM_STATUS_TASK = 13,
     MARTYRDOM_STATUS_INTERNAL = 14,
-    MARTYRDOM_STATUS_PANIC = 15
+    MARTYRDOM_STATUS_PANIC = 15,
+    MARTYRDOM_STATUS_FORBIDDEN = 16
 } MartyrdomStatus;
 
 typedef enum MartyrdomSecretKind {
@@ -70,6 +72,7 @@ typedef struct MartyrdomSecretBag MartyrdomSecretBag;
 typedef struct MartyrdomSubscription MartyrdomSubscription;
 typedef struct MartyrdomEventStream MartyrdomEventStream;
 typedef struct MartyrdomInvestigationSnapshot MartyrdomInvestigationSnapshot;
+typedef struct MartyrdomSession MartyrdomSession;
 
 /*
  * Heap buffer allocated by libmartyrdom.
@@ -1265,6 +1268,126 @@ MARTYRDOM_API MartyrdomStatus martyrdom_firmware_merge_overlay(
     const char *output_dir,
     bool compare,
     MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+/* ============================================================================
+ * Live Session IPC & UI Control
+ * ============================================================================ */
+
+/*
+ * Connect to a live Martyrdom Desktop session over authenticated loopback IPC.
+ * token must be the 64-character hexadecimal session token from the desktop.
+ * Free the returned handle with martyrdom_session_free().
+ */
+MARTYRDOM_API MartyrdomStatus martyrdom_session_connect(
+    uint16_t port,
+    const char *token,
+    MartyrdomSession **out_session,
+    MartyrdomError **out_error);
+
+/*
+ * Connect to a live Martyrdom Desktop session using MARTYRDOM_SESSION_PORT and
+ * MARTYRDOM_SESSION_TOKEN from the process environment.
+ */
+MARTYRDOM_API MartyrdomStatus martyrdom_session_connect_env(
+    MartyrdomSession **out_session,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API void martyrdom_session_free(MartyrdomSession *session);
+
+/*
+ * Invoke any non-secret live session operation (session.*, ui.*, core.*,
+ * workbench.*). params_json_or_null may be NULL or empty (defaults to "{}").
+ * secrets_json_or_null may be NULL or empty (when provided, parsed from a
+ * zeroizing temporary copy). Rejects secret responses with
+ * MARTYRDOM_STATUS_FORBIDDEN without writing to out_json_or_null.
+ * out_json_or_null may be NULL when the caller does not need response JSON.
+ */
+MARTYRDOM_API MartyrdomStatus martyrdom_session_call(
+    const MartyrdomSession *session,
+    const char *op,
+    const char *params_json_or_null,
+    const char *secrets_json_or_null,
+    MartyrdomBuffer *out_json_or_null,
+    MartyrdomError **out_error);
+
+/*
+ * Invoke a live session operation that returns a binary payload alongside
+ * optional metadata JSON (e.g. "core.read_file_range"). Rejects secret
+ * responses with MARTYRDOM_STATUS_FORBIDDEN.
+ * Free out_bytes and optional out_meta_json_or_null with martyrdom_buffer_free().
+ */
+MARTYRDOM_API MartyrdomStatus martyrdom_session_call_binary(
+    const MartyrdomSession *session,
+    const char *op,
+    const char *params_json_or_null,
+    const char *secrets_json_or_null,
+    MartyrdomBuffer *out_meta_json_or_null,
+    MartyrdomBuffer *out_bytes,
+    MartyrdomError **out_error);
+
+/*
+ * Invoke a live session operation that may return sensitive plaintext
+ * (e.g. "core.reveal_artifact_secret", "core.get_account_credential").
+ * The JSON payload is written into a zeroizing MartyrdomSecretBuffer that MUST
+ * be released with martyrdom_secret_buffer_free().
+ */
+MARTYRDOM_API MartyrdomStatus martyrdom_session_call_secret(
+    const MartyrdomSession *session,
+    const char *op,
+    const char *params_json_or_null,
+    const char *secrets_json_or_null,
+    MartyrdomSecretBuffer *out_secret_json,
+    MartyrdomError **out_error);
+
+/* Typed live UI convenience wrappers (out_json_or_null may be NULL). */
+
+MARTYRDOM_API MartyrdomStatus martyrdom_ui_get_state(
+    const MartyrdomSession *session,
+    MartyrdomBuffer *out_json_or_null,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_ui_navigate(
+    const MartyrdomSession *session,
+    const char *view,
+    MartyrdomBuffer *out_json_or_null,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_ui_select_case(
+    const MartyrdomSession *session,
+    const char *case_id,
+    MartyrdomBuffer *out_json_or_null,
+    MartyrdomError **out_error);
+
+/* Pass source_id_or_null == NULL to clear the active source filter. */
+MARTYRDOM_API MartyrdomStatus martyrdom_ui_select_source(
+    const MartyrdomSession *session,
+    const char *source_id_or_null,
+    MartyrdomBuffer *out_json_or_null,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_ui_select_file(
+    const MartyrdomSession *session,
+    const char *file_id,
+    MartyrdomBuffer *out_json_or_null,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_ui_select_artifact(
+    const MartyrdomSession *session,
+    const char *artifact_id,
+    MartyrdomBuffer *out_json_or_null,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_ui_open_tool(
+    const MartyrdomSession *session,
+    const char *tool,
+    bool open,
+    MartyrdomBuffer *out_json_or_null,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_ui_refresh(
+    const MartyrdomSession *session,
+    MartyrdomBuffer *out_json_or_null,
     MartyrdomError **out_error);
 
 #ifdef __cplusplus

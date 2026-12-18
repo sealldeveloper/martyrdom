@@ -14,13 +14,13 @@ Run **Build native artifacts** with `build_version=X.Y.Z` and the default six-pl
 
 Download all six artifacts into separate directories. Copy their `Martyrdom-X.Y.Z-*` packages into a new empty release directory (do not copy the per-job `SHA256SUMS` files). Run `python apps/desktop/scripts/write_checksums.py RELEASE_DIRECTORY` once to create **one consolidated `SHA256SUMS`** covering every package. Tag the tested commit as `vX.Y.Z`, create a **draft** GitHub release, and upload the complete packages plus the consolidated checksum file. Only publish it as the latest stable release after checking all assets are present. Clients fail closed if their platform package or its checksum is absent. Actions artifacts alone are not app updates; drafts and prereleases are not offered.
 
-## Connect an MCP client
+## Connect a live ABI session
 
-Open a case and choose **More > MCP integration > Enable for this session**. Choose **Copy configuration** and merge the `martyrdom` server entry into a trusted local client's private MCP settings. Reload the client and ask it to check `martyrdom_status`. Copy the configuration before copying the skill, because both buttons use the clipboard. Never commit the configuration or share it in chat. Clear the clipboard after setup.
+Choose **More > ABI session > Enable for this session** (available as soon as the desktop workspace is online, even before opening a case). Choose **Copy session config** and load the copied JSON (`port`, `token`, and `env` variables `MARTYRDOM_SESSION_PORT` and `MARTYRDOM_SESSION_TOKEN`) into your trusted local ABI client, CLI, or automation script. Copy the session configuration before copying the skill, because both buttons use the clipboard. Never commit the configuration or share it in chat. Clear the clipboard after setup.
 
-The client starts the desktop executable with `--mcp` over stdio. A local, case-scoped connection supplies source summaries, artifact counts, session status and optional view navigation. No raw evidence, analysis execution or legacy HTTP server is involved. Closing the dialog leaves access enabled. Choose **Disable**, switch cases or quit to revoke access. Remove stale client settings after use.
+The live session exposes an authenticated loopback-only IPC bridge over `127.0.0.1` (zero HTTP) to drive the live desktop UI and run forensic operations directly against the open workspace's in-process coordinator without database lock conflicts. Secret reveal and recovery operations remain disabled unless you opt in with **Allow secret reveal and recovery**. The session stays active across case switches; closing the dialog leaves it enabled. Choose **Disable** or quit Martyrdom to revoke the token immediately.
 
-See [AGENTS.md](../../AGENTS.md) for a walkthrough. Install the [agent skill](skills/martyrdom/SKILL.md) using **Copy skill** or print it with `martyrdom-desktop --mcp-skill`. The skill contains no session configuration.
+See [AGENTS.md](../../AGENTS.md) for a walkthrough. Install the [agent skill](skills/martyrdom/SKILL.md) using **Copy skill** or print it with `martyrdom-desktop --abi-skill`. The skill contains no session configuration.
 
 ## Measure live file population on Linux
 

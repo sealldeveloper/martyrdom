@@ -28,8 +28,7 @@ mod i30;
 mod image_tools;
 mod image_view_controls;
 mod linux_snapshot;
-mod mcp;
-mod mcp_view;
+mod abi_session_view;
 mod media_playback;
 mod memory_compare;
 mod memory_explorer;
@@ -74,7 +73,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender, SyncSender, TryRecvError, TrySendError},
     },
@@ -1976,6 +1975,7 @@ fn run_core(
     ctx: egui::Context,
     hex_generation: Arc<AtomicU64>,
     preview_generation: Arc<AtomicU64>,
+    core_handle: Arc<Mutex<Option<NativeCore>>>,
 ) {
     let core = desktop_config().and_then(|config| {
         let max_content_bytes = config.max_content_bytes;
@@ -1993,6 +1993,14 @@ fn run_core(
             return;
         }
     };
+    struct CoreSlotGuard(Arc<Mutex<Option<NativeCore>>>);
+    impl Drop for CoreSlotGuard {
+        fn drop(&mut self) {
+            *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+    *core_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some(core.clone());
+    let _core_slot_guard = CoreSlotGuard(core_handle);
     let completion_tx = tx.clone();
     let completion_ctx = ctx.clone();
     core.on_parent_complete(move |case, job| {
@@ -3117,7 +3125,8 @@ struct Desktop {
     source_bitlocker_error: Option<String>,
     memory_explorer: memory_explorer::Explorer,
     memory_options: memory_view::MemoryOptions,
-    mcp: mcp_view::Integration,
+    core_handle: Arc<Mutex<Option<NativeCore>>>,
+    abi_session: abi_session_view::Integration,
     custom_techniques: bool,
     selected_techniques: Vec<String>,
     last_poll: Instant,
@@ -3142,6 +3151,8 @@ impl Desktop {
         let worker_hex_generation = Arc::clone(&hex_generation);
         let preview_generation = Arc::new(AtomicU64::new(0));
         let worker_preview_generation = Arc::clone(&preview_generation);
+        let core_handle = Arc::new(Mutex::new(None));
+        let worker_core_handle = Arc::clone(&core_handle);
         thread::Builder::new()
             .name("martyrdom-core".into())
             .spawn(move || {
@@ -3153,6 +3164,7 @@ impl Desktop {
                     ctx,
                     worker_hex_generation,
                     worker_preview_generation,
+                    worker_core_handle,
                 )
             })
             .expect("create desktop core worker");
@@ -3417,7 +3429,8 @@ impl Desktop {
             source_bitlocker_error: None,
             memory_options: Default::default(),
             memory_explorer: Default::default(),
-            mcp: Default::default(),
+            core_handle,
+            abi_session: Default::default(),
             custom_techniques: false,
             selected_techniques: vec![],
             last_poll: Instant::now(),
@@ -3833,7 +3846,7 @@ impl Desktop {
 
     fn forget_active_case(&mut self) {
         self.memory_explorer = Default::default();
-        self.mcp = Default::default();
+        self.abi_session.invalidate_snapshot();
         self.invalidate_evidence();
         self.active_case = None;
         self.sources = Arc::default();
@@ -6527,6 +6540,13 @@ impl Desktop {
             self.updates.open = true;
             ui.close();
         }
+        if ui
+            .add_enabled(self.online, egui::Button::new("ABI session"))
+            .clicked()
+        {
+            self.abi_session.open = true;
+            ui.close();
+        }
         ui.separator();
         ui.spacing_mut().item_spacing.y = 2.;
         ui.spacing_mut().interact_size.y = 28.;
@@ -6545,13 +6565,6 @@ impl Desktop {
             if let Some(source) = &self.source_filter {
                 self.memory_explorer.source.clone_from(source);
             }
-            ui.close();
-        }
-        if ui
-            .add_enabled(has_case, egui::Button::new("MCP integration"))
-            .clicked()
-        {
-            self.mcp.open = true;
             ui.close();
         }
         for (title, mode) in [("Browser downloads", evidence_links::Mode::Downloads), ("Cross-device correlation", evidence_links::Mode::Devices)] {
@@ -14985,7 +14998,7 @@ impl eframe::App for Desktop {
         self.extract_dialog(&ctx);
         self.source_dialog(&ctx);
         self.analysis_dialog(&ctx);
-        self.mcp_ui(&ctx);
+        self.abi_session_ui(&ctx);
         if self.sources_verified
             && let Some(case) = self.active_case.as_deref()
             && let Some(request) = self.memory_explorer.show(
@@ -17358,14 +17371,12 @@ pub fn start_desktop(build_version: &'static str) -> eframe::Result {
         .as_deref()
         .and_then(|s| s.to_str())
     {
-        Some("--mcp") => {
-            if mcp::stdio(build_version).is_err() {
-                std::process::exit(1);
-            }
+        Some("--version") => {
+            println!("martyrdom {build_version}");
             return Ok(());
         }
-        Some("--mcp-skill") => {
-            print!("{}", mcp_view::SKILL);
+        Some("--abi-skill") => {
+            print!("{}", abi_session_view::SKILL);
             return Ok(());
         }
         _ => {}

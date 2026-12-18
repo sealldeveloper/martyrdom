@@ -11,9 +11,10 @@ use martyrdom_api::{
 use martyrdom_registry_view::CancellationToken as RegistryCancellationToken;
 use martyrdom_workbench::{
     WorkbenchError, WorkbenchErrorKind, investigation::InvestigationSnapshot,
+    session_ipc::SessionClient,
 };
 use serde::{Serialize, de::DeserializeOwned};
-use zeroize::Zeroize;
+use zeroize::{Zeroize, Zeroizing};
 
 pub const MARTYRDOM_ABI_VERSION: u32 = 1;
 pub const MARTYRDOM_CAP_COORDINATOR: u64 = 1 << 0;
@@ -22,6 +23,7 @@ pub const MARTYRDOM_CAP_EVENTS: u64 = 1 << 2;
 pub const MARTYRDOM_CAP_REGISTRY: u64 = 1 << 3;
 pub const MARTYRDOM_CAP_ACCOUNTS: u64 = 1 << 4;
 pub const MARTYRDOM_CAP_WORKBENCH: u64 = 1 << 5;
+pub const MARTYRDOM_CAP_LIVE_SESSION: u64 = 1 << 6;
 
 #[repr(C)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,6 +44,7 @@ pub enum MartyrdomStatus {
     Task = 13,
     Internal = 14,
     Panic = 15,
+    Forbidden = 16,
 }
 
 impl MartyrdomStatus {
@@ -63,6 +66,7 @@ impl MartyrdomStatus {
             Self::Task => c"task",
             Self::Internal => c"internal",
             Self::Panic => c"panic",
+            Self::Forbidden => c"forbidden",
         }
     }
 }
@@ -136,6 +140,20 @@ impl MartyrdomBuffer {
         }
     }
 
+    pub fn from_zeroizing_utf8_bytes(mut bytes: Zeroizing<Vec<u8>>) -> Self {
+        let mut raw = std::mem::take(&mut *bytes);
+        let len = raw.len();
+        raw.push(0);
+        let capacity = raw.capacity();
+        let data = raw.as_mut_ptr();
+        std::mem::forget(raw);
+        Self {
+            data,
+            len,
+            capacity,
+        }
+    }
+
     /// Safety: must only be called with a buffer produced by `MartyrdomBuffer`.
     pub unsafe fn free(self) {
         if !self.data.is_null() && self.capacity > 0 {
@@ -173,6 +191,20 @@ impl MartyrdomSecretBuffer {
         let capacity = bytes.capacity();
         let data = bytes.as_mut_ptr();
         std::mem::forget(bytes);
+        Self {
+            data,
+            len,
+            capacity,
+        }
+    }
+
+    pub fn from_zeroizing_utf8_bytes(mut bytes: Zeroizing<Vec<u8>>) -> Self {
+        let mut raw = std::mem::take(&mut *bytes);
+        let len = raw.len();
+        raw.push(0);
+        let capacity = raw.capacity();
+        let data = raw.as_mut_ptr();
+        std::mem::forget(raw);
         Self {
             data,
             len,
@@ -262,6 +294,10 @@ pub struct MartyrdomInvestigationSnapshot {
     pub(crate) inner: InvestigationSnapshot,
 }
 
+pub struct MartyrdomSession {
+    pub(crate) client: SessionClient,
+}
+
 pub type MartyrdomEventCallback =
     Option<unsafe extern "C" fn(event_json: *const u8, event_len: usize, user_data: *mut c_void)>;
 
@@ -284,6 +320,13 @@ impl FfiError {
     pub(crate) fn bad_request(message: impl Into<String>) -> Self {
         Self {
             code: MartyrdomStatus::BadRequest,
+            message: message.into(),
+        }
+    }
+
+    pub(crate) fn forbidden(message: impl Into<String>) -> Self {
+        Self {
+            code: MartyrdomStatus::Forbidden,
             message: message.into(),
         }
     }
@@ -437,6 +480,15 @@ pub(crate) unsafe fn require_event_stream<'a>(
     }
     unsafe { (*stream).inner.as_ref() }
         .ok_or_else(|| FfiError::invalid_arg("event stream is closed"))
+}
+
+pub(crate) unsafe fn require_session<'a>(
+    session: *const MartyrdomSession,
+) -> FfiResult<&'a SessionClient> {
+    if session.is_null() {
+        return Err(FfiError::invalid_arg("session handle must not be null"));
+    }
+    Ok(unsafe { &(*session).client })
 }
 
 pub(crate) unsafe fn require_cstr<'a>(ptr: *const c_char, name: &str) -> FfiResult<&'a str> {

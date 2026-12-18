@@ -252,17 +252,9 @@ def build_gui(cargo, desktop, build, platform, arch):
     if cache:
         packaging.safe_existing(binary, 'cached desktop binary')
         expected = tomllib.loads((desktop / 'Cargo.toml').read_text(encoding='utf-8'))['package']['version']
-        request = {
-            'jsonrpc': '2.0', 'id': 1, 'method': 'initialize',
-            'params': {
-                'protocolVersion': '2025-03-26',
-                'clientInfo': {'name': 'release-cache-check', 'version': '1'},
-                'capabilities': {},
-            },
-        }
-        reply = subprocess.check_output([binary, '--mcp'], input=json.dumps(request) + '\n',
+        reply = subprocess.check_output([binary, '--version'],
                                         text=True, encoding='utf-8', timeout=30)
-        if json.loads(reply)['result']['serverInfo']['version'] != expected:
+        if reply.strip() != f'martyrdom {expected}':
             raise RuntimeError('Cached desktop version does not match the release manifest')
     return binary
 

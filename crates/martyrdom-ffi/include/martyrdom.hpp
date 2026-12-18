@@ -1738,6 +1738,194 @@ private:
     MartyrdomCore *ptr_ = nullptr;
 };
 
+/* ============================================================================
+ * Live Session Handle (Session)
+ * ============================================================================ */
+
+struct SessionBinaryResult {
+    Buffer meta_json;
+    Buffer bytes;
+};
+
+class Session {
+public:
+    Session() noexcept = default;
+    explicit Session(MartyrdomSession *raw) noexcept : ptr_(raw) {}
+
+    Session(const Session &) = delete;
+    Session &operator=(const Session &) = delete;
+
+    Session(Session &&other) noexcept : ptr_(std::exchange(other.ptr_, nullptr)) {}
+    Session &operator=(Session &&other) noexcept {
+        if (this != &other) {
+            reset();
+            ptr_ = std::exchange(other.ptr_, nullptr);
+        }
+        return *this;
+    }
+
+    ~Session() noexcept { reset(); }
+
+    void reset() noexcept {
+        if (ptr_) {
+            martyrdom_session_free(ptr_);
+            ptr_ = nullptr;
+        }
+    }
+
+    explicit operator bool() const noexcept { return ptr_ != nullptr; }
+    const MartyrdomSession *raw() const noexcept { return ptr_; }
+
+    static Session connect(uint16_t port, const std::string &token) {
+        MartyrdomSession *raw = nullptr;
+        Error err;
+        detail::throw_if_error(
+            martyrdom_session_connect(port, token.c_str(), &raw, err.out_ptr()),
+            std::move(err));
+        return Session(raw);
+    }
+
+    static Session connect_env() {
+        MartyrdomSession *raw = nullptr;
+        Error err;
+        detail::throw_if_error(
+            martyrdom_session_connect_env(&raw, err.out_ptr()),
+            std::move(err));
+        return Session(raw);
+    }
+
+    Buffer call(
+        const std::string &op,
+        const std::optional<std::string> &params_json = std::nullopt,
+        const std::optional<std::string> &secrets_json = std::nullopt) const {
+        Buffer out;
+        Error err;
+        detail::throw_if_error(
+            martyrdom_session_call(
+                ptr_,
+                op.c_str(),
+                detail::opt_cstr(params_json),
+                detail::opt_cstr(secrets_json),
+                out.out_ptr(),
+                err.out_ptr()),
+            std::move(err));
+        return out;
+    }
+
+    SessionBinaryResult call_binary(
+        const std::string &op,
+        const std::optional<std::string> &params_json = std::nullopt,
+        const std::optional<std::string> &secrets_json = std::nullopt) const {
+        SessionBinaryResult out;
+        Error err;
+        detail::throw_if_error(
+            martyrdom_session_call_binary(
+                ptr_,
+                op.c_str(),
+                detail::opt_cstr(params_json),
+                detail::opt_cstr(secrets_json),
+                out.meta_json.out_ptr(),
+                out.bytes.out_ptr(),
+                err.out_ptr()),
+            std::move(err));
+        return out;
+    }
+
+    SecretBuffer call_secret(
+        const std::string &op,
+        const std::optional<std::string> &params_json = std::nullopt,
+        const std::optional<std::string> &secrets_json = std::nullopt) const {
+        SecretBuffer out;
+        Error err;
+        detail::throw_if_error(
+            martyrdom_session_call_secret(
+                ptr_,
+                op.c_str(),
+                detail::opt_cstr(params_json),
+                detail::opt_cstr(secrets_json),
+                out.out_ptr(),
+                err.out_ptr()),
+            std::move(err));
+        return out;
+    }
+
+    Buffer ui_get_state() const {
+        Buffer out;
+        Error err;
+        detail::throw_if_error(
+            martyrdom_ui_get_state(ptr_, out.out_ptr(), err.out_ptr()),
+            std::move(err));
+        return out;
+    }
+
+    Buffer ui_navigate(const std::string &view) const {
+        Buffer out;
+        Error err;
+        detail::throw_if_error(
+            martyrdom_ui_navigate(ptr_, view.c_str(), out.out_ptr(), err.out_ptr()),
+            std::move(err));
+        return out;
+    }
+
+    Buffer ui_select_case(const std::string &case_id) const {
+        Buffer out;
+        Error err;
+        detail::throw_if_error(
+            martyrdom_ui_select_case(ptr_, case_id.c_str(), out.out_ptr(), err.out_ptr()),
+            std::move(err));
+        return out;
+    }
+
+    Buffer ui_select_source(const std::optional<std::string> &source_id = std::nullopt) const {
+        Buffer out;
+        Error err;
+        detail::throw_if_error(
+            martyrdom_ui_select_source(
+                ptr_, detail::opt_cstr(source_id), out.out_ptr(), err.out_ptr()),
+            std::move(err));
+        return out;
+    }
+
+    Buffer ui_select_file(const std::string &file_id) const {
+        Buffer out;
+        Error err;
+        detail::throw_if_error(
+            martyrdom_ui_select_file(ptr_, file_id.c_str(), out.out_ptr(), err.out_ptr()),
+            std::move(err));
+        return out;
+    }
+
+    Buffer ui_select_artifact(const std::string &artifact_id) const {
+        Buffer out;
+        Error err;
+        detail::throw_if_error(
+            martyrdom_ui_select_artifact(ptr_, artifact_id.c_str(), out.out_ptr(), err.out_ptr()),
+            std::move(err));
+        return out;
+    }
+
+    Buffer ui_open_tool(const std::string &tool, bool open = true) const {
+        Buffer out;
+        Error err;
+        detail::throw_if_error(
+            martyrdom_ui_open_tool(ptr_, tool.c_str(), open, out.out_ptr(), err.out_ptr()),
+            std::move(err));
+        return out;
+    }
+
+    Buffer ui_refresh() const {
+        Buffer out;
+        Error err;
+        detail::throw_if_error(
+            martyrdom_ui_refresh(ptr_, out.out_ptr(), err.out_ptr()),
+            std::move(err));
+        return out;
+    }
+
+private:
+    MartyrdomSession *ptr_ = nullptr;
+};
+
 } // namespace martyrdom
 
 #endif /* MARTYRDOM_HPP */

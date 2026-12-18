@@ -118,7 +118,8 @@ class CachedVersionTests(unittest.TestCase):
         asset = self.desktop / 'assets/revision.txt'
         asset.write_text('1')
         for revision in (1, 2):
-            source.write_text('pub fn start_desktop(v: &str) { println!(r#"{{"result":{{"serverInfo":'
+            source.write_text('pub fn start_desktop(v: &str) { if std::env::args().nth(1).as_deref() == Some("--version") { '
+                              'println!("martyrdom {}", v); return; } println!(r#"{{"result":{{"serverInfo":'
                               '{{"version":"{}","source":%d,"asset":{}}}}}}}"#, v, '
                               'include_str!("../assets/revision.txt")); }' % revision)
             builder.build(self.desktop, '1.2.3')
