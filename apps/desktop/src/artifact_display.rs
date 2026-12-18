@@ -39,7 +39,10 @@ pub struct RevealState {
     identity: Option<RevealIdentity>,
     generation: u64,
     pending: Option<RevealRequest>,
+    pending_copy: bool,
     revealed: Option<RevealedField>,
+    pending_clipboard: Option<String>,
+    last_copied: Option<(String, std::time::Instant)>,
     error: Option<String>,
 }
 
@@ -65,7 +68,10 @@ impl RevealState {
         self.generation = self.generation.wrapping_add(1);
         self.identity = identity;
         self.pending = None;
+        self.pending_copy = false;
         self.revealed = None;
+        self.pending_clipboard = None;
+        self.last_copied = None;
         self.error = None;
     }
 
@@ -99,6 +105,7 @@ impl RevealState {
         let identity = self.identity.as_ref()?;
         self.generation = self.generation.wrapping_add(1);
         self.revealed = None;
+        self.pending_copy = false;
         self.error = None;
         let request = RevealRequest {
             generation: self.generation,
@@ -110,6 +117,52 @@ impl RevealState {
         };
         self.pending = Some(request.clone());
         Some(request)
+    }
+
+    fn request_copy(&mut self, row: &ArtifactRecord, field_path: String) -> Option<RevealRequest> {
+        self.ensure_row(row);
+        if self.pending.is_some() {
+            return None;
+        }
+        let identity = self.identity.as_ref()?;
+        self.generation = self.generation.wrapping_add(1);
+        self.pending_copy = true;
+        self.error = None;
+        let request = RevealRequest {
+            generation: self.generation,
+            case_id: identity.case_id.clone(),
+            data_source_id: identity.data_source_id.clone(),
+            artifact_id: identity.artifact_id.clone(),
+            artifact_type: identity.artifact_type.clone(),
+            field_path,
+        };
+        self.pending = Some(request.clone());
+        Some(request)
+    }
+
+    fn mark_copied(&mut self, field_path: String) {
+        self.last_copied = Some((field_path, std::time::Instant::now()));
+    }
+
+    fn recently_copied(&self, field_path: &str, ctx: &egui::Context) -> bool {
+        let Some((path, at)) = &self.last_copied else {
+            return false;
+        };
+        if path != field_path {
+            return false;
+        }
+        let ttl = std::time::Duration::from_millis(1200);
+        let elapsed = at.elapsed();
+        if elapsed < ttl {
+            ctx.request_repaint_after(ttl - elapsed);
+            true
+        } else {
+            false
+        }
+    }
+
+    pub(crate) fn take_pending_clipboard(&mut self) -> Option<String> {
+        self.pending_clipboard.take()
     }
 
     pub(crate) fn apply(
@@ -130,27 +183,37 @@ impl RevealState {
             return false;
         }
         self.pending = None;
+        let copy_only = std::mem::take(&mut self.pending_copy);
         match result {
             Ok(reveal)
                 if reveal.artifact_id == request.artifact_id
                     && reveal.data_source_id == request.data_source_id
                     && reveal.field_path == request.field_path =>
             {
-                self.revealed = Some(RevealedField {
-                    field_path: reveal.field_path,
-                    value: reveal.value.expose().clone(),
-                });
+                if copy_only {
+                    self.pending_clipboard = Some(secret_copy_text(reveal.value.expose()));
+                    self.last_copied = Some((reveal.field_path, std::time::Instant::now()));
+                } else {
+                    self.revealed = Some(RevealedField {
+                        field_path: reveal.field_path,
+                        value: reveal.value.expose().clone(),
+                    });
+                }
                 self.error = None;
                 true
             }
             Ok(_) => {
-                self.revealed = None;
+                if !copy_only {
+                    self.revealed = None;
+                }
                 self.error =
                     Some("The revealed field identity did not match the current artifact.".into());
                 true
             }
             Err(error) => {
-                self.revealed = None;
+                if !copy_only {
+                    self.revealed = None;
+                }
                 self.error = Some(error);
                 true
             }
@@ -159,8 +222,11 @@ impl RevealState {
 
     pub(crate) fn dispatch_failed(&mut self, request: &RevealRequest) {
         if self.pending.as_ref() == Some(request) {
+            let copy_only = std::mem::take(&mut self.pending_copy);
             self.pending = None;
-            self.revealed = None;
+            if !copy_only {
+                self.revealed = None;
+            }
             self.error = Some("The artifact secret reader is unavailable.".into());
         }
     }
@@ -3931,6 +3997,53 @@ fn eye_button(ui: &mut egui::Ui, field_name: &str, visible: bool, enabled: bool)
     response.on_hover_text(label).clicked() && enabled
 }
 
+fn copy_accessible_label(field_name: &str, copied: bool) -> String {
+    format!("{} {field_name}", if copied { "Copied" } else { "Copy" })
+}
+
+fn copy_icon_button(ui: &mut egui::Ui, field_name: &str, copied: bool, enabled: bool) -> bool {
+    let label = copy_accessible_label(field_name, copied);
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(24., 20.), egui::Sense::click());
+    response.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, enabled, label.clone()));
+    let visuals = ui.style().interact_selectable(&response, copied);
+    if copied || response.hovered() || response.has_focus() {
+        ui.painter().rect(
+            rect,
+            4.,
+            visuals.weak_bg_fill,
+            visuals.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+    let color = if !enabled {
+        ui.visuals().weak_text_color()
+    } else if copied {
+        egui::Color32::from_rgb(114, 189, 145)
+    } else {
+        visuals.text_color()
+    };
+    let center = rect.center();
+    if copied {
+        let stroke = egui::Stroke::new(1.6, color);
+        ui.painter().line_segment(
+            [center + egui::vec2(-4.5, 0.5), center + egui::vec2(-1.2, 3.8)],
+            stroke,
+        );
+        ui.painter().line_segment(
+            [center + egui::vec2(-1.2, 3.8), center + egui::vec2(5.2, -3.8)],
+            stroke,
+        );
+    } else {
+        let stroke = egui::Stroke::new(1.3, color);
+        let back = egui::Rect::from_min_size(center + egui::vec2(-5.0, -5.8), egui::vec2(7.5, 9.2));
+        let front = egui::Rect::from_min_size(center + egui::vec2(-2.2, -3.0), egui::vec2(7.5, 9.2));
+        ui.painter().rect_stroke(back, 1.5, stroke, egui::StrokeKind::Middle);
+        ui.painter().rect_filled(front, 1.5, ui.visuals().panel_fill);
+        ui.painter().rect_stroke(front, 1.5, stroke, egui::StrokeKind::Middle);
+    }
+    response.on_hover_text(label).clicked() && enabled
+}
+
 fn field_row(
     ui: &mut egui::Ui,
     row: &ArtifactRecord,
@@ -3968,22 +4081,20 @@ fn field_row(
         if hidden {
             let clicked = eye_button(ui, name, revealed.is_some(), !reveal_state.pending());
             if clicked && request.is_none() {
-                *request = reveal_state.request(row, pointer);
+                *request = reveal_state.request(row, pointer.clone());
+            }
+            let copied = reveal_state.recently_copied(&pointer, ui.ctx());
+            if copy_icon_button(ui, name, copied, !reveal_state.pending()) {
+                if let Some(revealed_val) = &revealed {
+                    ui.ctx().copy_text(secret_copy_text(revealed_val));
+                    reveal_state.mark_copied(pointer);
+                } else if request.is_none() {
+                    *request = reveal_state.request_copy(row, pointer);
+                }
             }
         }
-        if let Some(revealed) = &revealed
-            && ui
-                .small_button(format!("Copy {name}"))
-                .on_hover_text(format!(
-                    "Copy the revealed {name} value to the system clipboard"
-                ))
-                .clicked()
-        {
-            ui.ctx().copy_text(secret_copy_text(revealed));
-        }
-        // Sensitive plaintext is deliberately non-selectable. Copying it
-        // requires the separate button that appears only after exact reveal.
-        // The ordinary renderer remains selectable for examiner metadata.
+        // Sensitive plaintext is deliberately non-selectable; copying uses the
+        // dedicated copy icon button beside the eye affordance.
         ui.add(egui::Label::new(value).wrap().selectable(!hidden));
     });
 }
@@ -4473,27 +4584,21 @@ fn login_password_section(
                     .unwrap_or_else(|| MASKED_VALUE.into());
                 ui.horizontal_wrapped(|ui| {
                     ui.strong("Stored password:");
-                    ui.add(egui::Label::new(display).wrap().selectable(false));
-                    let btn_label = if revealed.is_some() {
-                        "Hide password"
-                    } else {
-                        "Show password"
-                    };
-                    if ui
-                        .add_enabled(!reveal_state.pending(), egui::Button::new(btn_label))
-                        .clicked()
+                    if eye_button(ui, "password", revealed.is_some(), !reveal_state.pending())
                         && request.is_none()
                     {
-                        *request = reveal_state.request(row, pointer);
+                        *request = reveal_state.request(row, pointer.clone());
                     }
-                    if let Some(revealed_val) = &revealed
-                        && ui
-                            .small_button("Copy password")
-                            .on_hover_text("Copy the revealed password to the system clipboard")
-                            .clicked()
-                    {
-                        ui.ctx().copy_text(secret_copy_text(revealed_val));
+                    let copied = reveal_state.recently_copied(&pointer, ui.ctx());
+                    if copy_icon_button(ui, "password", copied, !reveal_state.pending()) {
+                        if let Some(revealed_val) = &revealed {
+                            ui.ctx().copy_text(secret_copy_text(revealed_val));
+                            reveal_state.mark_copied(pointer);
+                        } else if request.is_none() {
+                            *request = reveal_state.request_copy(row, pointer);
+                        }
                     }
+                    ui.add(egui::Label::new(display).wrap().selectable(false));
                 });
             } else {
                 let present = attrs["password_value_present"].as_bool().unwrap_or(false)
@@ -4592,7 +4697,7 @@ pub fn details(
                     "os.system_secret" => {
                         "Machine-wide secret fields are hidden. Reveal only the exact value needed."
                     }
-                    _ => "Sensitive fields are hidden. Use the eye beside one field to reveal only that value.",
+                    _ => "Sensitive fields are hidden. Use the eye to reveal or copy icon to copy a value.",
                 });
             }
         });
@@ -5743,7 +5848,14 @@ mod secret_tests {
             })
             .collect();
         assert!(labels.iter().any(|s| s == "Stored password:"), "{labels:?}");
-        assert!(labels.iter().any(|s| s == "Show password"), "{labels:?}");
+        assert!(labels.iter().any(|s| s == MASKED_VALUE), "{labels:?}");
+        // Copy icon button can copy a masked secret via authenticated fetch without revealing it on screen.
+        let copy_req = state
+            .request_copy(&with_secret, "/attributes/password".into())
+            .expect("copy request dispatched");
+        assert!(state.apply(&copy_req, reveal(&copy_req, json!("P@ss123!"))));
+        assert_eq!(state.take_pending_clipboard().as_deref(), Some("P@ss123!"));
+        assert!(state.revealed_value("/attributes/password").is_none());
 
         let encrypted_only = artifact(
             "web.login",

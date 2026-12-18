@@ -6149,6 +6149,9 @@ impl Desktop {
                 Event::ArtifactSecretReveal { request, result } => {
                     self.sync_artifact_reveal_selection();
                     self.artifact_reveal.apply(&request, result);
+                    if let Some(text) = self.artifact_reveal.take_pending_clipboard() {
+                        ctx.copy_text(text);
+                    }
                 }
                 Event::ArtifactFacets { request, result } => {
                     if self.active_case.as_deref() != Some(&request.case_id)
@@ -6194,6 +6197,9 @@ impl Desktop {
                         continue;
                     }
                     let followups = self.os_accounts_view.apply_reply(&request, result);
+                    if let Some(text) = self.os_accounts_view.take_pending_clipboard() {
+                        ctx.copy_text(text);
+                    }
                     self.dispatch_os_accounts(followups);
                 }
                 Event::Structured(file, id, result) if self.content_request_id == id && self.inspector_file_id() == Some(file.as_str()) => {

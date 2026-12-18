@@ -101,7 +101,10 @@ pub struct OsAccountsView {
     selected_credential_id: Option<String>,
     credential_reveal_pending: Option<OsAccountsRequest>,
     credential_reveal_field: Option<String>,
+    credential_copy_on_reveal: bool,
     revealed_credential: Option<AccountCredential>,
+    pending_clipboard: Option<String>,
+    last_copied_field: Option<(String, std::time::Instant)>,
     credential_reveal_error: Option<String>,
     input_error: Option<String>,
     refreshing_selection: bool,
@@ -284,8 +287,32 @@ impl OsAccountsView {
     fn clear_credential_reveal(&mut self) {
         self.credential_reveal_pending = None;
         self.credential_reveal_field = None;
+        self.credential_copy_on_reveal = false;
         self.revealed_credential = None;
+        self.pending_clipboard = None;
+        self.last_copied_field = None;
         self.credential_reveal_error = None;
+    }
+
+    pub(crate) fn take_pending_clipboard(&mut self) -> Option<String> {
+        self.pending_clipboard.take()
+    }
+
+    fn recently_copied_field(&self, field_name: &str, ctx: &egui::Context) -> bool {
+        let Some((name, at)) = &self.last_copied_field else {
+            return false;
+        };
+        if name != field_name {
+            return false;
+        }
+        let ttl = std::time::Duration::from_millis(1200);
+        let elapsed = at.elapsed();
+        if elapsed < ttl {
+            ctx.request_repaint_after(ttl - elapsed);
+            true
+        } else {
+            false
+        }
     }
 
     fn selected_credential_revealed(&self) -> bool {
@@ -549,7 +576,10 @@ impl OsAccountsView {
             }
             Ok(OsAccountsResponse::RevealedCredential(credential)) => {
                 self.credential_reveal_pending = None;
-                self.revealed_credential = None;
+                let copy_only = std::mem::take(&mut self.credential_copy_on_reveal);
+                if !copy_only {
+                    self.revealed_credential = None;
+                }
                 let requested_field = self.credential_reveal_field.take();
                 let AccountOperation::RevealCredential {
                     account_id,
@@ -606,6 +636,16 @@ impl OsAccountsView {
                 if credential.secrets.len() != 1 {
                     self.credential_reveal_error =
                         Some("The selected secret field could not be revealed exactly.".into());
+                } else if copy_only {
+                    self.credential_reveal_error = None;
+                    self.pending_clipboard = Some(credential_secret_text(&credential.secrets[0], true));
+                    self.last_copied_field = Some((field_name, std::time::Instant::now()));
+                    // Restore field pointer if another field was already revealed on screen.
+                    if let Some(existing) = self.revealed_credential.as_ref()
+                        && let Some(secret) = existing.secrets.first()
+                    {
+                        self.credential_reveal_field = Some(secret.name.clone());
+                    }
                 } else {
                     self.credential_reveal_error = None;
                     self.credential_reveal_field = Some(field_name);
@@ -643,9 +683,18 @@ impl OsAccountsView {
                         self.clear_credential_reveal();
                     }
                     AccountOperation::RevealCredential { .. } => {
+                        let copy_only = std::mem::take(&mut self.credential_copy_on_reveal);
                         self.credential_reveal_pending = None;
-                        self.credential_reveal_field = None;
-                        self.revealed_credential = None;
+                        if copy_only {
+                            self.credential_reveal_field = self
+                                .revealed_credential
+                                .as_ref()
+                                .and_then(|c| c.secrets.first())
+                                .map(|s| s.name.clone());
+                        } else {
+                            self.credential_reveal_field = None;
+                            self.revealed_credential = None;
+                        }
                         self.credential_reveal_error = Some(message);
                     }
                 }
@@ -795,6 +844,42 @@ impl OsAccountsView {
             credential_id,
         }) else {
             self.clear_credential_reveal();
+            return None;
+        };
+        self.credential_reveal_pending = Some(request.clone());
+        Some(request)
+    }
+
+    pub fn copy_selected_credential_field(
+        &mut self,
+        field_name: &str,
+    ) -> Option<OsAccountsRequest> {
+        if self.tab != AccountTab::Credentials || self.credential_reveal_pending.is_some() {
+            return None;
+        }
+        let account_id = self.selected_id.clone()?;
+        let credential_id = self.selected_credential_id.clone()?;
+        let declared = self.credentials.page.as_ref().is_some_and(|page| {
+            page.items.iter().any(|credential| {
+                credential.id == credential_id
+                    && credential.account_id == account_id
+                    && credential
+                        .secret_fields
+                        .iter()
+                        .any(|descriptor| descriptor.name == field_name)
+            })
+        });
+        if !declared {
+            return None;
+        }
+        self.credential_reveal_error = None;
+        self.credential_copy_on_reveal = true;
+        self.credential_reveal_field = Some(field_name.to_owned());
+        let Some(request) = self.make_request(AccountOperation::RevealCredential {
+            account_id,
+            credential_id,
+        }) else {
+            self.credential_copy_on_reveal = false;
             return None;
         };
         self.credential_reveal_pending = Some(request.clone());
@@ -1232,6 +1317,7 @@ impl OsAccountsView {
         let mut page_action = None;
         let mut selected = None;
         let mut reveal_action = None;
+        let mut copied_now: Option<String> = None;
         page_state(ui, "credentials", &self.credentials);
         if let Some(page) = &self.credentials.page {
             if page.items.is_empty() && self.credentials.error.is_none() {
@@ -1340,12 +1426,9 @@ impl OsAccountsView {
                                     })
                                 });
                                 if visible {
-                                    ui.colored_label(
-                                        WARNING,
-                                        "One sensitive value is visible. Copy is available only for that revealed field.",
-                                    );
+                                    ui.colored_label(WARNING, "One sensitive value is visible.");
                                 } else {
-                                    ui.weak("Values are masked. Use an eye to reveal only that field.");
+                                    ui.weak("Values are masked. Use the eye to reveal or copy icon to copy a field.");
                                 }
                                 for descriptor in &credential.secret_fields {
                                     let field_is_selected =
@@ -1360,20 +1443,36 @@ impl OsAccountsView {
                                             })
                                         })
                                         .flatten();
-                                    if credential_secret_field_ui(
+                                    let recently_copied =
+                                        self.recently_copied_field(&descriptor.name, ui.ctx());
+                                    match credential_secret_field_ui(
                                         ui,
                                         descriptor,
                                         exact,
                                         reveal_pending && field_is_selected,
                                         !reveal_pending,
+                                        recently_copied,
                                     ) {
-                                        reveal_action = Some(if exact.is_some() {
-                                            CredentialRevealAction::Hide
-                                        } else {
-                                            CredentialRevealAction::Reveal(
-                                                descriptor.name.clone(),
-                                            )
-                                        });
+                                        Some(CredentialFieldClick::ToggleReveal) => {
+                                            reveal_action = Some(if exact.is_some() {
+                                                CredentialRevealAction::Hide
+                                            } else {
+                                                CredentialRevealAction::Reveal(
+                                                    descriptor.name.clone(),
+                                                )
+                                            });
+                                        }
+                                        Some(CredentialFieldClick::Copy) => {
+                                            if let Some(secret) = exact {
+                                                ui.ctx().copy_text(credential_secret_text(secret, true));
+                                                copied_now = Some(descriptor.name.clone());
+                                            } else {
+                                                reveal_action = Some(CredentialRevealAction::Copy(
+                                                    descriptor.name.clone(),
+                                                ));
+                                            }
+                                        }
+                                        None => {}
                                     }
                                 }
                             }
@@ -1389,12 +1488,20 @@ impl OsAccountsView {
                 requests.push(request);
             }
         }
+        if let Some(name) = copied_now {
+            self.last_copied_field = Some((name, std::time::Instant::now()));
+        }
         // Apply reveal/hide first so a simultaneous row change wins and clears
         // transient values rather than exposing them under another summary.
         if let Some(action) = reveal_action {
             match action {
                 CredentialRevealAction::Reveal(field_name) => {
                     if let Some(request) = self.reveal_selected_credential_field(&field_name) {
+                        requests.push(request);
+                    }
+                }
+                CredentialRevealAction::Copy(field_name) => {
+                    if let Some(request) = self.copy_selected_credential_field(&field_name) {
                         requests.push(request);
                     }
                 }
@@ -1718,7 +1825,13 @@ const MASKED_CREDENTIAL_VALUE: &str = "••••••••";
 
 enum CredentialRevealAction {
     Reveal(String),
+    Copy(String),
     Hide,
+}
+
+enum CredentialFieldClick {
+    ToggleReveal,
+    Copy,
 }
 
 fn credential_summary_label(credential: &AccountCredentialSummary) -> String {
@@ -1826,18 +1939,75 @@ fn credential_secret_eye_button(
     })
 }
 
+fn credential_secret_copy_button(
+    ui: &mut egui::Ui,
+    field_name: &str,
+    copied: bool,
+    enabled: bool,
+) -> egui::Response {
+    let action_word = if copied { "Copied" } else { "Copy" };
+    let (rect, response) = ui.allocate_exact_size(egui::vec2(24., 24.), egui::Sense::click());
+    response.widget_info(|| {
+        egui::WidgetInfo::labeled(
+            egui::Role::Button,
+            enabled,
+            format!("{action_word} {field_name}"),
+        )
+    });
+    let visuals = ui.style().interact_selectable(&response, copied);
+    if copied || response.hovered() || response.has_focus() {
+        ui.painter().rect(
+            rect,
+            4.,
+            visuals.weak_bg_fill,
+            visuals.bg_stroke,
+            egui::StrokeKind::Inside,
+        );
+    }
+    let color = if !enabled {
+        ui.visuals().weak_text_color()
+    } else if copied {
+        egui::Color32::from_rgb(114, 189, 145)
+    } else {
+        visuals.text_color()
+    };
+    let center = rect.center();
+    if copied {
+        let stroke = egui::Stroke::new(1.6, color);
+        ui.painter().line_segment(
+            [center + egui::vec2(-4.5, 0.5), center + egui::vec2(-1.2, 3.8)],
+            stroke,
+        );
+        ui.painter().line_segment(
+            [center + egui::vec2(-1.2, 3.8), center + egui::vec2(5.2, -3.8)],
+            stroke,
+        );
+    } else {
+        let stroke = egui::Stroke::new(1.3, color);
+        let back = egui::Rect::from_min_size(center + egui::vec2(-5.0, -5.8), egui::vec2(7.5, 9.2));
+        let front = egui::Rect::from_min_size(center + egui::vec2(-2.2, -3.0), egui::vec2(7.5, 9.2));
+        ui.painter().rect_stroke(back, 1.5, stroke, egui::StrokeKind::Middle);
+        ui.painter().rect_filled(front, 1.5, ui.visuals().panel_fill);
+        ui.painter().rect_stroke(front, 1.5, stroke, egui::StrokeKind::Middle);
+    }
+    response.on_hover_ui(|ui| {
+        ui.label(format!("{action_word} {field_name}"));
+    })
+}
+
 fn credential_secret_field_ui(
     ui: &mut egui::Ui,
     descriptor: &CredentialSecretDescriptor,
     revealed: Option<&CredentialSecretField>,
     pending: bool,
     eye_enabled: bool,
-) -> bool {
+    recently_copied: bool,
+) -> Option<CredentialFieldClick> {
     let value = revealed
         .map(|secret| credential_secret_text(secret, true))
         .unwrap_or_else(|| MASKED_CREDENTIAL_VALUE.into());
     let label_width = (ui.available_width() * 0.36).min(148.);
-    let mut clicked = false;
+    let mut action = None;
     ui.horizontal_top(|ui| {
         ui.allocate_ui_with_layout(
             egui::vec2(label_width, 0.),
@@ -1853,7 +2023,7 @@ fn credential_secret_field_ui(
                 );
             },
         );
-        let value_width = (ui.available_width() - 30.).max(30.);
+        let value_width = (ui.available_width() - 58.).max(30.);
         ui.allocate_ui_with_layout(
             egui::vec2(value_width, 0.),
             egui::Layout::top_down(egui::Align::Min),
@@ -1864,19 +2034,6 @@ fn credential_secret_field_ui(
                         .selectable(false)
                         .wrap(),
                 );
-                if let Some(secret) = revealed
-                    && ui
-                        .small_button(format!("Copy {}", descriptor.name))
-                        .on_hover_ui(|ui| {
-                            ui.label(format!(
-                                "Copy the revealed {} value to the system clipboard",
-                                descriptor.name
-                            ));
-                        })
-                        .clicked()
-                {
-                    ui.ctx().copy_text(credential_secret_text(secret, true));
-                }
                 if pending {
                     ui.horizontal(|ui| {
                         ui.spinner();
@@ -1887,9 +2044,16 @@ fn credential_secret_field_ui(
         );
         let eye =
             credential_secret_eye_button(ui, &descriptor.name, revealed.is_some(), eye_enabled);
-        clicked = eye_enabled && eye.clicked();
+        if eye_enabled && eye.clicked() {
+            action = Some(CredentialFieldClick::ToggleReveal);
+        }
+        let copy =
+            credential_secret_copy_button(ui, &descriptor.name, recently_copied, eye_enabled);
+        if eye_enabled && copy.clicked() {
+            action = Some(CredentialFieldClick::Copy);
+        }
     });
-    clicked
+    action
 }
 
 fn value_kind(value: &AttributeValue) -> &'static str {
@@ -2895,5 +3059,21 @@ mod tests {
             ))),
         );
         assert!(view.selected_credential_revealed());
+
+        // Copy-icon click on a masked credential field fetches and queues clipboard text without uncensoring.
+        view.clear_credential_reveal();
+        assert!(!view.selected_credential_revealed());
+        let copy_req = view.copy_selected_credential_field("nt_hash").unwrap();
+        view.apply_reply(
+            &copy_req,
+            Ok(OsAccountsResponse::RevealedCredential(Some(
+                revealed_credential("credential-a", "alice", "CLIPBOARD-ONLY"),
+            ))),
+        );
+        assert_eq!(
+            view.take_pending_clipboard().as_deref(),
+            Some("CLIPBOARD-ONLY")
+        );
+        assert!(!view.selected_credential_revealed());
     }
 }
