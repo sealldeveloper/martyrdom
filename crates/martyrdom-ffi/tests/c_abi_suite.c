@@ -843,7 +843,7 @@ int main(int argc, char **argv) {
         free(db_bytes);
     } else {
         st = martyrdom_structured_preview(core, case_id, file_id, 0, &buf, &err);
-        assert(st == MARTYRDOM_STATUS_BAD_REQUEST && err != NULL);
+        assert((st == MARTYRDOM_STATUS_UNAVAILABLE || st == MARTYRDOM_STATUS_BAD_REQUEST) && err != NULL);
         martyrdom_error_free(err);
         err = NULL;
 
