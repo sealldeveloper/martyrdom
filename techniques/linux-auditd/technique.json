@@ -1,0 +1,48 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.linux.auditd",
+  "name": "Linux Auditd Log Parser and Event Correlator",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-linux-auditd"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "audit.log",
+      "pathContains": "/audit/",
+      "caseSensitive": true,
+      "maximumBytes": 268435456
+    },
+    {
+      "basenamePrefix": "audit.log.",
+      "pathContains": "/audit/",
+      "caseSensitive": true,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": "audit.log",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": true,
+      "maximumBytes": 268435456
+    },
+    {
+      "basenamePrefix": "audit.log.",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": true,
+      "maximumBytes": 268435456
+    }
+  ],
+  "outputs": [
+    "linux.audit_event"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 64
+  }
+}

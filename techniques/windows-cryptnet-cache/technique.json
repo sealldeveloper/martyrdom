@@ -1,0 +1,28 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.cryptnet-cache",
+  "name": "Windows CryptnetUrlCache (CertUtil / CTL)",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-windows-cryptnet-cache"],
+  "mode": "file",
+  "selectors": [
+    {
+      "pathContains": "CryptnetUrlCache/MetaData",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "pathContains": "CryptnetUrlCache\\MetaData",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    }
+  ],
+  "outputs": ["windows.cryptnet_cache"],
+  "network": false,
+  "limits": {
+    "memoryMb": 128,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 16
+  }
+}

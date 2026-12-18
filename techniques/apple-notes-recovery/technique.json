@@ -1,0 +1,27 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.apple.notes-recovery",
+  "name": "Apple Notes (NoteStore.sqlite) parser and locked-note recovery",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-apple-notes-recovery"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "NoteStore.sqlite",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    }
+  ],
+  "outputs": [
+    "apple.note"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 32
+  }
+}

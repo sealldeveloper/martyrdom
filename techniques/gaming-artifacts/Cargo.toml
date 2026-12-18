@@ -1,0 +1,26 @@
+[package]
+name = "martyrdom-gaming-artifacts"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Opt-in offline forensic parser for desktop gaming platforms (Steam, Epic Games, Minecraft, Roblox) for Martyrdom"
+publish = false
+
+[lib]
+name = "martyrdom_gaming_artifacts"
+path = "src/lib.rs"
+
+[[bin]]
+name = "martyrdom-gaming-artifacts"
+path = "src/main.rs"
+
+[dependencies]
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+zeroize = "1"
+
+[dev-dependencies]
+tempfile = "3"

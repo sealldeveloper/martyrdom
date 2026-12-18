@@ -2504,6 +2504,82 @@ impl TskImageContentReader {
         )
     }
 
+    pub fn db_client_dbeaver_companion(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Option<ImageCompanion>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        let primary_name: String = connection
+            .query_row(
+                "SELECT name FROM tsk_files WHERE obj_id=?",
+                params![object_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+        if !primary_name.eq_ignore_ascii_case("credentials-config.json") {
+            return Ok(None);
+        }
+        load_same_dir_named_companion_with_connection(
+            &connection,
+            &source.id,
+            object_id,
+            "data-sources.json",
+            16 * 1024 * 1024,
+            "DBeaver data-sources.json",
+        )
+    }
+
+    pub fn jetbrains_companion(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Option<ImageCompanion>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        let primary_name: String = connection
+            .query_row(
+                "SELECT name FROM tsk_files WHERE obj_id=?",
+                params![object_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+        if primary_name.eq_ignore_ascii_case("dataSources.xml") {
+            load_same_dir_named_companion_with_connection(
+                &connection,
+                &source.id,
+                object_id,
+                "dataSources.local.xml",
+                16 * 1024 * 1024,
+                "JetBrains dataSources.local.xml",
+            )
+        } else if primary_name.eq_ignore_ascii_case("changes.storageData") {
+            load_same_dir_named_companion_with_connection(
+                &connection,
+                &source.id,
+                object_id,
+                "changes.storageRecordIndex",
+                64 * 1024 * 1024,
+                "JetBrains changes.storageRecordIndex",
+            )
+        } else {
+            Ok(None)
+        }
+    }
+
     pub fn windows_wmi_repository_companions(
         &self,
         case_id: &str,
@@ -2583,6 +2659,84 @@ impl TskImageContentReader {
             512 * 1024 * 1024,
             "Zoom SQLite -wal",
         )
+    }
+
+    pub fn windows_cryptnet_content_companion(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Option<ImageCompanion>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        load_cryptnet_content_companion_with_connection(&connection, &source.id, object_id)
+    }
+
+    pub fn web_container_logs_companion(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Option<ImageCompanion>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        let primary_name: String = connection
+            .query_row(
+                "SELECT name FROM tsk_files WHERE obj_id=?",
+                params![object_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+        if !primary_name.eq_ignore_ascii_case("config.v2.json") {
+            return Ok(None);
+        }
+        load_same_dir_named_companion_with_connection(
+            &connection,
+            &source.id,
+            object_id,
+            "hostconfig.json",
+            16 * 1024 * 1024,
+            "Docker hostconfig.json",
+        )
+    }
+
+    pub fn macos_unified_logs_timesync_companions(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Vec<ImageCompanion>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        load_macos_timesync_companions_with_connection(&connection, &source.id, object_id)
+    }
+
+    pub fn cloud_vault_companions(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Vec<(String, ImageCompanion)>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        load_cloud_vault_companions_with_connection(&connection, &source.id, object_id)
     }
 
     pub fn rdcman_dpapi_companions(
@@ -2724,6 +2878,114 @@ impl TskImageContentReader {
         let object_id = parse_object_id(&source.id, file_id)?;
         let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
         load_firefox_login_companions(&catalog_path, &source.id, object_id)
+    }
+
+    pub fn mail_credentials_companions(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Vec<ImageCompanion>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let connection = self.catalog_pool.checkout(&catalog)?;
+        let primary_name: String = connection
+            .query_row(
+                "SELECT name FROM tsk_files WHERE obj_id=?",
+                params![object_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+        let lower = primary_name.to_ascii_lowercase();
+        if lower == "logins.json" {
+            let prefs = load_same_dir_named_companion_with_connection(
+                &connection,
+                &source.id,
+                object_id,
+                "prefs.js",
+                64 * 1024 * 1024,
+                "mail client prefs.js",
+            )?;
+            drop(connection);
+            let mut companions = load_firefox_login_companions(&catalog, &source.id, object_id)?;
+            if let Some(prefs) = prefs {
+                companions.push(prefs);
+            }
+            return Ok(companions);
+        }
+        drop(connection);
+        if lower == "ntuser.dat" || lower == "accounts.dat" {
+            return load_all_optional_user_dpapi_masterkeys(&catalog, &source.id, object_id);
+        }
+        Ok(Vec::new())
+    }
+
+    pub fn encrypted_notes_companions(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Vec<ImageCompanion>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let connection = self.catalog_pool.checkout(&catalog)?;
+        load_session_desktop_companions_with_connection(&connection, &source.id, object_id)
+    }
+
+    pub fn terminal_sftp_dpapi_companions(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Vec<ImageCompanion>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let connection = self.catalog_pool.checkout(&catalog)?;
+        let (raw_parent, name): (String, String) = connection
+            .query_row(
+                "SELECT COALESCE(parent_path,''),name FROM tsk_files WHERE obj_id=?",
+                params![object_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+        drop(connection);
+        let full_lower = format!(
+            "{}{}",
+            normalized_catalog_parent(&raw_parent),
+            name
+        )
+        .to_ascii_lowercase();
+        let needs_dpapi = full_lower.contains("/svn.simple/")
+            || (name.to_ascii_lowercase().ends_with(".xml") && full_lower.contains("smartftp"));
+        if !needs_dpapi {
+            return Ok(Vec::new());
+        }
+        load_all_optional_user_dpapi_masterkeys(&catalog, &source.id, object_id)
+    }
+
+    pub fn devops_secrets_companions(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Vec<ImageCompanion>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog = catalog_path(&self.data_dir, case_id, &source.id)?;
+        load_devops_secrets_companions(&catalog, &source.id, object_id)
     }
 
     pub fn firefox_cache2_members(
@@ -5387,6 +5649,292 @@ fn find_optional_user_dpapi_masterkey(
     Ok(matches.pop())
 }
 
+pub(crate) fn is_canonical_guid_filename(name: &str) -> bool {
+    if name.len() != 36 {
+        return false;
+    }
+    name.bytes().enumerate().all(|(idx, b)| {
+        if matches!(idx, 8 | 13 | 18 | 23) {
+            b == b'-'
+        } else {
+            b.is_ascii_hexdigit()
+        }
+    })
+}
+
+fn load_all_optional_user_dpapi_masterkeys(
+    catalog_path: &Path,
+    source_id: &str,
+    object_id: i64,
+) -> AppResult<Vec<ImageCompanion>> {
+    const MAX_MASTERKEYS: usize = 64;
+    const MAX_MASTERKEY_BYTES: u64 = 1024 * 1024;
+    let Some((fs_object_id, masterkey_parent, _)) =
+        load_optional_user_dpapi_context(catalog_path, object_id)?
+    else {
+        return Ok(Vec::new());
+    };
+    let connection = Connection::open_with_flags(
+        catalog_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let mut statement = connection.prepare(
+        "SELECT obj_id,COALESCE(parent_path,''),name,COALESCE(size,0) FROM tsk_files \
+         WHERE fs_obj_id=? AND type=0 \
+           AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 \
+           AND (COALESCE(dir_flags,0)&2)=0 AND (COALESCE(meta_flags,0)&2)=0 \
+           AND lower(replace(COALESCE(parent_path,''),char(92),'/')) LIKE lower(?) \
+         ORDER BY obj_id",
+    )?;
+    let pattern = format!("{masterkey_parent}%");
+    let rows = statement.query_map(params![fs_object_id, pattern], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+        ))
+    })?;
+    let mut seen_guids = HashSet::new();
+    let mut companions = Vec::new();
+    for row in rows {
+        let (id, raw_parent, name, size) = row?;
+        if !is_canonical_guid_filename(&name) {
+            continue;
+        }
+        let parent = normalized_catalog_parent(&raw_parent);
+        let Some(relative) = strip_case_insensitive_prefix(&parent, &masterkey_parent) else {
+            continue;
+        };
+        let components = relative
+            .trim_matches('/')
+            .split('/')
+            .filter(|value| !value.is_empty())
+            .collect::<Vec<_>>();
+        if components.len() != 1 || !components[0].starts_with("S-") {
+            continue;
+        }
+        let size = u64::try_from(size)
+            .map_err(|_| AppError::Conflict("image DPAPI master key has negative size".into()))?;
+        if size > MAX_MASTERKEY_BYTES {
+            return Err(AppError::PayloadTooLarge(
+                "image DPAPI master key exceeds the 1 MiB limit".into(),
+            ));
+        }
+        let guid_key = name.to_ascii_lowercase();
+        if !seen_guids.insert(guid_key) {
+            return Err(AppError::Conflict(format!(
+                "image DPAPI master key '{name}' is ambiguous under user Protect directory"
+            )));
+        }
+        companions.push(ImageCompanion {
+            file_id: format!("{source_id}:tsk:{id}"),
+            source_path: catalog_relative_path(&parent, &name),
+            name,
+            size,
+        });
+        if companions.len() >= MAX_MASTERKEYS {
+            break;
+        }
+    }
+    Ok(companions)
+}
+
+fn load_named_companion_in_dir(
+    connection: &Connection,
+    source_id: &str,
+    fs_object_id: i64,
+    target_parent: &str,
+    wanted_name: &str,
+    max_bytes: u64,
+    label: &str,
+) -> AppResult<Option<ImageCompanion>> {
+    let mut statement = connection.prepare_cached(
+        "SELECT obj_id,COALESCE(parent_path,''),name,COALESCE(size,0) FROM tsk_files \
+         WHERE fs_obj_id=? AND lower(replace(COALESCE(parent_path,''),char(92),'/'))=lower(?) \
+           AND lower(name)=lower(?) AND type=0 \
+           AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 \
+           AND (COALESCE(dir_flags,0)&2)=0 AND (COALESCE(meta_flags,0)&2)=0 \
+         ORDER BY obj_id",
+    )?;
+    let rows = statement.query_map(params![fs_object_id, target_parent, wanted_name], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+        ))
+    })?;
+    let mut matches = Vec::new();
+    for row in rows {
+        let (id, raw_parent, name, size) = row?;
+        let size = u64::try_from(size)
+            .map_err(|_| AppError::Conflict(format!("{label} companion has negative size")))?;
+        if size > max_bytes {
+            return Err(AppError::PayloadTooLarge(format!(
+                "{label} companion exceeds the {max_bytes}-byte limit"
+            )));
+        }
+        let parent = normalized_catalog_parent(&raw_parent);
+        matches.push(ImageCompanion {
+            file_id: format!("{source_id}:tsk:{id}"),
+            source_path: catalog_relative_path(&parent, &name),
+            name,
+            size,
+        });
+    }
+    if matches.len() > 1 {
+        return Err(AppError::Conflict(format!(
+            "{label} companion '{wanted_name}' is ambiguous"
+        )));
+    }
+    Ok(matches.pop())
+}
+
+fn load_session_desktop_companions_with_connection(
+    connection: &Connection,
+    source_id: &str,
+    object_id: i64,
+) -> AppResult<Vec<ImageCompanion>> {
+    const MAX_SESSION_CONFIG_BYTES: u64 = 16 * 1024 * 1024;
+    const MAX_SESSION_DB_BYTES: u64 = 256 * 1024 * 1024;
+    let (fs_object_id, raw_parent, name): (Option<i64>, String, String) = connection
+        .query_row(
+            "SELECT fs_obj_id,COALESCE(parent_path,''),name FROM tsk_files WHERE obj_id=?",
+            params![object_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+    let Some(fs_object_id) = fs_object_id else {
+        return Ok(Vec::new());
+    };
+    let parent = normalized_catalog_parent(&raw_parent);
+    let lower = name.to_ascii_lowercase();
+    if lower == "db.sqlite" {
+        let trimmed = parent.trim_end_matches('/');
+        if let Some((session_parent, last_dir)) = trimmed.rsplit_once('/')
+            && last_dir.eq_ignore_ascii_case("sql")
+        {
+            let config_parent = if session_parent.is_empty() {
+                "/".to_owned()
+            } else {
+                format!("{session_parent}/")
+            };
+            if let Some(cfg) = load_named_companion_in_dir(
+                connection,
+                source_id,
+                fs_object_id,
+                &config_parent,
+                "config.json",
+                MAX_SESSION_CONFIG_BYTES,
+                "Session Desktop config.json",
+            )? {
+                return Ok(vec![cfg]);
+            }
+        }
+    } else if lower == "config.json" {
+        let sql_parent = format!("{parent}sql/");
+        if let Some(db) = load_named_companion_in_dir(
+            connection,
+            source_id,
+            fs_object_id,
+            &sql_parent,
+            "db.sqlite",
+            MAX_SESSION_DB_BYTES,
+            "Session Desktop db.sqlite",
+        )? {
+            return Ok(vec![db]);
+        }
+    }
+    Ok(Vec::new())
+}
+
+fn load_devops_secrets_companions(
+    catalog_path: &Path,
+    source_id: &str,
+    object_id: i64,
+) -> AppResult<Vec<ImageCompanion>> {
+    const MAX_JENKINS_KEY_BYTES: u64 = 1024 * 1024;
+    const MAX_JENKINS_CREDS_BYTES: u64 = 16 * 1024 * 1024;
+    let connection = Connection::open_with_flags(
+        catalog_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let (fs_object_id, raw_parent, name): (Option<i64>, String, String) = connection
+        .query_row(
+            "SELECT fs_obj_id,COALESCE(parent_path,''),name FROM tsk_files WHERE obj_id=?",
+            params![object_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+    let Some(fs_object_id) = fs_object_id else {
+        return Ok(Vec::new());
+    };
+    let parent = normalized_catalog_parent(&raw_parent);
+    let lower = name.to_ascii_lowercase();
+    if lower == "credentials.xml" {
+        let secrets_parent = format!("{parent}secrets/");
+        let mut companions = Vec::new();
+        for wanted in ["master.key", "hudson.util.Secret"] {
+            if let Some(member) = load_named_companion_in_dir(
+                &connection,
+                source_id,
+                fs_object_id,
+                &secrets_parent,
+                wanted,
+                MAX_JENKINS_KEY_BYTES,
+                "Jenkins secret",
+            )? {
+                companions.push(member);
+            }
+        }
+        return Ok(companions);
+    }
+    if lower == "hudson.util.secret" {
+        let mut companions = Vec::new();
+        if let Some(mk) = load_named_companion_in_dir(
+            &connection,
+            source_id,
+            fs_object_id,
+            &parent,
+            "master.key",
+            MAX_JENKINS_KEY_BYTES,
+            "Jenkins master.key",
+        )? {
+            companions.push(mk);
+        }
+        let trimmed = parent.trim_end_matches('/');
+        if let Some((jenkins_home, last_dir)) = trimmed.rsplit_once('/')
+            && last_dir.eq_ignore_ascii_case("secrets")
+        {
+            let creds_parent = if jenkins_home.is_empty() {
+                "/".to_owned()
+            } else {
+                format!("{jenkins_home}/")
+            };
+            if let Some(creds) = load_named_companion_in_dir(
+                &connection,
+                source_id,
+                fs_object_id,
+                &creds_parent,
+                "credentials.xml",
+                MAX_JENKINS_CREDS_BYTES,
+                "Jenkins credentials.xml",
+            )? {
+                companions.push(creds);
+            }
+        }
+        return Ok(companions);
+    }
+    drop(connection);
+    if lower == "sqlstudio.bin" {
+        return load_all_optional_user_dpapi_masterkeys(catalog_path, source_id, object_id);
+    }
+    Ok(Vec::new())
+}
+
 fn load_same_dir_named_companion_with_connection(
     connection: &Connection,
     source_id: &str,
@@ -5446,6 +5994,403 @@ fn load_same_dir_named_companion_with_connection(
         name,
         size,
     }))
+}
+
+fn load_cryptnet_content_companion_with_connection(
+    connection: &Connection,
+    source_id: &str,
+    object_id: i64,
+) -> AppResult<Option<ImageCompanion>> {
+    const MAX_CRYPTNET_CONTENT_BYTES: u64 = 64 * 1024 * 1024;
+    let mut lookup = connection.prepare_cached(
+        "SELECT fs_obj_id, name, COALESCE(parent_path,'') FROM tsk_files WHERE obj_id=?",
+    )?;
+    let (fs_object_id, primary_name, parent_path): (Option<i64>, String, String) = lookup
+        .query_row(params![object_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .optional()?
+        .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+    let fs_object_id = fs_object_id.ok_or_else(|| {
+        AppError::BadRequest("image catalog file does not belong to a filesystem".into())
+    })?;
+    if primary_name.is_empty()
+        || primary_name.contains(['/', '\\'])
+        || primary_name.chars().any(char::is_control)
+    {
+        return Ok(None);
+    }
+    let normalized_parent = parent_path.replace('\\', "/");
+    let trimmed = normalized_parent.trim_end_matches('/');
+    let (prefix, last_segment) = match trimmed.rsplit_once('/') {
+        Some((prefix, segment)) => (prefix, segment),
+        None => ("", trimmed),
+    };
+    if !last_segment.eq_ignore_ascii_case("MetaData") {
+        return Ok(None);
+    }
+    let content_parent = if prefix.is_empty() {
+        "/Content/".to_owned()
+    } else {
+        format!("{prefix}/Content/")
+    };
+    let mut statement = connection.prepare_cached(
+        "SELECT obj_id, name, COALESCE(parent_path,''), COALESCE(size,0) FROM tsk_files \
+         WHERE fs_obj_id=? AND lower(replace(COALESCE(parent_path,''), '\\', '/'))=lower(?) \
+           AND lower(name)=lower(?) \
+           AND type=0 \
+           AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 \
+           AND (COALESCE(dir_flags,0) & 2)=0 AND (COALESCE(meta_flags,0) & 2)=0 \
+         ORDER BY obj_id",
+    )?;
+    let rows = statement.query_map(params![fs_object_id, content_parent, primary_name], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+        ))
+    })?;
+    let mut matches = Vec::new();
+    for row in rows {
+        matches.push(row?);
+    }
+    if matches.len() > 1 {
+        return Err(AppError::Conflict(
+            "image CryptnetUrlCache Content companion is ambiguous in directory".into(),
+        ));
+    }
+    let Some((id, name, actual_parent, size)) = matches.pop() else {
+        return Ok(None);
+    };
+    let size = u64::try_from(size).map_err(|_| {
+        AppError::Conflict(
+            "image CryptnetUrlCache Content companion has a negative catalog size".into(),
+        )
+    })?;
+    if size > MAX_CRYPTNET_CONTENT_BYTES {
+        return Err(AppError::PayloadTooLarge(format!(
+            "image CryptnetUrlCache Content companion exceeds the {MAX_CRYPTNET_CONTENT_BYTES}-byte limit"
+        )));
+    }
+    Ok(Some(ImageCompanion {
+        file_id: format!("{source_id}:tsk:{id}"),
+        source_path: catalog_relative_path(&actual_parent, &name),
+        name,
+        size,
+    }))
+}
+
+fn load_macos_timesync_companions_with_connection(
+    connection: &Connection,
+    source_id: &str,
+    object_id: i64,
+) -> AppResult<Vec<ImageCompanion>> {
+    const MAX_TIMESYNC_FILES: usize = 64;
+    const MAX_TIMESYNC_FILE_BYTES: u64 = 4 * 1024 * 1024;
+    const MAX_TIMESYNC_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
+
+    let mut lookup = connection.prepare_cached(
+        "SELECT fs_obj_id, name, COALESCE(parent_path,'') FROM tsk_files WHERE obj_id=?",
+    )?;
+    let (fs_object_id, primary_name, parent_path): (Option<i64>, String, String) = lookup
+        .query_row(params![object_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .optional()?
+        .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+    let fs_object_id = fs_object_id.ok_or_else(|| {
+        AppError::BadRequest("image catalog file does not belong to a filesystem".into())
+    })?;
+    if !primary_name.to_ascii_lowercase().ends_with(".tracev3") {
+        return Ok(Vec::new());
+    }
+
+    let normalized_parent = parent_path.replace('\\', "/");
+    let segments: Vec<&str> = normalized_parent
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    let mut candidate_dirs: Vec<String> = Vec::new();
+    let mut push_candidate = |parts: &[&str]| {
+        let dir = if parts.is_empty() {
+            "/timesync/".to_owned()
+        } else {
+            format!("/{}/timesync/", parts.join("/"))
+        };
+        if !candidate_dirs.iter().any(|existing| existing.eq_ignore_ascii_case(&dir)) {
+            candidate_dirs.push(dir);
+        }
+    };
+    if segments.len() >= 1 {
+        push_candidate(&segments[..segments.len() - 1]);
+    }
+    push_candidate(&segments);
+    if segments.len() >= 2 {
+        push_candidate(&segments[..segments.len() - 2]);
+    }
+
+    let mut statement = connection.prepare_cached(
+        "SELECT obj_id, name, COALESCE(parent_path,''), COALESCE(size,0) FROM tsk_files \
+         WHERE fs_obj_id=? AND lower(replace(COALESCE(parent_path,''), '\\', '/'))=lower(?) \
+           AND lower(name) LIKE '%.timesync' \
+           AND type=0 \
+           AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 \
+           AND (COALESCE(dir_flags,0) & 2)=0 AND (COALESCE(meta_flags,0) & 2)=0 \
+         ORDER BY lower(name), obj_id",
+    )?;
+
+    for candidate_dir in candidate_dirs {
+        let rows = statement.query_map(params![fs_object_id, candidate_dir], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })?;
+        let mut companions = Vec::new();
+        let mut seen_names = HashSet::new();
+        let mut total_bytes = 0u64;
+        for row in rows {
+            let (id, name, actual_parent, raw_size) = row?;
+            if name.is_empty()
+                || name.contains(['/', '\\'])
+                || name.chars().any(char::is_control)
+            {
+                continue;
+            }
+            let Ok(size) = u64::try_from(raw_size) else {
+                continue;
+            };
+            if size == 0 || size > MAX_TIMESYNC_FILE_BYTES {
+                continue;
+            }
+            let lower = name.to_ascii_lowercase();
+            if !seen_names.insert(lower) {
+                continue;
+            }
+            if companions.len() >= MAX_TIMESYNC_FILES {
+                break;
+            }
+            let Some(next_total) = total_bytes.checked_add(size) else {
+                break;
+            };
+            if next_total > MAX_TIMESYNC_TOTAL_BYTES {
+                break;
+            }
+            total_bytes = next_total;
+            companions.push(ImageCompanion {
+                file_id: format!("{source_id}:tsk:{id}"),
+                source_path: catalog_relative_path(&actual_parent, &name),
+                name,
+                size,
+            });
+        }
+        if !companions.is_empty() {
+            return Ok(companions);
+        }
+    }
+
+    Ok(Vec::new())
+}
+
+fn load_cloud_vault_companions_with_connection(
+    connection: &Connection,
+    source_id: &str,
+    object_id: i64,
+) -> AppResult<Vec<(String, ImageCompanion)>> {
+    const MAX_METADATA_BYTES: u64 = 1024 * 1024;
+    const MAX_DATA_FILES: usize = 64;
+    const MAX_DATA_FILE_BYTES: u64 = 16 * 1024 * 1024;
+    const MAX_DATA_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
+    const MAX_DATA_DEPTH: usize = 6;
+
+    let mut lookup = connection.prepare_cached(
+        "SELECT fs_obj_id, name, COALESCE(parent_path,'') FROM tsk_files WHERE obj_id=?",
+    )?;
+    let (fs_object_id, primary_name, parent_path): (Option<i64>, String, String) = lookup
+        .query_row(params![object_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .optional()?
+        .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+    let fs_object_id = fs_object_id.ok_or_else(|| {
+        AppError::BadRequest("image catalog file does not belong to a filesystem".into())
+    })?;
+
+    let lower = primary_name.to_ascii_lowercase();
+    let mut results: Vec<(String, ImageCompanion)> = Vec::new();
+
+    if lower == "vault.cryptomator" || lower == "masterkey.cryptomator" {
+        let sibling_name = if lower == "vault.cryptomator" {
+            "masterkey.cryptomator"
+        } else {
+            "vault.cryptomator"
+        };
+        if let Some(sibling) = load_same_dir_named_companion_with_connection(
+            connection,
+            source_id,
+            object_id,
+            sibling_name,
+            MAX_METADATA_BYTES,
+            "Cryptomator vault metadata",
+        )? {
+            results.push((sibling.name.clone(), sibling));
+        }
+
+        let normalized_parent = parent_path.replace('\\', "/");
+        let parent_trimmed = normalized_parent.trim_matches('/');
+        let d_prefix = if parent_trimmed.is_empty() {
+            "/d/".to_owned()
+        } else {
+            format!("/{parent_trimmed}/d/")
+        };
+        let like_pattern = format!("{d_prefix}%");
+        let mut stmt = connection.prepare_cached(
+            "SELECT obj_id, name, COALESCE(parent_path,''), COALESCE(size,0) FROM tsk_files \
+             WHERE fs_obj_id=? AND lower(replace(COALESCE(parent_path,''), '\\', '/')) LIKE lower(?) \
+               AND (lower(name) LIKE '%.c9r' OR lower(name) LIKE '%.c9s') \
+               AND type=0 \
+               AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 \
+               AND (COALESCE(dir_flags,0) & 2)=0 AND (COALESCE(meta_flags,0) & 2)=0 \
+             ORDER BY lower(replace(COALESCE(parent_path,''), '\\', '/')), lower(name), obj_id",
+        )?;
+        let rows = stmt.query_map(params![fs_object_id, like_pattern], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })?;
+        let d_prefix_lower = d_prefix.to_ascii_lowercase();
+        let mut seen_rel = HashSet::new();
+        let mut data_count = 0usize;
+        let mut total_bytes = 0u64;
+        for row in rows {
+            let (id, name, actual_parent, raw_size) = row?;
+            if name.is_empty()
+                || name == "."
+                || name == ".."
+                || name.contains(['/', '\\'])
+                || name.chars().any(char::is_control)
+            {
+                continue;
+            }
+            let Ok(size) = u64::try_from(raw_size) else {
+                continue;
+            };
+            if size > MAX_DATA_FILE_BYTES {
+                continue;
+            }
+            let norm_actual = actual_parent.replace('\\', "/");
+            let norm_actual_with_slashes = format!("/{}/", norm_actual.trim_matches('/'));
+            if !norm_actual_with_slashes
+                .to_ascii_lowercase()
+                .starts_with(&d_prefix_lower)
+            {
+                continue;
+            }
+            let tail = &norm_actual_with_slashes[d_prefix.len()..];
+            let mut rel_parts = vec!["d"];
+            let mut safe = true;
+            for seg in tail.split('/').filter(|s| !s.is_empty()) {
+                if seg == "." || seg == ".." || seg.chars().any(char::is_control) {
+                    safe = false;
+                    break;
+                }
+                rel_parts.push(seg);
+            }
+            if !safe || rel_parts.len() > MAX_DATA_DEPTH {
+                continue;
+            }
+            rel_parts.push(&name);
+            let rel_path = rel_parts.join("/");
+            if !seen_rel.insert(rel_path.to_ascii_lowercase()) {
+                continue;
+            }
+            if data_count >= MAX_DATA_FILES {
+                break;
+            }
+            let Some(next_total) = total_bytes.checked_add(size) else {
+                break;
+            };
+            if next_total > MAX_DATA_TOTAL_BYTES {
+                continue;
+            }
+            total_bytes = next_total;
+            data_count += 1;
+            results.push((
+                rel_path,
+                ImageCompanion {
+                    file_id: format!("{source_id}:tsk:{id}"),
+                    source_path: catalog_relative_path(&actual_parent, &name),
+                    name,
+                    size,
+                },
+            ));
+        }
+        return Ok(results);
+    }
+
+    if lower.ends_with(".c9r") && lower.len() > 4 {
+        let normalized_parent = parent_path.replace('\\', "/");
+        let segments: Vec<&str> = normalized_parent
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+            .collect();
+        let mut stmt = connection.prepare_cached(
+            "SELECT obj_id, name, COALESCE(parent_path,''), COALESCE(size,0) FROM tsk_files \
+             WHERE fs_obj_id=? AND lower(replace(COALESCE(parent_path,''), '\\', '/'))=lower(?) \
+               AND lower(name)=lower(?) \
+               AND type=0 \
+               AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 \
+               AND (COALESCE(dir_flags,0) & 2)=0 AND (COALESCE(meta_flags,0) & 2)=0 \
+             ORDER BY obj_id",
+        )?;
+        for wanted in ["masterkey.cryptomator", "vault.cryptomator"] {
+            for up in 0..=3usize {
+                if up > segments.len() {
+                    break;
+                }
+                let dir_slice = &segments[..segments.len() - up];
+                let candidate_dir = if dir_slice.is_empty() {
+                    "/".to_owned()
+                } else {
+                    format!("/{}/", dir_slice.join("/"))
+                };
+                let mut rows = stmt.query_map(params![fs_object_id, candidate_dir, wanted], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                })?;
+                if let Some(first) = rows.next() {
+                    let (id, name, actual_parent, raw_size) = first?;
+                    let Ok(size) = u64::try_from(raw_size) else {
+                        continue;
+                    };
+                    if size <= MAX_METADATA_BYTES {
+                        results.push((
+                            name.clone(),
+                            ImageCompanion {
+                                file_id: format!("{source_id}:tsk:{id}"),
+                                source_path: catalog_relative_path(&actual_parent, &name),
+                                name,
+                                size,
+                            },
+                        ));
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    Ok(results)
 }
 
 fn decode_bounded_windows_text(bytes: &[u8]) -> AppResult<String> {
@@ -10694,5 +11639,203 @@ mod tests {
             msal_dpapi_masterkey_guid(raw_dpapi).as_deref(),
             Some("5e9ff133-40e3-4abe-8a2e-2b4e62bd0cc6")
         );
+    }
+
+    #[test]
+    fn batch7_cryptnet_content_companion_lookup() {
+        let temp = tempdir().unwrap();
+        let catalog = temp.path().join("batch7.sqlite");
+        create_catalog(&catalog, 1, 0);
+        let connection = Connection::open(&catalog).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO tsk_files VALUES(200,7,1,128,4,300,0,0,5,1,1,1,256,'A1B2C3D4E5F60718293A4B5C6D7E8F90','/Users/alice/AppData/LocalLow/Microsoft/CryptnetUrlCache/MetaData/');
+                 INSERT INTO tsk_files VALUES(201,7,1,128,4,301,0,0,5,1,1,1,4096,'a1b2c3d4e5f60718293a4b5c6d7e8f90','/Users/alice/AppData/LocalLow/Microsoft/CryptnetUrlCache/Content/');
+                 INSERT INTO tsk_files VALUES(202,7,1,128,4,302,0,0,5,1,1,1,4096,'a1b2c3d4e5f60718293a4b5c6d7e8f90','/Users/bob/AppData/LocalLow/Microsoft/CryptnetUrlCache/Content/');
+                 INSERT INTO tsk_files VALUES(210,7,1,128,4,310,0,0,5,1,1,1,256,'11111111111111111111111111111111','/Users/alice/AppData/LocalLow/Microsoft/CryptnetUrlCache/MetaData/');
+                 INSERT INTO tsk_files VALUES(211,7,1,128,4,311,0,0,5,1,1,1,70000000,'11111111111111111111111111111111','/Users/alice/AppData/LocalLow/Microsoft/CryptnetUrlCache/Content/');
+                 INSERT INTO tsk_files VALUES(220,7,1,128,4,320,0,0,5,1,1,1,256,'22222222222222222222222222222222','/Users/alice/AppData/LocalLow/Microsoft/CryptnetUrlCache/MetaData/');
+                 INSERT INTO tsk_files VALUES(221,7,1,128,4,321,0,0,3,1,1,1,128,'22222222222222222222222222222222','/Users/alice/AppData/LocalLow/Microsoft/CryptnetUrlCache/Content/');
+                 INSERT INTO tsk_files VALUES(230,7,1,128,4,330,0,0,5,1,1,1,256,'33333333333333333333333333333333','/Users/alice/AppData/LocalLow/Microsoft/CryptnetUrlCache/Other/');",
+            )
+            .unwrap();
+
+        // Exact sibling Content/<MD5> lookup (case-insensitive, same user directory).
+        let matched = load_cryptnet_content_companion_with_connection(&connection, "SOURCE1", 200)
+            .unwrap()
+            .unwrap();
+        assert_eq!(matched.file_id, "SOURCE1:tsk:201");
+        assert_eq!(matched.size, 4096);
+        assert_eq!(
+            matched.source_path,
+            "Users/alice/AppData/LocalLow/Microsoft/CryptnetUrlCache/Content/a1b2c3d4e5f60718293a4b5c6d7e8f90"
+        );
+
+        // Oversized (> 64 MiB) Content companion is rejected.
+        assert!(load_cryptnet_content_companion_with_connection(&connection, "SOURCE1", 210).is_err());
+
+        // Symlink (dir_type=3) Content companion is ignored.
+        assert!(
+            load_cryptnet_content_companion_with_connection(&connection, "SOURCE1", 220)
+                .unwrap()
+                .is_none()
+        );
+
+        // Non-MetaData parent returns None.
+        assert!(
+            load_cryptnet_content_companion_with_connection(&connection, "SOURCE1", 230)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn batch10_web_container_and_macos_timesync_companion_lookup() {
+        let temp = tempdir().unwrap();
+        let catalog = temp.path().join("batch10.sqlite");
+        create_catalog(&catalog, 1, 0);
+        let connection = Connection::open(&catalog).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO tsk_files VALUES(300,7,1,128,4,400,0,0,5,1,1,1,512,'config.v2.json','/var/lib/docker/containers/abc123/');
+                 INSERT INTO tsk_files VALUES(301,7,1,128,4,401,0,0,5,1,1,1,1024,'hostconfig.json','/var/lib/docker/containers/abc123/');
+                 INSERT INTO tsk_files VALUES(310,7,1,128,4,410,0,0,5,1,1,1,512,'config.v2.json','/var/lib/docker/containers/oversized/');
+                 INSERT INTO tsk_files VALUES(311,7,1,128,4,411,0,0,5,1,1,1,20000000,'hostconfig.json','/var/lib/docker/containers/oversized/');
+                 INSERT INTO tsk_files VALUES(320,7,1,128,4,420,0,0,5,1,1,1,4096,'0000000000000001.tracev3','/private/var/db/diagnostics/Persist/');
+                 INSERT INTO tsk_files VALUES(321,7,1,128,4,421,0,0,5,1,1,1,128,'0000000000000002.timesync','/private/var/db/diagnostics/timesync/');
+                 INSERT INTO tsk_files VALUES(322,7,1,128,4,422,0,0,5,1,1,1,256,'0000000000000001.timesync','/private/var/db/diagnostics/timesync/');
+                 INSERT INTO tsk_files VALUES(323,7,1,128,4,423,0,0,3,1,1,1,64,'0000000000000003.timesync','/private/var/db/diagnostics/timesync/');
+                 INSERT INTO tsk_files VALUES(324,7,1,128,4,424,0,0,5,1,1,1,5000000,'0000000000000004.timesync','/private/var/db/diagnostics/timesync/');",
+            )
+            .unwrap();
+
+        // Docker sibling hostconfig.json next to config.v2.json (bounded <= 16 MiB).
+        let hostconfig = load_same_dir_named_companion_with_connection(
+            &connection,
+            "SOURCE1",
+            300,
+            "hostconfig.json",
+            16 * 1024 * 1024,
+            "Docker hostconfig.json",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(hostconfig.file_id, "SOURCE1:tsk:301");
+        assert_eq!(hostconfig.name, "hostconfig.json");
+        assert_eq!(hostconfig.size, 1024);
+
+        // Oversized (> 16 MiB) hostconfig.json is rejected.
+        assert!(
+            load_same_dir_named_companion_with_connection(
+                &connection,
+                "SOURCE1",
+                310,
+                "hostconfig.json",
+                16 * 1024 * 1024,
+                "Docker hostconfig.json",
+            )
+            .is_err()
+        );
+
+        // macOS Unified Logs sibling ../timesync/*.timesync skips symlinks and > 4 MiB files, sorted deterministically.
+        let timesync =
+            load_macos_timesync_companions_with_connection(&connection, "SOURCE1", 320).unwrap();
+        assert_eq!(timesync.len(), 2);
+        assert_eq!(timesync[0].name, "0000000000000001.timesync");
+        assert_eq!(timesync[1].name, "0000000000000002.timesync");
+    }
+
+    #[test]
+    fn batch12_cloud_vault_companion_lookup() {
+        let temp = tempdir().unwrap();
+        let catalog = temp.path().join("batch12.sqlite");
+        create_catalog(&catalog, 1, 0);
+        let connection = Connection::open(&catalog).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO tsk_files VALUES(400,7,1,128,4,500,0,0,5,1,1,1,512,'vault.cryptomator','/Users/alice/Vault/');
+                 INSERT INTO tsk_files VALUES(401,7,1,128,4,501,0,0,5,1,1,1,1024,'masterkey.cryptomator','/Users/alice/Vault/');
+                 INSERT INTO tsk_files VALUES(402,7,1,128,4,502,0,0,5,1,1,1,2048,'AAAA.c9r','/Users/alice/Vault/d/AB/CDEF01234567890123456789012345/');
+                 INSERT INTO tsk_files VALUES(403,7,1,128,4,503,0,0,3,1,1,1,128,'LINK.c9r','/Users/alice/Vault/d/AB/CDEF01234567890123456789012345/');",
+            )
+            .unwrap();
+
+        let from_vault =
+            load_cloud_vault_companions_with_connection(&connection, "SOURCE1", 400).unwrap();
+        assert_eq!(from_vault.len(), 2);
+        assert_eq!(from_vault[0].0, "masterkey.cryptomator");
+        assert_eq!(from_vault[0].1.file_id, "SOURCE1:tsk:401");
+        assert_eq!(
+            from_vault[1].0,
+            "d/AB/CDEF01234567890123456789012345/AAAA.c9r"
+        );
+        assert_eq!(from_vault[1].1.file_id, "SOURCE1:tsk:402");
+
+        let from_mk =
+            load_cloud_vault_companions_with_connection(&connection, "SOURCE1", 401).unwrap();
+        assert_eq!(from_mk.len(), 2);
+        assert_eq!(from_mk[0].0, "vault.cryptomator");
+        assert_eq!(
+            from_mk[1].0,
+            "d/AB/CDEF01234567890123456789012345/AAAA.c9r"
+        );
+
+        let from_c9r =
+            load_cloud_vault_companions_with_connection(&connection, "SOURCE1", 402).unwrap();
+        assert_eq!(from_c9r.len(), 2);
+        assert_eq!(from_c9r[0].0, "masterkey.cryptomator");
+        assert_eq!(from_c9r[1].0, "vault.cryptomator");
+    }
+
+    #[test]
+    fn batch13_session_jenkins_and_user_dpapi_companion_lookup() {
+        let temp = tempdir().unwrap();
+        let catalog = temp.path().join("batch13.sqlite");
+        create_catalog(&catalog, 1, 0);
+        let connection = Connection::open(&catalog).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO tsk_files VALUES(500,7,1,128,4,600,0,0,5,1,1,1,4096,'db.sqlite','/Users/alice/AppData/Roaming/Session/sql/');
+                 INSERT INTO tsk_files VALUES(501,7,1,128,4,601,0,0,5,1,1,1,512,'config.json','/Users/alice/AppData/Roaming/Session/');
+                 INSERT INTO tsk_files VALUES(510,7,1,128,4,610,0,0,5,1,1,1,2048,'credentials.xml','/var/lib/jenkins/');
+                 INSERT INTO tsk_files VALUES(511,7,1,128,4,611,0,0,5,1,1,1,256,'master.key','/var/lib/jenkins/secrets/');
+                 INSERT INTO tsk_files VALUES(512,7,1,128,4,612,0,0,5,1,1,1,256,'hudson.util.Secret','/var/lib/jenkins/secrets/');
+                 INSERT INTO tsk_files VALUES(520,7,1,128,4,620,0,0,5,1,1,1,4096,'SqlStudio.bin','/Users/alice/AppData/Roaming/Microsoft/SQL Server Management Studio/18.0/');
+                 INSERT INTO tsk_files VALUES(521,7,1,128,4,621,0,0,5,1,1,1,512,'11111111-2222-3333-4444-555555555555','/Users/alice/AppData/Roaming/Microsoft/Protect/S-1-5-21-1-2-3-1001/');
+                 INSERT INTO tsk_files VALUES(522,7,1,128,4,622,0,0,5,1,1,1,512,'22222222-3333-4444-5555-666666666666','/Users/bob/AppData/Roaming/Microsoft/Protect/S-1-5-21-1-2-3-1002/');
+                 INSERT INTO tsk_files VALUES(523,7,1,128,4,623,0,0,5,1,1,1,64,'Preferred','/Users/alice/AppData/Roaming/Microsoft/Protect/S-1-5-21-1-2-3-1001/');",
+            )
+            .unwrap();
+
+        // Session Desktop db.sqlite <-> config.json
+        let from_db =
+            load_session_desktop_companions_with_connection(&connection, "SOURCE1", 500).unwrap();
+        assert_eq!(from_db.len(), 1);
+        assert_eq!(from_db[0].file_id, "SOURCE1:tsk:501");
+        assert_eq!(from_db[0].name, "config.json");
+
+        let from_cfg =
+            load_session_desktop_companions_with_connection(&connection, "SOURCE1", 501).unwrap();
+        assert_eq!(from_cfg.len(), 1);
+        assert_eq!(from_cfg[0].file_id, "SOURCE1:tsk:500");
+        assert_eq!(from_cfg[0].name, "db.sqlite");
+
+        // Jenkins credentials.xml -> secrets/master.key + secrets/hudson.util.Secret
+        let jenkins = load_devops_secrets_companions(&catalog, "SOURCE1", 510).unwrap();
+        assert_eq!(jenkins.len(), 2);
+        assert_eq!(jenkins[0].name, "master.key");
+        assert_eq!(jenkins[1].name, "hudson.util.Secret");
+
+        // Jenkins hudson.util.Secret -> sibling master.key + parent credentials.xml
+        let jenkins_rev = load_devops_secrets_companions(&catalog, "SOURCE1", 512).unwrap();
+        assert_eq!(jenkins_rev.len(), 2);
+        assert_eq!(jenkins_rev[0].name, "master.key");
+        assert_eq!(jenkins_rev[1].name, "credentials.xml");
+
+        // SSMS SqlStudio.bin -> same-user DPAPI master key only (skips Preferred and bob's key).
+        let ssms = load_devops_secrets_companions(&catalog, "SOURCE1", 520).unwrap();
+        assert_eq!(ssms.len(), 1);
+        assert_eq!(ssms[0].file_id, "SOURCE1:tsk:521");
+        assert_eq!(ssms[0].name, "11111111-2222-3333-4444-555555555555");
     }
 }

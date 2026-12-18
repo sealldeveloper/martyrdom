@@ -1,0 +1,131 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.remote.terminal-sftp-recovery",
+  "name": "Terminal, SFTP, and Subversion credential recovery",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-terminal-sftp-credentials-recovery"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "ini",
+      "pathContainsAny": [
+        "SecureCRT/Config/Sessions/",
+        "VanDyke/Config/Sessions/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "extension": "xsh",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "extension": "xfp",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "extension": "rtsz",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "extension": "rtsx",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "basename": "Sites.dat",
+      "pathContains": "FlashFXP",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "sites.idx",
+      "pathContains": "CoreFTP",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "extension": "xml",
+      "pathContains": "SmartFTP",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "pathContains": "Subversion/auth/svn.simple/",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "extension": "xsh",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "extension": "xfp",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "extension": "rtsz",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "extension": "rtsx",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "basename": "Sites.dat",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "sites.idx",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "extension": "ini",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "pathContains": "svn.simple/",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    }
+  ],
+  "outputs": [
+    "remote.saved_session",
+    "app.credential"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 32
+  }
+}

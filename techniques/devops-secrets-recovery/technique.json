@@ -1,0 +1,120 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.dev.devops-secrets-recovery",
+  "name": "DevOps and enterprise secrets recovery (Jenkins/Ansible Vault/SSMS/Terraform)",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-devops-secrets-recovery"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "credentials.xml",
+      "pathContainsAny": [
+        "jenkins/",
+        "JENKINS_HOME/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "credentials.xml",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "hudson.util.Secret",
+      "pathContains": "secrets/",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basename": "vault.yml",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "vault.yaml",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "extension": "yml",
+      "pathContainsAny": [
+        "group_vars/",
+        "host_vars/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "extension": "yaml",
+      "pathContainsAny": [
+        "group_vars/",
+        "host_vars/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "extension": "vault",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "SqlStudio.bin",
+      "pathContains": "Microsoft/SQL Server Management Studio",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "basename": "terraform.tfstate",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "terraform.tfstate.backup",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "credentials.xml",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "vault.yml",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "SqlStudio.bin",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "basename": "terraform.tfstate",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    }
+  ],
+  "outputs": [
+    "app.credential",
+    "db.saved_connection"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 32
+  }
+}

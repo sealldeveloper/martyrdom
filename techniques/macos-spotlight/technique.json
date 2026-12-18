@@ -1,0 +1,48 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.macos.spotlight",
+  "name": "macOS Spotlight store.db Index Parser",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-macos-spotlight"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "store.db",
+      "pathContains": ".Spotlight-V100/",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": ".store.db",
+      "pathContains": ".Spotlight-V100/",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": "store.db",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 4,
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": ".store.db",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 4,
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    }
+  ],
+  "outputs": [
+    "macos.spotlight_entry"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 600,
+    "maxOutputMb": 64
+  }
+}

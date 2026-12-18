@@ -709,8 +709,10 @@ fn validate_analysis_secrets(
                 input.technique_id
             )));
         }
-        let allows_empty = input.technique_id == "org.martyrdom.windows.efs-recovery"
-            && input.slot == "pfxPassword";
+        let allows_empty = (input.technique_id == "org.martyrdom.windows.efs-recovery"
+            && input.slot == "pfxPassword")
+            || (input.technique_id == "org.martyrdom.document.pdf-password-recovery"
+                && input.slot == "password");
         if input.technique_id.len() > 255
             || input.slot.is_empty()
             || input.slot.len() > 64
@@ -876,9 +878,43 @@ fn validate_analysis_secrets(
                 Some(&[20]),
             ),
             ("org.martyrdom.archive.password-recovery", "password")
-            | ("org.martyrdom.document.password-recovery", "password") => {
+            | ("org.martyrdom.archive.sevenzip-recovery", "password")
+            | ("org.martyrdom.document.password-recovery", "password")
+            | ("org.martyrdom.document.pdf-password-recovery", "password") => {
                 ("password", AnalysisSecretKind::Password, None)
             }
+            (
+                "org.martyrdom.db.client-credentials",
+                "pgadminMasterPassword" | "masterPassword",
+            ) => ("pgadminMasterPassword", AnalysisSecretKind::Password, None),
+            (
+                "org.martyrdom.crypto.ssh-pgp-keys",
+                "keyPassphrase" | "passphrase",
+            ) => ("keyPassphrase", AnalysisSecretKind::Password, None),
+            (
+                "org.martyrdom.crypto.volume-headers",
+                "volumePassphrase" | "passphrase",
+            ) => ("volumePassphrase", AnalysisSecretKind::Password, None),
+            (
+                "org.martyrdom.crypto.volume-headers",
+                "veracryptPim" | "pim",
+            ) => ("veracryptPim", AnalysisSecretKind::Text, None),
+            (
+                "org.martyrdom.crypto.volume-headers",
+                "volumeFormat" | "format",
+            ) => ("volumeFormat", AnalysisSecretKind::Text, None),
+            (
+                "org.martyrdom.crypto.volume-headers",
+                "veracryptHash" | "hash",
+            ) => ("veracryptHash", AnalysisSecretKind::Text, None),
+            (
+                "org.martyrdom.crypto.volume-headers",
+                "veracryptIterations" | "iterations",
+            ) => ("veracryptIterations", AnalysisSecretKind::Text, None),
+            (
+                "org.martyrdom.apple.notes-recovery",
+                "appleNotesPassword" | "password",
+            ) => ("appleNotesPassword", AnalysisSecretKind::Password, None),
             ("org.martyrdom.password.keepass-recovery", "password") => {
                 ("password", AnalysisSecretKind::Password, None)
             }
@@ -997,6 +1033,104 @@ fn validate_analysis_secrets(
                 "org.martyrdom.chat.whatsapp-crypt-recovery",
                 "decrypt" | "whatsappDecrypt",
             ) => ("whatsappDecrypt", AnalysisSecretKind::Text, None),
+            (
+                "org.martyrdom.windows.defender-quarantine",
+                "extractQuarantinedSample",
+            ) => ("extractQuarantinedSample", AnalysisSecretKind::Text, None),
+            (
+                "org.martyrdom.ai.ide-artifacts",
+                "captureSecretEnv",
+            ) => ("captureSecretEnv", AnalysisSecretKind::Text, None),
+            (
+                "org.martyrdom.auth.backup-recovery",
+                "authenticatorPassword" | "password",
+            ) => ("authenticatorPassword", AnalysisSecretKind::Password, None),
+            (
+                "org.martyrdom.password.managers-tier2-recovery",
+                "vaultPassword" | "password",
+            ) => ("vaultPassword", AnalysisSecretKind::Password, None),
+            (
+                "org.martyrdom.password.managers-tier2-recovery",
+                "vaultEmail" | "email",
+            ) => ("vaultEmail", AnalysisSecretKind::Text, None),
+            (
+                "org.martyrdom.password.managers-tier2-recovery",
+                "lastpassIterations" | "iterations",
+            ) => ("lastpassIterations", AnalysisSecretKind::Text, None),
+            (
+                "org.martyrdom.password.managers-tier2-recovery",
+                "keyfileHex",
+            ) => ("keyfileHex", AnalysisSecretKind::Password, None),
+            (
+                "org.martyrdom.crypto.desktop-wallets",
+                "walletPassword" | "password",
+            ) => ("walletPassword", AnalysisSecretKind::Password, None),
+            (
+                "org.martyrdom.cloud.vault-recovery",
+                "vaultPassword" | "password",
+            ) => ("vaultPassword", AnalysisSecretKind::Password, None),
+            (
+                "org.martyrdom.archive.backup-container-recovery",
+                "backupPassword" | "password",
+            ) => ("backupPassword", AnalysisSecretKind::Password, None),
+            (
+                "org.martyrdom.apple.dmg-recovery",
+                "dmgPassphrase" | "passphrase",
+            ) => ("dmgPassphrase", AnalysisSecretKind::Password, None),
+            (
+                "org.martyrdom.apple.dmg-recovery",
+                "extractDecryptedDmg",
+            ) => ("extractDecryptedDmg", AnalysisSecretKind::Text, None),
+            (
+                "org.martyrdom.mail.credentials-recovery",
+                "primaryPassword",
+            ) => ("primaryPassword", AnalysisSecretKind::Password, None),
+            (
+                "org.martyrdom.mail.credentials-recovery"
+                | "org.martyrdom.remote.terminal-sftp-recovery"
+                | "org.martyrdom.dev.devops-secrets-recovery",
+                "dpapiPassword",
+            ) => ("dpapiPassword", AnalysisSecretKind::Password, None),
+            (
+                "org.martyrdom.mail.credentials-recovery"
+                | "org.martyrdom.remote.terminal-sftp-recovery"
+                | "org.martyrdom.dev.devops-secrets-recovery",
+                "ntHashHex" | "dpapiNtHashHex",
+            ) => ("dpapiNtHashHex", AnalysisSecretKind::RawKeyHex, Some(&[16])),
+            (
+                "org.martyrdom.mail.credentials-recovery"
+                | "org.martyrdom.remote.terminal-sftp-recovery"
+                | "org.martyrdom.dev.devops-secrets-recovery",
+                "prekeyHex" | "dpapiPrekeyHex",
+            ) => ("dpapiPrekeyHex", AnalysisSecretKind::RawKeyHex, Some(&[20])),
+            (
+                "org.martyrdom.notes.encrypted-recovery",
+                "notesPassword" | "password",
+            ) => ("notesPassword", AnalysisSecretKind::Password, None),
+            (
+                "org.martyrdom.notes.encrypted-recovery",
+                "sessionDbKeyHex",
+            ) => ("sessionDbKeyHex", AnalysisSecretKind::Password, Some(&[32])),
+            (
+                "org.martyrdom.remote.terminal-sftp-recovery",
+                "securecrtPassphrase",
+            ) => ("securecrtPassphrase", AnalysisSecretKind::Password, None),
+            (
+                "org.martyrdom.remote.terminal-sftp-recovery",
+                "windowsUsername",
+            ) => ("windowsUsername", AnalysisSecretKind::Text, None),
+            (
+                "org.martyrdom.remote.terminal-sftp-recovery",
+                "windowsUserSid",
+            ) => ("windowsUserSid", AnalysisSecretKind::Text, None),
+            (
+                "org.martyrdom.remote.terminal-sftp-recovery",
+                "royaltsPassword",
+            ) => ("royaltsPassword", AnalysisSecretKind::Password, None),
+            (
+                "org.martyrdom.dev.devops-secrets-recovery",
+                "ansibleVaultPassword" | "vaultPassword",
+            ) => ("ansibleVaultPassword", AnalysisSecretKind::Password, None),
             _ => {
                 return Err(AppError::BadRequest(format!(
                     "technique '{}' does not declare analysis secret slot '{}'",
@@ -1024,27 +1158,118 @@ fn validate_analysis_secrets(
                 "Zoom passphrase must be exactly 44 ASCII Base64 characters encoding 32 bytes".into(),
             ));
         }
-        if input.technique_id == "org.martyrdom.password.bitwarden-recovery"
-            && worker_key == "bitwardenEmail"
+        if ((input.technique_id == "org.martyrdom.password.bitwarden-recovery"
+            && worker_key == "bitwardenEmail")
+            || (input.technique_id == "org.martyrdom.password.managers-tier2-recovery"
+                && worker_key == "vaultEmail"))
             && (value.trim().is_empty()
                 || value.len() > 512
                 || value.chars().any(char::is_control))
         {
+            return Err(AppError::BadRequest(format!(
+                "{worker_key} must be a non-empty string up to 512 bytes with no control characters"
+            )));
+        }
+        if input.technique_id == "org.martyrdom.password.managers-tier2-recovery"
+            && worker_key == "lastpassIterations"
+            && value
+                .trim()
+                .parse::<u32>()
+                .ok()
+                .filter(|n| *n >= 1 && *n <= 2_000_000)
+                .is_none()
+        {
             return Err(AppError::BadRequest(
-                "bitwardenEmail must be a non-empty string up to 512 bytes with no control characters"
-                    .into(),
+                "lastpassIterations must be an integer between 1 and 2000000".into(),
             ));
+        }
+        if input.technique_id == "org.martyrdom.remote.terminal-sftp-recovery"
+            && worker_key == "windowsUsername"
+            && (value.is_empty() || value.len() > 256 || value.chars().any(char::is_control))
+        {
+            return Err(AppError::BadRequest(
+                "windowsUsername must be a non-empty string up to 256 bytes with no control characters".into(),
+            ));
+        }
+        if input.technique_id == "org.martyrdom.remote.terminal-sftp-recovery"
+            && worker_key == "windowsUserSid"
+        {
+            let mut parts = value.split('-');
+            let sid_ok = value.len() <= 128
+                && parts.next() == Some("S")
+                && {
+                    let mut count = 0usize;
+                    let mut valid = true;
+                    for part in parts {
+                        if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+                            valid = false;
+                            break;
+                        }
+                        count += 1;
+                    }
+                    valid && count >= 3
+                };
+            if !sid_ok {
+                return Err(AppError::BadRequest(
+                    "windowsUserSid must be a valid Windows SID (e.g., S-1-5-21-...)".into(),
+                ));
+            }
         }
         if ((input.technique_id == "org.martyrdom.chat.telegram-tdata-recovery"
             && worker_key == "telegramRecoverAuthKeys")
             || (input.technique_id == "org.martyrdom.chat.whatsapp-crypt-recovery"
-                && worker_key == "whatsappDecrypt"))
+                && worker_key == "whatsappDecrypt")
+            || (input.technique_id == "org.martyrdom.windows.defender-quarantine"
+                && worker_key == "extractQuarantinedSample")
+            || (input.technique_id == "org.martyrdom.ai.ide-artifacts"
+                && worker_key == "captureSecretEnv")
+            || (input.technique_id == "org.martyrdom.apple.dmg-recovery"
+                && worker_key == "extractDecryptedDmg"))
             && !matches!(value, "true" | "false")
         {
             return Err(AppError::BadRequest(format!(
                 "analysis secret slot '{}' must be 'true' or 'false'",
                 input.slot
             )));
+        }
+        if input.technique_id == "org.martyrdom.crypto.volume-headers" {
+            match worker_key {
+                "veracryptPim" => {
+                    let parsed = value.trim().parse::<u32>().ok().filter(|n| *n >= 1 && *n <= 5_000);
+                    if parsed.is_none() {
+                        return Err(AppError::BadRequest(
+                            "veracryptPim must be an integer between 1 and 5000".into(),
+                        ));
+                    }
+                }
+                "volumeFormat" => {
+                    if !matches!(value, "auto" | "luks" | "veracrypt" | "truecrypt") {
+                        return Err(AppError::BadRequest(
+                            "volumeFormat must be one of auto, luks, veracrypt, or truecrypt".into(),
+                        ));
+                    }
+                }
+                "veracryptHash" => {
+                    if !matches!(value, "auto" | "sha512" | "sha256") {
+                        return Err(AppError::BadRequest(
+                            "veracryptHash must be one of auto, sha512, or sha256".into(),
+                        ));
+                    }
+                }
+                "veracryptIterations" => {
+                    let parsed = value
+                        .trim()
+                        .parse::<u32>()
+                        .ok()
+                        .filter(|n| *n >= 1 && *n <= 5_000_000);
+                    if parsed.is_none() {
+                        return Err(AppError::BadRequest(
+                            "veracryptIterations must be an integer between 1 and 5000000".into(),
+                        ));
+                    }
+                }
+                _ => {}
+            }
         }
         if let Some(lengths) = hex_lengths {
             let maximum_bytes = lengths.iter().copied().max().unwrap_or(0);
@@ -1067,8 +1292,10 @@ fn validate_analysis_secrets(
                     input.slot
                 )));
             }
-        } else if input.technique_id == "org.martyrdom.cloud.dropbox-dbx-recovery"
-            && matches!(input.slot.as_str(), "ksBlobHex" | "dropboxKsBlobHex")
+        } else if (input.technique_id == "org.martyrdom.cloud.dropbox-dbx-recovery"
+            && matches!(input.slot.as_str(), "ksBlobHex" | "dropboxKsBlobHex"))
+            || (input.technique_id == "org.martyrdom.password.managers-tier2-recovery"
+                && worker_key == "keyfileHex")
         {
             if value.len() > 65_536 * 2 {
                 return Err(AppError::BadRequest(format!(
@@ -1175,6 +1402,16 @@ fn validate_analysis_secrets(
                 "WhatsApp key material cannot be supplied when whatsappDecrypt is disabled".into(),
             ));
         }
+    }
+    if let Some(volume) = grouped.get("org.martyrdom.crypto.volume-headers")
+        && volume.contains_key("veracryptPim")
+        && volume
+            .get("volumeFormat")
+            .is_some_and(|fmt| matches!(fmt.expose(), "luks" | "truecrypt"))
+    {
+        return Err(AppError::BadRequest(
+            "veracryptPim cannot be combined with luks or truecrypt volumeFormat".into(),
+        ));
     }
     Ok(grouped)
 }
@@ -1298,6 +1535,72 @@ pub(crate) fn start_configured_analysis(
             slots.contains_key("whatsappE2eeKeyHex") || slots.contains_key("whatsappKeyHex")
         });
     let whatsapp_decrypt = whatsapp_explicit_decrypt.unwrap_or(whatsapp_has_key);
+    let defender_extract_quarantined_sample = analysis_secrets_by_technique
+        .get_mut("org.martyrdom.windows.defender-quarantine")
+        .and_then(|slots| slots.remove("extractQuarantinedSample"))
+        .is_some_and(|flag| flag.expose() == "true");
+    if analysis_secrets_by_technique
+        .get("org.martyrdom.windows.defender-quarantine")
+        .is_some_and(BTreeMap::is_empty)
+    {
+        analysis_secrets_by_technique.remove("org.martyrdom.windows.defender-quarantine");
+    }
+    let ai_ide_capture_secret_env = analysis_secrets_by_technique
+        .get_mut("org.martyrdom.ai.ide-artifacts")
+        .and_then(|slots| slots.remove("captureSecretEnv"))
+        .is_some_and(|flag| flag.expose() == "true");
+    if analysis_secrets_by_technique
+        .get("org.martyrdom.ai.ide-artifacts")
+        .is_some_and(BTreeMap::is_empty)
+    {
+        analysis_secrets_by_technique.remove("org.martyrdom.ai.ide-artifacts");
+    }
+    let volume_format = analysis_secrets_by_technique
+        .get_mut("org.martyrdom.crypto.volume-headers")
+        .and_then(|slots| slots.remove("volumeFormat"))
+        .map(|v| v.expose().to_owned());
+    let volume_veracrypt_pim = analysis_secrets_by_technique
+        .get_mut("org.martyrdom.crypto.volume-headers")
+        .and_then(|slots| slots.remove("veracryptPim"))
+        .and_then(|v| v.expose().trim().parse::<u32>().ok());
+    let volume_veracrypt_hash = analysis_secrets_by_technique
+        .get_mut("org.martyrdom.crypto.volume-headers")
+        .and_then(|slots| slots.remove("veracryptHash"))
+        .map(|v| v.expose().to_owned());
+    let volume_veracrypt_iterations = analysis_secrets_by_technique
+        .get_mut("org.martyrdom.crypto.volume-headers")
+        .and_then(|slots| slots.remove("veracryptIterations"))
+        .and_then(|v| v.expose().trim().parse::<u32>().ok());
+    if analysis_secrets_by_technique
+        .get("org.martyrdom.crypto.volume-headers")
+        .is_some_and(BTreeMap::is_empty)
+    {
+        analysis_secrets_by_technique.remove("org.martyrdom.crypto.volume-headers");
+    }
+    let has_volume_header_options = volume_format.is_some()
+        || volume_veracrypt_pim.is_some()
+        || volume_veracrypt_hash.is_some()
+        || volume_veracrypt_iterations.is_some();
+    let tier2_lastpass_iterations = analysis_secrets_by_technique
+        .get_mut("org.martyrdom.password.managers-tier2-recovery")
+        .and_then(|slots| slots.remove("lastpassIterations"))
+        .and_then(|v| v.expose().trim().parse::<u32>().ok());
+    if analysis_secrets_by_technique
+        .get("org.martyrdom.password.managers-tier2-recovery")
+        .is_some_and(BTreeMap::is_empty)
+    {
+        analysis_secrets_by_technique.remove("org.martyrdom.password.managers-tier2-recovery");
+    }
+    let apple_dmg_extract_decrypted_dmg = analysis_secrets_by_technique
+        .get_mut("org.martyrdom.apple.dmg-recovery")
+        .and_then(|slots| slots.remove("extractDecryptedDmg"))
+        .is_some_and(|flag| flag.expose() == "true");
+    if analysis_secrets_by_technique
+        .get("org.martyrdom.apple.dmg-recovery")
+        .is_some_and(BTreeMap::is_empty)
+    {
+        analysis_secrets_by_technique.remove("org.martyrdom.apple.dmg-recovery");
+    }
     let electron_dpapi = analysis_secrets_by_technique
         .get("org.martyrdom.chat.electron-secrets")
         .is_some_and(|slots| slots.keys().any(|key| key.starts_with("dpapi")));
@@ -1763,10 +2066,45 @@ pub(crate) fn start_configured_analysis(
         && !chromium_use_recovered_keychain_secret
         && !electron_use_recovered_keychain_secret
         && !telegram_recover_auth_keys
-        && !whatsapp_decrypt;
+        && !whatsapp_decrypt
+        && !defender_extract_quarantined_sample
+        && !ai_ide_capture_secret_env
+        && !has_volume_header_options
+        && tier2_lastpass_iterations.is_none()
+        && !apple_dmg_extract_decrypted_dmg;
     let replay_block_reason = (!replayable).then(|| {
         if custom_memory {
             return "Memory inventory settings were not persisted; start a new analysis with the original settings".into();
+        }
+        if defender_extract_quarantined_sample
+            && !ai_ide_capture_secret_env
+            && analysis_secrets_by_technique.is_empty()
+            && firefox_primary_password.is_none()
+            && chromium_safe_storage_password.is_none()
+            && chromium_master_key_hex.is_none()
+            && electron_safe_storage_password.is_none()
+            && electron_master_key_hex.is_none()
+            && !chromium_use_recovered_keychain_secret
+            && !electron_use_recovered_keychain_secret
+            && !telegram_recover_auth_keys
+            && !whatsapp_decrypt
+        {
+            return "Windows Defender quarantine sample extraction is an opt-in setting that was not persisted; start a new analysis with the original settings".into();
+        }
+        if ai_ide_capture_secret_env
+            && !defender_extract_quarantined_sample
+            && analysis_secrets_by_technique.is_empty()
+            && firefox_primary_password.is_none()
+            && chromium_safe_storage_password.is_none()
+            && chromium_master_key_hex.is_none()
+            && electron_safe_storage_password.is_none()
+            && electron_master_key_hex.is_none()
+            && !chromium_use_recovered_keychain_secret
+            && !electron_use_recovered_keychain_secret
+            && !telegram_recover_auth_keys
+            && !whatsapp_decrypt
+        {
+            return "AI IDE MCP secret environment capture is an opt-in setting that was not persisted; start a new analysis with the original settings".into();
         }
         "The original run used ephemeral decryption secrets that were intentionally not persisted"
             .into()
@@ -1900,6 +2238,34 @@ pub(crate) fn start_configured_analysis(
         } else if definition.manifest.id == "org.martyrdom.chat.whatsapp-crypt-recovery" {
             TechniqueRunConfig::whatsapp_crypt(
                 whatsapp_decrypt,
+                analysis_secrets_by_technique
+                    .remove(&definition.manifest.id)
+                    .unwrap_or_default(),
+            )
+        } else if definition.manifest.id == "org.martyrdom.windows.defender-quarantine" {
+            TechniqueRunConfig::defender_quarantine(defender_extract_quarantined_sample)
+        } else if definition.manifest.id == "org.martyrdom.ai.ide-artifacts" {
+            TechniqueRunConfig::ai_ide_artifacts(ai_ide_capture_secret_env)
+        } else if definition.manifest.id == "org.martyrdom.crypto.volume-headers" {
+            TechniqueRunConfig::volume_headers(
+                volume_format.clone(),
+                volume_veracrypt_pim,
+                volume_veracrypt_hash.clone(),
+                volume_veracrypt_iterations,
+                analysis_secrets_by_technique
+                    .remove(&definition.manifest.id)
+                    .unwrap_or_default(),
+            )
+        } else if definition.manifest.id == "org.martyrdom.password.managers-tier2-recovery" {
+            TechniqueRunConfig::password_managers_tier2(
+                tier2_lastpass_iterations,
+                analysis_secrets_by_technique
+                    .remove(&definition.manifest.id)
+                    .unwrap_or_default(),
+            )
+        } else if definition.manifest.id == "org.martyrdom.apple.dmg-recovery" {
+            TechniqueRunConfig::apple_dmg(
+                apple_dmg_extract_decrypted_dmg,
                 analysis_secrets_by_technique
                     .remove(&definition.manifest.id)
                     .unwrap_or_default(),
@@ -3698,5 +4064,512 @@ mod secret_slot_tests {
         .unwrap();
         assert_eq!(moba[cli_id]["mobaxtermMasterPassword"].expose(), "moba-master");
         assert_eq!(moba[cli_id]["mobaxtermSessionP"].expose(), "moba-sessionp");
+    }
+
+    #[test]
+    fn batch7_defender_quarantine_extract_slot_validation() {
+        let id = "org.martyrdom.windows.defender-quarantine";
+        let selected = [fake_definition(id)];
+        assert!(validate_analysis_secrets(Vec::new(), &selected).unwrap().is_empty());
+
+        for valid in ["true", "false"] {
+            let grouped = validate_analysis_secrets(
+                vec![secret(
+                    id,
+                    "extractQuarantinedSample",
+                    AnalysisSecretKind::Text,
+                    valid,
+                )],
+                &selected,
+            )
+            .unwrap();
+            assert_eq!(grouped[id]["extractQuarantinedSample"].expose(), valid);
+        }
+
+        // Reject non-boolean text values and wrong secret kind.
+        assert!(
+            validate_analysis_secrets(
+                vec![secret(
+                    id,
+                    "extractQuarantinedSample",
+                    AnalysisSecretKind::Text,
+                    "yes",
+                )],
+                &selected,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_analysis_secrets(
+                vec![secret(
+                    id,
+                    "extractQuarantinedSample",
+                    AnalysisSecretKind::Password,
+                    "true",
+                )],
+                &selected,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn batch8_recovery_analysis_secret_slots_validate_strictly() {
+        // 1. PDF password recovery allows empty password (for explicit empty-user-password unlock) and non-empty password.
+        let pdf_id = "org.martyrdom.document.pdf-password-recovery";
+        let pdf_selected = [fake_definition(pdf_id)];
+        let pdf_empty = validate_analysis_secrets(
+            vec![secret(pdf_id, "password", AnalysisSecretKind::Password, "")],
+            &pdf_selected,
+        )
+        .unwrap();
+        assert_eq!(pdf_empty[pdf_id]["password"].expose(), "");
+        let pdf_pw = validate_analysis_secrets(
+            vec![secret(
+                pdf_id,
+                "password",
+                AnalysisSecretKind::Password,
+                "pdf-pass",
+            )],
+            &pdf_selected,
+        )
+        .unwrap();
+        assert_eq!(pdf_pw[pdf_id]["password"].expose(), "pdf-pass");
+
+        // 2. 7-Zip recovery accepts non-empty password and rejects empty password.
+        let sz_id = "org.martyrdom.archive.sevenzip-recovery";
+        let sz_selected = [fake_definition(sz_id)];
+        assert!(
+            validate_analysis_secrets(
+                vec![secret(sz_id, "password", AnalysisSecretKind::Password, "")],
+                &sz_selected,
+            )
+            .is_err()
+        );
+        let sz_pw = validate_analysis_secrets(
+            vec![secret(
+                sz_id,
+                "password",
+                AnalysisSecretKind::Password,
+                "7z-secret",
+            )],
+            &sz_selected,
+        )
+        .unwrap();
+        assert_eq!(sz_pw[sz_id]["password"].expose(), "7z-secret");
+
+        // 3. DB client credentials accepts pgadminMasterPassword and alias masterPassword.
+        let db_id = "org.martyrdom.db.client-credentials";
+        let db_selected = [fake_definition(db_id)];
+        for slot in ["pgadminMasterPassword", "masterPassword"] {
+            let grouped = validate_analysis_secrets(
+                vec![secret(
+                    db_id,
+                    slot,
+                    AnalysisSecretKind::Password,
+                    "pg-master",
+                )],
+                &db_selected,
+            )
+            .unwrap();
+            assert_eq!(grouped[db_id]["pgadminMasterPassword"].expose(), "pg-master");
+        }
+
+        // 4. SSH/PGP key audit accepts keyPassphrase and alias passphrase.
+        let key_id = "org.martyrdom.crypto.ssh-pgp-keys";
+        let key_selected = [fake_definition(key_id)];
+        for slot in ["keyPassphrase", "passphrase"] {
+            let grouped = validate_analysis_secrets(
+                vec![secret(
+                    key_id,
+                    slot,
+                    AnalysisSecretKind::Password,
+                    "ssh-pass",
+                )],
+                &key_selected,
+            )
+            .unwrap();
+            assert_eq!(grouped[key_id]["keyPassphrase"].expose(), "ssh-pass");
+        }
+
+        // 5. Volume encryption headers accepts passphrase, format, PIM, hash, iterations and rejects invalid combinations.
+        let vol_id = "org.martyrdom.crypto.volume-headers";
+        let vol_selected = [fake_definition(vol_id)];
+        let vol = validate_analysis_secrets(
+            vec![
+                secret(
+                    vol_id,
+                    "volumePassphrase",
+                    AnalysisSecretKind::Password,
+                    "vol-pass",
+                ),
+                secret(vol_id, "volumeFormat", AnalysisSecretKind::Text, "veracrypt"),
+                secret(vol_id, "veracryptPim", AnalysisSecretKind::Text, "485"),
+                secret(vol_id, "veracryptHash", AnalysisSecretKind::Text, "sha512"),
+                secret(
+                    vol_id,
+                    "veracryptIterations",
+                    AnalysisSecretKind::Text,
+                    "500000",
+                ),
+            ],
+            &vol_selected,
+        )
+        .unwrap();
+        assert_eq!(vol[vol_id]["volumePassphrase"].expose(), "vol-pass");
+        assert_eq!(vol[vol_id]["volumeFormat"].expose(), "veracrypt");
+        assert_eq!(vol[vol_id]["veracryptPim"].expose(), "485");
+        assert_eq!(vol[vol_id]["veracryptHash"].expose(), "sha512");
+        assert_eq!(vol[vol_id]["veracryptIterations"].expose(), "500000");
+
+        // Reject out-of-range PIM, invalid format, and PIM combined with luks/truecrypt.
+        assert!(
+            validate_analysis_secrets(
+                vec![secret(vol_id, "veracryptPim", AnalysisSecretKind::Text, "0")],
+                &vol_selected,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_analysis_secrets(
+                vec![secret(
+                    vol_id,
+                    "veracryptPim",
+                    AnalysisSecretKind::Text,
+                    "5001",
+                )],
+                &vol_selected,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_analysis_secrets(
+                vec![secret(
+                    vol_id,
+                    "volumeFormat",
+                    AnalysisSecretKind::Text,
+                    "bitlocker",
+                )],
+                &vol_selected,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_analysis_secrets(
+                vec![
+                    secret(vol_id, "volumeFormat", AnalysisSecretKind::Text, "luks"),
+                    secret(vol_id, "veracryptPim", AnalysisSecretKind::Text, "485"),
+                ],
+                &vol_selected,
+            )
+            .is_err()
+        );
+
+        // 6. Apple Notes recovery accepts appleNotesPassword and alias password.
+        let notes_id = "org.martyrdom.apple.notes-recovery";
+        let notes_selected = [fake_definition(notes_id)];
+        for slot in ["appleNotesPassword", "password"] {
+            let grouped = validate_analysis_secrets(
+                vec![secret(
+                    notes_id,
+                    slot,
+                    AnalysisSecretKind::Password,
+                    "notes-pw",
+                )],
+                &notes_selected,
+            )
+            .unwrap();
+            assert_eq!(grouped[notes_id]["appleNotesPassword"].expose(), "notes-pw");
+        }
+    }
+
+    #[test]
+    fn batch9_ai_ide_capture_secret_env_slot_validation() {
+        let id = "org.martyrdom.ai.ide-artifacts";
+        let selected = [fake_definition(id)];
+        assert!(validate_analysis_secrets(Vec::new(), &selected).unwrap().is_empty());
+
+        for valid in ["true", "false"] {
+            let grouped = validate_analysis_secrets(
+                vec![secret(
+                    id,
+                    "captureSecretEnv",
+                    AnalysisSecretKind::Text,
+                    valid,
+                )],
+                &selected,
+            )
+            .unwrap();
+            assert_eq!(grouped[id]["captureSecretEnv"].expose(), valid);
+        }
+
+        // Reject non-boolean text values, wrong secret kind, and unknown slots.
+        assert!(
+            validate_analysis_secrets(
+                vec![secret(
+                    id,
+                    "captureSecretEnv",
+                    AnalysisSecretKind::Text,
+                    "yes",
+                )],
+                &selected,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_analysis_secrets(
+                vec![secret(
+                    id,
+                    "captureSecretEnv",
+                    AnalysisSecretKind::Password,
+                    "true",
+                )],
+                &selected,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_analysis_secrets(
+                vec![secret(
+                    id,
+                    "unknownSlot",
+                    AnalysisSecretKind::Text,
+                    "true",
+                )],
+                &selected,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn batch12_secret_slots_and_typed_option_validation() {
+        // 1. Authenticator backup recovery: authenticatorPassword (+ alias password).
+        let auth_id = "org.martyrdom.auth.backup-recovery";
+        let auth_selected = [fake_definition(auth_id)];
+        for slot in ["authenticatorPassword", "password"] {
+            let grouped = validate_analysis_secrets(
+                vec![secret(auth_id, slot, AnalysisSecretKind::Password, "aegis-pass")],
+                &auth_selected,
+            )
+            .unwrap();
+            assert_eq!(grouped[auth_id]["authenticatorPassword"].expose(), "aegis-pass");
+        }
+
+        // 2. Tier-2 password managers: vaultPassword, vaultEmail, lastpassIterations, keyfileHex.
+        let pm_id = "org.martyrdom.password.managers-tier2-recovery";
+        let pm_selected = [fake_definition(pm_id)];
+        let pm = validate_analysis_secrets(
+            vec![
+                secret(pm_id, "vaultPassword", AnalysisSecretKind::Password, "vault-pw"),
+                secret(pm_id, "vaultEmail", AnalysisSecretKind::Text, "alice@example.test"),
+                secret(pm_id, "lastpassIterations", AnalysisSecretKind::Text, "100100"),
+                secret(pm_id, "keyfileHex", AnalysisSecretKind::Password, "deadbeef0102"),
+            ],
+            &pm_selected,
+        )
+        .unwrap();
+        assert_eq!(pm[pm_id]["vaultPassword"].expose(), "vault-pw");
+        assert_eq!(pm[pm_id]["vaultEmail"].expose(), "alice@example.test");
+        assert_eq!(pm[pm_id]["lastpassIterations"].expose(), "100100");
+        assert_eq!(pm[pm_id]["keyfileHex"].expose(), "deadbeef0102");
+        assert!(
+            validate_analysis_secrets(
+                vec![secret(pm_id, "lastpassIterations", AnalysisSecretKind::Text, "0")],
+                &pm_selected,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_analysis_secrets(
+                vec![secret(pm_id, "lastpassIterations", AnalysisSecretKind::Text, "2000001")],
+                &pm_selected,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_analysis_secrets(
+                vec![secret(pm_id, "keyfileHex", AnalysisSecretKind::Password, "not-hex")],
+                &pm_selected,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_analysis_secrets(
+                vec![secret(pm_id, "keyfileHex", AnalysisSecretKind::Password, "abc")],
+                &pm_selected,
+            )
+            .is_err()
+        );
+
+        // 3. Desktop crypto wallets: walletPassword (+ alias password).
+        let wallet_id = "org.martyrdom.crypto.desktop-wallets";
+        let wallet_selected = [fake_definition(wallet_id)];
+        for slot in ["walletPassword", "password"] {
+            let grouped = validate_analysis_secrets(
+                vec![secret(wallet_id, slot, AnalysisSecretKind::Password, "wallet-pw")],
+                &wallet_selected,
+            )
+            .unwrap();
+            assert_eq!(grouped[wallet_id]["walletPassword"].expose(), "wallet-pw");
+        }
+
+        // 4. Cloud vault recovery: vaultPassword (+ alias password).
+        let cloud_id = "org.martyrdom.cloud.vault-recovery";
+        let cloud_selected = [fake_definition(cloud_id)];
+        for slot in ["vaultPassword", "password"] {
+            let grouped = validate_analysis_secrets(
+                vec![secret(cloud_id, slot, AnalysisSecretKind::Password, "cloud-pw")],
+                &cloud_selected,
+            )
+            .unwrap();
+            assert_eq!(grouped[cloud_id]["vaultPassword"].expose(), "cloud-pw");
+        }
+
+        // 5. Backup container recovery: backupPassword (+ alias password).
+        let backup_id = "org.martyrdom.archive.backup-container-recovery";
+        let backup_selected = [fake_definition(backup_id)];
+        for slot in ["backupPassword", "password"] {
+            let grouped = validate_analysis_secrets(
+                vec![secret(backup_id, slot, AnalysisSecretKind::Password, "backup-pw")],
+                &backup_selected,
+            )
+            .unwrap();
+            assert_eq!(grouped[backup_id]["backupPassword"].expose(), "backup-pw");
+        }
+
+        // 6. Apple DMG recovery: dmgPassphrase (+ alias passphrase) + opt-in extractDecryptedDmg.
+        let dmg_id = "org.martyrdom.apple.dmg-recovery";
+        let dmg_selected = [fake_definition(dmg_id)];
+        let dmg = validate_analysis_secrets(
+            vec![
+                secret(dmg_id, "dmgPassphrase", AnalysisSecretKind::Password, "dmg-pass"),
+                secret(dmg_id, "extractDecryptedDmg", AnalysisSecretKind::Text, "true"),
+            ],
+            &dmg_selected,
+        )
+        .unwrap();
+        assert_eq!(dmg[dmg_id]["dmgPassphrase"].expose(), "dmg-pass");
+        assert_eq!(dmg[dmg_id]["extractDecryptedDmg"].expose(), "true");
+        assert!(
+            validate_analysis_secrets(
+                vec![secret(dmg_id, "extractDecryptedDmg", AnalysisSecretKind::Text, "yes")],
+                &dmg_selected,
+            )
+            .is_err()
+        );
+    }
+
+    #[test]
+    fn batch13_secret_slots_and_strict_validation() {
+        let nt_hash = "00112233445566778899aabbccddeeff";
+        let prekey = "00112233445566778899aabbccddeeff00112233";
+
+        // 1. Mail client credentials recovery: primaryPassword + shared User DPAPI only.
+        let mail_id = "org.martyrdom.mail.credentials-recovery";
+        let mail_selected = [fake_definition(mail_id)];
+        let mail = validate_analysis_secrets(
+            vec![
+                secret(mail_id, "primaryPassword", AnalysisSecretKind::Password, "tb-pass"),
+                secret(mail_id, "dpapiPassword", AnalysisSecretKind::Password, "win-pass"),
+                secret(mail_id, "dpapiNtHashHex", AnalysisSecretKind::RawKeyHex, nt_hash),
+                secret(mail_id, "dpapiPrekeyHex", AnalysisSecretKind::RawKeyHex, prekey),
+            ],
+            &mail_selected,
+        )
+        .unwrap();
+        assert_eq!(mail[mail_id]["primaryPassword"].expose(), "tb-pass");
+        assert_eq!(mail[mail_id]["dpapiPassword"].expose(), "win-pass");
+        assert_eq!(mail[mail_id]["dpapiNtHashHex"].expose(), nt_hash);
+        assert_eq!(mail[mail_id]["dpapiPrekeyHex"].expose(), prekey);
+        assert!(
+            validate_analysis_secrets(
+                vec![secret(mail_id, "systemMachineKeyHex", AnalysisSecretKind::RawKeyHex, prekey)],
+                &mail_selected,
+            )
+            .is_err()
+        );
+
+        // 2. Encrypted notes & chat recovery: notesPassword (+ alias password) + sessionDbKeyHex (64-hex Password).
+        let notes_id = "org.martyrdom.notes.encrypted-recovery";
+        let notes_selected = [fake_definition(notes_id)];
+        let key64 = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+        let notes = validate_analysis_secrets(
+            vec![
+                secret(notes_id, "notesPassword", AnalysisSecretKind::Password, "sn-pass"),
+                secret(notes_id, "sessionDbKeyHex", AnalysisSecretKind::Password, key64),
+            ],
+            &notes_selected,
+        )
+        .unwrap();
+        assert_eq!(notes[notes_id]["notesPassword"].expose(), "sn-pass");
+        assert_eq!(notes[notes_id]["sessionDbKeyHex"].expose(), key64);
+        assert!(
+            validate_analysis_secrets(
+                vec![secret(notes_id, "sessionDbKeyHex", AnalysisSecretKind::Password, "deadbeef")],
+                &notes_selected,
+            )
+            .is_err()
+        );
+
+        // 3. Terminal / SFTP / Subversion recovery: SecureCRT, Xshell user/SID, Royal TS, User DPAPI.
+        let term_id = "org.martyrdom.remote.terminal-sftp-recovery";
+        let term_selected = [fake_definition(term_id)];
+        let term = validate_analysis_secrets(
+            vec![
+                secret(term_id, "securecrtPassphrase", AnalysisSecretKind::Password, "crt-pw"),
+                secret(term_id, "windowsUsername", AnalysisSecretKind::Text, "Alice"),
+                secret(term_id, "windowsUserSid", AnalysisSecretKind::Text, "S-1-5-21-100-200-300-1001"),
+                secret(term_id, "royaltsPassword", AnalysisSecretKind::Password, "royal-pw"),
+                secret(term_id, "dpapiPassword", AnalysisSecretKind::Password, "win-pass"),
+                secret(term_id, "ntHashHex", AnalysisSecretKind::RawKeyHex, nt_hash),
+                secret(term_id, "prekeyHex", AnalysisSecretKind::RawKeyHex, prekey),
+            ],
+            &term_selected,
+        )
+        .unwrap();
+        assert_eq!(term[term_id]["securecrtPassphrase"].expose(), "crt-pw");
+        assert_eq!(term[term_id]["windowsUsername"].expose(), "Alice");
+        assert_eq!(term[term_id]["windowsUserSid"].expose(), "S-1-5-21-100-200-300-1001");
+        assert_eq!(term[term_id]["royaltsPassword"].expose(), "royal-pw");
+        assert_eq!(term[term_id]["dpapiPassword"].expose(), "win-pass");
+        assert_eq!(term[term_id]["dpapiNtHashHex"].expose(), nt_hash);
+        assert_eq!(term[term_id]["dpapiPrekeyHex"].expose(), prekey);
+        assert!(
+            validate_analysis_secrets(
+                vec![secret(term_id, "windowsUserSid", AnalysisSecretKind::Text, "not-a-sid")],
+                &term_selected,
+            )
+            .is_err()
+        );
+
+        // 4. Enterprise VPN / RMM recovery: rejects any unknown secret slot.
+        let vpn_id = "org.martyrdom.remote.enterprise-vpn-rmm";
+        let vpn_selected = [fake_definition(vpn_id)];
+        assert!(
+            validate_analysis_secrets(
+                vec![secret(vpn_id, "password", AnalysisSecretKind::Password, "nope")],
+                &vpn_selected,
+            )
+            .is_err()
+        );
+
+        // 5. DevOps secrets recovery: ansibleVaultPassword + shared User DPAPI.
+        let devops_id = "org.martyrdom.dev.devops-secrets-recovery";
+        let devops_selected = [fake_definition(devops_id)];
+        let devops = validate_analysis_secrets(
+            vec![
+                secret(devops_id, "ansibleVaultPassword", AnalysisSecretKind::Password, "vault-pw"),
+                secret(devops_id, "dpapiPassword", AnalysisSecretKind::Password, "win-pass"),
+                secret(devops_id, "dpapiNtHashHex", AnalysisSecretKind::RawKeyHex, nt_hash),
+                secret(devops_id, "dpapiPrekeyHex", AnalysisSecretKind::RawKeyHex, prekey),
+            ],
+            &devops_selected,
+        )
+        .unwrap();
+        assert_eq!(devops[devops_id]["ansibleVaultPassword"].expose(), "vault-pw");
+        assert_eq!(devops[devops_id]["dpapiPassword"].expose(), "win-pass");
+        assert_eq!(devops[devops_id]["dpapiNtHashHex"].expose(), nt_hash);
+        assert_eq!(devops[devops_id]["dpapiPrekeyHex"].expose(), prekey);
     }
 }

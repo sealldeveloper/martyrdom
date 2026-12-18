@@ -1,0 +1,33 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.mail.outlook-autocomplete",
+  "name": "Outlook Autocomplete (NK2 / Stream_Autocomplete)",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-outlook-autocomplete"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basenamePrefix": "Stream_Autocomplete_",
+      "extension": "dat",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "extension": "nk2",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    }
+  ],
+  "outputs": [
+    "email.autocomplete_entry"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 128,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 16
+  }
+}

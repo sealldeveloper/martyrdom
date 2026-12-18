@@ -1,0 +1,108 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.mail.credentials-recovery",
+  "name": "Mail client credentials recovery (Thunderbird, SeaMonkey, Outlook, eM Client)",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-mail-client-credentials-recovery"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "logins.json",
+      "pathContainsAny": [
+        "/Thunderbird/Profiles/",
+        "/.thunderbird/",
+        "/.mozilla-thunderbird/",
+        "/SeaMonkey/Profiles/",
+        "/.mozilla/seamonkey/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "prefs.js",
+      "pathContainsAny": [
+        "/Thunderbird/Profiles/",
+        "/.thunderbird/",
+        "/.mozilla-thunderbird/",
+        "/SeaMonkey/Profiles/",
+        "/.mozilla/seamonkey/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "openpgp.sqlite",
+      "pathContainsAny": [
+        "/Thunderbird/Profiles/",
+        "/.thunderbird/",
+        "/.mozilla-thunderbird/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": "NTUSER.DAT",
+      "pathContainsAny": [
+        "/Users/",
+        "/Documents and Settings/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "accounts.dat",
+      "pathContainsAny": [
+        "/eM Client/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": "logins.json",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "prefs.js",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "accounts.dat",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": "openpgp.sqlite",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": "NTUSER.DAT",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    }
+  ],
+  "outputs": [
+    "mail.credential"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 600,
+    "maxOutputMb": 32
+  }
+}

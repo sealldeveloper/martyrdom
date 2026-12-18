@@ -1,0 +1,79 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.network.vpn-clients",
+  "name": "VPN client configs and logs (Tailscale/OpenVPN/Mullvad/ProtonVPN)",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-vpn-client-artifacts"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "tailscaled.state",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "basename": "server-mode-state.json",
+      "pathContains": "Tailscale",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "extension": "ovpn",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "extension": "conf",
+      "pathContains": "OpenVPN",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "settings.json",
+      "pathContains": "Mullvad",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "daemon.log",
+      "pathContains": "Mullvad",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "user.config",
+      "pathContains": "ProtonVPN",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "extension": "txt",
+      "pathContains": "ProtonVPN",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "extension": "log",
+      "pathContainsAny": [
+        "OpenVPN",
+        "Tailscale",
+        "ProtonVPN"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    }
+  ],
+  "outputs": [
+    "network.vpn_config",
+    "network.vpn_event"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 32
+  }
+}

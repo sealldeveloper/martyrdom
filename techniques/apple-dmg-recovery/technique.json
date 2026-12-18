@@ -1,0 +1,59 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.apple.dmg-recovery",
+  "name": "macOS encrypted DMG (encrcdsa/cdsaencr) recovery",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-apple-dmg-recovery"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "dmg",
+      "caseSensitive": false,
+      "maximumBytes": 17179869184
+    },
+    {
+      "extension": "sparseimage",
+      "caseSensitive": false,
+      "maximumBytes": 17179869184
+    },
+    {
+      "basename": "token",
+      "pathSuffix": ".sparsebundle/token",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "extension": "dmg",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 17179869184
+    },
+    {
+      "extension": "sparseimage",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 17179869184
+    },
+    {
+      "basename": "token",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    }
+  ],
+  "outputs": [
+    "crypto.volume_header"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 600,
+    "maxOutputMb": 32
+  }
+}

@@ -1,0 +1,148 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.network.captures",
+  "name": "Network Capture and Web Archive Artifact Parser",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-network-capture-artifacts"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "pcap",
+      "pathContainsAny": [
+        "/captures/",
+        "/pcap/",
+        "/pcaps/",
+        "/wireshark/",
+        "/tshark/",
+        "/tcpdump/",
+        "/network/",
+        "/Downloads/",
+        "/Desktop/",
+        "/Documents/",
+        "/tmp/",
+        "/var/tmp/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "pcapng",
+      "pathContainsAny": [
+        "/captures/",
+        "/pcap/",
+        "/pcaps/",
+        "/wireshark/",
+        "/tshark/",
+        "/tcpdump/",
+        "/network/",
+        "/Downloads/",
+        "/Desktop/",
+        "/Documents/",
+        "/tmp/",
+        "/var/tmp/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "cap",
+      "pathContainsAny": [
+        "/captures/",
+        "/pcap/",
+        "/pcaps/",
+        "/wireshark/",
+        "/tshark/",
+        "/tcpdump/",
+        "/network/",
+        "/Downloads/",
+        "/Desktop/",
+        "/Documents/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "har",
+      "pathContainsAny": [
+        "/captures/",
+        "/har/",
+        "/fiddler/",
+        "/charles/",
+        "/proxyman/",
+        "/network/",
+        "/Downloads/",
+        "/Desktop/",
+        "/Documents/",
+        "/tmp/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "extension": "saz",
+      "pathContainsAny": [
+        "/captures/",
+        "/fiddler/",
+        "/Fiddler2/",
+        "/Fiddler Everywhere/",
+        "/network/",
+        "/Downloads/",
+        "/Desktop/",
+        "/Documents/",
+        "/tmp/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "extension": "pcap",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 4,
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "pcapng",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 4,
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "cap",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 4,
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "har",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 4,
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "extension": "saz",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 4,
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    }
+  ],
+  "outputs": [
+    "network.dns_query",
+    "network.tls_handshake",
+    "network.http_session",
+    "network.protocol_event"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 600,
+    "maxOutputMb": 64
+  }
+}

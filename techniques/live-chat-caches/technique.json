@@ -1,0 +1,117 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.chat.live-caches",
+  "name": "Live desktop chat caches (Slack, Discord, Element)",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-live-chat-caches"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "CURRENT",
+      "pathContains": "Slack/IndexedDB",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basename": "CURRENT",
+      "pathContains": "Slack/Local Storage/leveldb",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basename": "root-state.json",
+      "pathSuffix": "Slack/storage/root-state.json",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "CURRENT",
+      "pathContains": "discord/Local Storage/leveldb",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basename": "index",
+      "pathContains": "discord/Cache/Cache_Data",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basenamePrefix": "data_",
+      "pathContains": "discord/Cache/Cache_Data",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basenamePrefix": "f_",
+      "pathContains": "discord/Cache/Cache_Data",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "settings.json",
+      "pathSuffix": "discord/settings.json",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "scope_v3.json",
+      "pathSuffix": "discord/sentry/scope_v3.json",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "CURRENT",
+      "pathContains": "Element/IndexedDB",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basename": "CURRENT",
+      "pathContains": "Element/Local Storage/leveldb",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basename": "config.json",
+      "pathSuffix": "Element/config.json",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "root-state.json",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "scope_v3.json",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "CURRENT",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    }
+  ],
+  "outputs": [
+    "chat.message",
+    "chat.account",
+    "chat.channel"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 600,
+    "maxOutputMb": 64
+  }
+}

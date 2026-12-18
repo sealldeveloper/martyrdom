@@ -1,0 +1,69 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.archive.backup-container-recovery",
+  "name": "Encrypted backup and container recovery (RAR5, Age, AESCrypt, Restic, Borg)",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-backup-container-recovery"],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "rar",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "extension": "age",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "extension": "aes",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "pathContains": "/keys/",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basename": "config",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "pathContains": "/borg/keys/",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "extension": "rar",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "extension": "age",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "extension": "aes",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    }
+  ],
+  "outputs": ["crypto.backup_container"],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 600,
+    "maxOutputMb": 64
+  }
+}

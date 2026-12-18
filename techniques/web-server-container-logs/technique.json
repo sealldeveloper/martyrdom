@@ -1,0 +1,123 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.server.web-container-logs",
+  "name": "Web server, proxy, and container logs (Apache/Nginx/Caddy/HAProxy/Squid/Docker/containerd/K8s)",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-web-server-container-logs"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "pathContains": "access",
+      "pathContainsAny": [
+        "/nginx/",
+        "/apache",
+        "/httpd/",
+        "/squid/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "pathContains": ".log",
+      "pathContainsAny": [
+        "/caddy/",
+        "/pods/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basenamePrefix": "haproxy",
+      "pathContains": ".log",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": "config.v2.json",
+      "pathContains": "/containers/",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "hostconfig.json",
+      "pathContains": "/containers/",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "pathSuffix": "-json.log",
+      "pathContains": "/containers/",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": "meta.db",
+      "pathContains": "io.containerd.metadata.v1.bolt",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": "access.log",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": "caddy.log",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": "haproxy.log",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": "config.v2.json",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "hostconfig.json",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "pathSuffix": "-json.log",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": "meta.db",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    }
+  ],
+  "outputs": [
+    "server.http_access",
+    "server.container_record",
+    "server.container_log"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 600,
+    "maxOutputMb": 64
+  }
+}

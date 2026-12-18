@@ -53,6 +53,8 @@ fn evidence(raw: &str) -> &str {
         "background_activity_manager" => "BAM",
         "desktop_activity_moderator" => "DAM",
         "prefetch" => "Prefetch",
+        "pca_app_launch_dic" => "PCA AppLaunchDic",
+        "pca_general_db" => "PCA GeneralDb",
         "process_created" => "Process creation",
         "successful_logon" => "Successful logon",
         "session_logon" => "Session logon",
@@ -135,14 +137,21 @@ pub(super) fn cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
             let kind = if a.get("value_name_rot13").is_some() {
                 "UserAssist"
             } else {
-                evidence(field(&["evidence_kind", "action", "provider"]))
+                evidence(field(&[
+                    "evidence_kind",
+                    "source_artifact",
+                    "action",
+                    "provider",
+                ]))
             };
             (
                 field(&[
                     "process_path",
+                    "executable_name",
                     "executableName",
-                    "path",
+                    "executable_path",
                     "executablePath",
+                    "path",
                     "program",
                 ]),
                 kind,
@@ -152,6 +161,7 @@ pub(super) fn cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
                     "profile_name",
                     "user_sid",
                     "computer",
+                    "vendor",
                 ]),
             )
         }
@@ -335,8 +345,15 @@ pub(super) fn summary(row: &ArtifactRecord) -> Option<Vec<String>> {
             ]
         }
         "os.program_execution" if a.get("event_id").is_none() => &[
-            ("Run count", "run_count"),
+            ("Executable name", "executable_name"),
+            ("Executable path", "executable_path"),
             ("Executable path", "executablePath"),
+            ("Source artifact", "source_artifact"),
+            ("Product name", "product_name"),
+            ("Vendor", "vendor"),
+            ("File version", "file_version"),
+            ("Exit message", "exit_message"),
+            ("Run count", "run_count"),
             ("Prefetch hash", "prefetchHash"),
             ("User SID", "user_sid"),
         ],
@@ -530,6 +547,12 @@ mod tests {
                 json!({"path":"b.exe", "evidence_kind":"background_activity_manager"}),
                 "b.exe",
                 "BAM",
+            ),
+            (
+                "os.program_execution",
+                json!({"executable_name":"tool.exe", "executable_path":"C:\\Users\\analyst\\tool.exe", "source_artifact":"pca_app_launch_dic"}),
+                "tool.exe",
+                "PCA AppLaunchDic",
             ),
             (
                 "os.prefetch_execution",

@@ -1,0 +1,92 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.auth.backup-recovery",
+  "name": "Authenticator backup recovery (Aegis, 2FAS, andOTP, Ente Auth, Google Authenticator)",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-authenticator-backup-recovery"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basenamePrefix": "aegis-backup",
+      "extension": "json",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "basenamePrefix": "aegis",
+      "extension": "json",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "extension": "2fas",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "basenamePrefix": "otp_accounts",
+      "pathSuffix": ".json.aes",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "pathSuffix": ".json.aes",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "basenamePrefix": "ente_auth",
+      "extension": "txt",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "basenamePrefix": "ente_auth",
+      "extension": "json",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "extension": "2fas",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "pathSuffix": ".json.aes",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "basenamePrefix": "aegis",
+      "extension": "json",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "basenamePrefix": "otpauth",
+      "extension": "txt",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    }
+  ],
+  "outputs": [
+    "auth.totp_entry"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 600,
+    "maxOutputMb": 32
+  }
+}

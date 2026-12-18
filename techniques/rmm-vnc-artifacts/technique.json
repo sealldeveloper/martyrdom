@@ -1,0 +1,82 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.remote.rmm-vnc",
+  "name": "RMM (ScreenConnect/Splashtop/MeshAgent) and VNC recovery",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-rmm-vnc-artifacts"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "meshagent.msh",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "meshagent.log",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "user.config",
+      "pathContains": "ScreenConnect",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "extension": "log",
+      "pathContains": "ScreenConnect",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "SPLog.txt",
+      "pathContains": "Splashtop",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "extension": "log",
+      "pathContains": "Splashtop",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "extension": "vnc",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basename": "ultravnc.ini",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "SOFTWARE",
+      "pathContains": "Windows/System32/config",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "NTUSER.DAT",
+      "pathContainsAny": [
+        "Users/",
+        "Documents and Settings/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    }
+  ],
+  "outputs": [
+    "remote.log_event",
+    "remote.saved_session"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 32
+  }
+}

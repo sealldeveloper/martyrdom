@@ -1,0 +1,106 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.geolocation.history",
+  "name": "Location and Fitness History Artifacts",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-location-fitness-artifacts"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "Records.json",
+      "pathContainsAny": [
+        "Location History",
+        "Location History (Timeline)"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "extension": "json",
+      "pathContains": "Semantic Location History",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basenamePrefix": "Timeline",
+      "extension": "json",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "fit",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "extension": "tcx",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "gpx",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": "export.xml",
+      "pathContains": "apple_health_export",
+      "caseSensitive": false,
+      "maximumBytes": 1073741824
+    },
+    {
+      "extension": "gpx",
+      "pathContains": "workout-routes",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": "Records.json",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "export.xml",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 1073741824
+    },
+    {
+      "extension": "fit",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "extension": "tcx",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "gpx",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    }
+  ],
+  "outputs": [
+    "geo.location",
+    "health.activity_record"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 600,
+    "maxOutputMb": 64
+  }
+}

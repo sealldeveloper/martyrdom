@@ -1,0 +1,94 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.db.client-credentials",
+  "name": "Database client credentials (DBeaver/Navicat/HeidiSQL/pgAdmin)",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-db-client-credentials"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "credentials-config.json",
+      "pathContains": "DBeaver",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "data-sources.json",
+      "pathContains": "DBeaver",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "extension": "ncx",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "portable_settings.txt",
+      "pathContains": "HeidiSQL",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "pgadmin4.db",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "NTUSER.DAT",
+      "pathContainsAny": [
+        "Users/",
+        "Documents and Settings/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "credentials-config.json",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "data-sources.json",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "portable_settings.txt",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "pgadmin4.db",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "NTUSER.DAT",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    }
+  ],
+  "outputs": [
+    "db.saved_connection"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 16
+  }
+}

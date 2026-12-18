@@ -1,0 +1,36 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.macos.unified-logs",
+  "name": "macOS Unified Logs (.tracev3)",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-macos-unified-logs"],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "tracev3",
+      "pathContainsAny": [
+        "/diagnostics/Persist/",
+        "/diagnostics/Special/",
+        "/diagnostics/Signpost/",
+        "/diagnostics/HighVolume/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "extension": "tracev3",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 4,
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    }
+  ],
+  "outputs": ["macos.unified_log"],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 600,
+    "maxOutputMb": 64
+  }
+}

@@ -1,0 +1,26 @@
+[package]
+name = "martyrdom-windows-defender-quarantine"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Offline Windows Defender Quarantine (Entries and ResourceData) decryptor and parser for Martyrdom"
+publish = false
+
+[lib]
+name = "martyrdom_windows_defender_quarantine"
+path = "src/lib.rs"
+
+[[bin]]
+name = "martyrdom-windows-defender-quarantine"
+path = "src/main.rs"
+
+[dependencies]
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+zeroize = "1"
+
+[dev-dependencies]
+tempfile = "3"
