@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/office.onenote_embedded.v1.json",
+  "title": "Microsoft OneNote embedded FileDataStoreObject artifact",
+  "type": "object",
+  "required": [
+    "type",
+    "category",
+    "timestamp",
+    "attributes",
+    "provenance",
+    "sensitivity"
+  ],
+  "properties": {
+    "type": { "const": "office.onenote_embedded" },
+    "category": { "const": "documents" },
+    "timestamp": { "type": ["string", "null"] },
+    "sensitivity": { "const": "private" },
+    "attributes": {
+      "type": "object",
+      "required": [
+        "filename",
+        "detected_type",
+        "size",
+        "offset",
+        "sha256",
+        "is_executable_or_script"
+      ],
+      "properties": {
+        "filename": { "type": ["string", "null"] },
+        "extension": { "type": ["string", "null"] },
+        "source_filepath": { "type": ["string", "null"] },
+        "detected_type": { "type": "string" },
+        "size": { "type": "integer", "minimum": 0 },
+        "offset": { "type": "integer", "minimum": 0 },
+        "payload_offset": { "type": "integer", "minimum": 0 },
+        "sha256": { "type": "string" },
+        "is_executable_or_script": { "type": "boolean" },
+        "file_data_guid": { "type": ["string", "null"] },
+        "section_guid": { "type": ["string", "null"] }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "required": [
+        "source",
+        "input_id",
+        "operation",
+        "parser",
+        "parser_version",
+        "sha256"
+      ],
+      "properties": {
+        "source": { "type": "string" },
+        "input_id": { "type": "string" },
+        "operation": { "type": "string" },
+        "parser": { "const": "org.martyrdom.office.onenote" },
+        "parser_version": { "type": "string" },
+        "sha256": { "type": "string" }
+      }
+    }
+  }
+}

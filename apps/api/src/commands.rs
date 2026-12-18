@@ -672,9 +672,9 @@ fn validate_analysis_secrets(
     // Multiple DPAPI consumers can each require five scoped values, plus
     // Chromium v20/ABE, Dropbox, Zoom, and other recovery slots. Keep a hard
     // bound and strict per-slot validation below.
-    if inputs.len() > 64 {
+    if inputs.len() > 96 {
         return Err(AppError::BadRequest(
-            "analysisSecrets accepts at most 64 entries".into(),
+            "analysisSecrets accepts at most 96 entries".into(),
         ));
     }
     let selected_ids = selected
@@ -689,11 +689,13 @@ fn validate_analysis_secrets(
                 input.technique_id
             )));
         }
+        let allows_empty = input.technique_id == "org.martyrdom.windows.efs-recovery"
+            && input.slot == "pfxPassword";
         if input.technique_id.len() > 255
             || input.slot.is_empty()
             || input.slot.len() > 64
             || input.slot.chars().any(char::is_control)
-            || input.value.is_empty()
+            || (!allows_empty && input.value.is_empty())
             || input.value.expose().contains('\0')
         {
             return Err(AppError::BadRequest(
@@ -810,28 +812,76 @@ fn validate_analysis_secrets(
                 AnalysisSecretKind::RawKeyHex,
                 Some(&[20]),
             ),
-            ("org.martyrdom.windows.credential-recovery", "password") => {
-                ("dpapiPassword", AnalysisSecretKind::Password, None)
-            }
-            ("org.martyrdom.windows.credential-recovery", "ntHashHex") => {
-                ("dpapiNtHashHex", AnalysisSecretKind::RawKeyHex, Some(&[16]))
-            }
-            ("org.martyrdom.windows.credential-recovery", "prekeyHex") => {
-                ("dpapiPrekeyHex", AnalysisSecretKind::RawKeyHex, Some(&[20]))
-            }
-            ("org.martyrdom.windows.credential-recovery", "systemMachineKeyHex") => (
+            ("org.martyrdom.windows.credential-recovery", "password")
+            | (
+                "org.martyrdom.windows.powershell-credential-recovery"
+                | "org.martyrdom.remote.rdcman-recovery"
+                | "org.martyrdom.cloud.cli-credentials",
+                "password" | "dpapiPassword",
+            ) => ("dpapiPassword", AnalysisSecretKind::Password, None),
+            ("org.martyrdom.windows.credential-recovery", "ntHashHex")
+            | (
+                "org.martyrdom.windows.powershell-credential-recovery"
+                | "org.martyrdom.remote.rdcman-recovery"
+                | "org.martyrdom.cloud.cli-credentials",
+                "ntHashHex" | "dpapiNtHashHex",
+            ) => ("dpapiNtHashHex", AnalysisSecretKind::RawKeyHex, Some(&[16])),
+            ("org.martyrdom.windows.credential-recovery", "prekeyHex")
+            | (
+                "org.martyrdom.windows.powershell-credential-recovery"
+                | "org.martyrdom.remote.rdcman-recovery"
+                | "org.martyrdom.cloud.cli-credentials",
+                "prekeyHex" | "dpapiPrekeyHex",
+            ) => ("dpapiPrekeyHex", AnalysisSecretKind::RawKeyHex, Some(&[20])),
+            ("org.martyrdom.windows.credential-recovery", "systemMachineKeyHex")
+            | (
+                "org.martyrdom.windows.powershell-credential-recovery"
+                | "org.martyrdom.remote.rdcman-recovery"
+                | "org.martyrdom.cloud.cli-credentials",
+                "systemMachineKeyHex" | "dpapiSystemMachineKeyHex",
+            ) => (
                 "dpapiSystemMachineKeyHex",
                 AnalysisSecretKind::RawKeyHex,
                 Some(&[20]),
             ),
-            ("org.martyrdom.windows.credential-recovery", "systemUserKeyHex") => (
+            ("org.martyrdom.windows.credential-recovery", "systemUserKeyHex")
+            | (
+                "org.martyrdom.windows.powershell-credential-recovery"
+                | "org.martyrdom.remote.rdcman-recovery"
+                | "org.martyrdom.cloud.cli-credentials",
+                "systemUserKeyHex" | "dpapiSystemUserKeyHex",
+            ) => (
                 "dpapiSystemUserKeyHex",
                 AnalysisSecretKind::RawKeyHex,
                 Some(&[20]),
             ),
+            ("org.martyrdom.archive.password-recovery", "password")
+            | ("org.martyrdom.document.password-recovery", "password") => {
+                ("password", AnalysisSecretKind::Password, None)
+            }
             ("org.martyrdom.password.keepass-recovery", "password") => {
                 ("password", AnalysisSecretKind::Password, None)
             }
+            (
+                "org.martyrdom.password.pwsafe-recovery",
+                "password" | "pwsafePassword",
+            ) => ("pwsafePassword", AnalysisSecretKind::Password, None),
+            (
+                "org.martyrdom.password.bitwarden-recovery",
+                "password" | "bitwardenPassword",
+            ) => ("bitwardenPassword", AnalysisSecretKind::Password, None),
+            (
+                "org.martyrdom.password.bitwarden-recovery",
+                "email" | "bitwardenEmail",
+            ) => ("bitwardenEmail", AnalysisSecretKind::Text, None),
+            (
+                "org.martyrdom.password.onepassword-recovery",
+                "password" | "onepasswordPassword",
+            ) => ("onepasswordPassword", AnalysisSecretKind::Password, None),
+            (
+                "org.martyrdom.crypto.wallet-vault-recovery",
+                "password" | "walletPassword",
+            ) => ("walletPassword", AnalysisSecretKind::Password, None),
             ("org.martyrdom.macos.keychain", "password") => {
                 ("keychainPassword", AnalysisSecretKind::Password, None)
             }
@@ -849,6 +899,12 @@ fn validate_analysis_secrets(
             ("org.martyrdom.windows.efs-recovery", "privateKeyPkcs8Pem") => {
                 ("privateKeyPkcs8Pem", AnalysisSecretKind::Text, None)
             }
+            ("org.martyrdom.windows.efs-recovery", "privateKeyPassword") => {
+                ("privateKeyPassword", AnalysisSecretKind::Password, None)
+            }
+            ("org.martyrdom.windows.efs-recovery", "pfxPassword") => {
+                ("pfxPassword", AnalysisSecretKind::Password, None)
+            }
             (
                 "org.martyrdom.remote.winscp-recovery",
                 "masterPassword" | "winscpMasterPassword",
@@ -858,6 +914,38 @@ fn validate_analysis_secrets(
                 "masterPassword" | "mremotengMasterPassword",
             ) => (
                 "mremotengMasterPassword",
+                AnalysisSecretKind::Password,
+                None,
+            ),
+            (
+                "org.martyrdom.remote.filezilla-recovery",
+                "masterPassword" | "filezillaMasterPassword",
+            ) => (
+                "filezillaMasterPassword",
+                AnalysisSecretKind::Password,
+                None,
+            ),
+            (
+                "org.martyrdom.cloud.onedrive-odl-recovery",
+                "keyHex" | "onedriveKeyHex",
+            ) => (
+                "onedriveKeyHex",
+                AnalysisSecretKind::RawKeyHex,
+                Some(&[16, 32]),
+            ),
+            (
+                "org.martyrdom.cloud.cli-credentials",
+                "masterPassword" | "mobaxtermMasterPassword",
+            ) => (
+                "mobaxtermMasterPassword",
+                AnalysisSecretKind::Password,
+                None,
+            ),
+            (
+                "org.martyrdom.cloud.cli-credentials",
+                "sessionP" | "mobaxtermSessionP",
+            ) => (
+                "mobaxtermSessionP",
                 AnalysisSecretKind::Password,
                 None,
             ),
@@ -914,6 +1002,17 @@ fn validate_analysis_secrets(
         {
             return Err(AppError::BadRequest(
                 "Zoom passphrase must be exactly 44 ASCII Base64 characters encoding 32 bytes".into(),
+            ));
+        }
+        if input.technique_id == "org.martyrdom.password.bitwarden-recovery"
+            && worker_key == "bitwardenEmail"
+            && (value.trim().is_empty()
+                || value.len() > 512
+                || value.chars().any(char::is_control))
+        {
+            return Err(AppError::BadRequest(
+                "bitwardenEmail must be a non-empty string up to 512 bytes with no control characters"
+                    .into(),
             ));
         }
         if ((input.technique_id == "org.martyrdom.chat.telegram-tdata-recovery"
@@ -1004,6 +1103,22 @@ fn validate_analysis_secrets(
         return Err(AppError::BadRequest(
             "macOS Keychain accepts at most one password or masterKeyHex analysis secret".into(),
         ));
+    }
+    if let Some(efs) = grouped.get("org.martyrdom.windows.efs-recovery") {
+        let has_pem = efs.contains_key("privateKeyPkcs8Pem");
+        let has_key_password = efs.contains_key("privateKeyPassword");
+        let has_pfx_password = efs.contains_key("pfxPassword");
+        if has_key_password && !has_pem {
+            return Err(AppError::BadRequest(
+                "EFS privateKeyPassword requires privateKeyPkcs8Pem".into(),
+            ));
+        }
+        if has_pfx_password && (has_pem || has_key_password) {
+            return Err(AppError::BadRequest(
+                "EFS pfxPassword cannot be combined with privateKeyPkcs8Pem or privateKeyPassword"
+                    .into(),
+            ));
+        }
     }
     if let Some(dropbox) = grouped.get("org.martyrdom.cloud.dropbox-dbx-recovery") {
         let has_direct = dropbox.contains_key("dropboxDbxKeyHex");
@@ -2439,5 +2554,345 @@ mod secret_slot_tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn phase_a_and_batch4_secret_slots_validate_correctly() {
+        // Archive & Document password recovery: optional password slot.
+        for id in [
+            "org.martyrdom.archive.password-recovery",
+            "org.martyrdom.document.password-recovery",
+        ] {
+            let selected = [fake_definition(id)];
+            assert!(validate_analysis_secrets(Vec::new(), &selected).unwrap().is_empty());
+            let grouped = validate_analysis_secrets(
+                vec![secret(id, "password", AnalysisSecretKind::Password, "pw")],
+                &selected,
+            )
+            .unwrap();
+            assert_eq!(grouped[id]["password"].expose(), "pw");
+            assert!(
+                validate_analysis_secrets(
+                    vec![secret(id, "password", AnalysisSecretKind::Password, "")],
+                    &selected,
+                )
+                .is_err()
+            );
+            assert!(
+                validate_analysis_secrets(
+                    vec![secret(
+                        id,
+                        "password",
+                        AnalysisSecretKind::Password,
+                        &"x".repeat(1025),
+                    )],
+                    &selected,
+                )
+                .is_err()
+            );
+        }
+
+        // PowerShell credential recovery: all 5 DPAPI slots (both short and canonical names).
+        let ps_id = "org.martyrdom.windows.powershell-credential-recovery";
+        let ps_selected = [fake_definition(ps_id)];
+        assert!(validate_analysis_secrets(Vec::new(), &ps_selected).unwrap().is_empty());
+        let ps_grouped = validate_analysis_secrets(
+            vec![
+                secret(ps_id, "password", AnalysisSecretKind::Password, "pw"),
+                secret(ps_id, "ntHashHex", AnalysisSecretKind::RawKeyHex, &"aa".repeat(16)),
+                secret(ps_id, "prekeyHex", AnalysisSecretKind::RawKeyHex, &"bb".repeat(20)),
+                secret(
+                    ps_id,
+                    "systemMachineKeyHex",
+                    AnalysisSecretKind::RawKeyHex,
+                    &"cc".repeat(20),
+                ),
+                secret(
+                    ps_id,
+                    "systemUserKeyHex",
+                    AnalysisSecretKind::RawKeyHex,
+                    &"dd".repeat(20),
+                ),
+            ],
+            &ps_selected,
+        )
+        .unwrap();
+        assert_eq!(ps_grouped[ps_id]["dpapiPassword"].expose(), "pw");
+        assert!(ps_grouped[ps_id].contains_key("dpapiNtHashHex"));
+        assert!(ps_grouped[ps_id].contains_key("dpapiPrekeyHex"));
+        assert!(ps_grouped[ps_id].contains_key("dpapiSystemMachineKeyHex"));
+        assert!(ps_grouped[ps_id].contains_key("dpapiSystemUserKeyHex"));
+
+        // EFS recovery: encrypted PKCS#8 PEM + password, and PFX (empty or non-empty), mutually exclusive.
+        let efs_id = "org.martyrdom.windows.efs-recovery";
+        let efs_selected = [fake_definition(efs_id)];
+        let enc_pem = validate_analysis_secrets(
+            vec![
+                secret(
+                    efs_id,
+                    "privateKeyPkcs8Pem",
+                    AnalysisSecretKind::Text,
+                    "-----BEGIN ENCRYPTED PRIVATE KEY-----",
+                ),
+                secret(
+                    efs_id,
+                    "privateKeyPassword",
+                    AnalysisSecretKind::Password,
+                    "pem-pass",
+                ),
+            ],
+            &efs_selected,
+        )
+        .unwrap();
+        assert_eq!(enc_pem[efs_id]["privateKeyPassword"].expose(), "pem-pass");
+        // privateKeyPassword without privateKeyPkcs8Pem rejected.
+        assert!(
+            validate_analysis_secrets(
+                vec![secret(
+                    efs_id,
+                    "privateKeyPassword",
+                    AnalysisSecretKind::Password,
+                    "pem-pass",
+                )],
+                &efs_selected,
+            )
+            .is_err()
+        );
+        // Empty pfxPassword allowed for passwordless PFX.
+        let empty_pfx = validate_analysis_secrets(
+            vec![secret(
+                efs_id,
+                "pfxPassword",
+                AnalysisSecretKind::Password,
+                "",
+            )],
+            &efs_selected,
+        )
+        .unwrap();
+        assert_eq!(empty_pfx[efs_id]["pfxPassword"].expose(), "");
+        // Non-empty pfxPassword allowed.
+        let non_empty_pfx = validate_analysis_secrets(
+            vec![secret(
+                efs_id,
+                "pfxPassword",
+                AnalysisSecretKind::Password,
+                "pfx-pass",
+            )],
+            &efs_selected,
+        )
+        .unwrap();
+        assert_eq!(non_empty_pfx[efs_id]["pfxPassword"].expose(), "pfx-pass");
+        // PFX + PEM rejected.
+        assert!(
+            validate_analysis_secrets(
+                vec![
+                    secret(
+                        efs_id,
+                        "privateKeyPkcs8Pem",
+                        AnalysisSecretKind::Text,
+                        "-----BEGIN PRIVATE KEY-----",
+                    ),
+                    secret(efs_id, "pfxPassword", AnalysisSecretKind::Password, "pfx"),
+                ],
+                &efs_selected,
+            )
+            .is_err()
+        );
+
+        // Batch 4 password managers & crypto wallet vault.
+        for (id, alias, canonical) in [
+            (
+                "org.martyrdom.password.pwsafe-recovery",
+                "password",
+                "pwsafePassword",
+            ),
+            (
+                "org.martyrdom.password.bitwarden-recovery",
+                "password",
+                "bitwardenPassword",
+            ),
+            (
+                "org.martyrdom.password.onepassword-recovery",
+                "password",
+                "onepasswordPassword",
+            ),
+            (
+                "org.martyrdom.crypto.wallet-vault-recovery",
+                "password",
+                "walletPassword",
+            ),
+        ] {
+            let selected = [fake_definition(id)];
+            assert!(validate_analysis_secrets(Vec::new(), &selected).unwrap().is_empty());
+            for slot in [alias, canonical] {
+                let grouped = validate_analysis_secrets(
+                    vec![secret(id, slot, AnalysisSecretKind::Password, "vault-pw")],
+                    &selected,
+                )
+                .unwrap();
+                assert_eq!(grouped[id][canonical].expose(), "vault-pw");
+            }
+        }
+        // Bitwarden email override slot (accepts email / bitwardenEmail, rejects control chars / blank / >512B).
+        let bw_id = "org.martyrdom.password.bitwarden-recovery";
+        let bw_selected = [fake_definition(bw_id)];
+        for slot in ["email", "bitwardenEmail"] {
+            let grouped = validate_analysis_secrets(
+                vec![secret(
+                    bw_id,
+                    slot,
+                    AnalysisSecretKind::Text,
+                    "alice@example.test",
+                )],
+                &bw_selected,
+            )
+            .unwrap();
+            assert_eq!(grouped[bw_id]["bitwardenEmail"].expose(), "alice@example.test");
+        }
+        assert!(
+            validate_analysis_secrets(
+                vec![secret(bw_id, "bitwardenEmail", AnalysisSecretKind::Text, "   ")],
+                &bw_selected,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_analysis_secrets(
+                vec![secret(
+                    bw_id,
+                    "bitwardenEmail",
+                    AnalysisSecretKind::Text,
+                    "alice@example.test\n",
+                )],
+                &bw_selected,
+            )
+            .is_err()
+        );
+
+        // Batch 5: OneDrive ODL, RDCMan, FileZilla, and CLI credentials.
+        let od_id = "org.martyrdom.cloud.onedrive-odl-recovery";
+        let od_selected = [fake_definition(od_id)];
+        assert!(validate_analysis_secrets(Vec::new(), &od_selected).unwrap().is_empty());
+        for (slot, hex_key) in [
+            ("onedriveKeyHex", "00112233445566778899aabbccddeeff"),
+            (
+                "keyHex",
+                "00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff",
+            ),
+        ] {
+            let grouped = validate_analysis_secrets(
+                vec![secret(od_id, slot, AnalysisSecretKind::RawKeyHex, hex_key)],
+                &od_selected,
+            )
+            .unwrap();
+            assert_eq!(grouped[od_id]["onedriveKeyHex"].expose(), hex_key);
+        }
+        // Reject unsupported byte length (24 bytes = 48 hex) or non-hex.
+        assert!(
+            validate_analysis_secrets(
+                vec![secret(
+                    od_id,
+                    "onedriveKeyHex",
+                    AnalysisSecretKind::RawKeyHex,
+                    "00112233445566778899aabbccddeeff0011223344556677",
+                )],
+                &od_selected,
+            )
+            .is_err()
+        );
+        assert!(
+            validate_analysis_secrets(
+                vec![secret(
+                    od_id,
+                    "onedriveKeyHex",
+                    AnalysisSecretKind::RawKeyHex,
+                    "00112233445566778899aabbccddeefz",
+                )],
+                &od_selected,
+            )
+            .is_err()
+        );
+
+        let fz_id = "org.martyrdom.remote.filezilla-recovery";
+        let fz_selected = [fake_definition(fz_id)];
+        assert!(validate_analysis_secrets(Vec::new(), &fz_selected).unwrap().is_empty());
+        for slot in ["masterPassword", "filezillaMasterPassword"] {
+            let grouped = validate_analysis_secrets(
+                vec![secret(fz_id, slot, AnalysisSecretKind::Password, "fz-master")],
+                &fz_selected,
+            )
+            .unwrap();
+            assert_eq!(grouped[fz_id]["filezillaMasterPassword"].expose(), "fz-master");
+        }
+        assert!(
+            validate_analysis_secrets(
+                vec![secret(fz_id, "filezillaMasterPassword", AnalysisSecretKind::Password, "bad\0pw")],
+                &fz_selected,
+            )
+            .is_err()
+        );
+
+        for dpapi_id in [
+            "org.martyrdom.remote.rdcman-recovery",
+            "org.martyrdom.cloud.cli-credentials",
+        ] {
+            let selected = [fake_definition(dpapi_id)];
+            assert!(validate_analysis_secrets(Vec::new(), &selected).unwrap().is_empty());
+            let grouped = validate_analysis_secrets(
+                vec![
+                    secret(dpapi_id, "dpapiPassword", AnalysisSecretKind::Password, "win-pass"),
+                    secret(dpapi_id, "ntHashHex", AnalysisSecretKind::RawKeyHex, &"aa".repeat(16)),
+                    secret(dpapi_id, "prekeyHex", AnalysisSecretKind::RawKeyHex, &"bb".repeat(20)),
+                    secret(
+                        dpapi_id,
+                        "systemMachineKeyHex",
+                        AnalysisSecretKind::RawKeyHex,
+                        &"cc".repeat(20),
+                    ),
+                    secret(
+                        dpapi_id,
+                        "systemUserKeyHex",
+                        AnalysisSecretKind::RawKeyHex,
+                        &"dd".repeat(20),
+                    ),
+                ],
+                &selected,
+            )
+            .unwrap();
+            assert_eq!(grouped[dpapi_id]["dpapiPassword"].expose(), "win-pass");
+            assert_eq!(grouped[dpapi_id]["dpapiNtHashHex"].expose(), "aa".repeat(16));
+            assert_eq!(grouped[dpapi_id]["dpapiPrekeyHex"].expose(), "bb".repeat(20));
+            assert_eq!(
+                grouped[dpapi_id]["dpapiSystemMachineKeyHex"].expose(),
+                "cc".repeat(20)
+            );
+            assert_eq!(
+                grouped[dpapi_id]["dpapiSystemUserKeyHex"].expose(),
+                "dd".repeat(20)
+            );
+        }
+
+        let cli_id = "org.martyrdom.cloud.cli-credentials";
+        let cli_selected = [fake_definition(cli_id)];
+        let moba = validate_analysis_secrets(
+            vec![
+                secret(
+                    cli_id,
+                    "mobaxtermMasterPassword",
+                    AnalysisSecretKind::Password,
+                    "moba-master",
+                ),
+                secret(
+                    cli_id,
+                    "mobaxtermSessionP",
+                    AnalysisSecretKind::Password,
+                    "moba-sessionp",
+                ),
+            ],
+            &cli_selected,
+        )
+        .unwrap();
+        assert_eq!(moba[cli_id]["mobaxtermMasterPassword"].expose(), "moba-master");
+        assert_eq!(moba[cli_id]["mobaxtermSessionP"].expose(), "moba-sessionp");
     }
 }

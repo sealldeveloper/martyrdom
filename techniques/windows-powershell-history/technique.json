@@ -1,0 +1,35 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.powershell-history",
+  "name": "Windows PowerShell history and transcripts",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-windows-powershell-history"],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "ConsoleHost_history.txt",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "pathContains": "PSReadLine",
+      "extension": "txt",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basenamePrefix": "PowerShell_transcript.",
+      "extension": "txt",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    }
+  ],
+  "outputs": ["os.shell_history", "os.powershell_transcript"],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 32
+  }
+}

@@ -25,6 +25,18 @@ pub mod module {
     pub const RCLONE_RECOVERY: &str = "org.martyrdom.cloud.rclone-recovery";
     pub const TELEGRAM_TDATA_RECOVERY: &str = "org.martyrdom.chat.telegram-tdata-recovery";
     pub const WHATSAPP_CRYPT_RECOVERY: &str = "org.martyrdom.chat.whatsapp-crypt-recovery";
+    pub const ARCHIVE_PASSWORD_RECOVERY: &str = "org.martyrdom.archive.password-recovery";
+    pub const DOCUMENT_PASSWORD_RECOVERY: &str = "org.martyrdom.document.password-recovery";
+    pub const POWERSHELL_CREDENTIAL_RECOVERY: &str =
+        "org.martyrdom.windows.powershell-credential-recovery";
+    pub const PWSAFE_RECOVERY: &str = "org.martyrdom.password.pwsafe-recovery";
+    pub const BITWARDEN_RECOVERY: &str = "org.martyrdom.password.bitwarden-recovery";
+    pub const ONEPASSWORD_RECOVERY: &str = "org.martyrdom.password.onepassword-recovery";
+    pub const WALLET_VAULT_RECOVERY: &str = "org.martyrdom.crypto.wallet-vault-recovery";
+    pub const ONEDRIVE_ODL_RECOVERY: &str = "org.martyrdom.cloud.onedrive-odl-recovery";
+    pub const RDCMAN_RECOVERY: &str = "org.martyrdom.remote.rdcman-recovery";
+    pub const FILEZILLA_RECOVERY: &str = "org.martyrdom.remote.filezilla-recovery";
+    pub const CLI_CREDENTIALS_RECOVERY: &str = "org.martyrdom.cloud.cli-credentials";
 }
 
 #[derive(Default, PartialEq, Eq, Clone, Copy)]

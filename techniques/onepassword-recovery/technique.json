@@ -1,0 +1,36 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.password.onepassword-recovery",
+  "name": "1Password OPVault and 1PUX recovery",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-onepassword-recovery"],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "profile.js",
+      "pathContains": ".opvault",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "extension": "1pux",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "profile.js",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    }
+  ],
+  "outputs": ["vault.entry"],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 32
+  }
+}

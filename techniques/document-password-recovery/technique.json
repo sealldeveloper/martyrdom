@@ -1,0 +1,21 @@
+{
+  "protocol":"martyrdom.plugin/v1",
+  "id":"org.martyrdom.document.password-recovery",
+  "name":"Authenticated OOXML password recovery",
+  "version":"0.1.0",
+  "license":"GPL-3.0-only",
+  "executable":["martyrdom-document-password-recovery"],
+  "mode":"file",
+  "selectors":[
+    {"extension":"docx","caseSensitive":false,"maximumBytes":33554432},
+    {"extension":"xlsx","caseSensitive":false,"maximumBytes":33554432},
+    {"extension":"pptx","caseSensitive":false,"maximumBytes":33554432},
+    {"extension":"docm","caseSensitive":false,"maximumBytes":33554432},
+    {"extension":"xlsm","caseSensitive":false,"maximumBytes":33554432},
+    {"extension":"pptm","caseSensitive":false,"maximumBytes":33554432},
+    {"extension":"xlsb","caseSensitive":false,"maximumBytes":33554432}
+  ],
+  "outputs":["file.decrypted"],
+  "network":false,
+  "limits":{"memoryMb":256,"timeoutSeconds":300,"maxOutputMb":64}
+}

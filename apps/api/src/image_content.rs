@@ -2373,6 +2373,270 @@ impl TskImageContentReader {
         Ok(group)
     }
 
+    pub fn windows_powershell_dpapi_companions(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<DpapiImageGroup> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let context = load_windows_powershell_dpapi_context(&catalog, &source.id, object_id)?;
+        let primary = load_catalog_member(&catalog, &source.id, object_id)?;
+        if primary.size > 2 * 1024 * 1024 {
+            return Err(AppError::PayloadTooLarge(
+                "image Windows PowerShell CLIXML exceeds the 2 MiB staging limit".into(),
+            ));
+        }
+        let bytes = self.read_range(
+            case_id,
+            source,
+            &primary.file_id,
+            primary.size,
+            0,
+            primary.size as usize,
+        )?;
+        let guid = powershell_clixml_masterkey_guid(&bytes)?;
+        complete_dpapi_context(&catalog, &source.id, context, &guid)
+    }
+
+    pub fn onedrive_odl_keystore_companion(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Option<ImageCompanion>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        load_same_dir_named_companion_with_connection(
+            &connection,
+            &source.id,
+            object_id,
+            "general.keystore",
+            1024 * 1024,
+            "OneDrive ODL general.keystore",
+        )
+    }
+
+    pub fn filezilla_queue_wal_companion(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Option<ImageCompanion>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        let primary_name: String = connection
+            .query_row(
+                "SELECT name FROM tsk_files WHERE obj_id=?",
+                params![object_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+        if !primary_name.eq_ignore_ascii_case("queue.sqlite3") {
+            return Ok(None);
+        }
+        load_same_dir_named_companion_with_connection(
+            &connection,
+            &source.id,
+            object_id,
+            "queue.sqlite3-wal",
+            128 * 1024 * 1024,
+            "FileZilla queue.sqlite3-wal",
+        )
+    }
+
+    pub fn windows_wmi_repository_companions(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Vec<ImageCompanion>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        let primary_name: String = connection
+            .query_row(
+                "SELECT name FROM tsk_files WHERE obj_id=?",
+                params![object_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+        if !primary_name.eq_ignore_ascii_case("OBJECTS.DATA") {
+            return Ok(Vec::new());
+        }
+        let mut companions = Vec::new();
+        for (wanted, max_bytes, label) in [
+            ("MAPPING1.MAP", 16 * 1024 * 1024, "WMI MAPPING1.MAP"),
+            ("MAPPING2.MAP", 16 * 1024 * 1024, "WMI MAPPING2.MAP"),
+            ("MAPPING3.MAP", 16 * 1024 * 1024, "WMI MAPPING3.MAP"),
+            ("INDEX.BTR", 128 * 1024 * 1024, "WMI INDEX.BTR"),
+        ] {
+            if let Some(member) = load_same_dir_named_companion_with_connection(
+                &connection,
+                &source.id,
+                object_id,
+                wanted,
+                max_bytes,
+                label,
+            )? {
+                companions.push(member);
+            }
+        }
+        Ok(companions)
+    }
+
+    pub fn zoom_decrypted_wal_companion(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Option<ImageCompanion>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        let primary_name: String = connection
+            .query_row(
+                "SELECT name FROM tsk_files WHERE obj_id=?",
+                params![object_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+        if primary_name.is_empty()
+            || primary_name.contains(['/', '\\'])
+            || primary_name.chars().any(char::is_control)
+        {
+            return Ok(None);
+        }
+        let wanted_wal = format!("{primary_name}-wal");
+        load_same_dir_named_companion_with_connection(
+            &connection,
+            &source.id,
+            object_id,
+            &wanted_wal,
+            512 * 1024 * 1024,
+            "Zoom SQLite -wal",
+        )
+    }
+
+    pub fn rdcman_dpapi_companions(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Vec<ImageCompanion>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let Some((fs_object_id, masterkey_parent, primary_size)) =
+            load_optional_user_dpapi_context(&catalog, object_id)?
+        else {
+            return Ok(Vec::new());
+        };
+        if primary_size == 0 || primary_size > 16 * 1024 * 1024 {
+            return Ok(Vec::new());
+        }
+        let bytes = self.read_range(
+            case_id,
+            source,
+            file_id,
+            primary_size,
+            0,
+            primary_size as usize,
+        )?;
+        let guids = rdcman_dpapi_masterkey_guids(&bytes);
+        if guids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut companions = Vec::new();
+        for guid in guids {
+            if let Some(companion) = find_optional_user_dpapi_masterkey(
+                &catalog,
+                &source.id,
+                fs_object_id,
+                &masterkey_parent,
+                &guid,
+            )? {
+                companions.push(companion);
+            }
+        }
+        Ok(companions)
+    }
+
+    pub fn msal_dpapi_companion(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Option<ImageCompanion>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let connection = self.catalog_pool.checkout(&catalog)?;
+        let primary_name: String = connection
+            .query_row(
+                "SELECT name FROM tsk_files WHERE obj_id=?",
+                params![object_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+        drop(connection);
+        if !primary_name.eq_ignore_ascii_case("msal_token_cache.bin") {
+            return Ok(None);
+        }
+        let Some((fs_object_id, masterkey_parent, primary_size)) =
+            load_optional_user_dpapi_context(&catalog, object_id)?
+        else {
+            return Ok(None);
+        };
+        if primary_size == 0 || primary_size > 16 * 1024 * 1024 {
+            return Ok(None);
+        }
+        let bytes = self.read_range(
+            case_id,
+            source,
+            file_id,
+            primary_size,
+            0,
+            primary_size as usize,
+        )?;
+        let Some(guid) = msal_dpapi_masterkey_guid(&bytes) else {
+            return Ok(None);
+        };
+        find_optional_user_dpapi_masterkey(
+            &catalog,
+            &source.id,
+            fs_object_id,
+            &masterkey_parent,
+            &guid,
+        )
+    }
+
     pub fn registry_transaction_log_companions(
         &self,
         case_id: &str,
@@ -3835,6 +4099,46 @@ fn load_windows_credential_dpapi_context(
     ))
 }
 
+fn load_windows_powershell_dpapi_context(
+    catalog_path: &Path,
+    _source_id: &str,
+    object_id: i64,
+) -> AppResult<PendingDpapiContext> {
+    let connection = Connection::open_with_flags(
+        catalog_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let (fs_object_id, raw_parent, name): (Option<i64>, String, String) = connection
+        .query_row(
+            "SELECT fs_obj_id,COALESCE(parent_path,''),name FROM tsk_files WHERE obj_id=?",
+            [object_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+    let fs_object_id = fs_object_id.ok_or_else(|| {
+        AppError::BadRequest(
+            "image Windows PowerShell CLIXML primary does not belong to a filesystem".into(),
+        )
+    })?;
+    if name.is_empty() || name.contains(['/', '\\']) {
+        return Err(AppError::Conflict(
+            "image Windows PowerShell CLIXML primary name is invalid".into(),
+        ));
+    }
+    let parent = normalized_catalog_parent(&raw_parent);
+    let (volume_root, user_name) = windows_user_context(&parent)?;
+    Ok(PendingDpapiContext {
+        companions: Vec::new(),
+        context_path: parent.trim_matches('/').to_owned(),
+        fs_object_id,
+        masterkey_parent: format!(
+            "{volume_root}Users/{user_name}/AppData/Roaming/Microsoft/Protect/"
+        ),
+        system_context: false,
+    })
+}
+
 fn load_vault_record_companions(
     catalog_path: &Path,
     source_id: &str,
@@ -4767,6 +5071,335 @@ fn wlan_profile_masterkey_guid(bytes: &[u8]) -> AppResult<String> {
     parse_classic_dpapi_blob_metadata(&blob)
         .map(|metadata| metadata.masterkey_guid)
         .map_err(|_| AppError::Conflict("image Windows Wi-Fi DPAPI envelope is invalid".into()))
+}
+
+pub(crate) fn powershell_clixml_masterkey_guid(bytes: &[u8]) -> AppResult<String> {
+    if bytes.starts_with(&[0xfe, 0xff]) {
+        return Err(AppError::Conflict(
+            "Windows PowerShell CLIXML UTF-16BE encoding is unsupported".into(),
+        ));
+    }
+    let bytes = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+    let text = decode_bounded_windows_text(bytes)?;
+    let mut values = Vec::new();
+    let mut remainder = text.as_str();
+    while let Some(index) = remainder.find("<SS") {
+        let after_tag = &remainder[index + 3..];
+        let Some(first_char) = after_tag.chars().next() else {
+            break;
+        };
+        if first_char != '>' && !first_char.is_ascii_whitespace() {
+            remainder = after_tag;
+            continue;
+        }
+        let open_end = after_tag.find('>').ok_or_else(|| {
+            AppError::Conflict("Windows PowerShell CLIXML <SS> element is malformed".into())
+        })?;
+        let body = &after_tag[open_end + 1..];
+        let close = body.find("</SS>").ok_or_else(|| {
+            AppError::Conflict("Windows PowerShell CLIXML <SS> closing tag is missing".into())
+        })?;
+        values.push(&body[..close]);
+        remainder = &body[close + "</SS>".len()..];
+    }
+    if values.len() != 1 {
+        return Err(AppError::Conflict(
+            "Windows PowerShell CLIXML requires exactly one <SS> element".into(),
+        ));
+    }
+    let encoded = values[0];
+    if encoded.len() < 96 || encoded.len() > 4 * 1024 * 1024 || encoded.len() % 2 != 0 {
+        return Err(AppError::Conflict(
+            "Windows PowerShell CLIXML <SS> payload is not bounded hexadecimal".into(),
+        ));
+    }
+    let mut blob = Vec::with_capacity(encoded.len() / 2);
+    for pair in encoded.as_bytes().chunks_exact(2) {
+        let high = hex_nibble(pair[0]).ok_or_else(|| {
+            AppError::Conflict("Windows PowerShell CLIXML <SS> payload is not hexadecimal".into())
+        })?;
+        let low = hex_nibble(pair[1]).ok_or_else(|| {
+            AppError::Conflict("Windows PowerShell CLIXML <SS> payload is not hexadecimal".into())
+        })?;
+        blob.push((high << 4) | low);
+    }
+    parse_classic_dpapi_blob_metadata(&blob)
+        .map(|metadata| metadata.masterkey_guid)
+        .map_err(|_| {
+            AppError::Conflict("Windows PowerShell CLIXML DPAPI envelope is invalid".into())
+        })
+}
+
+pub(crate) fn rdcman_dpapi_masterkey_guids(bytes: &[u8]) -> Vec<String> {
+    const MAX_GUIDS: usize = 64;
+    const MAX_PASSWORD_B64_BYTES: usize = 256 * 1024;
+    let text = if bytes.starts_with(&[0xfe, 0xff]) {
+        let rest = &bytes[2..];
+        if rest.len() % 2 != 0 {
+            return Vec::new();
+        }
+        let units = rest
+            .chunks_exact(2)
+            .map(|pair| u16::from_be_bytes([pair[0], pair[1]]))
+            .collect::<Vec<_>>();
+        match String::from_utf16(&units) {
+            Ok(decoded) => decoded,
+            Err(_) => return Vec::new(),
+        }
+    } else if bytes.starts_with(&[0xff, 0xfe]) {
+        match decode_bounded_windows_text(bytes) {
+            Ok(decoded) => decoded,
+            Err(_) => return Vec::new(),
+        }
+    } else {
+        let trimmed = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+        match std::str::from_utf8(trimmed) {
+            Ok(decoded) => decoded.to_owned(),
+            Err(_) => return Vec::new(),
+        }
+    };
+
+    let lower = text.to_ascii_lowercase();
+    let mut guids = Vec::new();
+    let mut seen = HashSet::new();
+    let mut offset = 0usize;
+    while let Some(rel_start) = lower[offset..].find("<password") {
+        let tag_start = offset + rel_start;
+        let after_name = tag_start + "<password".len();
+        let Some(next_byte) = lower.as_bytes().get(after_name).copied() else {
+            break;
+        };
+        if next_byte != b'>' && next_byte != b'/' && !next_byte.is_ascii_whitespace() {
+            offset = after_name;
+            continue;
+        }
+        let Some(rel_tag_end) = lower[after_name..].find('>') else {
+            break;
+        };
+        let tag_end = after_name + rel_tag_end;
+        let attrs = &lower[after_name..tag_end];
+        let self_closing = attrs.trim_end().ends_with('/');
+        if self_closing {
+            offset = tag_end + 1;
+            continue;
+        }
+        let body_start = tag_end + 1;
+        let Some(rel_close) = lower[body_start..].find("</password>") else {
+            break;
+        };
+        let body_end = body_start + rel_close;
+        offset = body_end + "</password>".len();
+
+        let is_cleartext = attrs.contains("storeascleartext=\"true\"")
+            || attrs.contains("storeascleartext='true'");
+        if is_cleartext {
+            continue;
+        }
+        let raw_body = &text[body_start..body_end];
+        if raw_body.len() > MAX_PASSWORD_B64_BYTES {
+            continue;
+        }
+        let cleaned = raw_body
+            .bytes()
+            .filter(|b| !b.is_ascii_whitespace())
+            .collect::<Vec<_>>();
+        if cleaned.is_empty() {
+            continue;
+        }
+        let Ok(decoded) = base64::engine::general_purpose::STANDARD.decode(&cleaned) else {
+            continue;
+        };
+        if let Ok(meta) = parse_classic_dpapi_blob_metadata(&decoded) {
+            let guid = meta.masterkey_guid.to_ascii_lowercase();
+            if seen.insert(guid.clone()) {
+                guids.push(guid);
+                if guids.len() >= MAX_GUIDS {
+                    break;
+                }
+            }
+        }
+    }
+    guids
+}
+
+pub(crate) fn msal_dpapi_masterkey_guid(bytes: &[u8]) -> Option<String> {
+    if bytes.is_empty() {
+        return None;
+    }
+    let trimmed = bytes.strip_prefix(&[0xef, 0xbb, 0xbf]).unwrap_or(bytes);
+    if trimmed
+        .iter()
+        .copied()
+        .find(|b| !b.is_ascii_whitespace())
+        == Some(b'{')
+    {
+        return None;
+    }
+    parse_classic_dpapi_blob_metadata(bytes)
+        .ok()
+        .map(|metadata| metadata.masterkey_guid.to_ascii_lowercase())
+}
+
+fn load_optional_user_dpapi_context(
+    catalog_path: &Path,
+    object_id: i64,
+) -> AppResult<Option<(i64, String, u64)>> {
+    let connection = Connection::open_with_flags(
+        catalog_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let (fs_object_id, raw_parent, name, size): (Option<i64>, String, String, i64) = connection
+        .query_row(
+            "SELECT fs_obj_id,COALESCE(parent_path,''),name,COALESCE(size,0) FROM tsk_files WHERE obj_id=?",
+            [object_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+    let Some(fs_object_id) = fs_object_id else {
+        return Ok(None);
+    };
+    if name.is_empty() || name.contains(['/', '\\']) {
+        return Ok(None);
+    }
+    let Ok(size) = u64::try_from(size) else {
+        return Ok(None);
+    };
+    let parent = normalized_catalog_parent(&raw_parent);
+    let Ok((volume_root, user_name)) = windows_user_context(&parent) else {
+        return Ok(None);
+    };
+    Ok(Some((
+        fs_object_id,
+        format!("{volume_root}Users/{user_name}/AppData/Roaming/Microsoft/Protect/"),
+        size,
+    )))
+}
+
+fn find_optional_user_dpapi_masterkey(
+    catalog_path: &Path,
+    source_id: &str,
+    fs_object_id: i64,
+    masterkey_parent: &str,
+    guid: &str,
+) -> AppResult<Option<ImageCompanion>> {
+    let connection = Connection::open_with_flags(
+        catalog_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let mut statement = connection.prepare(
+        "SELECT obj_id,COALESCE(parent_path,''),name,COALESCE(size,0) FROM tsk_files \
+         WHERE fs_obj_id=? AND lower(name)=lower(?) AND type=0 \
+           AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 \
+           AND (COALESCE(dir_flags,0)&2)=0 AND (COALESCE(meta_flags,0)&2)=0 \
+           AND lower(replace(COALESCE(parent_path,''),char(92),'/')) LIKE lower(?) \
+         ORDER BY obj_id",
+    )?;
+    let pattern = format!("{masterkey_parent}%");
+    let rows = statement.query_map(params![fs_object_id, guid, pattern], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+        ))
+    })?;
+    let mut matches = Vec::new();
+    for row in rows {
+        let (id, raw_parent, name, size) = row?;
+        let parent = normalized_catalog_parent(&raw_parent);
+        let Some(relative) = strip_case_insensitive_prefix(&parent, masterkey_parent) else {
+            continue;
+        };
+        let components = relative
+            .trim_matches('/')
+            .split('/')
+            .filter(|value| !value.is_empty())
+            .collect::<Vec<_>>();
+        if components.len() != 1 || !components[0].starts_with("S-") {
+            continue;
+        }
+        let size = u64::try_from(size)
+            .map_err(|_| AppError::Conflict("image DPAPI master key has negative size".into()))?;
+        if size > 1024 * 1024 {
+            return Err(AppError::PayloadTooLarge(
+                "image DPAPI master key exceeds the 1 MiB limit".into(),
+            ));
+        }
+        matches.push(ImageCompanion {
+            file_id: format!("{source_id}:tsk:{id}"),
+            source_path: catalog_relative_path(&parent, &name),
+            name,
+            size,
+        });
+    }
+    if matches.len() > 1 {
+        return Err(AppError::Conflict(format!(
+            "image DPAPI master key '{guid}' is ambiguous under user Protect directory"
+        )));
+    }
+    Ok(matches.pop())
+}
+
+fn load_same_dir_named_companion_with_connection(
+    connection: &Connection,
+    source_id: &str,
+    object_id: i64,
+    wanted_name: &str,
+    max_bytes: u64,
+    label: &str,
+) -> AppResult<Option<ImageCompanion>> {
+    let mut lookup = connection.prepare_cached(
+        "SELECT fs_obj_id, COALESCE(parent_path,'') FROM tsk_files WHERE obj_id=?",
+    )?;
+    let (fs_object_id, parent_path): (Option<i64>, String) = lookup
+        .query_row(params![object_id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?
+        .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+    let fs_object_id = fs_object_id.ok_or_else(|| {
+        AppError::BadRequest("image catalog file does not belong to a filesystem".into())
+    })?;
+    let mut statement = connection.prepare_cached(
+        "SELECT obj_id,name,COALESCE(size,0) FROM tsk_files \
+         WHERE fs_obj_id=? AND COALESCE(parent_path,'')=? AND lower(name)=lower(?) \
+           AND type=0 \
+           AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 \
+           AND (COALESCE(dir_flags,0) & 2)=0 AND (COALESCE(meta_flags,0) & 2)=0 \
+         ORDER BY obj_id",
+    )?;
+    let rows = statement.query_map(params![fs_object_id, parent_path, wanted_name], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    })?;
+    let mut matches = Vec::new();
+    for row in rows {
+        matches.push(row?);
+    }
+    if matches.len() > 1 {
+        return Err(AppError::Conflict(format!(
+            "image {label} companion is ambiguous in directory"
+        )));
+    }
+    let Some((id, name, size)) = matches.pop() else {
+        return Ok(None);
+    };
+    let size = u64::try_from(size).map_err(|_| {
+        AppError::Conflict(format!("image {label} companion has a negative catalog size"))
+    })?;
+    if size > max_bytes {
+        return Err(AppError::PayloadTooLarge(format!(
+            "image {label} companion exceeds the {max_bytes}-byte limit"
+        )));
+    }
+    Ok(Some(ImageCompanion {
+        file_id: format!("{source_id}:tsk:{id}"),
+        source_path: catalog_relative_path(&parent_path, &name),
+        name,
+        size,
+    }))
 }
 
 fn decode_bounded_windows_text(bytes: &[u8]) -> AppResult<String> {
@@ -9930,5 +10563,90 @@ mod tests {
         let bytes = read_bounded_range(&b"0123456789abcdef"[..], 6, 5).unwrap();
         assert_eq!(bytes, b"6789a");
         assert!(read_bounded_range(&b"short"[..], 4, 2).is_err());
+    }
+
+    #[test]
+    fn batch5_image_companions_and_dpapi_extractors() {
+        let temp = tempdir().unwrap();
+        let catalog = temp.path().join("batch5.sqlite");
+        create_catalog(&catalog, 1, 0);
+        let connection = Connection::open(&catalog).unwrap();
+        // OneDrive ODL + same-directory general.keystore
+        connection
+            .execute_batch(
+                "INSERT INTO tsk_files VALUES(100,7,1,128,4,200,0,0,5,1,1,1,512,'SyncEngine.odl','/Users/alice/AppData/Local/Microsoft/OneDrive/logs/Business1/');
+                 INSERT INTO tsk_files VALUES(101,7,1,128,4,201,0,0,5,1,1,1,128,'general.keystore','/Users/alice/AppData/Local/Microsoft/OneDrive/logs/Business1/');
+                 INSERT INTO tsk_files VALUES(102,7,1,128,4,202,0,0,5,1,1,1,128,'general.keystore','/Users/alice/AppData/Local/Microsoft/OneDrive/logs/Personal/');
+                 INSERT INTO tsk_files VALUES(110,7,1,128,4,210,0,0,5,1,1,1,4096,'queue.sqlite3','/Users/alice/AppData/Roaming/FileZilla/');
+                 INSERT INTO tsk_files VALUES(111,7,1,128,4,211,0,0,5,1,1,1,2048,'queue.sqlite3-wal','/Users/alice/AppData/Roaming/FileZilla/');
+                 INSERT INTO tsk_files VALUES(112,7,1,128,4,212,0,0,5,1,1,1,1024,'queue.sqlite3-shm','/Users/alice/AppData/Roaming/FileZilla/');
+                 INSERT INTO tsk_files VALUES(120,7,1,128,4,220,0,0,5,1,1,1,256,'5e9ff133-40e3-4abe-8a2e-2b4e62bd0cc6','/Users/alice/AppData/Roaming/Microsoft/Protect/S-1-5-21-1-2-3-1001/');
+                 INSERT INTO tsk_files VALUES(121,7,1,128,4,221,0,0,5,1,1,1,256,'5e9ff133-40e3-4abe-8a2e-2b4e62bd0cc6','/Users/bob/AppData/Roaming/Microsoft/Protect/S-1-5-21-1-2-3-1002/');",
+            )
+            .unwrap();
+
+        let ks = load_same_dir_named_companion_with_connection(
+            &connection,
+            "SOURCE1",
+            100,
+            "general.keystore",
+            1024 * 1024,
+            "OneDrive ODL general.keystore",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(ks.file_id, "SOURCE1:tsk:101");
+        assert_eq!(ks.name, "general.keystore");
+        assert_eq!(
+            ks.source_path,
+            "Users/alice/AppData/Local/Microsoft/OneDrive/logs/Business1/general.keystore"
+        );
+
+        // FileZilla queue.sqlite3 gets ONLY queue.sqlite3-wal, never -shm.
+        let wal = load_same_dir_named_companion_with_connection(
+            &connection,
+            "SOURCE1",
+            110,
+            "queue.sqlite3-wal",
+            128 * 1024 * 1024,
+            "FileZilla queue.sqlite3-wal",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(wal.file_id, "SOURCE1:tsk:111");
+        assert_eq!(wal.name, "queue.sqlite3-wal");
+        drop(connection);
+
+        // Same-user DPAPI lookup isolates alice from bob.
+        let mk = find_optional_user_dpapi_masterkey(
+            &catalog,
+            "SOURCE1",
+            7,
+            "/Users/alice/AppData/Roaming/Microsoft/Protect/",
+            "5e9ff133-40e3-4abe-8a2e-2b4e62bd0cc6",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(mk.file_id, "SOURCE1:tsk:120");
+        assert!(mk.source_path.contains("/alice/"));
+
+        // Synthetic DPAPI blob (same known-answer structure used in ingest tests).
+        let dpapi_envelope = base64::engine::general_purpose::STANDARD
+            .decode("RFBBUEkBAAAA0Iyd3wEV0RGMegDAT8KX6wEAAAAz8Z9e40C+SoouK05ivQzGAAAAAAIAAAAAABBmAAAAAQAAIAAAAAARIjNEVWZ3iJmqu8zd7v8AESIzRFVmd4iZqrvM3e7/AAAAAA6AAAAAAgAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwAAAA+t/5261X1EPXoNd8+fv91ognzpGyym/1M78vdGfOMphl2Zzre4QfJx4U0fUIzjosQAAAAP5yd3Yln699MQCEn7TqSfxp/Ba+vR7Ji1pSJ7TPr7zimD/5Slev0vK6H5r6Mq46ohSMEPLzAWzKvD5xxvJt1sA=")
+            .unwrap();
+        let raw_dpapi = dpapi_envelope.strip_prefix(b"DPAPI").unwrap();
+        let dpapi_b64 = base64::engine::general_purpose::STANDARD.encode(raw_dpapi);
+        let rdg = format!(
+            "<RDCMan><file><server><logonCredentials><password storeAsClearText=\"False\">{dpapi_b64}</password></logonCredentials></server><server><logonCredentials><password storeAsClearText=\"True\">cleartext</password></logonCredentials></server></file></RDCMan>"
+        );
+        let guids = rdcman_dpapi_masterkey_guids(rdg.as_bytes());
+        assert_eq!(guids, vec!["5e9ff133-40e3-4abe-8a2e-2b4e62bd0cc6"]);
+
+        // Plaintext MSAL JSON returns None; DPAPI MSAL blob returns GUID.
+        assert_eq!(msal_dpapi_masterkey_guid(b"{\"Account\":{}}"), None);
+        assert_eq!(
+            msal_dpapi_masterkey_guid(raw_dpapi).as_deref(),
+            Some("5e9ff133-40e3-4abe-8a2e-2b4e62bd0cc6")
+        );
     }
 }

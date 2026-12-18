@@ -1,0 +1,50 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.chat.zoom-decrypted",
+  "name": "Zoom decrypted database parser",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-zoom-decrypted-parser"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basenamePrefix": "zoomus",
+      "extension": "db",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "basenamePrefix": "zoommeeting",
+      "extension": "db",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "extension": "sqlite",
+      "pathContains": "zoom",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    },
+    {
+      "extension": "db",
+      "pathContains": "zoom-native-db",
+      "caseSensitive": false,
+      "maximumBytes": 2147483648
+    }
+  ],
+  "outputs": [
+    "chat.message",
+    "chat.contact",
+    "chat.conversation",
+    "chat.call",
+    "app.setting"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 600,
+    "maxOutputMb": 64
+  }
+}

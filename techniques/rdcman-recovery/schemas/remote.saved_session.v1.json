@@ -1,0 +1,221 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "RDCMan (.rdg) saved remote session and credential recovery",
+  "type": "object",
+  "required": [
+    "type",
+    "category",
+    "sensitivity",
+    "attributes",
+    "provenance"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "type": {
+      "const": "remote.saved_session"
+    },
+    "category": {
+      "const": "remote-access"
+    },
+    "timestamp": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sensitivity": {
+      "enum": [
+        "secret",
+        "private"
+      ]
+    },
+    "attributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "client",
+        "entry_kind",
+        "name",
+        "hostname",
+        "port",
+        "protocol",
+        "username",
+        "domain",
+        "comment",
+        "folder_path",
+        "credential_profile",
+        "program_version",
+        "schema_version",
+        "store_as_clear_text",
+        "has_encrypted_password",
+        "decryption_state"
+      ],
+      "properties": {
+        "client": {
+          "const": "RDCMan"
+        },
+        "entry_kind": {
+          "enum": [
+            "server",
+            "credential_profile"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1024
+        },
+        "hostname": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1024
+        },
+        "port": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "protocol": {
+          "const": "RDP"
+        },
+        "username": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1024
+        },
+        "domain": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1024
+        },
+        "comment": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 4096
+        },
+        "folder_path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 4096
+        },
+        "credential_profile": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1024
+        },
+        "program_version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
+        },
+        "schema_version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
+        },
+        "store_as_clear_text": {
+          "type": "boolean"
+        },
+        "has_encrypted_password": {
+          "type": "boolean"
+        },
+        "decryption_state": {
+          "enum": [
+            "decrypted",
+            "stored_plaintext",
+            "no_password",
+            "secret_required",
+            "decryption_failed"
+          ]
+        },
+        "masterkey_guid": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+        },
+        "password": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "secret_fields": {
+          "const": [
+            "password"
+          ]
+        },
+        "decryption_method": {
+          "enum": [
+            "windows_dpapi",
+            "plaintext"
+          ]
+        },
+        "decryption_authenticated": {
+          "type": "boolean"
+        },
+        "unlock_methods": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "input_id",
+        "operation",
+        "parser",
+        "parser_version",
+        "sha256"
+      ],
+      "properties": {
+        "source": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "input_id": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "operation": {
+          "const": "offline RDCMan connection and credential recovery"
+        },
+        "parser": {
+          "const": "org.martyrdom.remote.rdcman-recovery"
+        },
+        "parser_version": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    }
+  }
+}

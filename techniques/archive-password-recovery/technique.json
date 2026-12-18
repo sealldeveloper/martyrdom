@@ -1,0 +1,13 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.archive.password-recovery",
+  "name": "Encrypted ZIP recovery",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-archive-password-recovery"],
+  "mode": "file",
+  "selectors": [{"extension": "zip", "caseSensitive": false, "maximumBytes": 536870912}],
+  "outputs": ["file.embedded"],
+  "network": false,
+  "limits": {"memoryMb": 512, "timeoutSeconds": 900, "maxOutputMb": 64}
+}

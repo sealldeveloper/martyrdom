@@ -4,6 +4,8 @@
   "properties":{
     "privateKeyPkcs8Pem":{"type":"string","minLength":1,"maxLength":65536},
     "privateKeyPkcs8Hex":{"type":"string","minLength":2,"maxLength":131072,"pattern":"^[0-9A-Fa-f]+$"},
+    "privateKeyPassword":{"type":"string","maxLength":1024},
+    "pfxPassword":{"type":"string","maxLength":1024},
     "outputDirectory":{"type":"string","minLength":1},
     "outputName":{"type":"string","minLength":1,"maxLength":255},
     "logicalSize":{"type":"integer","minimum":0,"maximum":2147483648},
@@ -11,5 +13,9 @@
     "maxInputBytes":{"type":"integer","minimum":512,"maximum":2147483648}
   },
   "required":["outputDirectory"],
-  "oneOf":[{"required":["privateKeyPkcs8Pem"]},{"required":["privateKeyPkcs8Hex"]}]
+  "oneOf":[
+    {"required":["privateKeyPkcs8Pem"],"not":{"anyOf":[{"required":["privateKeyPkcs8Hex"]},{"required":["pfxPassword"]}]}},
+    {"required":["privateKeyPkcs8Hex"],"not":{"anyOf":[{"required":["privateKeyPkcs8Pem"]},{"required":["privateKeyPassword"]},{"required":["pfxPassword"]}]}},
+    {"required":["pfxPassword"],"not":{"anyOf":[{"required":["privateKeyPkcs8Pem"]},{"required":["privateKeyPkcs8Hex"]},{"required":["privateKeyPassword"]}]}}
+  ]
 }

@@ -1,0 +1,46 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.rdp-bitmap-cache",
+  "name": "Windows RDP bitmap cache decoder",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-windows-rdp-bitmap-cache"],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "bmc",
+      "pathContains": "Terminal Server Client/Cache",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basenamePrefix": "Cache",
+      "extension": "bin",
+      "pathContains": "Terminal Server Client/Cache",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "extension": "bmc",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basenamePrefix": "Cache",
+      "extension": "bin",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    }
+  ],
+  "outputs": ["windows.rdp_bitmap_tile"],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 600,
+    "maxOutputMb": 64
+  }
+}

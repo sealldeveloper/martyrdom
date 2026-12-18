@@ -1,0 +1,75 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.remote.filezilla-recovery",
+  "name": "FileZilla Client credentials and transfer queue",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-filezilla-recovery"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "sitemanager.xml",
+      "pathContains": "FileZilla",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "recentservers.xml",
+      "pathContains": "FileZilla",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "filezilla.xml",
+      "pathContains": "FileZilla",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "queue.sqlite3",
+      "pathContains": "FileZilla",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "sitemanager.xml",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "recentservers.xml",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "filezilla.xml",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "queue.sqlite3",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    }
+  ],
+  "outputs": [
+    "remote.saved_session",
+    "remote.file_transfer"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 32
+  }
+}

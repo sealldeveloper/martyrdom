@@ -3017,6 +3017,16 @@ struct Desktop {
     analysis_android_backup_password: String,
     analysis_ios_backup_password: String,
     analysis_efs_private_key_pem: String,
+    analysis_efs_private_key_password: String,
+    analysis_efs_use_pfx: bool,
+    analysis_efs_pfx_password: String,
+    analysis_archive_password: String,
+    analysis_document_password: String,
+    analysis_pwsafe_password: String,
+    analysis_bitwarden_password: String,
+    analysis_bitwarden_email: String,
+    analysis_onepassword_password: String,
+    analysis_wallet_password: String,
     analysis_winscp_master_password: String,
     analysis_mremoteng_master_password: String,
     analysis_rclone_config_password: String,
@@ -3025,6 +3035,10 @@ struct Desktop {
     analysis_decrypt_whatsapp: bool,
     analysis_whatsapp_e2ee_key: String,
     analysis_whatsapp_key: String,
+    analysis_onedrive_key_hex: String,
+    analysis_filezilla_master_password: String,
+    analysis_mobaxterm_master_password: String,
+    analysis_mobaxterm_session_p: String,
     analysis_keychain_candidates: Vec<KeychainSecretCandidate>,
     analysis_keychain_candidates_loading: bool,
     analysis_keychain_candidates_error: Option<String>,
@@ -3299,6 +3313,16 @@ impl Desktop {
             analysis_android_backup_password: String::new(),
             analysis_ios_backup_password: String::new(),
             analysis_efs_private_key_pem: String::new(),
+            analysis_efs_private_key_password: String::new(),
+            analysis_efs_use_pfx: false,
+            analysis_efs_pfx_password: String::new(),
+            analysis_archive_password: String::new(),
+            analysis_document_password: String::new(),
+            analysis_pwsafe_password: String::new(),
+            analysis_bitwarden_password: String::new(),
+            analysis_bitwarden_email: String::new(),
+            analysis_onepassword_password: String::new(),
+            analysis_wallet_password: String::new(),
             analysis_winscp_master_password: String::new(),
             analysis_mremoteng_master_password: String::new(),
             analysis_rclone_config_password: String::new(),
@@ -3307,6 +3331,10 @@ impl Desktop {
             analysis_decrypt_whatsapp: false,
             analysis_whatsapp_e2ee_key: String::new(),
             analysis_whatsapp_key: String::new(),
+            analysis_onedrive_key_hex: String::new(),
+            analysis_filezilla_master_password: String::new(),
+            analysis_mobaxterm_master_password: String::new(),
+            analysis_mobaxterm_session_p: String::new(),
             analysis_keychain_candidates: Vec::new(),
             analysis_keychain_candidates_loading: false,
             analysis_keychain_candidates_error: None,
@@ -3483,6 +3511,16 @@ impl Desktop {
         self.analysis_android_backup_password.zeroize();
         self.analysis_ios_backup_password.zeroize();
         self.analysis_efs_private_key_pem.zeroize();
+        self.analysis_efs_private_key_password.zeroize();
+        self.analysis_efs_use_pfx = false;
+        self.analysis_efs_pfx_password.zeroize();
+        self.analysis_archive_password.zeroize();
+        self.analysis_document_password.zeroize();
+        self.analysis_pwsafe_password.zeroize();
+        self.analysis_bitwarden_password.zeroize();
+        self.analysis_bitwarden_email.zeroize();
+        self.analysis_onepassword_password.zeroize();
+        self.analysis_wallet_password.zeroize();
         self.analysis_winscp_master_password.zeroize();
         self.analysis_mremoteng_master_password.zeroize();
         self.analysis_rclone_config_password.zeroize();
@@ -3491,6 +3529,10 @@ impl Desktop {
         self.analysis_decrypt_whatsapp = false;
         self.analysis_whatsapp_e2ee_key.zeroize();
         self.analysis_whatsapp_key.zeroize();
+        self.analysis_onedrive_key_hex.zeroize();
+        self.analysis_filezilla_master_password.zeroize();
+        self.analysis_mobaxterm_master_password.zeroize();
+        self.analysis_mobaxterm_session_p.zeroize();
         self.clear_analysis_secret_references();
     }
 
@@ -11407,7 +11449,41 @@ impl Desktop {
                 let name = if source.name.trim().is_empty() { &source.path } else { &source.name };
                 ui.add(egui::Label::new(format!("Source: {}", artifact_display::single_line_cow(name))).truncate()).on_hover_text(name.as_str());
                 ui.separator();
-                let (selected_count, secrets_ok, chromium_selected, electron_selected, zoom_selected, dropbox_dbx_selected, aes_selected, dpapi_selected, wifi_recovery_selected, wireguard_recovery_selected, credential_recovery_selected, keepass_selected, keychain_selected, android_backup_selected, ios_backup_selected, efs_selected, winscp_selected, mremoteng_selected, rclone_selected, telegram_tdata_selected, whatsapp_crypt_selected) = egui::ScrollArea::vertical()
+                struct ModalSelectionState {
+                    selected_count: usize,
+                    secrets_ok: bool,
+                    chromium_selected: bool,
+                    electron_selected: bool,
+                    zoom_selected: bool,
+                    dropbox_dbx_selected: bool,
+                    aes_selected: bool,
+                    dpapi_selected: bool,
+                    wifi_recovery_selected: bool,
+                    wireguard_recovery_selected: bool,
+                    credential_recovery_selected: bool,
+                    powershell_credential_selected: bool,
+                    keepass_selected: bool,
+                    keychain_selected: bool,
+                    android_backup_selected: bool,
+                    ios_backup_selected: bool,
+                    efs_selected: bool,
+                    winscp_selected: bool,
+                    mremoteng_selected: bool,
+                    rclone_selected: bool,
+                    telegram_tdata_selected: bool,
+                    whatsapp_crypt_selected: bool,
+                    archive_password_selected: bool,
+                    document_password_selected: bool,
+                    pwsafe_selected: bool,
+                    bitwarden_selected: bool,
+                    onepassword_selected: bool,
+                    wallet_vault_selected: bool,
+                    onedrive_odl_selected: bool,
+                    rdcman_selected: bool,
+                    filezilla_selected: bool,
+                    cli_credentials_selected: bool,
+                }
+                let modal_state = egui::ScrollArea::vertical()
                     .id_salt(("analysis-form", &source.id, expanded, reviewing))
                     .max_height((ctx.content_rect().height() - 170.).clamp(100., 580.))
                     .auto_shrink([false, true]).show(ui, |ui| {
@@ -11442,6 +11518,7 @@ impl Desktop {
                 let mut wifi_recovery_selected = false;
                 let mut wireguard_recovery_selected = false;
                 let mut credential_recovery_selected = false;
+                let mut powershell_credential_selected = false;
                 let mut keepass_selected = false;
                 let mut keychain_selected = false;
                 let mut android_backup_selected = false;
@@ -11452,6 +11529,16 @@ impl Desktop {
                 let mut rclone_selected = false;
                 let mut telegram_tdata_selected = false;
                 let mut whatsapp_crypt_selected = false;
+                let mut archive_password_selected = false;
+                let mut document_password_selected = false;
+                let mut pwsafe_selected = false;
+                let mut bitwarden_selected = false;
+                let mut onepassword_selected = false;
+                let mut wallet_vault_selected = false;
+                let mut onedrive_odl_selected = false;
+                let mut rdcman_selected = false;
+                let mut filezilla_selected = false;
+                let mut cli_credentials_selected = false;
                 let mut windows_account_secrets_selected = false;
                 let mut memory_selected = false;
                 for t in &self.techniques {
@@ -11479,6 +11566,7 @@ impl Desktop {
                         WIFI => wifi_recovery_selected = true,
                         WIREGUARD => wireguard_recovery_selected = true,
                         CREDENTIALS => credential_recovery_selected = true,
+                        POWERSHELL_CREDENTIAL_RECOVERY => powershell_credential_selected = true,
                         KEEPASS => keepass_selected = true,
                         KEYCHAIN => keychain_selected = true,
                         ANDROID => android_backup_selected = true,
@@ -11489,6 +11577,16 @@ impl Desktop {
                         RCLONE_RECOVERY => rclone_selected = true,
                         TELEGRAM_TDATA_RECOVERY => telegram_tdata_selected = true,
                         WHATSAPP_CRYPT_RECOVERY => whatsapp_crypt_selected = true,
+                        ARCHIVE_PASSWORD_RECOVERY => archive_password_selected = true,
+                        DOCUMENT_PASSWORD_RECOVERY => document_password_selected = true,
+                        PWSAFE_RECOVERY => pwsafe_selected = true,
+                        BITWARDEN_RECOVERY => bitwarden_selected = true,
+                        ONEPASSWORD_RECOVERY => onepassword_selected = true,
+                        WALLET_VAULT_RECOVERY => wallet_vault_selected = true,
+                        ONEDRIVE_ODL_RECOVERY => onedrive_odl_selected = true,
+                        RDCMAN_RECOVERY => rdcman_selected = true,
+                        FILEZILLA_RECOVERY => filezilla_selected = true,
+                        CLI_CREDENTIALS_RECOVERY => cli_credentials_selected = true,
                         ACCOUNTS => windows_account_secrets_selected = true,
                         MEMORY => memory_selected = true,
                         _ => {}
@@ -11631,7 +11729,11 @@ impl Desktop {
                     && self.analysis_dropbox_dbx_key.is_empty();
                 let shared_targets = [(DPAPI, dpapi_selected), (WIFI, wifi_recovery_selected),
                     (WIREGUARD, wireguard_recovery_selected),
-                    (CREDENTIALS, credential_recovery_selected), (CHROMIUM, chromium_dpapi_target),
+                    (CREDENTIALS, credential_recovery_selected),
+                    (POWERSHELL_CREDENTIAL_RECOVERY, powershell_credential_selected),
+                    (RDCMAN_RECOVERY, rdcman_selected),
+                    (CLI_CREDENTIALS_RECOVERY, cli_credentials_selected),
+                    (CHROMIUM, chromium_dpapi_target),
                     (ELECTRON, electron_dpapi_target), (ZOOM, zoom_dpapi_target),
                     (DROPBOX_DBX, dropbox_dpapi_target)];
                 let show_shared = shared_targets.contains(&(focus, true));
@@ -11734,17 +11836,155 @@ impl Desktop {
                 if efs_selected && focus == EFS {
                     ui.separator();
                     ui.colored_label(Color32::LIGHT_RED, "Windows EFS recovery publishes decrypted plaintext as restricted derived case content.");
-                    ui.small("Optionally supply an authorized unencrypted PKCS#8 PEM private key. Without it, this recovery technique cannot decrypt. A supplied key exists only for this run and is never saved in the plan.");
-                    ui.label("EFS PKCS#8 private key (PEM; maximum 64 KiB)");
-                    let key_id = ui.make_persistent_id("efs-analysis-private-key-pem");
-                    ui.add(egui::TextEdit::multiline(&mut self.analysis_efs_private_key_pem)
-                        .id(key_id).password(true).desired_width(420.0).desired_rows(4));
-                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), key_id) {
-                        state.clear_undoer();
-                        egui::TextEdit::store_state(ui.ctx(), key_id, state);
+                    ui.small("Optionally supply an authorized PKCS#8 PEM private key (unencrypted or password-protected), or enable PFX mode for a staged EFS.pfx certificate archive. Supplied keys and passwords exist only for this run and are never saved in the plan.");
+                    if ui.checkbox(&mut self.analysis_efs_use_pfx, "Use staged EFS.pfx certificate archive").changed() {
+                        if self.analysis_efs_use_pfx {
+                            self.analysis_efs_private_key_pem.zeroize();
+                            self.analysis_efs_private_key_password.zeroize();
+                        } else {
+                            self.analysis_efs_pfx_password.zeroize();
+                        }
+                    }
+                    if self.analysis_efs_use_pfx {
+                        ui.label("EFS PFX password (leave blank for passwordless PFX)");
+                        let pfx_id = ui.make_persistent_id("efs-analysis-pfx-password");
+                        ui.add(egui::TextEdit::singleline(&mut self.analysis_efs_pfx_password)
+                            .id(pfx_id).password(true).desired_width(420.0)
+                            .hint_text("Optional PKCS#12/PFX passphrase"));
+                        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), pfx_id) {
+                            state.clear_undoer();
+                            egui::TextEdit::store_state(ui.ctx(), pfx_id, state);
+                        }
+                    } else {
+                        ui.label("EFS PKCS#8 private key (PEM; maximum 64 KiB)");
+                        let key_id = ui.make_persistent_id("efs-analysis-private-key-pem");
+                        ui.add(egui::TextEdit::multiline(&mut self.analysis_efs_private_key_pem)
+                            .id(key_id).password(true).desired_width(420.0).desired_rows(4));
+                        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), key_id) {
+                            state.clear_undoer();
+                            egui::TextEdit::store_state(ui.ctx(), key_id, state);
+                        }
+                        ui.label("Encrypted PKCS#8 PEM password (optional)");
+                        let pem_pw_id = ui.make_persistent_id("efs-analysis-private-key-password");
+                        ui.add(egui::TextEdit::singleline(&mut self.analysis_efs_private_key_password)
+                            .id(pem_pw_id).password(true).desired_width(420.0)
+                            .hint_text("Leave blank for unencrypted PKCS#8 PEM"));
+                        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), pem_pw_id) {
+                            state.clear_undoer();
+                            egui::TextEdit::store_state(ui.ctx(), pem_pw_id, state);
+                        }
                     }
                 } else if !efs_selected {
                     self.analysis_efs_private_key_pem.zeroize();
+                    self.analysis_efs_private_key_password.zeroize();
+                    self.analysis_efs_use_pfx = false;
+                    self.analysis_efs_pfx_password.zeroize();
+                }
+                if archive_password_selected && focus == ARCHIVE_PASSWORD_RECOVERY {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "Encrypted ZIP recovery publishes authenticated WinZip AES members as restricted derived case content.");
+                    ui.small("No password is required to start; leaving this blank lets the worker report a configuration error on encrypted ZIP files. Supplied passwords exist only for this run and are never saved in the case.");
+                    ui.label("Encrypted ZIP password (optional)");
+                    let pw_id = ui.make_persistent_id("archive-password-analysis-password");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_archive_password)
+                        .id(pw_id).password(true).desired_width(420.0)
+                        .hint_text("Exact WinZip AES archive password"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), pw_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), pw_id, state);
+                    }
+                } else if !archive_password_selected {
+                    self.analysis_archive_password.zeroize();
+                }
+                if document_password_selected && focus == DOCUMENT_PASSWORD_RECOVERY {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "Authenticated OOXML password recovery publishes verified decrypted documents as restricted derived case content.");
+                    ui.small("Supports ECMA-376 Agile encrypted .docx, .xlsx, .pptx, .docm, .xlsm, .pptm, and .xlsb files. No password is required to start; leaving this blank lets the worker report a configuration error. Supplied passwords are never saved in the case.");
+                    ui.label("OOXML document password (optional)");
+                    let pw_id = ui.make_persistent_id("document-password-analysis-password");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_document_password)
+                        .id(pw_id).password(true).desired_width(420.0)
+                        .hint_text("Exact Office Agile document password"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), pw_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), pw_id, state);
+                    }
+                } else if !document_password_selected {
+                    self.analysis_document_password.zeroize();
+                }
+                if pwsafe_selected && focus == PWSAFE_RECOVERY {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "Password Safe V3 recovery persists recovered vault entries as restricted case evidence.");
+                    ui.small("Leave blank for metadata-only vault inspection. Supply an optional ephemeral passphrase to authenticate and decrypt .psafe3 entries. Supplied values are never saved in the case.");
+                    ui.label("Password Safe V3 passphrase (optional)");
+                    let pw_id = ui.make_persistent_id("pwsafe-analysis-password");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_pwsafe_password)
+                        .id(pw_id).password(true).desired_width(420.0)
+                        .hint_text("Leave blank for metadata-only inspection"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), pw_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), pw_id, state);
+                    }
+                } else if !pwsafe_selected {
+                    self.analysis_pwsafe_password.zeroize();
+                }
+                if bitwarden_selected && focus == BITWARDEN_RECOVERY {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "Bitwarden vault recovery persists recovered vault entries as restricted case evidence.");
+                    ui.small("Supports Bitwarden Desktop data.json vaults and encrypted JSON exports. Leave the password blank for metadata-only inspection or unencrypted JSON exports. Supplied values are never saved in the case.");
+                    ui.label("Bitwarden master password (optional)");
+                    let pw_id = ui.make_persistent_id("bitwarden-analysis-password");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_bitwarden_password)
+                        .id(pw_id).password(true).desired_width(420.0)
+                        .hint_text("Leave blank for metadata-only inspection"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), pw_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), pw_id, state);
+                    }
+                    ui.label("Bitwarden account email override (optional)");
+                    let email_id = ui.make_persistent_id("bitwarden-analysis-email");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_bitwarden_email)
+                        .id(email_id).desired_width(420.0)
+                        .hint_text("Optional email salt override when missing from data.json"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), email_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), email_id, state);
+                    }
+                } else if !bitwarden_selected {
+                    self.analysis_bitwarden_password.zeroize();
+                    self.analysis_bitwarden_email.zeroize();
+                }
+                if onepassword_selected && focus == ONEPASSWORD_RECOVERY {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "1Password recovery persists recovered vault entries as restricted case evidence.");
+                    ui.small("Supports 1Password OPVault stores (profile.js with band_*.js and optional folders.js) and unencrypted .1pux exports. Leave blank for OPVault metadata inspection or .1pux parsing. Supplied values are never saved in the case.");
+                    ui.label("1Password OPVault master password (optional)");
+                    let pw_id = ui.make_persistent_id("onepassword-analysis-password");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_onepassword_password)
+                        .id(pw_id).password(true).desired_width(420.0)
+                        .hint_text("Leave blank for metadata-only inspection or .1pux exports"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), pw_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), pw_id, state);
+                    }
+                } else if !onepassword_selected {
+                    self.analysis_onepassword_password.zeroize();
+                }
+                if wallet_vault_selected && focus == WALLET_VAULT_RECOVERY {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "Crypto wallet vault recovery persists recovered seed phrases and private keys as restricted case evidence.");
+                    ui.small("Extracts public addresses, networks, contacts, and dApp origins from MetaMask, Phantom, Rabby, and Coinbase Wallet stores without a password. Supply an optional ephemeral wallet password to authenticate and decrypt the vault keyring. Supplied values are never saved in the case.");
+                    ui.label("Crypto wallet vault password (optional)");
+                    let pw_id = ui.make_persistent_id("wallet-vault-analysis-password");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_wallet_password)
+                        .id(pw_id).password(true).desired_width(420.0)
+                        .hint_text("Leave blank for passwordless metadata extraction"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), pw_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), pw_id, state);
+                    }
+                } else if !wallet_vault_selected {
+                    self.analysis_wallet_password.zeroize();
                 }
                 if winscp_selected && focus == WINSCP_RECOVERY {
                     ui.separator();
@@ -11793,6 +12033,63 @@ impl Desktop {
                     }
                 } else if !rclone_selected {
                     self.analysis_rclone_config_password.zeroize();
+                }
+                if onedrive_odl_selected && focus == ONEDRIVE_ODL_RECOVERY {
+                    ui.separator();
+                    ui.small("OneDrive ODL logs are parsed offline even without a keystore. A same-directory general.keystore companion is staged automatically when present. Supply an optional ephemeral 32-hex (AES-128) or 64-hex (AES-256) key to de-obfuscate strings when the keystore is unavailable.");
+                    ui.label("OneDrive keystore hex key (optional; 32 or 64 hex)");
+                    let key_id = ui.make_persistent_id("onedrive-odl-analysis-key-hex");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_onedrive_key_hex)
+                        .id(key_id).password(true).desired_width(420.0)
+                        .hint_text("Leave blank to use staged general.keystore or parse unobfuscated events"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), key_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), key_id, state);
+                    }
+                } else if !onedrive_odl_selected {
+                    self.analysis_onedrive_key_hex.zeroize();
+                }
+                if filezilla_selected && focus == FILEZILLA_RECOVERY {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "FileZilla recovery persists recovered session credentials as restricted case evidence.");
+                    ui.small("Plaintext, base64, and transfer queue records need no password. Supply an optional ephemeral master password only for master-password encrypted entries. Supplied values are never saved in the case.");
+                    ui.label("FileZilla master password (optional)");
+                    let password_id = ui.make_persistent_id("filezilla-analysis-master-password");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_filezilla_master_password)
+                        .id(password_id).password(true).desired_width(420.0)
+                        .hint_text("Leave blank for plaintext, base64, queue, or metadata-only recovery"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), password_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), password_id, state);
+                    }
+                } else if !filezilla_selected {
+                    self.analysis_filezilla_master_password.zeroize();
+                }
+                if cli_credentials_selected && focus == CLI_CREDENTIALS_RECOVERY {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "Cloud, CLI, and MobaXterm recovery persists recovered credentials as restricted case evidence.");
+                    ui.small("AWS, Kubernetes, Git, and plaintext MSAL caches need no secret input. Use the shared DPAPI fields above for DPAPI-protected MSAL caches, and optional MobaXterm fields below for encrypted MobaXterm credentials. Supplied values are never saved in the case.");
+                    ui.label("MobaXterm master password (optional)");
+                    let master_id = ui.make_persistent_id("cli-credentials-mobaxterm-master-password");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_mobaxterm_master_password)
+                        .id(master_id).password(true).desired_width(420.0)
+                        .hint_text("Leave blank if MobaXterm master password is not used"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), master_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), master_id, state);
+                    }
+                    ui.label("MobaXterm SessionP key (optional)");
+                    let sessionp_id = ui.make_persistent_id("cli-credentials-mobaxterm-session-p");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_mobaxterm_session_p)
+                        .id(sessionp_id).password(true).desired_width(420.0)
+                        .hint_text("Optional MobaXterm SessionP value for rolling keystream decryption"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), sessionp_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), sessionp_id, state);
+                    }
+                } else if !cli_credentials_selected {
+                    self.analysis_mobaxterm_master_password.zeroize();
+                    self.analysis_mobaxterm_session_p.zeroize();
                 }
                 if telegram_tdata_selected && focus == TELEGRAM_TDATA_RECOVERY {
                     ui.separator();
@@ -12319,6 +12616,34 @@ impl Desktop {
                 let ios_password_ok = analysis_secret_text_valid(&self.analysis_ios_backup_password);
                 let efs_private_key_ok = self.analysis_efs_private_key_pem.len() <= 65_536
                     && !self.analysis_efs_private_key_pem.contains('\0');
+                let efs_private_key_password_ok =
+                    analysis_secret_text_valid(&self.analysis_efs_private_key_password);
+                let efs_pfx_password_ok =
+                    analysis_secret_text_valid(&self.analysis_efs_pfx_password);
+                let efs_key_password_has_pem = self.analysis_efs_private_key_password.is_empty()
+                    || !self.analysis_efs_private_key_pem.is_empty();
+                let efs_mode_exclusive = !self.analysis_efs_use_pfx
+                    || (self.analysis_efs_private_key_pem.is_empty()
+                        && self.analysis_efs_private_key_password.is_empty());
+                let archive_password_ok =
+                    analysis_secret_text_valid(&self.analysis_archive_password);
+                let document_password_ok =
+                    analysis_secret_text_valid(&self.analysis_document_password);
+                let pwsafe_password_ok =
+                    analysis_secret_text_valid(&self.analysis_pwsafe_password);
+                let bitwarden_password_ok =
+                    analysis_secret_text_valid(&self.analysis_bitwarden_password);
+                let bitwarden_email_ok = self.analysis_bitwarden_email.is_empty()
+                    || (!self.analysis_bitwarden_email.trim().is_empty()
+                        && self.analysis_bitwarden_email.len() <= 512
+                        && !self
+                            .analysis_bitwarden_email
+                            .chars()
+                            .any(char::is_control));
+                let onepassword_password_ok =
+                    analysis_secret_text_valid(&self.analysis_onepassword_password);
+                let wallet_password_ok =
+                    analysis_secret_text_valid(&self.analysis_wallet_password);
                 let winscp_password_ok = analysis_secret_text_valid(&self.analysis_winscp_master_password);
                 let mremoteng_password_ok = analysis_secret_text_valid(&self.analysis_mremoteng_master_password);
                 let rclone_password_ok = analysis_secret_text_valid(&self.analysis_rclone_config_password);
@@ -12329,6 +12654,14 @@ impl Desktop {
                     || !self.analysis_decrypt_whatsapp
                     || self.analysis_whatsapp_e2ee_key.is_empty()
                     || self.analysis_whatsapp_key.is_empty();
+                let onedrive_key_hex_ok =
+                    analysis_onedrive_key_valid(&self.analysis_onedrive_key_hex);
+                let filezilla_password_ok =
+                    analysis_secret_text_valid(&self.analysis_filezilla_master_password);
+                let mobaxterm_master_password_ok =
+                    analysis_secret_text_valid(&self.analysis_mobaxterm_master_password);
+                let mobaxterm_session_p_ok =
+                    analysis_secret_text_valid(&self.analysis_mobaxterm_session_p);
                 let pending = &mut self.analysis_picker.pending;
                 pending.clear();
                 let mut check = |id: &'static str, valid: bool| {
@@ -12353,7 +12686,23 @@ impl Desktop {
                 check(KEYCHAIN, keychain_password_ok && keychain_key_ok && keychain_at_most_one);
                 check(ANDROID, android_password_ok);
                 check(IOS, ios_password_ok);
-                check(EFS, efs_private_key_ok);
+                check(
+                    EFS,
+                    efs_private_key_ok
+                        && efs_private_key_password_ok
+                        && efs_pfx_password_ok
+                        && efs_key_password_has_pem
+                        && efs_mode_exclusive,
+                );
+                check(ARCHIVE_PASSWORD_RECOVERY, archive_password_ok);
+                check(DOCUMENT_PASSWORD_RECOVERY, document_password_ok);
+                check(PWSAFE_RECOVERY, pwsafe_password_ok);
+                check(
+                    BITWARDEN_RECOVERY,
+                    bitwarden_password_ok && bitwarden_email_ok,
+                );
+                check(ONEPASSWORD_RECOVERY, onepassword_password_ok);
+                check(WALLET_VAULT_RECOVERY, wallet_password_ok);
                 check(WINSCP_RECOVERY, winscp_password_ok);
                 check(MREMOTENG_RECOVERY, mremoteng_password_ok);
                 check(RCLONE_RECOVERY, rclone_password_ok);
@@ -12362,6 +12711,12 @@ impl Desktop {
                     WHATSAPP_CRYPT_RECOVERY,
                     !self.analysis_decrypt_whatsapp
                         || (whatsapp_e2ee_key_ok && whatsapp_key_ok && whatsapp_keys_exclusive),
+                );
+                check(ONEDRIVE_ODL_RECOVERY, onedrive_key_hex_ok);
+                check(FILEZILLA_RECOVERY, filezilla_password_ok);
+                check(
+                    CLI_CREDENTIALS_RECOVERY,
+                    mobaxterm_master_password_ok && mobaxterm_session_p_ok,
                 );
                 let memory_needed = source.kind == "memory-dump"
                     && (!self.analysis_custom || memory_selected);
@@ -12406,7 +12761,22 @@ impl Desktop {
                 if focus == KEYCHAIN && !keychain_at_most_one { ui.colored_label(Color32::LIGHT_RED, "Supply either a Keychain password or master key, not both. Leave both empty for metadata-only inventory."); }
                 if focus == ANDROID && !android_password_ok { ui.colored_label(Color32::LIGHT_RED, "Android backup password must be at most 1024 bytes with no NUL characters."); }
                 if focus == IOS && !ios_password_ok { ui.colored_label(Color32::LIGHT_RED, "iTunes/Finder backup password must be at most 1024 bytes with no NUL characters."); }
-                if focus == EFS && !efs_private_key_ok { ui.colored_label(Color32::LIGHT_RED, "EFS private key must be no larger than 64 KiB and contain no NUL characters."); }
+                if focus == EFS {
+                    if !efs_private_key_ok { ui.colored_label(Color32::LIGHT_RED, "EFS private key must be no larger than 64 KiB and contain no NUL characters."); }
+                    if !efs_private_key_password_ok { ui.colored_label(Color32::LIGHT_RED, "EFS encrypted PKCS#8 password must be at most 1024 bytes with no NUL characters."); }
+                    if !efs_pfx_password_ok { ui.colored_label(Color32::LIGHT_RED, "EFS PFX password must be at most 1024 bytes with no NUL characters."); }
+                    if !efs_key_password_has_pem { ui.colored_label(Color32::LIGHT_RED, "EFS private key password requires a PKCS#8 PEM private key."); }
+                    if !efs_mode_exclusive { ui.colored_label(Color32::LIGHT_RED, "Use either PFX mode or PKCS#8 PEM mode for EFS recovery, not both."); }
+                }
+                if focus == ARCHIVE_PASSWORD_RECOVERY && !archive_password_ok { ui.colored_label(Color32::LIGHT_RED, "Encrypted ZIP password must be at most 1024 bytes with no NUL characters."); }
+                if focus == DOCUMENT_PASSWORD_RECOVERY && !document_password_ok { ui.colored_label(Color32::LIGHT_RED, "OOXML document password must be at most 1024 bytes with no NUL characters."); }
+                if focus == PWSAFE_RECOVERY && !pwsafe_password_ok { ui.colored_label(Color32::LIGHT_RED, "Password Safe passphrase must be at most 1024 bytes with no NUL characters."); }
+                if focus == BITWARDEN_RECOVERY {
+                    if !bitwarden_password_ok { ui.colored_label(Color32::LIGHT_RED, "Bitwarden master password must be at most 1024 bytes with no NUL characters."); }
+                    if !bitwarden_email_ok { ui.colored_label(Color32::LIGHT_RED, "Bitwarden email override must be non-empty, at most 512 bytes, with no control characters."); }
+                }
+                if focus == ONEPASSWORD_RECOVERY && !onepassword_password_ok { ui.colored_label(Color32::LIGHT_RED, "1Password master password must be at most 1024 bytes with no NUL characters."); }
+                if focus == WALLET_VAULT_RECOVERY && !wallet_password_ok { ui.colored_label(Color32::LIGHT_RED, "Crypto wallet vault password must be at most 1024 bytes with no NUL characters."); }
                 if focus == WINSCP_RECOVERY && !winscp_password_ok { ui.colored_label(Color32::LIGHT_RED, "WinSCP master password must be at most 1024 bytes with no NUL characters."); }
                 if focus == MREMOTENG_RECOVERY && !mremoteng_password_ok { ui.colored_label(Color32::LIGHT_RED, "mRemoteNG master password must be at most 1024 bytes with no NUL characters."); }
                 if focus == RCLONE_RECOVERY && !rclone_password_ok { ui.colored_label(Color32::LIGHT_RED, "Rclone config password must be at most 1024 bytes with no NUL characters."); }
@@ -12416,9 +12786,15 @@ impl Desktop {
                     if !whatsapp_key_ok { ui.colored_label(Color32::LIGHT_RED, "WhatsApp raw AES key must be exactly 64 hexadecimal characters."); }
                     if !whatsapp_keys_exclusive { ui.colored_label(Color32::LIGHT_RED, "Supply either a WhatsApp crypt15 E2EE key or a raw AES key, not both."); }
                 }
-                (
+                if focus == ONEDRIVE_ODL_RECOVERY && !onedrive_key_hex_ok { ui.colored_label(Color32::LIGHT_RED, "OneDrive keystore key must be exactly 32 or 64 hexadecimal characters."); }
+                if focus == FILEZILLA_RECOVERY && !filezilla_password_ok { ui.colored_label(Color32::LIGHT_RED, "FileZilla master password must be at most 1024 bytes with no NUL characters."); }
+                if focus == CLI_CREDENTIALS_RECOVERY {
+                    if !mobaxterm_master_password_ok { ui.colored_label(Color32::LIGHT_RED, "MobaXterm master password must be at most 1024 bytes with no NUL characters."); }
+                    if !mobaxterm_session_p_ok { ui.colored_label(Color32::LIGHT_RED, "MobaXterm SessionP key must be at most 1024 bytes with no NUL characters."); }
+                }
+                ModalSelectionState {
                     selected_count,
-                    pending.is_empty(),
+                    secrets_ok: pending.is_empty(),
                     chromium_selected,
                     electron_selected,
                     zoom_selected,
@@ -12428,6 +12804,7 @@ impl Desktop {
                     wifi_recovery_selected,
                     wireguard_recovery_selected,
                     credential_recovery_selected,
+                    powershell_credential_selected,
                     keepass_selected,
                     keychain_selected,
                     android_backup_selected,
@@ -12438,9 +12815,53 @@ impl Desktop {
                     rclone_selected,
                     telegram_tdata_selected,
                     whatsapp_crypt_selected,
-                )
+                    archive_password_selected,
+                    document_password_selected,
+                    pwsafe_selected,
+                    bitwarden_selected,
+                    onepassword_selected,
+                    wallet_vault_selected,
+                    onedrive_odl_selected,
+                    rdcman_selected,
+                    filezilla_selected,
+                    cli_credentials_selected,
+                }
                 }).inner
                 }).inner;
+                let ModalSelectionState {
+                    selected_count,
+                    secrets_ok,
+                    chromium_selected,
+                    electron_selected,
+                    zoom_selected,
+                    dropbox_dbx_selected,
+                    aes_selected,
+                    dpapi_selected,
+                    wifi_recovery_selected,
+                    wireguard_recovery_selected,
+                    credential_recovery_selected,
+                    powershell_credential_selected,
+                    keepass_selected,
+                    keychain_selected,
+                    android_backup_selected,
+                    ios_backup_selected,
+                    efs_selected,
+                    winscp_selected,
+                    mremoteng_selected,
+                    rclone_selected,
+                    telegram_tdata_selected,
+                    whatsapp_crypt_selected,
+                    archive_password_selected,
+                    document_password_selected,
+                    pwsafe_selected,
+                    bitwarden_selected,
+                    onepassword_selected,
+                    wallet_vault_selected,
+                    onedrive_odl_selected,
+                    rdcman_selected,
+                    filezilla_selected,
+                    cli_credentials_selected,
+                } = modal_state;
                 ui.separator();
                 ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 28.), egui::Layout::right_to_left(Align::Center), |ui| {
                     let needs_setup = self.analysis_picker.pending.len();
@@ -12614,7 +13035,8 @@ impl Desktop {
                                 && self.analysis_decrypt_dropbox
                                 && !dropbox_raw_key_supplied;
                             if dpapi_selected || wifi_recovery_selected || wireguard_recovery_selected
-                                || credential_recovery_selected
+                                || credential_recovery_selected || powershell_credential_selected
+                                || rdcman_selected || cli_credentials_selected
                                 || chromium_dpapi_target || electron_dpapi_target
                                 || zoom_dpapi_target || dropbox_dpapi_target
                             {
@@ -12654,6 +13076,30 @@ impl Desktop {
                                         if credential_recovery_selected {
                                             analysis_secrets.push(AnalysisSecretInput {
                                                 technique_id: "org.martyrdom.windows.credential-recovery".into(),
+                                                slot: slot.into(),
+                                                kind,
+                                                value: secret.clone(),
+                                            });
+                                        }
+                                        if powershell_credential_selected {
+                                            analysis_secrets.push(AnalysisSecretInput {
+                                                technique_id: "org.martyrdom.windows.powershell-credential-recovery".into(),
+                                                slot: slot.into(),
+                                                kind,
+                                                value: secret.clone(),
+                                            });
+                                        }
+                                        if rdcman_selected {
+                                            analysis_secrets.push(AnalysisSecretInput {
+                                                technique_id: "org.martyrdom.remote.rdcman-recovery".into(),
+                                                slot: slot.into(),
+                                                kind,
+                                                value: secret.clone(),
+                                            });
+                                        }
+                                        if cli_credentials_selected {
+                                            analysis_secrets.push(AnalysisSecretInput {
+                                                technique_id: "org.martyrdom.cloud.cli-credentials".into(),
                                                 slot: slot.into(),
                                                 kind,
                                                 value: secret.clone(),
@@ -12738,13 +13184,112 @@ impl Desktop {
                                     value: EphemeralSecret::new(std::mem::take(&mut self.analysis_ios_backup_password)),
                                 });
                             }
-                            if efs_selected && !self.analysis_efs_private_key_pem.is_empty() {
+                            if efs_selected {
+                                if std::mem::take(&mut self.analysis_efs_use_pfx)
+                                    || !self.analysis_efs_pfx_password.is_empty()
+                                {
+                                    analysis_secrets.push(AnalysisSecretInput {
+                                        technique_id: "org.martyrdom.windows.efs-recovery".into(),
+                                        slot: "pfxPassword".into(),
+                                        kind: AnalysisSecretKind::Password,
+                                        value: EphemeralSecret::new(std::mem::take(
+                                            &mut self.analysis_efs_pfx_password,
+                                        )),
+                                    });
+                                } else if !self.analysis_efs_private_key_pem.is_empty() {
+                                    analysis_secrets.push(AnalysisSecretInput {
+                                        technique_id: "org.martyrdom.windows.efs-recovery".into(),
+                                        slot: "privateKeyPkcs8Pem".into(),
+                                        kind: AnalysisSecretKind::Text,
+                                        value: EphemeralSecret::new(std::mem::take(
+                                            &mut self.analysis_efs_private_key_pem,
+                                        )),
+                                    });
+                                    if !self.analysis_efs_private_key_password.is_empty() {
+                                        analysis_secrets.push(AnalysisSecretInput {
+                                            technique_id: "org.martyrdom.windows.efs-recovery".into(),
+                                            slot: "privateKeyPassword".into(),
+                                            kind: AnalysisSecretKind::Password,
+                                            value: EphemeralSecret::new(std::mem::take(
+                                                &mut self.analysis_efs_private_key_password,
+                                            )),
+                                        });
+                                    }
+                                }
+                            }
+                            if archive_password_selected && !self.analysis_archive_password.is_empty() {
                                 analysis_secrets.push(AnalysisSecretInput {
-                                    technique_id: "org.martyrdom.windows.efs-recovery".into(),
-                                    slot: "privateKeyPkcs8Pem".into(),
-                                    kind: AnalysisSecretKind::Text,
+                                    technique_id: "org.martyrdom.archive.password-recovery".into(),
+                                    slot: "password".into(),
+                                    kind: AnalysisSecretKind::Password,
                                     value: EphemeralSecret::new(std::mem::take(
-                                        &mut self.analysis_efs_private_key_pem,
+                                        &mut self.analysis_archive_password,
+                                    )),
+                                });
+                            }
+                            if document_password_selected && !self.analysis_document_password.is_empty() {
+                                analysis_secrets.push(AnalysisSecretInput {
+                                    technique_id: "org.martyrdom.document.password-recovery".into(),
+                                    slot: "password".into(),
+                                    kind: AnalysisSecretKind::Password,
+                                    value: EphemeralSecret::new(std::mem::take(
+                                        &mut self.analysis_document_password,
+                                    )),
+                                });
+                            }
+                            if pwsafe_selected && !self.analysis_pwsafe_password.is_empty() {
+                                analysis_secrets.push(AnalysisSecretInput {
+                                    technique_id: "org.martyrdom.password.pwsafe-recovery".into(),
+                                    slot: "pwsafePassword".into(),
+                                    kind: AnalysisSecretKind::Password,
+                                    value: EphemeralSecret::new(std::mem::take(
+                                        &mut self.analysis_pwsafe_password,
+                                    )),
+                                });
+                            }
+                            if bitwarden_selected {
+                                if !self.analysis_bitwarden_password.is_empty() {
+                                    analysis_secrets.push(AnalysisSecretInput {
+                                        technique_id: "org.martyrdom.password.bitwarden-recovery".into(),
+                                        slot: "bitwardenPassword".into(),
+                                        kind: AnalysisSecretKind::Password,
+                                        value: EphemeralSecret::new(std::mem::take(
+                                            &mut self.analysis_bitwarden_password,
+                                        )),
+                                    });
+                                }
+                                if !self.analysis_bitwarden_email.is_empty() {
+                                    let mut email =
+                                        std::mem::take(&mut self.analysis_bitwarden_email);
+                                    let trimmed = email.trim().to_owned();
+                                    email.zeroize();
+                                    if !trimmed.is_empty() {
+                                        analysis_secrets.push(AnalysisSecretInput {
+                                            technique_id: "org.martyrdom.password.bitwarden-recovery".into(),
+                                            slot: "bitwardenEmail".into(),
+                                            kind: AnalysisSecretKind::Text,
+                                            value: EphemeralSecret::new(trimmed),
+                                        });
+                                    }
+                                }
+                            }
+                            if onepassword_selected && !self.analysis_onepassword_password.is_empty() {
+                                analysis_secrets.push(AnalysisSecretInput {
+                                    technique_id: "org.martyrdom.password.onepassword-recovery".into(),
+                                    slot: "onepasswordPassword".into(),
+                                    kind: AnalysisSecretKind::Password,
+                                    value: EphemeralSecret::new(std::mem::take(
+                                        &mut self.analysis_onepassword_password,
+                                    )),
+                                });
+                            }
+                            if wallet_vault_selected && !self.analysis_wallet_password.is_empty() {
+                                analysis_secrets.push(AnalysisSecretInput {
+                                    technique_id: "org.martyrdom.crypto.wallet-vault-recovery".into(),
+                                    slot: "walletPassword".into(),
+                                    kind: AnalysisSecretKind::Password,
+                                    value: EphemeralSecret::new(std::mem::take(
+                                        &mut self.analysis_wallet_password,
                                     )),
                                 });
                             }
@@ -12824,6 +13369,48 @@ impl Desktop {
                                         kind: AnalysisSecretKind::RawKeyHex,
                                         value: EphemeralSecret::new(std::mem::take(
                                             &mut self.analysis_whatsapp_key,
+                                        )),
+                                    });
+                                }
+                            }
+                            if onedrive_odl_selected && !self.analysis_onedrive_key_hex.is_empty() {
+                                analysis_secrets.push(AnalysisSecretInput {
+                                    technique_id: "org.martyrdom.cloud.onedrive-odl-recovery".into(),
+                                    slot: "onedriveKeyHex".into(),
+                                    kind: AnalysisSecretKind::RawKeyHex,
+                                    value: EphemeralSecret::new(std::mem::take(
+                                        &mut self.analysis_onedrive_key_hex,
+                                    )),
+                                });
+                            }
+                            if filezilla_selected && !self.analysis_filezilla_master_password.is_empty() {
+                                analysis_secrets.push(AnalysisSecretInput {
+                                    technique_id: "org.martyrdom.remote.filezilla-recovery".into(),
+                                    slot: "filezillaMasterPassword".into(),
+                                    kind: AnalysisSecretKind::Password,
+                                    value: EphemeralSecret::new(std::mem::take(
+                                        &mut self.analysis_filezilla_master_password,
+                                    )),
+                                });
+                            }
+                            if cli_credentials_selected {
+                                if !self.analysis_mobaxterm_master_password.is_empty() {
+                                    analysis_secrets.push(AnalysisSecretInput {
+                                        technique_id: "org.martyrdom.cloud.cli-credentials".into(),
+                                        slot: "mobaxtermMasterPassword".into(),
+                                        kind: AnalysisSecretKind::Password,
+                                        value: EphemeralSecret::new(std::mem::take(
+                                            &mut self.analysis_mobaxterm_master_password,
+                                        )),
+                                    });
+                                }
+                                if !self.analysis_mobaxterm_session_p.is_empty() {
+                                    analysis_secrets.push(AnalysisSecretInput {
+                                        technique_id: "org.martyrdom.cloud.cli-credentials".into(),
+                                        slot: "mobaxtermSessionP".into(),
+                                        kind: AnalysisSecretKind::Password,
+                                        value: EphemeralSecret::new(std::mem::take(
+                                            &mut self.analysis_mobaxterm_session_p,
                                         )),
                                     });
                                 }
@@ -14367,6 +14954,12 @@ fn analysis_master_key_valid(value: &str) -> bool {
     value.is_empty() || value.len() == 64 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
 
+fn analysis_onedrive_key_valid(value: &str) -> bool {
+    value.is_empty()
+        || (value.len() == 32 || value.len() == 64)
+            && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
 fn clear_inapplicable_platform_secret(platform: &str, password: &mut String, key: &mut String) {
     match platform {
         "windows" => password.zeroize(),
@@ -14594,6 +15187,14 @@ mod tests {
         assert!(!super::analysis_master_key_valid(&format!(
             "{}g",
             "a".repeat(63)
+        )));
+        assert!(super::analysis_onedrive_key_valid(""));
+        assert!(super::analysis_onedrive_key_valid(&"a5".repeat(16)));
+        assert!(super::analysis_onedrive_key_valid(&"a5".repeat(32)));
+        assert!(!super::analysis_onedrive_key_valid(&"a5".repeat(24)));
+        assert!(!super::analysis_onedrive_key_valid(&format!(
+            "{}z",
+            "a".repeat(31)
         )));
 
         let mut password = "password-sentinel".to_owned();
@@ -14861,8 +15462,8 @@ mod tests {
         row.details = json!({"attributes":{"name":"App","version":"2","publisher":"Example"}});
         assert_eq!(&cells(&row, false)[..3], &["App", "2", "Example"]);
         row.artifact_type = "os.shell_history".into();
-        row.details = json!({"attributes":{"command":"pwd","shell":"bash"}});
-        assert_eq!(&cells(&row, false)[..2], &["pwd", "bash"]);
+        row.details = json!({"attributes":{"command":"pwd","shell":"bash","user_profile":"alice"}});
+        assert_eq!(&cells(&row, false)[..3], &["bash", "alice", "pwd"]);
         row.artifact_type = "web.favicon".into();
         row.details = json!({"attributes":{"icon_url":"https://example.invalid/icon","browser":"Firefox","profile":"Default"}});
         assert_eq!(cells(&row, true)[1], "https://example.invalid/icon");

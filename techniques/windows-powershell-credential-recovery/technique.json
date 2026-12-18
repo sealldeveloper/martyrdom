@@ -1,0 +1,15 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.powershell-credential-recovery",
+  "name": "Windows PowerShell CLIXML credential recovery",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-windows-powershell-credential-recovery"],
+  "mode": "file",
+  "selectors": [
+    {"extension": "clixml", "caseSensitive": false, "maximumBytes": 2097152}
+  ],
+  "outputs": ["os.account_credential"],
+  "network": false,
+  "limits": {"memoryMb": 128, "timeoutSeconds": 300, "maxOutputMb": 8}
+}

@@ -44,7 +44,14 @@ pub fn history(
             .to_owned();
         row.value = lines.unwrap_or_else(|_| "Unavailable".into());
         row.timestamp = None;
-        row.details = serde_json::json!({"attributes":{"shell":row.details["attributes"]["shell"],"lines":row.value}});
+        row.details = serde_json::json!({
+            "attributes": {
+                "shell": row.details["attributes"]["shell"],
+                "user_profile": row.details["attributes"]["user_profile"],
+                "username": row.details["attributes"]["username"],
+                "lines": row.value
+            }
+        });
         row.provenance = serde_json::Value::Null;
         page.items.push(row);
     }

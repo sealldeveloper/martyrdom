@@ -1,0 +1,37 @@
+[package]
+name = "martyrdom-onepassword-recovery"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Opt-in offline authenticated 1Password OPVault decryption and 1PUX export recovery for Martyrdom"
+publish = false
+
+[lib]
+name = "martyrdom_onepassword_recovery"
+path = "src/lib.rs"
+
+[[bin]]
+name = "martyrdom-onepassword-recovery"
+path = "src/main.rs"
+
+[dependencies]
+aes = "0.8"
+base64 = "0.22"
+cbc = { version = "0.1", features = ["alloc", "block-padding"] }
+hmac = "0.12"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+zeroize = "1"
+zip = { version = "9.0.5", default-features = false, features = ["deflate"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.dev.package.pbkdf2]
+opt-level = 3

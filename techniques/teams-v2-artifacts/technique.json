@@ -1,0 +1,49 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.chat.teams-v2",
+  "name": "Microsoft Teams v2 (MSIX WebView2) cache",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-teams-v2-artifacts"],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "CURRENT",
+      "pathContains": "MSTeams_8wekyb3d8bbwe",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basename": "CURRENT",
+      "pathContains": "EBWebView/Default/IndexedDB",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basename": "CURRENT",
+      "pathContains": "teams.microsoft.com",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basename": "CURRENT",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    }
+  ],
+  "outputs": [
+    "chat.message",
+    "chat.conversation",
+    "chat.contact",
+    "chat.call",
+    "chat.attachment"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 600,
+    "maxOutputMb": 64
+  }
+}

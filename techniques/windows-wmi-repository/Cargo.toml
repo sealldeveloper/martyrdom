@@ -1,0 +1,26 @@
+[package]
+name = "martyrdom-windows-wmi-repository"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Opt-in offline Windows WMI CIM Repository (OBJECTS.DATA / MAPPING*.MAP) parser for WMI persistence artifacts"
+publish = false
+
+[lib]
+name = "martyrdom_windows_wmi_repository"
+path = "src/lib.rs"
+
+[[bin]]
+name = "martyrdom-windows-wmi-repository"
+path = "src/main.rs"
+
+[dependencies]
+crc32fast = "1.5"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"

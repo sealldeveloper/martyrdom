@@ -1,0 +1,34 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.office.onenote",
+  "name": "Microsoft OneNote revision store parser",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-onenote-artifacts"],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "one",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "extension": "onebin",
+      "pathContains": "OneNote",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "pathContains": "OneNoteOfflineCache_Files",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    }
+  ],
+  "outputs": ["office.onenote_note", "office.onenote_embedded"],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 32
+  }
+}

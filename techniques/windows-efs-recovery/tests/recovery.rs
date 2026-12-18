@@ -289,3 +289,203 @@ fn companion_name_must_be_exact() {
     .unwrap_err();
     assert_eq!(error.code(), "UNSUPPORTED_INPUT");
 }
+
+fn fixture_with_thumbprint(thumbprint: [u8; 20]) -> SyntheticEfsFixture {
+    let mut base = fixture();
+    // Replace the 20-byte thumbprint at offset ta = 0x4c + 4 + 20 + 28 + 20 = 0x94
+    let ta = 0x4c + 4 + 20 + 28 + 20;
+    base.efs_attribute[ta..ta + 20].copy_from_slice(&thumbprint);
+    base.thumbprint = thumbprint.to_vec();
+    base
+}
+
+#[test]
+fn pfx_companion_recovers_efs_file_and_rejects_wrong_password_or_name() {
+    use openssl::{
+        asn1::Asn1Time,
+        hash::MessageDigest,
+        pkcs12::Pkcs12,
+        pkey::PKey,
+        x509::{X509, X509NameBuilder},
+    };
+
+    let base = fixture();
+    let pkey = PKey::private_key_from_pem(base.private_key_pkcs8_pem.as_bytes()).unwrap();
+    let mut name = X509NameBuilder::new().unwrap();
+    name.append_entry_by_text("CN", "Synthetic EFS Recovery Test")
+        .unwrap();
+    let name = name.build();
+    let mut builder = X509::builder().unwrap();
+    builder.set_subject_name(&name).unwrap();
+    builder.set_issuer_name(&name).unwrap();
+    builder.set_pubkey(&pkey).unwrap();
+    builder
+        .set_not_before(Asn1Time::days_from_now(0).unwrap().as_ref())
+        .unwrap();
+    builder
+        .set_not_after(Asn1Time::days_from_now(1).unwrap().as_ref())
+        .unwrap();
+    builder.sign(&pkey, MessageDigest::sha256()).unwrap();
+    let cert = builder.build();
+    let thumbprint: [u8; 20] = cert
+        .digest(MessageDigest::sha1())
+        .unwrap()
+        .as_ref()
+        .try_into()
+        .unwrap();
+    let pfx_bytes = Pkcs12::builder()
+        .pkey(&pkey)
+        .cert(&cert)
+        .build2("pfx-secret-pass")
+        .unwrap()
+        .to_der()
+        .unwrap();
+
+    let fx = fixture_with_thumbprint(thumbprint);
+    let t = tempdir().unwrap();
+    let data = t.path().join("staged.bin");
+    let efs = t.path().join("$EFS");
+    let pfx = t.path().join("EFS.pfx");
+    let out = t.path().join("out");
+    fs::write(&data, fx.encrypted_data).unwrap();
+    fs::write(&efs, &fx.efs_attribute).unwrap();
+    fs::write(&pfx, &pfx_bytes).unwrap();
+    fs::create_dir(&out).unwrap();
+
+    let cfg = RecoveryConfig::from_json(&json!({
+        "pfxPassword": "pfx-secret-pass",
+        "outputDirectory": out,
+        "thumbprintHex": hex::encode(&fx.thumbprint)
+    }))
+    .unwrap();
+    let input = InputMessage {
+        input_id: "pfx-ok".into(),
+        object_id: None,
+        staged_path: data.clone(),
+        companions: vec![efs.clone(), pfx.clone()],
+        metadata: Map::from_iter([
+            ("logical_size".into(), json!(fx.logical_size)),
+            ("source_path".into(), json!("Users/alice/secret.txt")),
+        ]),
+    };
+    let mut sink = CollectingSink::default();
+    let stats = recover_input(&input, &cfg, Arc::new(AtomicBool::new(false)), &mut sink).unwrap();
+    assert_eq!(stats.derived_files, 1);
+    assert_eq!(
+        fs::read(&sink.derived_files[0].path).unwrap(),
+        fx.expected_plaintext
+    );
+
+    // Wrong PFX password fails closed without emitting artifacts or files.
+    let bad_cfg = RecoveryConfig::from_json(&json!({
+        "pfxPassword": "wrong-password",
+        "outputDirectory": out
+    }))
+    .unwrap();
+    let err = recover_input(
+        &input,
+        &bad_cfg,
+        Arc::new(AtomicBool::new(false)),
+        &mut CollectingSink::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), "RECOVERY_FAILED");
+
+    // Wrong companion filename is rejected.
+    let bad_pfx = t.path().join("other.pfx");
+    fs::write(&bad_pfx, &pfx_bytes).unwrap();
+    let bad_name_input = InputMessage {
+        input_id: "pfx-bad-name".into(),
+        object_id: None,
+        staged_path: data,
+        companions: vec![efs, bad_pfx],
+        metadata: Map::from_iter([("logical_size".into(), json!(fx.logical_size))]),
+    };
+    let err = recover_input(
+        &bad_name_input,
+        &cfg,
+        Arc::new(AtomicBool::new(false)),
+        &mut CollectingSink::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), "UNSUPPORTED_INPUT");
+}
+
+#[test]
+fn encrypted_pkcs8_pem_recovers_efs_file_and_rejects_wrong_password() {
+    use openssl::{pkey::PKey, symm::Cipher};
+
+    let fx = fixture();
+    let pkey = PKey::private_key_from_pem(fx.private_key_pkcs8_pem.as_bytes()).unwrap();
+    let enc_pem = String::from_utf8(
+        pkey.private_key_to_pem_pkcs8_passphrase(Cipher::aes_256_cbc(), b"pem-secret-pass")
+            .unwrap(),
+    )
+    .unwrap();
+
+    let t = tempdir().unwrap();
+    let data = t.path().join("staged.bin");
+    let efs = t.path().join("$EFS");
+    let out = t.path().join("out");
+    fs::write(&data, fx.encrypted_data).unwrap();
+    fs::write(&efs, &fx.efs_attribute).unwrap();
+    fs::create_dir(&out).unwrap();
+
+    let cfg = RecoveryConfig::from_json(&json!({
+        "privateKeyPkcs8Pem": enc_pem,
+        "privateKeyPassword": "pem-secret-pass",
+        "outputDirectory": out,
+        "thumbprintHex": hex::encode(&fx.thumbprint)
+    }))
+    .unwrap();
+    let input = InputMessage {
+        input_id: "enc-pem-ok".into(),
+        object_id: None,
+        staged_path: data,
+        companions: vec![efs],
+        metadata: Map::from_iter([
+            ("logical_size".into(), json!(fx.logical_size)),
+            ("source_path".into(), json!("Users/alice/encrypted.txt")),
+        ]),
+    };
+    let mut sink = CollectingSink::default();
+    let stats = recover_input(&input, &cfg, Arc::new(AtomicBool::new(false)), &mut sink).unwrap();
+    assert_eq!(stats.derived_files, 1);
+    assert_eq!(
+        fs::read(&sink.derived_files[0].path).unwrap(),
+        fx.expected_plaintext
+    );
+
+    // Wrong private key password fails closed.
+    let bad_cfg = RecoveryConfig::from_json(&json!({
+        "privateKeyPkcs8Pem": enc_pem,
+        "privateKeyPassword": "wrong-pem-password",
+        "outputDirectory": out
+    }))
+    .unwrap();
+    let err = recover_input(
+        &input,
+        &bad_cfg,
+        Arc::new(AtomicBool::new(false)),
+        &mut CollectingSink::default(),
+    )
+    .unwrap_err();
+    assert_eq!(err.code(), "RECOVERY_FAILED");
+
+    // Exclusive mode checks reject mixed PFX + PKCS#8 or password without PEM.
+    assert!(
+        RecoveryConfig::from_json(&json!({
+            "pfxPassword": "a",
+            "privateKeyPkcs8Pem": enc_pem,
+            "outputDirectory": out
+        }))
+        .is_err()
+    );
+    assert!(
+        RecoveryConfig::from_json(&json!({
+            "privateKeyPassword": "a",
+            "outputDirectory": out
+        }))
+        .is_err()
+    );
+}

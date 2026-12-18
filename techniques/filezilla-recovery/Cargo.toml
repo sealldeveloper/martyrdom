@@ -1,0 +1,29 @@
+[package]
+name = "martyrdom-filezilla-recovery"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Opt-in offline FileZilla Client saved/recent server credential recovery and transfer queue parser for Martyrdom"
+publish = false
+
+[lib]
+name = "martyrdom_filezilla_recovery"
+path = "src/lib.rs"
+
+[[bin]]
+name = "martyrdom-filezilla-recovery"
+path = "src/main.rs"
+
+[dependencies]
+aes-gcm = "0.10"
+base64 = "0.22"
+hex = "0.4"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+roxmltree = "0.20"
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+zeroize = "1"

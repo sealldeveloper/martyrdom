@@ -1,0 +1,24 @@
+[package]
+name = "martyrdom-zoom-decrypted-parser"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Offline forensic parser for decrypted plaintext Zoom SQLite databases for Martyrdom"
+publish = false
+
+[lib]
+name = "martyrdom_zoom_decrypted_parser"
+path = "src/lib.rs"
+
+[[bin]]
+name = "martyrdom-zoom-decrypted-parser"
+path = "src/main.rs"
+
+[dependencies]
+hex = "0.4"
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"

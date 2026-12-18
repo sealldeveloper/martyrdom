@@ -1,0 +1,43 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/cli-credentials/remote.saved_session.v1.json",
+  "title": "Offline MobaXterm saved session recovery",
+  "type": "object",
+  "required": ["type", "category", "sensitivity", "attributes", "provenance"],
+  "additionalProperties": false,
+  "properties": {
+    "type": { "const": "remote.saved_session" },
+    "category": { "const": "remote-access" },
+    "timestamp": { "type": ["string", "null"] },
+    "sensitivity": { "enum": ["secret", "private"] },
+    "attributes": {
+      "type": "object",
+      "required": ["application", "storage_format", "session_name"],
+      "properties": {
+        "application": { "const": "MobaXterm" },
+        "storage_format": { "enum": ["mobaxterm_ini", "windows_registry_ntuser"] },
+        "session_name": { "type": "string", "minLength": 1, "maxLength": 1024 },
+        "folder": { "type": ["string", "null"], "maxLength": 1024 },
+        "protocol": { "type": ["string", "null"], "maxLength": 64 },
+        "host_name": { "type": ["string", "null"], "maxLength": 1024 },
+        "port_number": { "type": ["integer", "null"], "minimum": 0, "maximum": 65535 },
+        "user_name": { "type": ["string", "null"], "maxLength": 1024 },
+        "registry_key_path": { "type": ["string", "null"], "maxLength": 2048 }
+      },
+      "additionalProperties": true
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "input_id", "operation", "parser", "parser_version", "sha256"],
+      "properties": {
+        "source": { "type": "string", "maxLength": 4096 },
+        "input_id": { "type": "string", "maxLength": 256 },
+        "operation": { "type": "string", "maxLength": 256 },
+        "parser": { "const": "org.martyrdom.cloud.cli-credentials" },
+        "parser_version": { "type": "string" },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    }
+  }
+}

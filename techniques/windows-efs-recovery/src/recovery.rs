@@ -1,6 +1,8 @@
 use crate::{
     Artifact, DerivedFile, InputMessage, PluginError, Provenance, RecoveryConfig, RecoveryStats,
-    Warning, safety::OutputTarget,
+    Warning,
+    pfx::{MAX_PFX_BYTES, encrypted_pkcs8_to_der, rsa_pkcs8_for_ddf},
+    safety::OutputTarget,
 };
 use martyrdom_windows_efs::{
     MAX_EFS_METADATA_BYTES, decrypt_aes256, parse_ddfs, unwrap_aes256_fek,
@@ -79,9 +81,10 @@ pub fn recover_input(
             "EFS data must be sector aligned and logical_size must fit".into(),
         ));
     }
-    if input.companions.len() != 1 {
+    let expected_companions = if config.pfx_password.is_some() { 2 } else { 1 };
+    if input.companions.len() != expected_companions {
         return Err(PluginError::UnsupportedInput(
-            "exactly one raw $EFS metadata companion is required".into(),
+            "exactly one raw $EFS companion and, for PFX mode, exactly one EFS.pfx companion are required".into(),
         ));
     }
     let companion = &input.companions[0];
@@ -116,9 +119,55 @@ pub fn recover_input(
             "exactly one DDF must match the requested key identity".into(),
         ));
     }
+    let pfx_key = if let Some(password) = config.pfx_password.as_ref() {
+        let pfx_path = &input.companions[1];
+        if pfx_path.file_name().and_then(|name| name.to_str()) != Some("EFS.pfx") {
+            return Err(PluginError::UnsupportedInput(
+                "PFX companion must be named exactly EFS.pfx".into(),
+            ));
+        }
+        let metadata = fs::symlink_metadata(pfx_path)?;
+        if !metadata.file_type().is_file()
+            || metadata.file_type().is_symlink()
+            || metadata.len() == 0
+            || metadata.len() > MAX_PFX_BYTES as u64
+        {
+            return Err(PluginError::UnsupportedInput(
+                "PFX companion must be a bounded regular file".into(),
+            ));
+        }
+        let mut pfx_bytes = zeroize::Zeroizing::new(Vec::with_capacity(metadata.len() as usize));
+        File::open(pfx_path)?
+            .take(MAX_PFX_BYTES as u64 + 1)
+            .read_to_end(&mut pfx_bytes)?;
+        if pfx_bytes.len() > MAX_PFX_BYTES {
+            return Err(PluginError::UnsupportedInput(
+                "PFX companion exceeds maximum allowed size".into(),
+            ));
+        }
+        Some(rsa_pkcs8_for_ddf(
+            &pfx_bytes,
+            password,
+            &candidates[0].thumbprint,
+        )?)
+    } else {
+        None
+    };
+    let encrypted_key = match (
+        config.private_key.as_ref(),
+        config.private_key_password.as_ref(),
+    ) {
+        (Some(pem), Some(password)) => Some(encrypted_pkcs8_to_der(pem, password)?),
+        _ => None,
+    };
+    let private_key = pfx_key
+        .as_deref()
+        .or(encrypted_key.as_deref())
+        .or(config.private_key.as_deref())
+        .ok_or_else(|| PluginError::Recovery("private key unavailable".into()))?;
     let fek = unwrap_aes256_fek(
-        &config.private_key,
-        config.pem,
+        private_key,
+        config.pem && pfx_key.is_none() && encrypted_key.is_none(),
         &candidates[0].encrypted_fek,
     )
     .map_err(|e| PluginError::Recovery(e.to_string()))?;

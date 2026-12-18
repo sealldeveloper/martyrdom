@@ -1,0 +1,70 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/pwsafe.vault.entry.v1.json",
+  "title": "Password Safe V3 vault entry recovery",
+  "type": "object",
+  "required": ["type", "category", "sensitivity", "attributes", "provenance"],
+  "additionalProperties": false,
+  "properties": {
+    "type": { "const": "vault.entry" },
+    "category": { "const": "credential-access" },
+    "timestamp": { "type": ["string", "null"], "maxLength": 64 },
+    "sensitivity": { "enum": ["secret", "private", "restricted"] },
+    "attributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "vault_format",
+        "decryption_state",
+        "decryption_method",
+        "decryption_authenticated",
+        "iterations",
+        "secret_fields"
+      ],
+      "properties": {
+        "vault_format": { "const": "pwsafe_v3" },
+        "decryption_state": { "enum": ["decrypted", "secret_required"] },
+        "decryption_method": { "const": "pwsafe_v3_sha256_twofish_cbc_hmac_sha256" },
+        "decryption_authenticated": { "type": "boolean" },
+        "iterations": { "type": "integer", "minimum": 1, "maximum": 5000000 },
+        "database_version": { "type": "string", "maxLength": 32 },
+        "database_uuid": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+        "database_name": { "type": "string", "maxLength": 4096 },
+        "last_saved_at": { "type": "string", "maxLength": 64 },
+        "last_saved_by_app": { "type": "string", "maxLength": 4096 },
+        "uuid": { "type": "string", "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$" },
+        "group": { "type": "string", "maxLength": 1048576 },
+        "title": { "type": "string", "maxLength": 1048576 },
+        "username": { "type": "string", "maxLength": 1048576 },
+        "url": { "type": "string", "maxLength": 1048576 },
+        "email": { "type": "string", "maxLength": 1048576 },
+        "notes": { "type": "string", "maxLength": 1048576 },
+        "password": { "type": "string", "maxLength": 1048576 },
+        "ctime": { "type": "string", "maxLength": 64 },
+        "pmtime": { "type": "string", "maxLength": 64 },
+        "atime": { "type": "string", "maxLength": 64 },
+        "xtime": { "type": "string", "maxLength": 64 },
+        "rmtime": { "type": "string", "maxLength": 64 },
+        "protected_entry": { "type": "boolean" },
+        "secret_fields": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "enum": ["password", "notes"] }
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "input_id", "operation", "parser", "parser_version", "sha256"],
+      "properties": {
+        "source": { "type": "string", "maxLength": 4096 },
+        "input_id": { "type": "string", "maxLength": 256 },
+        "operation": { "type": "string" },
+        "parser": { "const": "org.martyrdom.password.pwsafe-recovery" },
+        "parser_version": { "type": "string" },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    }
+  }
+}

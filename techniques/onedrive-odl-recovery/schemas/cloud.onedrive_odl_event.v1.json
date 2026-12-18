@@ -1,0 +1,86 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "OneDrive ODL telemetry log event",
+  "type": "object",
+  "required": ["type", "category", "sensitivity", "attributes", "provenance"],
+  "additionalProperties": false,
+  "properties": {
+    "type": { "const": "cloud.onedrive_odl_event" },
+    "category": { "const": "cloud-storage" },
+    "timestamp": { "type": ["string", "null"] },
+    "sensitivity": { "const": "private" },
+    "attributes": {
+      "type": "object",
+      "required": [
+        "odl_version",
+        "onedrive_version",
+        "os_version",
+        "compressed",
+        "block_index",
+        "timestamp_ms",
+        "flags",
+        "code_file",
+        "code_func",
+        "raw_params",
+        "raw_params_encoding",
+        "strings",
+        "deobfuscated_strings",
+        "deobfuscated",
+        "deobfuscation_state",
+        "keystore_source",
+        "extracted_paths",
+        "extracted_urls"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "odl_version": { "type": "integer", "minimum": 2, "maximum": 3 },
+        "onedrive_version": { "type": ["string", "null"], "maxLength": 128 },
+        "os_version": { "type": ["string", "null"], "maxLength": 128 },
+        "compressed": { "type": "boolean" },
+        "block_index": { "type": "integer", "minimum": 0 },
+        "timestamp_ms": { "type": "integer", "minimum": 0 },
+        "flags": { "type": "integer", "minimum": 0 },
+        "code_file": { "type": "string", "maxLength": 512 },
+        "code_func": { "type": "string", "maxLength": 512 },
+        "raw_params": { "type": "string", "maxLength": 4096 },
+        "raw_params_encoding": { "enum": ["utf8", "hex"] },
+        "strings": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "deobfuscated_strings": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "deobfuscated": { "type": "boolean" },
+        "deobfuscation_state": {
+          "enum": ["deobfuscated", "unobfuscated", "keystore_missing"]
+        },
+        "keystore_source": {
+          "enum": ["companion", "config", "companion+config", "none"]
+        },
+        "extracted_paths": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "extracted_urls": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "input_id", "operation", "parser", "parser_version", "sha256"],
+      "properties": {
+        "source": { "type": "string", "maxLength": 4096 },
+        "input_id": { "type": "string", "maxLength": 256 },
+        "operation": { "type": "string" },
+        "parser": { "const": "org.martyrdom.cloud.onedrive-odl-recovery" },
+        "parser_version": { "type": "string" },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    }
+  }
+}

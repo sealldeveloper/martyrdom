@@ -1,0 +1,57 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.bits",
+  "name": "Windows BITS transfer jobs",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-windows-bits"],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "qmgr.db",
+      "pathContains": "Microsoft/Network/Downloader",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": "qmgr0.dat",
+      "pathContains": "Microsoft/Network/Downloader",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "qmgr1.dat",
+      "pathContains": "Microsoft/Network/Downloader",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "qmgr.db",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": "qmgr0.dat",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "qmgr1.dat",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    }
+  ],
+  "outputs": ["windows.bits_job"],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 32
+  }
+}

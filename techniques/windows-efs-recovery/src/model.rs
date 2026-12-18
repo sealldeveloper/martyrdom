@@ -63,8 +63,10 @@ pub struct RecoveryStats {
 }
 
 pub struct RecoveryConfig {
-    pub(crate) private_key: Zeroizing<Vec<u8>>,
+    pub(crate) private_key: Option<Zeroizing<Vec<u8>>>,
     pub(crate) pem: bool,
+    pub(crate) pfx_password: Option<Zeroizing<String>>,
+    pub(crate) private_key_password: Option<Zeroizing<String>>,
     pub output_directory: PathBuf,
     pub output_name: Option<String>,
     pub logical_size: Option<u64>,
@@ -79,6 +81,8 @@ impl RecoveryConfig {
         const ALLOWED: &[&str] = &[
             "privateKeyPkcs8Pem",
             "privateKeyPkcs8Hex",
+            "pfxPassword",
+            "privateKeyPassword",
             "outputDirectory",
             "outputName",
             "logicalSize",
@@ -90,6 +94,48 @@ impl RecoveryConfig {
                 "unsupported config property".into(),
             ));
         }
+        let private_key_password = o
+            .get("privateKeyPassword")
+            .map(|value| {
+                value
+                    .as_str()
+                    .filter(|s| s.len() <= 1024 && !s.contains('\0'))
+                    .map(|s| Zeroizing::new(s.to_owned()))
+                    .ok_or_else(|| {
+                        PluginError::InvalidConfig(
+                            "privateKeyPassword must be a bounded string".into(),
+                        )
+                    })
+            })
+            .transpose()?;
+        if private_key_password.is_some()
+            && (!o.contains_key("privateKeyPkcs8Pem")
+                || o.contains_key("privateKeyPkcs8Hex")
+                || o.contains_key("pfxPassword"))
+        {
+            return Err(PluginError::InvalidConfig(
+                "encrypted PKCS#8 requires only privateKeyPkcs8Pem and privateKeyPassword".into(),
+            ));
+        }
+        let pfx_password = o
+            .get("pfxPassword")
+            .map(|value| {
+                value
+                    .as_str()
+                    .filter(|s| s.len() <= 1024 && !s.contains('\0'))
+                    .map(|s| Zeroizing::new(s.to_owned()))
+                    .ok_or_else(|| {
+                        PluginError::InvalidConfig("pfxPassword must be a bounded string".into())
+                    })
+            })
+            .transpose()?;
+        if pfx_password.is_some()
+            && (o.contains_key("privateKeyPkcs8Pem") || o.contains_key("privateKeyPkcs8Hex"))
+        {
+            return Err(PluginError::InvalidConfig(
+                "PFX and PKCS#8 key modes are exclusive".into(),
+            ));
+        }
         let (private_key, pem) = match (o.get("privateKeyPkcs8Pem"), o.get("privateKeyPkcs8Hex")) {
             (Some(_), Some(_)) => {
                 return Err(PluginError::InvalidConfig(
@@ -97,7 +143,7 @@ impl RecoveryConfig {
                 ));
             }
             (Some(x), None) => (
-                Zeroizing::new(
+                Some(Zeroizing::new(
                     x.as_str()
                         .filter(|s| s.len() <= 65536)
                         .ok_or_else(|| {
@@ -107,7 +153,7 @@ impl RecoveryConfig {
                         })?
                         .as_bytes()
                         .to_vec(),
-                ),
+                )),
                 true,
             ),
             (None, Some(x)) => {
@@ -115,15 +161,16 @@ impl RecoveryConfig {
                     PluginError::InvalidConfig("privateKeyPkcs8Hex must be bounded hex".into())
                 })?;
                 (
-                    Zeroizing::new(hex::decode(s).map_err(|_| {
+                    Some(Zeroizing::new(hex::decode(s).map_err(|_| {
                         PluginError::InvalidConfig("privateKeyPkcs8Hex is invalid".into())
-                    })?),
+                    })?)),
                     false,
                 )
             }
+            _ if pfx_password.is_some() => (None, false),
             _ => {
                 return Err(PluginError::InvalidConfig(
-                    "an unencrypted PKCS#8 private key is required".into(),
+                    "a PKCS#8 private key or PFX password is required".into(),
                 ));
             }
         };
@@ -178,6 +225,8 @@ impl RecoveryConfig {
         Ok(Self {
             private_key,
             pem,
+            pfx_password,
+            private_key_password,
             output_directory,
             output_name,
             logical_size,
