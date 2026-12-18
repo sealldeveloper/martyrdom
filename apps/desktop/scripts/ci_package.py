@@ -15,6 +15,7 @@ import tomllib
 
 import build_native_workers as workers
 import bundle_memprocfs
+import bundle_sleuthkit
 import bundle_volatility
 import package_native_release as packaging
 
@@ -407,9 +408,14 @@ def main(platform, arch):
         bundle_volatility.stage(platform, arch, binary_dir)
         verify_volatility(binary_dir, platform)
 
+    def stage_sleuthkit():
+        if bundle_sleuthkit.stage(platform, arch, binary_dir):
+            bundle_sleuthkit.verify(binary_dir)
+
     tasks = [
         (bundle_memprocfs.stage, (platform, arch, binary_dir), {}),
         (stage_volatility, (), {}),
+        (stage_sleuthkit, (), {}),
     ]
     if platform in BITLOCKER_PACKAGE_PLATFORMS:
         tasks.insert(0, (

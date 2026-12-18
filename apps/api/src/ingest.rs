@@ -2031,9 +2031,12 @@ impl IngestService {
 
         let spec = crate::image_representation::prepare(&self.config.data_dir, &source)?;
         job.phase = "cataloging".into();
-        let logical = crate::image::is_ad1(&spec.primary);
-        job.message = if logical {
+        let is_ad1 = crate::image::is_ad1(&spec.primary);
+        let is_zip = crate::image::is_zip(&spec.primary);
+        job.message = if is_ad1 {
             "Cataloging AD1 logical image".into()
+        } else if is_zip {
+            "Cataloging ZIP logical image".into()
         } else {
             "Cataloging disk image with The Sleuth Kit".into()
         };
@@ -2052,29 +2055,38 @@ impl IngestService {
             fs::remove_file(&catalog_path)?;
         }
 
-        let message = if logical {
+        let message = if is_ad1 {
             crate::image_content::ad1_catalog::create(&catalog_path, &source, &spec.primary)?;
             "Importing AD1 logical image catalog".into()
+        } else if is_zip {
+            crate::image_content::zip_catalog::create(&catalog_path, &source, &spec.primary)?;
+            "Importing ZIP logical image catalog".into()
         } else {
             Self::catalog_tsk_image(&catalog_path, &spec)?
         };
-        self.import_image_catalog(source, job, techniques, catalog_path, message)
+        self.import_image_catalog(
+            source,
+            job,
+            techniques,
+            catalog_path,
+            message,
+            is_ad1 || is_zip,
+        )
     }
 
     fn catalog_tsk_image(
         catalog_path: &Path,
         spec: &crate::image::DiskImageSpec,
     ) -> AppResult<String> {
-        let command_name =
-            std::env::var_os("MARTYRDOM_TSK_LOADDB").unwrap_or_else(|| "tsk_loaddb".into());
+        let command_name = crate::image::resolve_tsk_program("MARTYRDOM_TSK_LOADDB", "tsk_loaddb");
         let mut catalog_command = crate::background_command(&command_name);
         if let Some(image_type) = spec.tsk_image_type {
             catalog_command.arg("-i").arg(image_type);
         }
         let mut catalog = catalog_command
             .arg("-d")
-            .arg(&catalog_path)
-            .args(&spec.segments)
+            .arg(crate::image::tsk_cli_path(catalog_path))
+            .args(spec.segments.iter().map(|s| crate::image::tsk_cli_path(s)))
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
@@ -2144,6 +2156,7 @@ impl IngestService {
         mut techniques: Vec<ScheduledTechnique>,
         catalog_path: PathBuf,
         message: String,
+        logical_container: bool,
     ) -> AppResult<()> {
         if let Err(error) = self
             .image_content
@@ -2157,8 +2170,8 @@ impl IngestService {
         self.publish_nonfatal(&job.case_id, "job.updated", &job);
 
         let mut warnings = 0_u64;
-        // Logical AD1 collections have no raw filesystem or NTFS journal stream.
-        let usn_streams = if crate::image::is_ad1(Path::new(&source.canonical_path)) {
+        // Logical AD1 and ZIP collections have no raw filesystem or NTFS journal stream.
+        let usn_streams = if logical_container {
             Vec::new()
         } else {
             self.image_content.ntfs_usn_journal_streams(&source.case_id, &source)

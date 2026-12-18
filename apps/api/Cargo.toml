@@ -67,6 +67,7 @@ tracing-subscriber = { version = "0.3", features = ["env-filter", "fmt"], option
 ulid = "1"
 uuid = { version = "1", features = ["v4"] }
 zeroize = "1"
+zip = { version = "=9.0.5", default-features = false, features = ["deflate-flate2"] }
 
 [dev-dependencies]
 http-body-util = "0.1"

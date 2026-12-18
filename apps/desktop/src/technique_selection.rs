@@ -1,40 +1,9 @@
 use super::{TechniqueSummary, egui};
 use martyrdom_workbench::technique_selection as workbench;
-use std::collections::HashSet;
 
+#[cfg(test)]
 fn all(catalog: &[TechniqueSummary]) -> Vec<String> {
     workbench::all_ids(catalog)
-}
-
-fn compatible(catalog: &[TechniqueSummary], kind: &str) -> Vec<String> {
-    workbench::compatible_ids(catalog, kind)
-}
-
-pub fn presets(
-    ui: &mut egui::Ui,
-    catalog: &[TechniqueSummary],
-    kind: &str,
-    custom: &mut bool,
-    selection: &mut Vec<String>,
-) {
-    if !selection.is_empty() {
-        let known: HashSet<&str> = catalog.iter().map(|t| t.id.as_str()).collect();
-        selection.retain(|id| known.contains(id.as_str()));
-    }
-    if ui
-        .add_enabled(!catalog.is_empty(), egui::Button::new("All techniques"))
-        .on_hover_text(
-            "Select every installed technique. Unavailable techniques will be listed and skipped.",
-        )
-        .clicked()
-    {
-        *custom = true;
-        *selection = all(catalog);
-    }
-    if ui.button("All compatible techniques").clicked() {
-        *custom = true;
-        *selection = compatible(catalog, kind);
-    }
 }
 
 // Source kinds are enforced by the coordinator. Keep the user's full selection

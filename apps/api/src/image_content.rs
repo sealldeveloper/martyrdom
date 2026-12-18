@@ -28,6 +28,7 @@ use crate::{
 };
 
 pub(crate) mod ad1_catalog;
+pub(crate) mod zip_catalog;
 
 const DEFAULT_SECTOR_SIZE: u64 = 512;
 const MAX_STDERR_BYTES: usize = 256 * 1024;
@@ -162,7 +163,7 @@ impl TskCommandRunner for CliTskCommandRunner {
             command.arg("-i").arg(image_type);
         }
         command
-            .args(&invocation.segments)
+            .args(invocation.segments.iter().map(|s| crate::image::tsk_cli_path(s)))
             .arg(&invocation.address)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -255,7 +256,7 @@ impl TskCommandRunner for CliTskCommandRunner {
             .arg(invocation.sector_size.to_string())
             .arg("-o")
             .arg(invocation.filesystem_offset_sectors.to_string())
-            .args(&invocation.segments)
+            .args(invocation.segments.iter().map(|s| crate::image::tsk_cli_path(s)))
             .arg(invocation.metadata_address.to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -277,7 +278,7 @@ impl TskCommandRunner for CliTskCommandRunner {
             .arg(invocation.filesystem_offset_sectors.to_string())
             .arg("-u")
             .arg("-l")
-            .args(&invocation.segments)
+            .args(invocation.segments.iter().map(|s| crate::image::tsk_cli_path(s)))
             .arg(invocation.metadata_address.to_string())
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
@@ -380,7 +381,7 @@ impl TskCommandRunner for CliTskCommandRunner {
                 command.arg("-i").arg(image_type);
             }
             command
-                .args(&invocation.segments)
+                .args(invocation.segments.iter().map(|s| crate::image::tsk_cli_path(s)))
                 .arg(&invocation.address)
                 .stdin(Stdio::null())
                 .stdout(Stdio::piped())
@@ -521,7 +522,7 @@ impl TskCommandRunner for CliTskCommandRunner {
                 command.arg("-i").arg(image_type);
             }
             command
-                .args(&invocation.segments)
+                .args(invocation.segments.iter().map(|s| crate::image::tsk_cli_path(s)))
                 .arg(invocation.block_address.to_string())
                 .arg(invocation.block_count.to_string())
                 .stdin(Stdio::null())
@@ -1442,8 +1443,8 @@ impl TskImageContentReader {
     pub fn new(data_dir: PathBuf) -> Self {
         Self::with_programs(
             data_dir,
-            std::env::var_os("MARTYRDOM_TSK_ICAT").unwrap_or_else(|| "icat".into()),
-            std::env::var_os("MARTYRDOM_TSK_FLS").unwrap_or_else(|| "fls".into()),
+            crate::image::resolve_tsk_program("MARTYRDOM_TSK_ICAT", "icat"),
+            crate::image::resolve_tsk_program("MARTYRDOM_TSK_FLS", "fls"),
         )
     }
 
@@ -1451,7 +1452,7 @@ impl TskImageContentReader {
         Self::with_programs(
             data_dir,
             program,
-            std::env::var_os("MARTYRDOM_TSK_FLS").unwrap_or_else(|| "fls".into()),
+            crate::image::resolve_tsk_program("MARTYRDOM_TSK_FLS", "fls"),
         )
     }
 
@@ -1464,10 +1465,8 @@ impl TskImageContentReader {
             data_dir,
             program: program.into(),
             fls_program: fls_program.into(),
-            istat_program: std::env::var_os("MARTYRDOM_TSK_ISTAT")
-                .unwrap_or_else(|| "istat".into()),
-            blkcat_program: std::env::var_os("MARTYRDOM_TSK_BLKCAT")
-                .unwrap_or_else(|| "blkcat".into()),
+            istat_program: crate::image::resolve_tsk_program("MARTYRDOM_TSK_ISTAT", "istat"),
+            blkcat_program: crate::image::resolve_tsk_program("MARTYRDOM_TSK_BLKCAT", "blkcat"),
             timeout: Duration::from_secs(30),
             runner: Arc::new(CliTskCommandRunner),
             catalog_pool: Arc::new(CatalogConnectionPool::default()),
@@ -1523,8 +1522,19 @@ impl TskImageContentReader {
         }
         let locator = parse_image_locator(&source.id, file_id)?;
         let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
-        if crate::image::is_ad1(Path::new(&source.canonical_path)) {
+        let spec = resolve_image(&self.data_dir, source)?;
+        if crate::image::is_ad1(&spec.primary) {
             return ad1_catalog::Member::load(
+                &self.data_dir,
+                &catalog_path,
+                source,
+                &locator,
+                expected_size,
+            )?
+            .read(offset, length as u64);
+        }
+        if crate::image::is_zip(&spec.primary) {
+            return zip_catalog::Member::load(
                 &self.data_dir,
                 &catalog_path,
                 source,
@@ -1617,8 +1627,19 @@ impl TskImageContentReader {
         }
         let locator = parse_image_locator(&source.id, file_id)?;
         let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
-        if crate::image::is_ad1(Path::new(&source.canonical_path)) {
+        let spec = resolve_image(&self.data_dir, source)?;
+        if crate::image::is_ad1(&spec.primary) {
             return ad1_catalog::Member::load(
+                &self.data_dir,
+                &catalog_path,
+                source,
+                &locator,
+                expected_size,
+            )?
+            .stage(target, expected_size);
+        }
+        if crate::image::is_zip(&spec.primary) {
+            return zip_catalog::Member::load(
                 &self.data_dir,
                 &catalog_path,
                 source,
@@ -1631,7 +1652,6 @@ impl TskImageContentReader {
         let invocation =
             load_locator_invocation_with_connection(&connection, &locator, expected_size)?;
         drop(connection);
-        let spec = resolve_image(&self.data_dir, source)?;
         if let Err(error) = self.runner.extract_to(
             &self.program,
             &TskInvocation {
@@ -1694,8 +1714,19 @@ impl TskImageContentReader {
         }
         let locator = parse_image_locator(&source.id, file_id)?;
         let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
-        if crate::image::is_ad1(Path::new(&source.canonical_path)) {
+        let spec = resolve_image(&self.data_dir, source)?;
+        if crate::image::is_ad1(&spec.primary) {
             return ad1_catalog::Member::load(
+                &self.data_dir,
+                &catalog_path,
+                source,
+                &locator,
+                expected_logical_size,
+            )?
+            .stage(target, expected_logical_size.min(prefix_length as u64));
+        }
+        if crate::image::is_zip(&spec.primary) {
+            return zip_catalog::Member::load(
                 &self.data_dir,
                 &catalog_path,
                 source,
@@ -1708,7 +1739,6 @@ impl TskImageContentReader {
         let invocation =
             load_locator_invocation_with_connection(&connection, &locator, expected_logical_size)?;
         drop(connection);
-        let spec = resolve_image(&self.data_dir, source)?;
         let length = expected_logical_size.min(prefix_length as u64) as usize;
 
         // Exclusive creation owns this handle before any reader is started.
@@ -1775,7 +1805,8 @@ impl TskImageContentReader {
             ));
         }
         let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
-        if crate::image::is_ad1(Path::new(&source.canonical_path)) {
+        let spec = resolve_image(&self.data_dir, source)?;
+        if crate::image::is_logical_container(&spec.primary) {
             return Ok(Vec::new());
         }
         load_verified_deleted_file_candidates(
@@ -1875,7 +1906,7 @@ impl TskImageContentReader {
         }
         let catalog = catalog_path(&self.data_dir, case_id, &source.id)?;
         let spec = resolve_image(&self.data_dir, source)?;
-        if crate::image::is_ad1(&spec.primary) {
+        if crate::image::is_logical_container(&spec.primary) {
             return Ok(Vec::new());
         }
         discover_ntfs_efs_streams(
@@ -2021,7 +2052,7 @@ impl TskImageContentReader {
         }
         let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
         let spec = resolve_image(&self.data_dir, source)?;
-        if crate::image::is_ad1(&spec.primary) {
+        if crate::image::is_logical_container(&spec.primary) {
             return Ok(Vec::new());
         }
         let streams = discover_ntfs_usn_journal_streams(
@@ -2050,7 +2081,8 @@ impl TskImageContentReader {
             return Err(AppError::NotFound("data source".into()));
         }
         let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
-        if crate::image::is_ad1(Path::new(&source.canonical_path)) {
+        let spec = resolve_image(&self.data_dir, source)?;
+        if crate::image::is_logical_container(&spec.primary) {
             return Ok(Vec::new());
         }
         Ok(load_verified_unallocated_ranges(&catalog_path)?
