@@ -211,6 +211,9 @@ impl Error {
             Self::Sqlite(_) => "SQLITE_ERROR",
         }
     }
+    pub fn recoverable(&self) -> bool {
+        matches!(self, Self::Malformed(_) | Self::Io(_) | Self::Sqlite(_))
+    }
 }
 
 #[derive(Clone)]

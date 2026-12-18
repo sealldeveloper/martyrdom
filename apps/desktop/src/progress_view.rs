@@ -445,6 +445,23 @@ fn format_byte_count(bytes: u64) -> String {
     }
 }
 
+fn is_waiting_job(job: &JobRecord) -> bool {
+    job.status == "running"
+        && (matches!(job.phase.as_str(), "waiting-upstream" | "waiting-heavy-io")
+            || job
+                .message
+                .to_ascii_lowercase()
+                .contains("waiting for selected"))
+}
+
+fn display_job_status(job: &JobRecord) -> &str {
+    if is_waiting_job(job) {
+        "waiting"
+    } else {
+        job.status.as_str()
+    }
+}
+
 fn job_progress_display(job: &JobRecord) -> (f32, String) {
     if job.phase == "extracting-image"
         && let Some(total) = job.total.filter(|&n| n > 0)
@@ -1026,7 +1043,15 @@ impl ProgressView {
                                     let running: Vec<usize> = children
                                         .iter()
                                         .copied()
-                                        .filter(|&c_idx| jobs[c_idx].status == "running")
+                                        .filter(|&c_idx| {
+                                            jobs[c_idx].status == "running"
+                                                && !is_waiting_job(&jobs[c_idx])
+                                        })
+                                        .collect();
+                                    let waiting: Vec<usize> = children
+                                        .iter()
+                                        .copied()
+                                        .filter(|&c_idx| is_waiting_job(&jobs[c_idx]))
                                         .collect();
                                     let queued: Vec<usize> = children
                                         .iter()
@@ -1053,7 +1078,9 @@ impl ProgressView {
                                             )
                                         })
                                         .collect();
-                                    let has_active = !running.is_empty() || !queued.is_empty();
+                                    let has_active = !running.is_empty()
+                                        || !waiting.is_empty()
+                                        || !queued.is_empty();
                                     let render_group =
                                         |ui: &mut egui::Ui,
                                          key: &str,
@@ -1096,6 +1123,14 @@ impl ProgressView {
                                         super::theme::ACCENT,
                                         true,
                                         &running,
+                                    );
+                                    render_group(
+                                        ui,
+                                        "waiting",
+                                        format!("Waiting ({})", waiting.len()),
+                                        ui.visuals().warn_fg_color,
+                                        true,
+                                        &waiting,
                                     );
                                     render_group(
                                         ui,
@@ -1242,7 +1277,7 @@ impl ProgressView {
                 for index in start..end {
                     if self.jobs_tab {
                         let job = &records.jobs[index];
-                        egui::CollapsingHeader::new(summary_indexed(job.technique_id.as_deref(), techniques, tech_map.as_ref(), &job.status, job.processed, job.total, job.warning_count, job.error.is_some()))
+                        egui::CollapsingHeader::new(summary_indexed(job.technique_id.as_deref(), techniques, tech_map.as_ref(), display_job_status(job), job.processed, job.total, job.warning_count, job.error.is_some()))
                             .wrap_mode(egui::TextWrapMode::Wrap)
                             .id_salt((case, "job", &job.id)).show(ui, |ui| {
                                 job_details_indexed(ui, job, sources, src_map.as_ref());
@@ -1250,7 +1285,8 @@ impl ProgressView {
                     } else {
                         let run = &records.runs[index];
                         let job = snapshot.job_for(run);
-                        egui::CollapsingHeader::new(summary_indexed(Some(&run.technique_id), techniques, tech_map.as_ref(), &run.status, run.processed, job.and_then(|j| j.total), run.warning_count, run.error.is_some()))
+                        let status = job.map_or(run.status.as_str(), display_job_status);
+                        egui::CollapsingHeader::new(summary_indexed(Some(&run.technique_id), techniques, tech_map.as_ref(), status, run.processed, job.and_then(|j| j.total), run.warning_count, run.error.is_some()))
                             .wrap_mode(egui::TextWrapMode::Wrap)
                             .id_salt((case, "run", &run.id)).show(ui, |ui| {
                                 ui.label(format!("{} · {} · {}", run.technique_id, run.technique_version, crate::count_label(run.artifact_count, "artifact")));
@@ -1388,9 +1424,11 @@ fn current_row_indexed(
         .technique_id
         .as_deref()
         .map_or("Worker", |id| technique_label_indexed(techniques, tech_map, id));
-    let color = match job.status.as_str() {
+    let status = display_job_status(job);
+    let color = match status {
         "failed" => ui.visuals().error_fg_color,
         "running" => theme::ACCENT,
+        "waiting" => ui.visuals().warn_fg_color,
         "complete" => egui::Color32::from_rgb(114, 189, 145),
         _ => theme::SECONDARY,
     };
@@ -1433,7 +1471,7 @@ fn current_row_indexed(
                     );
                 };
                 cell(ui, (width * 0.24).min(320.), name, theme::TEXT);
-                cell(ui, 80., &job.status, color);
+                cell(ui, 80., status, color);
                 let (fraction, counts) = if width > 580. {
                     progress_counts(job.processed, job.total)
                 } else {
@@ -2105,19 +2143,26 @@ mod tests {
             message: "Running 6 techniques".into(),
             ..template.clone()
         }];
-        for (id, status) in [
-            ("done_a", "complete"),
-            ("queue_a", "queued"),
-            ("run_a", "running"),
-            ("skip_a", "skipped"),
-            ("fail_a", "failed"),
-            ("queue_b", "queued"),
+        for (id, status, phase, msg) in [
+            ("done_a", "complete", "complete", "done"),
+            ("queue_a", "queued", "queued", "queued"),
+            ("run_a", "running", "analyzing", "analyzing"),
+            (
+                "wait_a",
+                "running",
+                "waiting-upstream",
+                "Current indexed inputs processed; waiting for selected producer/classification closure",
+            ),
+            ("skip_a", "skipped", "skipped", "skipped"),
+            ("fail_a", "failed", "failed", "failed"),
         ] {
             jobs.push(JobRecord {
                 id: id.into(),
                 technique_id: Some(id.into()),
                 parent_job_id: Some("root".into()),
                 status: status.into(),
+                phase: phase.into(),
+                message: msg.into(),
                 error: (status == "failed").then(|| "boom".into()),
                 ..template.clone()
             });
@@ -2156,14 +2201,16 @@ mod tests {
                 .position(|&s| s == needle)
                 .unwrap_or_else(|| panic!("missing {needle} in {labels:?}"))
         };
-        assert!(pos("Running (1)") < pos("Queued (2)"));
-        assert!(pos("Queued (2)") < pos("Failed (1)"));
+        assert!(pos("Running (1)") < pos("Waiting (1)"));
+        assert!(pos("Waiting (1)") < pos("Queued (1)"));
+        assert!(pos("Queued (1)") < pos("Failed (1)"));
         assert!(pos("Failed (1)") < pos("Completed (1)"));
         assert!(pos("Completed (1)") < pos("Skipped (1)"));
-        // Active run keeps Running, Queued, Failed visible and Completed/Skipped collapsed by default.
+        // Active run keeps Running, Waiting, Queued, Failed visible and Completed/Skipped collapsed by default.
         assert!(labels.contains(&"run_a"));
+        assert!(labels.contains(&"wait_a"));
+        assert!(labels.contains(&"waiting"));
         assert!(labels.contains(&"queue_a"));
-        assert!(labels.contains(&"queue_b"));
         assert!(labels.contains(&"fail_a"));
         assert!(!labels.contains(&"done_a"));
         assert!(!labels.contains(&"skip_a"));

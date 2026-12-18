@@ -1,5 +1,5 @@
 mod support;
-use serde_json::{Value, json};
+use serde_json::json;
 use support::*;
 
 #[test]
@@ -137,7 +137,7 @@ fn generic_teams_json_is_not_a_teams_transcript_and_personal_dialect_is_not_clai
 }
 
 #[test]
-fn malformed_supported_input_is_fatal_even_after_partial_artifacts() {
+fn malformed_supported_input_is_recoverable_and_emits_no_store() {
     let broken=br#"[{"type":"message","ts":"1700000000.0","text":"Synthetic first"},{"type":"message","text":"Synthetic malformed"}]"#;
     let (out, f) = run(
         "slack",
@@ -145,7 +145,8 @@ fn malformed_supported_input_is_fatal_even_after_partial_artifacts() {
         broken,
         json!({}),
     );
-    fatal(&out, &f);
+    assert!(out.status.success());
+    assert!(f.iter().any(|v| v["type"] == "error" && v["recoverable"] == true));
     assert_eq!(artifacts(&f, "chat.message").len(), 1);
     assert_eq!(artifacts(&f, "chat.store").len(), 0);
     for (service,name,input) in [
@@ -156,8 +157,21 @@ fn malformed_supported_input_is_fatal_even_after_partial_artifacts() {
         ("teams","/synthetic/teams-messages.json",br#"{"@odata.context":"https://graph.microsoft.com/v1.0/$metadata#chats('synthetic')/messages","value":[{"id":"1"}]}"#.as_slice()),
         ("signal","/synthetic/db.sqlite",b"SQLite format 3\0not-a-database".as_slice()),
     ] {
-        let (out,f)=run(service,name,input,json!({})); fatal(&out,&f); assert!(artifacts(&f,"chat.store").is_empty());
+        let (out,f)=run(service,name,input,json!({}));
+        assert!(out.status.success(), "{service} {name}");
+        assert!(f.iter().any(|v| v["type"] == "error" && v["recoverable"] == true), "{service} {name}: {f:?}");
+        assert!(artifacts(&f,"chat.store").is_empty());
     }
+    // Non-Discord Chrome extension locale messages.json object is cleanly marked unrecognized without failing.
+    let (out, f) = run(
+        "discord",
+        "/Users/alice/AppData/Local/Google/Chrome/User Data/Default/Extensions/abc/_locales/en/messages.json",
+        br#"{"extName":{"message":"Sample Extension"}}"#,
+        json!({}),
+    );
+    success(&out, &f);
+    assert_eq!(artifacts(&f, "chat.message").len(), 0);
+    assert_eq!(artifacts(&f, "chat.store")[0]["attributes"]["state"], "unrecognized");
 }
 
 #[test]
@@ -212,26 +226,21 @@ fn cancellation_and_protocol_errors_never_complete() {
 }
 
 #[test]
-fn bounded_queue_overflow_is_a_fatal_protocol_run() {
+fn many_inputs_backpressure_without_queue_overflow_or_128_cap() {
     let dir = temporary();
-    let path = dir.path().join("2023-11-14.json");
-    let large: Vec<Value> = (0..200)
-        .map(|i| json!({"type":"message","ts":format!("{i}.0"),"text":"s".repeat(64000)}))
-        .collect();
-    std::fs::write(&path, serde_json::to_vec(&large).unwrap()).unwrap();
-    let mut frames = vec![
-        start(json!({})),
-        input(&path, "/synthetic/c/2023-11-14.json"),
-    ];
-    for i in 0..200 {
-        let mut f = input(&path, "/synthetic/c/2023-11-14.json");
+    let path = dir.path().join("messages.json");
+    std::fs::write(&path, br#"{"extName":{"message":"Locale file"}}"#).unwrap();
+    let mut frames = vec![start(json!({}))];
+    for i in 0..160 {
+        let mut f = input(&path, &format!("/synthetic/ext{i}/_locales/en/messages.json"));
         f["input_id"] = json!(format!("synthetic-{i}"));
         frames.push(f);
     }
     frames.push(json!({"type":"finish"}));
-    let (out, f) = execute(&core(), Some("slack"), &frames);
-    fatal(&out, &f);
-    assert!(f.iter().any(|v| v["code"] == "QUEUE_OVERFLOW"));
+    let (out, f) = execute(&core(), Some("discord"), &frames);
+    assert!(out.status.success());
+    assert!(!f.iter().any(|v| v["type"] == "error"));
+    assert_eq!(complete(&f), 160);
 }
 
 #[test]

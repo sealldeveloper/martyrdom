@@ -10,11 +10,11 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc::{self, SyncSender, TrySendError},
+        mpsc::{self, SyncSender},
     },
     thread,
 };
-const MAX_FRAME: usize = 256 * 1024;
+const MAX_FRAME: usize = 64 * 1024 * 1024;
 const QUEUE: usize = 32;
 const ERROR_RESERVE: u64 = 2048;
 const MAX_RETAINED_ENCODED_CAP: usize = 64 * 1024;
@@ -175,9 +175,7 @@ pub fn run(service: Service) -> Result<(), Error> {
                         return Err(error);
                     }
                     inputs += 1;
-                    if inputs > 128 {
-                        return Err(Error::Limit("run input count"));
-                    }
+                    let _ = inputs;
                     if total_bytes >= c.max_total_input_bytes || total_records >= c.max_records {
                         return Err(Error::Limit("aggregate input/record budget"));
                     }
@@ -205,6 +203,15 @@ pub fn run(service: Service) -> Result<(), Error> {
                         &mut sink,
                     ) {
                         Ok(stats) => stats,
+                        Err(e) if e.recoverable() => {
+                            out.input_error(&input_id, &e)?;
+                            out.control_frame(&CompleteFrame {
+                                kind: "complete",
+                                input_id: &input_id,
+                                stats: &Stats::default(),
+                            })?;
+                            continue;
+                        }
                         Err(e) => {
                             out.error(Some(&input_id), &e)?;
                             return Err(e);
@@ -285,15 +292,8 @@ fn read_commands(tx: SyncSender<Inbound>, cancelled: Arc<AtomicBool>, overflow: 
         }
     }
 }
-fn send(tx: &SyncSender<Inbound>, item: Inbound, overflow: &AtomicBool) -> bool {
-    match tx.try_send(item) {
-        Ok(()) => true,
-        Err(TrySendError::Full(_)) => {
-            overflow.store(true, Ordering::Relaxed);
-            false
-        }
-        Err(TrySendError::Disconnected(_)) => false,
-    }
+fn send(tx: &SyncSender<Inbound>, item: Inbound, _overflow: &AtomicBool) -> bool {
+    tx.send(item).is_ok()
 }
 fn bounded_line<R: BufRead>(reader: &mut R) -> Result<Option<Vec<u8>>, Error> {
     let mut out = Vec::new();
@@ -355,6 +355,16 @@ impl<W: Write> Output<W> {
     }
     fn control_frame<T: Serialize>(&mut self, frame: &T) -> Result<(), Error> {
         self.write_frame(frame, true)
+    }
+    fn input_error(&mut self, input_id: &str, e: &Error) -> Result<(), Error> {
+        let frame = ErrorFrame {
+            kind: "error",
+            input_id: Some(input_id),
+            code: e.code(),
+            message: e.to_string(),
+            recoverable: true,
+        };
+        self.control_frame(&frame)
     }
     fn error(&mut self, input_id: Option<&str>, e: &Error) -> Result<(), Error> {
         if self.error_emitted() {

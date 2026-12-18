@@ -7,7 +7,7 @@ use std::{fs, io::Read};
 // The shared runner resolves crate::parse_input statically. Compile it with
 // our dispatcher so mixed batches retain its cancellation and run budgets.
 mod model {
-    pub const MAX_OUTPUT: u64 = 128 * 1024 * 1024;
+    pub const MAX_OUTPUT: u64 = (i64::MAX - 1) as u64;
     pub const PROTOCOL: &str = "martyrdom.plugin/v1";
 }
 mod protocol {

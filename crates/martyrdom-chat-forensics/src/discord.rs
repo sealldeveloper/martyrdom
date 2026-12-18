@@ -37,8 +37,15 @@ pub fn parse_json(c: &mut Context<'_>, root: &Value, name: &str) -> Result<(), E
             }
         }
     } else {
+        let Some(rows) = root.as_array() else {
+            return c.store(
+                "unrecognized",
+                "non-discord-json",
+                "JSON document is not a Discord account data package messages.json array.",
+            );
+        };
         let conv = conversation(c);
-        for (i, r) in array(root)?.iter().enumerate() {
+        for (i, r) in rows.iter().enumerate() {
             c.record()?;
             let id = required(r, "ID")?;
             let timestamp = required(r, "Timestamp")?;
