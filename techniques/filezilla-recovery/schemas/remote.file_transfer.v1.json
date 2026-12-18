@@ -1,0 +1,169 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FileZilla Client transfer queue entry",
+  "type": "object",
+  "required": [
+    "type",
+    "category",
+    "sensitivity",
+    "attributes",
+    "provenance"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "type": {
+      "const": "remote.file_transfer"
+    },
+    "category": {
+      "const": "remote-access"
+    },
+    "timestamp": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sensitivity": {
+      "const": "private"
+    },
+    "attributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "client",
+        "host",
+        "port",
+        "protocol",
+        "user",
+        "direction",
+        "local_file",
+        "remote_file",
+        "remote_path",
+        "size",
+        "priority",
+        "transfer_mode",
+        "sqlite_rowid"
+      ],
+      "properties": {
+        "client": {
+          "const": "FileZilla"
+        },
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1024
+        },
+        "port": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "protocol": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128
+        },
+        "user": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1024
+        },
+        "direction": {
+          "enum": [
+            "upload",
+            "download"
+          ]
+        },
+        "local_file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 4096
+        },
+        "remote_file": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 4096
+        },
+        "remote_path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 4096
+        },
+        "size": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0
+        },
+        "priority": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
+        },
+        "transfer_mode": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
+        },
+        "sqlite_rowid": {
+          "type": "integer"
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "input_id",
+        "operation",
+        "parser",
+        "parser_version",
+        "sha256"
+      ],
+      "properties": {
+        "source": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "input_id": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "operation": {
+          "const": "offline FileZilla credential and transfer queue recovery"
+        },
+        "parser": {
+          "const": "org.martyrdom.remote.filezilla-recovery"
+        },
+        "parser_version": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    }
+  }
+}

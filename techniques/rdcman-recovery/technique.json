@@ -1,0 +1,27 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.remote.rdcman-recovery",
+  "name": "RDCMan (.rdg) connection and credential recovery",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-rdcman-recovery"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "rdg",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    }
+  ],
+  "outputs": [
+    "remote.saved_session"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 128,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 16
+  }
+}

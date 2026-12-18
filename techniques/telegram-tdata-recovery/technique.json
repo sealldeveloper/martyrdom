@@ -1,0 +1,31 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.chat.telegram-tdata-recovery",
+  "name": "Telegram Desktop tdata recovery",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-telegram-tdata-recovery"],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "key_datas",
+      "pathContains": "/tdata/",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "key_datas",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    }
+  ],
+  "outputs": ["chat.telegram_tdata"],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 16
+  }
+}

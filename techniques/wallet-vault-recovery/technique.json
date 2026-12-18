@@ -1,0 +1,138 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.crypto.wallet-vault-recovery",
+  "name": "Browser crypto wallet vault recovery",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-wallet-vault-recovery"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "CURRENT",
+      "pathContainsAny": [
+        "/Local Extension Settings/nkbihfbeogaeaoehlefnkodbefgpgknn/",
+        "/Local Extension Settings/bfnaelmomeimhlpmgjnjophhpkkoljpa/",
+        "/Local Extension Settings/acmacodkjbdgmoleebolmdjonilkdbch/",
+        "/Local Extension Settings/hnfanknocfeofbddgcijnmhnfnkdnaad/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 4096
+    },
+    {
+      "extension": "ldb",
+      "pathContainsAny": [
+        "/Local Extension Settings/nkbihfbeogaeaoehlefnkodbefgpgknn/",
+        "/Local Extension Settings/bfnaelmomeimhlpmgjnjophhpkkoljpa/",
+        "/Local Extension Settings/acmacodkjbdgmoleebolmdjonilkdbch/",
+        "/Local Extension Settings/hnfanknocfeofbddgcijnmhnfnkdnaad/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "extension": "log",
+      "pathContainsAny": [
+        "/Local Extension Settings/nkbihfbeogaeaoehlefnkodbefgpgknn/",
+        "/Local Extension Settings/bfnaelmomeimhlpmgjnjophhpkkoljpa/",
+        "/Local Extension Settings/acmacodkjbdgmoleebolmdjonilkdbch/",
+        "/Local Extension Settings/hnfanknocfeofbddgcijnmhnfnkdnaad/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "extension": "sst",
+      "pathContainsAny": [
+        "/Local Extension Settings/nkbihfbeogaeaoehlefnkodbefgpgknn/",
+        "/Local Extension Settings/bfnaelmomeimhlpmgjnjophhpkkoljpa/",
+        "/Local Extension Settings/acmacodkjbdgmoleebolmdjonilkdbch/",
+        "/Local Extension Settings/hnfanknocfeofbddgcijnmhnfnkdnaad/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "extension": "json",
+      "pathContainsAny": [
+        "/Local Extension Settings/nkbihfbeogaeaoehlefnkodbefgpgknn/",
+        "/Local Extension Settings/bfnaelmomeimhlpmgjnjophhpkkoljpa/",
+        "/Local Extension Settings/acmacodkjbdgmoleebolmdjonilkdbch/",
+        "/Local Extension Settings/hnfanknocfeofbddgcijnmhnfnkdnaad/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "CURRENT",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 4096
+    },
+    {
+      "basenamePrefix": "vault",
+      "extension": "json",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basenamePrefix": "metamask",
+      "extension": "json",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basenamePrefix": "phantom",
+      "extension": "json",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basenamePrefix": "rabby",
+      "extension": "json",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basenamePrefix": "coinbase",
+      "extension": "json",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "extension": "ldb",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "extension": "log",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    }
+  ],
+  "outputs": [
+    "crypto.wallet_vault"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 16
+  }
+}

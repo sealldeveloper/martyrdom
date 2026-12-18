@@ -8,9 +8,11 @@ pub mod module {
     pub const CHROMIUM: &str = "org.martyrdom.browser.chromium";
     pub const ELECTRON: &str = "org.martyrdom.chat.electron-secrets";
     pub const ZOOM: &str = "org.martyrdom.chat.zoom-native-db";
+    pub const DROPBOX_DBX: &str = "org.martyrdom.cloud.dropbox-dbx-recovery";
     pub const AES: &str = "org.martyrdom.crypto.aes-recovery";
     pub const DPAPI: &str = "org.martyrdom.windows.dpapi-masterkeys";
     pub const WIFI: &str = "org.martyrdom.windows.wifi-recovery";
+    pub const WIREGUARD: &str = "org.martyrdom.windows.wireguard-recovery";
     pub const CREDENTIALS: &str = "org.martyrdom.windows.credential-recovery";
     pub const KEEPASS: &str = "org.martyrdom.password.keepass-recovery";
     pub const KEYCHAIN: &str = "org.martyrdom.macos.keychain";
@@ -18,6 +20,23 @@ pub mod module {
     pub const IOS: &str = "org.martyrdom.ios.backup-recovery";
     pub const EFS: &str = "org.martyrdom.windows.efs-recovery";
     pub const ACCOUNTS: &str = "org.martyrdom.windows.account-secrets";
+    pub const WINSCP_RECOVERY: &str = "org.martyrdom.remote.winscp-recovery";
+    pub const MREMOTENG_RECOVERY: &str = "org.martyrdom.remote.mremoteng-recovery";
+    pub const RCLONE_RECOVERY: &str = "org.martyrdom.cloud.rclone-recovery";
+    pub const TELEGRAM_TDATA_RECOVERY: &str = "org.martyrdom.chat.telegram-tdata-recovery";
+    pub const WHATSAPP_CRYPT_RECOVERY: &str = "org.martyrdom.chat.whatsapp-crypt-recovery";
+    pub const ARCHIVE_PASSWORD_RECOVERY: &str = "org.martyrdom.archive.password-recovery";
+    pub const DOCUMENT_PASSWORD_RECOVERY: &str = "org.martyrdom.document.password-recovery";
+    pub const POWERSHELL_CREDENTIAL_RECOVERY: &str =
+        "org.martyrdom.windows.powershell-credential-recovery";
+    pub const PWSAFE_RECOVERY: &str = "org.martyrdom.password.pwsafe-recovery";
+    pub const BITWARDEN_RECOVERY: &str = "org.martyrdom.password.bitwarden-recovery";
+    pub const ONEPASSWORD_RECOVERY: &str = "org.martyrdom.password.onepassword-recovery";
+    pub const WALLET_VAULT_RECOVERY: &str = "org.martyrdom.crypto.wallet-vault-recovery";
+    pub const ONEDRIVE_ODL_RECOVERY: &str = "org.martyrdom.cloud.onedrive-odl-recovery";
+    pub const RDCMAN_RECOVERY: &str = "org.martyrdom.remote.rdcman-recovery";
+    pub const FILEZILLA_RECOVERY: &str = "org.martyrdom.remote.filezilla-recovery";
+    pub const CLI_CREDENTIALS_RECOVERY: &str = "org.martyrdom.cloud.cli-credentials";
 }
 
 #[derive(Default, PartialEq, Eq, Clone, Copy)]

@@ -107,6 +107,9 @@ pub struct TechniqueRunConfig {
     electron_master_key_hex: Option<EphemeralSecret>,
     electron_decrypt_secrets: bool,
     zoom_decrypt: bool,
+    dropbox_decrypt: bool,
+    telegram_recover_auth_keys: bool,
+    whatsapp_decrypt: bool,
     electron_platform: String,
     electron_use_recovered_keychain_secret: bool,
 }
@@ -127,6 +130,9 @@ impl Default for TechniqueRunConfig {
             electron_master_key_hex: None,
             electron_decrypt_secrets: false,
             zoom_decrypt: false,
+            dropbox_decrypt: false,
+            telegram_recover_auth_keys: false,
+            whatsapp_decrypt: false,
             electron_platform: "auto".into(),
             electron_use_recovered_keychain_secret: false,
         }
@@ -151,6 +157,9 @@ impl Clone for TechniqueRunConfig {
             electron_master_key_hex: None,
             electron_decrypt_secrets: self.electron_decrypt_secrets,
             zoom_decrypt: self.zoom_decrypt,
+            dropbox_decrypt: self.dropbox_decrypt,
+            telegram_recover_auth_keys: self.telegram_recover_auth_keys,
+            whatsapp_decrypt: self.whatsapp_decrypt,
             electron_platform: self.electron_platform.clone(),
             electron_use_recovered_keychain_secret: self.electron_use_recovered_keychain_secret,
         }
@@ -208,6 +217,44 @@ impl TechniqueRunConfig {
         Self {
             analysis_secrets: if decrypt { analysis_secrets } else { BTreeMap::new() },
             zoom_decrypt: decrypt,
+            ..Self::default()
+        }
+    }
+
+    pub fn dropbox(decrypt: bool, analysis_secrets: BTreeMap<String, EphemeralSecret>) -> Self {
+        Self {
+            analysis_secrets: if decrypt {
+                analysis_secrets
+            } else {
+                BTreeMap::new()
+            },
+            dropbox_decrypt: decrypt,
+            ..Self::default()
+        }
+    }
+
+    pub fn telegram_tdata(
+        recover_auth_keys: bool,
+        analysis_secrets: BTreeMap<String, EphemeralSecret>,
+    ) -> Self {
+        Self {
+            analysis_secrets,
+            telegram_recover_auth_keys: recover_auth_keys,
+            ..Self::default()
+        }
+    }
+
+    pub fn whatsapp_crypt(
+        decrypt: bool,
+        analysis_secrets: BTreeMap<String, EphemeralSecret>,
+    ) -> Self {
+        Self {
+            analysis_secrets: if decrypt {
+                analysis_secrets
+            } else {
+                BTreeMap::new()
+            },
+            whatsapp_decrypt: decrypt,
             ..Self::default()
         }
     }
@@ -4538,11 +4585,25 @@ impl IngestService {
             || id == "org.martyrdom.windows.usn"
             || windows_account_secret_technique(id)
             || windows_wifi_recovery_technique(id)
+            || windows_wireguard_recovery_technique(id)
             || windows_credential_recovery_technique(id)
+            || windows_powershell_credential_recovery_technique(id)
             || chromium_dpapi_consumer_technique(id)
             || electron_secret_technique(id)
             || zoom_native_db_technique(id)
+            || dropbox_dbx_recovery_technique(id)
+            || telegram_tdata_recovery_technique(id)
+            || whatsapp_crypt_recovery_technique(id)
             || keepass_recovery_technique(id)
+            || onepassword_recovery_technique(id)
+            || wallet_vault_recovery_technique(id)
+            || onedrive_odl_recovery_technique(id)
+            || rdcman_recovery_technique(id)
+            || filezilla_recovery_technique(id)
+            || cli_credentials_recovery_technique(id)
+            || windows_wmi_repository_technique(id)
+            || teams_v2_technique(id)
+            || zoom_decrypted_technique(id)
         {
             return None;
         }
@@ -5040,6 +5101,111 @@ impl IngestService {
                     }
                 }
             }
+            if dropbox_dbx_recovery_technique(&technique.definition.manifest.id) {
+                if candidate.content_path.is_some() {
+                    warnings += 1;
+                    skipped_reasons.push(
+                        "Dropbox DBX recovery requires original evidence files".into(),
+                    );
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                match self.stage_directory_dropbox_dbx_companions(
+                    &evidence_root,
+                    &candidate.relative_path,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                    &technique.run_config,
+                ) {
+                    Ok((dbx_companions, paths)) => {
+                        if !dbx_companions.is_empty() {
+                            companions.extend(dbx_companions);
+                            input_metadata.insert(
+                                "companion_source_paths".into(),
+                                serde_json::Value::Object(paths),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "Dropbox DBX companions for {} could not be staged: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if telegram_tdata_recovery_technique(&technique.definition.manifest.id)
+                && candidate.content_path.is_none()
+            {
+                match self.stage_directory_telegram_tdata_companions(
+                    &evidence_root,
+                    &candidate.relative_path,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                ) {
+                    Ok((tg_companions, paths)) => {
+                        if !tg_companions.is_empty() {
+                            companions.extend(tg_companions);
+                            input_metadata.insert(
+                                "companion_source_paths".into(),
+                                serde_json::Value::Object(paths),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "Telegram tdata companions for {} could not be staged: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if whatsapp_crypt_recovery_technique(&technique.definition.manifest.id)
+                && candidate.content_path.is_none()
+            {
+                match self.stage_directory_whatsapp_crypt_companions(
+                    &evidence_root,
+                    &candidate.relative_path,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                    &technique.run_config,
+                ) {
+                    Ok((wa_companions, paths)) => {
+                        if !wa_companions.is_empty() {
+                            companions.extend(wa_companions);
+                            input_metadata.insert(
+                                "companion_source_paths".into(),
+                                serde_json::Value::Object(paths),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "WhatsApp keyfile companion for {} could not be staged: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
             if chromium_dpapi_consumer_technique(&technique.definition.manifest.id)
                 && technique
                     .run_config
@@ -5138,6 +5304,45 @@ impl IngestService {
                     }
                 }
             }
+            if windows_wireguard_recovery_technique(&technique.definition.manifest.id) {
+                if candidate.content_path.is_some() {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "{} is derived evidence and cannot be paired with an exact Windows WireGuard DPAPI context",
+                        candidate.relative_path.display()
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                match self.stage_directory_windows_wireguard_companions(
+                    &evidence_root,
+                    &candidate.relative_path,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                ) {
+                    Ok((wg_companions, source_paths)) => {
+                        companions.extend(wg_companions);
+                        input_metadata.insert(
+                            "companion_source_paths".into(),
+                            serde_json::Value::Object(source_paths),
+                        );
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        tracing::warn!(file_id = %candidate.file_id, error = %error, "Windows WireGuard DPAPI companions could not be staged");
+                        skipped_reasons.push(format!(
+                            "Windows WireGuard DPAPI companions for {} could not be staged: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
             if windows_credential_recovery_technique(&technique.definition.manifest.id) {
                 if candidate.content_path.is_some() {
                     warnings += 1;
@@ -5168,6 +5373,330 @@ impl IngestService {
                         tracing::warn!(file_id = %candidate.file_id, error = %error, "Credential Manager DPAPI companion could not be staged");
                         skipped_reasons.push(format!(
                             "Credential Manager DPAPI companion for {} could not be staged: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if windows_powershell_credential_recovery_technique(&technique.definition.manifest.id) {
+                if candidate.content_path.is_some() {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "{} is derived evidence and cannot be paired with an exact Windows PowerShell DPAPI context",
+                        candidate.relative_path.display()
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                match self.stage_directory_windows_powershell_companion(
+                    &evidence_root,
+                    &candidate.relative_path,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                ) {
+                    Ok((ps_companions, source_paths)) => {
+                        companions.extend(ps_companions);
+                        input_metadata.insert(
+                            "companion_source_paths".into(),
+                            serde_json::Value::Object(source_paths),
+                        );
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        tracing::warn!(file_id = %candidate.file_id, error = %error, "PowerShell CLIXML DPAPI companion could not be staged");
+                        skipped_reasons.push(format!(
+                            "PowerShell CLIXML DPAPI companion for {} could not be staged: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if onepassword_recovery_technique(&technique.definition.manifest.id)
+                && candidate.content_path.is_none()
+            {
+                match self.stage_directory_onepassword_companions(
+                    &evidence_root,
+                    &candidate.relative_path,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                ) {
+                    Ok((op_companions, source_paths)) => {
+                        if !op_companions.is_empty() {
+                            companions.extend(op_companions);
+                            input_metadata.insert(
+                                "companion_source_paths".into(),
+                                serde_json::Value::Object(source_paths),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        tracing::warn!(file_id = %candidate.file_id, error = %error, "1Password OPVault companions could not be staged");
+                        skipped_reasons.push(format!(
+                            "1Password OPVault companions for {} could not be staged: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if wallet_vault_recovery_technique(&technique.definition.manifest.id)
+                && candidate.content_path.is_none()
+            {
+                match self.stage_directory_wallet_vault_companions(
+                    &evidence_root,
+                    &candidate.relative_path,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                ) {
+                    Ok((wallet_companions, source_paths)) => {
+                        if !wallet_companions.is_empty() {
+                            companions.extend(wallet_companions);
+                            input_metadata.insert(
+                                "companion_source_paths".into(),
+                                serde_json::Value::Object(source_paths),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        tracing::warn!(file_id = %candidate.file_id, error = %error, "Wallet vault LevelDB companions could not be staged");
+                        skipped_reasons.push(format!(
+                            "Wallet vault LevelDB companions for {} could not be staged: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if onedrive_odl_recovery_technique(&technique.definition.manifest.id)
+                && candidate.content_path.is_none()
+            {
+                match self.stage_directory_onedrive_odl_companions(
+                    &evidence_root,
+                    &candidate.relative_path,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                ) {
+                    Ok((odl_companions, source_paths)) => {
+                        if !odl_companions.is_empty() {
+                            companions.extend(odl_companions);
+                            input_metadata.insert(
+                                "companion_source_paths".into(),
+                                serde_json::Value::Object(source_paths),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        tracing::warn!(file_id = %candidate.file_id, error = %error, "OneDrive ODL general.keystore companion could not be staged");
+                        skipped_reasons.push(format!(
+                            "OneDrive ODL companion for {} could not be staged: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if rdcman_recovery_technique(&technique.definition.manifest.id)
+                && candidate.content_path.is_none()
+            {
+                match self.stage_directory_rdcman_companions(
+                    &evidence_root,
+                    &candidate.relative_path,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                ) {
+                    Ok((rdc_companions, source_paths)) => {
+                        if !rdc_companions.is_empty() {
+                            companions.extend(rdc_companions);
+                            input_metadata.insert(
+                                "companion_source_paths".into(),
+                                serde_json::Value::Object(source_paths),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        tracing::warn!(file_id = %candidate.file_id, error = %error, "RDCMan DPAPI masterkey companions could not be staged");
+                        skipped_reasons.push(format!(
+                            "RDCMan DPAPI masterkey companions for {} could not be staged: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if filezilla_recovery_technique(&technique.definition.manifest.id)
+                && candidate.content_path.is_none()
+            {
+                match self.stage_directory_filezilla_companions(
+                    &evidence_root,
+                    &candidate.relative_path,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                ) {
+                    Ok(fz_companions) => {
+                        companions.extend(fz_companions);
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        tracing::warn!(file_id = %candidate.file_id, error = %error, "FileZilla queue.sqlite3-wal companion could not be staged");
+                        skipped_reasons.push(format!(
+                            "FileZilla queue companion for {} could not be staged: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if cli_credentials_recovery_technique(&technique.definition.manifest.id)
+                && candidate.content_path.is_none()
+            {
+                match self.stage_directory_cli_credentials_companions(
+                    &evidence_root,
+                    &candidate.relative_path,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                ) {
+                    Ok((cli_companions, source_paths)) => {
+                        if !cli_companions.is_empty() {
+                            companions.extend(cli_companions);
+                            input_metadata.insert(
+                                "companion_source_paths".into(),
+                                serde_json::Value::Object(source_paths),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        tracing::warn!(file_id = %candidate.file_id, error = %error, "CLI credentials MSAL DPAPI companion could not be staged");
+                        skipped_reasons.push(format!(
+                            "CLI credentials DPAPI companion for {} could not be staged: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if windows_wmi_repository_technique(&technique.definition.manifest.id)
+                && candidate.content_path.is_none()
+            {
+                match self.stage_directory_wmi_repository_companions(
+                    &evidence_root,
+                    &candidate.relative_path,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                ) {
+                    Ok((wmi_companions, source_paths)) => {
+                        if !wmi_companions.is_empty() {
+                            companions.extend(wmi_companions);
+                            input_metadata.insert(
+                                "companion_source_paths".into(),
+                                serde_json::Value::Object(source_paths),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        tracing::warn!(file_id = %candidate.file_id, error = %error, "Windows WMI repository companions could not be staged");
+                        skipped_reasons.push(format!(
+                            "Windows WMI repository companions for {} could not be staged: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if teams_v2_technique(&technique.definition.manifest.id)
+                && candidate.content_path.is_none()
+            {
+                match self.stage_directory_teams_v2_companions(
+                    &evidence_root,
+                    &candidate.relative_path,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                ) {
+                    Ok((teams_companions, source_paths)) => {
+                        if !teams_companions.is_empty() {
+                            companions.extend(teams_companions);
+                            input_metadata.insert(
+                                "companion_source_paths".into(),
+                                serde_json::Value::Object(source_paths),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        tracing::warn!(file_id = %candidate.file_id, error = %error, "Teams v2 LevelDB companions could not be staged");
+                        skipped_reasons.push(format!(
+                            "Teams v2 LevelDB companions for {} could not be staged: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if zoom_decrypted_technique(&technique.definition.manifest.id)
+                && candidate.content_path.is_none()
+            {
+                match self.stage_directory_zoom_decrypted_companions(
+                    &evidence_root,
+                    &candidate.relative_path,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                ) {
+                    Ok(zoom_companions) => {
+                        companions.extend(zoom_companions);
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        tracing::warn!(file_id = %candidate.file_id, error = %error, "Zoom SQLite -wal companion could not be staged");
+                        skipped_reasons.push(format!(
+                            "Zoom SQLite -wal companion for {} could not be staged: {}",
                             candidate.relative_path.display(),
                             truncate(&error.to_string(), 240)
                         ));
@@ -5303,7 +5832,8 @@ impl IngestService {
                     }
                 }
             }
-            if !skip_ordinary_companions(&technique.definition.manifest.id)
+            if (!skip_ordinary_companions(&technique.definition.manifest.id)
+                || cli_credentials_recovery_technique(&technique.definition.manifest.id))
                 && is_registry_hive_candidate(&candidate.relative_path)
                 && candidate.content_path.is_none()
             {
@@ -5597,6 +6127,7 @@ impl IngestService {
         let source = primary.to_string_lossy().replace('\\', "/");
         let lower = source.to_ascii_lowercase();
         let user_name = windows_profile_user(primary)?;
+        let root_prefix = windows_install_prefix_components(primary);
         let user_data_index = lower.rfind("/user data/").ok_or_else(|| {
             AppError::Conflict(
                 "Windows Chromium input is outside a supported User Data tree".into(),
@@ -5617,57 +6148,169 @@ impl IngestService {
             .map_err(map_staging_evidence_error)?;
         let document: serde_json::Value = serde_json::from_slice(&local_bytes)
             .map_err(|_| AppError::Conflict("Chromium Local State is not valid JSON".into()))?;
-        let encoded = document
+        use base64::Engine as _;
+        let v10_guid = if let Some(encoded) = document
             .pointer("/os_crypt/encrypted_key")
             .and_then(serde_json::Value::as_str)
-            .filter(|value| value.len() <= 256 * 1024)
-            .ok_or_else(|| {
-                AppError::Conflict("Chromium Local State has no bounded encrypted_key".into())
+            .filter(|value| !value.is_empty() && value.len() <= 256 * 1024)
+        {
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .map_err(|_| {
+                    AppError::Conflict("Chromium Local State encrypted_key is not base64".into())
+                })?;
+            let blob = decoded.strip_prefix(b"DPAPI").ok_or_else(|| {
+                AppError::Conflict(
+                    "Chromium Local State key is not a classic DPAPI envelope".into(),
+                )
             })?;
-        use base64::Engine as _;
-        let decoded = base64::engine::general_purpose::STANDARD
-            .decode(encoded)
-            .map_err(|_| {
-                AppError::Conflict("Chromium Local State encrypted_key is not base64".into())
+            let metadata = parse_classic_dpapi_blob_metadata(blob).map_err(|_| {
+                AppError::Conflict("Chromium Local State DPAPI envelope is invalid".into())
             })?;
-        let blob = decoded.strip_prefix(b"DPAPI").ok_or_else(|| {
-            AppError::Conflict("Chromium Local State key is not a classic DPAPI envelope".into())
-        })?;
-        let metadata = parse_classic_dpapi_blob_metadata(blob).map_err(|_| {
-            AppError::Conflict("Chromium Local State DPAPI envelope is invalid".into())
-        })?;
-
-        let protect = PathBuf::from(format!(
-            "Users/{user_name}/AppData/Roaming/Microsoft/Protect"
-        ));
-        let protect_dir = open_evidence_relative_dir(root, &protect)?.ok_or_else(|| {
-            AppError::Conflict("Chromium user Protect directory is unavailable".into())
-        })?;
-        let mut matches = Vec::new();
-        for sid_entry in staging_entries(root, Some(&protect_dir))? {
-            let sid_name = sid_entry.name().to_string_lossy().into_owned();
-            if !sid_name.starts_with("S-") {
-                continue;
-            }
-            let sid_dir = protect_dir
-                .open_dir(sid_entry.name())
-                .map_err(map_staging_evidence_error)?;
-            if let Some((name, file)) =
-                unique_evidence_file(root, Some(&sid_dir), &metadata.masterkey_guid, false)?
-            {
-                matches.push((sid_name, name, file));
-            }
-        }
-        if matches.len() != 1 {
+            Some(metadata.masterkey_guid)
+        } else {
+            None
+        };
+        let appb_guid = if let Some(encoded) = document
+            .pointer("/os_crypt/app_bound_encrypted_key")
+            .and_then(serde_json::Value::as_str)
+            .filter(|value| !value.is_empty() && value.len() <= 256 * 1024)
+        {
+            let decoded = base64::engine::general_purpose::STANDARD
+                .decode(encoded)
+                .map_err(|_| {
+                    AppError::Conflict(
+                        "Chromium Local State app_bound_encrypted_key is not base64".into(),
+                    )
+                })?;
+            let blob = decoded.strip_prefix(b"APPB").ok_or_else(|| {
+                AppError::Conflict(
+                    "Chromium Local State app_bound_encrypted_key is not an APPB envelope".into(),
+                )
+            })?;
+            let metadata = parse_classic_dpapi_blob_metadata(blob).map_err(|_| {
+                AppError::Conflict("Chromium Local State APPB DPAPI envelope is invalid".into())
+            })?;
+            Some(metadata.masterkey_guid)
+        } else {
+            None
+        };
+        if v10_guid.is_none() && appb_guid.is_none() {
             return Err(AppError::Conflict(
-                "Chromium Local State requires exactly one same-user referenced DPAPI master key"
+                "Chromium Local State has no bounded encrypted_key or app_bound_encrypted_key"
                     .into(),
             ));
         }
-        let (sid, master_name, masterkey) = matches.pop().unwrap();
-        let total = staged_bytes
-            .checked_add(local_state.len())
-            .and_then(|value| value.checked_add(masterkey.len()))
+
+        let mut protect = PathBuf::new();
+        for comp in &root_prefix {
+            protect.push(comp);
+        }
+        protect.push(format!("Users/{user_name}/AppData/Roaming/Microsoft/Protect"));
+
+        let mut selected: Vec<(String, PathBuf, EvidenceFile)> = vec![(
+            "Local State".into(),
+            user_data.join(local_state_name),
+            local_state,
+        )];
+        let mut seen_names: HashSet<String> = HashSet::from(["local state".into()]);
+
+        if let Some(guid) = v10_guid.as_deref() {
+            let protect_dir = open_evidence_relative_dir(root, &protect)?.ok_or_else(|| {
+                AppError::Conflict("Chromium user Protect directory is unavailable".into())
+            })?;
+            let mut matches = Vec::new();
+            for sid_entry in staging_entries(root, Some(&protect_dir))? {
+                let sid_name = sid_entry.name().to_string_lossy().into_owned();
+                if !sid_name.starts_with("S-") {
+                    continue;
+                }
+                let sid_dir = protect_dir
+                    .open_dir(sid_entry.name())
+                    .map_err(map_staging_evidence_error)?;
+                if let Some((name, file)) = unique_evidence_file(root, Some(&sid_dir), guid, false)?
+                {
+                    matches.push((sid_name, name, file));
+                }
+            }
+            if matches.len() != 1 {
+                return Err(AppError::Conflict(
+                    "Chromium Local State requires exactly one same-user referenced DPAPI master key"
+                        .into(),
+                ));
+            }
+            let (sid, master_name, masterkey) = matches.pop().unwrap();
+            let name_str = master_name.to_string_lossy().into_owned();
+            seen_names.insert(name_str.to_ascii_lowercase());
+            selected.push((name_str, protect.join(&sid).join(&master_name), masterkey));
+        }
+
+        let mut staged_system_mk = false;
+        if let Some(system_guid) = appb_guid.as_deref() {
+            let sys_mk = find_directory_system_protect_masterkey(
+                root,
+                &root_prefix,
+                system_guid,
+                v10_guid.is_none(),
+                "Chromium APPB",
+            )?;
+            if let Some((name, source_path, file)) = sys_mk {
+                if seen_names.insert(name.to_ascii_lowercase()) {
+                    selected.push((name, source_path, file));
+                    staged_system_mk = true;
+                }
+            }
+            if staged_system_mk
+                && let Ok(Some(protect_dir)) = open_evidence_relative_dir(root, &protect)
+            {
+                let mut extra_count = 0usize;
+                let mut seen_extra_guids = HashSet::new();
+                for sid_entry in staging_entries(root, Some(&protect_dir))? {
+                    let sid_name = sid_entry.name().to_string_lossy().into_owned();
+                    if !sid_name.starts_with("S-") {
+                        continue;
+                    }
+                    let Ok(sid_dir) = protect_dir.open_dir(sid_entry.name()) else {
+                        continue;
+                    };
+                    for entry in staging_entries(root, Some(&sid_dir))? {
+                        let name_os = entry.name().to_os_string();
+                        let name_str = name_os.to_string_lossy().into_owned();
+                        if !normalize_guid_component(&name_str) {
+                            continue;
+                        }
+                        let lower_name = name_str.to_ascii_lowercase();
+                        if seen_names.contains(&lower_name) {
+                            continue;
+                        }
+                        if !seen_extra_guids.insert(lower_name.clone()) {
+                            return Err(AppError::Conflict(
+                                "Chromium APPB user Protect directory has duplicate master key GUIDs"
+                                    .into(),
+                            ));
+                        }
+                        let file = open_staging_child(root, Some(&sid_dir), &name_os)
+                            .map_err(map_staging_evidence_error)?;
+                        if file.len() > 1024 * 1024 {
+                            continue;
+                        }
+                        seen_names.insert(lower_name);
+                        selected.push((name_str, protect.join(&sid_name).join(&name_os), file));
+                        extra_count += 1;
+                        if extra_count >= 32 {
+                            break;
+                        }
+                    }
+                    if extra_count >= 32 {
+                        break;
+                    }
+                }
+            }
+        }
+
+        let total = selected
+            .iter()
+            .try_fold(*staged_bytes, |sum, (_, _, file)| sum.checked_add(file.len()))
             .ok_or_else(|| {
                 AppError::BadRequest("Chromium DPAPI staging byte total overflowed".into())
             })?;
@@ -5677,34 +6320,29 @@ impl IngestService {
             )));
         }
         self.check_execution_bytes(total)?;
-        let local_target = input_directory.join("Local State");
-        copy_staging_evidence(root, &local_state, &local_target)?;
-        set_read_only(&local_target)?;
-        let master_target = input_directory.join(&master_name);
-        copy_staging_evidence(root, &masterkey, &master_target)?;
-        set_read_only(&master_target)?;
+        let mut companions = Vec::with_capacity(selected.len());
         let mut source_paths = serde_json::Map::new();
-        source_paths.insert(
-            "Local State".into(),
-            json!(
-                user_data
-                    .join(local_state_name)
-                    .to_string_lossy()
-                    .replace('\\', "/")
-            ),
-        );
-        source_paths.insert(
-            master_name.to_string_lossy().into_owned(),
-            json!(
-                protect
-                    .join(&sid)
-                    .join(&master_name)
-                    .to_string_lossy()
-                    .replace('\\', "/")
-            ),
-        );
+        for (name, source_path, file) in selected {
+            let target = input_directory.join(&name);
+            copy_staging_evidence(root, &file, &target)?;
+            set_read_only(&target)?;
+            source_paths.insert(name, json!(source_path.to_string_lossy().replace('\\', "/")));
+            companions.push(target);
+        }
         *staged_bytes = total;
-        Ok((vec![local_target, master_target], source_paths))
+        if staged_system_mk {
+            let (hives, hive_paths) = self.stage_directory_windows_system_hives_at(
+                root,
+                &root_prefix,
+                input_directory,
+                staged_bytes,
+                byte_limit,
+                "Chromium APPB",
+            )?;
+            companions.extend(hives);
+            source_paths.extend(hive_paths);
+        }
+        Ok((companions, source_paths))
     }
 
     fn stage_directory_linux_keyring_companion(
@@ -5934,9 +6572,32 @@ impl IngestService {
         staged_bytes: &mut u64,
         byte_limit: u64,
     ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        self.stage_directory_windows_system_hives_at(
+            root,
+            &[],
+            input_directory,
+            staged_bytes,
+            byte_limit,
+            "Wi-Fi",
+        )
+    }
+
+    fn stage_directory_windows_system_hives_at(
+        &self,
+        root: &EvidenceRoot,
+        root_prefix: &[String],
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+        label: &str,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
         let mut current = None;
         let mut actual = PathBuf::new();
-        for component in ["Windows", "System32", "config"] {
+        for component in root_prefix
+            .iter()
+            .map(String::as_str)
+            .chain(["Windows", "System32", "config"])
+        {
             let Some((name, directory)) =
                 unique_evidence_dir(root, current.as_ref(), component, false)?
             else {
@@ -5952,9 +6613,9 @@ impl IngestService {
             return Ok((Vec::new(), serde_json::Map::new()));
         }
         if system.is_none() || security.is_none() {
-            return Err(AppError::Conflict(
-                "Wi-Fi recovery requires the matching SYSTEM and SECURITY hives together".into(),
-            ));
+            return Err(AppError::Conflict(format!(
+                "{label} recovery requires the matching SYSTEM and SECURITY hives together"
+            )));
         }
         let mut result = Vec::new();
         let mut paths = serde_json::Map::new();
@@ -5983,17 +6644,17 @@ impl IngestService {
                 continue;
             };
             if file.len() > 128 * 1024 * 1024 {
-                return Err(AppError::PayloadTooLarge(
-                    "Wi-Fi hive exceeds 128 MiB".into(),
-                ));
+                return Err(AppError::PayloadTooLarge(format!(
+                    "{label} hive exceeds 128 MiB"
+                )));
             }
             let total = staged_bytes.checked_add(file.len()).ok_or_else(|| {
-                AppError::BadRequest("Wi-Fi hive staging bytes overflowed".into())
+                AppError::BadRequest(format!("{label} hive staging bytes overflowed"))
             })?;
             if total > byte_limit {
-                return Err(AppError::Unavailable(
-                    "Wi-Fi hive staging exceeds its byte limit".into(),
-                ));
+                return Err(AppError::Unavailable(format!(
+                    "{label} hive staging exceeds its byte limit"
+                )));
             }
             self.check_execution_bytes(total)?;
             let target = input_directory.join(name);
@@ -6009,6 +6670,650 @@ impl IngestService {
             *staged_bytes = total;
         }
         Ok((result, paths))
+    }
+
+    fn stage_directory_windows_wireguard_companions(
+        &self,
+        root: &EvidenceRoot,
+        primary: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        let parent = open_staging_parent(root, primary)?;
+        let basename = primary
+            .file_name()
+            .and_then(|value| value.to_str())
+            .ok_or_else(|| {
+                AppError::BadRequest("Windows WireGuard input has no UTF-8 basename".into())
+            })?;
+        let (_, conf_file) = unique_evidence_file(root, parent.as_ref(), basename, true)?
+            .expect("required Windows WireGuard primary");
+        if conf_file.len() > 1024 * 1024 {
+            return Err(AppError::PayloadTooLarge(
+                "Windows WireGuard configuration exceeds the 1 MiB recovery limit".into(),
+            ));
+        }
+        self.verify_execution_file_geometry(&conf_file)?;
+        let bytes = conf_file
+            .read_at(0, conf_file.len() as usize)
+            .map_err(map_staging_evidence_error)?;
+        self.verify_execution_file_geometry(&conf_file)?;
+        let guid = parse_classic_dpapi_blob_metadata(&bytes)
+            .map_err(|_| {
+                AppError::Conflict("Windows WireGuard DPAPI envelope is invalid".into())
+            })?
+            .masterkey_guid;
+
+        let (root_prefix, user_name) = wireguard_directory_context(primary)?;
+        let mut matches: Vec<(String, PathBuf, EvidenceFile, bool)> = Vec::new();
+        if let Some(prefix) = root_prefix.as_deref() {
+            if let Some((name, path, file)) = find_directory_system_protect_masterkey(
+                root,
+                prefix,
+                &guid,
+                false,
+                "Windows WireGuard",
+            )? {
+                matches.push((name, path, file, true));
+            }
+            if let Some(user) = user_name.as_deref() {
+                let mut protect = PathBuf::new();
+                for comp in prefix {
+                    protect.push(comp);
+                }
+                protect.push(format!("Users/{user}/AppData/Roaming/Microsoft/Protect"));
+                if let Ok(Some(protect_dir)) = open_evidence_relative_dir(root, &protect) {
+                    for sid_entry in staging_entries(root, Some(&protect_dir))? {
+                        let sid_name = sid_entry.name().to_string_lossy().into_owned();
+                        if !sid_name.starts_with("S-") {
+                            continue;
+                        }
+                        if let Ok(sid_dir) = protect_dir.open_dir(sid_entry.name())
+                            && let Some((name, file)) =
+                                unique_evidence_file(root, Some(&sid_dir), &guid, false)?
+                        {
+                            matches.push((
+                                name.to_string_lossy().into_owned(),
+                                protect.join(&sid_name).join(&name),
+                                file,
+                                false,
+                            ));
+                        }
+                    }
+                }
+            }
+        } else {
+            // Shallow triage directory: check Windows/System32/Microsoft/Protect/S-1-5-18[/User]
+            // and Microsoft/Protect/<SID>[/User] beneath root.
+            if let Some((name, path, file)) = find_directory_system_protect_masterkey(
+                root,
+                &[],
+                &guid,
+                false,
+                "Windows WireGuard",
+            )? {
+                matches.push((name, path, file, true));
+            }
+            if let Some((ms_name, ms_dir)) = unique_evidence_dir(root, None, "Microsoft", false)?
+                && let Some((prot_name, prot_dir)) =
+                    unique_evidence_dir(root, Some(&ms_dir), "Protect", false)?
+            {
+                for sid_entry in staging_entries(root, Some(&prot_dir))? {
+                    let sid_name = sid_entry.name().to_string_lossy().into_owned();
+                    if !sid_name.starts_with("S-") {
+                        continue;
+                    }
+                    let Ok(sid_dir) = prot_dir.open_dir(sid_entry.name()) else {
+                        continue;
+                    };
+                    let is_sys = sid_name.eq_ignore_ascii_case("S-1-5-18");
+                    if let Some((name, file)) =
+                        unique_evidence_file(root, Some(&sid_dir), &guid, false)?
+                    {
+                        matches.push((
+                            name.to_string_lossy().into_owned(),
+                            PathBuf::from(&ms_name)
+                                .join(&prot_name)
+                                .join(&sid_name)
+                                .join(&name),
+                            file,
+                            is_sys,
+                        ));
+                    }
+                    if is_sys
+                        && let Some((user_dir_name, user_dir)) =
+                            unique_evidence_dir(root, Some(&sid_dir), "User", false)?
+                        && let Some((name, file)) =
+                            unique_evidence_file(root, Some(&user_dir), &guid, false)?
+                    {
+                        matches.push((
+                            name.to_string_lossy().into_owned(),
+                            PathBuf::from(&ms_name)
+                                .join(&prot_name)
+                                .join(&sid_name)
+                                .join(&user_dir_name)
+                                .join(&name),
+                            file,
+                            true,
+                        ));
+                    }
+                }
+            }
+        }
+
+        if matches.len() != 1 {
+            return Err(AppError::Conflict(
+                "Windows WireGuard requires exactly one referenced DPAPI master key".into(),
+            ));
+        }
+        let (master_name, master_source_path, masterkey, is_system_sid) = matches.pop().unwrap();
+        if masterkey.len() > 1024 * 1024 {
+            return Err(AppError::PayloadTooLarge(
+                "Windows WireGuard DPAPI master key exceeds the 1 MiB recovery limit".into(),
+            ));
+        }
+        let total = staged_bytes.checked_add(masterkey.len()).ok_or_else(|| {
+            AppError::BadRequest("Windows WireGuard staging byte total overflowed".into())
+        })?;
+        if total > byte_limit {
+            return Err(AppError::Unavailable(format!(
+                "Windows WireGuard DPAPI group exceeds the {byte_limit}-byte staging limit"
+            )));
+        }
+        self.check_execution_bytes(total)?;
+        let target = input_directory.join(&master_name);
+        self.verify_execution_file_geometry(&masterkey)?;
+        copy_staging_evidence(root, &masterkey, &target)?;
+        self.verify_execution_file_geometry(&masterkey)?;
+        set_read_only(&target)?;
+        *staged_bytes = total;
+        let mut companions = vec![target];
+        let mut source_paths = serde_json::Map::new();
+        source_paths.insert(
+            master_name,
+            json!(master_source_path.to_string_lossy().replace('\\', "/")),
+        );
+        if is_system_sid
+            && let Some(prefix) = root_prefix.as_deref()
+        {
+            let (hives, hive_paths) = self.stage_directory_windows_system_hives_at(
+                root,
+                prefix,
+                input_directory,
+                staged_bytes,
+                byte_limit,
+                "Windows WireGuard",
+            )?;
+            companions.extend(hives);
+            source_paths.extend(hive_paths);
+        }
+        Ok((companions, source_paths))
+    }
+
+    fn stage_directory_dropbox_dbx_companions(
+        &self,
+        root: &EvidenceRoot,
+        primary: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+        run_config: &TechniqueRunConfig,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        let primary_parent = open_staging_parent(root, primary)?;
+        let primary_dir = primary.parent().unwrap_or_else(|| Path::new(""));
+        let basename = primary
+            .file_name()
+            .and_then(|name| name.to_str())
+            .ok_or_else(|| AppError::Conflict("Dropbox database name is unavailable".into()))?;
+
+        let mut selected: Vec<(String, PathBuf, EvidenceFile)> = Vec::new();
+        let wal =
+            unique_evidence_file(root, primary_parent.as_ref(), &format!("{basename}-wal"), false)?;
+        let shm =
+            unique_evidence_file(root, primary_parent.as_ref(), &format!("{basename}-shm"), false)?;
+        if shm.is_some() && wal.is_none() {
+            return Err(AppError::Conflict(
+                "Dropbox database SHM without its matching WAL".into(),
+            ));
+        }
+        for (name, file) in [wal, shm].into_iter().flatten() {
+            let name_str = name.to_string_lossy().into_owned();
+            selected.push((name_str.clone(), primary_dir.join(&name), file));
+        }
+
+        let dpapi_mode = run_config.dropbox_decrypt
+            && !run_config.analysis_secrets.contains_key("dropboxDbxKeyHex");
+        if dpapi_mode {
+            let ks_blob_hex = run_config
+                .analysis_secrets
+                .get("dropboxKsBlobHex")
+                .map(|secret| secret.expose());
+            let user_context = dropbox_source_user_context(primary);
+            let mut target_guid: Option<String> = None;
+
+            if let Some(hex_str) = ks_blob_hex {
+                let decoded = decode_hex_bytes(hex_str).ok_or_else(|| {
+                    AppError::BadRequest("dropboxKsBlobHex must be valid hexadecimal".into())
+                })?;
+                target_guid = Some(dropbox_ks_envelope_guid(&decoded)?);
+            } else {
+                // Stage optional same-user NTUSER.DAT (+ .LOG1/.LOG2), else check same-directory raw ks companion.
+                let ntuser_dir_path = user_context.as_ref().map(|(prefix, user)| {
+                    let mut p = PathBuf::new();
+                    for c in prefix {
+                        p.push(c);
+                    }
+                    p.push("Users");
+                    p.push(user);
+                    p
+                });
+                let mut found_ntuser = false;
+                if let Some(ref nt_dir_path) = ntuser_dir_path {
+                    if let Ok(Some(nt_dir)) = open_evidence_relative_dir(root, nt_dir_path)
+                        && let Some((nt_name, nt_file)) =
+                            unique_evidence_file(root, Some(&nt_dir), "NTUSER.DAT", false)?
+                    {
+                        if nt_file.len() > 256 * 1024 * 1024 {
+                            return Err(AppError::PayloadTooLarge(
+                                "Dropbox NTUSER.DAT exceeds the 256 MiB limit".into(),
+                            ));
+                        }
+                        selected.push((
+                            nt_name.to_string_lossy().into_owned(),
+                            nt_dir_path.join(&nt_name),
+                            nt_file,
+                        ));
+                        for log_wanted in ["NTUSER.DAT.LOG1", "NTUSER.DAT.LOG2"] {
+                            if let Some((log_name, log_file)) =
+                                unique_evidence_file(root, Some(&nt_dir), log_wanted, false)?
+                            {
+                                if log_file.len() > 64 * 1024 * 1024 {
+                                    return Err(AppError::PayloadTooLarge(
+                                        "Dropbox NTUSER.DAT log exceeds the 64 MiB limit".into(),
+                                    ));
+                                }
+                                selected.push((
+                                    log_name.to_string_lossy().into_owned(),
+                                    nt_dir_path.join(&log_name),
+                                    log_file,
+                                ));
+                            }
+                        }
+                        found_ntuser = true;
+                    }
+                } else {
+                    // Shallow triage: check primary parent, then root for NTUSER.DAT.
+                    for (dir_opt, dir_path) in [
+                        (primary_parent.as_ref(), primary_dir.to_path_buf()),
+                        (None, PathBuf::new()),
+                    ] {
+                        if found_ntuser {
+                            break;
+                        }
+                        if dir_opt.is_none() && dir_path == primary_dir {
+                            continue;
+                        }
+                        if let Some((nt_name, nt_file)) =
+                            unique_evidence_file(root, dir_opt, "NTUSER.DAT", false)?
+                        {
+                            if nt_file.len() > 256 * 1024 * 1024 {
+                                return Err(AppError::PayloadTooLarge(
+                                    "Dropbox NTUSER.DAT exceeds the 256 MiB limit".into(),
+                                ));
+                            }
+                            selected.push((
+                                nt_name.to_string_lossy().into_owned(),
+                                dir_path.join(&nt_name),
+                                nt_file,
+                            ));
+                            for log_wanted in ["NTUSER.DAT.LOG1", "NTUSER.DAT.LOG2"] {
+                                if let Some((log_name, log_file)) =
+                                    unique_evidence_file(root, dir_opt, log_wanted, false)?
+                                {
+                                    if log_file.len() > 64 * 1024 * 1024 {
+                                        return Err(AppError::PayloadTooLarge(
+                                            "Dropbox NTUSER.DAT log exceeds the 64 MiB limit"
+                                                .into(),
+                                        ));
+                                    }
+                                    selected.push((
+                                        log_name.to_string_lossy().into_owned(),
+                                        dir_path.join(&log_name),
+                                        log_file,
+                                    ));
+                                }
+                            }
+                            found_ntuser = true;
+                        }
+                    }
+                }
+
+                if !found_ntuser {
+                    let mut ks_matches = Vec::new();
+                    for entry in staging_entries(root, primary_parent.as_ref())? {
+                        let name_str = entry.name().to_string_lossy().into_owned();
+                        if is_dropbox_ks_basename(&name_str) {
+                            ks_matches.push((entry.name().to_os_string(), name_str));
+                        }
+                    }
+                    if ks_matches.len() > 1 {
+                        return Err(AppError::Conflict(
+                            "Dropbox directory has ambiguous ks keystore companions".into(),
+                        ));
+                    }
+                    if let Some((ks_os, ks_name)) = ks_matches.pop() {
+                        let ks_file =
+                            open_staging_child(root, primary_parent.as_ref(), &ks_os)
+                                .map_err(map_staging_evidence_error)?;
+                        if ks_file.len() > 64 * 1024 {
+                            return Err(AppError::PayloadTooLarge(
+                                "Dropbox ks companion exceeds the 64 KiB limit".into(),
+                            ));
+                        }
+                        let ks_bytes = ks_file
+                            .read_at(0, ks_file.len() as usize)
+                            .map_err(map_staging_evidence_error)?;
+                        target_guid = Some(dropbox_ks_envelope_guid(&ks_bytes)?);
+                        selected.push((ks_name, primary_dir.join(&ks_os), ks_file));
+                    }
+                }
+            }
+
+            // Stage matching same-user DPAPI master key(s).
+            let protect_path = if let Some((prefix, user)) = user_context {
+                let mut p = PathBuf::new();
+                for c in prefix {
+                    p.push(c);
+                }
+                p.push(format!("Users/{user}/AppData/Roaming/Microsoft/Protect"));
+                p
+            } else {
+                PathBuf::from("Microsoft/Protect")
+            };
+            if let Ok(Some(protect_dir)) = open_evidence_relative_dir(root, &protect_path) {
+                let mut staged_masters = 0usize;
+                let mut seen_guids = HashSet::new();
+                for sid_entry in staging_entries(root, Some(&protect_dir))? {
+                    let sid_name = sid_entry.name().to_string_lossy().into_owned();
+                    if !sid_name.starts_with("S-") {
+                        continue;
+                    }
+                    let Ok(sid_dir) = protect_dir.open_dir(sid_entry.name()) else {
+                        continue;
+                    };
+                    if let Some(ref guid) = target_guid {
+                        if let Some((mk_name, mk_file)) =
+                            unique_evidence_file(root, Some(&sid_dir), guid, false)?
+                        {
+                            if mk_file.len() > 1024 * 1024 {
+                                return Err(AppError::PayloadTooLarge(
+                                    "Dropbox DPAPI master key exceeds the 1 MiB limit".into(),
+                                ));
+                            }
+                            let lower = mk_name.to_string_lossy().to_ascii_lowercase();
+                            if !seen_guids.insert(lower) {
+                                return Err(AppError::Conflict(
+                                    "Dropbox user Protect directory has ambiguous matching DPAPI master keys"
+                                        .into(),
+                                ));
+                            }
+                            selected.push((
+                                mk_name.to_string_lossy().into_owned(),
+                                protect_path.join(&sid_name).join(&mk_name),
+                                mk_file,
+                            ));
+                        }
+                    } else {
+                        for entry in staging_entries(root, Some(&sid_dir))? {
+                            let name_os = entry.name().to_os_string();
+                            let name_str = name_os.to_string_lossy().into_owned();
+                            if !normalize_guid_component(&name_str) {
+                                continue;
+                            }
+                            let mk_file = open_staging_child(root, Some(&sid_dir), &name_os)
+                                .map_err(map_staging_evidence_error)?;
+                            if mk_file.len() > 1024 * 1024 {
+                                continue;
+                            }
+                            let lower = name_str.to_ascii_lowercase();
+                            if !seen_guids.insert(lower) {
+                                continue;
+                            }
+                            selected.push((
+                                name_str,
+                                protect_path.join(&sid_name).join(&name_os),
+                                mk_file,
+                            ));
+                            staged_masters += 1;
+                            if staged_masters >= 64 {
+                                break;
+                            }
+                        }
+                        if staged_masters >= 64 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        let total = selected
+            .iter()
+            .try_fold(*staged_bytes, |sum, (_, _, file)| sum.checked_add(file.len()))
+            .ok_or_else(|| {
+                AppError::BadRequest("Dropbox staging byte total overflowed".into())
+            })?;
+        if total > byte_limit {
+            return Err(AppError::Unavailable(
+                "Dropbox database group exceeds the staging byte limit".into(),
+            ));
+        }
+        self.check_execution_bytes(total)?;
+        let mut companions = Vec::new();
+        let mut paths = serde_json::Map::new();
+        let mut names = HashSet::new();
+        for (name, source_path, file) in selected {
+            if !names.insert(name.to_ascii_lowercase()) {
+                return Err(AppError::Conflict(
+                    "Dropbox companion basenames are ambiguous".into(),
+                ));
+            }
+            let target = input_directory.join(&name);
+            self.verify_execution_file_geometry(&file)?;
+            copy_staging_evidence(root, &file, &target)?;
+            self.verify_execution_file_geometry(&file)?;
+            set_read_only(&target)?;
+            paths.insert(name, json!(evidence_path(&source_path)));
+            companions.push(target);
+        }
+        *staged_bytes = total;
+        Ok((companions, paths))
+    }
+
+    fn stage_directory_telegram_tdata_companions(
+        &self,
+        root: &EvidenceRoot,
+        primary: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        const MAX_TDATA_COMPANIONS: usize = 256;
+        const MAX_TDATA_FILE_BYTES: u64 = 16 * 1024 * 1024;
+        const MAX_TDATA_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+
+        let primary_parent = open_staging_parent(root, primary)?;
+        let primary_dir = primary.parent().unwrap_or_else(|| Path::new(""));
+        let mut selected: Vec<(String, PathBuf, PathBuf, EvidenceFile)> = Vec::new();
+        let mut seen = HashSet::new();
+
+        let mut entries = staging_entries(root, primary_parent.as_ref())?;
+        entries.sort_by(|a, b| a.name().cmp(b.name()));
+        for entry in entries {
+            if selected.len() >= MAX_TDATA_COMPANIONS {
+                break;
+            }
+            let name_os = entry.name().to_os_string();
+            let Some(name_str) = name_os.to_str() else {
+                continue;
+            };
+            if is_telegram_tdata_direct_companion(name_str) {
+                let Ok(file) = open_staging_child(root, primary_parent.as_ref(), &name_os) else {
+                    continue;
+                };
+                if file.len() > MAX_TDATA_FILE_BYTES {
+                    continue;
+                }
+                if seen.insert(name_str.to_ascii_lowercase()) {
+                    selected.push((
+                        name_str.to_owned(),
+                        PathBuf::from(name_str),
+                        primary_dir.join(name_str),
+                        file,
+                    ));
+                }
+            } else if is_hex16_str(name_str) {
+                let Ok(sub_dir) = open_staging_dir(root, primary_parent.as_ref(), &name_os) else {
+                    continue;
+                };
+                let mut sub_entries = staging_entries(root, Some(&sub_dir))?;
+                sub_entries.sort_by(|a, b| a.name().cmp(b.name()));
+                for sub_entry in sub_entries {
+                    if selected.len() >= MAX_TDATA_COMPANIONS {
+                        break;
+                    }
+                    let map_os = sub_entry.name().to_os_string();
+                    let Some(map_str) = map_os.to_str() else {
+                        continue;
+                    };
+                    if !is_telegram_tdata_map_name(map_str) {
+                        continue;
+                    }
+                    let Ok(file) = open_staging_child(root, Some(&sub_dir), &map_os) else {
+                        continue;
+                    };
+                    if file.len() > MAX_TDATA_FILE_BYTES {
+                        continue;
+                    }
+                    let staged_rel = format!("{name_str}/{map_str}");
+                    if seen.insert(staged_rel.to_ascii_lowercase()) {
+                        selected.push((
+                            staged_rel,
+                            PathBuf::from(name_str).join(map_str),
+                            primary_dir.join(name_str).join(map_str),
+                            file,
+                        ));
+                    }
+                }
+            }
+        }
+
+        let total = selected
+            .iter()
+            .try_fold(*staged_bytes, |sum, (_, _, _, file)| sum.checked_add(file.len()))
+            .ok_or_else(|| {
+                AppError::BadRequest("Telegram tdata staging byte total overflowed".into())
+            })?;
+        let cap = byte_limit.min(MAX_TDATA_TOTAL_BYTES);
+        if total > cap {
+            return Err(AppError::Unavailable(
+                "Telegram tdata companion group exceeds the staging byte limit".into(),
+            ));
+        }
+        self.check_execution_bytes(total)?;
+
+        let mut companions = Vec::with_capacity(selected.len());
+        let mut paths = serde_json::Map::new();
+        for (staged_rel, rel_path, source_path, file) in selected {
+            let target = input_directory.join(&rel_path);
+            if let Some(parent) = target.parent()
+                && parent != input_directory
+            {
+                create_private_directory(parent)?;
+            }
+            self.verify_execution_file_geometry(&file)?;
+            copy_staging_evidence(root, &file, &target)?;
+            self.verify_execution_file_geometry(&file)?;
+            set_read_only(&target)?;
+            paths.insert(staged_rel, json!(evidence_path(&source_path)));
+            companions.push(target);
+        }
+        *staged_bytes = total;
+        Ok((companions, paths))
+    }
+
+    fn stage_directory_whatsapp_crypt_companions(
+        &self,
+        root: &EvidenceRoot,
+        primary: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+        run_config: &TechniqueRunConfig,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        const MAX_WHATSAPP_KEYFILE_BYTES: u64 = 1024;
+
+        if !run_config.whatsapp_decrypt
+            || run_config.analysis_secrets.contains_key("whatsappE2eeKeyHex")
+            || run_config.analysis_secrets.contains_key("whatsappKeyHex")
+        {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        }
+        let Some(wanted) = whatsapp_expected_keyfile(primary) else {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        };
+
+        let primary_parent = open_staging_parent(root, primary)?;
+        let primary_dir = primary.parent().unwrap_or_else(|| Path::new(""));
+        let mut found: Option<(String, PathBuf, EvidenceFile)> = None;
+
+        if let Some((name_os, file)) =
+            unique_evidence_file(root, primary_parent.as_ref(), wanted, false)?
+            && file.len() <= MAX_WHATSAPP_KEYFILE_BYTES
+        {
+            let name_str = name_os.to_string_lossy().into_owned();
+            found = Some((name_str.clone(), primary_dir.join(&name_os), file));
+        }
+
+        if found.is_none() {
+            let android_dir_path = whatsapp_android_data_dir(primary);
+            if android_dir_path != primary_dir
+                && let Ok(Some(android_dir)) = open_evidence_relative_dir(root, &android_dir_path)
+                && let Some((name_os, file)) =
+                    unique_evidence_file(root, Some(&android_dir), wanted, false)?
+                && file.len() <= MAX_WHATSAPP_KEYFILE_BYTES
+            {
+                let name_str = name_os.to_string_lossy().into_owned();
+                found = Some((name_str.clone(), android_dir_path.join(&name_os), file));
+            }
+        }
+
+        let Some((name, source_path, file)) = found else {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        };
+
+        let total = staged_bytes
+            .checked_add(file.len())
+            .ok_or_else(|| {
+                AppError::BadRequest("WhatsApp keyfile staging byte total overflowed".into())
+            })?;
+        if total > byte_limit {
+            return Err(AppError::Unavailable(
+                "WhatsApp backup group exceeds the staging byte limit".into(),
+            ));
+        }
+        self.check_execution_bytes(total)?;
+
+        let target = input_directory.join(&name);
+        self.verify_execution_file_geometry(&file)?;
+        copy_staging_evidence(root, &file, &target)?;
+        self.verify_execution_file_geometry(&file)?;
+        set_read_only(&target)?;
+        let mut paths = serde_json::Map::new();
+        paths.insert(name, json!(evidence_path(&source_path)));
+        *staged_bytes = total;
+        Ok((vec![target], paths))
     }
 
     fn stage_directory_windows_credential_companion(
@@ -6185,6 +7490,695 @@ impl IngestService {
         self.check_execution_bytes(final_total)?;
         *staged_bytes = final_total;
         Ok((staged, source_paths))
+    }
+
+    fn stage_directory_windows_powershell_companion(
+        &self,
+        root: &EvidenceRoot,
+        primary: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        let user_name = windows_profile_user(primary)?;
+        let protect_root = PathBuf::from(format!("Users/{user_name}/AppData/Roaming/Microsoft/Protect"));
+        let parent = open_staging_parent(root, primary)?;
+        let basename = primary
+            .file_name()
+            .and_then(|value| value.to_str())
+            .ok_or_else(|| {
+                AppError::BadRequest("PowerShell CLIXML input has no UTF-8 basename".into())
+            })?;
+        let (_, clixml_file) = unique_evidence_file(root, parent.as_ref(), basename, true)?
+            .expect("required PowerShell CLIXML primary");
+        if clixml_file.len() > 2 * 1024 * 1024 {
+            return Err(AppError::PayloadTooLarge(
+                "PowerShell CLIXML file exceeds the 2 MiB recovery limit".into(),
+            ));
+        }
+        let clixml_bytes = clixml_file
+            .read_at(0, clixml_file.len() as usize)
+            .map_err(map_staging_evidence_error)?;
+        let guid = crate::image_content::powershell_clixml_masterkey_guid(&clixml_bytes)?;
+        let protect_dir = open_evidence_relative_dir(root, &protect_root)?.ok_or_else(|| {
+            AppError::Conflict("PowerShell CLIXML user Protect directory is unavailable".into())
+        })?;
+        let mut matches = Vec::new();
+        for sid_entry in staging_entries(root, Some(&protect_dir))? {
+            let sid = sid_entry.name().to_string_lossy().into_owned();
+            if !sid.starts_with("S-") {
+                continue;
+            }
+            let sid_dir = protect_dir
+                .open_dir(sid_entry.name())
+                .map_err(map_staging_evidence_error)?;
+            if let Some((name, file)) =
+                unique_evidence_file(root, Some(&sid_dir), &guid, false)?
+            {
+                matches.push((sid, name, file));
+            }
+        }
+        if matches.len() != 1 {
+            return Err(AppError::Conflict(
+                "PowerShell CLIXML input requires exactly one same-user referenced DPAPI master key"
+                    .into(),
+            ));
+        }
+        let (sid, name, masterkey) = matches.pop().unwrap();
+        if masterkey.len() > 1024 * 1024 {
+            return Err(AppError::PayloadTooLarge(
+                "PowerShell CLIXML DPAPI master key exceeds the 1 MiB limit".into(),
+            ));
+        }
+        let total = staged_bytes.checked_add(masterkey.len()).ok_or_else(|| {
+            AppError::BadRequest("PowerShell CLIXML staging byte total overflowed".into())
+        })?;
+        if total > byte_limit {
+            return Err(AppError::Unavailable(format!(
+                "PowerShell CLIXML DPAPI group exceeds the {byte_limit}-byte staging limit"
+            )));
+        }
+        self.check_execution_bytes(total)?;
+        let target = input_directory.join(&name);
+        self.verify_execution_file_geometry(&masterkey)?;
+        copy_staging_evidence(root, &masterkey, &target)?;
+        self.verify_execution_file_geometry(&masterkey)?;
+        set_read_only(&target)?;
+        let source = protect_root
+            .join(&sid)
+            .join(&name)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let mut source_paths = serde_json::Map::new();
+        source_paths.insert(name.to_string_lossy().into_owned(), json!(source));
+        *staged_bytes = total;
+        Ok((vec![target], source_paths))
+    }
+
+    fn stage_directory_onepassword_companions(
+        &self,
+        root: &EvidenceRoot,
+        primary: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        const MAX_OPVAULT_COMPANIONS: usize = 64;
+        const MAX_OPVAULT_FILE_BYTES: u64 = 16 * 1024 * 1024;
+        const MAX_OPVAULT_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+
+        let is_profile_js = primary
+            .file_name()
+            .and_then(|value| value.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("profile.js"));
+        if !is_profile_js {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        }
+
+        let parent = open_staging_parent(root, primary)?;
+        let primary_dir = primary.parent().unwrap_or_else(|| Path::new(""));
+        let mut entries = staging_entries(root, parent.as_ref())?;
+        entries.sort_by(|a, b| a.name().cmp(b.name()));
+        let mut selected: Vec<(String, PathBuf, EvidenceFile)> = Vec::new();
+        let mut seen = HashSet::new();
+        for entry in entries {
+            let name_os = entry.name().to_os_string();
+            let Some(name_str) = name_os.to_str() else {
+                continue;
+            };
+            let lower = name_str.to_ascii_lowercase();
+            if lower != "folders.js" && !is_onepassword_band_name(&lower) {
+                continue;
+            }
+            if !seen.insert(lower) {
+                return Err(AppError::Conflict(
+                    "1Password OPVault directory contains case-colliding companion names".into(),
+                ));
+            }
+            if selected.len() >= MAX_OPVAULT_COMPANIONS {
+                return Err(AppError::PayloadTooLarge(
+                    "1Password OPVault exceeds the 64-companion limit".into(),
+                ));
+            }
+            let file = open_staging_child(root, parent.as_ref(), &name_os)
+                .map_err(map_staging_evidence_error)?;
+            if file.len() > MAX_OPVAULT_FILE_BYTES {
+                return Err(AppError::PayloadTooLarge(
+                    "1Password OPVault companion exceeds the 16 MiB limit".into(),
+                ));
+            }
+            selected.push((name_str.to_owned(), primary_dir.join(name_str), file));
+        }
+
+        let total = selected
+            .iter()
+            .try_fold(*staged_bytes, |sum, (_, _, file)| sum.checked_add(file.len()))
+            .ok_or_else(|| {
+                AppError::BadRequest("1Password OPVault staging byte total overflowed".into())
+            })?;
+        let cap = byte_limit.min(MAX_OPVAULT_TOTAL_BYTES);
+        if total > cap {
+            return Err(AppError::Unavailable(
+                "1Password OPVault companion group exceeds the staging byte limit".into(),
+            ));
+        }
+        self.check_execution_bytes(total)?;
+
+        let mut companions = Vec::with_capacity(selected.len());
+        let mut paths = serde_json::Map::new();
+        for (name, source_path, file) in selected {
+            let target = input_directory.join(&name);
+            self.verify_execution_file_geometry(&file)?;
+            copy_staging_evidence(root, &file, &target)?;
+            self.verify_execution_file_geometry(&file)?;
+            set_read_only(&target)?;
+            paths.insert(name, json!(evidence_path(&source_path)));
+            companions.push(target);
+        }
+        *staged_bytes = total;
+        Ok((companions, paths))
+    }
+
+    fn stage_directory_wallet_vault_companions(
+        &self,
+        root: &EvidenceRoot,
+        primary: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        self.stage_directory_leveldb_companions(
+            root,
+            primary,
+            input_directory,
+            staged_bytes,
+            byte_limit,
+            "Wallet LevelDB",
+            128 * 1024 * 1024,
+        )
+    }
+
+    fn stage_directory_teams_v2_companions(
+        &self,
+        root: &EvidenceRoot,
+        primary: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        self.stage_directory_leveldb_companions(
+            root,
+            primary,
+            input_directory,
+            staged_bytes,
+            byte_limit,
+            "Teams v2 LevelDB",
+            256 * 1024 * 1024,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn stage_directory_leveldb_companions(
+        &self,
+        root: &EvidenceRoot,
+        primary: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+        label: &str,
+        max_total_bytes: u64,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        const MAX_LEVELDB_COMPANIONS: usize = 4_096;
+        const MAX_LEVELDB_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+        let is_current = primary
+            .file_name()
+            .and_then(|value| value.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("CURRENT"));
+        if !is_current {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        }
+
+        let parent = open_staging_parent(root, primary)?;
+        let primary_dir = primary.parent().unwrap_or_else(|| Path::new(""));
+        let mut entries = staging_entries(root, parent.as_ref())?;
+        entries.sort_by(|a, b| a.name().cmp(b.name()));
+        let mut selected: Vec<(String, PathBuf, EvidenceFile)> = Vec::new();
+        let mut seen = HashSet::new();
+        for entry in entries {
+            let name_os = entry.name().to_os_string();
+            let Some(name_str) = name_os.to_str() else {
+                continue;
+            };
+            let lower = name_str.to_ascii_lowercase();
+            if lower == "current" || !is_wallet_leveldb_companion(&lower) {
+                continue;
+            }
+            if !seen.insert(lower) {
+                return Err(AppError::Conflict(format!(
+                    "{label} directory contains case-colliding member names"
+                )));
+            }
+            if selected.len() >= MAX_LEVELDB_COMPANIONS {
+                return Err(AppError::PayloadTooLarge(format!(
+                    "{label} group exceeds its bounded member count"
+                )));
+            }
+            let file = open_staging_child(root, parent.as_ref(), &name_os)
+                .map_err(map_staging_evidence_error)?;
+            if file.len() > MAX_LEVELDB_FILE_BYTES {
+                return Err(AppError::PayloadTooLarge(format!(
+                    "{label} companion exceeds the 64 MiB limit"
+                )));
+            }
+            selected.push((name_str.to_owned(), primary_dir.join(name_str), file));
+        }
+
+        let total = selected
+            .iter()
+            .try_fold(*staged_bytes, |sum, (_, _, file)| sum.checked_add(file.len()))
+            .ok_or_else(|| {
+                AppError::BadRequest(format!("{label} staging byte total overflowed"))
+            })?;
+        let cap = byte_limit.min(max_total_bytes);
+        if total > cap {
+            return Err(AppError::Unavailable(format!(
+                "{label} companion group exceeds the staging byte limit"
+            )));
+        }
+        self.check_execution_bytes(total)?;
+
+        let mut companions = Vec::with_capacity(selected.len());
+        let mut paths = serde_json::Map::new();
+        for (name, source_path, file) in selected {
+            let target = input_directory.join(&name);
+            self.verify_execution_file_geometry(&file)?;
+            copy_staging_evidence(root, &file, &target)?;
+            self.verify_execution_file_geometry(&file)?;
+            set_read_only(&target)?;
+            paths.insert(name, json!(evidence_path(&source_path)));
+            companions.push(target);
+        }
+        *staged_bytes = total;
+        Ok((companions, paths))
+    }
+
+    fn stage_directory_wmi_repository_companions(
+        &self,
+        root: &EvidenceRoot,
+        primary: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        const MAX_MAP_BYTES: u64 = 16 * 1024 * 1024;
+        const MAX_INDEX_BYTES: u64 = 128 * 1024 * 1024;
+
+        let is_objects = primary
+            .file_name()
+            .and_then(|value| value.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("OBJECTS.DATA"));
+        if !is_objects {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        }
+
+        let parent = open_staging_parent(root, primary)?;
+        let primary_dir = primary.parent().unwrap_or_else(|| Path::new(""));
+        let mut selected = Vec::new();
+        let mut total = *staged_bytes;
+        for (wanted, max_bytes) in [
+            ("MAPPING1.MAP", MAX_MAP_BYTES),
+            ("MAPPING2.MAP", MAX_MAP_BYTES),
+            ("MAPPING3.MAP", MAX_MAP_BYTES),
+            ("INDEX.BTR", MAX_INDEX_BYTES),
+        ] {
+            let Some((name, file)) = unique_evidence_file(root, parent.as_ref(), wanted, false)?
+            else {
+                continue;
+            };
+            if file.len() > max_bytes {
+                return Err(AppError::PayloadTooLarge(format!(
+                    "Windows WMI repository companion '{wanted}' exceeds the {max_bytes}-byte limit"
+                )));
+            }
+            total = total.checked_add(file.len()).ok_or_else(|| {
+                AppError::BadRequest("Windows WMI repository companion byte total overflowed".into())
+            })?;
+            if total > byte_limit {
+                return Err(AppError::Unavailable(format!(
+                    "Windows WMI repository companion group exceeds the {byte_limit}-byte staging limit"
+                )));
+            }
+            selected.push((name, file));
+        }
+        if selected.is_empty() {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        }
+        self.check_execution_bytes(total)?;
+
+        let mut companions = Vec::with_capacity(selected.len());
+        let mut source_paths = serde_json::Map::new();
+        for (name, file) in selected {
+            let name_str = name.to_string_lossy().into_owned();
+            let target = input_directory.join(&name);
+            self.verify_execution_file_geometry(&file)?;
+            copy_staging_evidence(root, &file, &target)?;
+            self.verify_execution_file_geometry(&file)?;
+            set_read_only(&target)?;
+            source_paths.insert(name_str, json!(evidence_path(&primary_dir.join(&name))));
+            companions.push(target);
+        }
+        *staged_bytes = total;
+        Ok((companions, source_paths))
+    }
+
+    fn stage_directory_zoom_decrypted_companions(
+        &self,
+        root: &EvidenceRoot,
+        primary: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<Vec<PathBuf>> {
+        const MAX_ZOOM_WAL_BYTES: u64 = 512 * 1024 * 1024;
+        let Some(basename) = primary.file_name().and_then(|value| value.to_str()) else {
+            return Ok(Vec::new());
+        };
+        let wanted_wal = format!("{basename}-wal");
+        let parent = open_staging_parent(root, primary)?;
+        let Some((name, file)) = unique_evidence_file(root, parent.as_ref(), &wanted_wal, false)?
+        else {
+            return Ok(Vec::new());
+        };
+        if file.len() > MAX_ZOOM_WAL_BYTES {
+            return Err(AppError::PayloadTooLarge(
+                "Zoom SQLite -wal companion exceeds the 512 MiB limit".into(),
+            ));
+        }
+        let total = staged_bytes.checked_add(file.len()).ok_or_else(|| {
+            AppError::BadRequest("Zoom SQLite -wal companion byte total overflowed".into())
+        })?;
+        if total > byte_limit {
+            return Err(AppError::Unavailable(format!(
+                "Zoom SQLite -wal companion exceeds the {byte_limit}-byte staging limit"
+            )));
+        }
+        self.check_execution_bytes(total)?;
+        let target = input_directory.join(&name);
+        self.verify_execution_file_geometry(&file)?;
+        copy_staging_evidence(root, &file, &target)?;
+        self.verify_execution_file_geometry(&file)?;
+        set_read_only(&target)?;
+        *staged_bytes = total;
+        Ok(vec![target])
+    }
+
+    fn stage_directory_onedrive_odl_companions(
+        &self,
+        root: &EvidenceRoot,
+        primary: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        const MAX_KEYSTORE_BYTES: u64 = 1024 * 1024;
+        let parent = open_staging_parent(root, primary)?;
+        let Some((name, file)) =
+            unique_evidence_file(root, parent.as_ref(), "general.keystore", false)?
+        else {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        };
+        if file.len() > MAX_KEYSTORE_BYTES {
+            return Err(AppError::PayloadTooLarge(
+                "OneDrive ODL general.keystore companion exceeds the 1 MiB limit".into(),
+            ));
+        }
+        let total = staged_bytes.checked_add(file.len()).ok_or_else(|| {
+            AppError::BadRequest("OneDrive ODL companion byte total overflowed".into())
+        })?;
+        if total > byte_limit {
+            return Err(AppError::Unavailable(format!(
+                "OneDrive ODL companion exceeds the {byte_limit}-byte staging limit"
+            )));
+        }
+        self.check_execution_bytes(total)?;
+        let name_str = name.to_string_lossy().into_owned();
+        let target = input_directory.join(&name);
+        self.verify_execution_file_geometry(&file)?;
+        copy_staging_evidence(root, &file, &target)?;
+        self.verify_execution_file_geometry(&file)?;
+        set_read_only(&target)?;
+        let source = primary
+            .parent()
+            .unwrap_or(Path::new(""))
+            .join(&name)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let mut source_paths = serde_json::Map::new();
+        source_paths.insert(name_str, json!(source));
+        *staged_bytes = total;
+        Ok((vec![target], source_paths))
+    }
+
+    fn stage_directory_rdcman_companions(
+        &self,
+        root: &EvidenceRoot,
+        primary: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        const MAX_RDG_BYTES: u64 = 16 * 1024 * 1024;
+        const MAX_MASTERKEY_BYTES: u64 = 1024 * 1024;
+        let Ok(user_name) = windows_profile_user(primary) else {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        };
+        let parent = open_staging_parent(root, primary)?;
+        let Some(basename) = primary.file_name().and_then(|value| value.to_str()) else {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        };
+        let Some((_, rdg_file)) = unique_evidence_file(root, parent.as_ref(), basename, true)?
+        else {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        };
+        if rdg_file.len() == 0 || rdg_file.len() > MAX_RDG_BYTES {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        }
+        let rdg_bytes = rdg_file
+            .read_at(0, rdg_file.len() as usize)
+            .map_err(map_staging_evidence_error)?;
+        let guids = crate::image_content::rdcman_dpapi_masterkey_guids(&rdg_bytes);
+        if guids.is_empty() {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        }
+        let protect_root =
+            PathBuf::from(format!("Users/{user_name}/AppData/Roaming/Microsoft/Protect"));
+        let Some(protect_dir) = open_evidence_relative_dir(root, &protect_root)? else {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        };
+
+        let mut selected = Vec::new();
+        let mut total = *staged_bytes;
+        for guid in guids {
+            let mut matches = Vec::new();
+            for sid_entry in staging_entries(root, Some(&protect_dir))? {
+                let sid = sid_entry.name().to_string_lossy().into_owned();
+                if !sid.starts_with("S-") {
+                    continue;
+                }
+                let sid_dir = protect_dir
+                    .open_dir(sid_entry.name())
+                    .map_err(map_staging_evidence_error)?;
+                if let Some((name, file)) =
+                    unique_evidence_file(root, Some(&sid_dir), &guid, false)?
+                {
+                    matches.push((sid, name, file));
+                }
+            }
+            if matches.len() > 1 {
+                return Err(AppError::Conflict(format!(
+                    "RDCMan DPAPI master key '{guid}' is ambiguous under user Protect directory"
+                )));
+            }
+            let Some((sid, name, masterkey)) = matches.pop() else {
+                continue;
+            };
+            if masterkey.len() > MAX_MASTERKEY_BYTES {
+                return Err(AppError::PayloadTooLarge(
+                    "RDCMan DPAPI master key exceeds the 1 MiB limit".into(),
+                ));
+            }
+            total = total.checked_add(masterkey.len()).ok_or_else(|| {
+                AppError::BadRequest("RDCMan DPAPI staging byte total overflowed".into())
+            })?;
+            if total > byte_limit {
+                return Err(AppError::Unavailable(format!(
+                    "RDCMan DPAPI companion group exceeds the {byte_limit}-byte staging limit"
+                )));
+            }
+            selected.push((sid, name, masterkey));
+        }
+        if selected.is_empty() {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        }
+        self.check_execution_bytes(total)?;
+
+        let mut companions = Vec::with_capacity(selected.len());
+        let mut source_paths = serde_json::Map::new();
+        for (sid, name, masterkey) in selected {
+            let target = input_directory.join(&name);
+            self.verify_execution_file_geometry(&masterkey)?;
+            copy_staging_evidence(root, &masterkey, &target)?;
+            self.verify_execution_file_geometry(&masterkey)?;
+            set_read_only(&target)?;
+            let source = protect_root
+                .join(&sid)
+                .join(&name)
+                .to_string_lossy()
+                .replace('\\', "/");
+            source_paths.insert(name.to_string_lossy().into_owned(), json!(source));
+            companions.push(target);
+        }
+        *staged_bytes = total;
+        Ok((companions, source_paths))
+    }
+
+    fn stage_directory_filezilla_companions(
+        &self,
+        root: &EvidenceRoot,
+        primary: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<Vec<PathBuf>> {
+        const MAX_QUEUE_WAL_BYTES: u64 = 128 * 1024 * 1024;
+        let is_queue = primary
+            .file_name()
+            .and_then(|value| value.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("queue.sqlite3"));
+        if !is_queue {
+            return Ok(Vec::new());
+        }
+        let parent = open_staging_parent(root, primary)?;
+        let Some((name, file)) =
+            unique_evidence_file(root, parent.as_ref(), "queue.sqlite3-wal", false)?
+        else {
+            return Ok(Vec::new());
+        };
+        if file.len() > MAX_QUEUE_WAL_BYTES {
+            return Err(AppError::PayloadTooLarge(
+                "FileZilla queue.sqlite3-wal companion exceeds the 128 MiB limit".into(),
+            ));
+        }
+        let total = staged_bytes.checked_add(file.len()).ok_or_else(|| {
+            AppError::BadRequest("FileZilla queue companion byte total overflowed".into())
+        })?;
+        if total > byte_limit {
+            return Err(AppError::Unavailable(format!(
+                "FileZilla queue companion exceeds the {byte_limit}-byte staging limit"
+            )));
+        }
+        self.check_execution_bytes(total)?;
+        let target = input_directory.join(&name);
+        self.verify_execution_file_geometry(&file)?;
+        copy_staging_evidence(root, &file, &target)?;
+        self.verify_execution_file_geometry(&file)?;
+        set_read_only(&target)?;
+        *staged_bytes = total;
+        Ok(vec![target])
+    }
+
+    fn stage_directory_cli_credentials_companions(
+        &self,
+        root: &EvidenceRoot,
+        primary: &Path,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        const MAX_MSAL_BYTES: u64 = 16 * 1024 * 1024;
+        const MAX_MASTERKEY_BYTES: u64 = 1024 * 1024;
+        let is_msal_bin = primary
+            .file_name()
+            .and_then(|value| value.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("msal_token_cache.bin"));
+        if !is_msal_bin {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        }
+        let Ok(user_name) = windows_profile_user(primary) else {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        };
+        let parent = open_staging_parent(root, primary)?;
+        let Some(basename) = primary.file_name().and_then(|value| value.to_str()) else {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        };
+        let Some((_, msal_file)) = unique_evidence_file(root, parent.as_ref(), basename, true)?
+        else {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        };
+        if msal_file.len() == 0 || msal_file.len() > MAX_MSAL_BYTES {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        }
+        let msal_bytes = msal_file
+            .read_at(0, msal_file.len() as usize)
+            .map_err(map_staging_evidence_error)?;
+        let Some(guid) = crate::image_content::msal_dpapi_masterkey_guid(&msal_bytes) else {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        };
+        let protect_root =
+            PathBuf::from(format!("Users/{user_name}/AppData/Roaming/Microsoft/Protect"));
+        let Some(protect_dir) = open_evidence_relative_dir(root, &protect_root)? else {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        };
+        let mut matches = Vec::new();
+        for sid_entry in staging_entries(root, Some(&protect_dir))? {
+            let sid = sid_entry.name().to_string_lossy().into_owned();
+            if !sid.starts_with("S-") {
+                continue;
+            }
+            let sid_dir = protect_dir
+                .open_dir(sid_entry.name())
+                .map_err(map_staging_evidence_error)?;
+            if let Some((name, file)) = unique_evidence_file(root, Some(&sid_dir), &guid, false)? {
+                matches.push((sid, name, file));
+            }
+        }
+        if matches.len() > 1 {
+            return Err(AppError::Conflict(format!(
+                "MSAL DPAPI master key '{guid}' is ambiguous under user Protect directory"
+            )));
+        }
+        let Some((sid, name, masterkey)) = matches.pop() else {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        };
+        if masterkey.len() > MAX_MASTERKEY_BYTES {
+            return Err(AppError::PayloadTooLarge(
+                "MSAL DPAPI master key exceeds the 1 MiB limit".into(),
+            ));
+        }
+        let total = staged_bytes.checked_add(masterkey.len()).ok_or_else(|| {
+            AppError::BadRequest("MSAL DPAPI staging byte total overflowed".into())
+        })?;
+        if total > byte_limit {
+            return Err(AppError::Unavailable(format!(
+                "MSAL DPAPI companion exceeds the {byte_limit}-byte staging limit"
+            )));
+        }
+        self.check_execution_bytes(total)?;
+        let target = input_directory.join(&name);
+        self.verify_execution_file_geometry(&masterkey)?;
+        copy_staging_evidence(root, &masterkey, &target)?;
+        self.verify_execution_file_geometry(&masterkey)?;
+        set_read_only(&target)?;
+        let source = protect_root
+            .join(&sid)
+            .join(&name)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let mut source_paths = serde_json::Map::new();
+        source_paths.insert(name.to_string_lossy().into_owned(), json!(source));
+        *staged_bytes = total;
+        Ok((vec![target], source_paths))
     }
 
     fn stage_directory_electron_profile_companions(
@@ -7169,6 +9163,1072 @@ impl IngestService {
         Ok((companions, paths))
     }
 
+    fn stage_image_dropbox_dbx_companions(
+        &self,
+        source: &DataSourceRecord,
+        candidate: &TechniqueCandidate,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+        run_config: &TechniqueRunConfig,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        let catalog_path = zoom_image_catalog_path(&self.config.data_dir, source)?;
+        let connection = rusqlite::Connection::open_with_flags(
+            &catalog_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let prefix = format!("{}:tsk:", source.id);
+        let id: i64 = candidate
+            .file_id
+            .strip_prefix(&prefix)
+            .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
+            .ok_or_else(|| {
+                AppError::Conflict("Dropbox image source is not an ordinary catalog file".into())
+            })?
+            .parse()
+            .map_err(|_| {
+                AppError::Conflict("Dropbox image catalog object ID is invalid".into())
+            })?;
+        let (fs_id, parent, name, size, file_type, meta_type, dir_type, dir_flags, meta_flags): (
+            Option<i64>,
+            String,
+            String,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+        ) = connection.query_row(
+            "SELECT fs_obj_id,COALESCE(parent_path,''),name,COALESCE(size,0),type,COALESCE(meta_type,0),COALESCE(dir_type,0),COALESCE(dir_flags,0),COALESCE(meta_flags,0) FROM tsk_files WHERE obj_id=?1",
+            [id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                    row.get(8)?,
+                ))
+            },
+        )?;
+        let fs_id = fs_id.ok_or_else(|| {
+            AppError::Conflict("Dropbox image source is outside a filesystem".into())
+        })?;
+        if file_type != 0
+            || meta_type != 1
+            || dir_type == 3
+            || dir_flags & 2 != 0
+            || meta_flags & 2 != 0
+            || u64::try_from(size).ok() != Some(candidate.size)
+        {
+            return Err(AppError::Conflict(
+                "Dropbox image catalog context changed or is not allocated".into(),
+            ));
+        }
+
+        let mut members: Vec<ImageCompanion> = Vec::new();
+        let wal = zoom_image_unique_member(
+            &connection,
+            &source.id,
+            fs_id,
+            &parent,
+            &format!("{name}-wal"),
+            false,
+        )?;
+        let shm = zoom_image_unique_member(
+            &connection,
+            &source.id,
+            fs_id,
+            &parent,
+            &format!("{name}-shm"),
+            false,
+        )?;
+        if shm.is_some() && wal.is_none() {
+            return Err(AppError::Conflict(
+                "Dropbox image database has SHM without its matching WAL".into(),
+            ));
+        }
+        members.extend(wal);
+        members.extend(shm);
+
+        let dpapi_mode = run_config.dropbox_decrypt
+            && !run_config.analysis_secrets.contains_key("dropboxDbxKeyHex");
+        if dpapi_mode {
+            let ks_blob_hex = run_config
+                .analysis_secrets
+                .get("dropboxKsBlobHex")
+                .map(|secret| secret.expose());
+            let user_context = dropbox_source_user_context(&candidate.relative_path);
+            let mut target_guid: Option<String> = None;
+
+            if let Some(hex_str) = ks_blob_hex {
+                let decoded = decode_hex_bytes(hex_str).ok_or_else(|| {
+                    AppError::BadRequest("dropboxKsBlobHex must be valid hexadecimal".into())
+                })?;
+                target_guid = Some(dropbox_ks_envelope_guid(&decoded)?);
+            } else {
+                let mut found_ntuser = false;
+                if let Some((ref prefix_parts, ref user)) = user_context {
+                    let prefix_str = if prefix_parts.is_empty() {
+                        String::new()
+                    } else {
+                        format!("{}/", prefix_parts.join("/"))
+                    };
+                    let nt_parent = format!("/{prefix_str}Users/{user}/");
+                    if let Some(ntuser) = zoom_image_unique_member(
+                        &connection,
+                        &source.id,
+                        fs_id,
+                        &nt_parent,
+                        "NTUSER.DAT",
+                        false,
+                    )? {
+                        if ntuser.size > 256 * 1024 * 1024 {
+                            return Err(AppError::PayloadTooLarge(
+                                "Dropbox image NTUSER.DAT exceeds the 256 MiB limit".into(),
+                            ));
+                        }
+                        members.push(ntuser);
+                        for log_name in ["NTUSER.DAT.LOG1", "NTUSER.DAT.LOG2"] {
+                            if let Some(log) = zoom_image_unique_member(
+                                &connection,
+                                &source.id,
+                                fs_id,
+                                &nt_parent,
+                                log_name,
+                                false,
+                            )? {
+                                if log.size > 64 * 1024 * 1024 {
+                                    return Err(AppError::PayloadTooLarge(
+                                        "Dropbox image NTUSER.DAT log exceeds the 64 MiB limit"
+                                            .into(),
+                                    ));
+                                }
+                                members.push(log);
+                            }
+                        }
+                        found_ntuser = true;
+                    }
+                }
+                if !found_ntuser {
+                    let mut ks_matches = Vec::new();
+                    for ks_name in ["ks", "ks_Client", "ks.bin", "dropbox_ks.bin", "Client"] {
+                        if let Some(ks) = zoom_image_unique_member(
+                            &connection,
+                            &source.id,
+                            fs_id,
+                            &parent,
+                            ks_name,
+                            false,
+                        )? {
+                            ks_matches.push(ks);
+                        }
+                    }
+                    if ks_matches.len() > 1 {
+                        return Err(AppError::Conflict(
+                            "Dropbox image directory has ambiguous ks keystore companions".into(),
+                        ));
+                    }
+                    if let Some(ks) = ks_matches.pop() {
+                        if ks.size > 64 * 1024 {
+                            return Err(AppError::PayloadTooLarge(
+                                "Dropbox image ks companion exceeds the 64 KiB limit".into(),
+                            ));
+                        }
+                        let ks_bytes = self.image_content.read_range(
+                            &source.case_id,
+                            source,
+                            &ks.file_id,
+                            ks.size,
+                            0,
+                            ks.size as usize,
+                        )?;
+                        target_guid = Some(dropbox_ks_envelope_guid(&ks_bytes)?);
+                        members.push(ks);
+                    }
+                }
+            }
+
+            let protect_prefix = if let Some((ref prefix_parts, ref user)) = user_context {
+                let prefix_str = if prefix_parts.is_empty() {
+                    String::new()
+                } else {
+                    format!("{}/", prefix_parts.join("/"))
+                };
+                format!("{prefix_str}Users/{user}/AppData/Roaming/Microsoft/Protect/")
+            } else {
+                "Microsoft/Protect/".into()
+            };
+            let protect_prefix_lower = protect_prefix.to_ascii_lowercase();
+            let mut statement = connection.prepare(
+                "SELECT obj_id,name,COALESCE(parent_path,''),COALESCE(size,0) FROM tsk_files \
+                 WHERE fs_obj_id=?1 AND type=0 AND COALESCE(meta_type,0)=1 \
+                   AND COALESCE(dir_type,0)<>3 AND (COALESCE(dir_flags,0)&2)=0 \
+                   AND (COALESCE(meta_flags,0)&2)=0 \
+                 ORDER BY obj_id",
+            )?;
+            let rows = statement.query_map(rusqlite::params![fs_id], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })?;
+            let mut seen_guids = HashSet::new();
+            let mut staged_masters = 0usize;
+            for row in rows {
+                let (object_id, mk_name, mk_parent_raw, mk_size) = row?;
+                if !normalize_guid_component(&mk_name) {
+                    continue;
+                }
+                if let Some(ref guid) = target_guid
+                    && !mk_name.eq_ignore_ascii_case(guid)
+                {
+                    continue;
+                }
+                let mk_parent = mk_parent_raw.trim_matches('/').replace('\\', "/");
+                let mk_parent_lower = mk_parent.to_ascii_lowercase();
+                if !mk_parent_lower.starts_with(&protect_prefix_lower) {
+                    continue;
+                }
+                let sid = &mk_parent[protect_prefix.len()..];
+                if !sid.starts_with("S-") || sid.contains('/') {
+                    continue;
+                }
+                let mk_size = u64::try_from(mk_size).map_err(|_| {
+                    AppError::Conflict("Dropbox image master key has negative size".into())
+                })?;
+                if mk_size > 1024 * 1024 {
+                    continue;
+                }
+                if !seen_guids.insert(mk_name.to_ascii_lowercase()) {
+                    if target_guid.is_some() {
+                        return Err(AppError::Conflict(
+                            "Dropbox image has ambiguous matching DPAPI master keys".into(),
+                        ));
+                    }
+                    continue;
+                }
+                members.push(ImageCompanion {
+                    file_id: format!("{}:tsk:{object_id}", source.id),
+                    source_path: format!("{mk_parent}/{mk_name}"),
+                    name: mk_name,
+                    size: mk_size,
+                });
+                staged_masters += 1;
+                if staged_masters >= 64 {
+                    break;
+                }
+            }
+        }
+
+        let total = members
+            .iter()
+            .try_fold(*staged_bytes, |sum, file| sum.checked_add(file.size))
+            .ok_or_else(|| {
+                AppError::BadRequest("Dropbox image staging byte total overflowed".into())
+            })?;
+        if total > byte_limit {
+            return Err(AppError::Unavailable(
+                "Dropbox image database group exceeds the staging byte limit".into(),
+            ));
+        }
+        let mut paths = serde_json::Map::new();
+        let mut companions = Vec::new();
+        let mut names = HashSet::new();
+        for member in members {
+            if !names.insert(member.name.to_ascii_lowercase()) {
+                return Err(AppError::Conflict(
+                    "Dropbox image companion names are ambiguous".into(),
+                ));
+            }
+            self.check_execution_geometry(
+                &format!("companion:{}:{}", candidate.file_id, member.file_id),
+                member.size,
+            )?;
+            let target = input_directory.join(&member.name);
+            self.image_content.extract_file(
+                &source.case_id,
+                source,
+                &member.file_id,
+                member.size,
+                &target,
+            )?;
+            set_read_only(&target)?;
+            paths.insert(member.name, json!(member.source_path));
+            companions.push(target);
+        }
+        self.check_execution_bytes(total)?;
+        *staged_bytes = total;
+        Ok((companions, paths))
+    }
+
+    fn stage_image_telegram_tdata_companions(
+        &self,
+        source: &DataSourceRecord,
+        candidate: &TechniqueCandidate,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        const MAX_TDATA_COMPANIONS: usize = 256;
+        const MAX_TDATA_FILE_BYTES: u64 = 16 * 1024 * 1024;
+        const MAX_TDATA_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+
+        let catalog_path = zoom_image_catalog_path(&self.config.data_dir, source)?;
+        let connection = rusqlite::Connection::open_with_flags(
+            &catalog_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let prefix = format!("{}:tsk:", source.id);
+        let id: i64 = candidate
+            .file_id
+            .strip_prefix(&prefix)
+            .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
+            .ok_or_else(|| {
+                AppError::Conflict(
+                    "Telegram tdata image source is not an ordinary catalog file".into(),
+                )
+            })?
+            .parse()
+            .map_err(|_| {
+                AppError::Conflict("Telegram tdata image catalog object ID is invalid".into())
+            })?;
+        let (fs_id, parent, size, file_type, meta_type, dir_type, dir_flags, meta_flags): (
+            Option<i64>,
+            String,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+        ) = connection.query_row(
+            "SELECT fs_obj_id,COALESCE(parent_path,''),COALESCE(size,0),type,COALESCE(meta_type,0),COALESCE(dir_type,0),COALESCE(dir_flags,0),COALESCE(meta_flags,0) FROM tsk_files WHERE obj_id=?1",
+            [id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                ))
+            },
+        )?;
+        let fs_id = fs_id.ok_or_else(|| {
+            AppError::Conflict("Telegram tdata image source is outside a filesystem".into())
+        })?;
+        if file_type != 0
+            || meta_type != 1
+            || dir_type == 3
+            || dir_flags & 2 != 0
+            || meta_flags & 2 != 0
+            || u64::try_from(size).ok() != Some(candidate.size)
+        {
+            return Err(AppError::Conflict(
+                "Telegram tdata image catalog context changed or is not allocated".into(),
+            ));
+        }
+
+        let parent_norm = parent.replace('\\', "/");
+        let parent_trimmed = parent_norm.trim_matches('/');
+        let parent_prefix_lower = if parent_trimmed.is_empty() {
+            String::new()
+        } else {
+            format!("{}/", parent_trimmed.to_ascii_lowercase())
+        };
+
+        let mut members: Vec<(String, PathBuf, ImageCompanion)> = Vec::new();
+        let mut seen = HashSet::new();
+
+        // Direct children of tdata (settings* and <16hex>[s01]).
+        {
+            let mut stmt = connection.prepare(
+                "SELECT obj_id,name,COALESCE(size,0) FROM tsk_files \
+                 WHERE fs_obj_id=?1 \
+                   AND lower(replace(COALESCE(parent_path,''),char(92),'/'))=lower(?2) \
+                   AND type=0 AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 \
+                   AND (COALESCE(dir_flags,0)&2)=0 AND (COALESCE(meta_flags,0)&2)=0 \
+                 ORDER BY name ASC",
+            )?;
+            let rows = stmt.query_map(rusqlite::params![fs_id, &parent_norm], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })?;
+            for row in rows {
+                if members.len() >= MAX_TDATA_COMPANIONS {
+                    break;
+                }
+                let (obj_id, name, fsize) = row?;
+                if !is_telegram_tdata_direct_companion(&name) {
+                    continue;
+                }
+                let Ok(fsize) = u64::try_from(fsize) else {
+                    continue;
+                };
+                if fsize > MAX_TDATA_FILE_BYTES || !seen.insert(name.to_ascii_lowercase()) {
+                    continue;
+                }
+                let source_path = if parent_trimmed.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{parent_trimmed}/{name}")
+                };
+                members.push((
+                    name.clone(),
+                    PathBuf::from(&name),
+                    ImageCompanion {
+                        file_id: format!("{}:tsk:{obj_id}", source.id),
+                        source_path,
+                        name,
+                        size: fsize,
+                    },
+                ));
+            }
+        }
+
+        // Account map files under immediate <16hex> subdirectories of tdata.
+        {
+            let mut stmt = connection.prepare(
+                "SELECT obj_id,COALESCE(parent_path,''),name,COALESCE(size,0) FROM tsk_files \
+                 WHERE fs_obj_id=?1 \
+                   AND lower(name) IN ('map0','map1','maps') \
+                   AND type=0 AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 \
+                   AND (COALESCE(dir_flags,0)&2)=0 AND (COALESCE(meta_flags,0)&2)=0 \
+                 ORDER BY parent_path ASC, name ASC",
+            )?;
+            let rows = stmt.query_map([fs_id], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, String>(2)?,
+                    row.get::<_, i64>(3)?,
+                ))
+            })?;
+            for row in rows {
+                if members.len() >= MAX_TDATA_COMPANIONS {
+                    break;
+                }
+                let (obj_id, child_parent_raw, name, fsize) = row?;
+                let child_parent = child_parent_raw.replace('\\', "/");
+                let child_trimmed = child_parent.trim_matches('/');
+                let child_lower = child_trimmed.to_ascii_lowercase();
+                let Some(sub_seg) = child_lower
+                    .strip_prefix(&parent_prefix_lower)
+                    .map(|_| &child_trimmed[parent_prefix_lower.len()..])
+                else {
+                    continue;
+                };
+                if sub_seg.contains('/') || !is_hex16_str(sub_seg) {
+                    continue;
+                }
+                let Ok(fsize) = u64::try_from(fsize) else {
+                    continue;
+                };
+                if fsize > MAX_TDATA_FILE_BYTES {
+                    continue;
+                }
+                let staged_rel = format!("{sub_seg}/{name}");
+                if !seen.insert(staged_rel.to_ascii_lowercase()) {
+                    continue;
+                }
+                let source_path = if parent_trimmed.is_empty() {
+                    staged_rel.clone()
+                } else {
+                    format!("{parent_trimmed}/{staged_rel}")
+                };
+                members.push((
+                    staged_rel,
+                    PathBuf::from(sub_seg).join(&name),
+                    ImageCompanion {
+                        file_id: format!("{}:tsk:{obj_id}", source.id),
+                        source_path,
+                        name,
+                        size: fsize,
+                    },
+                ));
+            }
+        }
+
+        let total = members
+            .iter()
+            .try_fold(*staged_bytes, |sum, (_, _, file)| sum.checked_add(file.size))
+            .ok_or_else(|| {
+                AppError::BadRequest("Telegram tdata image staging byte total overflowed".into())
+            })?;
+        let cap = byte_limit.min(MAX_TDATA_TOTAL_BYTES);
+        if total > cap {
+            return Err(AppError::Unavailable(
+                "Telegram tdata image companion group exceeds the staging byte limit".into(),
+            ));
+        }
+
+        let mut paths = serde_json::Map::new();
+        let mut companions = Vec::with_capacity(members.len());
+        for (staged_rel, rel_path, member) in members {
+            self.check_execution_geometry(
+                &format!("companion:{}:{}", candidate.file_id, member.file_id),
+                member.size,
+            )?;
+            let target = input_directory.join(&rel_path);
+            if let Some(parent_dir) = target.parent()
+                && parent_dir != input_directory
+            {
+                create_private_directory(parent_dir)?;
+            }
+            self.image_content.extract_file(
+                &source.case_id,
+                source,
+                &member.file_id,
+                member.size,
+                &target,
+            )?;
+            set_read_only(&target)?;
+            paths.insert(staged_rel, json!(member.source_path));
+            companions.push(target);
+        }
+        self.check_execution_bytes(total)?;
+        *staged_bytes = total;
+        Ok((companions, paths))
+    }
+
+    fn stage_image_onepassword_companions(
+        &self,
+        source: &DataSourceRecord,
+        candidate: &TechniqueCandidate,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        const MAX_OPVAULT_COMPANIONS: usize = 64;
+        const MAX_OPVAULT_FILE_BYTES: u64 = 16 * 1024 * 1024;
+        const MAX_OPVAULT_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+
+        let is_profile_js = candidate
+            .relative_path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("profile.js"));
+        if !is_profile_js {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        }
+
+        let catalog_path = zoom_image_catalog_path(&self.config.data_dir, source)?;
+        let connection = rusqlite::Connection::open_with_flags(
+            &catalog_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let prefix = format!("{}:tsk:", source.id);
+        let id: i64 = candidate
+            .file_id
+            .strip_prefix(&prefix)
+            .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
+            .ok_or_else(|| {
+                AppError::Conflict(
+                    "1Password OPVault image source is not an ordinary catalog file".into(),
+                )
+            })?
+            .parse()
+            .map_err(|_| {
+                AppError::Conflict("1Password OPVault image catalog object ID is invalid".into())
+            })?;
+        let (fs_id, parent, size, file_type, meta_type, dir_type, dir_flags, meta_flags): (
+            Option<i64>,
+            String,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+        ) = connection.query_row(
+            "SELECT fs_obj_id,COALESCE(parent_path,''),COALESCE(size,0),type,COALESCE(meta_type,0),COALESCE(dir_type,0),COALESCE(dir_flags,0),COALESCE(meta_flags,0) FROM tsk_files WHERE obj_id=?1",
+            [id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                ))
+            },
+        )?;
+        let fs_id = fs_id.ok_or_else(|| {
+            AppError::Conflict("1Password OPVault image source is outside a filesystem".into())
+        })?;
+        if file_type != 0
+            || meta_type != 1
+            || dir_type == 3
+            || dir_flags & 2 != 0
+            || meta_flags & 2 != 0
+            || u64::try_from(size).ok() != Some(candidate.size)
+        {
+            return Err(AppError::Conflict(
+                "1Password OPVault image catalog context changed or is not allocated".into(),
+            ));
+        }
+
+        let parent_norm = parent.replace('\\', "/");
+        let parent_trimmed = parent_norm.trim_matches('/');
+        let mut members: Vec<ImageCompanion> = Vec::new();
+        let mut seen = HashSet::new();
+        {
+            let mut stmt = connection.prepare(
+                "SELECT obj_id,name,COALESCE(size,0) FROM tsk_files \
+                 WHERE fs_obj_id=?1 \
+                   AND lower(replace(COALESCE(parent_path,''),char(92),'/'))=lower(?2) \
+                   AND type=0 AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 \
+                   AND (COALESCE(dir_flags,0)&2)=0 AND (COALESCE(meta_flags,0)&2)=0 \
+                 ORDER BY name ASC",
+            )?;
+            let rows = stmt.query_map(rusqlite::params![fs_id, &parent_norm], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (obj_id, name, fsize) = row?;
+                let lower = name.to_ascii_lowercase();
+                if lower != "folders.js" && !is_onepassword_band_name(&lower) {
+                    continue;
+                }
+                if !seen.insert(lower) {
+                    return Err(AppError::Conflict(
+                        "1Password OPVault image directory contains case-colliding companions"
+                            .into(),
+                    ));
+                }
+                if members.len() >= MAX_OPVAULT_COMPANIONS {
+                    return Err(AppError::PayloadTooLarge(
+                        "1Password OPVault image exceeds the 64-companion limit".into(),
+                    ));
+                }
+                let Ok(fsize) = u64::try_from(fsize) else {
+                    continue;
+                };
+                if fsize > MAX_OPVAULT_FILE_BYTES {
+                    return Err(AppError::PayloadTooLarge(
+                        "1Password OPVault image companion exceeds the 16 MiB limit".into(),
+                    ));
+                }
+                let source_path = if parent_trimmed.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{parent_trimmed}/{name}")
+                };
+                members.push(ImageCompanion {
+                    file_id: format!("{}:tsk:{obj_id}", source.id),
+                    source_path,
+                    name,
+                    size: fsize,
+                });
+            }
+        }
+
+        let total = members
+            .iter()
+            .try_fold(*staged_bytes, |sum, member| sum.checked_add(member.size))
+            .ok_or_else(|| {
+                AppError::BadRequest("1Password OPVault image staging byte total overflowed".into())
+            })?;
+        let cap = byte_limit.min(MAX_OPVAULT_TOTAL_BYTES);
+        if total > cap {
+            return Err(AppError::Unavailable(
+                "1Password OPVault image companion group exceeds the staging byte limit".into(),
+            ));
+        }
+
+        let mut paths = serde_json::Map::new();
+        let mut companions = Vec::with_capacity(members.len());
+        for member in members {
+            self.check_execution_geometry(
+                &format!("companion:{}:{}", candidate.file_id, member.file_id),
+                member.size,
+            )?;
+            let target = input_directory.join(&member.name);
+            self.image_content.extract_file(
+                &source.case_id,
+                source,
+                &member.file_id,
+                member.size,
+                &target,
+            )?;
+            set_read_only(&target)?;
+            paths.insert(member.name, json!(member.source_path));
+            companions.push(target);
+        }
+        self.check_execution_bytes(total)?;
+        *staged_bytes = total;
+        Ok((companions, paths))
+    }
+
+    fn stage_image_wallet_vault_companions(
+        &self,
+        source: &DataSourceRecord,
+        candidate: &TechniqueCandidate,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        self.stage_image_leveldb_companions(
+            source,
+            candidate,
+            input_directory,
+            staged_bytes,
+            byte_limit,
+            "Wallet LevelDB",
+            128 * 1024 * 1024,
+        )
+    }
+
+    fn stage_image_teams_v2_companions(
+        &self,
+        source: &DataSourceRecord,
+        candidate: &TechniqueCandidate,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        self.stage_image_leveldb_companions(
+            source,
+            candidate,
+            input_directory,
+            staged_bytes,
+            byte_limit,
+            "Teams v2 LevelDB",
+            256 * 1024 * 1024,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn stage_image_leveldb_companions(
+        &self,
+        source: &DataSourceRecord,
+        candidate: &TechniqueCandidate,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+        label: &str,
+        max_total_bytes: u64,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        const MAX_LEVELDB_COMPANIONS: usize = 4_096;
+        const MAX_LEVELDB_FILE_BYTES: u64 = 64 * 1024 * 1024;
+
+        let is_current = candidate
+            .relative_path
+            .file_name()
+            .and_then(|value| value.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("CURRENT"));
+        if !is_current {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        }
+
+        let catalog_path = zoom_image_catalog_path(&self.config.data_dir, source)?;
+        let connection = rusqlite::Connection::open_with_flags(
+            &catalog_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let prefix = format!("{}:tsk:", source.id);
+        let id: i64 = candidate
+            .file_id
+            .strip_prefix(&prefix)
+            .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
+            .ok_or_else(|| {
+                AppError::Conflict(format!(
+                    "{label} image source is not an ordinary catalog file"
+                ))
+            })?
+            .parse()
+            .map_err(|_| {
+                AppError::Conflict(format!("{label} image catalog object ID is invalid"))
+            })?;
+        let (fs_id, parent, size, file_type, meta_type, dir_type, dir_flags, meta_flags): (
+            Option<i64>,
+            String,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+        ) = connection.query_row(
+            "SELECT fs_obj_id,COALESCE(parent_path,''),COALESCE(size,0),type,COALESCE(meta_type,0),COALESCE(dir_type,0),COALESCE(dir_flags,0),COALESCE(meta_flags,0) FROM tsk_files WHERE obj_id=?1",
+            [id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                ))
+            },
+        )?;
+        let fs_id = fs_id.ok_or_else(|| {
+            AppError::Conflict(format!("{label} image source is outside a filesystem"))
+        })?;
+        if file_type != 0
+            || meta_type != 1
+            || dir_type == 3
+            || dir_flags & 2 != 0
+            || meta_flags & 2 != 0
+            || u64::try_from(size).ok() != Some(candidate.size)
+        {
+            return Err(AppError::Conflict(format!(
+                "{label} image catalog context changed or is not allocated"
+            )));
+        }
+
+        let parent_norm = parent.replace('\\', "/");
+        let parent_trimmed = parent_norm.trim_matches('/');
+        let mut members: Vec<ImageCompanion> = Vec::new();
+        let mut seen = HashSet::new();
+        {
+            let mut stmt = connection.prepare(
+                "SELECT obj_id,name,COALESCE(size,0) FROM tsk_files \
+                 WHERE fs_obj_id=?1 \
+                   AND lower(replace(COALESCE(parent_path,''),char(92),'/'))=lower(?2) \
+                   AND type=0 AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 \
+                   AND (COALESCE(dir_flags,0)&2)=0 AND (COALESCE(meta_flags,0)&2)=0 \
+                 ORDER BY name ASC",
+            )?;
+            let rows = stmt.query_map(rusqlite::params![fs_id, &parent_norm], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, String>(1)?,
+                    row.get::<_, i64>(2)?,
+                ))
+            })?;
+            for row in rows {
+                let (obj_id, name, fsize) = row?;
+                let lower = name.to_ascii_lowercase();
+                if lower == "current" || !is_wallet_leveldb_companion(&lower) {
+                    continue;
+                }
+                if !seen.insert(lower) {
+                    return Err(AppError::Conflict(format!(
+                        "{label} image directory contains case-colliding member names"
+                    )));
+                }
+                if members.len() >= MAX_LEVELDB_COMPANIONS {
+                    return Err(AppError::PayloadTooLarge(format!(
+                        "{label} image group exceeds its bounded member count"
+                    )));
+                }
+                let Ok(fsize) = u64::try_from(fsize) else {
+                    continue;
+                };
+                if fsize > MAX_LEVELDB_FILE_BYTES {
+                    return Err(AppError::PayloadTooLarge(format!(
+                        "{label} image companion exceeds the 64 MiB limit"
+                    )));
+                }
+                let source_path = if parent_trimmed.is_empty() {
+                    name.clone()
+                } else {
+                    format!("{parent_trimmed}/{name}")
+                };
+                members.push(ImageCompanion {
+                    file_id: format!("{}:tsk:{obj_id}", source.id),
+                    source_path,
+                    name,
+                    size: fsize,
+                });
+            }
+        }
+
+        let total = members
+            .iter()
+            .try_fold(*staged_bytes, |sum, member| sum.checked_add(member.size))
+            .ok_or_else(|| {
+                AppError::BadRequest(format!("{label} image staging byte total overflowed"))
+            })?;
+        let cap = byte_limit.min(max_total_bytes);
+        if total > cap {
+            return Err(AppError::Unavailable(format!(
+                "{label} image companion group exceeds the staging byte limit"
+            )));
+        }
+
+        let mut paths = serde_json::Map::new();
+        let mut companions = Vec::with_capacity(members.len());
+        for member in members {
+            self.check_execution_geometry(
+                &format!("companion:{}:{}", candidate.file_id, member.file_id),
+                member.size,
+            )?;
+            let target = input_directory.join(&member.name);
+            self.image_content.extract_file(
+                &source.case_id,
+                source,
+                &member.file_id,
+                member.size,
+                &target,
+            )?;
+            set_read_only(&target)?;
+            paths.insert(member.name, json!(member.source_path));
+            companions.push(target);
+        }
+        self.check_execution_bytes(total)?;
+        *staged_bytes = total;
+        Ok((companions, paths))
+    }
+
+    fn stage_image_whatsapp_crypt_companions(
+        &self,
+        source: &DataSourceRecord,
+        candidate: &TechniqueCandidate,
+        input_directory: &Path,
+        staged_bytes: &mut u64,
+        byte_limit: u64,
+        run_config: &TechniqueRunConfig,
+    ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
+        const MAX_WHATSAPP_KEYFILE_BYTES: u64 = 1024;
+
+        if !run_config.whatsapp_decrypt
+            || run_config.analysis_secrets.contains_key("whatsappE2eeKeyHex")
+            || run_config.analysis_secrets.contains_key("whatsappKeyHex")
+        {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        }
+        let Some(wanted) = whatsapp_expected_keyfile(&candidate.relative_path) else {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        };
+
+        let catalog_path = zoom_image_catalog_path(&self.config.data_dir, source)?;
+        let connection = rusqlite::Connection::open_with_flags(
+            &catalog_path,
+            rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )?;
+        let prefix = format!("{}:tsk:", source.id);
+        let id: i64 = candidate
+            .file_id
+            .strip_prefix(&prefix)
+            .filter(|value| !value.is_empty() && value.bytes().all(|byte| byte.is_ascii_digit()))
+            .ok_or_else(|| {
+                AppError::Conflict("WhatsApp image source is not an ordinary catalog file".into())
+            })?
+            .parse()
+            .map_err(|_| {
+                AppError::Conflict("WhatsApp image catalog object ID is invalid".into())
+            })?;
+        let (fs_id, parent, size, file_type, meta_type, dir_type, dir_flags, meta_flags): (
+            Option<i64>,
+            String,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+            i64,
+        ) = connection.query_row(
+            "SELECT fs_obj_id,COALESCE(parent_path,''),COALESCE(size,0),type,COALESCE(meta_type,0),COALESCE(dir_type,0),COALESCE(dir_flags,0),COALESCE(meta_flags,0) FROM tsk_files WHERE obj_id=?1",
+            [id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                    row.get(5)?,
+                    row.get(6)?,
+                    row.get(7)?,
+                ))
+            },
+        )?;
+        let fs_id = fs_id.ok_or_else(|| {
+            AppError::Conflict("WhatsApp image source is outside a filesystem".into())
+        })?;
+        if file_type != 0
+            || meta_type != 1
+            || dir_type == 3
+            || dir_flags & 2 != 0
+            || meta_flags & 2 != 0
+            || u64::try_from(size).ok() != Some(candidate.size)
+        {
+            return Err(AppError::Conflict(
+                "WhatsApp image catalog context changed or is not allocated".into(),
+            ));
+        }
+
+        let mut candidate_dirs = vec![parent.replace('\\', "/")];
+        let android_rel = whatsapp_android_data_dir(&candidate.relative_path);
+        let android_dir = format!("/{}/", android_rel.to_string_lossy().trim_matches('/'));
+        if !candidate_dirs.iter().any(|d| d.eq_ignore_ascii_case(&android_dir)) {
+            candidate_dirs.push(android_dir);
+        }
+        // On a standalone Android userdata partition, /data/data/... is mounted at /data/...
+        let userdata_dir = "/data/com.whatsapp/files/".to_owned();
+        if !candidate_dirs.iter().any(|d| d.eq_ignore_ascii_case(&userdata_dir)) {
+            candidate_dirs.push(userdata_dir);
+        }
+
+        let mut found: Option<ImageCompanion> = None;
+        for dir in candidate_dirs {
+            if let Some(member) =
+                zoom_image_unique_member(&connection, &source.id, fs_id, &dir, wanted, false)?
+                && member.size <= MAX_WHATSAPP_KEYFILE_BYTES
+            {
+                found = Some(member);
+                break;
+            }
+        }
+
+        let Some(member) = found else {
+            return Ok((Vec::new(), serde_json::Map::new()));
+        };
+
+        let total = staged_bytes.checked_add(member.size).ok_or_else(|| {
+            AppError::BadRequest("WhatsApp image staging byte total overflowed".into())
+        })?;
+        if total > byte_limit {
+            return Err(AppError::Unavailable(
+                "WhatsApp image backup group exceeds the staging byte limit".into(),
+            ));
+        }
+        self.check_execution_geometry(
+            &format!("companion:{}:{}", candidate.file_id, member.file_id),
+            member.size,
+        )?;
+        let target = input_directory.join(&member.name);
+        self.image_content.extract_file(
+            &source.case_id,
+            source,
+            &member.file_id,
+            member.size,
+            &target,
+        )?;
+        set_read_only(&target)?;
+        let mut paths = serde_json::Map::new();
+        paths.insert(member.name, json!(member.source_path));
+        self.check_execution_bytes(total)?;
+        *staged_bytes = total;
+        Ok((vec![target], paths))
+    }
+
     fn stage_image_technique_inputs(
         &self,
         source: &DataSourceRecord,
@@ -7832,6 +10892,95 @@ impl IngestService {
                     serde_json::Value::Object(source_paths),
                 );
             }
+            if technique.definition.manifest.id == "org.martyrdom.windows.wireguard-recovery" {
+                if candidate.content_path.is_some() {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "{} is derived evidence and cannot be paired with a Windows WireGuard image DPAPI context",
+                        candidate.relative_path.display()
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                let group = match self.image_content.windows_wireguard_dpapi_companions(
+                    &source.case_id,
+                    source,
+                    &candidate.file_id,
+                ) {
+                    Ok(group) => group,
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "Windows WireGuard image DPAPI companions for {} could not be resolved: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                };
+                let Some(group_bytes) = group
+                    .companions
+                    .iter()
+                    .try_fold(staged_bytes, |total, member| total.checked_add(member.size))
+                else {
+                    warnings += 1;
+                    skipped_reasons.push(
+                        "Windows WireGuard image DPAPI companion byte total overflowed".into(),
+                    );
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                };
+                if group_bytes > byte_limit {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "Windows WireGuard image DPAPI group exceeds the {byte_limit}-byte staging limit"
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                let mut source_paths = serde_json::Map::new();
+                let mut failed = None;
+                for member in group.companions {
+                    let target = input_directory.join(&member.name);
+                    if let Err(error) = self
+                        .image_content
+                        .extract_file(
+                            &source.case_id,
+                            source,
+                            &member.file_id,
+                            member.size,
+                            &target,
+                        )
+                        .and_then(|_| set_read_only(&target))
+                    {
+                        failed = Some(error.to_string());
+                        break;
+                    }
+                    source_paths.insert(member.name.clone(), json!(member.source_path));
+                    companions.push(target);
+                }
+                if let Some(reason) = failed {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "Windows WireGuard image DPAPI companions could not be staged: {}",
+                        truncate(&reason, 240)
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                self.check_execution_bytes(group_bytes)?;
+                staged_bytes = group_bytes;
+                input_metadata.insert(
+                    "companion_source_paths".into(),
+                    serde_json::Value::Object(source_paths),
+                );
+            }
             if zoom_native_db_technique(&technique.definition.manifest.id) {
                 if candidate.content_path.is_some() {
                     warnings += 1;
@@ -7858,6 +11007,739 @@ impl IngestService {
                         skipped_reasons.push(format!(
                             "Zoom image native group for {} could not be staged: {}",
                             candidate.relative_path.display(), truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if dropbox_dbx_recovery_technique(&technique.definition.manifest.id) {
+                if candidate.content_path.is_some() {
+                    warnings += 1;
+                    skipped_reasons.push(
+                        "Dropbox DBX image recovery requires original evidence files".into(),
+                    );
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                match self.stage_image_dropbox_dbx_companions(
+                    source,
+                    candidate,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                    &technique.run_config,
+                ) {
+                    Ok((dbx_companions, paths)) => {
+                        if !dbx_companions.is_empty() {
+                            companions.extend(dbx_companions);
+                            input_metadata.insert(
+                                "companion_source_paths".into(),
+                                serde_json::Value::Object(paths),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "Dropbox DBX image group for {} could not be staged: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if telegram_tdata_recovery_technique(&technique.definition.manifest.id)
+                && candidate.content_path.is_none()
+            {
+                match self.stage_image_telegram_tdata_companions(
+                    source,
+                    candidate,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                ) {
+                    Ok((tg_companions, paths)) => {
+                        if !tg_companions.is_empty() {
+                            companions.extend(tg_companions);
+                            input_metadata.insert(
+                                "companion_source_paths".into(),
+                                serde_json::Value::Object(paths),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "Telegram tdata image group for {} could not be staged: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if whatsapp_crypt_recovery_technique(&technique.definition.manifest.id)
+                && candidate.content_path.is_none()
+            {
+                match self.stage_image_whatsapp_crypt_companions(
+                    source,
+                    candidate,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                    &technique.run_config,
+                ) {
+                    Ok((wa_companions, paths)) => {
+                        if !wa_companions.is_empty() {
+                            companions.extend(wa_companions);
+                            input_metadata.insert(
+                                "companion_source_paths".into(),
+                                serde_json::Value::Object(paths),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "WhatsApp image keyfile companion for {} could not be staged: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if windows_powershell_credential_recovery_technique(&technique.definition.manifest.id) {
+                if candidate.content_path.is_some() {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "{} is derived evidence and cannot be paired with a Windows PowerShell image DPAPI context",
+                        candidate.relative_path.display()
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                let group = match self.image_content.windows_powershell_dpapi_companions(
+                    &source.case_id,
+                    source,
+                    &candidate.file_id,
+                ) {
+                    Ok(group) => group,
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "Windows PowerShell image DPAPI companion for {} could not be resolved: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                };
+                let Some(group_bytes) = group
+                    .companions
+                    .iter()
+                    .try_fold(staged_bytes, |total, member| total.checked_add(member.size))
+                else {
+                    warnings += 1;
+                    skipped_reasons.push(
+                        "Windows PowerShell image DPAPI companion byte total overflowed".into(),
+                    );
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                };
+                if group_bytes > byte_limit {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "Windows PowerShell image DPAPI group exceeds the {byte_limit}-byte staging limit"
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                let mut source_paths = serde_json::Map::new();
+                let mut failed = None;
+                for member in group.companions {
+                    let target = input_directory.join(&member.name);
+                    if let Err(error) = self
+                        .image_content
+                        .extract_file(
+                            &source.case_id,
+                            source,
+                            &member.file_id,
+                            member.size,
+                            &target,
+                        )
+                        .and_then(|_| set_read_only(&target))
+                    {
+                        failed = Some(error.to_string());
+                        break;
+                    }
+                    source_paths.insert(member.name.clone(), json!(member.source_path));
+                    companions.push(target);
+                }
+                if let Some(reason) = failed {
+                    warnings += 1;
+                    skipped_reasons.push(format!(
+                        "Windows PowerShell image DPAPI companion could not be staged: {}",
+                        truncate(&reason, 240)
+                    ));
+                    staged_bytes = candidate_start_bytes;
+                    let _ = fs::remove_dir_all(&input_directory);
+                    continue;
+                }
+                self.check_execution_bytes(group_bytes)?;
+                staged_bytes = group_bytes;
+                input_metadata.insert(
+                    "companion_source_paths".into(),
+                    serde_json::Value::Object(source_paths),
+                );
+            }
+            if onepassword_recovery_technique(&technique.definition.manifest.id)
+                && candidate.content_path.is_none()
+            {
+                match self.stage_image_onepassword_companions(
+                    source,
+                    candidate,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                ) {
+                    Ok((op_companions, paths)) => {
+                        if !op_companions.is_empty() {
+                            companions.extend(op_companions);
+                            input_metadata.insert(
+                                "companion_source_paths".into(),
+                                serde_json::Value::Object(paths),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "1Password OPVault image companions for {} could not be staged: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if wallet_vault_recovery_technique(&technique.definition.manifest.id)
+                && candidate.content_path.is_none()
+            {
+                match self.stage_image_wallet_vault_companions(
+                    source,
+                    candidate,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                ) {
+                    Ok((wallet_companions, paths)) => {
+                        if !wallet_companions.is_empty() {
+                            companions.extend(wallet_companions);
+                            input_metadata.insert(
+                                "companion_source_paths".into(),
+                                serde_json::Value::Object(paths),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "Wallet LevelDB image companions for {} could not be staged: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if teams_v2_technique(&technique.definition.manifest.id)
+                && candidate.content_path.is_none()
+            {
+                match self.stage_image_teams_v2_companions(
+                    source,
+                    candidate,
+                    &input_directory,
+                    &mut staged_bytes,
+                    byte_limit,
+                ) {
+                    Ok((teams_companions, paths)) => {
+                        if !teams_companions.is_empty() {
+                            companions.extend(teams_companions);
+                            input_metadata.insert(
+                                "companion_source_paths".into(),
+                                serde_json::Value::Object(paths),
+                            );
+                        }
+                    }
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "Teams v2 LevelDB image companions for {} could not be staged: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if windows_wmi_repository_technique(&technique.definition.manifest.id)
+                && candidate.content_path.is_none()
+            {
+                match self.image_content.windows_wmi_repository_companions(
+                    &source.case_id,
+                    source,
+                    &candidate.file_id,
+                ) {
+                    Ok(members) if !members.is_empty() => {
+                        let Some(group_bytes) = members
+                            .iter()
+                            .try_fold(staged_bytes, |total, member| total.checked_add(member.size))
+                        else {
+                            warnings += 1;
+                            skipped_reasons.push(
+                                "Windows WMI repository image companion byte total overflowed"
+                                    .into(),
+                            );
+                            staged_bytes = candidate_start_bytes;
+                            let _ = fs::remove_dir_all(&input_directory);
+                            continue;
+                        };
+                        if group_bytes > byte_limit {
+                            warnings += 1;
+                            skipped_reasons.push(format!(
+                                "Windows WMI repository image group exceeds the {byte_limit}-byte staging limit"
+                            ));
+                            staged_bytes = candidate_start_bytes;
+                            let _ = fs::remove_dir_all(&input_directory);
+                            continue;
+                        }
+                        self.check_execution_bytes(group_bytes)?;
+                        let mut source_paths = serde_json::Map::new();
+                        let mut failed = None;
+                        for member in members {
+                            let target = input_directory.join(&member.name);
+                            if let Err(error) = self
+                                .image_content
+                                .extract_file(
+                                    &source.case_id,
+                                    source,
+                                    &member.file_id,
+                                    member.size,
+                                    &target,
+                                )
+                                .and_then(|_| set_read_only(&target))
+                            {
+                                failed = Some(error.to_string());
+                                break;
+                            }
+                            source_paths.insert(member.name.clone(), json!(member.source_path));
+                            companions.push(target);
+                        }
+                        if let Some(reason) = failed {
+                            warnings += 1;
+                            skipped_reasons.push(format!(
+                                "Windows WMI repository image companion could not be staged: {}",
+                                truncate(&reason, 240)
+                            ));
+                            staged_bytes = candidate_start_bytes;
+                            let _ = fs::remove_dir_all(&input_directory);
+                            continue;
+                        }
+                        staged_bytes = group_bytes;
+                        input_metadata.insert(
+                            "companion_source_paths".into(),
+                            serde_json::Value::Object(source_paths),
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "Windows WMI repository image companions for {} could not be resolved: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if zoom_decrypted_technique(&technique.definition.manifest.id)
+                && candidate.content_path.is_none()
+            {
+                match self.image_content.zoom_decrypted_wal_companion(
+                    &source.case_id,
+                    source,
+                    &candidate.file_id,
+                ) {
+                    Ok(Some(member)) => {
+                        let Some(next) = staged_bytes.checked_add(member.size) else {
+                            warnings += 1;
+                            skipped_reasons.push(
+                                "Zoom SQLite image -wal companion byte total overflowed".into(),
+                            );
+                            staged_bytes = candidate_start_bytes;
+                            let _ = fs::remove_dir_all(&input_directory);
+                            continue;
+                        };
+                        if next > byte_limit {
+                            warnings += 1;
+                            skipped_reasons.push(format!(
+                                "Zoom SQLite image -wal companion exceeds the {byte_limit}-byte staging limit"
+                            ));
+                            staged_bytes = candidate_start_bytes;
+                            let _ = fs::remove_dir_all(&input_directory);
+                            continue;
+                        }
+                        self.check_execution_bytes(next)?;
+                        let target = input_directory.join(&member.name);
+                        if let Err(error) = self
+                            .image_content
+                            .extract_file(
+                                &source.case_id,
+                                source,
+                                &member.file_id,
+                                member.size,
+                                &target,
+                            )
+                            .and_then(|_| set_read_only(&target))
+                        {
+                            warnings += 1;
+                            skipped_reasons.push(format!(
+                                "Zoom SQLite image -wal companion could not be staged: {}",
+                                truncate(&error.to_string(), 240)
+                            ));
+                            staged_bytes = candidate_start_bytes;
+                            let _ = fs::remove_dir_all(&input_directory);
+                            continue;
+                        }
+                        companions.push(target);
+                        staged_bytes = next;
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "Zoom SQLite image -wal companion for {} could not be resolved: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if onedrive_odl_recovery_technique(&technique.definition.manifest.id)
+                && candidate.content_path.is_none()
+            {
+                match self.image_content.onedrive_odl_keystore_companion(
+                    &source.case_id,
+                    source,
+                    &candidate.file_id,
+                ) {
+                    Ok(Some(member)) => {
+                        let Some(next) = staged_bytes.checked_add(member.size) else {
+                            warnings += 1;
+                            skipped_reasons.push(
+                                "OneDrive ODL image keystore companion byte total overflowed"
+                                    .into(),
+                            );
+                            staged_bytes = candidate_start_bytes;
+                            let _ = fs::remove_dir_all(&input_directory);
+                            continue;
+                        };
+                        if next > byte_limit {
+                            warnings += 1;
+                            skipped_reasons.push(format!(
+                                "OneDrive ODL image keystore companion exceeds the {byte_limit}-byte staging limit"
+                            ));
+                            staged_bytes = candidate_start_bytes;
+                            let _ = fs::remove_dir_all(&input_directory);
+                            continue;
+                        }
+                        self.check_execution_bytes(next)?;
+                        let target = input_directory.join(&member.name);
+                        if let Err(error) = self
+                            .image_content
+                            .extract_file(
+                                &source.case_id,
+                                source,
+                                &member.file_id,
+                                member.size,
+                                &target,
+                            )
+                            .and_then(|_| set_read_only(&target))
+                        {
+                            warnings += 1;
+                            skipped_reasons.push(format!(
+                                "OneDrive ODL image keystore companion could not be staged: {}",
+                                truncate(&error.to_string(), 240)
+                            ));
+                            staged_bytes = candidate_start_bytes;
+                            let _ = fs::remove_dir_all(&input_directory);
+                            continue;
+                        }
+                        let mut source_paths = serde_json::Map::new();
+                        source_paths.insert(member.name.clone(), json!(member.source_path));
+                        companions.push(target);
+                        staged_bytes = next;
+                        input_metadata.insert(
+                            "companion_source_paths".into(),
+                            serde_json::Value::Object(source_paths),
+                        );
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "OneDrive ODL image keystore companion for {} could not be resolved: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if rdcman_recovery_technique(&technique.definition.manifest.id)
+                && candidate.content_path.is_none()
+            {
+                match self.image_content.rdcman_dpapi_companions(
+                    &source.case_id,
+                    source,
+                    &candidate.file_id,
+                ) {
+                    Ok(members) if !members.is_empty() => {
+                        let Some(group_bytes) = members
+                            .iter()
+                            .try_fold(staged_bytes, |total, member| total.checked_add(member.size))
+                        else {
+                            warnings += 1;
+                            skipped_reasons.push(
+                                "RDCMan image DPAPI companion byte total overflowed".into(),
+                            );
+                            staged_bytes = candidate_start_bytes;
+                            let _ = fs::remove_dir_all(&input_directory);
+                            continue;
+                        };
+                        if group_bytes > byte_limit {
+                            warnings += 1;
+                            skipped_reasons.push(format!(
+                                "RDCMan image DPAPI group exceeds the {byte_limit}-byte staging limit"
+                            ));
+                            staged_bytes = candidate_start_bytes;
+                            let _ = fs::remove_dir_all(&input_directory);
+                            continue;
+                        }
+                        self.check_execution_bytes(group_bytes)?;
+                        let mut source_paths = serde_json::Map::new();
+                        let mut failed = None;
+                        for member in members {
+                            let target = input_directory.join(&member.name);
+                            if let Err(error) = self
+                                .image_content
+                                .extract_file(
+                                    &source.case_id,
+                                    source,
+                                    &member.file_id,
+                                    member.size,
+                                    &target,
+                                )
+                                .and_then(|_| set_read_only(&target))
+                            {
+                                failed = Some(error.to_string());
+                                break;
+                            }
+                            source_paths.insert(member.name.clone(), json!(member.source_path));
+                            companions.push(target);
+                        }
+                        if let Some(reason) = failed {
+                            warnings += 1;
+                            skipped_reasons.push(format!(
+                                "RDCMan image DPAPI companion could not be staged: {}",
+                                truncate(&reason, 240)
+                            ));
+                            staged_bytes = candidate_start_bytes;
+                            let _ = fs::remove_dir_all(&input_directory);
+                            continue;
+                        }
+                        staged_bytes = group_bytes;
+                        input_metadata.insert(
+                            "companion_source_paths".into(),
+                            serde_json::Value::Object(source_paths),
+                        );
+                    }
+                    Ok(_) => {}
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "RDCMan image DPAPI companions for {} could not be resolved: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if filezilla_recovery_technique(&technique.definition.manifest.id)
+                && candidate.content_path.is_none()
+            {
+                match self.image_content.filezilla_queue_wal_companion(
+                    &source.case_id,
+                    source,
+                    &candidate.file_id,
+                ) {
+                    Ok(Some(member)) => {
+                        let Some(next) = staged_bytes.checked_add(member.size) else {
+                            warnings += 1;
+                            skipped_reasons.push(
+                                "FileZilla image queue WAL companion byte total overflowed".into(),
+                            );
+                            staged_bytes = candidate_start_bytes;
+                            let _ = fs::remove_dir_all(&input_directory);
+                            continue;
+                        };
+                        if next > byte_limit {
+                            warnings += 1;
+                            skipped_reasons.push(format!(
+                                "FileZilla image queue WAL companion exceeds the {byte_limit}-byte staging limit"
+                            ));
+                            staged_bytes = candidate_start_bytes;
+                            let _ = fs::remove_dir_all(&input_directory);
+                            continue;
+                        }
+                        self.check_execution_bytes(next)?;
+                        let target = input_directory.join(&member.name);
+                        if let Err(error) = self
+                            .image_content
+                            .extract_file(
+                                &source.case_id,
+                                source,
+                                &member.file_id,
+                                member.size,
+                                &target,
+                            )
+                            .and_then(|_| set_read_only(&target))
+                        {
+                            warnings += 1;
+                            skipped_reasons.push(format!(
+                                "FileZilla image queue WAL companion could not be staged: {}",
+                                truncate(&error.to_string(), 240)
+                            ));
+                            staged_bytes = candidate_start_bytes;
+                            let _ = fs::remove_dir_all(&input_directory);
+                            continue;
+                        }
+                        companions.push(target);
+                        staged_bytes = next;
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "FileZilla image queue WAL companion for {} could not be resolved: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
+                        ));
+                        staged_bytes = candidate_start_bytes;
+                        let _ = fs::remove_dir_all(&input_directory);
+                        continue;
+                    }
+                }
+            }
+            if cli_credentials_recovery_technique(&technique.definition.manifest.id)
+                && candidate.content_path.is_none()
+            {
+                match self.image_content.msal_dpapi_companion(
+                    &source.case_id,
+                    source,
+                    &candidate.file_id,
+                ) {
+                    Ok(Some(member)) => {
+                        let Some(next) = staged_bytes.checked_add(member.size) else {
+                            warnings += 1;
+                            skipped_reasons.push(
+                                "CLI credentials image DPAPI companion byte total overflowed"
+                                    .into(),
+                            );
+                            staged_bytes = candidate_start_bytes;
+                            let _ = fs::remove_dir_all(&input_directory);
+                            continue;
+                        };
+                        if next > byte_limit {
+                            warnings += 1;
+                            skipped_reasons.push(format!(
+                                "CLI credentials image DPAPI companion exceeds the {byte_limit}-byte staging limit"
+                            ));
+                            staged_bytes = candidate_start_bytes;
+                            let _ = fs::remove_dir_all(&input_directory);
+                            continue;
+                        }
+                        self.check_execution_bytes(next)?;
+                        let target = input_directory.join(&member.name);
+                        if let Err(error) = self
+                            .image_content
+                            .extract_file(
+                                &source.case_id,
+                                source,
+                                &member.file_id,
+                                member.size,
+                                &target,
+                            )
+                            .and_then(|_| set_read_only(&target))
+                        {
+                            warnings += 1;
+                            skipped_reasons.push(format!(
+                                "CLI credentials image DPAPI companion could not be staged: {}",
+                                truncate(&error.to_string(), 240)
+                            ));
+                            staged_bytes = candidate_start_bytes;
+                            let _ = fs::remove_dir_all(&input_directory);
+                            continue;
+                        }
+                        let mut source_paths = serde_json::Map::new();
+                        source_paths.insert(member.name.clone(), json!(member.source_path));
+                        companions.push(target);
+                        staged_bytes = next;
+                        input_metadata.insert(
+                            "companion_source_paths".into(),
+                            serde_json::Value::Object(source_paths),
+                        );
+                    }
+                    Ok(None) => {}
+                    Err(error) => {
+                        warnings += 1;
+                        skipped_reasons.push(format!(
+                            "CLI credentials image DPAPI companion for {} could not be resolved: {}",
+                            candidate.relative_path.display(),
+                            truncate(&error.to_string(), 240)
                         ));
                         staged_bytes = candidate_start_bytes;
                         let _ = fs::remove_dir_all(&input_directory);
@@ -8301,7 +12183,8 @@ impl IngestService {
             }
 
             self.check_execution_companions(candidate, &observed_companions)?;
-            if !skip_ordinary_companions(&technique.definition.manifest.id)
+            if (!skip_ordinary_companions(&technique.definition.manifest.id)
+                || cli_credentials_recovery_technique(&technique.definition.manifest.id))
                 && candidate.content_path.is_none()
                 && is_registry_hive_candidate(&candidate.relative_path)
             {
@@ -8692,7 +12575,10 @@ impl IngestService {
     ) -> AppResult<ProtocolStartConfig> {
         let definition = &technique.definition;
         let mut config = technique.run_config.volatility.clone();
-        if let Some(maximum) = definition
+        if !matches!(
+            definition.manifest.id.as_str(),
+            "org.martyrdom.remote.winscp-recovery" | "org.martyrdom.chat.teams-v2"
+        ) && let Some(maximum) = definition
             .manifest
             .selectors
             .iter()
@@ -8741,6 +12627,24 @@ impl IngestService {
                     json!("crewcrow-legacy-4000-1024"),
                 );
             }
+        }
+        if dropbox_dbx_recovery_technique(&definition.manifest.id) {
+            config.insert(
+                "dropboxDecrypt".into(),
+                json!(technique.run_config.dropbox_decrypt),
+            );
+        }
+        if telegram_tdata_recovery_technique(&definition.manifest.id) {
+            config.insert(
+                "telegramRecoverAuthKeys".into(),
+                json!(technique.run_config.telegram_recover_auth_keys),
+            );
+        }
+        if whatsapp_crypt_recovery_technique(&definition.manifest.id) {
+            config.insert(
+                "whatsappDecrypt".into(),
+                json!(technique.run_config.whatsapp_decrypt),
+            );
         }
         if definition.manifest.id != "org.martyrdom.hash.lookup" {
             return Ok(ProtocolStartConfig {
@@ -9943,6 +13847,81 @@ fn zoom_native_db_technique(id: &str) -> bool {
     id == "org.martyrdom.chat.zoom-native-db"
 }
 
+fn dropbox_dbx_recovery_technique(id: &str) -> bool {
+    id == "org.martyrdom.cloud.dropbox-dbx-recovery"
+}
+
+fn telegram_tdata_recovery_technique(id: &str) -> bool {
+    id == "org.martyrdom.chat.telegram-tdata-recovery"
+}
+
+fn whatsapp_crypt_recovery_technique(id: &str) -> bool {
+    id == "org.martyrdom.chat.whatsapp-crypt-recovery"
+}
+
+fn is_hex16_str(value: &str) -> bool {
+    value.len() == 16 && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn is_telegram_tdata_direct_companion(name: &str) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if matches!(
+        lower.as_str(),
+        "settingss" | "settings1" | "settings0" | "settings"
+    ) {
+        return true;
+    }
+    if name.len() == 17 {
+        let (hex_part, suffix) = name.split_at(16);
+        return is_hex16_str(hex_part)
+            && matches!(suffix.to_ascii_lowercase().as_str(), "s" | "0" | "1");
+    }
+    false
+}
+
+fn is_telegram_tdata_map_name(name: &str) -> bool {
+    matches!(
+        name.to_ascii_lowercase().as_str(),
+        "map0" | "map1" | "maps"
+    )
+}
+
+fn whatsapp_expected_keyfile(primary: &Path) -> Option<&'static str> {
+    let lower = primary.file_name()?.to_str()?.to_ascii_lowercase();
+    if lower.ends_with(".crypt14") {
+        Some("key")
+    } else if lower.ends_with(".crypt15") {
+        Some("encrypted_backup.key")
+    } else {
+        None
+    }
+}
+
+fn whatsapp_android_data_dir(primary: &Path) -> PathBuf {
+    let components = primary
+        .iter()
+        .filter_map(|c| c.to_str())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>();
+    let mut path = PathBuf::new();
+    if let Some(pos) = components.iter().position(|segment| {
+        segment.eq_ignore_ascii_case("sdcard")
+            || segment.eq_ignore_ascii_case("storage")
+            || segment.eq_ignore_ascii_case("data")
+            || segment.eq_ignore_ascii_case("Android")
+            || segment.eq_ignore_ascii_case("WhatsApp")
+    }) {
+        for segment in &components[..pos] {
+            path.push(segment);
+        }
+    }
+    path.push("data");
+    path.push("data");
+    path.push("com.whatsapp");
+    path.push("files");
+    path
+}
+
 fn zoom_image_catalog_path(data_dir: &Path, source: &DataSourceRecord) -> AppResult<PathBuf> {
     for id in [&source.case_id, &source.id] {
         if id.is_empty() || !id.bytes().all(|value| value.is_ascii_alphanumeric() || matches!(value, b'-' | b'_')) {
@@ -10055,8 +14034,299 @@ fn windows_wifi_recovery_technique(id: &str) -> bool {
     id == "org.martyrdom.windows.wifi-recovery"
 }
 
+fn windows_wireguard_recovery_technique(id: &str) -> bool {
+    id == "org.martyrdom.windows.wireguard-recovery"
+}
+
+fn windows_install_prefix_components(path: &Path) -> Vec<String> {
+    let parts = path
+        .iter()
+        .filter_map(|c| c.to_str())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>();
+    if let Some(pos) = parts
+        .iter()
+        .position(|part| part.eq_ignore_ascii_case("Users"))
+    {
+        return parts[..pos].iter().map(|s| (*s).to_owned()).collect();
+    }
+    Vec::new()
+}
+
+fn find_directory_system_protect_masterkey(
+    root: &EvidenceRoot,
+    root_prefix: &[String],
+    guid: &str,
+    required: bool,
+    label: &str,
+) -> AppResult<Option<(String, PathBuf, EvidenceFile)>> {
+    let mut current = None;
+    let mut actual = PathBuf::new();
+    for component in root_prefix.iter().map(String::as_str).chain([
+        "Windows",
+        "System32",
+        "Microsoft",
+        "Protect",
+        "S-1-5-18",
+    ]) {
+        let Some((name, dir)) = unique_evidence_dir(root, current.as_ref(), component, false)?
+        else {
+            if required {
+                return Err(AppError::Conflict(format!(
+                    "{label} is missing its LocalSystem Protect directory"
+                )));
+            }
+            return Ok(None);
+        };
+        actual.push(name);
+        current = Some(dir);
+    }
+    let sys_dir = current.as_ref().expect("nonempty S-1-5-18 path");
+    let mut matches = Vec::new();
+    if let Some((name, file)) = unique_evidence_file(root, Some(sys_dir), guid, false)? {
+        matches.push((name.to_string_lossy().into_owned(), actual.join(&name), file));
+    }
+    if let Some((user_name, user_dir)) = unique_evidence_dir(root, Some(sys_dir), "User", false)?
+        && let Some((name, file)) = unique_evidence_file(root, Some(&user_dir), guid, false)?
+    {
+        matches.push((
+            name.to_string_lossy().into_owned(),
+            actual.join(&user_name).join(&name),
+            file,
+        ));
+    }
+    if matches.len() > 1 {
+        return Err(AppError::Conflict(format!(
+            "{label} requires a unique referenced S-1-5-18 DPAPI master key"
+        )));
+    }
+    if matches.is_empty() && required {
+        return Err(AppError::Conflict(format!(
+            "{label} is missing its referenced S-1-5-18 DPAPI master key"
+        )));
+    }
+    if let Some((_, _, file)) = matches.first()
+        && file.len() > 1024 * 1024
+    {
+        return Err(AppError::PayloadTooLarge(format!(
+            "{label} DPAPI master key exceeds the 1 MiB staging limit"
+        )));
+    }
+    Ok(matches.pop())
+}
+
+fn wireguard_directory_context(primary: &Path) -> AppResult<(Option<Vec<String>>, Option<String>)> {
+    let source = primary.to_string_lossy().replace('\\', "/");
+    let trimmed = source.trim_start_matches('/');
+    let parts: Vec<&str> = trimmed.split('/').filter(|p| !p.is_empty()).collect();
+    if parts.is_empty() || parts.iter().any(|p| *p == "." || *p == "..") {
+        return Err(AppError::Conflict(
+            "Windows WireGuard source path is invalid".into(),
+        ));
+    }
+    let filename = *parts.last().unwrap();
+    if !filename.to_ascii_lowercase().ends_with(".conf.dpapi") {
+        return Err(AppError::Conflict(
+            "Windows WireGuard input must end with .conf.dpapi".into(),
+        ));
+    }
+    let parent_parts = &parts[..parts.len() - 1];
+    let parent_lower = parent_parts
+        .iter()
+        .map(|s| s.to_ascii_lowercase())
+        .collect::<Vec<_>>()
+        .join("/");
+    for marker in [
+        "program files/wireguard/data/configurations",
+        "program files (x86)/wireguard/data/configurations",
+        "programdata/wireguard/data/configurations",
+    ] {
+        if parent_lower == marker {
+            return Ok((Some(Vec::new()), None));
+        }
+        let slashed = format!("/{marker}");
+        if let Some(pos) = parent_lower.strip_suffix(&slashed).map(|head| head.len()) {
+            let prefix_len = parent_lower[..pos]
+                .split('/')
+                .filter(|p| !p.is_empty())
+                .count();
+            return Ok((
+                Some(parent_parts[..prefix_len].iter().map(|s| (*s).to_owned()).collect()),
+                None,
+            ));
+        }
+    }
+    let user_suffix = "/appdata/local/wireguard/data/configurations";
+    if let Some(before) = parent_lower.strip_suffix(user_suffix) {
+        let before_parts: Vec<&str> = before.split('/').filter(|p| !p.is_empty()).collect();
+        if before_parts.len() >= 2
+            && before_parts[before_parts.len() - 2].eq_ignore_ascii_case("users")
+        {
+            let prefix_len = before_parts.len() - 2;
+            let user = parent_parts[before_parts.len() - 1].to_owned();
+            return Ok((
+                Some(parent_parts[..prefix_len].iter().map(|s| (*s).to_owned()).collect()),
+                Some(user),
+            ));
+        }
+    }
+    if parts.len() <= 2 {
+        return Ok((None, None));
+    }
+    Err(AppError::Conflict(
+        "Windows WireGuard configuration is outside a supported WireGuard directory".into(),
+    ))
+}
+
+fn dropbox_source_user_context(primary: &Path) -> Option<(Vec<String>, String)> {
+    let parts = primary
+        .iter()
+        .filter_map(|c| c.to_str())
+        .filter(|s| !s.is_empty())
+        .collect::<Vec<_>>();
+    let pos = parts.iter().position(|p| p.eq_ignore_ascii_case("Users"))?;
+    let user = *parts.get(pos + 1)?;
+    if user.is_empty() || user == "." || user == ".." || user.chars().any(char::is_control) {
+        return None;
+    }
+    Some((
+        parts[..pos].iter().map(|s| (*s).to_owned()).collect(),
+        user.to_owned(),
+    ))
+}
+
+fn is_dropbox_ks_basename(name: &str) -> bool {
+    name.eq_ignore_ascii_case("ks")
+        || name.eq_ignore_ascii_case("ks_client")
+        || name.eq_ignore_ascii_case("ks.bin")
+        || name.eq_ignore_ascii_case("dropbox_ks.bin")
+        || name.eq_ignore_ascii_case("client")
+}
+
+fn decode_hex_bytes(input: &str) -> Option<Vec<u8>> {
+    if !input.len().is_multiple_of(2) {
+        return None;
+    }
+    let nibble = |byte: u8| match byte {
+        b'0'..=b'9' => Some(byte - b'0'),
+        b'a'..=b'f' => Some(byte - b'a' + 10),
+        b'A'..=b'F' => Some(byte - b'A' + 10),
+        _ => None,
+    };
+    let mut out = Vec::with_capacity(input.len() / 2);
+    for pair in input.as_bytes().chunks_exact(2) {
+        out.push((nibble(pair[0])? << 4) | nibble(pair[1])?);
+    }
+    Some(out)
+}
+
+fn dropbox_ks_envelope_guid(bytes: &[u8]) -> AppResult<String> {
+    const DPAPI_BLOB_HEADER: [u8; 20] = [
+        0x01, 0x00, 0x00, 0x00, 0xD0, 0x8C, 0x9D, 0xDF, 0x01, 0x15, 0xD1, 0x11, 0x8C, 0x7A, 0x00,
+        0xC0, 0x4F, 0xC2, 0x97, 0xEB,
+    ];
+    if bytes.len() < DPAPI_BLOB_HEADER.len() || bytes.len() > 64 * 1024 {
+        return Err(AppError::Conflict(
+            "Dropbox ks keystore blob size is invalid".into(),
+        ));
+    }
+    let dpapi_blob = if matches!(bytes[0], 0x0A | 0x0B) {
+        if bytes.len() >= 5 + DPAPI_BLOB_HEADER.len()
+            && 5usize
+                .checked_add(u32::from_le_bytes([bytes[1], bytes[2], bytes[3], bytes[4]]) as usize)
+                == Some(bytes.len())
+            && bytes[5..].starts_with(&DPAPI_BLOB_HEADER)
+        {
+            &bytes[5..]
+        } else if bytes.len() >= 1 + DPAPI_BLOB_HEADER.len()
+            && bytes[1..].starts_with(&DPAPI_BLOB_HEADER)
+        {
+            &bytes[1..]
+        } else {
+            return Err(AppError::Conflict(
+                "Dropbox ks keystore blob layout is unsupported".into(),
+            ));
+        }
+    } else if bytes.starts_with(&DPAPI_BLOB_HEADER) {
+        bytes
+    } else {
+        return Err(AppError::Conflict(
+            "Dropbox ks keystore blob is not a classic DPAPI envelope".into(),
+        ));
+    };
+    let metadata = parse_classic_dpapi_blob_metadata(dpapi_blob).map_err(|_| {
+        AppError::Conflict("Dropbox ks keystore DPAPI envelope is invalid".into())
+    })?;
+    if !normalize_guid_component(&metadata.masterkey_guid) {
+        return Err(AppError::Conflict(
+            "Dropbox ks keystore references an invalid DPAPI masterkey".into(),
+        ));
+    }
+    Ok(metadata.masterkey_guid)
+}
+
 fn windows_credential_recovery_technique(id: &str) -> bool {
     id == "org.martyrdom.windows.credential-recovery"
+}
+
+fn windows_powershell_credential_recovery_technique(id: &str) -> bool {
+    id == "org.martyrdom.windows.powershell-credential-recovery"
+}
+
+fn onepassword_recovery_technique(id: &str) -> bool {
+    id == "org.martyrdom.password.onepassword-recovery"
+}
+
+fn wallet_vault_recovery_technique(id: &str) -> bool {
+    id == "org.martyrdom.crypto.wallet-vault-recovery"
+}
+
+fn onedrive_odl_recovery_technique(id: &str) -> bool {
+    id == "org.martyrdom.cloud.onedrive-odl-recovery"
+}
+
+fn rdcman_recovery_technique(id: &str) -> bool {
+    id == "org.martyrdom.remote.rdcman-recovery"
+}
+
+fn filezilla_recovery_technique(id: &str) -> bool {
+    id == "org.martyrdom.remote.filezilla-recovery"
+}
+
+fn cli_credentials_recovery_technique(id: &str) -> bool {
+    id == "org.martyrdom.cloud.cli-credentials"
+}
+
+fn windows_wmi_repository_technique(id: &str) -> bool {
+    id == "org.martyrdom.windows.wmi-repository"
+}
+
+fn teams_v2_technique(id: &str) -> bool {
+    id == "org.martyrdom.chat.teams-v2"
+}
+
+fn zoom_decrypted_technique(id: &str) -> bool {
+    id == "org.martyrdom.chat.zoom-decrypted"
+}
+
+fn is_onepassword_band_name(lower: &str) -> bool {
+    let Some(rest) = lower.strip_prefix("band_") else {
+        return false;
+    };
+    let Some(hex_part) = rest.strip_suffix(".js") else {
+        return false;
+    };
+    (1..=4).contains(&hex_part.len()) && hex_part.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn is_wallet_leveldb_companion(lower: &str) -> bool {
+    lower.ends_with(".ldb")
+        || lower.ends_with(".sst")
+        || lower.ends_with(".log")
+        || (lower.starts_with("manifest-")
+            && lower.len() > 9
+            && lower.len() <= 64
+            && lower[9..].bytes().all(|byte| byte.is_ascii_digit()))
 }
 
 fn linux_keyring_roots_for_profile(path: &Path) -> AppResult<[PathBuf; 4]> {
@@ -10180,10 +14450,24 @@ fn skip_ordinary_companions(id: &str) -> bool {
         || standalone_primary_only_technique(id)
         || windows_account_secret_technique(id)
         || windows_wifi_recovery_technique(id)
+        || windows_wireguard_recovery_technique(id)
         || windows_credential_recovery_technique(id)
+        || windows_powershell_credential_recovery_technique(id)
         || keepass_recovery_technique(id)
+        || onepassword_recovery_technique(id)
+        || wallet_vault_recovery_technique(id)
+        || onedrive_odl_recovery_technique(id)
+        || rdcman_recovery_technique(id)
+        || filezilla_recovery_technique(id)
+        || cli_credentials_recovery_technique(id)
+        || windows_wmi_repository_technique(id)
+        || teams_v2_technique(id)
+        || zoom_decrypted_technique(id)
         || electron_secret_technique(id)
         || zoom_native_db_technique(id)
+        || dropbox_dbx_recovery_technique(id)
+        || telegram_tdata_recovery_technique(id)
+        || whatsapp_crypt_recovery_technique(id)
         || matches!(
             id,
             "org.martyrdom.hash.lookup"
@@ -10194,14 +14478,24 @@ fn skip_ordinary_companions(id: &str) -> bool {
                 | "org.martyrdom.picture.analyzer"
                 | "org.martyrdom.image.perceptual"
                 | "org.martyrdom.document.metadata"
+                | "org.martyrdom.archive.password-recovery"
+                | "org.martyrdom.document.password-recovery"
+                | "org.martyrdom.password.pwsafe-recovery"
+                | "org.martyrdom.password.bitwarden-recovery"
                 | "org.martyrdom.windows.prefetch"
                 | "org.martyrdom.windows.mft"
                 | "org.martyrdom.windows.event-logs"
                 | "org.martyrdom.windows.logfile"
+                | "org.martyrdom.windows.rdp-bitmap-cache"
+                | "org.martyrdom.windows.bits"
+                | "org.martyrdom.windows.powershell-history"
+                | "org.martyrdom.office.onenote"
                 | "org.martyrdom.pdf.revisions"
                 | "org.martyrdom.yara.analyzer"
                 | "org.martyrdom.malware.scanner"
                 | "org.martyrdom.steganography"
+                | "org.martyrdom.remote.mremoteng-recovery"
+                | "org.martyrdom.cloud.rclone-recovery"
         )
 }
 
@@ -10706,12 +15000,17 @@ fn technique_supports_derived_files(id: &str) -> bool {
             | "org.martyrdom.photorec.carver"
             | "org.martyrdom.filesystem.deleted-recovery"
             | "org.martyrdom.ntfs.resident-recovery"
+            | "org.martyrdom.archive.password-recovery"
+            | "org.martyrdom.document.password-recovery"
             | "org.martyrdom.crypto.aes-recovery"
             | "org.martyrdom.chat.electron-secrets"
             | "org.martyrdom.chat.zoom-native-db"
+            | "org.martyrdom.chat.whatsapp-crypt-recovery"
+            | "org.martyrdom.cloud.dropbox-dbx-recovery"
             | "org.martyrdom.android.adb-backup-recovery"
             | "org.martyrdom.ios.backup-recovery"
             | "org.martyrdom.windows.efs-recovery"
+            | "org.martyrdom.windows.rdp-bitmap-cache"
     )
 }
 
@@ -10827,23 +15126,45 @@ fn validate_derived_file_frame(
         && technique.definition.manifest.id == "org.martyrdom.filesystem.deleted-recovery")
         || (relationship == "recovered_resident_file"
             && technique.definition.manifest.id == "org.martyrdom.ntfs.resident-recovery")
+        || (relationship == "decrypted_archive_member"
+            && technique.definition.manifest.id == "org.martyrdom.archive.password-recovery")
         || (relationship == "decrypted_copy"
             && matches!(
                 technique.definition.manifest.id.as_str(),
                 "org.martyrdom.crypto.aes-recovery"
+                    | "org.martyrdom.document.password-recovery"
                     | "org.martyrdom.chat.electron-secrets"
                     | "org.martyrdom.chat.zoom-native-db"
+                    | "org.martyrdom.chat.whatsapp-crypt-recovery"
+                    | "org.martyrdom.cloud.dropbox-dbx-recovery"
                     | "org.martyrdom.windows.efs-recovery"
             ))
         || (relationship == "android_backup_tar"
             && technique.definition.manifest.id == "org.martyrdom.android.adb-backup-recovery")
         || (relationship == "ios_logical_backup_tar"
-            && technique.definition.manifest.id == "org.martyrdom.ios.backup-recovery");
+            && technique.definition.manifest.id == "org.martyrdom.ios.backup-recovery")
+        || (relationship == "rdp_cache_tile"
+            && technique.definition.manifest.id == "org.martyrdom.windows.rdp-bitmap-cache");
     if !relationship_allowed {
         return Err(AppError::BadRequest(format!(
             "unsupported derived relationship '{relationship}' for technique '{}'",
             technique.definition.manifest.id
         )));
+    }
+    if relationship == "rdp_cache_tile" {
+        let is_png_name = Path::new(&name)
+            .extension()
+            .and_then(|ext| ext.to_str())
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("png"));
+        let mime_ok = frame
+            .get("mime_type")
+            .and_then(serde_json::Value::as_str)
+            .is_none_or(|mime| mime.eq_ignore_ascii_case("image/png"));
+        if !is_png_name || !mime_ok {
+            return Err(AppError::BadRequest(
+                "rdp_cache_tile derived files must be PNG images".into(),
+            ));
+        }
     }
     let size = frame
         .get("size")
@@ -11312,7 +15633,10 @@ fn derived_file_record(
         artifact_count: 0,
         tags: if matches!(
             relationship,
-            "decrypted_copy" | "android_backup_tar" | "ios_logical_backup_tar"
+            "decrypted_copy"
+                | "decrypted_archive_member"
+                | "android_backup_tar"
+                | "ios_logical_backup_tar"
         ) {
             vec![
                 "Derived file".into(),
@@ -12662,10 +16986,23 @@ fn normalize_artifact(
             || matches!(
                 artifact_type.as_str(),
                 "network.wifi"
+                    | "network.vpn_config"
                     | "network.interface"
                     | "network.share"
                     | "media.thumbnail_cache_entry"
                     | "analysis.security_finding"
+                    | "remote.saved_session"
+                    | "remote.file_transfer"
+                    | "cloud.rclone_remote"
+                    | "cloud.onedrive_odl_event"
+                    | "chat.telegram_tdata"
+                    | "vault.entry"
+                    | "crypto.wallet_vault"
+                    | "windows.rdp_bitmap_tile"
+                    | "windows.bits_job"
+                    | "windows.wmi_persistence"
+                    | "office.onenote_note"
+                    | "office.onenote_embedded"
             )
         {
             windows_artifact_display(&artifact_type, &attributes)
@@ -13012,7 +17349,8 @@ fn browser_secret_safe_display(
                 .unwrap_or_else(|| "credential".into());
             let title = format!("{app} · {kind}");
             let value = [
-                first_string(attributes, &["state"]).map(|value| humanize_identifier(&value)),
+                first_string(attributes, &["state", "decryption_state"])
+                    .map(|value| humanize_identifier(&value)),
                 first_string(attributes, &["source_store"])
                     .map(|value| humanize_identifier(&value)),
             ]
@@ -13626,6 +17964,524 @@ fn windows_artifact_display(
             .collect::<Vec<_>>()
             .join(" · ");
             (name.clone(), if value.is_empty() { name } else { value })
+        }
+        "network.vpn_config" => {
+            let name = first_string(attributes, &["tunnel_name", "vpn_client"])
+                .unwrap_or_else(|| "VPN configuration".into());
+            let mut parts = Vec::new();
+            if let Some(client) = first_string(attributes, &["vpn_client"]) {
+                parts.push(client);
+            }
+            if let Some(peers) = attributes.get("peer_count").and_then(serde_json::Value::as_u64) {
+                parts.push(format!("{peers} peer(s)"));
+            }
+            let value = parts.join(" · ");
+            (name.clone(), if value.is_empty() { name } else { value })
+        }
+        "remote.saved_session" => {
+            let title = first_string(
+                attributes,
+                &["session_name", "name", "host_name", "hostname", "host"],
+            )
+            .unwrap_or_else(|| "Saved remote session".into());
+            let mut parts = Vec::new();
+            if let Some(client) = first_string(attributes, &["application", "client"]) {
+                parts.push(client);
+            }
+            if let Some(protocol) = first_string(attributes, &["fs_protocol", "protocol"]) {
+                parts.push(protocol);
+            }
+            let port = attributes
+                .get("port_number")
+                .or_else(|| attributes.get("port"))
+                .and_then(|value| {
+                    value
+                        .as_u64()
+                        .map(|n| n.to_string())
+                        .or_else(|| value.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
+                });
+            if let Some(host) = first_string(attributes, &["host_name", "hostname", "host"]) {
+                match port {
+                    Some(port) => parts.push(format!("{host}:{port}")),
+                    None => parts.push(host),
+                }
+            } else if let Some(port) = port {
+                parts.push(format!("port {port}"));
+            }
+            if let Some(username) = first_string(attributes, &["user_name", "username", "user"]) {
+                parts.push(username);
+            }
+            if let Some(state) = first_string(attributes, &["decryption_state"]) {
+                parts.push(state);
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "remote.file_transfer" => {
+            let title = first_string(
+                attributes,
+                &["remote_file", "local_file", "remote_path", "host"],
+            )
+            .unwrap_or_else(|| "Remote file transfer".into());
+            let mut parts = Vec::new();
+            if let Some(client) = first_string(attributes, &["client", "application"]) {
+                parts.push(client);
+            }
+            if let Some(direction) = first_string(attributes, &["direction"]) {
+                parts.push(direction);
+            }
+            let port = attributes.get("port").and_then(|value| {
+                value
+                    .as_u64()
+                    .map(|n| n.to_string())
+                    .or_else(|| value.as_str().map(str::trim).filter(|s| !s.is_empty()).map(str::to_owned))
+            });
+            if let Some(host) = first_string(attributes, &["host", "hostname"]) {
+                match port {
+                    Some(port) => parts.push(format!("{host}:{port}")),
+                    None => parts.push(host),
+                }
+            }
+            if let Some(remote_path) = first_string(attributes, &["remote_path"])
+                && remote_path != title
+            {
+                parts.push(remote_path);
+            } else if let Some(local_file) = first_string(attributes, &["local_file"])
+                && local_file != title
+            {
+                parts.push(local_file);
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "cloud.onedrive_odl_event" => {
+            let code_file = first_string(attributes, &["code_file"]);
+            let code_func = first_string(attributes, &["code_func"]);
+            let title = match (code_file, code_func) {
+                (Some(file), Some(func)) => format!("{file}::{func}"),
+                (Some(file), None) => file,
+                (None, Some(func)) => func,
+                (None, None) => "OneDrive ODL event".into(),
+            };
+            let mut parts = Vec::new();
+            let first_non_empty = |key: &str| {
+                attributes
+                    .get(key)
+                    .and_then(serde_json::Value::as_array)
+                    .and_then(|items| {
+                        items
+                            .iter()
+                            .filter_map(serde_json::Value::as_str)
+                            .map(str::trim)
+                            .find(|s| !s.is_empty())
+                            .map(str::to_owned)
+                    })
+            };
+            if let Some(detail) = first_non_empty("deobfuscated_strings")
+                .or_else(|| first_non_empty("extracted_paths"))
+                .or_else(|| first_non_empty("extracted_urls"))
+                .or_else(|| first_non_empty("strings"))
+            {
+                parts.push(detail);
+            }
+            if let Some(state) = first_string(attributes, &["deobfuscation_state"]) {
+                parts.push(state);
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "cloud.rclone_remote" => {
+            let encrypted = attributes
+                .get("config_encrypted")
+                .and_then(serde_json::Value::as_bool);
+            let title = first_string(attributes, &["remote_name"]).unwrap_or_else(|| {
+                if encrypted == Some(true) {
+                    "Encrypted Rclone config".into()
+                } else {
+                    "Rclone remote".into()
+                }
+            });
+            let mut parts = Vec::new();
+            if let Some(remote_type) = first_string(attributes, &["remote_type"]) {
+                parts.push(remote_type);
+            }
+            if let Some(target) = first_string(
+                attributes,
+                &["endpoint", "host", "bucket", "provider", "remote"],
+            ) {
+                parts.push(target);
+            }
+            if let Some(is_encrypted) = encrypted {
+                parts.push(if is_encrypted {
+                    "encrypted config".into()
+                } else {
+                    "plaintext config".into()
+                });
+            }
+            if let Some(state) = first_string(attributes, &["decryption_state"]) {
+                parts.push(state);
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "chat.telegram_tdata" => {
+            let accounts = attributes
+                .get("accounts")
+                .and_then(serde_json::Value::as_array);
+            let account_count = attributes
+                .get("account_count")
+                .and_then(serde_json::Value::as_u64)
+                .or_else(|| accounts.map(|arr| arr.len() as u64));
+            let user_ids: Vec<String> = accounts
+                .into_iter()
+                .flatten()
+                .filter_map(|acc| acc.get("user_id").and_then(serde_json::Value::as_i64))
+                .take(3)
+                .map(|id| id.to_string())
+                .collect();
+            let title = match (account_count, user_ids.as_slice()) {
+                (Some(1), [uid]) => format!("1 account (user {uid})"),
+                (Some(n), []) => {
+                    if n == 1 {
+                        "1 account".into()
+                    } else {
+                        format!("{n} accounts")
+                    }
+                }
+                (Some(n), ids) => {
+                    let joined = ids.join(", ");
+                    if n == 1 {
+                        format!("1 account (user {joined})")
+                    } else {
+                        format!("{n} accounts (users {joined})")
+                    }
+                }
+                (None, _) => first_string(attributes, &["tdata_root"])
+                    .unwrap_or_else(|| "Telegram Desktop tdata".into()),
+            };
+            let mut parts = Vec::new();
+            if let Some(state) = first_string(attributes, &["decryption_state"]) {
+                parts.push(state);
+            }
+            if let Some(main_dc) = accounts
+                .and_then(|arr| arr.first())
+                .and_then(|acc| acc.get("main_dc_id"))
+                .and_then(serde_json::Value::as_i64)
+            {
+                parts.push(format!("DC {main_dc}"));
+            }
+            if let Some(settings_count) = attributes
+                .get("settings")
+                .and_then(|s| s.get("parsed_setting_ids"))
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::len)
+            {
+                if settings_count == 1 {
+                    parts.push("1 setting".into());
+                } else {
+                    parts.push(format!("{settings_count} settings"));
+                }
+            }
+            if let Some(version) = attributes
+                .get("tdf_version")
+                .and_then(serde_json::Value::as_u64)
+                && parts.len() < 2
+            {
+                parts.push(format!("TDF v{version}"));
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "vault.entry" => {
+            let username_secret = attributes
+                .get("secret_fields")
+                .and_then(serde_json::Value::as_array)
+                .is_some_and(|fields| {
+                    fields.iter().any(|field| {
+                        field
+                            .as_str()
+                            .is_some_and(|name| name.eq_ignore_ascii_case("username"))
+                    })
+                });
+            let title = first_string(
+                attributes,
+                &[
+                    "title",
+                    "name",
+                    "database_name",
+                    "profile_name",
+                    "vault_name",
+                    "url",
+                ],
+            )
+            .unwrap_or_else(|| "Vault entry".into());
+            let mut parts = Vec::new();
+            if let Some(format) =
+                first_string(attributes, &["vault_format", "category_name", "item_type"])
+            {
+                parts.push(format);
+            }
+            if !username_secret
+                && let Some(user) = first_string(attributes, &["username", "email"])
+            {
+                parts.push(user);
+            }
+            if let Some(folder) = first_string(attributes, &["group", "folder_name", "vault_name"])
+                && folder != title
+            {
+                parts.push(folder);
+            }
+            if let Some(url) = first_string(attributes, &["url"])
+                && url != title
+            {
+                parts.push(url);
+            }
+            if let Some(state) = first_string(attributes, &["decryption_state"]) {
+                parts.push(state);
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "crypto.wallet_vault" => {
+            let title = first_string(attributes, &["wallet_app", "extension_id"])
+                .unwrap_or_else(|| "Crypto wallet vault".into());
+            let mut parts = Vec::new();
+            if let Some(ext) = first_string(attributes, &["extension_id"])
+                && ext != title
+            {
+                parts.push(ext);
+            }
+            if let Some(format) = first_string(attributes, &["vault_format", "source_format"]) {
+                parts.push(format);
+            }
+            if let Some(count) = attributes
+                .get("public_addresses")
+                .and_then(serde_json::Value::as_array)
+                .map(Vec::len)
+            {
+                if count == 1 {
+                    parts.push("1 address".into());
+                } else {
+                    parts.push(format!("{count} addresses"));
+                }
+            }
+            if let Some(state) = first_string(attributes, &["decryption_state"]) {
+                parts.push(state);
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "windows.rdp_bitmap_tile" => {
+            let key_hex = first_string(attributes, &["tile_key_hex"]);
+            let tile_idx = attributes
+                .get("tile_index")
+                .and_then(serde_json::Value::as_u64);
+            let title = match (tile_idx, key_hex.as_deref()) {
+                (Some(idx), Some(key)) => format!("Tile #{idx} ({key})"),
+                (None, Some(key)) => format!("RDP tile ({key})"),
+                (Some(idx), None) => format!("Tile #{idx}"),
+                (None, None) => "RDP bitmap tile".into(),
+            };
+            let mut parts = Vec::new();
+            if let Some(format) = first_string(attributes, &["cache_format"]) {
+                parts.push(format);
+            }
+            if let (Some(w), Some(h)) = (
+                attributes.get("width").and_then(serde_json::Value::as_u64),
+                attributes.get("height").and_then(serde_json::Value::as_u64),
+            ) {
+                parts.push(format!("{w}x{h}"));
+            }
+            if let Some(bpp) = attributes.get("bpp").and_then(serde_json::Value::as_u64) {
+                parts.push(format!("{bpp} bpp"));
+            }
+            if let Some(materialized) = attributes
+                .get("materialized")
+                .and_then(serde_json::Value::as_bool)
+            {
+                parts.push(if materialized {
+                    "materialized".into()
+                } else {
+                    "metadata only".into()
+                });
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "windows.bits_job" => {
+            let title = first_string(attributes, &["job_name", "job_id"])
+                .unwrap_or_else(|| "BITS job".into());
+            let mut parts = Vec::new();
+            if let Some(job_type) = first_string(attributes, &["job_type"]) {
+                parts.push(job_type);
+            }
+            if let Some(job_state) = first_string(attributes, &["job_state"]) {
+                parts.push(job_state);
+            }
+            let first_url = attributes
+                .get("remote_urls")
+                .and_then(serde_json::Value::as_array)
+                .and_then(|arr| {
+                    arr.iter()
+                        .filter_map(serde_json::Value::as_str)
+                        .map(str::trim)
+                        .find(|s| !s.is_empty())
+                        .map(str::to_owned)
+                });
+            if let Some(target) = first_string(attributes, &["notify_command"]).or(first_url) {
+                parts.push(truncate(&target, 160));
+            }
+            if attributes
+                .get("has_persistence_command")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            {
+                parts.push("persistence command".into());
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "windows.wmi_persistence" => {
+            let title = first_string(attributes, &["name", "wmi_class"])
+                .unwrap_or_else(|| "WMI persistence".into());
+            let mut parts = Vec::new();
+            if let Some(cls) = first_string(attributes, &["wmi_class"])
+                && cls != title
+            {
+                parts.push(cls);
+            }
+            if let Some(target) = first_string(
+                attributes,
+                &[
+                    "command_line_template",
+                    "executable_path",
+                    "script_file_name",
+                    "query",
+                    "consumer_ref",
+                    "filter_ref",
+                ],
+            ) {
+                parts.push(truncate(&target, 160));
+            }
+            if let Some(bound) = attributes
+                .get("binding_resolved")
+                .and_then(serde_json::Value::as_bool)
+            {
+                parts.push(if bound { "bound".into() } else { "unbound".into() });
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "os.shell_history" => {
+            let command = first_string(attributes, &["command"]).map(|cmd| {
+                let compact = cmd.replace(['\r', '\n'], " ");
+                truncate(compact.trim(), 120)
+            });
+            let title = command
+                .clone()
+                .or_else(|| first_string(attributes, &["host_name", "shell"]))
+                .unwrap_or_else(|| "Shell history".into());
+            let mut parts = Vec::new();
+            if let Some(shell) = first_string(attributes, &["shell"]) {
+                parts.push(shell);
+            }
+            if let Some(user) = first_string(attributes, &["user_profile", "username", "user"]) {
+                parts.push(user);
+            }
+            if let Some(start) = attributes
+                .get("line_start")
+                .and_then(serde_json::Value::as_u64)
+            {
+                let end = attributes
+                    .get("line_end")
+                    .and_then(serde_json::Value::as_u64)
+                    .unwrap_or(start);
+                if end > start {
+                    parts.push(format!("lines {start}-{end}"));
+                } else {
+                    parts.push(format!("line {start}"));
+                }
+            } else if let Some(lines) = first_string(attributes, &["lines"]) {
+                parts.push(format!("{lines} lines"));
+            }
+            if let Some(kind) = first_string(attributes, &["source_kind"]) {
+                parts.push(kind);
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "os.powershell_transcript" => {
+            let title = first_string(attributes, &["machine", "host_name", "username"])
+                .unwrap_or_else(|| "PowerShell transcript".into());
+            let mut parts = Vec::new();
+            if let Some(user) = first_string(attributes, &["username", "user_profile", "run_as_user"])
+                && user != title
+            {
+                parts.push(user);
+            }
+            if let Some(count) = attributes
+                .get("command_count")
+                .and_then(serde_json::Value::as_u64)
+            {
+                if count == 1 {
+                    parts.push("1 command".into());
+                } else {
+                    parts.push(format!("{count} commands"));
+                }
+            }
+            if let Some(ps_ver) = first_string(attributes, &["ps_version"]) {
+                parts.push(format!("PS {ps_ver}"));
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "office.onenote_note" => {
+            let title = first_string(attributes, &["title"]).unwrap_or_else(|| "OneNote note".into());
+            let mut parts = Vec::new();
+            if let Some(author) = first_string(attributes, &["author"]) {
+                parts.push(author);
+            }
+            if let Some(historical) = attributes
+                .get("is_historical_revision")
+                .and_then(serde_json::Value::as_bool)
+            {
+                parts.push(if historical {
+                    "historical revision".into()
+                } else {
+                    "current revision".into()
+                });
+            }
+            if let Some(text) = first_string(attributes, &["text"]) {
+                let compact = text.replace(['\r', '\n'], " ");
+                let preview = truncate(compact.trim(), 120);
+                if !preview.is_empty() && preview != title {
+                    parts.push(preview);
+                }
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
+        }
+        "office.onenote_embedded" => {
+            let title = first_string(attributes, &["filename", "detected_type"])
+                .unwrap_or_else(|| "OneNote embedded file".into());
+            let mut parts = Vec::new();
+            if let Some(detected) = first_string(attributes, &["detected_type"])
+                && detected != title
+            {
+                parts.push(detected);
+            }
+            if let Some(size) = attributes.get("size").and_then(serde_json::Value::as_u64) {
+                parts.push(format!("{size} bytes"));
+            }
+            if attributes
+                .get("is_executable_or_script")
+                .and_then(serde_json::Value::as_bool)
+                == Some(true)
+            {
+                parts.push("executable/script".into());
+            }
+            let value = parts.join(" · ");
+            (title.clone(), if value.is_empty() { title } else { value })
         }
         "network.interface" => {
             let name = first_string(
@@ -15119,13 +19975,23 @@ mod tests {
         let aes = scheduled_aes_recovery();
         let electron = scheduled_electron_secrets();
         let zoom = scheduled_zoom_native();
+        let mut dropbox = scheduled_zoom_native();
+        dropbox.definition.manifest.id = "org.martyrdom.cloud.dropbox-dbx-recovery".into();
+        let mut whatsapp = scheduled_zoom_native();
+        whatsapp.definition.manifest.id = "org.martyrdom.chat.whatsapp-crypt-recovery".into();
         assert!(technique_supports_derived_files(
             &aes.definition.manifest.id
         ));
         assert!(technique_supports_derived_files(
             &electron.definition.manifest.id
         ));
-        for producer in [&aes, &electron, &zoom] {
+        assert!(technique_supports_derived_files(
+            &dropbox.definition.manifest.id
+        ));
+        assert!(technique_supports_derived_files(
+            &whatsapp.definition.manifest.id
+        ));
+        for producer in [&aes, &electron, &zoom, &dropbox, &whatsapp] {
             assert!(
                 validate_derived_file_frame(
                     &frame,
@@ -15149,6 +20015,222 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    #[test]
+    fn dropbox_dbx_start_config_and_directory_companion_staging() {
+        let temp = tempdir().unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let mut technique = scheduled_zoom_native();
+        technique.definition.manifest.id = "org.martyrdom.cloud.dropbox-dbx-recovery".into();
+        let output = temp.path().join("output");
+        let inactive = state
+            .ingest
+            .technique_start_config(&mut technique, Some(&output))
+            .unwrap();
+        assert_eq!(inactive.values["dropboxDecrypt"], json!(false));
+
+        technique.run_config = TechniqueRunConfig::dropbox(
+            true,
+            BTreeMap::from([(
+                "dpapiPassword".into(),
+                EphemeralSecret::new("user-secret".into()),
+            )]),
+        );
+        let active = state
+            .ingest
+            .technique_start_config(&mut technique, Some(&output))
+            .unwrap();
+        assert_eq!(active.values["dropboxDecrypt"], json!(true));
+        assert_eq!(active.values["outputDirectory"], json!(output));
+        assert!(serde_json::to_string(&active).unwrap().contains("user-secret"));
+
+        // Directory companion staging: DPAPI mode stages -wal, NTUSER.DAT (+ LOG1), and Protect/<SID>/<GUID>.
+        let evidence = temp.path().join("evidence");
+        let dbx_dir = evidence.join("Users/alice/AppData/Local/Dropbox/instance1");
+        let nt_dir = evidence.join("Users/alice");
+        let protect_dir =
+            evidence.join("Users/alice/AppData/Roaming/Microsoft/Protect/S-1-5-21-1-2-3-1001");
+        fs::create_dir_all(&dbx_dir).unwrap();
+        fs::create_dir_all(&protect_dir).unwrap();
+        fs::write(dbx_dir.join("filecache.dbx"), b"encrypted-dbx").unwrap();
+        fs::write(dbx_dir.join("filecache.dbx-wal"), b"wal-bytes").unwrap();
+        fs::write(nt_dir.join("NTUSER.DAT"), b"regf-bytes").unwrap();
+        fs::write(nt_dir.join("NTUSER.DAT.LOG1"), b"log1-bytes").unwrap();
+        let guid = "33445566-7788-99aa-bbcc-ddeeff001122";
+        fs::write(protect_dir.join(guid), b"masterkey-bytes").unwrap();
+
+        let root = EvidenceRoot::open(&evidence, RootOptions::default()).unwrap();
+        let stage_dpapi = temp.path().join("stage-dpapi");
+        fs::create_dir_all(&stage_dpapi).unwrap();
+        let mut bytes = 0u64;
+        let (companions, paths) = state
+            .ingest
+            .stage_directory_dropbox_dbx_companions(
+                &root,
+                Path::new("Users/alice/AppData/Local/Dropbox/instance1/filecache.dbx"),
+                &stage_dpapi,
+                &mut bytes,
+                64 * 1024 * 1024,
+                &technique.run_config,
+            )
+            .unwrap();
+        assert_eq!(companions.len(), 4);
+        assert!(paths.contains_key("filecache.dbx-wal"));
+        assert!(paths.contains_key("NTUSER.DAT"));
+        assert!(paths.contains_key("NTUSER.DAT.LOG1"));
+        assert!(paths.contains_key(guid));
+
+        // Direct raw key mode must NOT stage NTUSER.DAT or DPAPI master keys.
+        let direct_cfg = TechniqueRunConfig::dropbox(
+            true,
+            BTreeMap::from([(
+                "dropboxDbxKeyHex".into(),
+                EphemeralSecret::new("11".repeat(32)),
+            )]),
+        );
+        let stage_direct = temp.path().join("stage-direct");
+        fs::create_dir_all(&stage_direct).unwrap();
+        let mut direct_bytes = 0u64;
+        let (direct_companions, direct_paths) = state
+            .ingest
+            .stage_directory_dropbox_dbx_companions(
+                &root,
+                Path::new("Users/alice/AppData/Local/Dropbox/instance1/filecache.dbx"),
+                &stage_direct,
+                &mut direct_bytes,
+                64 * 1024 * 1024,
+                &direct_cfg,
+            )
+            .unwrap();
+        assert_eq!(direct_companions.len(), 1);
+        assert!(direct_paths.contains_key("filecache.dbx-wal"));
+        assert!(!direct_paths.contains_key("NTUSER.DAT"));
+        assert!(!direct_paths.contains_key(guid));
+    }
+
+    #[test]
+    fn wireguard_and_chromium_appb_directory_companion_staging() {
+        fn synth_dpapi_blob(guid_bytes_le: [u8; 16]) -> Vec<u8> {
+            let mut blob = Vec::new();
+            blob.extend_from_slice(&1u32.to_le_bytes()); // version
+            // DPAPI provider GUID {df9d8cd0-1501-11d1-8c7a-00c04fc297eb}
+            blob.extend_from_slice(&[
+                0xd0, 0x8c, 0x9d, 0xdf, 0x01, 0x15, 0xd1, 0x11, 0x8c, 0x7a, 0x00, 0xc0, 0x4f, 0xc2,
+                0x97, 0xeb,
+            ]);
+            blob.extend_from_slice(&1u32.to_le_bytes()); // masterkey version
+            blob.extend_from_slice(&guid_bytes_le);
+            blob.extend_from_slice(&0u32.to_le_bytes()); // flags
+            blob.extend_from_slice(&0u32.to_le_bytes()); // description len
+            blob.extend_from_slice(&0x6610u32.to_le_bytes()); // alg_crypt (AES-256)
+            blob.extend_from_slice(&256u32.to_le_bytes()); // alg_crypt_len
+            blob.extend_from_slice(&16u32.to_le_bytes()); // salt_len
+            blob.extend_from_slice(&[0x11u8; 16]); // salt
+            blob.extend_from_slice(&0u32.to_le_bytes()); // hmac_key_len
+            blob.extend_from_slice(&0x800eu32.to_le_bytes()); // alg_hash (SHA-512)
+            blob.extend_from_slice(&512u32.to_le_bytes()); // alg_hash_len
+            blob.extend_from_slice(&0u32.to_le_bytes()); // hmac2_len
+            blob.extend_from_slice(&16u32.to_le_bytes()); // data_len
+            blob.extend_from_slice(&[0x22u8; 16]); // ciphertext
+            blob.extend_from_slice(&64u32.to_le_bytes()); // sign_len
+            blob.extend_from_slice(&[0x33u8; 64]); // signature
+            blob
+        }
+
+        let temp = tempdir().unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+        let evidence = temp.path().join("evidence");
+
+        // WireGuard directory staging: .conf.dpapi -> S-1-5-18/User/<guid> + SYSTEM + SECURITY + SYSTEM.LOG1
+        let sys_blob = synth_dpapi_blob([
+            0x44, 0x33, 0x22, 0x11, 0x66, 0x55, 0x88, 0x77, 0x99, 0xaa, 0xbb, 0xcc, 0xdd, 0xee,
+            0xff, 0x00,
+        ]);
+        let sys_guid = parse_classic_dpapi_blob_metadata(&sys_blob)
+            .unwrap()
+            .masterkey_guid;
+        let wg_dir = evidence.join("ProgramData/WireGuard/Data/Configurations");
+        let sys_protect = evidence.join("Windows/System32/Microsoft/Protect/S-1-5-18/User");
+        let config_dir = evidence.join("Windows/System32/config");
+        fs::create_dir_all(&wg_dir).unwrap();
+        fs::create_dir_all(&sys_protect).unwrap();
+        fs::create_dir_all(&config_dir).unwrap();
+        fs::write(wg_dir.join("corp0.conf.dpapi"), &sys_blob).unwrap();
+        fs::write(sys_protect.join(&sys_guid), b"sys-mk").unwrap();
+        fs::write(config_dir.join("SYSTEM"), b"regf-sys").unwrap();
+        fs::write(config_dir.join("SECURITY"), b"regf-sec").unwrap();
+        fs::write(config_dir.join("SYSTEM.LOG1"), b"sys-log1").unwrap();
+
+        let root = EvidenceRoot::open(&evidence, RootOptions::default()).unwrap();
+        let wg_stage = temp.path().join("wg-stage");
+        fs::create_dir_all(&wg_stage).unwrap();
+        let mut wg_bytes = 0u64;
+        let (wg_companions, wg_paths) = state
+            .ingest
+            .stage_directory_windows_wireguard_companions(
+                &root,
+                Path::new("ProgramData/WireGuard/Data/Configurations/corp0.conf.dpapi"),
+                &wg_stage,
+                &mut wg_bytes,
+                64 * 1024 * 1024,
+            )
+            .unwrap();
+        assert_eq!(wg_companions.len(), 4);
+        assert!(wg_paths.contains_key(&sys_guid));
+        assert!(wg_paths.contains_key("SYSTEM"));
+        assert!(wg_paths.contains_key("SECURITY"));
+        assert!(wg_paths.contains_key("SYSTEM.LOG1"));
+
+        // Chromium APPB directory staging: Local State with both encrypted_key (DPAPI) and app_bound_encrypted_key (APPB).
+        let user_blob = synth_dpapi_blob([
+            0x33, 0x22, 0x11, 0x00, 0x55, 0x44, 0x77, 0x66, 0x88, 0x99, 0xaa, 0xbb, 0xcc, 0xdd,
+            0xee, 0xff,
+        ]);
+        let user_guid = parse_classic_dpapi_blob_metadata(&user_blob)
+            .unwrap()
+            .masterkey_guid;
+        use base64::Engine as _;
+        let mut dpapi_prefixed = b"DPAPI".to_vec();
+        dpapi_prefixed.extend_from_slice(&user_blob);
+        let mut appb_prefixed = b"APPB".to_vec();
+        appb_prefixed.extend_from_slice(&sys_blob);
+        let local_state_json = json!({
+            "os_crypt": {
+                "encrypted_key": base64::engine::general_purpose::STANDARD.encode(dpapi_prefixed),
+                "app_bound_encrypted_key": base64::engine::general_purpose::STANDARD.encode(appb_prefixed),
+            }
+        });
+        let chrome_ud = evidence.join("Users/alice/AppData/Local/Google/Chrome/User Data");
+        let chrome_profile = chrome_ud.join("Default");
+        let user_protect =
+            evidence.join("Users/alice/AppData/Roaming/Microsoft/Protect/S-1-5-21-1-2-3-1001");
+        fs::create_dir_all(&chrome_profile).unwrap();
+        fs::create_dir_all(&user_protect).unwrap();
+        fs::write(chrome_ud.join("Local State"), local_state_json.to_string()).unwrap();
+        fs::write(chrome_profile.join("Cookies"), b"sqlite").unwrap();
+        fs::write(user_protect.join(&user_guid), b"user-mk").unwrap();
+
+        let chrome_stage = temp.path().join("chrome-stage");
+        fs::create_dir_all(&chrome_stage).unwrap();
+        let mut chrome_bytes = 0u64;
+        let (chrome_companions, chrome_paths) = state
+            .ingest
+            .stage_directory_chromium_dpapi_companions(
+                &root,
+                Path::new("Users/alice/AppData/Local/Google/Chrome/User Data/Default/Cookies"),
+                &chrome_stage,
+                &mut chrome_bytes,
+                64 * 1024 * 1024,
+            )
+            .unwrap();
+        assert_eq!(chrome_companions.len(), 6);
+        assert!(chrome_paths.contains_key("Local State"));
+        assert!(chrome_paths.contains_key(&user_guid));
+        assert!(chrome_paths.contains_key(&sys_guid));
+        assert!(chrome_paths.contains_key("SYSTEM"));
+        assert!(chrome_paths.contains_key("SECURITY"));
+        assert!(chrome_paths.contains_key("SYSTEM.LOG1"));
     }
 
     #[test]
@@ -18129,6 +23211,930 @@ mod tests {
         assert_eq!(serialized["password"], "keepass-start-frame-sentinel");
         assert!(serialized.get("keepassPassword").is_none());
         assert!(!format!("{start:?}").contains("keepass-start-frame-sentinel"));
+
+        // Batch 2 recovery start-frame contracts.
+        for (id, key, sentinel, expect_max_input_bytes) in [
+            (
+                "org.martyrdom.remote.winscp-recovery",
+                "winscpMasterPassword",
+                "winscp-start-sentinel",
+                false,
+            ),
+            (
+                "org.martyrdom.remote.mremoteng-recovery",
+                "mremotengMasterPassword",
+                "mremoteng-start-sentinel",
+                true,
+            ),
+            (
+                "org.martyrdom.cloud.rclone-recovery",
+                "rcloneConfigPassword",
+                "rclone-start-sentinel",
+                true,
+            ),
+        ] {
+            let def = state
+                .techniques
+                .resolve_selection(Some(&[id.into()]), "directory")
+                .unwrap()
+                .remove(0);
+            let mut technique = scheduled_for_test(def);
+            technique.run_config = TechniqueRunConfig::analysis_secrets(BTreeMap::from([(
+                key.into(),
+                EphemeralSecret::new(sentinel.into()),
+            )]));
+            let start = state
+                .ingest
+                .technique_start_config(&mut technique, None)
+                .unwrap();
+            let serialized = serde_json::to_value(&start).unwrap();
+            assert_eq!(serialized[key], sentinel);
+            assert_eq!(
+                serialized.get("maxInputBytes").is_some(),
+                expect_max_input_bytes,
+                "unexpected maxInputBytes for {id}"
+            );
+            assert!(!format!("{start:?}").contains(sentinel));
+        }
+
+        // WinSCP retains NTUSER.DAT .LOG1/.LOG2 transaction-log staging.
+        assert!(!skip_ordinary_companions(
+            "org.martyrdom.remote.winscp-recovery"
+        ));
+        assert!(skip_ordinary_companions(
+            "org.martyrdom.remote.mremoteng-recovery"
+        ));
+        assert!(skip_ordinary_companions(
+            "org.martyrdom.cloud.rclone-recovery"
+        ));
+
+        // Non-secret summaries for remote.saved_session and cloud.rclone_remote.
+        let winscp_attrs = serde_json::Map::from_iter([
+            ("application".into(), json!("WinSCP")),
+            ("session_name".into(), json!("prod-sftp")),
+            ("fs_protocol".into(), json!("SFTP")),
+            ("host_name".into(), json!("sftp.example.test")),
+            ("port_number".into(), json!(22)),
+            ("user_name".into(), json!("alice")),
+            ("decryption_state".into(), json!("recovered")),
+            ("password".into(), json!("WINSCP-PW-SENTINEL")),
+            ("proxy_password".into(), json!("WINSCP-PROXY-SENTINEL")),
+        ]);
+        let (title, value) = windows_artifact_display("remote.saved_session", &winscp_attrs);
+        assert_eq!(title, "prod-sftp");
+        assert!(value.contains("SFTP"));
+        assert!(value.contains("sftp.example.test:22"));
+        assert!(value.contains("alice"));
+        assert!(value.contains("recovered"));
+        assert!(!value.contains("WINSCP-PW-SENTINEL"));
+        assert!(!value.contains("WINSCP-PROXY-SENTINEL"));
+
+        let rclone_attrs = serde_json::Map::from_iter([
+            ("remote_name".into(), json!("prod-s3")),
+            ("remote_type".into(), json!("s3")),
+            ("endpoint".into(), json!("s3.example.test")),
+            ("config_encrypted".into(), json!(true)),
+            ("decryption_state".into(), json!("decrypted")),
+            ("secret_access_key".into(), json!("RCLONE-SAK-SENTINEL")),
+            ("pass".into(), json!("RCLONE-PASS-SENTINEL")),
+        ]);
+        let (title, value) = windows_artifact_display("cloud.rclone_remote", &rclone_attrs);
+        assert_eq!(title, "prod-s3");
+        assert!(value.contains("s3"));
+        assert!(value.contains("s3.example.test"));
+        assert!(value.contains("encrypted config"));
+        assert!(value.contains("decrypted"));
+        assert!(!value.contains("RCLONE-SAK-SENTINEL"));
+        assert!(!value.contains("RCLONE-PASS-SENTINEL"));
+
+        // Batch 3 start-frame contracts, companion staging, and non-secret summaries.
+        let tg_def = state
+            .techniques
+            .resolve_selection(
+                Some(&["org.martyrdom.chat.telegram-tdata-recovery".into()]),
+                "directory",
+            )
+            .unwrap()
+            .remove(0);
+        let mut tg_technique = scheduled_for_test(tg_def);
+        let tg_default = state
+            .ingest
+            .technique_start_config(&mut tg_technique, None)
+            .unwrap();
+        let tg_default_json = serde_json::to_value(&tg_default).unwrap();
+        assert_eq!(tg_default_json["telegramRecoverAuthKeys"], json!(false));
+        assert!(tg_default_json.get("telegramPasscode").is_none());
+
+        tg_technique.run_config = TechniqueRunConfig::telegram_tdata(
+            true,
+            BTreeMap::from([(
+                "telegramPasscode".into(),
+                EphemeralSecret::new("tg-pass-sentinel".into()),
+            )]),
+        );
+        let tg_active = state
+            .ingest
+            .technique_start_config(&mut tg_technique, None)
+            .unwrap();
+        let tg_active_json = serde_json::to_value(&tg_active).unwrap();
+        assert_eq!(tg_active_json["telegramRecoverAuthKeys"], json!(true));
+        assert_eq!(tg_active_json["telegramPasscode"], "tg-pass-sentinel");
+        assert!(!format!("{tg_active:?}").contains("tg-pass-sentinel"));
+
+        let wa_def = state
+            .techniques
+            .resolve_selection(
+                Some(&["org.martyrdom.chat.whatsapp-crypt-recovery".into()]),
+                "directory",
+            )
+            .unwrap()
+            .remove(0);
+        let mut wa_technique = scheduled_for_test(wa_def);
+        let wa_out = temp.path().join("wa-out");
+        let wa_default = state
+            .ingest
+            .technique_start_config(&mut wa_technique, Some(&wa_out))
+            .unwrap();
+        let wa_default_json = serde_json::to_value(&wa_default).unwrap();
+        assert_eq!(wa_default_json["whatsappDecrypt"], json!(false));
+        assert_eq!(wa_default_json["outputDirectory"], json!(wa_out));
+
+        let wa_key_hex = "ab".repeat(32);
+        wa_technique.run_config = TechniqueRunConfig::whatsapp_crypt(
+            true,
+            BTreeMap::from([(
+                "whatsappE2eeKeyHex".into(),
+                EphemeralSecret::new(wa_key_hex.clone()),
+            )]),
+        );
+        let wa_active = state
+            .ingest
+            .technique_start_config(&mut wa_technique, Some(&wa_out))
+            .unwrap();
+        let wa_active_json = serde_json::to_value(&wa_active).unwrap();
+        assert_eq!(wa_active_json["whatsappDecrypt"], json!(true));
+        assert_eq!(wa_active_json["whatsappE2eeKeyHex"], wa_key_hex);
+        assert!(!format!("{wa_active:?}").contains(&wa_key_hex));
+
+        assert!(skip_ordinary_companions(
+            "org.martyrdom.chat.telegram-tdata-recovery"
+        ));
+        assert!(skip_ordinary_companions(
+            "org.martyrdom.chat.whatsapp-crypt-recovery"
+        ));
+
+        // Telegram tdata directory companion staging: stages account keys, settings, and <16hex>/map*.
+        let tg_evidence = temp.path().join("tg-evidence");
+        let tdata = tg_evidence.join("Users/alice/AppData/Roaming/Telegram Desktop/tdata");
+        let acct_dir = tdata.join("D877F783D5D3EF8C");
+        fs::create_dir_all(&acct_dir).unwrap();
+        fs::write(tdata.join("key_datas"), b"TDF$key").unwrap();
+        fs::write(tdata.join("D877F783D5D3EF8Cs"), b"TDF$acct").unwrap();
+        fs::write(tdata.join("settings1"), b"TDF$set").unwrap();
+        fs::write(acct_dir.join("map0"), b"TDF$map").unwrap();
+        fs::write(tdata.join("unrelated.bin"), b"ignored").unwrap();
+        let tg_root = EvidenceRoot::open(&tg_evidence, RootOptions::default()).unwrap();
+        let tg_stage = temp.path().join("tg-stage");
+        fs::create_dir_all(&tg_stage).unwrap();
+        let mut tg_bytes = 0u64;
+        let (tg_companions, tg_paths) = state
+            .ingest
+            .stage_directory_telegram_tdata_companions(
+                &tg_root,
+                Path::new("Users/alice/AppData/Roaming/Telegram Desktop/tdata/key_datas"),
+                &tg_stage,
+                &mut tg_bytes,
+                64 * 1024 * 1024,
+            )
+            .unwrap();
+        assert_eq!(tg_companions.len(), 3);
+        assert!(tg_stage.join("D877F783D5D3EF8Cs").is_file());
+        assert!(tg_stage.join("settings1").is_file());
+        assert!(tg_stage.join("D877F783D5D3EF8C/map0").is_file());
+        assert!(!tg_stage.join("unrelated.bin").exists());
+        assert_eq!(
+            tg_paths["D877F783D5D3EF8C/map0"],
+            "Users/alice/AppData/Roaming/Telegram Desktop/tdata/D877F783D5D3EF8C/map0"
+        );
+
+        // WhatsApp keyfile companion staging: Android /data/data/com.whatsapp/files/key when decrypt=true & no hex key.
+        let wa_evidence = temp.path().join("wa-evidence");
+        let wa_db_dir = wa_evidence.join("sdcard/Android/media/com.whatsapp/WhatsApp/Databases");
+        let wa_key_dir = wa_evidence.join("data/data/com.whatsapp/files");
+        fs::create_dir_all(&wa_db_dir).unwrap();
+        fs::create_dir_all(&wa_key_dir).unwrap();
+        fs::write(wa_db_dir.join("msgstore.db.crypt14"), b"crypt14-bytes").unwrap();
+        fs::write(wa_key_dir.join("key"), vec![0x42u8; 158]).unwrap();
+        let wa_root = EvidenceRoot::open(&wa_evidence, RootOptions::default()).unwrap();
+
+        // Disabled mode stages nothing.
+        let wa_stage_off = temp.path().join("wa-stage-off");
+        fs::create_dir_all(&wa_stage_off).unwrap();
+        let mut wa_bytes = 0u64;
+        let (off_comps, _) = state
+            .ingest
+            .stage_directory_whatsapp_crypt_companions(
+                &wa_root,
+                Path::new("sdcard/Android/media/com.whatsapp/WhatsApp/Databases/msgstore.db.crypt14"),
+                &wa_stage_off,
+                &mut wa_bytes,
+                16 * 1024 * 1024,
+                &TechniqueRunConfig::whatsapp_crypt(false, BTreeMap::new()),
+            )
+            .unwrap();
+        assert!(off_comps.is_empty());
+
+        // Explicit hex key mode stages nothing (mutually exclusive with companion keyfile).
+        let (hex_comps, _) = state
+            .ingest
+            .stage_directory_whatsapp_crypt_companions(
+                &wa_root,
+                Path::new("sdcard/Android/media/com.whatsapp/WhatsApp/Databases/msgstore.db.crypt14"),
+                &wa_stage_off,
+                &mut wa_bytes,
+                16 * 1024 * 1024,
+                &wa_technique.run_config,
+            )
+            .unwrap();
+        assert!(hex_comps.is_empty());
+
+        // Decrypt=true with no hex key stages Android keyfile companion.
+        let wa_stage_on = temp.path().join("wa-stage-on");
+        fs::create_dir_all(&wa_stage_on).unwrap();
+        let (on_comps, on_paths) = state
+            .ingest
+            .stage_directory_whatsapp_crypt_companions(
+                &wa_root,
+                Path::new("sdcard/Android/media/com.whatsapp/WhatsApp/Databases/msgstore.db.crypt14"),
+                &wa_stage_on,
+                &mut wa_bytes,
+                16 * 1024 * 1024,
+                &TechniqueRunConfig::whatsapp_crypt(true, BTreeMap::new()),
+            )
+            .unwrap();
+        assert_eq!(on_comps.len(), 1);
+        assert!(wa_stage_on.join("key").is_file());
+        assert_eq!(on_paths["key"], "data/data/com.whatsapp/files/key");
+
+        // Non-secret summary for chat.telegram_tdata never leaks auth_keys.
+        let tg_attrs = serde_json::Map::from_iter([
+            ("decryption_state".into(), json!("decrypted")),
+            ("account_count".into(), json!(1)),
+            (
+                "accounts".into(),
+                json!([{"user_id": 123456789, "main_dc_id": 2}]),
+            ),
+            (
+                "settings".into(),
+                json!({"parsed_setting_ids": ["dbiAutoStart", "dbiDownloadPath"]}),
+            ),
+            (
+                "auth_keys".into(),
+                json!([{"user_id": 123456789, "dc_id": 2, "auth_key_hex": "TG-AUTHKEY-SENTINEL"}]),
+            ),
+        ]);
+        let (title, value) = windows_artifact_display("chat.telegram_tdata", &tg_attrs);
+        assert_eq!(title, "1 account (user 123456789)");
+        assert!(value.contains("decrypted"));
+        assert!(value.contains("DC 2"));
+        assert!(value.contains("2 settings"));
+        assert!(!title.contains("TG-AUTHKEY-SENTINEL"));
+        assert!(!value.contains("TG-AUTHKEY-SENTINEL"));
+    }
+
+    #[test]
+    fn phase_a_and_batch4_derived_files_companions_start_configs_and_summaries() {
+        let dir = tempdir().unwrap();
+        let config = Config::for_data_dir(dir.path().to_path_buf());
+        let state = AppState::bootstrap(config.clone()).unwrap();
+
+        // 1. Derived-file allowlisting & Restricted evidence tagging.
+        assert!(technique_supports_derived_files(
+            "org.martyrdom.archive.password-recovery"
+        ));
+        assert!(technique_supports_derived_files(
+            "org.martyrdom.document.password-recovery"
+        ));
+        assert!(!technique_supports_derived_files(
+            "org.martyrdom.password.pwsafe-recovery"
+        ));
+        assert!(!technique_supports_derived_files(
+            "org.martyrdom.password.bitwarden-recovery"
+        ));
+        assert!(!technique_supports_derived_files(
+            "org.martyrdom.password.onepassword-recovery"
+        ));
+        assert!(!technique_supports_derived_files(
+            "org.martyrdom.crypto.wallet-vault-recovery"
+        ));
+        assert!(!technique_supports_derived_files(
+            "org.martyrdom.windows.powershell-credential-recovery"
+        ));
+
+        let out_root = dir.path().join("controlled-output");
+        fs::create_dir_all(&out_root).unwrap();
+        let member_bytes = b"decrypted archive payload";
+        let member_file = out_root.join("0001_secret.txt");
+        fs::write(&member_file, member_bytes).unwrap();
+        let member_sha = format!("{:x}", Sha256::digest(member_bytes));
+        let doc_bytes = b"PK\x03\x04decrypted ooxml";
+        let doc_file = out_root.join("recovered.docx");
+        fs::write(&doc_file, doc_bytes).unwrap();
+        let doc_sha = format!("{:x}", Sha256::digest(doc_bytes));
+
+        let mut inputs = HashMap::new();
+        inputs.insert(
+            "in-1".into(),
+            StagedInput {
+                input_id: "in-1".into(),
+                file_id: "file-1".into(),
+                worker_run_id: "wrun-1".into(),
+                staged_path: dir.path().join("staged.bin"),
+                companions: Vec::new(),
+                source_path: "evidence/in.bin".into(),
+                derivation_depth: 0,
+                content_sha256: None,
+                ancestry_hashes: Vec::new(),
+                metadata: serde_json::Map::new(),
+            },
+        );
+        let claims = DerivedClaims::default();
+
+        // Archive password recovery accepts decrypted_archive_member, rejects decrypted_copy.
+        let archive_def = state
+            .techniques
+            .resolve_selection(
+                Some(&["org.martyrdom.archive.password-recovery".into()]),
+                "directory",
+            )
+            .unwrap()
+            .remove(0);
+        let archive_tech = scheduled_for_test(archive_def);
+        let archive_frame = json!({
+            "input_id": "in-1",
+            "path": member_file,
+            "relative_path": "0001_secret.txt",
+            "name": "0001_secret.txt",
+            "relationship": "decrypted_archive_member",
+            "size": 25,
+            "sha256": member_sha,
+        });
+        let pending_archive = validate_derived_file_frame(
+            &archive_frame,
+            &inputs,
+            &out_root,
+            &archive_tech,
+            &claims,
+            &config,
+        )
+        .unwrap();
+        assert_eq!(pending_archive.relationship, "decrypted_archive_member");
+        let mut wrong_archive = archive_frame.clone();
+        wrong_archive["relationship"] = json!("decrypted_copy");
+        assert!(
+            validate_derived_file_frame(
+                &wrong_archive,
+                &inputs,
+                &out_root,
+                &archive_tech,
+                &claims,
+                &config,
+            )
+            .is_err()
+        );
+
+        // Document password recovery accepts decrypted_copy, rejects decrypted_archive_member.
+        let doc_def = state
+            .techniques
+            .resolve_selection(
+                Some(&["org.martyrdom.document.password-recovery".into()]),
+                "directory",
+            )
+            .unwrap()
+            .remove(0);
+        let doc_tech = scheduled_for_test(doc_def);
+        let doc_frame = json!({
+            "input_id": "in-1",
+            "path": doc_file,
+            "relative_path": "recovered.docx",
+            "name": "recovered.docx",
+            "relationship": "decrypted_copy",
+            "size": 19,
+            "sha256": doc_sha,
+        });
+        let pending_doc = validate_derived_file_frame(
+            &doc_frame,
+            &inputs,
+            &out_root,
+            &doc_tech,
+            &claims,
+            &config,
+        )
+        .unwrap();
+        assert_eq!(pending_doc.relationship, "decrypted_copy");
+        let mut wrong_doc = doc_frame.clone();
+        wrong_doc["relationship"] = json!("decrypted_archive_member");
+        assert!(
+            validate_derived_file_frame(
+                &wrong_doc,
+                &inputs,
+                &out_root,
+                &doc_tech,
+                &claims,
+                &config,
+            )
+            .is_err()
+        );
+
+        // Both decrypted_archive_member and decrypted_copy carry Restricted + Decrypted tags.
+        let dummy_source = DataSourceRecord {
+            id: "src-1".into(),
+            case_id: "case-1".into(),
+            name: "evidence".into(),
+            kind: "directory".into(),
+            path: "/evidence".into(),
+            canonical_path: "/evidence".into(),
+            status: "ready".into(),
+            created_at: now(),
+            updated_at: now(),
+            file_count: 1,
+            artifact_count: 0,
+            technique_ids: Vec::new(),
+            error: None,
+        };
+        for rel in ["decrypted_archive_member", "decrypted_copy"] {
+            let record = derived_file_record(
+                &dummy_source,
+                "parent-1",
+                "child-1",
+                "$Derived/child-1/out.bin",
+                &doc_file,
+                19,
+                1,
+                &doc_sha,
+                rel,
+                Vec::new(),
+            );
+            assert!(record.tags.iter().any(|tag| tag == "Restricted"));
+            assert!(record.tags.iter().any(|tag| tag == "Decrypted"));
+        }
+
+        // 2. Start config keys strictly match worker allowlists & never leak secrets in Debug.
+        for (id, slot_key, sentinel, needs_output_dir) in [
+            (
+                "org.martyrdom.archive.password-recovery",
+                "password",
+                "archive-secret-sentinel",
+                true,
+            ),
+            (
+                "org.martyrdom.document.password-recovery",
+                "password",
+                "document-secret-sentinel",
+                true,
+            ),
+            (
+                "org.martyrdom.windows.powershell-credential-recovery",
+                "dpapiPassword",
+                "ps-dpapi-sentinel",
+                false,
+            ),
+            (
+                "org.martyrdom.password.pwsafe-recovery",
+                "pwsafePassword",
+                "pwsafe-secret-sentinel",
+                false,
+            ),
+            (
+                "org.martyrdom.password.bitwarden-recovery",
+                "bitwardenPassword",
+                "bw-secret-sentinel",
+                false,
+            ),
+            (
+                "org.martyrdom.password.onepassword-recovery",
+                "onepasswordPassword",
+                "op-secret-sentinel",
+                false,
+            ),
+            (
+                "org.martyrdom.crypto.wallet-vault-recovery",
+                "walletPassword",
+                "wallet-secret-sentinel",
+                false,
+            ),
+        ] {
+            let def = state
+                .techniques
+                .resolve_selection(Some(&[id.into()]), "directory")
+                .unwrap()
+                .remove(0);
+            let mut tech = scheduled_for_test(def);
+            tech.run_config.analysis_secrets.insert(
+                slot_key.into(),
+                EphemeralSecret::new(sentinel.into()),
+            );
+            let start = state
+                .ingest
+                .technique_start_config(&mut tech, needs_output_dir.then_some(out_root.as_path()))
+                .unwrap();
+            let serialized = serde_json::to_value(&start).unwrap();
+            assert_eq!(serialized[slot_key], sentinel);
+            assert!(serialized.get("maxInputBytes").is_some());
+            assert_eq!(serialized.get("outputDirectory").is_some(), needs_output_dir);
+            assert!(!format!("{start:?}").contains(sentinel));
+        }
+
+        // 3. Companion staging: PowerShell CLIXML, 1Password OPVault, and Wallet LevelDB.
+        let ev_dir = dir.path().join("evidence-root");
+        // PowerShell CLIXML + same-user Protect master key.
+        let ps_guid = "5e9ff133-40e3-4abe-8a2e-2b4e62bd0cc6";
+        use base64::Engine as _;
+        let dpapi_envelope = base64::engine::general_purpose::STANDARD
+            .decode("RFBBUEkBAAAA0Iyd3wEV0RGMegDAT8KX6wEAAAAz8Z9e40C+SoouK05ivQzGAAAAAAIAAAAAABBmAAAAAQAAIAAAAAARIjNEVWZ3iJmqu8zd7v8AESIzRFVmd4iZqrvM3e7/AAAAAA6AAAAAAgAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwAAAA+t/5261X1EPXoNd8+fv91ognzpGyym/1M78vdGfOMphl2Zzre4QfJx4U0fUIzjosQAAAAP5yd3Yln699MQCEn7TqSfxp/Ba+vR7Ji1pSJ7TPr7zimD/5Slev0vK6H5r6Mq46ohSMEPLzAWzKvD5xxvJt1sA=")
+            .unwrap();
+        let dpapi_hex: String = dpapi_envelope
+            .strip_prefix(b"DPAPI")
+            .unwrap()
+            .iter()
+            .map(|byte| format!("{byte:02x}"))
+            .collect();
+        let ps_clixml_rel = Path::new("Users/alice/Documents/cred.clixml");
+        let ps_mk_rel = Path::new(
+            "Users/alice/AppData/Roaming/Microsoft/Protect/S-1-5-21-1001/5e9ff133-40e3-4abe-8a2e-2b4e62bd0cc6",
+        );
+        fs::create_dir_all(ev_dir.join(ps_clixml_rel).parent().unwrap()).unwrap();
+        fs::create_dir_all(ev_dir.join(ps_mk_rel).parent().unwrap()).unwrap();
+        fs::write(
+            ev_dir.join(ps_clixml_rel),
+            format!("<Objs xmlns=\"http://schemas.microsoft.com/powershell/2004/04\"><SS>{dpapi_hex}</SS></Objs>"),
+        )
+        .unwrap();
+        fs::write(ev_dir.join(ps_mk_rel), b"fake-masterkey-bytes").unwrap();
+
+        // 1Password OPVault: profile.js + band_0.js + folders.js + ignored unrelated file.
+        let op_dir = ev_dir.join("Users/alice/Vault.opvault/default");
+        fs::create_dir_all(&op_dir).unwrap();
+        fs::write(op_dir.join("profile.js"), b"var profile={};").unwrap();
+        fs::write(op_dir.join("band_0.js"), b"ld({});").unwrap();
+        fs::write(op_dir.join("folders.js"), b"loadFolders({});").unwrap();
+        fs::write(op_dir.join("notes.txt"), b"ignored").unwrap();
+
+        // Wallet LevelDB: CURRENT + MANIFEST-000001 + 000005.ldb + 000003.log + ignored file.
+        let ldb_dir = ev_dir.join(
+            "Users/alice/AppData/Local/Google/Chrome/User Data/Default/Local Extension Settings/nkbihfbeogaeaoehlefnkodbefgpgknn",
+        );
+        fs::create_dir_all(&ldb_dir).unwrap();
+        fs::write(ldb_dir.join("CURRENT"), b"MANIFEST-000001\n").unwrap();
+        fs::write(ldb_dir.join("MANIFEST-000001"), b"manifest").unwrap();
+        fs::write(ldb_dir.join("000005.ldb"), b"ldb").unwrap();
+        fs::write(ldb_dir.join("000003.log"), b"log").unwrap();
+        fs::write(ldb_dir.join("unrelated.bin"), b"ignored").unwrap();
+
+        let evidence_root = EvidenceRoot::open(&ev_dir, RootOptions::default()).unwrap();
+
+        let ps_stage = dir.path().join("stage-ps");
+        fs::create_dir_all(&ps_stage).unwrap();
+        let mut staged_bytes = 0_u64;
+        let (ps_comps, ps_paths) = state
+            .ingest
+            .stage_directory_windows_powershell_companion(
+                &evidence_root,
+                ps_clixml_rel,
+                &ps_stage,
+                &mut staged_bytes,
+                16 * 1024 * 1024,
+            )
+            .unwrap();
+        assert_eq!(ps_comps.len(), 1);
+        assert_eq!(ps_comps[0].file_name().unwrap(), ps_guid);
+        assert_eq!(
+            ps_paths.get(ps_guid).and_then(serde_json::Value::as_str),
+            Some("Users/alice/AppData/Roaming/Microsoft/Protect/S-1-5-21-1001/5e9ff133-40e3-4abe-8a2e-2b4e62bd0cc6")
+        );
+
+        let op_stage = dir.path().join("stage-op");
+        fs::create_dir_all(&op_stage).unwrap();
+        let mut op_bytes = 0_u64;
+        let (op_comps, op_paths) = state
+            .ingest
+            .stage_directory_onepassword_companions(
+                &evidence_root,
+                Path::new("Users/alice/Vault.opvault/default/profile.js"),
+                &op_stage,
+                &mut op_bytes,
+                16 * 1024 * 1024,
+            )
+            .unwrap();
+        assert_eq!(op_comps.len(), 2);
+        assert!(op_paths.contains_key("band_0.js"));
+        assert!(op_paths.contains_key("folders.js"));
+        assert!(!op_paths.contains_key("notes.txt"));
+
+        let wallet_stage = dir.path().join("stage-wallet");
+        fs::create_dir_all(&wallet_stage).unwrap();
+        let mut wallet_bytes = 0_u64;
+        let (wallet_comps, wallet_paths) = state
+            .ingest
+            .stage_directory_wallet_vault_companions(
+                &evidence_root,
+                Path::new("Users/alice/AppData/Local/Google/Chrome/User Data/Default/Local Extension Settings/nkbihfbeogaeaoehlefnkodbefgpgknn/CURRENT"),
+                &wallet_stage,
+                &mut wallet_bytes,
+                16 * 1024 * 1024,
+            )
+            .unwrap();
+        assert_eq!(wallet_comps.len(), 3);
+        assert!(wallet_paths.contains_key("MANIFEST-000001"));
+        assert!(wallet_paths.contains_key("000005.ldb"));
+        assert!(wallet_paths.contains_key("000003.log"));
+        assert!(!wallet_paths.contains_key("unrelated.bin"));
+
+        // 4. Non-secret summaries for vault.entry and crypto.wallet_vault never leak secrets.
+        let vault_attrs = serde_json::Map::from_iter([
+            ("vault_format".into(), json!("pwsafe_v3")),
+            ("title".into(), json!("Bank Login")),
+            ("username".into(), json!("alice")),
+            ("password".into(), json!("VAULT-PW-SENTINEL")),
+            ("notes".into(), json!("VAULT-NOTE-SENTINEL")),
+            ("decryption_state".into(), json!("decrypted")),
+            ("secret_fields".into(), json!(["password", "notes"])),
+        ]);
+        let (v_title, v_value) = windows_artifact_display("vault.entry", &vault_attrs);
+        assert_eq!(v_title, "Bank Login");
+        assert!(v_value.contains("pwsafe_v3"));
+        assert!(v_value.contains("alice"));
+        assert!(v_value.contains("decrypted"));
+        assert!(!v_title.contains("VAULT-PW-SENTINEL"));
+        assert!(!v_value.contains("VAULT-PW-SENTINEL"));
+        assert!(!v_value.contains("VAULT-NOTE-SENTINEL"));
+
+        let wallet_attrs = serde_json::Map::from_iter([
+            ("wallet_app".into(), json!("metamask")),
+            ("extension_id".into(), json!("nkbihfbeogaeaoehlefnkodbefgpgknn")),
+            ("source_format".into(), json!("leveldb")),
+            ("decryption_state".into(), json!("recovered")),
+            ("public_addresses".into(), json!(["0x1111", "0x2222"])),
+            ("mnemonics".into(), json!(["WALLET-MNEMONIC-SENTINEL"])),
+            ("private_keys".into(), json!(["WALLET-PRIVKEY-SENTINEL"])),
+            ("secret_fields".into(), json!(["mnemonics", "private_keys"])),
+        ]);
+        let (w_title, w_value) = windows_artifact_display("crypto.wallet_vault", &wallet_attrs);
+        assert_eq!(w_title, "metamask");
+        assert!(w_value.contains("2 addresses"));
+        assert!(w_value.contains("recovered"));
+        assert!(!w_title.contains("WALLET-MNEMONIC-SENTINEL"));
+        assert!(!w_value.contains("WALLET-MNEMONIC-SENTINEL"));
+        assert!(!w_value.contains("WALLET-PRIVKEY-SENTINEL"));
+    }
+
+    #[test]
+    fn batch5_companions_start_configs_and_non_secret_summaries() {
+        let temp = tempdir().unwrap();
+        let state = AppState::bootstrap(Config::for_data_dir(temp.path().join("state"))).unwrap();
+
+        // 1. Companion gating & non-derived classification.
+        for id in [
+            "org.martyrdom.cloud.onedrive-odl-recovery",
+            "org.martyrdom.remote.rdcman-recovery",
+            "org.martyrdom.remote.filezilla-recovery",
+            "org.martyrdom.cloud.cli-credentials",
+        ] {
+            assert!(!technique_supports_derived_files(id));
+            assert!(skip_ordinary_companions(id));
+        }
+
+        // 2. Start configs strictly match each worker's allowlist (maxInputBytes + ephemeral secrets).
+        for (id, slot, value) in [
+            (
+                "org.martyrdom.cloud.onedrive-odl-recovery",
+                "onedriveKeyHex",
+                "00112233445566778899aabbccddeeff",
+            ),
+            (
+                "org.martyrdom.remote.rdcman-recovery",
+                "dpapiPassword",
+                "rdcman-dpapi-sentinel",
+            ),
+            (
+                "org.martyrdom.remote.filezilla-recovery",
+                "filezillaMasterPassword",
+                "filezilla-master-sentinel",
+            ),
+            (
+                "org.martyrdom.cloud.cli-credentials",
+                "mobaxtermMasterPassword",
+                "mobaxterm-master-sentinel",
+            ),
+        ] {
+            let def = state
+                .techniques
+                .resolve_selection(Some(&[id.into()]), "directory")
+                .unwrap()
+                .remove(0);
+            let mut tech = scheduled_for_test(def);
+            tech.run_config
+                .analysis_secrets
+                .insert(slot.to_owned(), EphemeralSecret::new(value.to_owned()));
+            let start_cfg = state
+                .ingest
+                .technique_start_config(&mut tech, None)
+                .unwrap();
+            let serialized = serde_json::to_value(&start_cfg).unwrap();
+            assert!(
+                serialized.get("maxInputBytes").is_some(),
+                "missing maxInputBytes for {id}"
+            );
+            assert!(
+                serialized.get("outputDirectory").is_none(),
+                "unexpected outputDirectory for {id}"
+            );
+            assert_eq!(serialized[slot], json!(value));
+            assert!(!format!("{start_cfg:?}").contains(value));
+        }
+
+        // 3. Directory companion staging for all 4 Batch 5 techniques.
+        let evidence = temp.path().join("evidence");
+        let od_dir = evidence.join("Users/alice/AppData/Local/Microsoft/OneDrive/logs/Business1");
+        let fz_dir = evidence.join("Users/alice/AppData/Roaming/FileZilla");
+        let rdg_dir = evidence.join("Users/alice/Documents");
+        let az_dir = evidence.join("Users/alice/.azure");
+        let alice_protect =
+            evidence.join("Users/alice/AppData/Roaming/Microsoft/Protect/S-1-5-21-1-2-3-1001");
+        let bob_protect =
+            evidence.join("Users/bob/AppData/Roaming/Microsoft/Protect/S-1-5-21-1-2-3-1002");
+        for dir in [&od_dir, &fz_dir, &rdg_dir, &az_dir, &alice_protect, &bob_protect] {
+            fs::create_dir_all(dir).unwrap();
+        }
+        fs::write(od_dir.join("SyncEngine.odl"), b"EBFGONED").unwrap();
+        fs::write(od_dir.join("general.keystore"), b"[{\"Key\":\"AAAAAAAAAAAAAAAAAAAAAA==\"}]")
+            .unwrap();
+        fs::write(fz_dir.join("queue.sqlite3"), b"SQLite format 3\0").unwrap();
+        fs::write(fz_dir.join("queue.sqlite3-wal"), b"wal-bytes").unwrap();
+        fs::write(fz_dir.join("queue.sqlite3-shm"), b"shm-bytes").unwrap();
+
+        let guid = "5e9ff133-40e3-4abe-8a2e-2b4e62bd0cc6";
+        let (dpapi_raw, dpapi_b64) = {
+            use base64::Engine as _;
+            let envelope = base64::engine::general_purpose::STANDARD
+                .decode("RFBBUEkBAAAA0Iyd3wEV0RGMegDAT8KX6wEAAAAz8Z9e40C+SoouK05ivQzGAAAAAAIAAAAAABBmAAAAAQAAIAAAAAARIjNEVWZ3iJmqu8zd7v8AESIzRFVmd4iZqrvM3e7/AAAAAA6AAAAAAgAAQAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAwAAAA+t/5261X1EPXoNd8+fv91ognzpGyym/1M78vdGfOMphl2Zzre4QfJx4U0fUIzjosQAAAAP5yd3Yln699MQCEn7TqSfxp/Ba+vR7Ji1pSJ7TPr7zimD/5Slev0vK6H5r6Mq46ohSMEPLzAWzKvD5xxvJt1sA=")
+                .unwrap();
+            let raw = envelope.strip_prefix(b"DPAPI").unwrap().to_vec();
+            let b64 = base64::engine::general_purpose::STANDARD.encode(&raw);
+            (raw, b64)
+        };
+        let rdg_xml = format!(
+            "<RDCMan><file><server><logonCredentials><password>{dpapi_b64}</password></logonCredentials></server></file></RDCMan>"
+        );
+        fs::write(rdg_dir.join("Corp.rdg"), &rdg_xml).unwrap();
+        fs::write(az_dir.join("msal_token_cache.bin"), &dpapi_raw).unwrap();
+        fs::write(alice_protect.join(guid), b"alice-mk").unwrap();
+        fs::write(bob_protect.join(guid), b"bob-mk").unwrap();
+
+        let root = EvidenceRoot::open(&evidence, RootOptions::default()).unwrap();
+
+        // OneDrive ODL: stages general.keystore with companion_source_paths.
+        let od_stage = temp.path().join("stage-od");
+        fs::create_dir(&od_stage).unwrap();
+        let mut bytes = 0;
+        let (od_files, od_paths) = state
+            .ingest
+            .stage_directory_onedrive_odl_companions(
+                &root,
+                Path::new("Users/alice/AppData/Local/Microsoft/OneDrive/logs/Business1/SyncEngine.odl"),
+                &od_stage,
+                &mut bytes,
+                10 * 1024 * 1024,
+            )
+            .unwrap();
+        assert_eq!(od_files.len(), 1);
+        assert_eq!(
+            od_paths["general.keystore"],
+            json!("Users/alice/AppData/Local/Microsoft/OneDrive/logs/Business1/general.keystore")
+        );
+
+        // FileZilla: stages queue.sqlite3-wal and never queue.sqlite3-shm.
+        let fz_stage = temp.path().join("stage-fz");
+        fs::create_dir(&fz_stage).unwrap();
+        let mut fz_bytes = 0;
+        let fz_files = state
+            .ingest
+            .stage_directory_filezilla_companions(
+                &root,
+                Path::new("Users/alice/AppData/Roaming/FileZilla/queue.sqlite3"),
+                &fz_stage,
+                &mut fz_bytes,
+                10 * 1024 * 1024,
+            )
+            .unwrap();
+        assert_eq!(fz_files.len(), 1);
+        assert_eq!(fz_files[0].file_name().unwrap(), "queue.sqlite3-wal");
+        assert!(!fz_stage.join("queue.sqlite3-shm").exists());
+
+        // RDCMan: stages only alice's same-user masterkey.
+        let rdg_stage = temp.path().join("stage-rdg");
+        fs::create_dir(&rdg_stage).unwrap();
+        let mut rdg_bytes = 0;
+        let (rdg_files, rdg_paths) = state
+            .ingest
+            .stage_directory_rdcman_companions(
+                &root,
+                Path::new("Users/alice/Documents/Corp.rdg"),
+                &rdg_stage,
+                &mut rdg_bytes,
+                10 * 1024 * 1024,
+            )
+            .unwrap();
+        assert_eq!(rdg_files.len(), 1);
+        assert_eq!(fs::read(&rdg_files[0]).unwrap(), b"alice-mk");
+        assert_eq!(
+            rdg_paths[guid],
+            json!(format!(
+                "Users/alice/AppData/Roaming/Microsoft/Protect/S-1-5-21-1-2-3-1001/{guid}"
+            ))
+        );
+
+        // CLI credentials MSAL: stages only alice's same-user masterkey.
+        let msal_stage = temp.path().join("stage-msal");
+        fs::create_dir(&msal_stage).unwrap();
+        let mut msal_bytes = 0;
+        let (msal_files, msal_paths) = state
+            .ingest
+            .stage_directory_cli_credentials_companions(
+                &root,
+                Path::new("Users/alice/.azure/msal_token_cache.bin"),
+                &msal_stage,
+                &mut msal_bytes,
+                10 * 1024 * 1024,
+            )
+            .unwrap();
+        assert_eq!(msal_files.len(), 1);
+        assert_eq!(fs::read(&msal_files[0]).unwrap(), b"alice-mk");
+        assert_eq!(
+            msal_paths[guid],
+            json!(format!(
+                "Users/alice/AppData/Roaming/Microsoft/Protect/S-1-5-21-1-2-3-1001/{guid}"
+            ))
+        );
+
+        // 4. Clean non-secret summaries for cloud.onedrive_odl_event, remote.file_transfer,
+        //    remote.saved_session (FileZilla/RDCMan), and app.credential (CLI creds).
+        let odl_attrs = serde_json::Map::from_iter([
+            ("code_file".into(), json!("SyncEngine.cpp")),
+            ("code_func".into(), json!("UploadFile")),
+            ("deobfuscated_strings".into(), json!(["Q4-Report.xlsx"])),
+            ("deobfuscation_state".into(), json!("deobfuscated")),
+        ]);
+        let (od_title, od_value) = windows_artifact_display("cloud.onedrive_odl_event", &odl_attrs);
+        assert_eq!(od_title, "SyncEngine.cpp::UploadFile");
+        assert!(od_value.contains("Q4-Report.xlsx"));
+        assert!(od_value.contains("deobfuscated"));
+
+        let fz_transfer = serde_json::Map::from_iter([
+            ("client".into(), json!("FileZilla")),
+            ("direction".into(), json!("upload")),
+            ("host".into(), json!("sftp.example.test")),
+            ("port".into(), json!(22)),
+            ("local_file".into(), json!("C:\\Users\\alice\\budget.xlsx")),
+            ("remote_file".into(), json!("budget.xlsx")),
+            ("remote_path".into(), json!("/uploads")),
+        ]);
+        let (ft_title, ft_value) = windows_artifact_display("remote.file_transfer", &fz_transfer);
+        assert_eq!(ft_title, "budget.xlsx");
+        assert!(ft_value.contains("FileZilla"));
+        assert!(ft_value.contains("upload"));
+        assert!(ft_value.contains("sftp.example.test:22"));
+
+        let fz_session = serde_json::Map::from_iter([
+            ("client".into(), json!("FileZilla")),
+            ("name".into(), json!("Prod SFTP")),
+            ("host".into(), json!("sftp.example.test")),
+            ("port".into(), json!(22)),
+            ("user".into(), json!("deploy")),
+            ("password".into(), json!("FZ-PW-SENTINEL")),
+            ("decryption_state".into(), json!("decrypted")),
+        ]);
+        let (fs_title, fs_value) = windows_artifact_display("remote.saved_session", &fz_session);
+        assert_eq!(fs_title, "Prod SFTP");
+        assert!(fs_value.contains("sftp.example.test:22"));
+        assert!(fs_value.contains("deploy"));
+        assert!(!fs_title.contains("FZ-PW-SENTINEL"));
+        assert!(!fs_value.contains("FZ-PW-SENTINEL"));
+
+        let aws_cred = serde_json::Map::from_iter([
+            ("app".into(), json!("aws_cli")),
+            ("credential_kind".into(), json!("aws_credentials_profile")),
+            ("source_store".into(), json!("aws_credentials_ini")),
+            ("decryption_state".into(), json!("plaintext")),
+            ("aws_secret_access_key".into(), json!("AWS-SECRET-SENTINEL")),
+            ("aws_session_token".into(), json!("AWS-TOKEN-SENTINEL")),
+        ]);
+        let (cred_title, cred_value) =
+            browser_secret_safe_display("app.credential", &aws_cred).unwrap();
+        assert!(!cred_title.contains("AWS-SECRET-SENTINEL"));
+        assert!(!cred_value.contains("AWS-SECRET-SENTINEL"));
+        assert!(!cred_value.contains("AWS-TOKEN-SENTINEL"));
+        assert!(cred_value.contains("Plaintext"));
     }
 
     #[test]
@@ -18731,5 +24737,370 @@ mod tests {
         });
         assert!(validate_artifact_payload(&valid, &["file.type".into()]).is_ok());
         assert!(validate_artifact_payload(&valid, &["web.history".into()]).is_err());
+    }
+
+    #[test]
+    fn batch6_derived_files_companions_start_configs_and_summaries() {
+        // 1. Derived-file allowlist for RDP bitmap cache tiles only.
+        assert!(technique_supports_derived_files(
+            "org.martyrdom.windows.rdp-bitmap-cache"
+        ));
+        for id in [
+            "org.martyrdom.windows.bits",
+            "org.martyrdom.windows.wmi-repository",
+            "org.martyrdom.chat.teams-v2",
+            "org.martyrdom.chat.zoom-decrypted",
+            "org.martyrdom.windows.powershell-history",
+            "org.martyrdom.office.onenote",
+        ] {
+            assert!(!technique_supports_derived_files(id), "{id}");
+        }
+
+        let temp = tempdir().unwrap();
+        let data_dir = temp.path().join("data");
+        let config = Config::for_data_dir(data_dir);
+        let state = AppState::bootstrap(config.clone()).unwrap();
+        let catalog = TechniqueCatalog::bundled().unwrap();
+
+        let output_root = temp.path().join("rdp-output");
+        fs::create_dir(&output_root).unwrap();
+        let tile_path = output_root.join("tile-000000-0102030405060708.png");
+        let png_bytes = b"\x89PNG\r\n\x1a\nfake-png-payload";
+        fs::write(&tile_path, png_bytes).unwrap();
+        let png_sha = hex_digest(Sha256::digest(png_bytes).as_slice());
+
+        let mut inputs = HashMap::new();
+        inputs.insert(
+            "input-1".into(),
+            StagedInput {
+                input_id: "input-1".into(),
+                file_id: "file-1".into(),
+                worker_run_id: "worker-1".into(),
+                staged_path: temp.path().join("Cache0000.bin"),
+                companions: Vec::new(),
+                source_path: "Users/alice/AppData/Local/Microsoft/Terminal Server Client/Cache/Cache0000.bin".into(),
+                derivation_depth: 0,
+                content_sha256: Some("11".repeat(32)),
+                ancestry_hashes: Vec::new(),
+                metadata: serde_json::Map::new(),
+            },
+        );
+        let rdp_def = catalog
+            .resolve_selection(
+                Some(&["org.martyrdom.windows.rdp-bitmap-cache".into()]),
+                "directory",
+            )
+            .unwrap()
+            .remove(0);
+        let rdp_tech = scheduled_for_test(rdp_def);
+        let claims = DerivedClaims::default();
+        let valid_frame = json!({
+            "type": "derived_file",
+            "input_id": "input-1",
+            "path": tile_path,
+            "relative_path": "tile-000000-0102030405060708.png",
+            "name": "tile-000000-0102030405060708.png",
+            "relationship": "rdp_cache_tile",
+            "mime_type": "image/png",
+            "parent_container": "Cache0000.bin",
+            "size": png_bytes.len() as u64,
+            "sha256": png_sha,
+            "source_offset": 12u64,
+            "source_length": 16396u64
+        });
+        let pending = validate_derived_file_frame(
+            &valid_frame,
+            &inputs,
+            &output_root,
+            &rdp_tech,
+            &claims,
+            &config,
+        )
+        .unwrap();
+        assert_eq!(pending.relationship, "rdp_cache_tile");
+        assert_eq!(pending.name, "tile-000000-0102030405060708.png");
+
+        // Non-PNG MIME or non-PNG filename is rejected for rdp_cache_tile.
+        let bad_mime = json!({
+            "type": "derived_file",
+            "input_id": "input-1",
+            "path": tile_path,
+            "relative_path": "tile-000000-0102030405060708.png",
+            "name": "tile-000000-0102030405060708.png",
+            "relationship": "rdp_cache_tile",
+            "mime_type": "application/octet-stream",
+            "size": png_bytes.len() as u64,
+            "sha256": png_sha
+        });
+        assert!(
+            validate_derived_file_frame(
+                &bad_mime,
+                &inputs,
+                &output_root,
+                &rdp_tech,
+                &claims,
+                &config,
+            )
+            .is_err()
+        );
+
+        // Wrong relationship is rejected for RDP bitmap cache.
+        let bad_rel = json!({
+            "type": "derived_file",
+            "input_id": "input-1",
+            "path": tile_path,
+            "relative_path": "tile-000000-0102030405060708.png",
+            "name": "tile-000000-0102030405060708.png",
+            "relationship": "decrypted_copy",
+            "mime_type": "image/png",
+            "size": png_bytes.len() as u64,
+            "sha256": png_sha
+        });
+        assert!(
+            validate_derived_file_frame(
+                &bad_rel,
+                &inputs,
+                &output_root,
+                &rdp_tech,
+                &claims,
+                &config,
+            )
+            .is_err()
+        );
+
+        // 2. Start-config validation across all 7 Batch 6 techniques.
+        for (id, expects_output_dir, expects_max_input) in [
+            ("org.martyrdom.windows.rdp-bitmap-cache", true, Some(134_217_728u64)),
+            ("org.martyrdom.windows.bits", false, Some(268_435_456u64)),
+            ("org.martyrdom.windows.wmi-repository", false, Some(536_870_912u64)),
+            ("org.martyrdom.chat.teams-v2", false, None),
+            ("org.martyrdom.chat.zoom-decrypted", false, Some(2_147_483_648u64)),
+            ("org.martyrdom.windows.powershell-history", false, Some(67_108_864u64)),
+            ("org.martyrdom.office.onenote", false, Some(134_217_728u64)),
+        ] {
+            let def = catalog
+                .resolve_selection(Some(&[id.into()]), "directory")
+                .unwrap()
+                .remove(0);
+            let mut tech = scheduled_for_test(def);
+            let cfg = state
+                .ingest
+                .technique_start_config(
+                    &mut tech,
+                    expects_output_dir.then_some(output_root.as_path()),
+                )
+                .unwrap();
+            assert_eq!(
+                cfg.values.contains_key("outputDirectory"),
+                expects_output_dir,
+                "{id}"
+            );
+            assert_eq!(
+                cfg.values.get("maxInputBytes").and_then(serde_json::Value::as_u64),
+                expects_max_input,
+                "{id}"
+            );
+        }
+
+        // 3. Companion staging: WMI repository, Teams v2 LevelDB, and Zoom decrypted -wal.
+        let evidence = temp.path().join("evidence");
+        let wmi_dir = evidence.join("Windows/System32/wbem/Repository");
+        let teams_dir = evidence.join(
+            "Users/alice/AppData/Local/Packages/MSTeams_8wekyb3d8bbwe/LocalCache/Microsoft/MSTeams/EBWebView/Default/IndexedDB/https_teams.microsoft.com_0.indexeddb.leveldb",
+        );
+        let zoom_dir = evidence.join("Users/alice/AppData/Roaming/Zoom/data");
+        fs::create_dir_all(&wmi_dir).unwrap();
+        fs::create_dir_all(&teams_dir).unwrap();
+        fs::create_dir_all(&zoom_dir).unwrap();
+
+        fs::write(wmi_dir.join("OBJECTS.DATA"), b"objects-data").unwrap();
+        fs::write(wmi_dir.join("MAPPING1.MAP"), b"map-1").unwrap();
+        fs::write(wmi_dir.join("MAPPING2.MAP"), b"map-2").unwrap();
+        fs::write(wmi_dir.join("MAPPING3.MAP"), b"map-3").unwrap();
+        fs::write(wmi_dir.join("INDEX.BTR"), b"index-btr").unwrap();
+        fs::write(wmi_dir.join("UNRELATED.TXT"), b"ignore").unwrap();
+
+        fs::write(teams_dir.join("CURRENT"), b"MANIFEST-000001\n").unwrap();
+        fs::write(teams_dir.join("MANIFEST-000001"), b"manifest").unwrap();
+        fs::write(teams_dir.join("000005.ldb"), b"ldb-bytes").unwrap();
+        fs::write(teams_dir.join("000006.sst"), b"sst-bytes").unwrap();
+        fs::write(teams_dir.join("000007.log"), b"log-bytes").unwrap();
+        fs::write(teams_dir.join("LOCK"), b"").unwrap();
+
+        fs::write(zoom_dir.join("zoomus.db"), b"SQLite format 3\0").unwrap();
+        fs::write(zoom_dir.join("zoomus.db-wal"), b"wal-bytes").unwrap();
+        fs::write(zoom_dir.join("zoomus.db-shm"), b"shm-bytes").unwrap();
+
+        let root = EvidenceRoot::open(&evidence, RootOptions::default()).unwrap();
+
+        let wmi_stage = temp.path().join("stage-wmi");
+        fs::create_dir(&wmi_stage).unwrap();
+        let mut wmi_bytes = 0;
+        let (wmi_files, wmi_paths) = state
+            .ingest
+            .stage_directory_wmi_repository_companions(
+                &root,
+                Path::new("Windows/System32/wbem/Repository/OBJECTS.DATA"),
+                &wmi_stage,
+                &mut wmi_bytes,
+                10 * 1024 * 1024,
+            )
+            .unwrap();
+        assert_eq!(wmi_files.len(), 4);
+        assert_eq!(
+            wmi_paths["MAPPING1.MAP"],
+            json!("Windows/System32/wbem/Repository/MAPPING1.MAP")
+        );
+        assert_eq!(
+            wmi_paths["MAPPING3.MAP"],
+            json!("Windows/System32/wbem/Repository/MAPPING3.MAP")
+        );
+        assert_eq!(
+            wmi_paths["INDEX.BTR"],
+            json!("Windows/System32/wbem/Repository/INDEX.BTR")
+        );
+        assert!(!wmi_stage.join("UNRELATED.TXT").exists());
+
+        let teams_stage = temp.path().join("stage-teams");
+        fs::create_dir(&teams_stage).unwrap();
+        let mut teams_bytes = 0;
+        let (teams_files, teams_paths) = state
+            .ingest
+            .stage_directory_teams_v2_companions(
+                &root,
+                Path::new("Users/alice/AppData/Local/Packages/MSTeams_8wekyb3d8bbwe/LocalCache/Microsoft/MSTeams/EBWebView/Default/IndexedDB/https_teams.microsoft.com_0.indexeddb.leveldb/CURRENT"),
+                &teams_stage,
+                &mut teams_bytes,
+                10 * 1024 * 1024,
+            )
+            .unwrap();
+        assert_eq!(teams_files.len(), 4);
+        assert!(teams_paths.contains_key("MANIFEST-000001"));
+        assert!(teams_paths.contains_key("000005.ldb"));
+        assert!(teams_paths.contains_key("000006.sst"));
+        assert!(teams_paths.contains_key("000007.log"));
+        assert!(!teams_stage.join("LOCK").exists());
+
+        let zoom_stage = temp.path().join("stage-zoom");
+        fs::create_dir(&zoom_stage).unwrap();
+        let mut zoom_bytes = 0;
+        let zoom_files = state
+            .ingest
+            .stage_directory_zoom_decrypted_companions(
+                &root,
+                Path::new("Users/alice/AppData/Roaming/Zoom/data/zoomus.db"),
+                &zoom_stage,
+                &mut zoom_bytes,
+                10 * 1024 * 1024,
+            )
+            .unwrap();
+        assert_eq!(zoom_files.len(), 1);
+        assert_eq!(zoom_files[0].file_name().unwrap(), "zoomus.db-wal");
+        assert!(!zoom_stage.join("zoomus.db-shm").exists());
+
+        // 4. Non-secret summary formatting for all 7 Batch 6 artifact types.
+        let (rdp_title, rdp_val) = windows_artifact_display(
+            "windows.rdp_bitmap_tile",
+            json!({
+                "cache_format": "rdp8_persistent_cache",
+                "tile_index": 7,
+                "tile_key_hex": "0102030405060708",
+                "width": 64,
+                "height": 64,
+                "bpp": 32,
+                "materialized": true
+            })
+            .as_object()
+            .unwrap(),
+        );
+        assert_eq!(rdp_title, "Tile #7 (0102030405060708)");
+        assert!(rdp_val.contains("64x64") && rdp_val.contains("materialized"));
+
+        let (bits_title, bits_val) = windows_artifact_display(
+            "windows.bits_job",
+            json!({
+                "job_name": "Updater",
+                "job_type": "download",
+                "job_state": "transferred",
+                "notify_command": "C:\\Windows\\System32\\cmd.exe",
+                "has_persistence_command": true
+            })
+            .as_object()
+            .unwrap(),
+        );
+        assert_eq!(bits_title, "Updater");
+        assert!(bits_val.contains("download") && bits_val.contains("persistence command"));
+
+        let (wmi_title, wmi_val) = windows_artifact_display(
+            "windows.wmi_persistence",
+            json!({
+                "wmi_class": "CommandLineEventConsumer",
+                "name": "EvilConsumer",
+                "command_line_template": "powershell.exe -nop",
+                "binding_resolved": true
+            })
+            .as_object()
+            .unwrap(),
+        );
+        assert_eq!(wmi_title, "EvilConsumer");
+        assert!(wmi_val.contains("CommandLineEventConsumer") && wmi_val.contains("bound"));
+
+        let (ps_title, ps_val) = windows_artifact_display(
+            "os.shell_history",
+            json!({
+                "shell": "powershell",
+                "user_profile": "alice",
+                "command": "Get-Process",
+                "line_start": 4,
+                "line_end": 4,
+                "source_kind": "psreadline"
+            })
+            .as_object()
+            .unwrap(),
+        );
+        assert_eq!(ps_title, "Get-Process");
+        assert!(ps_val.contains("powershell") && ps_val.contains("alice") && ps_val.contains("line 4"));
+
+        let (tr_title, tr_val) = windows_artifact_display(
+            "os.powershell_transcript",
+            json!({
+                "machine": "WORKSTATION01",
+                "username": "CORP\\alice",
+                "command_count": 3,
+                "ps_version": "7.4.1"
+            })
+            .as_object()
+            .unwrap(),
+        );
+        assert_eq!(tr_title, "WORKSTATION01");
+        assert!(tr_val.contains("3 commands") && tr_val.contains("PS 7.4.1"));
+
+        let (note_title, note_val) = windows_artifact_display(
+            "office.onenote_note",
+            json!({
+                "title": "Incident Notes",
+                "author": "Alice",
+                "is_historical_revision": true,
+                "text": "Draft timeline details"
+            })
+            .as_object()
+            .unwrap(),
+        );
+        assert_eq!(note_title, "Incident Notes");
+        assert!(note_val.contains("Alice") && note_val.contains("historical revision"));
+
+        let (emb_title, emb_val) = windows_artifact_display(
+            "office.onenote_embedded",
+            json!({
+                "filename": "invoice.hta",
+                "detected_type": "text/html",
+                "size": 2048,
+                "is_executable_or_script": true
+            })
+            .as_object()
+            .unwrap(),
+        );
+        assert_eq!(emb_title, "invoice.hta");
+        assert!(emb_val.contains("2048 bytes") && emb_val.contains("executable/script"));
     }
 }

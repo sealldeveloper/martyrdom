@@ -14,6 +14,7 @@ use martyrdom_windows_efs_recovery::{
 };
 use serde::Deserialize;
 use serde_json::{Value, json};
+use zeroize::Zeroizing;
 
 const PROTOCOL: &str = "martyrdom.plugin/v1";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
@@ -94,7 +95,7 @@ fn run() -> Result<(), PluginError> {
                                 "controlled_output_config":"outputDirectory",
                                 "algorithms":["Windows EFS CALG_AES_256"],
                                 "key_wrap":"CAPI little-endian RSA PKCS1v1.5",
-                                "private_key":"unencrypted PKCS8 PEM or DER",
+                                "private_key":"PKCS8 PEM/DER, encrypted PKCS8 PEM, or authenticated PFX",
                                 "metadata":"strict V1/version-2 certificate DDF",
                                 "legacy_desx":false
                             }
@@ -178,9 +179,9 @@ fn read_commands(sender: mpsc::Sender<Inbound>, cancelled: Arc<AtomicBool>) {
     let reader = BufReader::new(stdin.lock());
     for line in reader.lines() {
         let line = match line {
-            Ok(line) => line,
-            Err(error) => {
-                let _ = sender.send(Inbound::Invalid(format!("stdin read failed: {error}")));
+            Ok(line) => Zeroizing::new(line),
+            Err(_) => {
+                let _ = sender.send(Inbound::Invalid("stdin read failed".into()));
                 return;
             }
         };
@@ -197,8 +198,11 @@ fn read_commands(sender: mpsc::Sender<Inbound>, cancelled: Arc<AtomicBool>) {
                     return;
                 }
             }
-            Err(error) => {
-                if sender.send(Inbound::Invalid(error.to_string())).is_err() {
+            Err(_) => {
+                if sender
+                    .send(Inbound::Invalid("invalid protocol frame".into()))
+                    .is_err()
+                {
                     return;
                 }
             }

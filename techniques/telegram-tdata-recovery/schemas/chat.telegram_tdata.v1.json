@@ -1,0 +1,231 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/chat.telegram_tdata.v1.json",
+  "title": "Telegram Desktop tdata recovery artifact",
+  "type": "object",
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "additionalProperties": false,
+  "properties": {
+    "type": { "const": "chat.telegram_tdata" },
+    "category": { "const": "communication" },
+    "timestamp": { "type": ["string", "null"] },
+    "sensitivity": { "enum": ["private", "secret"] },
+    "attributes": {
+      "type": "object",
+      "required": [
+        "decryption_state",
+        "tdf_version",
+        "tdata_root",
+        "passcode_required",
+        "auth_keys_recovered"
+      ],
+      "properties": {
+        "decryption_state": {
+          "enum": ["decrypted", "secret_required", "decryption_failed"]
+        },
+        "tdf_version": { "type": "integer", "minimum": 0 },
+        "tdata_root": { "type": "string", "maxLength": 4096 },
+        "passcode_required": { "type": "boolean" },
+        "auth_keys_recovered": { "type": "boolean" },
+        "kdf_method": {
+          "enum": [
+            "tdesktop_pbkdf2_sha512",
+            "pbkdf2_sha512",
+            "tdesktop_legacy_pbkdf2_sha1"
+          ]
+        },
+        "account_count": { "type": "integer", "minimum": 0, "maximum": 64 },
+        "account_indices": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "type": "integer", "minimum": 0 }
+        },
+        "account_data_names": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "type": "string", "pattern": "^[0-9A-F]{16}$" }
+        },
+        "main_account_index": { "type": ["integer", "null"], "minimum": 0 },
+        "accounts": {
+          "type": "array",
+          "maxItems": 64,
+          "items": {
+            "type": "object",
+            "required": [
+              "data_name",
+              "source_file",
+              "tdf_version",
+              "block_id",
+              "user_id",
+              "main_dc_id",
+              "dc_ids",
+              "dc_key_fingerprints",
+              "keys_to_destroy_count"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "data_name": { "type": "string", "pattern": "^[0-9A-F]{16}$" },
+              "source_file": { "type": "string", "maxLength": 256 },
+              "tdf_version": { "type": "integer", "minimum": 0 },
+              "block_id": { "type": "string", "pattern": "^0x[0-9a-f]+$" },
+              "user_id": { "type": "integer", "minimum": 0 },
+              "main_dc_id": { "type": "integer" },
+              "dc_ids": {
+                "type": "array",
+                "maxItems": 64,
+                "items": { "type": "integer" }
+              },
+              "dc_key_fingerprints": {
+                "type": "array",
+                "maxItems": 64,
+                "items": {
+                  "type": "object",
+                  "required": ["dc_id", "key_sha256"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "dc_id": { "type": "integer" },
+                    "key_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+                  }
+                }
+              },
+              "keys_to_destroy_count": { "type": "integer", "minimum": 0 }
+            }
+          }
+        },
+        "maps": {
+          "type": "array",
+          "maxItems": 128,
+          "items": {
+            "type": "object",
+            "required": [
+              "account_data_name",
+              "source_file",
+              "tdf_version",
+              "drafts_count",
+              "draft_positions_count",
+              "legacy_cache_count",
+              "file_keys_count",
+              "has_self_serialized",
+              "locations_key_present",
+              "key_tags"
+            ],
+            "additionalProperties": false,
+            "properties": {
+              "account_data_name": { "type": "string", "pattern": "^[0-9A-F]{16}$" },
+              "source_file": { "type": "string", "maxLength": 256 },
+              "tdf_version": { "type": "integer", "minimum": 0 },
+              "drafts_count": { "type": "integer", "minimum": 0 },
+              "draft_positions_count": { "type": "integer", "minimum": 0 },
+              "legacy_cache_count": { "type": "integer", "minimum": 0 },
+              "file_keys_count": { "type": "integer", "minimum": 0 },
+              "has_self_serialized": { "type": "boolean" },
+              "self_serialized_bytes": { "type": ["integer", "null"], "minimum": 0 },
+              "locations_key_present": { "type": "boolean" },
+              "key_tags": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "unknown_tag": { "type": ["string", "null"] }
+            }
+          }
+        },
+        "settings": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": [
+            "source_file",
+            "tdf_version",
+            "parsed_setting_ids",
+            "unknown_setting_ids"
+          ],
+          "properties": {
+            "source_file": { "type": "string", "maxLength": 256 },
+            "tdf_version": { "type": "integer", "minimum": 0 },
+            "auto_start": { "type": ["boolean", "null"] },
+            "start_minimized": { "type": ["boolean", "null"] },
+            "auto_update": { "type": ["boolean", "null"] },
+            "auto_lock_seconds": { "type": ["integer", "null"] },
+            "download_path": { "type": ["string", "null"], "maxLength": 4096 },
+            "lang_id": { "type": ["integer", "null"] },
+            "lang_file": { "type": ["string", "null"], "maxLength": 1024 },
+            "system_lang_code": { "type": ["string", "null"], "maxLength": 256 },
+            "logged_phone_number": { "type": ["string", "null"], "maxLength": 256 },
+            "proxy": {
+              "type": ["object", "null"],
+              "additionalProperties": false,
+              "required": ["connection_type", "has_credentials"],
+              "properties": {
+                "connection_type": { "type": "integer" },
+                "host": { "type": ["string", "null"], "maxLength": 1024 },
+                "port": { "type": ["integer", "null"] },
+                "has_credentials": { "type": "boolean" }
+              }
+            },
+            "has_application_settings": { "type": "boolean" },
+            "application_settings_bytes": { "type": ["integer", "null"], "minimum": 0 },
+            "has_proxy_settings_blob": { "type": "boolean" },
+            "parsed_setting_ids": {
+              "type": "array",
+              "items": { "type": "string" }
+            },
+            "unknown_setting_ids": {
+              "type": "array",
+              "items": { "type": "string" }
+            }
+          }
+        },
+        "companion_warnings": {
+          "type": "array",
+          "items": { "type": "string", "maxLength": 512 }
+        },
+        "auth_keys": {
+          "type": "array",
+          "maxItems": 256,
+          "items": {
+            "type": "object",
+            "required": ["account_data_name", "user_id", "dc_id", "key_sha256", "auth_key_hex"],
+            "additionalProperties": false,
+            "properties": {
+              "account_data_name": { "type": "string", "pattern": "^[0-9A-F]{16}$" },
+              "user_id": { "type": "integer", "minimum": 0 },
+              "dc_id": { "type": "integer" },
+              "key_sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+              "auth_key_hex": { "type": "string", "pattern": "^[0-9a-f]{512}$" }
+            }
+          }
+        },
+        "secret_fields": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "type": "string" }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "auth_keys_recovered": { "const": true } },
+            "required": ["auth_keys_recovered"]
+          },
+          "then": {
+            "required": ["auth_keys", "secret_fields"],
+            "properties": { "secret_fields": { "const": ["auth_keys"] } }
+          }
+        }
+      ],
+      "additionalProperties": false
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "input_id", "operation", "parser", "parser_version", "sha256"],
+      "properties": {
+        "source": { "type": "string", "maxLength": 4096 },
+        "input_id": { "type": "string", "maxLength": 256 },
+        "operation": { "const": "offline Telegram Desktop tdata recovery" },
+        "parser": { "const": "org.martyrdom.chat.telegram-tdata-recovery" },
+        "parser_version": { "type": "string" },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    }
+  }
+}

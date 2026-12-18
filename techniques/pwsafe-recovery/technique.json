@@ -1,0 +1,23 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.password.pwsafe-recovery",
+  "name": "Password Safe V3 recovery (.psafe3)",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-pwsafe-recovery"],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "psafe3",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    }
+  ],
+  "outputs": ["vault.entry"],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 32
+  }
+}

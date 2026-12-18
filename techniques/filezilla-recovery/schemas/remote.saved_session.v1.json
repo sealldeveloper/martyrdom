@@ -1,0 +1,242 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FileZilla Client saved or recent remote session and credential recovery",
+  "type": "object",
+  "required": [
+    "type",
+    "category",
+    "sensitivity",
+    "attributes",
+    "provenance"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "type": {
+      "const": "remote.saved_session"
+    },
+    "category": {
+      "const": "remote-access"
+    },
+    "timestamp": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sensitivity": {
+      "enum": [
+        "secret",
+        "private"
+      ]
+    },
+    "attributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "client",
+        "source_kind",
+        "name",
+        "host",
+        "port",
+        "protocol",
+        "user",
+        "account",
+        "logon_type",
+        "keyfile",
+        "remote_dir",
+        "local_dir",
+        "comments",
+        "folder_path",
+        "filezilla_version",
+        "filezilla_platform",
+        "password_encoding",
+        "decryption_state"
+      ],
+      "properties": {
+        "client": {
+          "const": "FileZilla"
+        },
+        "source_kind": {
+          "enum": [
+            "site_manager",
+            "recent_server",
+            "last_server"
+          ]
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1024
+        },
+        "host": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1024
+        },
+        "port": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "minimum": 0,
+          "maximum": 65535
+        },
+        "protocol": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 128
+        },
+        "user": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1024
+        },
+        "account": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 1024
+        },
+        "logon_type": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
+        },
+        "keyfile": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 4096
+        },
+        "remote_dir": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 4096
+        },
+        "local_dir": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 4096
+        },
+        "comments": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 4096
+        },
+        "folder_path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 4096
+        },
+        "filezilla_version": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
+        },
+        "filezilla_platform": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 64
+        },
+        "password_encoding": {
+          "type": "string",
+          "maxLength": 64
+        },
+        "decryption_state": {
+          "enum": [
+            "decrypted",
+            "no_password",
+            "secret_required",
+            "decryption_failed",
+            "unsupported_encoding"
+          ]
+        },
+        "pubkey": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "maxLength": 256
+        },
+        "password": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "secret_fields": {
+          "const": [
+            "password"
+          ]
+        },
+        "decryption_method": {
+          "enum": [
+            "plaintext",
+            "filezilla_base64",
+            "filezilla_x25519_aes256_gcm"
+          ]
+        },
+        "decryption_authenticated": {
+          "type": "boolean"
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "source",
+        "input_id",
+        "operation",
+        "parser",
+        "parser_version",
+        "sha256"
+      ],
+      "properties": {
+        "source": {
+          "type": "string",
+          "maxLength": 4096
+        },
+        "input_id": {
+          "type": "string",
+          "maxLength": 256
+        },
+        "operation": {
+          "const": "offline FileZilla credential and transfer queue recovery"
+        },
+        "parser": {
+          "const": "org.martyrdom.remote.filezilla-recovery"
+        },
+        "parser_version": {
+          "type": "string"
+        },
+        "sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        }
+      }
+    }
+  }
+}

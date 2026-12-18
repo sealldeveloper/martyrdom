@@ -1,0 +1,41 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.password.bitwarden-recovery",
+  "name": "Bitwarden local vault recovery",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-bitwarden-recovery"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "data.json",
+      "pathContains": "Bitwarden",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "extension": "json",
+      "basenamePrefix": "bitwarden",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "data.json",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    }
+  ],
+  "outputs": [
+    "vault.entry"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 32
+  }
+}

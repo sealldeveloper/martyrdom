@@ -657,9 +657,7 @@ fn decrypts_linux_profile_login_with_ephemeral_keyring_secret() {
             enabled: true,
             platform: martyrdom_browser_chromium::ChromiumPlatform::Linux,
             safe_storage_password: Some(raw_keyring_secret),
-            master_key: None,
-            dpapi: Default::default(),
-            linux_keyring: Default::default(),
+            ..Default::default()
         },
     );
     let login = &sink.artifacts[0];
@@ -809,9 +807,7 @@ fn password_notes_decrypt_with_parent_association_and_fail_closed() {
             enabled: true,
             platform: ChromiumPlatform::Linux,
             safe_storage_password: Some(secret),
-            master_key: None,
-            dpapi: Default::default(),
-            linux_keyring: Default::default(),
+            ..Default::default()
         },
     );
     let notes = sink
@@ -899,9 +895,7 @@ fn legacy_ibans_table_supports_plaintext_and_encrypted_values() {
             enabled: true,
             platform: ChromiumPlatform::Linux,
             safe_storage_password: Some(secret),
-            master_key: None,
-            dpapi: Default::default(),
-            linux_keyring: Default::default(),
+            ..Default::default()
         },
     );
     let plain = sink
@@ -1085,9 +1079,7 @@ fn web_data_decrypts_scalar_secrets_and_hashes_opaque_values_only() {
             enabled: true,
             platform: ChromiumPlatform::Linux,
             safe_storage_password: Some(secret),
-            master_key: None,
-            dpapi: Default::default(),
-            linux_keyring: Default::default(),
+            ..Default::default()
         },
     );
     let kind = |record_kind: &str| {

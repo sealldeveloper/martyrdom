@@ -1,0 +1,100 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/vault.entry.v1.json",
+  "title": "1Password vault entry recovery artifact",
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["type", "category", "timestamp", "attributes", "provenance", "sensitivity"],
+  "properties": {
+    "type": { "const": "vault.entry" },
+    "category": { "const": "credential-access" },
+    "timestamp": { "type": ["string", "null"], "maxLength": 64 },
+    "sensitivity": { "enum": ["secret", "private"] },
+    "attributes": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "vault_format",
+        "decryption_state",
+        "authentication_verified",
+        "secret_fields"
+      ],
+      "properties": {
+        "vault_format": { "enum": ["opvault", "1pux"] },
+        "decryption_state": {
+          "enum": ["decrypted", "plaintext_export", "secret_required", "decryption_failed"]
+        },
+        "authentication_verified": { "type": "boolean" },
+        "profile_name": { "type": "string", "maxLength": 4096 },
+        "profile_uuid": { "type": "string", "maxLength": 256 },
+        "iterations": { "type": "integer", "minimum": 1, "maximum": 5000000 },
+        "account_name": { "type": "string", "maxLength": 4096 },
+        "vault_name": { "type": "string", "maxLength": 4096 },
+        "vault_uuid": { "type": "string", "maxLength": 256 },
+        "folder_name": { "type": "string", "maxLength": 4096 },
+        "folder_uuid": { "type": "string", "maxLength": 256 },
+        "band_file": { "type": "string", "maxLength": 256 },
+        "item_uuid": { "type": "string", "maxLength": 256 },
+        "category_code": { "type": "string", "maxLength": 64 },
+        "category_name": { "type": "string", "maxLength": 128 },
+        "title": { "type": "string", "maxLength": 1048576 },
+        "subtitle": { "type": "string", "maxLength": 1048576 },
+        "url": { "type": "string", "maxLength": 1048576 },
+        "urls": {
+          "type": "array",
+          "maxItems": 256,
+          "items": { "type": "string", "maxLength": 1048576 }
+        },
+        "username": { "type": "string", "maxLength": 1048576 },
+        "password": { "type": "string", "maxLength": 1048576 },
+        "notes": { "type": "string", "maxLength": 1048576 },
+        "totp": { "type": "string", "maxLength": 1048576 },
+        "concealed_fields": {
+          "type": "array",
+          "maxItems": 512,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["label", "value"],
+            "properties": {
+              "section": { "type": "string", "maxLength": 4096 },
+              "label": { "type": "string", "maxLength": 4096 },
+              "name": { "type": "string", "maxLength": 4096 },
+              "kind": { "type": "string", "maxLength": 128 },
+              "value": { "type": "string", "maxLength": 1048576 }
+            }
+          }
+        },
+        "tags": {
+          "type": "array",
+          "maxItems": 1024,
+          "items": { "type": "string", "maxLength": 4096 }
+        },
+        "created_at": { "type": "string", "maxLength": 64 },
+        "updated_at": { "type": "string", "maxLength": 64 },
+        "trashed": { "type": "boolean" },
+        "item_state": { "type": "string", "maxLength": 64 },
+        "secret_fields": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": ["password", "notes", "totp", "concealed_fields"]
+          }
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "input_id", "operation", "parser", "parser_version", "sha256"],
+      "properties": {
+        "source": { "type": "string", "maxLength": 4096 },
+        "input_id": { "type": "string", "maxLength": 192 },
+        "operation": { "type": "string", "maxLength": 256 },
+        "parser": { "const": "org.martyrdom.password.onepassword-recovery" },
+        "parser_version": { "type": "string", "maxLength": 64 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    }
+  }
+}

@@ -1,0 +1,178 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://martyrdom.local/schemas/crypto.wallet_vault.v1.json",
+  "title": "Browser cryptocurrency wallet vault forensics and recovery",
+  "type": "object",
+  "required": ["type", "category", "attributes", "provenance", "sensitivity"],
+  "additionalProperties": false,
+  "properties": {
+    "type": { "const": "crypto.wallet_vault" },
+    "category": { "const": "credential-access" },
+    "timestamp": { "type": ["string", "null"] },
+    "sensitivity": { "enum": ["private", "secret"] },
+    "attributes": {
+      "type": "object",
+      "required": [
+        "wallet_app",
+        "source_format",
+        "vault_present",
+        "decryption_state",
+        "decryption_authenticated",
+        "public_addresses",
+        "networks",
+        "contacts",
+        "connected_origins",
+        "transactions",
+        "secret_fields"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "wallet_app": {
+          "enum": ["MetaMask", "Phantom", "Rabby", "Coinbase Wallet", "Unknown"]
+        },
+        "extension_id": { "type": ["string", "null"], "maxLength": 64 },
+        "source_format": { "enum": ["leveldb", "json"] },
+        "vault_present": { "type": "boolean" },
+        "vault_format": { "type": ["string", "null"], "maxLength": 128 },
+        "kdf": { "type": ["string", "null"], "maxLength": 64 },
+        "kdf_iterations": { "type": ["integer", "null"], "minimum": 0 },
+        "scrypt_params": {
+          "type": ["object", "null"],
+          "additionalProperties": false,
+          "required": ["n", "r", "p"],
+          "properties": {
+            "n": { "type": "integer", "minimum": 1 },
+            "r": { "type": "integer", "minimum": 1 },
+            "p": { "type": "integer", "minimum": 1 }
+          }
+        },
+        "cipher": { "type": ["string", "null"], "maxLength": 64 },
+        "iv_bytes": { "type": ["integer", "null"], "minimum": 0 },
+        "decryption_state": {
+          "enum": ["metadata_only", "secret_required", "decryption_failed", "recovered"]
+        },
+        "decryption_authenticated": { "type": "boolean" },
+        "vault_error": { "type": ["string", "null"], "maxLength": 256 },
+        "public_addresses": {
+          "type": "array",
+          "maxItems": 500,
+          "items": { "type": "string", "maxLength": 128 }
+        },
+        "networks": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "name": { "type": ["string", "null"], "maxLength": 256 },
+              "chain_id": { "type": ["string", "null"], "maxLength": 64 },
+              "rpc_url": { "type": ["string", "null"], "maxLength": 512 },
+              "ticker": { "type": ["string", "null"], "maxLength": 64 }
+            }
+          }
+        },
+        "contacts": {
+          "type": "array",
+          "maxItems": 250,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["address"],
+            "properties": {
+              "address": { "type": "string", "maxLength": 128 },
+              "name": { "type": ["string", "null"], "maxLength": 256 },
+              "memo": { "type": ["string", "null"], "maxLength": 512 },
+              "chain_id": { "type": ["string", "null"], "maxLength": 64 }
+            }
+          }
+        },
+        "connected_origins": {
+          "type": "array",
+          "maxItems": 250,
+          "items": { "type": "string", "maxLength": 512 }
+        },
+        "transactions": {
+          "type": "array",
+          "maxItems": 200,
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "tx_hash": { "type": ["string", "null"], "maxLength": 128 },
+              "from": { "type": ["string", "null"], "maxLength": 128 },
+              "to": { "type": ["string", "null"], "maxLength": 128 },
+              "value": { "type": ["string", "null"], "maxLength": 128 },
+              "timestamp": { "type": ["string", "null"], "maxLength": 64 },
+              "chain_id": { "type": ["string", "null"], "maxLength": 64 },
+              "status": { "type": ["string", "null"], "maxLength": 64 }
+            }
+          }
+        },
+        "hd_keyring_types": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "type": "string", "maxLength": 128 }
+        },
+        "account_count": { "type": "integer", "minimum": 0 },
+        "mnemonics": {
+          "type": "array",
+          "maxItems": 64,
+          "items": { "type": "string", "maxLength": 1024 }
+        },
+        "private_keys": {
+          "type": "array",
+          "maxItems": 256,
+          "items": { "type": "string", "maxLength": 512 }
+        },
+        "secret_fields": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": { "enum": ["mnemonics", "private_keys"] }
+        }
+      },
+      "allOf": [
+        {
+          "if": {
+            "properties": { "decryption_state": { "const": "recovered" } },
+            "required": ["decryption_state"]
+          },
+          "then": {
+            "properties": { "decryption_authenticated": { "const": true } }
+          }
+        },
+        {
+          "if": {
+            "properties": { "decryption_state": { "not": { "const": "recovered" } } },
+            "required": ["decryption_state"]
+          },
+          "then": {
+            "properties": {
+              "decryption_authenticated": { "const": false },
+              "secret_fields": { "maxItems": 0 }
+            },
+            "not": {
+              "anyOf": [
+                { "required": ["mnemonics"] },
+                { "required": ["private_keys"] }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "input_id", "operation", "parser", "parser_version", "sha256"],
+      "properties": {
+        "source": { "type": "string", "maxLength": 4096 },
+        "input_id": { "type": "string", "maxLength": 256 },
+        "operation": { "type": "string", "maxLength": 256 },
+        "parser": { "const": "org.martyrdom.crypto.wallet-vault-recovery" },
+        "parser_version": { "type": "string", "maxLength": 64 },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    }
+  }
+}

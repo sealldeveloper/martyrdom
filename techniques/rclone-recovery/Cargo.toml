@@ -1,0 +1,30 @@
+[package]
+name = "martyrdom-rclone-recovery"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Opt-in offline Rclone encrypted configuration decryption, password de-obscuration, and remote recovery for Martyrdom"
+publish = false
+
+[lib]
+name = "martyrdom_rclone_recovery"
+path = "src/lib.rs"
+
+[[bin]]
+name = "martyrdom-rclone-recovery"
+path = "src/main.rs"
+
+[dependencies]
+aes = "0.8"
+base64 = "0.22"
+ctr = "0.9"
+hex = "0.4"
+pbkdf2 = "0.12"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+zeroize = "1"
+
+[dev-dependencies]
+tempfile = "3"

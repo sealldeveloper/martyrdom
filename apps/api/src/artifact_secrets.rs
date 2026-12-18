@@ -513,6 +513,58 @@ fn sensitive_keys(context: &SecretContext<'_>, keys: &[String]) -> bool {
     {
         return true;
     }
+    if context.artifact_type == "remote.saved_session"
+        && (matches!(key, "pass" | "passphrase" | "password2")
+            || key.ends_with("password")
+            || key.ends_with("secret")
+            || key.ends_with("passphrase")
+            || key.ends_with("token"))
+    {
+        return true;
+    }
+    if context.artifact_type == "cloud.rclone_remote"
+        && (matches!(key, "pass" | "key" | "password2" | "passphrase")
+            || key.ends_with("secret")
+            || key.ends_with("pass")
+            || key.ends_with("password")
+            || key.ends_with("token"))
+    {
+        return true;
+    }
+    if context.artifact_type == "chat.telegram_tdata"
+        && matches!(
+            key,
+            "authkeys" | "authkeyhex" | "authkey" | "localkey" | "passcodekey"
+        )
+    {
+        return true;
+    }
+    if context.artifact_type == "vault.entry"
+        && matches!(
+            key,
+            "password"
+                | "notes"
+                | "totp"
+                | "concealedfields"
+                | "cardnumber"
+                | "cardcode"
+                | "sshprivatekey"
+                | "customfields"
+                | "ssn"
+                | "passportnumber"
+                | "licensenumber"
+        )
+    {
+        return true;
+    }
+    if context.artifact_type == "crypto.wallet_vault"
+        && matches!(
+            key,
+            "mnemonics" | "mnemonic" | "privatekeys" | "privatekey" | "seedphrase"
+        )
+    {
+        return true;
+    }
     false
 }
 
@@ -578,6 +630,46 @@ fn known_secret_key(key: &str) -> bool {
             | "vaultvalue"
             | "credentialvalue"
             | "secretsha256"
+            | "privatekey"
+            | "presharedkey"
+            | "presharedkeys"
+            | "proxypassword"
+            | "tunnelpassword"
+            | "password2"
+            | "passphrase"
+            | "secretaccesskey"
+            | "accesskeyid"
+            | "clientsecret"
+            | "serviceaccountcredentials"
+            | "sasurl"
+            | "keyfilepass"
+            | "cryptpass"
+            | "keypass"
+            | "userpass"
+            | "apikey"
+            | "appkey"
+            | "applicationkey"
+            | "sshkey"
+            | "keypem"
+            | "authkeys"
+            | "authkeyhex"
+            | "authkey"
+            | "totp"
+            | "concealedfields"
+            | "cardcode"
+            | "sshprivatekey"
+            | "mnemonics"
+            | "mnemonic"
+            | "privatekeys"
+            | "seedphrase"
+            | "awssecretaccesskey"
+            | "awssessiontoken"
+            | "awssecuritytoken"
+            | "clientkeydata"
+            | "authprovideridtoken"
+            | "authproviderrefreshtoken"
+            | "authprovideraccesstoken"
+            | "authproviderclientsecret"
     )
 }
 
@@ -692,6 +784,44 @@ fn credential_metadata_key(key: &str) -> bool {
                 | "origin"
                 | "url"
                 | "hostname"
+                | "host"
+                | "port"
+                | "scheme"
+                | "path"
+                | "profilename"
+                | "sectionheader"
+                | "region"
+                | "entryname"
+                | "clustername"
+                | "contextname"
+                | "currentcontext"
+                | "iscurrentcontext"
+                | "contexts"
+                | "namespace"
+                | "server"
+                | "environment"
+                | "clientid"
+                | "homeaccountid"
+                | "familyid"
+                | "masterkeystaged"
+                | "dpapicipher"
+                | "dpapihash"
+                | "hassessionp"
+                | "masterpasswordenabled"
+                | "registrykeypath"
+                | "linenumber"
+                | "authprovidername"
+                | "execcommand"
+                | "rolearn"
+                | "sourceprofile"
+                | "ssosession"
+                | "ssostarturl"
+                | "ssoregion"
+                | "ssoaccountid"
+                | "ssorolename"
+                | "endpointurl"
+                | "expireson"
+                | "cachedat"
                 | "securityquestions"
                 | "downstreamunlockperformed"
                 | "createdat"
@@ -707,6 +837,7 @@ fn secret_metadata_key(key: &str) -> bool {
     key == "secretfields"
         || key == "secretfieldsredacted"
         || key == "confidential"
+        || key == "hasencryptedpassword"
         || key.ends_with("present")
         || key.ends_with("bytes")
         || key.ends_with("length")
@@ -1016,7 +1147,13 @@ fn collect_scalar_strings(value: &Value, output: &mut Vec<String>) {
             }
         }
         Value::Object(values) => {
-            for value in values.values() {
+            for (name, value) in values {
+                let compacted = compact_key(name);
+                if secret_metadata_key(&compacted)
+                    || matches!(compacted.as_str(), "accountdataname" | "dataname")
+                {
+                    continue;
+                }
                 collect_scalar_strings(value, output);
             }
         }
@@ -1454,6 +1591,558 @@ mod tests {
             .value
             .expose(),
             &Value::String("FUTURE-SENTINEL".into())
+        );
+    }
+
+    #[test]
+    fn wireguard_vpn_config_redacts_declared_secrets_and_supports_one_field_reveal() {
+        let mut row = artifact(
+            "network.vpn_config",
+            json!({"attributes": {
+                "vpn_client": "wireguard",
+                "tunnel_name": "corp0",
+                "address": ["10.8.0.2/32"],
+                "private_key": "WG-PRIVATE-KEY-SENTINEL",
+                "peers": [{"public_key": "WG-PUBLIC-KEY-SAFE", "endpoint": "vpn.example.test:51820"}],
+                "peer_count": 1,
+                "preshared_keys": [{"peer_index": 0, "preshared_key": "WG-PSK-SENTINEL"}],
+                "secret_fields": ["private_key", "preshared_keys"],
+                "decryption_state": "recovered",
+                "decryption_authenticated": true
+            }}),
+        );
+        let original = row.clone();
+        assert!(redact_artifact_for_generic_read(&mut row));
+        let serialized = serde_json::to_string(&row).unwrap();
+        assert!(!serialized.contains("WG-PRIVATE-KEY-SENTINEL"));
+        assert!(!serialized.contains("WG-PSK-SENTINEL"));
+        assert!(serialized.contains("corp0"));
+        assert!(serialized.contains("WG-PUBLIC-KEY-SAFE"));
+        assert_eq!(row.details["attributes"]["private_key"], REDACTED_VALUE);
+        assert_eq!(row.details["attributes"]["preshared_keys"], REDACTED_VALUE);
+        assert_eq!(row.details["attributes"]["secret_fields_redacted"], true);
+
+        let revealed_private = reveal_artifact_secret(&original, "/attributes/private_key").unwrap();
+        assert_eq!(
+            revealed_private.value.expose(),
+            &Value::String("WG-PRIVATE-KEY-SENTINEL".into())
+        );
+        let revealed_psk = reveal_artifact_secret(&original, "/attributes/preshared_keys").unwrap();
+        assert_eq!(
+            revealed_psk.value.expose(),
+            &json!([{"peer_index": 0, "preshared_key": "WG-PSK-SENTINEL"}])
+        );
+        let revealed_peer_psk =
+            reveal_artifact_secret(&original, "/attributes/preshared_keys/0/preshared_key")
+                .unwrap();
+        assert_eq!(
+            revealed_peer_psk.value.expose(),
+            &Value::String("WG-PSK-SENTINEL".into())
+        );
+        assert!(matches!(
+            reveal_artifact_secret(&original, "/attributes/tunnel_name"),
+            Err(AppError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn remote_saved_session_redacts_secrets_with_and_without_secret_fields_and_supports_reveal() {
+        let mut winscp = artifact(
+            "remote.saved_session",
+            json!({"attributes": {
+                "application": "WinSCP",
+                "session_name": "prod-sftp",
+                "host_name": "sftp.example.test",
+                "port_number": 22,
+                "user_name": "alice",
+                "fs_protocol": "SFTP",
+                "decryption_state": "recovered",
+                "password": "WINSCP-PRIMARY-SENTINEL",
+                "proxy_password": "WINSCP-PROXY-SENTINEL",
+                "tunnel_password": "WINSCP-TUNNEL-SENTINEL",
+                "secret_fields": ["password", "proxy_password", "tunnel_password"]
+            }}),
+        );
+        let original = winscp.clone();
+        assert!(redact_artifact_for_generic_read(&mut winscp));
+        let serialized = serde_json::to_string(&winscp).unwrap();
+        assert!(!serialized.contains("WINSCP-PRIMARY-SENTINEL"));
+        assert!(!serialized.contains("WINSCP-PROXY-SENTINEL"));
+        assert!(!serialized.contains("WINSCP-TUNNEL-SENTINEL"));
+        assert!(serialized.contains("prod-sftp"));
+        assert!(serialized.contains("sftp.example.test"));
+        assert_eq!(winscp.details["attributes"]["password"], REDACTED_VALUE);
+        assert_eq!(winscp.details["attributes"]["proxy_password"], REDACTED_VALUE);
+        assert_eq!(winscp.details["attributes"]["tunnel_password"], REDACTED_VALUE);
+
+        assert_eq!(
+            reveal_artifact_secret(&original, "/attributes/password")
+                .unwrap()
+                .value
+                .expose(),
+            &Value::String("WINSCP-PRIMARY-SENTINEL".into())
+        );
+        assert_eq!(
+            reveal_artifact_secret(&original, "/attributes/proxy_password")
+                .unwrap()
+                .value
+                .expose(),
+            &Value::String("WINSCP-PROXY-SENTINEL".into())
+        );
+        assert!(matches!(
+            reveal_artifact_secret(&original, "/attributes/host_name"),
+            Err(AppError::BadRequest(_))
+        ));
+
+        // Defense-in-depth without secret_fields, plus preserve boolean has_encrypted_password.
+        let mut mremoteng = artifact(
+            "remote.saved_session",
+            json!({"attributes": {
+                "client": "mRemoteNG",
+                "name": "dc01",
+                "hostname": "dc01.example.test",
+                "port": 3389,
+                "protocol": "RDP",
+                "username": "admin",
+                "has_encrypted_password": true,
+                "decryption_state": "decrypted",
+                "password": "MREMOTENG-SECRET-SENTINEL"
+            }}),
+        );
+        let mremoteng_orig = mremoteng.clone();
+        assert!(redact_artifact_for_generic_read(&mut mremoteng));
+        assert_eq!(mremoteng.details["attributes"]["password"], REDACTED_VALUE);
+        assert_eq!(mremoteng.details["attributes"]["has_encrypted_password"], true);
+        assert_eq!(
+            reveal_artifact_secret(&mremoteng_orig, "/attributes/password")
+                .unwrap()
+                .value
+                .expose(),
+            &Value::String("MREMOTENG-SECRET-SENTINEL".into())
+        );
+    }
+
+    #[test]
+    fn cloud_rclone_remote_redacts_all_secret_fields_and_supports_one_field_reveal() {
+        let mut row = artifact(
+            "cloud.rclone_remote",
+            json!({"attributes": {
+                "remote_name": "prod-s3",
+                "remote_type": "s3",
+                "endpoint": "https://s3.example.test",
+                "bucket": "archive-bucket",
+                "config_encrypted": true,
+                "decryption_state": "decrypted",
+                "pass": "RCLONE-PASS-SENTINEL",
+                "password": "RCLONE-PASSWORD-SENTINEL",
+                "password2": "RCLONE-PASSWORD2-SENTINEL",
+                "secret_access_key": "RCLONE-SAK-SENTINEL",
+                "access_key_id": "RCLONE-AKID-SENTINEL",
+                "token": "RCLONE-TOKEN-SENTINEL",
+                "key_file_pass": "RCLONE-KFP-SENTINEL",
+                "client_secret": "RCLONE-CSEC-SENTINEL",
+                "refresh_token": "RCLONE-RTOK-SENTINEL",
+                "sas_url": "RCLONE-SAS-SENTINEL",
+                "service_account_credentials": "RCLONE-SAC-SENTINEL"
+            }}),
+        );
+        let original = row.clone();
+        assert!(redact_artifact_for_generic_read(&mut row));
+        let serialized = serde_json::to_string(&row).unwrap();
+        for sentinel in [
+            "RCLONE-PASS-SENTINEL",
+            "RCLONE-PASSWORD-SENTINEL",
+            "RCLONE-PASSWORD2-SENTINEL",
+            "RCLONE-SAK-SENTINEL",
+            "RCLONE-AKID-SENTINEL",
+            "RCLONE-TOKEN-SENTINEL",
+            "RCLONE-KFP-SENTINEL",
+            "RCLONE-CSEC-SENTINEL",
+            "RCLONE-RTOK-SENTINEL",
+            "RCLONE-SAS-SENTINEL",
+            "RCLONE-SAC-SENTINEL",
+        ] {
+            assert!(!serialized.contains(sentinel), "leaked {sentinel}");
+        }
+        assert!(serialized.contains("prod-s3"));
+        assert!(serialized.contains("archive-bucket"));
+        assert_eq!(row.details["attributes"]["config_encrypted"], true);
+        assert_eq!(row.details["attributes"]["decryption_state"], "decrypted");
+
+        for (field, expected) in [
+            ("pass", "RCLONE-PASS-SENTINEL"),
+            ("password2", "RCLONE-PASSWORD2-SENTINEL"),
+            ("secret_access_key", "RCLONE-SAK-SENTINEL"),
+            ("access_key_id", "RCLONE-AKID-SENTINEL"),
+            ("key_file_pass", "RCLONE-KFP-SENTINEL"),
+            ("client_secret", "RCLONE-CSEC-SENTINEL"),
+            ("refresh_token", "RCLONE-RTOK-SENTINEL"),
+            ("sas_url", "RCLONE-SAS-SENTINEL"),
+            ("service_account_credentials", "RCLONE-SAC-SENTINEL"),
+        ] {
+            let reveal =
+                reveal_artifact_secret(&original, &format!("/attributes/{field}")).unwrap();
+            assert_eq!(reveal.value.expose(), &Value::String(expected.into()));
+        }
+        assert!(matches!(
+            reveal_artifact_secret(&original, "/attributes/remote_name"),
+            Err(AppError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn chat_telegram_tdata_redacts_auth_keys_and_supports_one_field_reveal() {
+        let mut row = artifact(
+            "chat.telegram_tdata",
+            json!({"attributes": {
+                "decryption_state": "decrypted",
+                "tdf_version": 4016000,
+                "tdata_root": "Users/alice/AppData/Roaming/Telegram Desktop/tdata",
+                "passcode_required": false,
+                "auth_keys_recovered": true,
+                "account_count": 1,
+                "accounts": [{
+                    "data_name": "D877F783D5D3EF8C",
+                    "user_id": 123456789,
+                    "main_dc_id": 2,
+                    "dc_ids": [2],
+                    "dc_key_fingerprints": [{"dc_id": 2, "key_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}]
+                }],
+                "settings": {"parsed_setting_ids": ["dbiAutoStart"]},
+                "auth_keys": [{
+                    "account_data_name": "D877F783D5D3EF8C",
+                    "user_id": 123456789,
+                    "dc_id": 2,
+                    "key_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                    "auth_key_hex": "TG-AUTH-KEY-SENTINEL-256B"
+                }],
+                "secret_fields": ["auth_keys"]
+            }}),
+        );
+        let original = row.clone();
+        assert!(redact_artifact_for_generic_read(&mut row));
+        let serialized = serde_json::to_string(&row).unwrap();
+        assert!(!serialized.contains("TG-AUTH-KEY-SENTINEL-256B"));
+        assert_eq!(row.details["attributes"]["auth_keys"], "[REDACTED]");
+        assert_eq!(row.details["attributes"]["secret_fields_redacted"], true);
+        assert_eq!(row.details["attributes"]["decryption_state"], "decrypted");
+        assert_eq!(row.details["attributes"]["accounts"][0]["user_id"], 123456789);
+        assert_eq!(
+            row.details["attributes"]["accounts"][0]["dc_key_fingerprints"][0]["key_sha256"],
+            "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+        );
+
+        let reveal_whole = reveal_artifact_secret(&original, "/attributes/auth_keys").unwrap();
+        assert_eq!(
+            reveal_whole.value.expose()[0]["auth_key_hex"],
+            "TG-AUTH-KEY-SENTINEL-256B"
+        );
+        let reveal_leaf =
+            reveal_artifact_secret(&original, "/attributes/auth_keys/0/auth_key_hex").unwrap();
+        assert_eq!(
+            reveal_leaf.value.expose(),
+            &Value::String("TG-AUTH-KEY-SENTINEL-256B".into())
+        );
+        assert!(matches!(
+            reveal_artifact_secret(&original, "/attributes/tdata_root"),
+            Err(AppError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn vault_entry_redacts_secrets_and_supports_one_field_reveal() {
+        let mut row = artifact(
+            "vault.entry",
+            json!({"attributes": {
+                "vault_format": "bitwarden_desktop_json",
+                "decryption_state": "decrypted",
+                "title": "Corp Portal",
+                "username": "alice@example.test",
+                "url": "https://portal.example.test",
+                "password": "VAULT-PASSWORD-SENTINEL",
+                "notes": "VAULT-NOTES-SENTINEL",
+                "totp": "otpauth://totp/Corp?secret=TOTP-SENTINEL",
+                "concealed_fields": [{"label": "Recovery PIN", "value": "CONCEALED-SENTINEL"}],
+                "card_number": "4111-1111-1111-4242",
+                "card_code": "987",
+                "ssh_private_key": "SSH-KEY-SENTINEL",
+                "custom_fields": [{"name": "API Key", "value": "CUSTOM-FIELD-SENTINEL"}],
+                "secret_fields": [
+                    "password",
+                    "notes",
+                    "totp",
+                    "concealed_fields",
+                    "card_number",
+                    "card_code",
+                    "ssh_private_key",
+                    "custom_fields"
+                ]
+            }}),
+        );
+        let original = row.clone();
+        assert!(redact_artifact_for_generic_read(&mut row));
+        let serialized = serde_json::to_string(&row).unwrap();
+        for sentinel in [
+            "VAULT-PASSWORD-SENTINEL",
+            "VAULT-NOTES-SENTINEL",
+            "TOTP-SENTINEL",
+            "CONCEALED-SENTINEL",
+            "4111-1111-1111-4242",
+            "987",
+            "SSH-KEY-SENTINEL",
+            "CUSTOM-FIELD-SENTINEL",
+        ] {
+            assert!(!serialized.contains(sentinel), "leaked {sentinel}");
+        }
+        assert_eq!(row.details["attributes"]["title"], "Corp Portal");
+        assert_eq!(row.details["attributes"]["username"], "alice@example.test");
+        assert_eq!(row.details["attributes"]["secret_fields_redacted"], true);
+
+        for (field, expected) in [
+            ("password", json!("VAULT-PASSWORD-SENTINEL")),
+            ("notes", json!("VAULT-NOTES-SENTINEL")),
+            ("totp", json!("otpauth://totp/Corp?secret=TOTP-SENTINEL")),
+            ("card_number", json!("4111-1111-1111-4242")),
+            ("card_code", json!("987")),
+            ("ssh_private_key", json!("SSH-KEY-SENTINEL")),
+        ] {
+            let reveal =
+                reveal_artifact_secret(&original, &format!("/attributes/{field}")).unwrap();
+            assert_eq!(reveal.value.expose(), &expected);
+        }
+        let revealed_concealed =
+            reveal_artifact_secret(&original, "/attributes/concealed_fields").unwrap();
+        assert_eq!(revealed_concealed.value.expose()[0]["value"], "CONCEALED-SENTINEL");
+        let revealed_custom =
+            reveal_artifact_secret(&original, "/attributes/custom_fields").unwrap();
+        assert_eq!(revealed_custom.value.expose()[0]["value"], "CUSTOM-FIELD-SENTINEL");
+        assert!(matches!(
+            reveal_artifact_secret(&original, "/attributes/title"),
+            Err(AppError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn crypto_wallet_vault_redacts_mnemonics_and_private_keys_with_reveal() {
+        let mut row = artifact(
+            "crypto.wallet_vault",
+            json!({"attributes": {
+                "wallet_app": "metamask",
+                "extension_id": "nkbihfbeogaeaoehlefnkodbefgpgknn",
+                "source_format": "leveldb",
+                "decryption_state": "recovered",
+                "public_addresses": ["0x1234567890abcdef1234567890abcdef12345678"],
+                "mnemonics": ["abandon abandon abandon about"],
+                "private_keys": ["0xdeadbeefcafebabe"],
+                "secret_fields": ["mnemonics", "private_keys"]
+            }}),
+        );
+        let original = row.clone();
+        assert!(redact_artifact_for_generic_read(&mut row));
+        let serialized = serde_json::to_string(&row).unwrap();
+        assert!(!serialized.contains("abandon abandon abandon about"));
+        assert!(!serialized.contains("0xdeadbeefcafebabe"));
+        assert_eq!(row.details["attributes"]["mnemonics"], "[REDACTED]");
+        assert_eq!(row.details["attributes"]["private_keys"], "[REDACTED]");
+        assert_eq!(row.details["attributes"]["wallet_app"], "metamask");
+        assert_eq!(
+            row.details["attributes"]["public_addresses"][0],
+            "0x1234567890abcdef1234567890abcdef12345678"
+        );
+        assert_eq!(row.details["attributes"]["secret_fields_redacted"], true);
+
+        let mnemonics = reveal_artifact_secret(&original, "/attributes/mnemonics").unwrap();
+        assert_eq!(mnemonics.value.expose()[0], "abandon abandon abandon about");
+        let keys = reveal_artifact_secret(&original, "/attributes/private_keys").unwrap();
+        assert_eq!(keys.value.expose()[0], "0xdeadbeefcafebabe");
+        assert!(matches!(
+            reveal_artifact_secret(&original, "/attributes/wallet_app"),
+            Err(AppError::BadRequest(_))
+        ));
+    }
+
+    #[test]
+    fn batch5_cli_credentials_and_remote_sessions_redact_all_secrets_with_one_field_reveal() {
+        // 1. Azure MSAL token cache
+        let mut msal = artifact(
+            "app.credential",
+            json!({"attributes": {
+                "app": "azure_cli",
+                "credential_kind": "msal_access_token",
+                "source_store": "msal_token_cache_dpapi",
+                "username": "alice@contoso.test",
+                "realm": "tenant-1",
+                "decryption_state": "recovered",
+                "secret": "MSAL-ACCESS-TOKEN-SENTINEL",
+                "secret_fields": ["secret"]
+            }}),
+        );
+        let msal_orig = msal.clone();
+        assert!(redact_artifact_for_generic_read(&mut msal));
+        assert!(!serde_json::to_string(&msal).unwrap().contains("MSAL-ACCESS-TOKEN-SENTINEL"));
+        assert_eq!(msal.details["attributes"]["secret"], REDACTED_VALUE);
+        assert_eq!(msal.details["attributes"]["username"], "alice@contoso.test");
+        assert_eq!(
+            reveal_artifact_secret(&msal_orig, "/attributes/secret")
+                .unwrap()
+                .value
+                .expose(),
+            "MSAL-ACCESS-TOKEN-SENTINEL"
+        );
+        assert!(matches!(
+            reveal_artifact_secret(&msal_orig, "/attributes/username"),
+            Err(AppError::BadRequest(_))
+        ));
+
+        // 2. AWS CLI credentials
+        let mut aws = artifact(
+            "app.credential",
+            json!({"attributes": {
+                "app": "aws_cli",
+                "credential_kind": "aws_credentials_profile",
+                "source_store": "aws_credentials_ini",
+                "profile_name": "prod",
+                "region": "us-east-1",
+                "decryption_state": "plaintext",
+                "aws_secret_access_key": "AWS-SECRET-KEY-SENTINEL",
+                "aws_session_token": "AWS-SESSION-TOKEN-SENTINEL",
+                "secret_fields": ["aws_secret_access_key", "aws_session_token"]
+            }}),
+        );
+        let aws_orig = aws.clone();
+        assert!(redact_artifact_for_generic_read(&mut aws));
+        let aws_json = serde_json::to_string(&aws).unwrap();
+        assert!(!aws_json.contains("AWS-SECRET-KEY-SENTINEL"));
+        assert!(!aws_json.contains("AWS-SESSION-TOKEN-SENTINEL"));
+        assert_eq!(aws.details["attributes"]["aws_secret_access_key"], REDACTED_VALUE);
+        assert_eq!(aws.details["attributes"]["aws_session_token"], REDACTED_VALUE);
+        assert_eq!(aws.details["attributes"]["profile_name"], "prod");
+        assert_eq!(
+            reveal_artifact_secret(&aws_orig, "/attributes/aws_secret_access_key")
+                .unwrap()
+                .value
+                .expose(),
+            "AWS-SECRET-KEY-SENTINEL"
+        );
+        assert_eq!(
+            reveal_artifact_secret(&aws_orig, "/attributes/aws_session_token")
+                .unwrap()
+                .value
+                .expose(),
+            "AWS-SESSION-TOKEN-SENTINEL"
+        );
+
+        // 3. Kubernetes kubeconfig
+        let mut kube = artifact(
+            "app.credential",
+            json!({"attributes": {
+                "app": "kubernetes",
+                "credential_kind": "kubeconfig_user",
+                "source_store": "kubeconfig_yaml",
+                "cluster_name": "prod-cluster",
+                "context_name": "prod-ctx",
+                "server": "https://k8s.example.test:6443",
+                "token": "KUBE-TOKEN-SENTINEL",
+                "client_key_data": "KUBE-CLIENT-KEY-SENTINEL",
+                "password": "KUBE-PASSWORD-SENTINEL",
+                "secret_fields": ["token", "client_key_data", "password"]
+            }}),
+        );
+        let kube_orig = kube.clone();
+        assert!(redact_artifact_for_generic_read(&mut kube));
+        let kube_json = serde_json::to_string(&kube).unwrap();
+        assert!(!kube_json.contains("KUBE-TOKEN-SENTINEL"));
+        assert!(!kube_json.contains("KUBE-CLIENT-KEY-SENTINEL"));
+        assert!(!kube_json.contains("KUBE-PASSWORD-SENTINEL"));
+        assert_eq!(kube.details["attributes"]["cluster_name"], "prod-cluster");
+        for (field, expected) in [
+            ("token", "KUBE-TOKEN-SENTINEL"),
+            ("client_key_data", "KUBE-CLIENT-KEY-SENTINEL"),
+            ("password", "KUBE-PASSWORD-SENTINEL"),
+        ] {
+            assert_eq!(
+                reveal_artifact_secret(&kube_orig, &format!("/attributes/{field}"))
+                    .unwrap()
+                    .value
+                    .expose(),
+                expected
+            );
+        }
+
+        // 4. Git credentials & MobaXterm credentials
+        let mut git = artifact(
+            "app.credential",
+            json!({"attributes": {
+                "app": "git",
+                "credential_kind": "git_credential_store",
+                "source_store": "git_credentials_file",
+                "scheme": "https",
+                "host": "git.example.test",
+                "username": "alice",
+                "secret": "GIT-PAT-SENTINEL",
+                "secret_fields": ["secret"]
+            }}),
+        );
+        let git_orig = git.clone();
+        assert!(redact_artifact_for_generic_read(&mut git));
+        assert!(!serde_json::to_string(&git).unwrap().contains("GIT-PAT-SENTINEL"));
+        assert_eq!(git.details["attributes"]["host"], "git.example.test");
+        assert_eq!(
+            reveal_artifact_secret(&git_orig, "/attributes/secret")
+                .unwrap()
+                .value
+                .expose(),
+            "GIT-PAT-SENTINEL"
+        );
+
+        let mut moba = artifact(
+            "app.credential",
+            json!({"attributes": {
+                "app": "mobaxterm",
+                "credential_kind": "password",
+                "source_store": "mobaxterm_ini",
+                "entry_name": "bastion@10.0.0.5",
+                "decryption_state": "recovered",
+                "secret": "MOBA-PW-SENTINEL",
+                "secret_fields": ["secret"]
+            }}),
+        );
+        let moba_orig = moba.clone();
+        assert!(redact_artifact_for_generic_read(&mut moba));
+        assert!(!serde_json::to_string(&moba).unwrap().contains("MOBA-PW-SENTINEL"));
+        assert_eq!(moba.details["attributes"]["entry_name"], "bastion@10.0.0.5");
+        assert_eq!(
+            reveal_artifact_secret(&moba_orig, "/attributes/secret")
+                .unwrap()
+                .value
+                .expose(),
+            "MOBA-PW-SENTINEL"
+        );
+
+        // 5. RDCMan / FileZilla remote.saved_session
+        let mut rdc = artifact(
+            "remote.saved_session",
+            json!({"attributes": {
+                "client": "RDCMan",
+                "name": "DC01",
+                "hostname": "dc01.corp.local",
+                "username": "admin",
+                "password": "RDCMAN-PW-SENTINEL",
+                "decryption_state": "decrypted",
+                "secret_fields": ["password"]
+            }}),
+        );
+        let rdc_orig = rdc.clone();
+        assert!(redact_artifact_for_generic_read(&mut rdc));
+        assert!(!serde_json::to_string(&rdc).unwrap().contains("RDCMAN-PW-SENTINEL"));
+        assert_eq!(rdc.details["attributes"]["password"], REDACTED_VALUE);
+        assert_eq!(rdc.details["attributes"]["hostname"], "dc01.corp.local");
+        assert_eq!(
+            reveal_artifact_secret(&rdc_orig, "/attributes/password")
+                .unwrap()
+                .value
+                .expose(),
+            "RDCMAN-PW-SENTINEL"
         );
     }
 }

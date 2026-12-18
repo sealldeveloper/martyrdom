@@ -1,0 +1,91 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.cloud.cli-credentials",
+  "name": "Cloud, developer CLI, and MobaXterm credentials",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-cli-credentials-recovery"],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "msal_token_cache.bin",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "msal_token_cache.bin",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "msal_token_cache.json",
+      "pathContains": "/.azure/",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "credentials",
+      "pathContains": "/.aws/",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "config",
+      "pathContains": "/.aws/",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "config",
+      "pathContains": "/.kube/",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": ".git-credentials",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": ".git-credentials",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "MobaXterm.ini",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "MobaXterm.ini",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "NTUSER.DAT",
+      "pathContainsAny": ["Users/", "Documents and Settings/"],
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "NTUSER.DAT",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 2,
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    }
+  ],
+  "outputs": ["app.credential", "remote.saved_session"],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 16
+  }
+}

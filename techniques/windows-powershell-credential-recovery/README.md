@@ -1,0 +1,22 @@
+# Windows PowerShell CLIXML credential recovery
+
+Opt-in offline `martyrdom.plugin/v1` file worker. It accepts UTF-8 or BOM-marked UTF-16LE PowerShell `Export-Clixml` documents in the standard `http://schemas.microsoft.com/powershell/2004/04` XML namespace containing exactly one `System.Management.Automation.PSCredential` (`<Obj>` with `<TN>` type entries and `<Props><S N="UserName">…</S><SS N="Password">…</SS></Props>`) or one exported DPAPI `SecureString` (`<Objs><SS>…</SS></Objs>`). The `<SS>` value must be hexadecimal classic Windows DPAPI blob bytes, with **no custom `-Key` or `-SecureKey` AES format**. It parses the referenced master-key GUID, requires exactly one coordinator-staged matching `Microsoft/Protect/<SID>/<GUID>` file from the *same* `Users/<profile>` identity, authenticates the master key and DPAPI blob, and decodes the plaintext as UTF-16LE. Unsupported layouts fail closed; it does not contact PowerShell or Windows APIs.
+
+## Integration contract
+
+- Input metadata must contain `source_path` with a `Users/<profile>` component. Companion metadata must contain `companion_source_paths` (map from staged basename to original path, or an array in the same order as companions). One companion is required: staged filename `<GUID>`, original path `Users/<same profile>/AppData/Roaming/Microsoft/Protect/<SID>/<GUID>`. Header GUID and blob GUID must match that filename. Staged paths are coordinator-owned, regular non-symlink files. No fallback to a staged path as an identity claim.
+- Start config accepts **ephemeral** `dpapiPassword`, `dpapiNtHashHex` (16 bytes), `dpapiPrekeyHex` (20 bytes), `dpapiSystemMachineKeyHex` (20 bytes), `dpapiSystemUserKeyHex` (20 bytes), and `maxInputBytes` (up to 2 MiB). At least one key source is required. No secret is stored in analysis plans. The worker requires explicit registration, companion staging and secret-slot wiring in `apps/api`/desktop; this package alone does not activate those paths.
+- Emits `os.account_credential`, `category: credential-access`, `sensitivity: secret`, `attributes.secret_fields: ["username", "secret"]` for PSCredential or `["secret"]` for SecureString. Username is treated as secret because account identity may be sensitive. Provenance contains input source, SHA-256 of original CLIXML, parser and operation; master-key bytes, blob plaintext and supplied secrets never enter provenance, diagnostics or progress.
+- 2 MiB XML/input maximum, 1 MiB master-key maximum, 64 KiB plaintext maximum, 8 MiB protocol output. DTDs, unknown XML namespaces, multiple objects, unsupported type tags, duplicate fields, malformed Unicode and unauthenticated secrets are rejected. Cancel is checked before recovery and between candidates.
+
+Example protocol frame sequence (paths are illustrative; ciphertext omitted):
+
+```json
+{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"explicit-offline-recovery","config":{"dpapiPassword":"[supplied ephemerally]"}}
+{"type":"input","input_id":"ps-1","staged_path":"/controlled/credential.clixml","companions":["/controlled/5e9ff133-40e3-4abe-8a2e-2b4e62bd0cc6"],"metadata":{"source_path":"C:/Users/Alice/credential.clixml","companion_source_paths":{"5e9ff133-40e3-4abe-8a2e-2b4e62bd0cc6":"C:/Users/Alice/AppData/Roaming/Microsoft/Protect/S-1-5-21-1/5e9ff133-40e3-4abe-8a2e-2b4e62bd0cc6"}}}
+{"type":"finish"}
+```
+
+No plaintext artifact is emitted on a failed authentication. `SecureString` export has no intrinsic username or service target; the worker does not infer either from filename or location. Password change history (CREDHIST), domain backup keys, non-Windows SecureString exports, AES-key exports, encrypted XML files and arbitrary CLIXML graphs are outside scope. The `Export-Clixml` Windows DPAPI envelope is typically bound to the original OS user; same-name paths alone do **not** cryptographically prove account identity, so this worker additionally requires matching GUIDs and authenticated DPAPI recovery.
+
+Run `cargo test --offline` from this package directory. Parser tests use shape-only CLIXML in `tests/fixtures/pscredential.clixml` (placeholder hex is deliberately **not** a decryptable credential). `tests/fixtures/generate.py` reproducibly generates an authenticated **synthetic** master-key/CLIXML pair for the protocol success test; pycryptodome is needed only to regenerate fixture files, not to run Rust tests. A real Windows-generated CLIXML/Protect pair is still required for Windows interoperability verification.

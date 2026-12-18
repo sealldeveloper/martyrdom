@@ -110,7 +110,7 @@ pub(crate) fn parse_cookies(
     );
     let context = browser_context(input);
     let store = cookie_store(input);
-    let decryptor = PreparedDecryptor::new(input, decrypt);
+    let decryptor = PreparedDecryptor::new_with_cancel(input, decrypt, cancelled);
     let mut decryption_warnings = HashSet::new();
     let mut statement = connection.prepare(&sql)?;
     let mut rows = statement.query([])?;

@@ -1,0 +1,32 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.wireguard-recovery",
+  "name": "Windows WireGuard VPN config recovery",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-windows-wireguard-recovery"],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "dpapi",
+      "pathContains": "/WireGuard/Data/Configurations/",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "extension": "dpapi",
+      "pathSuffix": ".conf.dpapi",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 2,
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    }
+  ],
+  "outputs": ["network.vpn_config"],
+  "network": false,
+  "limits": {
+    "memoryMb": 128,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 8
+  }
+}

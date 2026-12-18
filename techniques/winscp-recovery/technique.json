@@ -1,0 +1,36 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.remote.winscp-recovery",
+  "name": "WinSCP session and credential recovery",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-winscp-recovery"],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "WinSCP.ini",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "NTUSER.DAT",
+      "pathContainsAny": ["Users/", "Documents and Settings/"],
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "NTUSER.DAT",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 2,
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    }
+  ],
+  "outputs": ["remote.saved_session"],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 16
+  }
+}

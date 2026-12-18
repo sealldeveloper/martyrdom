@@ -1,0 +1,31 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.wmi-repository",
+  "name": "Windows WMI repository persistence",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-windows-wmi-repository"],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "OBJECTS.DATA",
+      "pathContains": "wbem/Repository",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "OBJECTS.DATA",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    }
+  ],
+  "outputs": ["windows.wmi_persistence"],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 32
+  }
+}

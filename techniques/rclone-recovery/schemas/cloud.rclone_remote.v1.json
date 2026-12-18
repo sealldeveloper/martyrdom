@@ -1,0 +1,75 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Rclone remote configuration and credential recovery",
+  "type": "object",
+  "required": ["type", "category", "sensitivity", "attributes", "provenance"],
+  "additionalProperties": false,
+  "properties": {
+    "type": { "const": "cloud.rclone_remote" },
+    "category": { "const": "credential-access" },
+    "timestamp": { "type": "null" },
+    "sensitivity": { "enum": ["secret", "private", "restricted"] },
+    "attributes": {
+      "type": "object",
+      "required": [
+        "remote_name",
+        "remote_type",
+        "config_encrypted",
+        "decryption_state",
+        "decryption_method",
+        "decryption_authenticated",
+        "deobscure_enabled",
+        "deobscured_fields",
+        "secret_fields"
+      ],
+      "properties": {
+        "remote_name": { "type": ["string", "null"], "maxLength": 512 },
+        "remote_type": { "type": ["string", "null"], "maxLength": 256 },
+        "endpoint": { "type": "string" },
+        "provider": { "type": "string" },
+        "region": { "type": "string" },
+        "host": { "type": "string" },
+        "port": { "type": "string" },
+        "user": { "type": "string" },
+        "account": { "type": "string" },
+        "url": { "type": "string" },
+        "remote": { "type": "string" },
+        "bucket": { "type": "string" },
+        "root_folder_id": { "type": "string" },
+        "options": { "type": "object" },
+        "config_encrypted": { "type": "boolean" },
+        "decryption_state": {
+          "enum": ["plaintext", "decrypted", "secret_required", "decryption_failed"]
+        },
+        "decryption_method": { "type": "string" },
+        "decryption_authenticated": { "type": "boolean" },
+        "deobscure_enabled": { "type": "boolean" },
+        "deobscured_fields": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "deobscure_failed_fields": {
+          "type": "array",
+          "items": { "type": "string" }
+        },
+        "secret_fields": {
+          "type": "array",
+          "items": { "type": "string" }
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["source", "input_id", "operation", "parser", "parser_version", "sha256"],
+      "properties": {
+        "source": { "type": "string", "maxLength": 4096 },
+        "input_id": { "type": "string", "maxLength": 256 },
+        "operation": { "type": "string" },
+        "parser": { "const": "org.martyrdom.cloud.rclone-recovery" },
+        "parser_version": { "type": "string" },
+        "sha256": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+      }
+    }
+  }
+}

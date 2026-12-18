@@ -1,0 +1,30 @@
+[package]
+name = "martyrdom-onedrive-odl-recovery"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Opt-in offline OneDrive ODL binary telemetry log parser and AES-128-CBC string de-obfuscator for Martyrdom"
+publish = false
+
+[lib]
+name = "martyrdom_onedrive_odl_recovery"
+path = "src/lib.rs"
+
+[[bin]]
+name = "martyrdom-onedrive-odl-recovery"
+path = "src/main.rs"
+
+[dependencies]
+aes = "0.8"
+base64 = "0.22"
+cbc = { version = "0.1", features = ["alloc", "block-padding"] }
+flate2 = { version = "1.1", default-features = false, features = ["rust_backend"] }
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+zeroize = "1"
+
+[dev-dependencies]
+tempfile = "3"
