@@ -16,6 +16,7 @@ plist = { version = "~1.10", default-features = false, features = ["enable_unsta
 quick-xml = "=0.41.0"
 roxmltree = "=0.21.2"
 rusqlite = { version = "=0.43.0", features = ["hooks", "limits"] }
+scraper = { version = "=0.24.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "=0.10.9"

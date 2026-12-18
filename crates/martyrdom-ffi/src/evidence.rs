@@ -28,6 +28,23 @@ pub unsafe extern "C" fn martyrdom_list_files(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn martyrdom_get_file(
+    core: *const MartyrdomCore,
+    case_id: *const c_char,
+    file_id: *const c_char,
+    out_json: *mut MartyrdomBuffer,
+    out_error: *mut *mut MartyrdomError,
+) -> MartyrdomStatus {
+    guard_ffi(out_error, || {
+        let core = unsafe { require_core(core) }?;
+        let case_id = unsafe { require_cstr(case_id, "case_id") }?;
+        let file_id = unsafe { require_cstr(file_id, "file_id") }?;
+        let file = core.get_file(case_id, file_id)?;
+        write_json_out(out_json, &file)
+    })
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn martyrdom_file_children(
     core: *const MartyrdomCore,
     case_id: *const c_char,
@@ -138,6 +155,23 @@ pub unsafe extern "C" fn martyrdom_list_artifacts(
             unsafe { parse_json_or_default(query_json_or_null, "query_json") }?;
         let page = core.list_artifacts(case_id, query)?;
         write_json_out(out_json, &page)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn martyrdom_get_artifact(
+    core: *const MartyrdomCore,
+    case_id: *const c_char,
+    artifact_id: *const c_char,
+    out_json: *mut MartyrdomBuffer,
+    out_error: *mut *mut MartyrdomError,
+) -> MartyrdomStatus {
+    guard_ffi(out_error, || {
+        let core = unsafe { require_core(core) }?;
+        let case_id = unsafe { require_cstr(case_id, "case_id") }?;
+        let artifact_id = unsafe { require_cstr(artifact_id, "artifact_id") }?;
+        let artifact = core.get_artifact(case_id, artifact_id)?;
+        write_json_out(out_json, &artifact)
     })
 }
 

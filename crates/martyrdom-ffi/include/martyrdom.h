@@ -68,6 +68,7 @@ typedef struct MartyrdomError MartyrdomError;
 typedef struct MartyrdomCancelToken MartyrdomCancelToken;
 typedef struct MartyrdomSecretBag MartyrdomSecretBag;
 typedef struct MartyrdomSubscription MartyrdomSubscription;
+typedef struct MartyrdomEventStream MartyrdomEventStream;
 typedef struct MartyrdomInvestigationSnapshot MartyrdomInvestigationSnapshot;
 
 /*
@@ -158,6 +159,7 @@ MARTYRDOM_API void martyrdom_buffer_free(MartyrdomBuffer buffer);
 MARTYRDOM_API void martyrdom_secret_buffer_free(MartyrdomSecretBuffer buffer);
 MARTYRDOM_API void martyrdom_content_slice_free(MartyrdomContentSlice slice);
 
+MARTYRDOM_API const char *martyrdom_error_code_name(MartyrdomStatus code);
 MARTYRDOM_API MartyrdomStatus martyrdom_error_code(const MartyrdomError *error);
 MARTYRDOM_API const char *martyrdom_error_message(const MartyrdomError *error);
 MARTYRDOM_API void martyrdom_error_free(MartyrdomError *error);
@@ -255,6 +257,11 @@ MARTYRDOM_API MartyrdomStatus martyrdom_health(
     MartyrdomBuffer *out_json,
     MartyrdomError **out_error);
 
+MARTYRDOM_API MartyrdomStatus martyrdom_runtime_diagnostics(
+    const MartyrdomCore *core,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
 MARTYRDOM_API MartyrdomStatus martyrdom_deletion_capabilities(
     const MartyrdomCore *core,
     MartyrdomBuffer *out_json,
@@ -343,6 +350,13 @@ MARTYRDOM_API MartyrdomStatus martyrdom_list_sources(
     MartyrdomBuffer *out_json,
     MartyrdomError **out_error);
 
+MARTYRDOM_API MartyrdomStatus martyrdom_get_source(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *source_id,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
 /*
  * secrets_or_null is optional. When non-NULL, any BitLocker unlock secret
  * stored in the bag is moved into the request and wiped from the bag.
@@ -369,6 +383,19 @@ MARTYRDOM_API MartyrdomStatus martyrdom_verified_memory_path(
     const char *case_id,
     const char *source_id,
     MartyrdomBuffer *out_path_utf8,
+    MartyrdomError **out_error);
+
+/* Returns JSON string (e.g. "windows" / "linux") or "null". */
+MARTYRDOM_API MartyrdomStatus martyrdom_memory_platform(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *source_id,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+/* Returns JSON path string or "null". */
+MARTYRDOM_API MartyrdomStatus martyrdom_memory_symbol_root(
+    MartyrdomBuffer *out_json,
     MartyrdomError **out_error);
 
 MARTYRDOM_API MartyrdomStatus martyrdom_delete_source(
@@ -482,6 +509,13 @@ MARTYRDOM_API MartyrdomStatus martyrdom_list_files(
     MartyrdomBuffer *out_json,
     MartyrdomError **out_error);
 
+MARTYRDOM_API MartyrdomStatus martyrdom_get_file(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *file_id,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
 MARTYRDOM_API MartyrdomStatus martyrdom_file_children(
     const MartyrdomCore *core,
     const char *case_id,
@@ -520,6 +554,13 @@ MARTYRDOM_API MartyrdomStatus martyrdom_list_artifacts(
     const MartyrdomCore *core,
     const char *case_id,
     const char *query_json_or_null,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_get_artifact(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *artifact_id,
     MartyrdomBuffer *out_json,
     MartyrdomError **out_error);
 
@@ -727,6 +768,38 @@ MARTYRDOM_API MartyrdomStatus martyrdom_subscribe_events(
  */
 MARTYRDOM_API void martyrdom_subscription_free(MartyrdomSubscription *subscription);
 
+/*
+ * Pull-based bounded live-event stream for runtimes where background callbacks
+ * are inconvenient (Python GIL, Go cgo, C++ polling loops).
+ * capacity == 0 uses 256 (clamped to 1..=16384).
+ */
+MARTYRDOM_API MartyrdomStatus martyrdom_event_stream_open(
+    const MartyrdomCore *core,
+    const char *case_id_or_null,
+    size_t capacity,
+    MartyrdomEventStream **out_stream,
+    MartyrdomError **out_error);
+
+/*
+ * Poll for the next event. timeout_ms == 0 performs a non-blocking poll.
+ * On MARTYRDOM_STATUS_OK:
+ *   - If *out_has_event is true, out_json holds {"caseId":"...","event":{...}}
+ *     and MUST be freed with martyrdom_buffer_free().
+ *   - If *out_closed is true, the underlying stream has disconnected.
+ */
+MARTYRDOM_API MartyrdomStatus martyrdom_event_stream_next(
+    const MartyrdomEventStream *stream,
+    uint64_t timeout_ms,
+    bool *out_has_event,
+    bool *out_closed,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API uint64_t martyrdom_event_stream_dropped(
+    const MartyrdomEventStream *stream);
+
+MARTYRDOM_API void martyrdom_event_stream_free(MartyrdomEventStream *stream);
+
 /* ============================================================================
  * Workbench: Extraction & Hex Search
  * ============================================================================ */
@@ -824,6 +897,21 @@ MARTYRDOM_API MartyrdomStatus martyrdom_wifi_preview(
     MartyrdomBuffer *out_json,
     MartyrdomError **out_error);
 
+/* kind must be "bmp" or "tiff". Returns {"width":W,"height":H}. */
+MARTYRDOM_API MartyrdomStatus martyrdom_preflight_image(
+    const char *kind,
+    const uint8_t *bytes,
+    size_t len,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+/* Parse untrusted UTF-8 HTML into an inert bounded SafeHtmlDocument JSON object. */
+MARTYRDOM_API MartyrdomStatus martyrdom_parse_safe_html(
+    const uint8_t *html_utf8,
+    size_t html_len,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
 /* ============================================================================
  * Workbench: Lab Analyzers
  * ============================================================================ */
@@ -856,6 +944,7 @@ MARTYRDOM_API MartyrdomStatus martyrdom_file_biography(
     const MartyrdomCore *core,
     const char *case_id,
     const char *file_id,
+    const MartyrdomCancelToken *cancel_or_null,
     MartyrdomBuffer *out_json,
     MartyrdomError **out_error);
 
@@ -864,6 +953,7 @@ MARTYRDOM_API MartyrdomStatus martyrdom_compare_snapshots(
     const char *case_id,
     const char *source_a_id,
     const char *source_b_id,
+    const MartyrdomCancelToken *cancel_or_null,
     MartyrdomBuffer *out_json,
     MartyrdomError **out_error);
 
@@ -873,6 +963,7 @@ MARTYRDOM_API MartyrdomStatus martyrdom_activity_sessions(
     const char *case_id,
     const char *source_id_or_null,
     int64_t gap_minutes,
+    const MartyrdomCancelToken *cancel_or_null,
     MartyrdomBuffer *out_json,
     MartyrdomError **out_error);
 
@@ -882,6 +973,7 @@ MARTYRDOM_API MartyrdomStatus martyrdom_evidence_links(
     const char *case_id,
     const char *source_id_or_null,
     const char *mode,
+    const MartyrdomCancelToken *cancel_or_null,
     MartyrdomBuffer *out_json,
     MartyrdomError **out_error);
 
@@ -911,6 +1003,27 @@ MARTYRDOM_API MartyrdomStatus martyrdom_geolocation_extract(
     const MartyrdomCore *core,
     const char *case_id,
     const char *query_json_or_null,
+    const MartyrdomCancelToken *cancel_or_null,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+/*
+ * Plan technique selection against the installed catalog for source_kind.
+ * request_json_or_null: {"preset":"all"|"compatible"|"defaults"|"missing","selection":[...]}.
+ */
+MARTYRDOM_API MartyrdomStatus martyrdom_plan_technique_selection(
+    const MartyrdomCore *core,
+    const char *case_id_or_null,
+    const char *source_id_or_null,
+    const char *source_kind,
+    const char *request_json_or_null,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_artifact_taxonomy(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *source_id_or_null,
     MartyrdomBuffer *out_json,
     MartyrdomError **out_error);
 
@@ -921,12 +1034,29 @@ MARTYRDOM_API MartyrdomStatus martyrdom_geolocation_extract(
 MARTYRDOM_API MartyrdomStatus martyrdom_investigation_snapshot_load(
     const MartyrdomCore *core,
     const char *case_id,
+    const MartyrdomCancelToken *cancel_or_null,
     MartyrdomInvestigationSnapshot **out_snapshot,
     MartyrdomError **out_error);
 
 /* Returns {"caseId":"...","rowCount":N,"partial":bool}. */
 MARTYRDOM_API MartyrdomStatus martyrdom_investigation_snapshot_summary(
     const MartyrdomInvestigationSnapshot *snapshot,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+/* Returns JSON InvestigationItem or "null" if not present in the snapshot. */
+MARTYRDOM_API MartyrdomStatus martyrdom_investigation_snapshot_get_item(
+    const MartyrdomInvestigationSnapshot *snapshot,
+    const char *source_id,
+    const char *item_id,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+/* Returns JSON InvestigationItemPage. limit == 0 uses 250. */
+MARTYRDOM_API MartyrdomStatus martyrdom_investigation_snapshot_page_items(
+    const MartyrdomInvestigationSnapshot *snapshot,
+    size_t offset,
+    size_t limit,
     MartyrdomBuffer *out_json,
     MartyrdomError **out_error);
 
@@ -1017,6 +1147,18 @@ MARTYRDOM_API MartyrdomStatus martyrdom_report_render_html(
     MartyrdomBuffer *out_html_utf8,
     MartyrdomError **out_error);
 
+/*
+ * Validates destination_path via export_destination(), renders the HTML report,
+ * and writes atomically without overwriting an existing file.
+ */
+MARTYRDOM_API MartyrdomStatus martyrdom_report_write_html(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *destination_path,
+    const char *options_json_or_null,
+    MartyrdomBuffer *out_path_utf8,
+    MartyrdomError **out_error);
+
 /* ============================================================================
  * Workbench: Memory, Linux Snapshot & Firmware
  * ============================================================================ */
@@ -1066,6 +1208,29 @@ MARTYRDOM_API MartyrdomStatus martyrdom_memory_related_evidence(
     const char *memory_source_id,
     const char *disk_source_id_or_null,
     const char *filter_json_or_null,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_memory_coverage(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *source_id,
+    MartyrdomBuffer *out_json,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_memory_export_timeline_csv(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *source_id,
+    const char *destination_path,
+    size_t *out_rows_written,
+    MartyrdomError **out_error);
+
+MARTYRDOM_API MartyrdomStatus martyrdom_memory_snapshot_attach(
+    const MartyrdomCore *core,
+    const char *case_id,
+    const char *source_id,
+    const char *workspace_dir,
     MartyrdomBuffer *out_json,
     MartyrdomError **out_error);
 

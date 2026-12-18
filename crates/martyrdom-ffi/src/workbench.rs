@@ -1,25 +1,23 @@
 use std::{
-    collections::HashSet,
     ffi::{c_char, c_void},
     panic::{AssertUnwindSafe, catch_unwind},
     path::Path,
     ptr,
 };
 
-use martyrdom_api::{
-    NativeCore,
-    models::{FileQuery, FileRecord},
-};
 use martyrdom_workbench::{
+    WorkbenchError,
     application_dispatch::{self, ApplicationViewerKind, MediaFormat},
-    biography, coverage,
+    artifact_taxonomy, biography,
+    bmp_preflight::{self, BmpPreflightError},
+    coverage,
     evidence_links::{self, EvidenceLinkMode},
     extract, finder_preview,
     firmware::{self, FirmwareImportOptions},
     gallery::{self, GalleryClusterFilter, GalleryItemSummary},
     geolocation::{self, GeoQuery},
     hex_search::{self, SearchMode},
-    i30,
+    html_document, i30,
     investigation::{
         self,
         conversations::ConversationThreadKey,
@@ -34,6 +32,8 @@ use martyrdom_workbench::{
     safe_preview::{self, SafePreview},
     sessions, snapshots, sqlite_preview,
     structured::{self, StructuredKind},
+    technique_selection,
+    tiff_preflight::{self, TiffPreflightError},
     wifi_preview,
 };
 use serde::{Deserialize, Serialize};
@@ -44,7 +44,7 @@ use crate::types::{
     MartyrdomExtractProgressCallback, MartyrdomInvestigationSnapshot, MartyrdomSafePreview,
     MartyrdomSafePreviewKind, MartyrdomStatus, guard_ffi, optional_cancel_token, optional_cstr,
     parse_json_or_default, parse_json_required, require_bytes, require_core, require_cstr,
-    require_out_ptr, require_snapshot, write_json_out, write_utf8_out,
+    require_out_ptr, require_snapshot, require_utf8_bytes, write_json_out, write_utf8_out,
 };
 
 fn default_hex_max_matches() -> usize {
@@ -227,34 +227,32 @@ struct FirmwareOverlayReport {
     comparison: Value,
 }
 
-fn lookup_file_record(core: &NativeCore, case_id: &str, file_id: &str) -> FfiResult<FileRecord> {
-    if file_id.is_empty() {
-        return Err(FfiError::invalid_arg("file_id must not be empty"));
-    }
-    let mut cursor = None;
-    let mut seen = HashSet::new();
-    loop {
-        let page = core.list_files(
-            case_id,
-            FileQuery {
-                cursor: cursor.take(),
-                limit: Some(500),
-                ..Default::default()
-            },
-        )?;
-        if let Some(file) = page.items.into_iter().find(|f| f.id == file_id) {
-            return Ok(file);
-        }
-        let Some(next) = page.next_cursor else {
-            return Err(FfiError {
-                code: MartyrdomStatus::NotFound,
-                message: format!("File not found: {file_id}"),
-            });
-        };
-        if next.is_empty() || !seen.insert(next.clone()) {
-            return Err(FfiError::bad_request("Invalid file listing cursor"));
-        }
-        cursor = Some(next);
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct ImagePreflightDimensions {
+    width: u32,
+    height: u32,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct FfiTechniqueSelectionRequest {
+    #[serde(default)]
+    preset: Option<String>,
+    #[serde(default)]
+    selection: Vec<String>,
+}
+
+unsafe fn with_cancel_hook<T>(
+    cancel_or_null: *const MartyrdomCancelToken,
+    f: impl FnOnce(Option<&dyn Fn() -> bool>) -> T,
+) -> T {
+    if cancel_or_null.is_null() {
+        f(None)
+    } else {
+        let token = unsafe { optional_cancel_token(cancel_or_null) };
+        let check = || token.is_cancelled();
+        f(Some(&check))
     }
 }
 
@@ -296,16 +294,6 @@ pub unsafe extern "C" fn martyrdom_extract_file(
         } else {
             max_content_bytes
         };
-        let cancel_token = (!cancel_or_null.is_null())
-            .then(|| unsafe { optional_cancel_token(cancel_or_null) });
-        let cancel_fn = || {
-            cancel_token
-                .as_ref()
-                .is_some_and(|token| token.is_cancelled())
-        };
-        let canceled: Option<&dyn Fn() -> bool> =
-            cancel_token.as_ref().map(|_| &cancel_fn as &dyn Fn() -> bool);
-
         let progress_fn = move |bytes: u64, files: u64, folders: u64| {
             if let Some(cb) = progress_cb_or_null {
                 unsafe {
@@ -316,16 +304,20 @@ pub unsafe extern "C" fn martyrdom_extract_file(
         let on_progress: Option<&dyn Fn(u64, u64, u64)> = progress_cb_or_null
             .map(|_| &progress_fn as &dyn Fn(u64, u64, u64));
 
-        let report = extract::lookup_and_extract(
-            core,
-            case_id,
-            file_id,
-            Path::new(destination),
-            effective_max,
-            canceled,
-            on_progress,
-        )
-        .map_err(FfiError::from_workbench)?;
+        let report = unsafe {
+            with_cancel_hook(cancel_or_null, |canceled| {
+                extract::lookup_and_extract_typed(
+                    core,
+                    case_id,
+                    file_id,
+                    Path::new(destination),
+                    effective_max,
+                    canceled,
+                    on_progress,
+                )
+            })
+        }
+        .map_err(FfiError::from_workbench_error)?;
         write_json_out(out_json, &report)
     })
 }
@@ -356,26 +348,20 @@ pub unsafe extern "C" fn martyrdom_hex_search_file(
             }
         };
 
-        let cancel_token = (!cancel_or_null.is_null())
-            .then(|| unsafe { optional_cancel_token(cancel_or_null) });
-        let cancel_fn = || {
-            cancel_token
-                .as_ref()
-                .is_some_and(|token| token.is_cancelled())
-        };
-        let canceled: Option<&dyn Fn() -> bool> =
-            cancel_token.as_ref().map(|_| &cancel_fn as &dyn Fn() -> bool);
-
-        let report = hex_search::search_file(
-            core,
-            case_id,
-            file_id,
-            &query_str,
-            mode,
-            req.start_offset,
-            req.max_matches,
-            canceled,
-        )
+        let report = unsafe {
+            with_cancel_hook(cancel_or_null, |canceled| {
+                hex_search::search_file(
+                    core,
+                    case_id,
+                    file_id,
+                    &query_str,
+                    mode,
+                    req.start_offset,
+                    req.max_matches,
+                    canceled,
+                )
+            })
+        }
         .map_err(FfiError::from_workbench)?;
         write_json_out(out_json, &report)
     })
@@ -541,10 +527,70 @@ pub unsafe extern "C" fn martyrdom_wifi_preview(
         } else {
             max_bytes
         };
-        let file = lookup_file_record(core, case_id, file_id)?;
+        let file = core.get_file(case_id, file_id)?;
         let preview = wifi_preview::load(core, &file, effective_max, target)
             .map_err(FfiError::from_workbench)?;
         write_json_out(out_json, &preview)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn martyrdom_preflight_image(
+    kind: *const c_char,
+    bytes: *const u8,
+    len: usize,
+    out_json: *mut MartyrdomBuffer,
+    out_error: *mut *mut MartyrdomError,
+) -> MartyrdomStatus {
+    guard_ffi(out_error, || {
+        let kind = unsafe { require_cstr(kind, "kind") }?;
+        let data = unsafe { require_bytes(bytes, len, "bytes") }?;
+        let (width, height) = match kind.trim().to_ascii_lowercase().as_str() {
+            "bmp" => bmp_preflight::check_bmp(data).map_err(|err| {
+                let code = match err {
+                    BmpPreflightError::EncodedLimit | BmpPreflightError::DimensionLimit => {
+                        MartyrdomStatus::PayloadTooLarge
+                    }
+                    _ => MartyrdomStatus::BadRequest,
+                };
+                FfiError {
+                    code,
+                    message: format!("BMP preflight failed: {err:?}"),
+                }
+            })?,
+            "tiff" => tiff_preflight::check_tiff(data).map_err(|err| {
+                let code = match err {
+                    TiffPreflightError::EncodedLimit | TiffPreflightError::DimensionLimit => {
+                        MartyrdomStatus::PayloadTooLarge
+                    }
+                    _ => MartyrdomStatus::BadRequest,
+                };
+                FfiError {
+                    code,
+                    message: format!("TIFF preflight failed: {err:?}"),
+                }
+            })?,
+            _ => {
+                return Err(FfiError::invalid_arg(
+                    "kind must be \"bmp\" or \"tiff\"",
+                ));
+            }
+        };
+        write_json_out(out_json, &ImagePreflightDimensions { width, height })
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn martyrdom_parse_safe_html(
+    html_utf8: *const u8,
+    html_len: usize,
+    out_json: *mut MartyrdomBuffer,
+    out_error: *mut *mut MartyrdomError,
+) -> MartyrdomStatus {
+    guard_ffi(out_error, || {
+        let html = unsafe { require_utf8_bytes(html_utf8, html_len, "html_utf8") }?;
+        let doc = html_document::parse_safe_html(html);
+        write_json_out(out_json, &doc)
     })
 }
 
@@ -607,6 +653,7 @@ pub unsafe extern "C" fn martyrdom_file_biography(
     core: *const MartyrdomCore,
     case_id: *const c_char,
     file_id: *const c_char,
+    cancel_or_null: *const MartyrdomCancelToken,
     out_json: *mut MartyrdomBuffer,
     out_error: *mut *mut MartyrdomError,
 ) -> MartyrdomStatus {
@@ -614,7 +661,12 @@ pub unsafe extern "C" fn martyrdom_file_biography(
         let core = unsafe { require_core(core) }?;
         let case_id = unsafe { require_cstr(case_id, "case_id") }?;
         let file_id = unsafe { require_cstr(file_id, "file_id") }?;
-        let report = biography::run(core, case_id, file_id).map_err(FfiError::from_workbench)?;
+        let report = unsafe {
+            with_cancel_hook(cancel_or_null, |canceled| {
+                biography::run_cancellable(core, case_id, file_id, canceled)
+            })
+        }
+        .map_err(FfiError::from_workbench_error)?;
         write_json_out(out_json, &report)
     })
 }
@@ -625,6 +677,7 @@ pub unsafe extern "C" fn martyrdom_compare_snapshots(
     case_id: *const c_char,
     source_a_id: *const c_char,
     source_b_id: *const c_char,
+    cancel_or_null: *const MartyrdomCancelToken,
     out_json: *mut MartyrdomBuffer,
     out_error: *mut *mut MartyrdomError,
 ) -> MartyrdomStatus {
@@ -633,8 +686,12 @@ pub unsafe extern "C" fn martyrdom_compare_snapshots(
         let case_id = unsafe { require_cstr(case_id, "case_id") }?;
         let source_a = unsafe { require_cstr(source_a_id, "source_a_id") }?;
         let source_b = unsafe { require_cstr(source_b_id, "source_b_id") }?;
-        let report =
-            snapshots::run(core, case_id, source_a, source_b).map_err(FfiError::from_workbench)?;
+        let report = unsafe {
+            with_cancel_hook(cancel_or_null, |canceled| {
+                snapshots::run_cancellable(core, case_id, source_a, source_b, canceled)
+            })
+        }
+        .map_err(FfiError::from_workbench_error)?;
         write_json_out(out_json, &report)
     })
 }
@@ -645,6 +702,7 @@ pub unsafe extern "C" fn martyrdom_activity_sessions(
     case_id: *const c_char,
     source_id_or_null: *const c_char,
     gap_minutes: i64,
+    cancel_or_null: *const MartyrdomCancelToken,
     out_json: *mut MartyrdomBuffer,
     out_error: *mut *mut MartyrdomError,
 ) -> MartyrdomStatus {
@@ -657,8 +715,12 @@ pub unsafe extern "C" fn martyrdom_activity_sessions(
         } else {
             gap_minutes
         };
-        let report = sessions::run_with_gap(core, case_id, source_id, effective_gap)
-            .map_err(FfiError::from_workbench)?;
+        let report = unsafe {
+            with_cancel_hook(cancel_or_null, |canceled| {
+                sessions::run_with_gap_cancellable(core, case_id, source_id, effective_gap, canceled)
+            })
+        }
+        .map_err(FfiError::from_workbench_error)?;
         write_json_out(out_json, &report)
     })
 }
@@ -669,6 +731,7 @@ pub unsafe extern "C" fn martyrdom_evidence_links(
     case_id: *const c_char,
     source_id_or_null: *const c_char,
     mode: *const c_char,
+    cancel_or_null: *const MartyrdomCancelToken,
     out_json: *mut MartyrdomBuffer,
     out_error: *mut *mut MartyrdomError,
 ) -> MartyrdomStatus {
@@ -686,8 +749,12 @@ pub unsafe extern "C" fn martyrdom_evidence_links(
                 ));
             }
         };
-        let report = evidence_links::run_scoped(core, case_id, source_id, link_mode)
-            .map_err(FfiError::from_workbench)?;
+        let report = unsafe {
+            with_cancel_hook(cancel_or_null, |canceled| {
+                evidence_links::run_scoped_cancellable(core, case_id, source_id, link_mode, canceled)
+            })
+        }
+        .map_err(FfiError::from_workbench_error)?;
         write_json_out(out_json, &report)
     })
 }
@@ -773,6 +840,7 @@ pub unsafe extern "C" fn martyrdom_geolocation_extract(
     core: *const MartyrdomCore,
     case_id: *const c_char,
     query_json_or_null: *const c_char,
+    cancel_or_null: *const MartyrdomCancelToken,
     out_json: *mut MartyrdomBuffer,
     out_error: *mut *mut MartyrdomError,
 ) -> MartyrdomStatus {
@@ -780,20 +848,95 @@ pub unsafe extern "C" fn martyrdom_geolocation_extract(
         let core = unsafe { require_core(core) }?;
         let case_id = unsafe { require_cstr(case_id, "case_id") }?;
         let query: GeoQuery = unsafe { parse_json_or_default(query_json_or_null, "query_json") }?;
-        let report =
-            geolocation::extract(core, case_id, &query).map_err(FfiError::from_workbench)?;
+        let report = unsafe {
+            with_cancel_hook(cancel_or_null, |canceled| {
+                geolocation::extract_cancellable(core, case_id, &query, canceled)
+            })
+        }
+        .map_err(FfiError::from_workbench_error)?;
+        write_json_out(out_json, &report)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn martyrdom_plan_technique_selection(
+    core: *const MartyrdomCore,
+    case_id_or_null: *const c_char,
+    source_id_or_null: *const c_char,
+    source_kind: *const c_char,
+    request_json_or_null: *const c_char,
+    out_json: *mut MartyrdomBuffer,
+    out_error: *mut *mut MartyrdomError,
+) -> MartyrdomStatus {
+    guard_ffi(out_error, || {
+        let core = unsafe { require_core(core) }?;
+        let case_id = unsafe { optional_cstr(case_id_or_null, "case_id") }?;
+        let source_id = unsafe { optional_cstr(source_id_or_null, "source_id") }?;
+        let source_kind = unsafe { require_cstr(source_kind, "source_kind") }?;
+        let req: FfiTechniqueSelectionRequest =
+            unsafe { parse_json_or_default(request_json_or_null, "request_json") }?;
+        let catalog = core.list_techniques();
+        let selected = match req.preset.as_deref() {
+            Some(raw_preset) => match raw_preset.trim().to_ascii_lowercase().as_str() {
+                "all" => technique_selection::all_ids(&catalog),
+                "compatible" => technique_selection::compatible_ids(&catalog, source_kind),
+                "defaults" | "default" => technique_selection::default_ids(&catalog, source_kind),
+                "missing" => {
+                    if let (Some(cid), Some(sid)) = (case_id, source_id)
+                        && !cid.is_empty()
+                        && !sid.is_empty()
+                    {
+                        let jobs = core.technique_coverage(cid)?;
+                        technique_selection::missing_ids(&catalog, source_kind, &jobs, sid)
+                    } else {
+                        technique_selection::missing_ids(
+                            &catalog,
+                            source_kind,
+                            &[],
+                            source_id.unwrap_or(""),
+                        )
+                    }
+                }
+                _ => {
+                    return Err(FfiError::invalid_arg(
+                        "preset must be \"all\", \"compatible\", \"defaults\", or \"missing\"",
+                    ));
+                }
+            },
+            None => req.selection,
+        };
+        let plan = technique_selection::plan_selection(&catalog, source_kind, &selected);
+        write_json_out(out_json, &plan)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn martyrdom_artifact_taxonomy(
+    core: *const MartyrdomCore,
+    case_id: *const c_char,
+    source_id_or_null: *const c_char,
+    out_json: *mut MartyrdomBuffer,
+    out_error: *mut *mut MartyrdomError,
+) -> MartyrdomStatus {
+    guard_ffi(out_error, || {
+        let core = unsafe { require_core(core) }?;
+        let case_id = unsafe { require_cstr(case_id, "case_id") }?;
+        let source_id = unsafe { optional_cstr(source_id_or_null, "source_id") }?;
+        let facets = core.artifact_facets(case_id, source_id)?;
+        let report = artifact_taxonomy::build_taxonomy(&facets);
         write_json_out(out_json, &report)
     })
 }
 
 /* ============================================================================
- * Investigation Snapshot, Views, Notebook & HTML Report (15)
+ * Investigation Snapshot, Views, Notebook & HTML Report (18)
  * ============================================================================ */
 
 #[unsafe(no_mangle)]
 pub unsafe extern "C" fn martyrdom_investigation_snapshot_load(
     core: *const MartyrdomCore,
     case_id: *const c_char,
+    cancel_or_null: *const MartyrdomCancelToken,
     out_snapshot: *mut *mut MartyrdomInvestigationSnapshot,
     out_error: *mut *mut MartyrdomError,
 ) -> MartyrdomStatus {
@@ -802,7 +945,12 @@ pub unsafe extern "C" fn martyrdom_investigation_snapshot_load(
         let case_id = unsafe { require_cstr(case_id, "case_id") }?;
         let slot = unsafe { require_out_ptr(out_snapshot, "out_snapshot") }?;
         *slot = ptr::null_mut();
-        let snap = investigation::load_snapshot(core, case_id).map_err(FfiError::from_workbench)?;
+        let snap = unsafe {
+            with_cancel_hook(cancel_or_null, |canceled| {
+                investigation::load_snapshot_cancellable(core, case_id, canceled)
+            })
+        }
+        .map_err(FfiError::from_workbench_error)?;
         *slot = Box::into_raw(Box::new(MartyrdomInvestigationSnapshot { inner: snap }));
         Ok(())
     })
@@ -822,6 +970,43 @@ pub unsafe extern "C" fn martyrdom_investigation_snapshot_summary(
             partial: snap.partial,
         };
         write_json_out(out_json, &summary)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn martyrdom_investigation_snapshot_get_item(
+    snapshot: *const MartyrdomInvestigationSnapshot,
+    source_id: *const c_char,
+    item_id: *const c_char,
+    out_json: *mut MartyrdomBuffer,
+    out_error: *mut *mut MartyrdomError,
+) -> MartyrdomStatus {
+    guard_ffi(out_error, || {
+        let snap = unsafe { require_snapshot(snapshot) }?;
+        let source_id = unsafe { require_cstr(source_id, "source_id") }?;
+        let item_id = unsafe { require_cstr(item_id, "item_id") }?;
+        let item = snap.get_item(source_id, item_id);
+        write_json_out(out_json, &item)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn martyrdom_investigation_snapshot_page_items(
+    snapshot: *const MartyrdomInvestigationSnapshot,
+    offset: usize,
+    limit: usize,
+    out_json: *mut MartyrdomBuffer,
+    out_error: *mut *mut MartyrdomError,
+) -> MartyrdomStatus {
+    guard_ffi(out_error, || {
+        let snap = unsafe { require_snapshot(snapshot) }?;
+        let effective_limit = if limit == 0 {
+            default_investigation_limit()
+        } else {
+            limit
+        };
+        let page = snap.page_items(offset, effective_limit);
+        write_json_out(out_json, &page)
     })
 }
 
@@ -1122,6 +1307,31 @@ pub unsafe extern "C" fn martyrdom_report_render_html(
     })
 }
 
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn martyrdom_report_write_html(
+    core: *const MartyrdomCore,
+    case_id: *const c_char,
+    destination_path: *const c_char,
+    options_json_or_null: *const c_char,
+    out_path_utf8: *mut MartyrdomBuffer,
+    out_error: *mut *mut MartyrdomError,
+) -> MartyrdomStatus {
+    guard_ffi(out_error, || {
+        let core = unsafe { require_core(core) }?;
+        let case_id = unsafe { require_cstr(case_id, "case_id") }?;
+        let destination_path = unsafe { require_cstr(destination_path, "destination_path") }?;
+        let options: ReportOptions =
+            unsafe { parse_json_or_default(options_json_or_null, "options_json") }?;
+        let _ = unsafe { require_out_ptr(out_path_utf8, "out_path_utf8") }?;
+        let destination = core.export_destination(Path::new(destination_path))?;
+        let html = investigation::report::render_html(core.data_dir(), case_id, &options)
+            .map_err(FfiError::from_workbench)?;
+        investigation::report::write_html_noclobber(&destination, &html)
+            .map_err(|e| FfiError::from_workbench_error(WorkbenchError::from(e)))?;
+        write_utf8_out(out_path_utf8, destination.to_string_lossy().into_owned())
+    })
+}
+
 /* ============================================================================
  * Memory, Linux Snapshot & Firmware (11)
  * ============================================================================ */
@@ -1270,6 +1480,75 @@ pub unsafe extern "C" fn martyrdom_memory_related_evidence(
             filter.as_ref(),
         )
         .map_err(FfiError::from_workbench)?;
+        write_json_out(out_json, &report)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn martyrdom_memory_coverage(
+    core: *const MartyrdomCore,
+    case_id: *const c_char,
+    source_id: *const c_char,
+    out_json: *mut MartyrdomBuffer,
+    out_error: *mut *mut MartyrdomError,
+) -> MartyrdomStatus {
+    guard_ffi(out_error, || {
+        let core = unsafe { require_core(core) }?;
+        let case_id = unsafe { require_cstr(case_id, "case_id") }?;
+        let source_id = unsafe { require_cstr(source_id, "source_id") }?;
+        let source = core.get_source(case_id, source_id)?;
+        let jobs = core.list_jobs(case_id)?;
+        let snapshot =
+            memory::load(core, case_id, source_id, None, false).map_err(FfiError::from_workbench)?;
+        let report =
+            memory::coverage_report(&jobs, source_id, &snapshot.primary, memory::is_snapshot(&source));
+        write_json_out(out_json, &report)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn martyrdom_memory_export_timeline_csv(
+    core: *const MartyrdomCore,
+    case_id: *const c_char,
+    source_id: *const c_char,
+    destination_path: *const c_char,
+    out_rows_written: *mut usize,
+    out_error: *mut *mut MartyrdomError,
+) -> MartyrdomStatus {
+    guard_ffi(out_error, || {
+        let core = unsafe { require_core(core) }?;
+        let case_id = unsafe { require_cstr(case_id, "case_id") }?;
+        let source_id = unsafe { require_cstr(source_id, "source_id") }?;
+        let destination_path = unsafe { require_cstr(destination_path, "destination_path") }?;
+        let rows_slot = unsafe { require_out_ptr(out_rows_written, "out_rows_written") }?;
+        *rows_slot = 0;
+        let destination = core.export_destination(Path::new(destination_path))?;
+        let _ = core.get_source(case_id, source_id)?;
+        let snapshot =
+            memory::load(core, case_id, source_id, None, false).map_err(FfiError::from_workbench)?;
+        let written = memory::export_timeline_csv(&destination, &snapshot.primary)
+            .map_err(FfiError::from_workbench)?;
+        *rows_slot = written;
+        Ok(())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn martyrdom_memory_snapshot_attach(
+    core: *const MartyrdomCore,
+    case_id: *const c_char,
+    source_id: *const c_char,
+    workspace_dir: *const c_char,
+    out_json: *mut MartyrdomBuffer,
+    out_error: *mut *mut MartyrdomError,
+) -> MartyrdomStatus {
+    guard_ffi(out_error, || {
+        let core = unsafe { require_core(core) }?;
+        let case_id = unsafe { require_cstr(case_id, "case_id") }?;
+        let source_id = unsafe { require_cstr(source_id, "source_id") }?;
+        let workspace_dir = unsafe { require_cstr(workspace_dir, "workspace_dir") }?;
+        let report = memory::attach(core, case_id, source_id, Path::new(workspace_dir))
+            .map_err(FfiError::from_workbench)?;
         write_json_out(out_json, &report)
     })
 }

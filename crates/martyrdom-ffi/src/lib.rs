@@ -30,7 +30,11 @@ use crate::{
     },
 };
 
-const VERSION_CSTR: &CStr = c"1.0.2";
+const VERSION_CSTR: &CStr =
+    match CStr::from_bytes_with_nul(concat!(env!("CARGO_PKG_VERSION"), "\0").as_bytes()) {
+        Ok(c) => c,
+        Err(_) => panic!("CARGO_PKG_VERSION contains interior NUL"),
+    };
 
 #[unsafe(no_mangle)]
 pub extern "C" fn martyrdom_abi_version() -> u32 {
@@ -72,6 +76,11 @@ pub unsafe extern "C" fn martyrdom_content_slice_free(slice: MartyrdomContentSli
         slice.bytes.free();
         slice.mime_type.free();
     }));
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn martyrdom_error_code_name(code: MartyrdomStatus) -> *const c_char {
+    code.name_cstr().as_ptr()
 }
 
 #[unsafe(no_mangle)]

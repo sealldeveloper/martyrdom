@@ -1,7 +1,8 @@
 //! Worker-only export. Evidence paths are never interpreted as host paths.
+use crate::error::{WorkbenchError, WorkbenchErrorKind};
 use martyrdom_api::{
-    ContentSlice, NativeCore,
-    models::{FileHierarchyQuery, FileQuery, FileRecord, Page},
+    AppError, ContentSlice, NativeCore,
+    models::{FileHierarchyQuery, FileRecord, Page},
 };
 use serde::{Deserialize, Serialize};
 use std::{
@@ -13,6 +14,23 @@ use std::{
 };
 
 type Result<T> = std::result::Result<T, String>;
+type TypedResult<T> = std::result::Result<T, WorkbenchError>;
+
+fn canceled_error() -> WorkbenchError {
+    WorkbenchError::new(WorkbenchErrorKind::Canceled, "Extraction canceled")
+}
+
+fn map_app_error(prefix: &str, err: AppError) -> WorkbenchError {
+    let mut typed = WorkbenchError::from(err);
+    typed.message = format!("{prefix}: {}", typed.message);
+    typed
+}
+
+fn map_io_error(prefix: &str, err: std::io::Error) -> WorkbenchError {
+    let mut typed = WorkbenchError::from(err);
+    typed.message = format!("{prefix}: {}", typed.message);
+    typed
+}
 
 #[derive(Default, Debug)]
 pub struct Progress {
@@ -70,16 +88,39 @@ pub fn run_with_hooks(
     canceled: Option<&dyn Fn() -> bool>,
     on_progress: Option<&dyn Fn(u64, u64, u64)>,
 ) -> Result<ExtractReport> {
+    run_with_hooks_typed(
+        core,
+        entry,
+        destination,
+        max_content_bytes,
+        progress,
+        canceled,
+        on_progress,
+    )
+    .map_err(|e| e.to_string())
+}
+
+pub fn run_with_hooks_typed(
+    core: &NativeCore,
+    entry: &FileRecord,
+    destination: &Path,
+    max_content_bytes: u64,
+    progress: &Progress,
+    canceled: Option<&dyn Fn() -> bool>,
+    on_progress: Option<&dyn Fn(u64, u64, u64)>,
+) -> TypedResult<ExtractReport> {
     if canceled.is_some_and(|check| check()) {
-        return Err("Extraction canceled".into());
+        return Err(canceled_error());
     }
     let sources = core
         .list_sources(&entry.case_id)
-        .map_err(|e| format!("Cannot verify source: {e}"))?;
+        .map_err(|e| map_app_error("Cannot verify source", e))?;
     if !sources.iter().any(|s| {
         s.case_id == entry.case_id && s.id == entry.data_source_id && s.kind == "disk-image"
     }) {
-        return Err("Extraction requires a disk image source".into());
+        return Err(WorkbenchError::unavailable(
+            "Extraction requires a disk image source",
+        ));
     }
     export(
         entry,
@@ -88,7 +129,7 @@ pub fn run_with_hooks(
         progress,
         canceled,
         on_progress,
-        |child| core.is_image_slack(child).map_err(|e| e.to_string()),
+        |child| core.is_image_slack(child).map_err(WorkbenchError::from),
         |parent, cursor| {
             core.file_children(
                 &entry.case_id,
@@ -100,11 +141,11 @@ pub fn run_with_hooks(
                     ..Default::default()
                 },
             )
-            .map_err(|e| format!("Cannot list directory: {e}"))
+            .map_err(|e| map_app_error("Cannot list directory", e))
         },
         |id, offset, length| {
             core.read_file_range(&entry.case_id, id, offset, length)
-                .map_err(|e| format!("Cannot read evidence: {e}"))
+                .map_err(|e| map_app_error("Cannot read evidence", e))
         },
     )
 }
@@ -118,9 +159,30 @@ pub fn lookup_and_extract(
     canceled: Option<&dyn Fn() -> bool>,
     on_progress: Option<&dyn Fn(u64, u64, u64)>,
 ) -> Result<ExtractReport> {
+    lookup_and_extract_typed(
+        core,
+        case_id,
+        file_id,
+        destination,
+        max_content_bytes,
+        canceled,
+        on_progress,
+    )
+    .map_err(|e| e.to_string())
+}
+
+pub fn lookup_and_extract_typed(
+    core: &NativeCore,
+    case_id: &str,
+    file_id: &str,
+    destination: &Path,
+    max_content_bytes: u64,
+    canceled: Option<&dyn Fn() -> bool>,
+    on_progress: Option<&dyn Fn(u64, u64, u64)>,
+) -> TypedResult<ExtractReport> {
     let entry = lookup_file(core, case_id, file_id, canceled)?;
     let progress = Progress::default();
-    run_with_hooks(
+    run_with_hooks_typed(
         core,
         &entry,
         destination,
@@ -136,37 +198,19 @@ fn lookup_file(
     case_id: &str,
     file_id: &str,
     canceled: Option<&dyn Fn() -> bool>,
-) -> Result<FileRecord> {
+) -> TypedResult<FileRecord> {
+    if canceled.is_some_and(|check| check()) {
+        return Err(canceled_error());
+    }
     if file_id.is_empty() {
-        return Err("File ID is required".into());
+        return Err(WorkbenchError::invalid_arg("File ID is required"));
     }
-    let mut cursor = None;
-    let mut seen = HashSet::new();
-    loop {
-        if canceled.is_some_and(|check| check()) {
-            return Err("Extraction canceled".into());
+    core.get_file(case_id, file_id).map_err(|e| match e {
+        AppError::NotFound(ref what) if what == "file" => {
+            WorkbenchError::not_found(format!("File not found: {file_id}"))
         }
-        let page = core
-            .list_files(
-                case_id,
-                FileQuery {
-                    cursor: cursor.take(),
-                    limit: Some(500),
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| format!("Cannot look up file: {e}"))?;
-        if let Some(entry) = page.items.into_iter().find(|f| f.id == file_id) {
-            return Ok(entry);
-        }
-        let Some(next) = page.next_cursor else {
-            return Err(format!("File not found: {file_id}"));
-        };
-        if next.is_empty() || !seen.insert(next.clone()) {
-            return Err("Invalid file listing cursor".into());
-        }
-        cursor = Some(next);
-    }
+        other => map_app_error("Cannot look up file", other),
+    })
 }
 
 fn safe_name(name: &str) -> bool {
@@ -193,18 +237,23 @@ fn safe_name(name: &str) -> bool {
             .any(|c| c.is_control() || r#"/\:<>"|?*"#.contains(c))
 }
 
-fn check_dir_entry(path: &Path) -> Result<()> {
+fn check_dir_entry(path: &Path) -> TypedResult<()> {
     let meta = fs::symlink_metadata(path)
-        .map_err(|e| format!("Cannot inspect {}: {e}", path.display()))?;
+        .map_err(|e| map_io_error(&format!("Cannot inspect {}", path.display()), e))?;
     #[cfg(windows)]
     {
         use std::os::windows::fs::MetadataExt;
         if meta.file_attributes() & 0x400 != 0 {
-            return Err("Cannot extract through a reparse point".into());
+            return Err(WorkbenchError::invalid_arg(
+                "Cannot extract through a reparse point",
+            ));
         }
     }
     if !meta.is_dir() {
-        return Err(format!("Not a plain directory: {}", path.display()));
+        return Err(WorkbenchError::invalid_arg(format!(
+            "Not a plain directory: {}",
+            path.display()
+        )));
     }
     Ok(())
 }
@@ -212,9 +261,11 @@ fn check_dir_entry(path: &Path) -> Result<()> {
 // The chosen directory must be trusted against concurrent replacement. Check
 // each component once for the destination root, and verify each directory
 // before extracting its children.
-fn check_parent(path: &Path) -> Result<()> {
+fn check_parent(path: &Path) -> TypedResult<()> {
     if path.as_os_str().is_empty() {
-        return Err("Choose an existing destination directory".into());
+        return Err(WorkbenchError::invalid_arg(
+            "Choose an existing destination directory",
+        ));
     }
     let mut current = PathBuf::new();
     for part in path.components() {
@@ -223,7 +274,7 @@ fn check_parent(path: &Path) -> Result<()> {
             continue;
         }
         if part == Component::ParentDir {
-            return Err("Invalid destination path".into());
+            return Err(WorkbenchError::invalid_arg("Invalid destination path"));
         }
         check_dir_entry(&current)?;
     }
@@ -249,19 +300,29 @@ impl Output {
         sync_file: bool,
         canceled: Option<&dyn Fn() -> bool>,
         on_progress: Option<&dyn Fn(u64, u64, u64)>,
-        read: &mut impl FnMut(&str, u64, u64) -> Result<ContentSlice>,
-    ) -> Result<()> {
+        read: &mut impl FnMut(&str, u64, u64) -> TypedResult<ContentSlice>,
+    ) -> TypedResult<()> {
         if canceled.is_some_and(|check| check()) {
-            return Err("Extraction canceled".into());
+            return Err(canceled_error());
         }
         if !safe_name(&entry.name) {
-            return Err(format!("Unsafe extraction name: {:?}", entry.name));
+            return Err(WorkbenchError::invalid_arg(format!(
+                "Unsafe extraction name: {:?}",
+                entry.name
+            )));
         }
         if entry.id.is_empty() || !self.seen.insert(entry.id.clone()) {
-            return Err("Invalid or repeated hierarchy entry".into());
+            return Err(WorkbenchError::conflict(
+                "Invalid or repeated hierarchy entry",
+            ));
         }
         let path = parent.join(&entry.name);
-        let create_error = |e| format!("Cannot create {} (no overwrite): {e}", path.display());
+        let create_error = |e: std::io::Error| {
+            map_io_error(
+                &format!("Cannot create {} (no overwrite)", path.display()),
+                e,
+            )
+        };
         match entry.kind.as_str() {
             "directory" => {
                 let mut builder = fs::DirBuilder::new();
@@ -280,9 +341,11 @@ impl Output {
                 }
             }
             "file" => {
-                let size = entry.size.ok_or("Cannot extract a file of unknown size")?;
+                let size = entry
+                    .size
+                    .ok_or_else(|| WorkbenchError::bad_request("Cannot extract a file of unknown size"))?;
                 if cap == 0 {
-                    return Err("Content reads are disabled".into());
+                    return Err(WorkbenchError::unavailable("Content reads are disabled"));
                 }
                 let mut options = File::options();
                 options.write(true).create_new(true);
@@ -298,7 +361,7 @@ impl Output {
                 // Probe indexed empty files too. Each range is independently leased.
                 loop {
                     if canceled.is_some_and(|check| check()) {
-                        return Err("Extraction canceled".into());
+                        return Err(canceled_error());
                     }
                     let length = (size - offset).max(1).min(cap).min(4 * 1024 * 1024);
                     let part = read(&entry.id, offset, length)?;
@@ -307,11 +370,14 @@ impl Output {
                         || part.bytes.len() as u64 != length.min(size - offset)
                         || mime.as_ref().is_some_and(|m| m != &part.mime_type)
                     {
-                        return Err(format!("Incomplete or changed evidence: {}", entry.name));
+                        return Err(WorkbenchError::conflict(format!(
+                            "Incomplete or changed evidence: {}",
+                            entry.name
+                        )));
                     }
                     mime = Some(part.mime_type);
                     out.write_all(&part.bytes)
-                        .map_err(|e| format!("Cannot write {}: {e}", path.display()))?;
+                        .map_err(|e| map_io_error(&format!("Cannot write {}", path.display()), e))?;
                     offset += part.bytes.len() as u64;
                     progress
                         .bytes
@@ -326,10 +392,10 @@ impl Output {
                 }
                 if sync_file {
                     out.sync_all()
-                        .map_err(|e| format!("Cannot finish {}: {e}", path.display()))?;
+                        .map_err(|e| map_io_error(&format!("Cannot finish {}", path.display()), e))?;
                 } else {
                     out.flush()
-                        .map_err(|e| format!("Cannot finish {}: {e}", path.display()))?;
+                        .map_err(|e| map_io_error(&format!("Cannot finish {}", path.display()), e))?;
                 }
                 progress.files.fetch_add(1, Ordering::Relaxed);
                 if let Some(report) = on_progress {
@@ -338,16 +404,16 @@ impl Output {
                 }
             }
             _ => {
-                return Err(format!(
+                return Err(WorkbenchError::bad_request(format!(
                     "Cannot extract links or special entries: {}",
                     entry.name
-                ));
+                )));
             }
         }
         Ok(())
     }
 
-    fn rollback(&mut self) -> Result<()> {
+    fn rollback(&mut self) -> TypedResult<()> {
         let mut first = None;
         while let Some((path, directory)) = self.created.pop() {
             let result = check_parent(path.parent().unwrap()).and_then(|_| {
@@ -356,7 +422,7 @@ impl Output {
                 } else {
                     fs::remove_file(&path)
                 };
-                removed.map_err(|e| format!("Cannot remove {}: {e}", path.display()))
+                removed.map_err(|e| map_io_error(&format!("Cannot remove {}", path.display()), e))
             });
             if let Err(e) = result {
                 first.get_or_insert(e);
@@ -374,14 +440,14 @@ fn export(
     progress: &Progress,
     canceled: Option<&dyn Fn() -> bool>,
     on_progress: Option<&dyn Fn(u64, u64, u64)>,
-    is_slack: impl Fn(&FileRecord) -> Result<bool>,
-    mut children: impl FnMut(&str, Option<String>) -> Result<Page<FileRecord>>,
-    mut read: impl FnMut(&str, u64, u64) -> Result<ContentSlice>,
-) -> Result<ExtractReport> {
+    is_slack: impl Fn(&FileRecord) -> TypedResult<bool>,
+    mut children: impl FnMut(&str, Option<String>) -> TypedResult<Page<FileRecord>>,
+    mut read: impl FnMut(&str, u64, u64) -> TypedResult<ContentSlice>,
+) -> TypedResult<ExtractReport> {
     let mut output = Output::default();
-    let result = (|| -> Result<()> {
+    let result = (|| -> TypedResult<()> {
         if canceled.is_some_and(|check| check()) {
-            return Err("Extraction canceled".into());
+            return Err(canceled_error());
         }
         check_parent(destination)?;
         let single_file = entry.kind == "file";
@@ -402,7 +468,7 @@ fn export(
             let mut cursors = HashSet::new();
             loop {
                 if canceled.is_some_and(|check| check()) {
-                    return Err("Extraction canceled".into());
+                    return Err(canceled_error());
                 }
                 let page = children(&id, cursor)?;
                 check_dir_entry(&path)?;
@@ -412,17 +478,21 @@ fn export(
                     || (count < page.total) != page.next_cursor.is_some()
                     || (page.items.is_empty() && page.total != 0)
                 {
-                    return Err("Incomplete or changed directory listing".into());
+                    return Err(WorkbenchError::conflict(
+                        "Incomplete or changed directory listing",
+                    ));
                 }
                 for child in page.items {
                     if canceled.is_some_and(|check| check()) {
-                        return Err("Extraction canceled".into());
+                        return Err(canceled_error());
                     }
                     if child.case_id != entry.case_id
                         || child.data_source_id != entry.data_source_id
                         || child.parent_id.as_deref() != Some(id.as_str())
                     {
-                        return Err("Unexpected entry in directory listing".into());
+                        return Err(WorkbenchError::conflict(
+                            "Unexpected entry in directory listing",
+                        ));
                     }
                     if !is_slack(&child)? {
                         output.add(
@@ -441,17 +511,20 @@ fn export(
                     break;
                 };
                 if next.is_empty() || !cursors.insert(next.clone()) {
-                    return Err("Invalid directory cursor".into());
+                    return Err(WorkbenchError::conflict("Invalid directory cursor"));
                 }
                 cursor = Some(next);
             }
         }
         Ok(())
     })();
-    if let Err(e) = result {
+    if let Err(mut e) = result {
         return match output.rollback() {
             Ok(()) => Err(e),
-            Err(cleanup) => Err(format!("{e}; cleanup incomplete: {cleanup}")),
+            Err(cleanup) => {
+                e.message = format!("{}; cleanup incomplete: {cleanup}", e.message);
+                Err(e)
+            }
         };
     }
     let (bytes, files, folders) = progress.counts();
@@ -547,38 +620,38 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let dest = dir.path().canonicalize().unwrap();
         fs::write(dest.join("existing"), b"keep").unwrap();
-        assert!(
-            export(
-                &record("existing", "file"),
-                &dest,
-                2,
-                &Progress::default(),
-                None,
-                None,
-                |_| Ok(false),
-                |_, _| panic!(),
-                |_, _, _| panic!()
-            )
-            .is_err()
-        );
-        assert!(
-            export(
-                &record("root", "directory"),
-                &dest,
-                2,
-                &Progress::default(),
-                None,
-                None,
-                |_| Ok(false),
-                |_, _| Ok(page(
+        let conflict = export(
+            &record("existing", "file"),
+            &dest,
+            2,
+            &Progress::default(),
+            None,
+            None,
+            |_| Ok(false),
+            |_, _| panic!(),
+            |_, _, _| panic!(),
+        )
+        .unwrap_err();
+        assert_eq!(conflict.kind, WorkbenchErrorKind::Conflict);
+        let short_read = export(
+            &record("root", "directory"),
+            &dest,
+            2,
+            &Progress::default(),
+            None,
+            None,
+            |_| Ok(false),
+            |_, _| {
+                Ok(page(
                     vec![record("empty", "directory"), record("data", "file")],
                     2,
-                    None
-                )),
-                |_, offset, _| Ok(part(offset, if offset == 0 { b"ab" } else { b"" }))
-            )
-            .is_err()
-        );
+                    None,
+                ))
+            },
+            |_, offset, _| Ok(part(offset, if offset == 0 { b"ab" } else { b"" })),
+        )
+        .unwrap_err();
+        assert_eq!(short_read.kind, WorkbenchErrorKind::Conflict);
         assert!(!dest.join("root").exists());
         assert_eq!(fs::read(dest.join("existing")).unwrap(), b"keep");
     }
@@ -608,7 +681,8 @@ mod tests {
             },
         )
         .unwrap_err();
-        assert!(err.contains("canceled"));
+        assert_eq!(err.kind, WorkbenchErrorKind::Canceled);
+        assert!(err.message.contains("canceled"));
         assert!(!dest.join("root").exists());
     }
 

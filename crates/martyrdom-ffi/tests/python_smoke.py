@@ -47,9 +47,59 @@ def main() -> int:
     lib.martyrdom_capabilities.restype = ctypes.c_uint64
     lib.martyrdom_buffer_free.argtypes = [MartyrdomBuffer]
     lib.martyrdom_content_slice_free.argtypes = [MartyrdomContentSlice]
+    lib.martyrdom_error_code_name.argtypes = [ctypes.c_int]
+    lib.martyrdom_error_code_name.restype = ctypes.c_char_p
     lib.martyrdom_error_message.argtypes = [ctypes.c_void_p]
     lib.martyrdom_error_message.restype = ctypes.c_char_p
     lib.martyrdom_error_free.argtypes = [ctypes.c_void_p]
+
+    lib.martyrdom_runtime_diagnostics.argtypes = [
+        ctypes.c_void_p,
+        ctypes.POINTER(MartyrdomBuffer),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.martyrdom_runtime_diagnostics.restype = ctypes.c_int
+
+    lib.martyrdom_get_file.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_char_p,
+        ctypes.POINTER(MartyrdomBuffer),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.martyrdom_get_file.restype = ctypes.c_int
+
+    lib.martyrdom_event_stream_open.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_char_p,
+        ctypes.c_size_t,
+        ctypes.POINTER(ctypes.c_void_p),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.martyrdom_event_stream_open.restype = ctypes.c_int
+
+    lib.martyrdom_event_stream_next.argtypes = [
+        ctypes.c_void_p,
+        ctypes.c_uint64,
+        ctypes.POINTER(ctypes.c_bool),
+        ctypes.POINTER(ctypes.c_bool),
+        ctypes.POINTER(MartyrdomBuffer),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.martyrdom_event_stream_next.restype = ctypes.c_int
+
+    lib.martyrdom_event_stream_dropped.argtypes = [ctypes.c_void_p]
+    lib.martyrdom_event_stream_dropped.restype = ctypes.c_uint64
+
+    lib.martyrdom_event_stream_free.argtypes = [ctypes.c_void_p]
+
+    lib.martyrdom_parse_safe_html.argtypes = [
+        ctypes.c_char_p,
+        ctypes.c_size_t,
+        ctypes.POINTER(MartyrdomBuffer),
+        ctypes.POINTER(ctypes.c_void_p),
+    ]
+    lib.martyrdom_parse_safe_html.restype = ctypes.c_int
 
     lib.martyrdom_core_open.argtypes = [
         ctypes.c_char_p,
@@ -140,6 +190,7 @@ def main() -> int:
     lib.martyrdom_investigation_snapshot_load.argtypes = [
         ctypes.c_void_p,
         ctypes.c_char_p,
+        ctypes.c_void_p,
         ctypes.POINTER(ctypes.c_void_p),
         ctypes.POINTER(ctypes.c_void_p),
     ]
@@ -194,6 +245,8 @@ def main() -> int:
 
     assert lib.martyrdom_abi_version() == 1
     assert lib.martyrdom_version().decode("utf-8") == "1.0.2"
+    assert lib.martyrdom_error_code_name(0) == b"ok"
+    assert lib.martyrdom_error_code_name(8) == b"canceled"
     caps = lib.martyrdom_capabilities()
     assert caps & 1
     assert caps & (1 << 5)
@@ -223,11 +276,41 @@ def main() -> int:
 
         try:
             buf = MartyrdomBuffer()
-            case_req = json.dumps({"name": "Py Smoke Case"}).encode("utf-8")
-            check(lib.martyrdom_create_case(core, case_req, ctypes.byref(buf), ctypes.byref(err)), err, "create_case")
-            case = json.loads(buf_to_bytes(buf))
+            check(lib.martyrdom_runtime_diagnostics(core, ctypes.byref(buf), ctypes.byref(err)), err, "runtime_diagnostics")
+            diag = json.loads(buf_to_bytes(buf))
             lib.martyrdom_buffer_free(buf)
-            case_id = case["id"].encode("utf-8")
+            assert isinstance(diag["version"], str) and len(diag["version"]) > 0 and "optionalTools" in diag and "techniqueCount" in diag
+
+            # Pull-based event stream (GIL-friendly!)
+            stream = ctypes.c_void_p()
+            check(lib.martyrdom_event_stream_open(core, None, 64, ctypes.byref(stream), ctypes.byref(err)), err, "event_stream_open")
+            try:
+                has_ev = ctypes.c_bool(False)
+                closed = ctypes.c_bool(False)
+                check(lib.martyrdom_event_stream_next(stream, 0, ctypes.byref(has_ev), ctypes.byref(closed), ctypes.byref(buf), ctypes.byref(err)), err, "event_stream_next_empty")
+                assert not has_ev.value and not closed.value
+                lib.martyrdom_buffer_free(buf)
+
+                case_req = json.dumps({"name": "Py Smoke Case"}).encode("utf-8")
+                check(lib.martyrdom_create_case(core, case_req, ctypes.byref(buf), ctypes.byref(err)), err, "create_case")
+                case = json.loads(buf_to_bytes(buf))
+                lib.martyrdom_buffer_free(buf)
+                case_id = case["id"].encode("utf-8")
+
+                saw_notice = False
+                for _ in range(40):
+                    check(lib.martyrdom_event_stream_next(stream, 50, ctypes.byref(has_ev), ctypes.byref(closed), ctypes.byref(buf), ctypes.byref(err)), err, "event_stream_next")
+                    assert not closed.value
+                    if has_ev.value:
+                        evt = json.loads(buf_to_bytes(buf))
+                        lib.martyrdom_buffer_free(buf)
+                        if evt.get("caseId") == case["id"] and evt.get("event", {}).get("type") == "case.notice":
+                            saw_notice = True
+                            break
+                assert saw_notice, "did not pull case.notice from event stream"
+                assert lib.martyrdom_event_stream_dropped(stream) == 0
+            finally:
+                lib.martyrdom_event_stream_free(stream)
 
             src_req = json.dumps({
                 "name": "Ev",
@@ -252,6 +335,20 @@ def main() -> int:
             files = json.loads(buf_to_bytes(buf))["items"]
             lib.martyrdom_buffer_free(buf)
             note = next(item for item in files if item["name"] == "note.txt")
+
+            # O(1) direct file lookup
+            check(lib.martyrdom_get_file(core, case_id, note["id"].encode("utf-8"), ctypes.byref(buf), ctypes.byref(err)), err, "get_file")
+            fetched_note = json.loads(buf_to_bytes(buf))
+            lib.martyrdom_buffer_free(buf)
+            assert fetched_note["id"] == note["id"] and fetched_note["name"] == "note.txt"
+
+            # Safe HTML parser (stateless)
+            raw_html = b"<html><head><title>Py HTML</title></head><body><script>bad()</script><p>Hello Python</p></body></html>"
+            check(lib.martyrdom_parse_safe_html(raw_html, len(raw_html), ctypes.byref(buf), ctypes.byref(err)), err, "parse_safe_html")
+            safe_doc = json.loads(buf_to_bytes(buf))
+            lib.martyrdom_buffer_free(buf)
+            assert safe_doc["title"] == "Py HTML"
+            assert "bad()" not in json.dumps(safe_doc)
 
             sl = MartyrdomContentSlice()
             check(
@@ -280,7 +377,7 @@ def main() -> int:
             assert hex_report["matches"] and hex_report["matches"][0]["start"] == 7, f"unexpected hex matches: {hex_report!r}"
 
             snap = ctypes.c_void_p()
-            check(lib.martyrdom_investigation_snapshot_load(core, case_id, ctypes.byref(snap), ctypes.byref(err)), err, "snapshot_load")
+            check(lib.martyrdom_investigation_snapshot_load(core, case_id, None, ctypes.byref(snap), ctypes.byref(err)), err, "snapshot_load")
             try:
                 check(lib.martyrdom_investigation_snapshot_summary(snap, ctypes.byref(buf), ctypes.byref(err)), err, "snapshot_summary")
                 summary = json.loads(buf_to_bytes(buf))

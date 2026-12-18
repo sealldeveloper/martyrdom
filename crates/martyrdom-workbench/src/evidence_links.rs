@@ -4,6 +4,7 @@
 
 use std::collections::HashMap;
 
+use crate::error::WorkbenchError;
 use martyrdom_api::{
     NativeCore,
     models::{ArtifactQuery, FileQuery},
@@ -184,8 +185,21 @@ pub fn run_scoped(
     source_id: Option<&str>,
     mode: EvidenceLinkMode,
 ) -> Result<EvidenceLinksReport, String> {
+    run_scoped_cancellable(core, case_id, source_id, mode, None).map_err(|e| e.to_string())
+}
+
+pub fn run_scoped_cancellable(
+    core: &NativeCore,
+    case_id: &str,
+    source_id: Option<&str>,
+    mode: EvidenceLinkMode,
+    canceled: Option<&dyn Fn() -> bool>,
+) -> Result<EvidenceLinksReport, WorkbenchError> {
+    if canceled.is_some_and(|check| check()) {
+        return Err(WorkbenchError::canceled());
+    }
     if case_id.is_empty() {
-        return Err("Case ID is required".into());
+        return Err(WorkbenchError::invalid_arg("Case ID is required"));
     }
     let scoped_source = if mode == EvidenceLinkMode::Downloads {
         source_id.map(str::to_owned)
@@ -202,18 +216,19 @@ pub fn run_scoped(
     let mut groups = Groups::new();
     let mut cursor = None;
     for page_num in 1..=(MAX_SCAN_PAGES as u64) {
-        let page = core
-            .list_files(
-                case_id,
-                FileQuery {
-                    page: Some(page_num),
-                    cursor: cursor.take(),
-                    data_source_id: scoped_source.clone(),
-                    limit: Some(PAGE_LIMIT),
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| e.to_string())?;
+        if canceled.is_some_and(|check| check()) {
+            return Err(WorkbenchError::canceled());
+        }
+        let page = core.list_files(
+            case_id,
+            FileQuery {
+                page: Some(page_num),
+                cursor: cursor.take(),
+                data_source_id: scoped_source.clone(),
+                limit: Some(PAGE_LIMIT),
+                ..Default::default()
+            },
+        )?;
         for f in page.items {
             report.scanned += 1;
             if mode == EvidenceLinkMode::Downloads {
@@ -251,19 +266,20 @@ pub fn run_scoped(
     for kind in types {
         cursor = None;
         for page_num in 1..=(MAX_SCAN_PAGES as u64) {
-            let page = core
-                .list_artifacts(
-                    case_id,
-                    ArtifactQuery {
-                        page: Some(page_num),
-                        cursor: cursor.take(),
-                        limit: Some(PAGE_LIMIT),
-                        data_source_id: scoped_source.clone(),
-                        artifact_type: kind.map(str::to_owned),
-                        ..Default::default()
-                    },
-                )
-                .map_err(|e| e.to_string())?;
+            if canceled.is_some_and(|check| check()) {
+                return Err(WorkbenchError::canceled());
+            }
+            let page = core.list_artifacts(
+                case_id,
+                ArtifactQuery {
+                    page: Some(page_num),
+                    cursor: cursor.take(),
+                    limit: Some(PAGE_LIMIT),
+                    data_source_id: scoped_source.clone(),
+                    artifact_type: kind.map(str::to_owned),
+                    ..Default::default()
+                },
+            )?;
             for row in page.items {
                 report.scanned += 1;
                 let a = row.details.get("attributes").unwrap_or(&row.details);

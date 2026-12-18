@@ -8,8 +8,8 @@ use std::{
 use martyrdom::{
     cases::{martyrdom_create_case, martyrdom_health, martyrdom_list_cases},
     martyrdom_abi_version, martyrdom_buffer_free, martyrdom_capabilities, martyrdom_core_free,
-    martyrdom_core_open, martyrdom_error_code, martyrdom_error_free, martyrdom_error_message,
-    martyrdom_secret_buffer_free,
+    martyrdom_core_open, martyrdom_error_code, martyrdom_error_code_name, martyrdom_error_free,
+    martyrdom_error_message, martyrdom_secret_buffer_free, martyrdom_version,
     secrets::{martyrdom_secret_bag_add_analysis_secret, martyrdom_secret_bag_free, martyrdom_secret_bag_new},
     types::{
         MARTYRDOM_ABI_VERSION, MARTYRDOM_CAP_WORKBENCH, MartyrdomBuffer, MartyrdomCore,
@@ -46,13 +46,46 @@ fn header_and_def_exports_match_exactly() {
 
     assert_eq!(
         def_symbols.len(),
-        132,
-        "Milestone 2 C ABI must export exactly 132 symbols"
+        153,
+        "libmartyrdom C ABI must export exactly 153 symbols"
     );
     assert_eq!(
         def_symbols, header_symbols,
         "exports/martyrdom.def and include/martyrdom.h must declare the exact same symbol set"
     );
+}
+
+#[test]
+fn version_and_error_code_names_are_accurate() {
+    unsafe {
+        let ver = CStr::from_ptr(martyrdom_version()).to_str().unwrap();
+        assert_eq!(ver, env!("CARGO_PKG_VERSION"));
+
+        let cases = [
+            (MartyrdomStatus::Ok, "ok"),
+            (MartyrdomStatus::InvalidArgument, "invalid_argument"),
+            (MartyrdomStatus::NotFound, "not_found"),
+            (MartyrdomStatus::BadRequest, "bad_request"),
+            (MartyrdomStatus::Conflict, "conflict"),
+            (MartyrdomStatus::RangeNotSatisfiable, "range_not_satisfiable"),
+            (MartyrdomStatus::PayloadTooLarge, "payload_too_large"),
+            (MartyrdomStatus::Unavailable, "unavailable"),
+            (MartyrdomStatus::Canceled, "canceled"),
+            (MartyrdomStatus::Io, "io"),
+            (MartyrdomStatus::Sqlite, "sqlite"),
+            (MartyrdomStatus::DuckDb, "duckdb"),
+            (MartyrdomStatus::Json, "json"),
+            (MartyrdomStatus::Task, "task"),
+            (MartyrdomStatus::Internal, "internal"),
+            (MartyrdomStatus::Panic, "panic"),
+        ];
+        for (status, expected) in cases {
+            let actual = CStr::from_ptr(martyrdom_error_code_name(status))
+                .to_str()
+                .unwrap();
+            assert_eq!(actual, expected);
+        }
+    }
 }
 
 #[test]

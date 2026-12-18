@@ -1,5 +1,6 @@
 use std::ffi::c_char;
 
+use martyrdom_api::NativeCore;
 use martyrdom_core::models::{CreateDataSource, FileHierarchyQuery, ProbeBitlockerSource};
 use serde_json::Value;
 
@@ -41,6 +42,23 @@ pub unsafe extern "C" fn martyrdom_list_sources(
         let case_id = unsafe { require_cstr(case_id, "case_id") }?;
         let sources = core.list_sources(case_id)?;
         write_json_out(out_json, &sources)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn martyrdom_get_source(
+    core: *const MartyrdomCore,
+    case_id: *const c_char,
+    source_id: *const c_char,
+    out_json: *mut MartyrdomBuffer,
+    out_error: *mut *mut MartyrdomError,
+) -> MartyrdomStatus {
+    guard_ffi(out_error, || {
+        let core = unsafe { require_core(core) }?;
+        let case_id = unsafe { require_cstr(case_id, "case_id") }?;
+        let source_id = unsafe { require_cstr(source_id, "source_id") }?;
+        let source = core.get_source(case_id, source_id)?;
+        write_json_out(out_json, &source)
     })
 }
 
@@ -103,6 +121,34 @@ pub unsafe extern "C" fn martyrdom_verified_memory_path(
         let source_id = unsafe { require_cstr(source_id, "source_id") }?;
         let path = core.verified_memory_path(case_id, source_id)?;
         write_utf8_out(out_path_utf8, path.to_string_lossy().into_owned())
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn martyrdom_memory_platform(
+    core: *const MartyrdomCore,
+    case_id: *const c_char,
+    source_id: *const c_char,
+    out_json: *mut MartyrdomBuffer,
+    out_error: *mut *mut MartyrdomError,
+) -> MartyrdomStatus {
+    guard_ffi(out_error, || {
+        let core = unsafe { require_core(core) }?;
+        let case_id = unsafe { require_cstr(case_id, "case_id") }?;
+        let source_id = unsafe { require_cstr(source_id, "source_id") }?;
+        let platform = core.memory_platform(case_id, source_id)?;
+        write_json_out(out_json, &platform)
+    })
+}
+
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn martyrdom_memory_symbol_root(
+    out_json: *mut MartyrdomBuffer,
+    out_error: *mut *mut MartyrdomError,
+) -> MartyrdomStatus {
+    guard_ffi(out_error, || {
+        let root = NativeCore::memory_symbol_root().map(|p| p.to_string_lossy().into_owned());
+        write_json_out(out_json, &root)
     })
 }
 

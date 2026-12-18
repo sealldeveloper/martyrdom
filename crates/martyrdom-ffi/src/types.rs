@@ -6,10 +6,12 @@ use std::{
 
 use martyrdom_api::{
     AppError, NativeCore,
-    native::NativeEventSubscription,
+    native::{NativeEventStream, NativeEventSubscription},
 };
 use martyrdom_registry_view::CancellationToken as RegistryCancellationToken;
-use martyrdom_workbench::investigation::InvestigationSnapshot;
+use martyrdom_workbench::{
+    WorkbenchError, WorkbenchErrorKind, investigation::InvestigationSnapshot,
+};
 use serde::{Serialize, de::DeserializeOwned};
 use zeroize::Zeroize;
 
@@ -40,6 +42,29 @@ pub enum MartyrdomStatus {
     Task = 13,
     Internal = 14,
     Panic = 15,
+}
+
+impl MartyrdomStatus {
+    pub const fn name_cstr(self) -> &'static CStr {
+        match self {
+            Self::Ok => c"ok",
+            Self::InvalidArgument => c"invalid_argument",
+            Self::NotFound => c"not_found",
+            Self::BadRequest => c"bad_request",
+            Self::Conflict => c"conflict",
+            Self::RangeNotSatisfiable => c"range_not_satisfiable",
+            Self::PayloadTooLarge => c"payload_too_large",
+            Self::Unavailable => c"unavailable",
+            Self::Canceled => c"canceled",
+            Self::Io => c"io",
+            Self::Sqlite => c"sqlite",
+            Self::DuckDb => c"duckdb",
+            Self::Json => c"json",
+            Self::Task => c"task",
+            Self::Internal => c"internal",
+            Self::Panic => c"panic",
+        }
+    }
 }
 
 #[repr(C)]
@@ -229,6 +254,10 @@ pub struct MartyrdomSubscription {
     pub(crate) inner: Option<NativeEventSubscription>,
 }
 
+pub struct MartyrdomEventStream {
+    pub(crate) inner: Option<NativeEventStream>,
+}
+
 pub struct MartyrdomInvestigationSnapshot {
     pub(crate) inner: InvestigationSnapshot,
 }
@@ -266,16 +295,27 @@ impl FfiError {
         }
     }
 
-    pub(crate) fn from_workbench(message: String) -> Self {
-        let lower = message.to_ascii_lowercase();
-        let code = if lower.contains("cancel") {
-            MartyrdomStatus::Canceled
-        } else if lower.contains("not found") {
-            MartyrdomStatus::NotFound
-        } else {
-            MartyrdomStatus::BadRequest
+    pub(crate) fn from_workbench_error(error: WorkbenchError) -> Self {
+        let code = match error.kind {
+            WorkbenchErrorKind::InvalidArgument => MartyrdomStatus::InvalidArgument,
+            WorkbenchErrorKind::NotFound => MartyrdomStatus::NotFound,
+            WorkbenchErrorKind::BadRequest => MartyrdomStatus::BadRequest,
+            WorkbenchErrorKind::Conflict => MartyrdomStatus::Conflict,
+            WorkbenchErrorKind::RangeNotSatisfiable => MartyrdomStatus::RangeNotSatisfiable,
+            WorkbenchErrorKind::PayloadTooLarge => MartyrdomStatus::PayloadTooLarge,
+            WorkbenchErrorKind::Unavailable => MartyrdomStatus::Unavailable,
+            WorkbenchErrorKind::Canceled => MartyrdomStatus::Canceled,
+            WorkbenchErrorKind::Io => MartyrdomStatus::Io,
+            WorkbenchErrorKind::Internal => MartyrdomStatus::Internal,
         };
-        Self { code, message }
+        Self {
+            code,
+            message: error.message,
+        }
+    }
+
+    pub(crate) fn from_workbench(message: String) -> Self {
+        Self::from_workbench_error(WorkbenchError::from_message(message))
     }
 
     pub(crate) fn from_app(error: AppError) -> Self {
@@ -309,6 +349,12 @@ impl FfiError {
 impl From<AppError> for FfiError {
     fn from(value: AppError) -> Self {
         Self::from_app(value)
+    }
+}
+
+impl From<WorkbenchError> for FfiError {
+    fn from(value: WorkbenchError) -> Self {
+        Self::from_workbench_error(value)
     }
 }
 
@@ -381,6 +427,16 @@ pub(crate) unsafe fn require_snapshot<'a>(
         return Err(FfiError::invalid_arg("snapshot handle must not be null"));
     }
     Ok(unsafe { &(*snapshot).inner })
+}
+
+pub(crate) unsafe fn require_event_stream<'a>(
+    stream: *const MartyrdomEventStream,
+) -> FfiResult<&'a NativeEventStream> {
+    if stream.is_null() {
+        return Err(FfiError::invalid_arg("event stream handle must not be null"));
+    }
+    unsafe { (*stream).inner.as_ref() }
+        .ok_or_else(|| FfiError::invalid_arg("event stream is closed"))
 }
 
 pub(crate) unsafe fn require_cstr<'a>(ptr: *const c_char, name: &str) -> FfiResult<&'a str> {

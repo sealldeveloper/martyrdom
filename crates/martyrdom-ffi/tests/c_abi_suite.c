@@ -208,9 +208,13 @@ int main(int argc, char **argv) {
     snprintf(path_buf, sizeof(path_buf), "%s/added.txt", evidence_dir_b);
     write_text_file(path_buf, "Brand new file in snapshot B");
 
-    /* 1. Version & capabilities */
+    /* 1. Version, error code names & capabilities */
     assert(martyrdom_abi_version() == MARTYRDOM_ABI_VERSION);
     assert(martyrdom_version() != NULL && strlen(martyrdom_version()) > 0);
+    assert(strcmp(martyrdom_error_code_name(MARTYRDOM_STATUS_OK), "ok") == 0);
+    assert(strcmp(martyrdom_error_code_name(MARTYRDOM_STATUS_INVALID_ARGUMENT), "invalid_argument") == 0);
+    assert(strcmp(martyrdom_error_code_name(MARTYRDOM_STATUS_CANCELED), "canceled") == 0);
+    assert(strcmp(martyrdom_error_code_name(MARTYRDOM_STATUS_PANIC), "panic") == 0);
     uint64_t caps = martyrdom_capabilities();
     assert((caps & MARTYRDOM_CAP_COORDINATOR) != 0);
     assert((caps & MARTYRDOM_CAP_SECRETS) != 0);
@@ -273,9 +277,18 @@ int main(int argc, char **argv) {
     assert(env_core != NULL);
     martyrdom_core_free(env_core);
 
-    /* 6. Health, deletion capabilities, techniques */
+    /* 6. Health, runtime diagnostics, deletion capabilities, techniques */
     CHECK_OK("health", martyrdom_health(core, &buf, &_err));
     assert(strstr((const char *)buf.data, "\"status\":\"ok\"") != NULL);
+    martyrdom_buffer_free(buf);
+
+    CHECK_OK("runtime_diagnostics", martyrdom_runtime_diagnostics(core, &buf, &_err));
+    assert(strstr((const char *)buf.data, "\"optionalTools\"") != NULL);
+    assert(strstr((const char *)buf.data, "\"techniqueCount\"") != NULL);
+    martyrdom_buffer_free(buf);
+
+    CHECK_OK("memory_symbol_root", martyrdom_memory_symbol_root(&buf, &_err));
+    assert(buf.len > 0);
     martyrdom_buffer_free(buf);
 
     CHECK_OK("deletion_capabilities", martyrdom_deletion_capabilities(core, &buf, &_err));
@@ -296,6 +309,16 @@ int main(int argc, char **argv) {
     MartyrdomSubscription *sub = NULL;
     CHECK_OK("subscribe_events", martyrdom_subscribe_events(core, NULL, on_event, &counter, &sub, &_err));
     assert(sub != NULL);
+
+    /* Open pull-based EventStream alongside callback subscription */
+    MartyrdomEventStream *ev_stream = NULL;
+    CHECK_OK("event_stream_open", martyrdom_event_stream_open(core, NULL, 64, &ev_stream, &_err));
+    assert(ev_stream != NULL);
+    bool stream_has_ev = true;
+    bool stream_closed = true;
+    CHECK_OK("event_stream_next_empty", martyrdom_event_stream_next(ev_stream, 0, &stream_has_ev, &stream_closed, &buf, &_err));
+    assert(!stream_has_ev && !stream_closed);
+    martyrdom_buffer_free(buf);
 
     /* 8. Case CRUD: create, list, get, update, audit events */
     CHECK_OK("create_case", martyrdom_create_case(
@@ -336,6 +359,24 @@ int main(int argc, char **argv) {
     /* Unsubscribe must join cleanly */
     martyrdom_subscription_free(sub);
     sub = NULL;
+
+    /* Pull live event from EventStream */
+    int pulled_notice = 0;
+    for (int i = 0; i < 40 && !pulled_notice; i++) {
+        CHECK_OK("event_stream_next", martyrdom_event_stream_next(ev_stream, 50, &stream_has_ev, &stream_closed, &buf, &_err));
+        assert(!stream_closed);
+        if (stream_has_ev) {
+            assert(buf.data != NULL && buf.len > 0);
+            if (strstr((const char *)buf.data, "case.notice") != NULL) {
+                pulled_notice = 1;
+            }
+            martyrdom_buffer_free(buf);
+        }
+    }
+    assert(pulled_notice == 1);
+    assert(martyrdom_event_stream_dropped(ev_stream) == 0);
+    martyrdom_event_stream_free(ev_stream);
+    ev_stream = NULL;
 
     /* Event replay & audit events */
     CHECK_OK("recent_events", martyrdom_recent_events(core, case_id, 50, &buf, &_err));
@@ -414,7 +455,17 @@ int main(int argc, char **argv) {
     assert(buf.len > 0);
     martyrdom_buffer_free(buf);
 
-    /* 12. Source summary, hierarchy, files, content range, strings */
+    /* 12. Source O(1) lookup, summary, hierarchy, files, content range, strings */
+    CHECK_OK("get_source", martyrdom_get_source(core, case_id, source_id, &buf, &_err));
+    assert(strstr((const char *)buf.data, source_id) != NULL);
+    assert(strstr((const char *)buf.data, "Fixture Dir") != NULL);
+    martyrdom_buffer_free(buf);
+
+    st = martyrdom_memory_platform(core, case_id, source_id, &buf, &err);
+    assert(st == MARTYRDOM_STATUS_CONFLICT && err != NULL);
+    martyrdom_error_free(err);
+    err = NULL;
+
     CHECK_OK("source_summary", martyrdom_source_summary(core, case_id, source_id, 10, &buf, &_err));
     assert(strstr((const char *)buf.data, source_id) != NULL);
     martyrdom_buffer_free(buf);
@@ -445,6 +496,13 @@ int main(int argc, char **argv) {
     assert(find_file_id_by_name((const char *)buf.data, "tiny.png", png_file_id, sizeof(png_file_id)));
     assert(find_file_id_by_name((const char *)buf.data, "WifiConfigStore.xml", wifi_file_id, sizeof(wifi_file_id)));
     int has_sample_db = find_file_id_by_name((const char *)buf.data, "sample.db", db_file_id, sizeof(db_file_id));
+
+    /* O(1) direct file lookup */
+    MartyrdomBuffer one_file_buf = {0};
+    CHECK_OK("get_file", martyrdom_get_file(core, case_id, file_id, &one_file_buf, &_err));
+    assert(strstr((const char *)one_file_buf.data, file_id) != NULL);
+    assert(strstr((const char *)one_file_buf.data, "hello.txt") != NULL);
+    martyrdom_buffer_free(one_file_buf);
 
     /* Copy single file JSON object for martyrdom_is_image_slack */
     const char *hello_pos = strstr((const char *)buf.data, "\"name\":\"hello.txt\"");
@@ -546,13 +604,38 @@ int main(int argc, char **argv) {
     martyrdom_error_free(err);
     err = NULL;
 
-    /* 14. Artifacts, facets, file types, email clients, web tree, nav presence, reveal/favicon */
+    /* 14. Artifacts, facets, taxonomy, file types, email clients, web tree, nav presence, reveal/favicon */
     CHECK_OK("list_artifacts", martyrdom_list_artifacts(core, case_id, NULL, &buf, &_err));
     assert(strstr((const char *)buf.data, "items") != NULL);
     martyrdom_buffer_free(buf);
 
+    st = martyrdom_get_artifact(core, case_id, "missing-artifact", &buf, &err);
+    assert(st == MARTYRDOM_STATUS_NOT_FOUND && err != NULL);
+    martyrdom_error_free(err);
+    err = NULL;
+
     CHECK_OK("artifact_facets", martyrdom_artifact_facets(core, case_id, source_id, &buf, &_err));
     assert(strstr((const char *)buf.data, "declared") != NULL);
+    martyrdom_buffer_free(buf);
+
+    CHECK_OK("artifact_taxonomy", martyrdom_artifact_taxonomy(core, case_id, source_id, &buf, &_err));
+    assert(strstr((const char *)buf.data, "\"categories\"") != NULL);
+    martyrdom_buffer_free(buf);
+
+    CHECK_OK("plan_technique_selection_defaults", martyrdom_plan_technique_selection(
+        core, case_id, source_id, "directory", "{\"preset\":\"defaults\"}", &buf, &_err));
+    assert(strstr((const char *)buf.data, "\"sourceKind\":\"directory\"") != NULL);
+    assert(strstr((const char *)buf.data, "\"runnable\"") != NULL);
+    martyrdom_buffer_free(buf);
+
+    CHECK_OK("plan_technique_selection_missing", martyrdom_plan_technique_selection(
+        core, case_id, source_id, "directory", "{\"preset\":\"missing\"}", &buf, &_err));
+    assert(strstr((const char *)buf.data, "\"runnable\"") != NULL);
+    martyrdom_buffer_free(buf);
+
+    CHECK_OK("plan_technique_selection_custom", martyrdom_plan_technique_selection(
+        core, NULL, NULL, "directory", "{\"selection\":[\"org.martyrdom.nonexistent\"]}", &buf, &_err));
+    assert(strstr((const char *)buf.data, "org.martyrdom.nonexistent") != NULL);
     martyrdom_buffer_free(buf);
 
     CHECK_OK("file_type_facets", martyrdom_file_type_facets(core, case_id, source_id, NULL, 50, &buf, &_err));
@@ -664,9 +747,17 @@ int main(int argc, char **argv) {
     snprintf(extract_dest, sizeof(extract_dest), "%s_extract", workspace_dir);
     mkdir(extract_dest, 0700);
 
-    /* Directory sources must be rejected for extraction */
+    /* Directory sources must be rejected for extraction with UNAVAILABLE */
     st = martyrdom_extract_file(core, case_id, file_id, extract_dest, 0, NULL, NULL, NULL, &buf, &err);
-    assert(st == MARTYRDOM_STATUS_BAD_REQUEST && err != NULL);
+    assert(st == MARTYRDOM_STATUS_UNAVAILABLE && err != NULL);
+    martyrdom_error_free(err);
+    err = NULL;
+
+    /* Pre-canceled extract_file must immediately return CANCELED */
+    MartyrdomCancelToken *pre_cancel = martyrdom_cancel_token_new();
+    martyrdom_cancel_token_cancel(pre_cancel);
+    st = martyrdom_extract_file(core, case_id, file_id, extract_dest, 0, pre_cancel, NULL, NULL, &buf, &err);
+    assert(st == MARTYRDOM_STATUS_CANCELED && err != NULL);
     martyrdom_error_free(err);
     err = NULL;
 
@@ -812,6 +903,38 @@ int main(int argc, char **argv) {
     assert(strstr((const char *)buf.data, "secret-omitted") == NULL);
     martyrdom_buffer_free(buf);
 
+    /* Image preflight (valid 1x1 24bpp BMP + invalid TIFF) */
+    uint8_t tiny_bmp[58];
+    memset(tiny_bmp, 0, sizeof(tiny_bmp));
+    tiny_bmp[0] = 'B';
+    tiny_bmp[1] = 'M';
+    write_u32_le(tiny_bmp + 2, 58);
+    write_u32_le(tiny_bmp + 10, 54);
+    write_u32_le(tiny_bmp + 14, 40);
+    write_u32_le(tiny_bmp + 18, 1);
+    write_u32_le(tiny_bmp + 22, 1);
+    tiny_bmp[26] = 1;
+    tiny_bmp[28] = 24;
+    CHECK_OK("preflight_bmp", martyrdom_preflight_image("bmp", tiny_bmp, sizeof(tiny_bmp), &buf, &_err));
+    assert(strstr((const char *)buf.data, "\"width\":1") != NULL);
+    assert(strstr((const char *)buf.data, "\"height\":1") != NULL);
+    martyrdom_buffer_free(buf);
+
+    const uint8_t bad_tiff[8] = { 'B', 'A', 'D', 'T', 'I', 'F', 'F', 0 };
+    st = martyrdom_preflight_image("tiff", bad_tiff, sizeof(bad_tiff), &buf, &err);
+    assert(st == MARTYRDOM_STATUS_BAD_REQUEST && err != NULL);
+    martyrdom_error_free(err);
+    err = NULL;
+
+    /* Safe HTML document parser */
+    const char *raw_html = "<!doctype html><html><head><title>C99 Safe</title></head><body><script>evil()</script><p>Clean body</p></body></html>";
+    CHECK_OK("parse_safe_html", martyrdom_parse_safe_html(
+        (const uint8_t *)raw_html, strlen(raw_html), &buf, &_err));
+    assert(strstr((const char *)buf.data, "C99 Safe") != NULL);
+    assert(strstr((const char *)buf.data, "Clean body") != NULL);
+    assert(strstr((const char *)buf.data, "evil()") == NULL);
+    martyrdom_buffer_free(buf);
+
     /* ========================================================================
      * 19. Workbench: Lab Analyzers (2)
      * ======================================================================== */
@@ -841,28 +964,48 @@ int main(int argc, char **argv) {
     }
 
     /* ========================================================================
-     * 20. Workbench: Investigation Workspaces (8)
+     * 20. Workbench: Investigation Workspaces (8 + cancellation checks)
      * ======================================================================== */
-    CHECK_OK("file_biography", martyrdom_file_biography(core, case_id, file_id, &buf, &_err));
+    CHECK_OK("file_biography", martyrdom_file_biography(core, case_id, file_id, NULL, &buf, &_err));
     assert(strstr((const char *)buf.data, "\"links\"") != NULL);
     martyrdom_buffer_free(buf);
 
-    CHECK_OK("compare_snapshots", martyrdom_compare_snapshots(core, case_id, source_id, source_b_id, &buf, &_err));
+    st = martyrdom_file_biography(core, case_id, file_id, pre_cancel, &buf, &err);
+    assert(st == MARTYRDOM_STATUS_CANCELED && err != NULL);
+    martyrdom_error_free(err);
+    err = NULL;
+
+    CHECK_OK("compare_snapshots", martyrdom_compare_snapshots(core, case_id, source_id, source_b_id, NULL, &buf, &_err));
     assert(strstr((const char *)buf.data, "\"differences\"") != NULL);
     assert(strstr((const char *)buf.data, "added.txt") != NULL);
     martyrdom_buffer_free(buf);
 
-    CHECK_OK("activity_sessions", martyrdom_activity_sessions(core, case_id, source_id, 0, &buf, &_err));
+    st = martyrdom_compare_snapshots(core, case_id, source_id, source_b_id, pre_cancel, &buf, &err);
+    assert(st == MARTYRDOM_STATUS_CANCELED && err != NULL);
+    martyrdom_error_free(err);
+    err = NULL;
+
+    CHECK_OK("activity_sessions", martyrdom_activity_sessions(core, case_id, source_id, 0, NULL, &buf, &_err));
     assert(strstr((const char *)buf.data, "\"gapMinutes\":30") != NULL);
     martyrdom_buffer_free(buf);
 
-    CHECK_OK("evidence_links_downloads", martyrdom_evidence_links(core, case_id, source_id, "downloads", &buf, &_err));
+    st = martyrdom_activity_sessions(core, case_id, source_id, 0, pre_cancel, &buf, &err);
+    assert(st == MARTYRDOM_STATUS_CANCELED && err != NULL);
+    martyrdom_error_free(err);
+    err = NULL;
+
+    CHECK_OK("evidence_links_downloads", martyrdom_evidence_links(core, case_id, source_id, "downloads", NULL, &buf, &_err));
     assert(strstr((const char *)buf.data, "\"mode\":\"downloads\"") != NULL);
     martyrdom_buffer_free(buf);
 
-    CHECK_OK("evidence_links_devices", martyrdom_evidence_links(core, case_id, NULL, "devices", &buf, &_err));
+    CHECK_OK("evidence_links_devices", martyrdom_evidence_links(core, case_id, NULL, "devices", NULL, &buf, &_err));
     assert(strstr((const char *)buf.data, "\"mode\":\"devices\"") != NULL);
     martyrdom_buffer_free(buf);
+
+    st = martyrdom_evidence_links(core, case_id, source_id, "downloads", pre_cancel, &buf, &err);
+    assert(st == MARTYRDOM_STATUS_CANCELED && err != NULL);
+    martyrdom_error_free(err);
+    err = NULL;
 
     MartyrdomBuffer rgba_buf = {0};
     CHECK_OK("gallery_analyze_file", martyrdom_gallery_analyze_file(
@@ -892,21 +1035,46 @@ int main(int argc, char **argv) {
     assert(strstr((const char *)buf.data, "\"sources\"") != NULL);
     martyrdom_buffer_free(buf);
 
-    CHECK_OK("geolocation_extract", martyrdom_geolocation_extract(core, case_id, NULL, &buf, &_err));
+    CHECK_OK("geolocation_extract", martyrdom_geolocation_extract(core, case_id, NULL, NULL, &buf, &_err));
     assert(strstr((const char *)buf.data, "\"points\"") != NULL);
     martyrdom_buffer_free(buf);
 
+    st = martyrdom_geolocation_extract(core, case_id, NULL, pre_cancel, &buf, &err);
+    assert(st == MARTYRDOM_STATUS_CANCELED && err != NULL);
+    martyrdom_error_free(err);
+    err = NULL;
+
     /* ========================================================================
-     * 21. Workbench: Investigation Snapshot, Views, Notebook & HTML Report (15)
+     * 21. Workbench: Investigation Snapshot, Views, Notebook & HTML Report (18)
      * ======================================================================== */
     MartyrdomInvestigationSnapshot *snap = NULL;
-    CHECK_OK("investigation_snapshot_load", martyrdom_investigation_snapshot_load(core, case_id, &snap, &_err));
+    st = martyrdom_investigation_snapshot_load(core, case_id, pre_cancel, &snap, &err);
+    assert(st == MARTYRDOM_STATUS_CANCELED && snap == NULL && err != NULL);
+    martyrdom_error_free(err);
+    err = NULL;
+    martyrdom_cancel_token_free(pre_cancel);
+    pre_cancel = NULL;
+
+    CHECK_OK("investigation_snapshot_load", martyrdom_investigation_snapshot_load(core, case_id, NULL, &snap, &_err));
     assert(snap != NULL);
 
     CHECK_OK("investigation_snapshot_summary", martyrdom_investigation_snapshot_summary(snap, &buf, &_err));
     assert(strstr((const char *)buf.data, case_id) != NULL);
     assert(strstr((const char *)buf.data, "\"rowCount\":") != NULL);
     assert(strstr((const char *)buf.data, "\"partial\":") != NULL);
+    martyrdom_buffer_free(buf);
+
+    CHECK_OK("investigation_snapshot_get_item", martyrdom_investigation_snapshot_get_item(snap, source_id, file_id, &buf, &_err));
+    assert(strstr((const char *)buf.data, "hello.txt") != NULL);
+    martyrdom_buffer_free(buf);
+
+    CHECK_OK("investigation_snapshot_get_item_missing", martyrdom_investigation_snapshot_get_item(snap, source_id, "missing-item", &buf, &_err));
+    assert(strcmp((const char *)buf.data, "null") == 0);
+    martyrdom_buffer_free(buf);
+
+    CHECK_OK("investigation_snapshot_page_items", martyrdom_investigation_snapshot_page_items(snap, 0, 10, &buf, &_err));
+    assert(strstr((const char *)buf.data, "\"total\":") != NULL);
+    assert(strstr((const char *)buf.data, "\"items\"") != NULL);
     martyrdom_buffer_free(buf);
 
     CHECK_OK("investigation_query", martyrdom_investigation_query(snap, "hello.txt", 50, &buf, &_err));
@@ -970,6 +1138,19 @@ int main(int argc, char **argv) {
     assert(strstr((const char *)buf.data, "Verified finding") != NULL);
     martyrdom_buffer_free(buf);
 
+    char html_out_path[1024];
+    snprintf(html_out_path, sizeof(html_out_path), "%s/report.html", workspace_dir);
+    CHECK_OK("report_write_html", martyrdom_report_write_html(
+        core, case_id, html_out_path, "{\"title\":\"C ABI Report\",\"author\":\"Tester\",\"includeNotes\":true}", &buf, &_err));
+    assert(buf.len > 0);
+    martyrdom_buffer_free(buf);
+
+    /* Noclobber must reject overwriting existing HTML report with CONFLICT */
+    st = martyrdom_report_write_html(core, case_id, html_out_path, NULL, &buf, &err);
+    assert(st == MARTYRDOM_STATUS_CONFLICT && err != NULL);
+    martyrdom_error_free(err);
+    err = NULL;
+
     CHECK_OK("notebook_remove", martyrdom_notebook_remove(core, case_id, source_id, "file", file_id, &buf, &_err));
     assert(strstr((const char *)buf.data, "\"entries\":[]") != NULL);
     martyrdom_buffer_free(buf);
@@ -1005,9 +1186,38 @@ int main(int argc, char **argv) {
     assert(strstr((const char *)buf.data, "\"pairs\"") != NULL);
     martyrdom_buffer_free(buf);
 
+    CHECK_OK("memory_coverage", martyrdom_memory_coverage(core, case_id, source_id, &buf, &_err));
+    assert(strstr((const char *)buf.data, "\"techniqueRuns\"") != NULL);
+    assert(strstr((const char *)buf.data, "\"loadedCounts\"") != NULL);
+    martyrdom_buffer_free(buf);
+
+    /* Memory timeline CSV export: rejects path inside registered evidence with CONFLICT */
+    char bad_csv_path[1024];
+    snprintf(bad_csv_path, sizeof(bad_csv_path), "%s/memory_timeline.csv", evidence_dir);
+    size_t csv_rows = 999;
+    st = martyrdom_memory_export_timeline_csv(
+        core, case_id, source_id, bad_csv_path, &csv_rows, &err);
+    assert(st == MARTYRDOM_STATUS_CONFLICT && csv_rows == 0 && err != NULL);
+    martyrdom_error_free(err);
+    err = NULL;
+
+    /* Valid export path on a non-memory source with 0 process events fails closed */
+    char mem_csv_path[1024];
+    snprintf(mem_csv_path, sizeof(mem_csv_path), "%s/memory_timeline.csv", workspace_dir);
+    st = martyrdom_memory_export_timeline_csv(
+        core, case_id, source_id, mem_csv_path, &csv_rows, &err);
+    assert(st != MARTYRDOM_STATUS_OK && csv_rows == 0 && err != NULL);
+    martyrdom_error_free(err);
+    err = NULL;
+
     char mem_ws[1024];
     snprintf(mem_ws, sizeof(mem_ws), "%s_mem_ws", workspace_dir);
     mkdir(mem_ws, 0700);
+    st = martyrdom_memory_snapshot_attach(core, case_id, source_id, mem_ws, &buf, &err);
+    assert(st != MARTYRDOM_STATUS_OK && err != NULL);
+    martyrdom_error_free(err);
+    err = NULL;
+
     st = martyrdom_memory_snapshot_run(core, case_id, source_id, mem_ws, &buf, &err);
     assert(st != MARTYRDOM_STATUS_OK && err != NULL);
     martyrdom_error_free(err);
@@ -1091,6 +1301,6 @@ int main(int argc, char **argv) {
     pthread_mutex_destroy(&counter.mu);
     pthread_cond_destroy(&counter.cv);
 
-    printf("C99 ABI suite passed all 132 symbol checks!\n");
+    printf("C99 ABI suite passed all 153 symbol checks!\n");
     return 0;
 }

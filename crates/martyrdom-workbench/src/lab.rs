@@ -1,11 +1,8 @@
 //! Bounded, on-demand analysis of an indexed evidence file, never its host path.
-use martyrdom_api::{
-    NativeCore,
-    models::{FileQuery, FileRecord},
-};
+use martyrdom_api::{AppError, NativeCore, models::FileRecord};
 use rusqlite::{Connection, OpenFlags, limits::Limit, types::ValueRef};
 use serde::{Deserialize, Serialize};
-use std::{collections::HashSet, io::Write};
+use std::io::Write;
 
 mod activity;
 mod catalog;
@@ -289,30 +286,10 @@ fn lookup_file(core: &NativeCore, case_id: &str, file_id: &str) -> Result<FileRe
     if file_id.is_empty() {
         return Err("File ID is required".into());
     }
-    let mut cursor = None;
-    let mut seen = HashSet::new();
-    loop {
-        let page = core
-            .list_files(
-                case_id,
-                FileQuery {
-                    cursor: cursor.take(),
-                    limit: Some(500),
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| format!("Cannot look up file: {e}"))?;
-        if let Some(file) = page.items.into_iter().find(|f| f.id == file_id) {
-            return Ok(file);
-        }
-        let Some(next) = page.next_cursor else {
-            return Err(format!("File not found: {file_id}"));
-        };
-        if next.is_empty() || !seen.insert(next.clone()) {
-            return Err("Invalid file listing cursor".into());
-        }
-        cursor = Some(next);
-    }
+    core.get_file(case_id, file_id).map_err(|e| match e {
+        AppError::NotFound(ref what) if what == "file" => format!("File not found: {file_id}"),
+        other => format!("Cannot look up file: {other}"),
+    })
 }
 
 pub(crate) fn private_workspace() -> std::io::Result<tempfile::TempDir> {

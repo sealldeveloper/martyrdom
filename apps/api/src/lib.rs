@@ -52,5 +52,8 @@ pub use config::Config;
 pub use content::ContentSlice;
 pub use error::{AppError, AppResult};
 pub use hierarchy::{file_children, source_file_roots, source_summary};
-pub use native::{HealthSnapshot, NativeCore, NativeEventSubscription, NativeService};
+pub use native::{
+    EventStreamNext, HealthSnapshot, NativeCore, NativeEventStream, NativeEventSubscription,
+    NativeService, OptionalToolsDiagnostics, RuntimeDiagnostics,
+};
 pub use state::AppState;

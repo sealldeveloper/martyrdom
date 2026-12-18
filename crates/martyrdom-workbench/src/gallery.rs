@@ -11,15 +11,14 @@ use std::{
 
 use image::{RgbaImage, imageops};
 use martyrdom_api::{
-    NativeCore,
-    models::{ArtifactQuery, ArtifactRecord, FileQuery, FileRecord},
+    AppError, NativeCore,
+    models::{ArtifactQuery, ArtifactRecord, FileRecord},
 };
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 pub const DEFAULT_READ_CAP: u64 = 4 * 1024 * 1024;
 const MAX_MEDIA_BYTES: u64 = 128 * 1024 * 1024;
-const MAX_LOOKUP_PAGES: usize = 200;
 const MAX_DHASH_DISTANCE: u32 = 8;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -374,30 +373,12 @@ fn find_file(core: &NativeCore, case_id: &str, file_id: &str) -> Result<FileReco
     if case_id.is_empty() || file_id.is_empty() {
         return Err("Case ID and file ID are required".into());
     }
-    let mut cursor = None;
-    for page_num in 1..=(MAX_LOOKUP_PAGES as u64) {
-        let page = core
-            .list_files(
-                case_id,
-                FileQuery {
-                    page: Some(page_num),
-                    cursor: cursor.take(),
-                    limit: Some(500),
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| e.to_string())?;
-        for f in page.items {
-            if f.id == file_id && f.case_id == case_id {
-                return Ok(f);
-            }
+    core.get_file(case_id, file_id).map_err(|e| match e {
+        AppError::NotFound(ref what) if what == "file" => {
+            format!("File {file_id} not found in case {case_id}")
         }
-        cursor = page.next_cursor;
-        if cursor.is_none() {
-            break;
-        }
-    }
-    Err(format!("File {file_id} not found in case {case_id}"))
+        other => other.to_string(),
+    })
 }
 
 pub fn analyze_file(

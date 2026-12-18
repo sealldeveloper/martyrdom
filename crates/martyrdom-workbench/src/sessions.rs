@@ -1,5 +1,6 @@
 //! Read-only, source-scoped time clusters. No attribution to a user or process.
 
+use crate::error::WorkbenchError;
 use martyrdom_api::{NativeCore, models::ArtifactQuery};
 use serde::Serialize;
 
@@ -102,8 +103,21 @@ pub fn run_with_gap(
     source_id: Option<&str>,
     gap_minutes: i64,
 ) -> Result<SessionsReport, String> {
+    run_with_gap_cancellable(core, case_id, source_id, gap_minutes, None).map_err(|e| e.to_string())
+}
+
+pub fn run_with_gap_cancellable(
+    core: &NativeCore,
+    case_id: &str,
+    source_id: Option<&str>,
+    gap_minutes: i64,
+    canceled: Option<&dyn Fn() -> bool>,
+) -> Result<SessionsReport, WorkbenchError> {
+    if canceled.is_some_and(|check| check()) {
+        return Err(WorkbenchError::canceled());
+    }
     if case_id.is_empty() {
-        return Err("Case ID is required".into());
+        return Err(WorkbenchError::invalid_arg("Case ID is required"));
     }
     let gap_minutes = gap_minutes.clamp(1, 1440);
     let mut report = SessionsReport {
@@ -112,18 +126,19 @@ pub fn run_with_gap(
     };
     let mut cursor = None;
     for page_num in 1..=(MAX_SCAN_PAGES as u64) {
-        let page = core
-            .list_artifacts(
-                case_id,
-                ArtifactQuery {
-                    data_source_id: source_id.map(str::to_owned),
-                    page: Some(page_num),
-                    cursor: cursor.take(),
-                    limit: Some(PAGE_LIMIT),
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| e.to_string())?;
+        if canceled.is_some_and(|check| check()) {
+            return Err(WorkbenchError::canceled());
+        }
+        let page = core.list_artifacts(
+            case_id,
+            ArtifactQuery {
+                data_source_id: source_id.map(str::to_owned),
+                page: Some(page_num),
+                cursor: cursor.take(),
+                limit: Some(PAGE_LIMIT),
+                ..Default::default()
+            },
+        )?;
         for a in page.items {
             let Some(t) = a
                 .timestamp

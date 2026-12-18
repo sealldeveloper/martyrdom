@@ -23,6 +23,19 @@ pub unsafe extern "C" fn martyrdom_health(
 }
 
 #[unsafe(no_mangle)]
+pub unsafe extern "C" fn martyrdom_runtime_diagnostics(
+    core: *const MartyrdomCore,
+    out_json: *mut MartyrdomBuffer,
+    out_error: *mut *mut MartyrdomError,
+) -> MartyrdomStatus {
+    guard_ffi(out_error, || {
+        let core = unsafe { require_core(core) }?;
+        let diag = core.runtime_diagnostics();
+        write_json_out(out_json, &diag)
+    })
+}
+
+#[unsafe(no_mangle)]
 pub unsafe extern "C" fn martyrdom_deletion_capabilities(
     core: *const MartyrdomCore,
     out_json: *mut MartyrdomBuffer,

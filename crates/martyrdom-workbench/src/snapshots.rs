@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::error::WorkbenchError;
 use martyrdom_api::{NativeCore, models::FileQuery};
 use serde::Serialize;
 
@@ -98,7 +99,12 @@ fn change(a: &[Entry], b: &[Entry]) -> String {
     changes.join(" · ")
 }
 
-fn index(core: &NativeCore, case: &str, source: &str) -> Result<Index, String> {
+fn index(
+    core: &NativeCore,
+    case: &str,
+    source: &str,
+    canceled: Option<&dyn Fn() -> bool>,
+) -> Result<Index, WorkbenchError> {
     let mut rows = Index::new();
     let mut cursor = None;
     let mut page_num = 1u64;
@@ -106,29 +112,34 @@ fn index(core: &NativeCore, case: &str, source: &str) -> Result<Index, String> {
     let mut expected = None;
     let mut budget = CATALOG_MEMORY_BUDGET;
     loop {
-        let page = core
-            .list_files(
-                case,
-                FileQuery {
-                    data_source_id: Some(source.into()),
-                    kind: Some("file".into()),
-                    page: Some(page_num),
-                    limit: Some(500),
-                    cursor,
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| e.to_string())?;
+        if canceled.is_some_and(|check| check()) {
+            return Err(WorkbenchError::canceled());
+        }
+        let page = core.list_files(
+            case,
+            FileQuery {
+                data_source_id: Some(source.into()),
+                kind: Some("file".into()),
+                page: Some(page_num),
+                limit: Some(500),
+                cursor,
+                ..Default::default()
+            },
+        )?;
         if page.total > MAX_FILES_PER_SOURCE as u64 {
-            return Err("Comparison supports up to 100,000 files per source".into());
+            return Err(WorkbenchError::payload_too_large(
+                "Comparison supports up to 100,000 files per source",
+            ));
         }
         if *expected.get_or_insert((page.total, page.as_of_watermark))
             != (page.total, page.as_of_watermark)
         {
-            return Err("Catalog changed during comparison; refresh and retry".into());
+            return Err(WorkbenchError::conflict(
+                "Catalog changed during comparison; refresh and retry",
+            ));
         }
         if page.items.is_empty() && page.next_cursor.is_some() {
-            return Err("Incomplete file page".into());
+            return Err(WorkbenchError::conflict("Incomplete file page"));
         }
         for f in page.items {
             if f.case_id != case
@@ -136,7 +147,9 @@ fn index(core: &NativeCore, case: &str, source: &str) -> Result<Index, String> {
                 || !seen.insert(f.id.clone())
                 || seen.len() > MAX_FILES_PER_SOURCE
             {
-                return Err("Unexpected scope or duplicate file ID".into());
+                return Err(WorkbenchError::conflict(
+                    "Unexpected scope or duplicate file ID",
+                ));
             }
             budget = budget
                 .checked_sub(
@@ -145,7 +158,7 @@ fn index(core: &NativeCore, case: &str, source: &str) -> Result<Index, String> {
                         + f.hash.as_ref().map_or(0, String::len)
                         + f.modified_at.as_ref().map_or(0, String::len),
                 )
-                .ok_or("Catalog memory limit")?;
+                .ok_or_else(|| WorkbenchError::payload_too_large("Catalog memory limit"))?;
             rows.entry(f.path).or_default().push(Entry {
                 id: f.id,
                 size: f.size,
@@ -157,13 +170,15 @@ fn index(core: &NativeCore, case: &str, source: &str) -> Result<Index, String> {
         cursor = page.next_cursor;
         if cursor.is_none() {
             if seen.len() as u64 != page.total {
-                return Err("Incomplete file listing; comparison withheld".into());
+                return Err(WorkbenchError::conflict(
+                    "Incomplete file listing; comparison withheld",
+                ));
             }
             return Ok(rows);
         }
         page_num = page_num
             .checked_add(1)
-            .ok_or_else(|| "Catalog pagination overflow".to_owned())?;
+            .ok_or_else(|| WorkbenchError::internal("Catalog pagination overflow"))?;
     }
 }
 
@@ -188,14 +203,32 @@ pub fn run(
     source_a: &str,
     source_b: &str,
 ) -> Result<SnapshotComparison, String> {
+    run_cancellable(core, case_id, source_a, source_b, None).map_err(|e| e.to_string())
+}
+
+pub fn run_cancellable(
+    core: &NativeCore,
+    case_id: &str,
+    source_a: &str,
+    source_b: &str,
+    canceled: Option<&dyn Fn() -> bool>,
+) -> Result<SnapshotComparison, WorkbenchError> {
+    if canceled.is_some_and(|check| check()) {
+        return Err(WorkbenchError::canceled());
+    }
     if case_id.is_empty() || source_a.is_empty() || source_b.is_empty() {
-        return Err("Select a case and two data sources".into());
+        return Err(WorkbenchError::invalid_arg(
+            "Select a case and two data sources",
+        ));
     }
     if source_a == source_b {
-        return Err("Select two different sources".into());
+        return Err(WorkbenchError::invalid_arg("Select two different sources"));
     }
-    let a = index(core, case_id, source_a)?;
-    let b = index(core, case_id, source_b)?;
+    let a = index(core, case_id, source_a, canceled)?;
+    let b = index(core, case_id, source_b, canceled)?;
+    if canceled.is_some_and(|check| check()) {
+        return Err(WorkbenchError::canceled());
+    }
     let paths: BTreeSet<_> = a.keys().chain(b.keys()).collect();
     let mut differences = Vec::with_capacity(paths.len());
     let mut added = 0usize;

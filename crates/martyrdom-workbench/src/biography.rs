@@ -2,8 +2,9 @@
 
 use std::collections::BTreeSet;
 
+use crate::error::WorkbenchError;
 use martyrdom_api::{
-    NativeCore,
+    AppError, NativeCore,
     models::{ArtifactQuery, ArtifactRecord, FileQuery, FileRecord},
 };
 use serde::Serialize;
@@ -12,7 +13,6 @@ use serde_json::Value;
 const MASKED_VALUE: &str = "••••••••";
 const REDACTED_VALUE: &str = "[REDACTED]";
 const RESTRICTED_ARTIFACT_RECORD: &str = "Restricted artifact metadata hidden in file biography; inspect the case artifact in its dedicated view.";
-const MAX_LOOKUP_PAGES: usize = 200;
 const MAX_ARTIFACT_PAGES: usize = 100;
 const MAX_FILE_PAGES: usize = 100;
 const MAX_ARTIFACT_LINKS: usize = 1500;
@@ -855,42 +855,53 @@ fn artifact_link(a: &ArtifactRecord, reason: &str, direct: bool) -> BiographyLin
     }
 }
 
-fn find_file(core: &NativeCore, case_id: &str, file_id: &str) -> Result<FileRecord, String> {
+fn find_file(
+    core: &NativeCore,
+    case_id: &str,
+    file_id: &str,
+) -> Result<FileRecord, WorkbenchError> {
     if case_id.is_empty() || file_id.is_empty() {
-        return Err("Case ID and file ID are required".into());
+        return Err(WorkbenchError::invalid_arg(
+            "Case ID and file ID are required",
+        ));
     }
-    let mut cursor = None;
-    for page_num in 1..=(MAX_LOOKUP_PAGES as u64) {
-        let page = core
-            .list_files(
-                case_id,
-                FileQuery {
-                    page: Some(page_num),
-                    cursor: cursor.take(),
-                    limit: Some(500),
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| e.to_string())?;
-        for f in page.items {
-            if f.id == file_id && f.case_id == case_id {
-                return Ok(f);
-            }
+    core.get_file(case_id, file_id).map_err(|e| match e {
+        AppError::NotFound(ref what) if what == "file" => {
+            WorkbenchError::not_found(format!("File {file_id} not found in case {case_id}"))
         }
-        cursor = page.next_cursor;
-        if cursor.is_none() {
-            break;
-        }
-    }
-    Err(format!("File {file_id} not found in case {case_id}"))
+        other => WorkbenchError::from(other),
+    })
 }
 
 pub fn run(core: &NativeCore, case_id: &str, file_id: &str) -> Result<FileBiography, String> {
+    run_cancellable(core, case_id, file_id, None).map_err(|e| e.to_string())
+}
+
+pub fn run_cancellable(
+    core: &NativeCore,
+    case_id: &str,
+    file_id: &str,
+    canceled: Option<&dyn Fn() -> bool>,
+) -> Result<FileBiography, WorkbenchError> {
+    if canceled.is_some_and(|check| check()) {
+        return Err(WorkbenchError::canceled());
+    }
     let file = find_file(core, case_id, file_id)?;
-    run_for_file(core, &file)
+    run_for_file_cancellable(core, &file, canceled)
 }
 
 pub fn run_for_file(core: &NativeCore, file: &FileRecord) -> Result<FileBiography, String> {
+    run_for_file_cancellable(core, file, None).map_err(|e| e.to_string())
+}
+
+pub fn run_for_file_cancellable(
+    core: &NativeCore,
+    file: &FileRecord,
+    canceled: Option<&dyn Fn() -> bool>,
+) -> Result<FileBiography, WorkbenchError> {
+    if canceled.is_some_and(|check| check()) {
+        return Err(WorkbenchError::canceled());
+    }
     let mut history = FileBiography::default();
     for (label, stamp) in [
         ("Created", &file.created_at),
@@ -910,20 +921,21 @@ pub fn run_for_file(core: &NativeCore, file: &FileRecord) -> Result<FileBiograph
     }
     let mut cursor = None;
     for page_num in 1..=(MAX_ARTIFACT_PAGES as u64) {
-        let page = core
-            .list_artifacts(
-                &file.case_id,
-                ArtifactQuery {
-                    page: Some(page_num),
-                    cursor: cursor.take(),
-                    limit: Some(250),
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| e.to_string())?;
+        if canceled.is_some_and(|check| check()) {
+            return Err(WorkbenchError::canceled());
+        }
+        let page = core.list_artifacts(
+            &file.case_id,
+            ArtifactQuery {
+                page: Some(page_num),
+                cursor: cursor.take(),
+                limit: Some(250),
+                ..Default::default()
+            },
+        )?;
         for a in page.items {
             if a.case_id != file.case_id {
-                return Err("Artifact scope changed".into());
+                return Err(WorkbenchError::conflict("Artifact scope changed"));
             }
             history.scanned[0] += 1;
             let direct =
@@ -963,17 +975,18 @@ pub fn run_for_file(core: &NativeCore, file: &FileRecord) -> Result<FileBiograph
     history.partial |= cursor.is_some();
     cursor = None;
     for page_num in 1..=(MAX_FILE_PAGES as u64) {
-        let page = core
-            .list_files(
-                &file.case_id,
-                FileQuery {
-                    page: Some(page_num),
-                    cursor: cursor.take(),
-                    limit: Some(500),
-                    ..Default::default()
-                },
-            )
-            .map_err(|e| e.to_string())?;
+        if canceled.is_some_and(|check| check()) {
+            return Err(WorkbenchError::canceled());
+        }
+        let page = core.list_files(
+            &file.case_id,
+            FileQuery {
+                page: Some(page_num),
+                cursor: cursor.take(),
+                limit: Some(500),
+                ..Default::default()
+            },
+        )?;
         for other in page.items {
             history.scanned[1] += 1;
             if let Some((reason, inferred)) = relation(file, &other) {

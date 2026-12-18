@@ -6,6 +6,7 @@ EXPORTS
     martyrdom_buffer_free
     martyrdom_secret_buffer_free
     martyrdom_content_slice_free
+    martyrdom_error_code_name
     martyrdom_error_code
     martyrdom_error_message
     martyrdom_error_free
@@ -27,6 +28,7 @@ EXPORTS
     martyrdom_secret_bag_clear
     martyrdom_secret_bag_free
     martyrdom_health
+    martyrdom_runtime_diagnostics
     martyrdom_deletion_capabilities
     martyrdom_list_techniques
     martyrdom_browse_filesystem
@@ -41,9 +43,12 @@ EXPORTS
     martyrdom_list_audit_events
     martyrdom_probe_bitlocker_source
     martyrdom_list_sources
+    martyrdom_get_source
     martyrdom_create_source
     martyrdom_create_memory_source
     martyrdom_verified_memory_path
+    martyrdom_memory_platform
+    martyrdom_memory_symbol_root
     martyrdom_delete_source
     martyrdom_source_summary
     martyrdom_source_file_roots
@@ -57,11 +62,13 @@ EXPORTS
     martyrdom_analysis_progress
     martyrdom_analysis_progress_snapshot
     martyrdom_list_files
+    martyrdom_get_file
     martyrdom_file_children
     martyrdom_is_image_slack
     martyrdom_read_file_range
     martyrdom_read_strings_page
     martyrdom_list_artifacts
+    martyrdom_get_artifact
     martyrdom_artifact_source_file
     martyrdom_reveal_artifact_secret
     martyrdom_artifact_facets
@@ -86,6 +93,10 @@ EXPORTS
     martyrdom_recent_events
     martyrdom_subscribe_events
     martyrdom_subscription_free
+    martyrdom_event_stream_open
+    martyrdom_event_stream_next
+    martyrdom_event_stream_dropped
+    martyrdom_event_stream_free
     martyrdom_extract_file
     martyrdom_hex_search_file
     martyrdom_classify_file
@@ -96,6 +107,8 @@ EXPORTS
     martyrdom_parse_sqlite_preview
     martyrdom_parse_finder_preview
     martyrdom_wifi_preview
+    martyrdom_preflight_image
+    martyrdom_parse_safe_html
     martyrdom_lab_list_readers
     martyrdom_lab_run_action
     martyrdom_file_biography
@@ -106,8 +119,12 @@ EXPORTS
     martyrdom_gallery_cluster
     martyrdom_case_coverage
     martyrdom_geolocation_extract
+    martyrdom_plan_technique_selection
+    martyrdom_artifact_taxonomy
     martyrdom_investigation_snapshot_load
     martyrdom_investigation_snapshot_summary
+    martyrdom_investigation_snapshot_get_item
+    martyrdom_investigation_snapshot_page_items
     martyrdom_investigation_snapshot_free
     martyrdom_investigation_query
     martyrdom_investigation_timeline
@@ -121,12 +138,16 @@ EXPORTS
     martyrdom_notebook_upsert
     martyrdom_notebook_remove
     martyrdom_report_render_html
+    martyrdom_report_write_html
     martyrdom_linux_snapshot_build
     martyrdom_memory_explorer_load
     martyrdom_memory_compare_sources
     martyrdom_memory_timeline
     martyrdom_memory_process_tree
     martyrdom_memory_related_evidence
+    martyrdom_memory_coverage
+    martyrdom_memory_export_timeline_csv
+    martyrdom_memory_snapshot_attach
     martyrdom_memory_snapshot_run
     martyrdom_firmware_scan
     martyrdom_firmware_import

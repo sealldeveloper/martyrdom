@@ -114,6 +114,103 @@ pub struct NativeProgress {
     pub at_limit: bool,
 }
 
+/// Availability probe for optional external forensic/media helper tools.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OptionalToolsDiagnostics {
+    pub tesseract: bool,
+    pub zbarimg: bool,
+    pub pdftoppm: bool,
+    pub ffmpeg: bool,
+    pub ffprobe: bool,
+    pub whisper: bool,
+    pub bwrap: bool,
+    pub binwalk: bool,
+    pub icat: bool,
+    pub fls: bool,
+}
+
+/// Effective coordinator configuration and host runtime capabilities.
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RuntimeDiagnostics {
+    pub version: String,
+    pub data_dir: String,
+    pub technique_roots: Vec<String>,
+    pub technique_bin_dir: Option<String>,
+    pub technique_count: usize,
+    pub max_content_bytes: u64,
+    pub deletion_capable: bool,
+    pub memory_symbol_root: Option<String>,
+    pub optional_tools: OptionalToolsDiagnostics,
+}
+
+/// Result of polling a pull-based [`NativeEventStream`].
+#[derive(Debug, Clone)]
+pub enum EventStreamNext {
+    Event(crate::events::PublishedEvent),
+    Timeout,
+    Closed,
+}
+
+/// Pull-based bounded live-event stream suitable for host runtimes where
+/// background-thread callbacks are inconvenient (e.g. Python GIL, Go cgo, JS).
+pub struct NativeEventStream {
+    rx: std::sync::Mutex<std::sync::mpsc::Receiver<crate::events::PublishedEvent>>,
+    subscription: Option<NativeEventSubscription>,
+    dropped_count: Arc<std::sync::atomic::AtomicU64>,
+}
+
+impl std::fmt::Debug for NativeEventStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("NativeEventStream")
+            .field("dropped_count", &self.dropped_count.load(Ordering::Relaxed))
+            .finish()
+    }
+}
+
+impl NativeEventStream {
+    /// Block up to `timeout` waiting for the next event. `None` returns immediately
+    /// if no event is buffered (`EventStreamNext::Timeout`).
+    pub fn next_timeout(&self, timeout: Option<std::time::Duration>) -> EventStreamNext {
+        let Ok(rx) = self.rx.lock() else {
+            return EventStreamNext::Closed;
+        };
+        match timeout {
+            None => match rx.try_recv() {
+                Ok(ev) => EventStreamNext::Event(ev),
+                Err(std::sync::mpsc::TryRecvError::Empty) => EventStreamNext::Timeout,
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => EventStreamNext::Closed,
+            },
+            Some(dur) => match rx.recv_timeout(dur) {
+                Ok(ev) => EventStreamNext::Event(ev),
+                Err(std::sync::mpsc::RecvTimeoutError::Timeout) => EventStreamNext::Timeout,
+                Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => EventStreamNext::Closed,
+            },
+        }
+    }
+
+    /// Number of events dropped due to bounded-queue overflow.
+    pub fn dropped_count(&self) -> u64 {
+        self.dropped_count.load(Ordering::Relaxed)
+    }
+
+    /// Stop the underlying subscription and wait for its forwarder thread to exit.
+    pub fn close(mut self) {
+        if let Some(sub) = self.subscription.take() {
+            sub.unsubscribe();
+        }
+    }
+}
+
+impl Drop for NativeEventStream {
+    fn drop(&mut self) {
+        if let Some(sub) = self.subscription.take() {
+            sub.unsubscribe();
+        }
+    }
+}
+
 /// Active live-event subscription backed by a dedicated forwarder thread.
 ///
 /// Calling `unsubscribe()` (or dropping the handle) stops delivery and waits
@@ -247,6 +344,52 @@ impl NativeCore {
     /// Report coordinator health, analytics engine, and deletion capabilities.
     pub fn health(&self) -> HealthSnapshot {
         health_snapshot_command(&self.state)
+    }
+
+    /// Report effective resolved workspace paths, technique counts, and host
+    /// optional-tool availability without executing any evidence-touching work.
+    pub fn runtime_diagnostics(&self) -> RuntimeDiagnostics {
+        let cfg = &self.state.config;
+        let icat_prog = cfg
+            .tsk_icat_program
+            .as_deref()
+            .and_then(|p| p.to_str())
+            .unwrap_or("icat");
+        let fls_prog = cfg
+            .tsk_fls_program
+            .as_deref()
+            .and_then(|p| p.to_str())
+            .unwrap_or("fls");
+        RuntimeDiagnostics {
+            version: env!("CARGO_PKG_VERSION").to_owned(),
+            data_dir: cfg.data_dir.to_string_lossy().into_owned(),
+            technique_roots: cfg
+                .technique_roots()
+                .into_iter()
+                .map(|p| p.to_string_lossy().into_owned())
+                .collect(),
+            technique_bin_dir: cfg
+                .technique_bin_dir
+                .as_ref()
+                .map(|p| p.to_string_lossy().into_owned()),
+            technique_count: self.state.techniques.summaries().len(),
+            max_content_bytes: cfg.max_content_bytes,
+            deletion_capable: self.state.deletion.capable(),
+            memory_symbol_root: Self::memory_symbol_root()
+                .map(|p| p.to_string_lossy().into_owned()),
+            optional_tools: OptionalToolsDiagnostics {
+                tesseract: program_available("tesseract"),
+                zbarimg: program_available("zbarimg"),
+                pdftoppm: program_available("pdftoppm"),
+                ffmpeg: program_available("ffmpeg"),
+                ffprobe: program_available("ffprobe"),
+                whisper: program_available("whisper"),
+                bwrap: program_available("bwrap"),
+                binwalk: program_available("binwalk"),
+                icat: program_available(icat_prog),
+                fls: program_available(fls_prog),
+            },
+        }
     }
 
     /// Report the same fail-closed filesystem capabilities as HTTP health.
@@ -484,6 +627,38 @@ impl NativeCore {
     pub fn list_sources(&self, case_id: &str) -> AppResult<Vec<DataSourceRecord>> {
         self.get_case(case_id)?;
         self.state.control.list_sources(case_id)
+    }
+
+    /// Direct O(1) case-scoped lookup of one data source record.
+    pub fn get_source(&self, case_id: &str, source_id: &str) -> AppResult<DataSourceRecord> {
+        self.get_case(case_id)?;
+        self.state
+            .control
+            .get_source(case_id, source_id)?
+            .filter(|source| source.case_id == case_id && source.id == source_id)
+            .ok_or_else(|| AppError::NotFound("data source".into()))
+    }
+
+    /// Direct O(1) case-scoped lookup of one indexed file record under a deletion lease.
+    pub fn get_file(&self, case_id: &str, file_id: &str) -> AppResult<FileRecord> {
+        let _lease = self.index_read_lease(case_id, None)?;
+        self.get_case(case_id)?;
+        self.state
+            .analytics
+            .get_file(case_id, file_id)?
+            .filter(|file| file.case_id == case_id && file.id == file_id)
+            .ok_or_else(|| AppError::NotFound("file".into()))
+    }
+
+    /// Direct O(1) case-scoped lookup of one indexed artifact record under a deletion lease.
+    pub fn get_artifact(&self, case_id: &str, artifact_id: &str) -> AppResult<ArtifactRecord> {
+        let _lease = self.index_read_lease(case_id, None)?;
+        self.get_case(case_id)?;
+        self.state
+            .analytics
+            .get_artifact(case_id, artifact_id)?
+            .filter(|artifact| artifact.case_id == case_id && artifact.id == artifact_id)
+            .ok_or_else(|| AppError::NotFound("artifact".into()))
     }
 
     /// Latest per-version child status across all plans, without diagnostic payloads.
@@ -1154,6 +1329,29 @@ impl NativeCore {
         Ok(visible)
     }
 
+    /// Open a pull-based bounded event stream with deletion visibility filtering.
+    /// `capacity` is clamped to `1..=16_384`; excess events increment `dropped_count()`.
+    pub fn open_event_stream(
+        &self,
+        case_id: Option<String>,
+        capacity: usize,
+    ) -> NativeEventStream {
+        let cap = capacity.clamp(1, 16_384);
+        let (tx, rx) = std::sync::mpsc::sync_channel(cap);
+        let dropped = Arc::new(std::sync::atomic::AtomicU64::new(0));
+        let dropped_cb = dropped.clone();
+        let subscription = self.subscribe_events(case_id, move |event| {
+            if let Err(std::sync::mpsc::TrySendError::Full(_)) = tx.try_send(event) {
+                dropped_cb.fetch_add(1, Ordering::Relaxed);
+            }
+        });
+        NativeEventStream {
+            rx: std::sync::Mutex::new(rx),
+            subscription: Some(subscription),
+            dropped_count: dropped,
+        }
+    }
+
     pub fn subscribe_events(
         &self,
         case_id: Option<String>,
@@ -1234,6 +1432,29 @@ impl NativeCore {
             self.read_file_range(case_id, file_id, offset, length)
         })
     }
+}
+
+fn program_available(program: &str) -> bool {
+    let path = std::path::Path::new(program);
+    if path.is_absolute() || program.contains(std::path::MAIN_SEPARATOR) {
+        return path.is_file();
+    }
+    let Some(path_var) = std::env::var_os("PATH") else {
+        return false;
+    };
+    std::env::split_paths(&path_var).any(|dir| {
+        let candidate = dir.join(program);
+        if candidate.is_file() {
+            return true;
+        }
+        #[cfg(windows)]
+        {
+            if dir.join(format!("{program}.exe")).is_file() {
+                return true;
+            }
+        }
+        false
+    })
 }
 
 fn validate_account_filter(value: &str, field: &str) -> AppResult<()> {

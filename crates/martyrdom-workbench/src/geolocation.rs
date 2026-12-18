@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 
+use crate::error::WorkbenchError;
 use martyrdom_api::{
     NativeCore,
     models::{ArtifactQuery, ArtifactRecord},
@@ -565,43 +566,63 @@ pub fn extract(
     case_id: &str,
     query: &GeoQuery,
 ) -> Result<GeolocationReport, String> {
+    extract_cancellable(core, case_id, query, None).map_err(|e| e.to_string())
+}
+
+pub fn extract_cancellable(
+    core: &NativeCore,
+    case_id: &str,
+    query: &GeoQuery,
+    canceled: Option<&dyn Fn() -> bool>,
+) -> Result<GeolocationReport, WorkbenchError> {
+    if canceled.is_some_and(|check| check()) {
+        return Err(WorkbenchError::canceled());
+    }
     if case_id.is_empty() || query.source_id.as_deref().is_some_and(str::is_empty) {
-        return Err("Select a valid case and source.".into());
+        return Err(WorkbenchError::invalid_arg(
+            "Select a valid case and source.",
+        ));
     }
     if let Some(bounds) = query.bounds {
-        bounds.validate()?;
+        bounds.validate().map_err(WorkbenchError::invalid_arg)?;
     }
     if let Some(radius) = query.radius {
-        radius.validate()?;
+        radius.validate().map_err(WorkbenchError::invalid_arg)?;
     }
     if let Some(max_acc) = query.accuracy_max_m
         && (!max_acc.is_finite() || max_acc < 0.0)
     {
-        return Err("Maximum accuracy must be a non-negative finite number".into());
+        return Err(WorkbenchError::invalid_arg(
+            "Maximum accuracy must be a non-negative finite number",
+        ));
     }
     if let Some(cluster_r) = query.cluster_radius_km
         && (!cluster_r.is_finite() || cluster_r < 0.0)
     {
-        return Err("Cluster radius must be a non-negative finite number".into());
+        return Err(WorkbenchError::invalid_arg(
+            "Cluster radius must be a non-negative finite number",
+        ));
     }
     let start_epoch = match query.start_utc.as_deref().filter(|s| !s.is_empty()) {
         Some(raw) => Some(
             parse_rfc3339_epoch(raw)
-                .ok_or_else(|| "Invalid RFC3339 startUtc timestamp".to_owned())?,
+                .ok_or_else(|| WorkbenchError::invalid_arg("Invalid RFC3339 startUtc timestamp"))?,
         ),
         None => None,
     };
     let end_epoch = match query.end_utc.as_deref().filter(|s| !s.is_empty()) {
         Some(raw) => Some(
             parse_rfc3339_epoch(raw)
-                .ok_or_else(|| "Invalid RFC3339 endUtc timestamp".to_owned())?,
+                .ok_or_else(|| WorkbenchError::invalid_arg("Invalid RFC3339 endUtc timestamp"))?,
         ),
         None => None,
     };
     if let (Some(s), Some(e)) = (start_epoch, end_epoch)
         && s >= e
     {
-        return Err("startUtc must be earlier than endUtc".into());
+        return Err(WorkbenchError::invalid_arg(
+            "startUtc must be earlier than endUtc",
+        ));
     }
 
     let mut all_points = Vec::new();
@@ -616,6 +637,9 @@ pub fn extract(
     let mut cursor: Option<String> = None;
 
     loop {
+        if canceled.is_some_and(|check| check()) {
+            return Err(WorkbenchError::canceled());
+        }
         let page = core
             .list_artifacts(
                 case_id,
@@ -630,7 +654,11 @@ pub fn extract(
                     ..ArtifactQuery::default()
                 },
             )
-            .map_err(|e| format!("Geolocation snapshot unavailable: {e}"))?;
+            .map_err(|e| {
+                let mut err = WorkbenchError::from(e);
+                err.message = format!("Geolocation snapshot unavailable: {}", err.message);
+                err
+            })?;
 
         let remaining = MAX_RECORDS.saturating_sub(scanned);
         if page.page != page_num
@@ -649,7 +677,9 @@ pub fn extract(
             || page.next_cursor.is_none() && scanned + (page.items.len() as u64) < page.total
             || page.next_cursor.is_some() && scanned + (page.items.len() as u64) >= page.total
         {
-            return Err("Geolocation artifact pages changed, were incomplete, or lacked a stable watermark. Retry from a new snapshot.".into());
+            return Err(WorkbenchError::conflict(
+                "Geolocation artifact pages changed, were incomplete, or lacked a stable watermark. Retry from a new snapshot.",
+            ));
         }
         watermark = Some(page.as_of_watermark);
         total = Some(page.total);
@@ -664,10 +694,9 @@ pub fn extract(
                 || artifact.id.is_empty()
                 || !seen_ids.insert(artifact.id.clone())
             {
-                return Err(
-                    "Geolocation artifact had the wrong case, source, type, or a duplicate ID."
-                        .into(),
-                );
+                return Err(WorkbenchError::conflict(
+                    "Geolocation artifact had the wrong case, source, type, or a duplicate ID.",
+                ));
             }
             scanned += 1;
             match GeoPoint::from_artifact(&artifact) {
@@ -682,7 +711,9 @@ pub fn extract(
         }
         if let Some(next_cursor) = page.next_cursor {
             if !seen_cursors.insert(next_cursor.clone()) {
-                return Err("Geolocation artifact pagination repeated a cursor.".into());
+                return Err(WorkbenchError::conflict(
+                    "Geolocation artifact pagination repeated a cursor.",
+                ));
             }
             cursor = Some(next_cursor);
             page_num += 1;
