@@ -185,7 +185,7 @@ fn recover_passphrase(input:&Validated,config:&Config,blob:Option<&[u8]>)->Resul
 fn check_cancelled(cancelled:&AtomicBool)->Result<(),Failure>{if cancelled.load(Ordering::Relaxed){Err(Failure::Cancelled)}else{Ok(())}}
 fn copy_file(from:&Path,to:&Path,limit:u64,cancelled:&AtomicBool)->Result<(),Failure>{
     regular(from,limit)?;let mut reader=File::open(from).map_err(|_|Failure::UnsafeCompanions)?;let mut writer=OpenOptions::new().write(true).create_new(true).open(to).map_err(|_|Failure::ExportFailed)?;
-    let mut b=[0u8;128*1024];let mut count=0u64;
+    let mut b=vec![0u8;128*1024];let mut count=0u64;
     loop {check_cancelled(cancelled)?;let n=reader.read(&mut b).map_err(|_|Failure::ExportFailed)?;if n==0{break}count=count.checked_add(n as u64).filter(|c|*c<=limit).ok_or(Failure::InputTooLarge)?;writer.write_all(&b[..n]).map_err(|_|Failure::ExportFailed)?;}writer.sync_all().map_err(|_|Failure::ExportFailed)?;Ok(())
 }
 fn private_copy(input:&Input, validated:&Validated,cancelled:&AtomicBool)->Result<(TempDir,PathBuf),Failure>{
@@ -225,7 +225,7 @@ fn export(conn:&Connection,root:&Path,input_id:&str,family:Family,source:&str,ca
         let plain=Connection::open_with_flags(&target,OpenFlags::SQLITE_OPEN_READ_ONLY|OpenFlags::SQLITE_OPEN_NO_MUTEX).map_err(|_|Failure::ExportFailed)?;
         plain.execute_batch("PRAGMA query_only=ON; PRAGMA trusted_schema=OFF; PRAGMA cell_size_check=ON;").map_err(|_|Failure::ExportFailed)?;
         if !verify(&plain,family).map_err(|_|Failure::ExportFailed)? {return Err(Failure::ExportFailed)}drop(plain);
-        let mut hash=Sha256::new();let mut buf=[0u8;128*1024];let mut total=0u64;
+        let mut hash=Sha256::new();let mut buf=vec![0u8;128*1024];let mut total=0u64;
         loop{check_cancelled(cancelled)?;let n=file.read(&mut buf).map_err(|_|Failure::ExportFailed)?;if n==0{break};total=total.checked_add(n as u64).filter(|n|*n<=MAX_DB).ok_or(Failure::InputTooLarge)?;hash.update(&buf[..n]);}
         File::options().write(true).open(&target).and_then(|f|f.sync_all()).map_err(|_|Failure::ExportFailed)?;
         Ok(DerivedFile{path:target.clone(),relative_path:relative,name:target.file_name().unwrap().to_string_lossy().into_owned(),relationship:"decrypted_copy",parent_container:source.to_owned(),size:total,sha256:hex::encode(hash.finalize())})

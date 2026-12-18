@@ -8189,6 +8189,24 @@ impl Desktop {
             self.max_content_bytes,
         );
         if self.inspector_tab == InspectorTab::Preview && is_regular {
+            if structured::kind(&file.name, &file.mime_type)
+                == Some(structured::StructuredKind::Sqlite)
+            {
+                let file_owned = file.clone();
+                let mut lab = std::mem::take(&mut self.lab);
+                let (lab_request, open_hex) = lab.sqlite_explorer_ui(ui, &file_owned);
+                self.lab = lab;
+                if let Some(request) = lab_request
+                    && !self.dispatch(Command::Lab(request.clone()))
+                {
+                    self.lab.receive(request, Err("Case worker unavailable".into()));
+                }
+                if open_hex {
+                    self.inspector_tab = InspectorTab::Hex;
+                    self.invalidate_content();
+                }
+                return;
+            }
             if is_structured {
                 if self.document.is_none() && !self.content_loading {
                     if let Some(file) = self.inspector_file().cloned() {

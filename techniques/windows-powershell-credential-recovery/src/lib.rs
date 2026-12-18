@@ -73,7 +73,6 @@ impl RecoveryConfig {
         let prekey = fixed::<20>(o.get("dpapiPrekeyHex"))?.map(Zeroizing::new);
         let machine = fixed::<20>(o.get("dpapiSystemMachineKeyHex"))?.map(Zeroizing::new);
         let user = fixed::<20>(o.get("dpapiSystemUserKeyHex"))?.map(Zeroizing::new);
-        if password.is_none() && nt_hash.is_none() && prekey.is_none() && machine.is_none() && user.is_none() { return Err(PluginError::InvalidConfig); }
         let max_input_bytes = o.get("maxInputBytes").map_or(Some(MAX_XML), Value::as_u64).filter(|n| *n > 0 && *n <= MAX_XML).ok_or(PluginError::InvalidConfig)?;
         Ok(Self { password, nt_hash, prekey, machine, user, max_input_bytes })
     }

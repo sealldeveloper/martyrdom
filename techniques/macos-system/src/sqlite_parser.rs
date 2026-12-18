@@ -344,7 +344,7 @@ fn copy_bounded(
     }
     let mut reader = fs::File::open(source)?;
     let mut writer = fs::File::create(target)?;
-    let mut buffer = [0_u8; 1024 * 1024];
+    let mut buffer = vec![0_u8; 1024 * 1024];
     let mut copied = 0_u64;
     loop {
         check_cancelled(cancelled)?;

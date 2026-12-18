@@ -121,6 +121,17 @@ fn invalid_secret_and_wrong_secret_are_not_reflected() {
             .any(|f| f["code"] == "DPAPI_LOCKED" && f["recoverable"] == true)
     );
     assert!(!stdout.contains(&wrong));
+    let (no_secret, _) = run(&[
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"r","config":{}}),
+        json!({"type":"input","input_id":"i","staged_path":file,"metadata":{"source_path":format!("/Windows/System32/Microsoft/Protect/S-1-5-18/User/{GUID}")}}),
+        json!({"type":"finish"}),
+    ]);
+    assert_eq!(no_secret[0]["type"], "ready");
+    assert!(
+        no_secret
+            .iter()
+            .any(|f| f["code"] == "DPAPI_LOCKED" && f["recoverable"] == true)
+    );
 }
 
 #[test]

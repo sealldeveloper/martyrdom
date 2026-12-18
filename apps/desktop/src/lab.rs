@@ -33,6 +33,8 @@ pub struct Lab {
     texture: Option<egui::TextureHandle>,
     pending: bool,
     result: Option<(Request, Result<Report>)>,
+    schema_tables: Vec<(String, String)>,
+    auto_sqlite_file: Option<(String, String)>,
     filter: String,
     filter_cache_key: Option<(u64, String)>,
     filtered_indices: Vec<usize>,
@@ -50,17 +52,285 @@ impl Lab {
         if self.pending && request.epoch == self.epoch {
             self.pending = false;
             self.reveal_report = matches!(request.action, Action::Rows(..) | Action::Schema);
+            if matches!(request.action, Action::Schema)
+                && let Ok(report) = &result
+            {
+                self.schema_tables = report
+                    .tables
+                    .iter()
+                    .enumerate()
+                    .map(|(i, name)| {
+                        (
+                            name.clone(),
+                            report.lines.get(i).cloned().unwrap_or_default(),
+                        )
+                    })
+                    .collect();
+            }
             self.filter_cache_key = None;
             self.filtered_indices.clear();
             self.filtered_multiline = false;
             self.result = Some((request, result));
         }
     }
+
+    pub fn sqlite_explorer_ui(
+        &mut self,
+        ui: &mut egui::Ui,
+        file: &FileRecord,
+    ) -> (Option<Request>, bool) {
+        let mut action: Option<Action> = None;
+        let mut open_hex = false;
+        let key = (file.case_id.clone(), file.id.clone());
+        let has_current = self.result.as_ref().is_some_and(|(req, _)| {
+            req.case == file.case_id
+                && req.file == file.id
+                && matches!(req.action, Action::Schema | Action::Rows(..))
+        });
+        if !has_current && !self.pending && self.auto_sqlite_file.as_ref() != Some(&key) {
+            self.auto_sqlite_file = Some(key);
+            action = Some(Action::Schema);
+        }
+
+        ui.horizontal_wrapped(|ui| {
+            ui.strong("SQLite DB Explorer");
+            ui.weak("Read-only main database (no WAL)");
+            if !self.schema_tables.is_empty() {
+                ui.weak(format!("· {}", crate::count_label(self.schema_tables.len() as u64, "table")));
+            }
+            if ui
+                .add_enabled(!self.pending, egui::Button::new("Schema"))
+                .clicked()
+            {
+                action = Some(Action::Schema);
+            }
+            if !self.schema_tables.is_empty() {
+                let current_table = self.result.as_ref().and_then(|(req, _)| match &req.action {
+                    Action::Rows(table, _) if req.case == file.case_id && req.file == file.id => {
+                        Some(table.as_str())
+                    }
+                    _ => None,
+                });
+                let selected_label = current_table.unwrap_or("Select table...");
+                egui::ComboBox::from_id_salt(("sqlite-preview-table", &file.id))
+                    .selected_text(selected_label)
+                    .width((ui.available_width() * 0.4).clamp(140., 280.))
+                    .show_ui(ui, |ui| {
+                        for (name, _) in &self.schema_tables {
+                            let selected = current_table == Some(name.as_str());
+                            if ui.selectable_label(selected, name).clicked() && !selected {
+                                action = Some(Action::Rows(name.clone(), 0));
+                            }
+                        }
+                    });
+            }
+        });
+        ui.separator();
+
+        if self.pending {
+            ui.horizontal(|ui| {
+                ui.spinner();
+                ui.label("Loading SQLite database...");
+            });
+        }
+
+        if let Some((request, result)) = &self.result
+            && request.case == file.case_id
+            && request.file == file.id
+            && matches!(request.action, Action::Schema | Action::Rows(..))
+        {
+            match result {
+                Err(err) => {
+                    ui.colored_label(ui.visuals().error_fg_color, err);
+                    ui.horizontal(|ui| {
+                        if ui.button("Retry").clicked() {
+                            action = Some(request.action.clone());
+                        }
+                        if ui.button("Open Hex").clicked() {
+                            open_hex = true;
+                        }
+                    });
+                }
+                Ok(report) => {
+                    if let Action::Rows(table, start) = &request.action {
+                        let count = report.rows.len() as u64;
+                        let range = if count == 0 {
+                            "No rows".to_owned()
+                        } else {
+                            format!(
+                                "Rows {}-{}",
+                                crate::grouped_count(*start as u64 + 1),
+                                crate::grouped_count(*start as u64 + count)
+                            )
+                        };
+                        ui.horizontal_wrapped(|ui| {
+                            ui.strong(table.replace(['\n', '\r'], " "))
+                                .on_hover_text(table);
+                            ui.weak(format!("{range} · values abbreviated to 256 bytes"));
+                            if *start > 0
+                                && ui.add_enabled(!self.pending, egui::Button::new("Previous")).clicked()
+                            {
+                                action = Some(Action::Rows(table.clone(), start.saturating_sub(50)));
+                            }
+                            if report.more
+                                && ui.add_enabled(!self.pending, egui::Button::new("Next")).clicked()
+                            {
+                                action = Some(Action::Rows(table.clone(), start + 50));
+                            }
+                        });
+                        if let Some((_, sql)) = self.schema_tables.iter().find(|(n, _)| n == table)
+                            && !sql.is_empty()
+                        {
+                            egui::CollapsingHeader::new("Table SQL")
+                                .id_salt(("sqlite-preview-sql", &file.id, table))
+                                .show(ui, |ui| {
+                                    ui.add(egui::Label::new(egui::RichText::new(sql).monospace()).wrap());
+                                });
+                        }
+                        ui.horizontal(|ui| {
+                            let width = (ui.available_width() - 72.).clamp(100., 280.);
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.filter)
+                                    .desired_width(width)
+                                    .hint_text("Filter rows on this page"),
+                            );
+                            if !self.filter.is_empty() && ui.button("Clear").clicked() {
+                                self.filter.clear();
+                            }
+                        });
+                        let query = self.filter.to_lowercase();
+                        let col_count = report.columns.len().max(1);
+                        egui::ScrollArea::both()
+                            .id_salt(("sqlite-preview-grid", request.epoch, table, *start))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                egui::Grid::new(("sqlite-grid-inner", request.epoch, table, *start))
+                                    .striped(true)
+                                    .num_columns(col_count)
+                                    .spacing([12., 4.])
+                                    .show(ui, |ui| {
+                                        for col in &report.columns {
+                                            ui.strong(col);
+                                        }
+                                        ui.end_row();
+                                        let mut shown = 0usize;
+                                        for row in &report.rows {
+                                            if !query.is_empty()
+                                                && !row.iter().any(|cell| cell.to_lowercase().contains(&query))
+                                            {
+                                                continue;
+                                            }
+                                            shown += 1;
+                                            for cell in row {
+                                                let single = cell.replace(['\r', '\n'], " ");
+                                                let display = if single.chars().count() > 64 {
+                                                    let prefix: String = single.chars().take(61).collect();
+                                                    format!("{prefix}...")
+                                                } else {
+                                                    single
+                                                };
+                                                let resp = ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(display).monospace(),
+                                                    )
+                                                    .extend(),
+                                                );
+                                                resp.on_hover_text(cell);
+                                            }
+                                            ui.end_row();
+                                        }
+                                        if shown == 0 {
+                                            ui.weak(if query.is_empty() {
+                                                "No rows in this table."
+                                            } else {
+                                                "No rows match the current page filter."
+                                            });
+                                            ui.end_row();
+                                        }
+                                    });
+                            });
+                    } else {
+                        // Schema view: list all tables with one-click Browse + SQL definition
+                        ui.horizontal(|ui| {
+                            let width = (ui.available_width() - 72.).clamp(100., 280.);
+                            ui.add(
+                                egui::TextEdit::singleline(&mut self.filter)
+                                    .desired_width(width)
+                                    .hint_text("Filter tables"),
+                            );
+                            if !self.filter.is_empty() && ui.button("Clear").clicked() {
+                                self.filter.clear();
+                            }
+                        });
+                        let query = self.filter.to_lowercase();
+                        egui::ScrollArea::vertical()
+                            .id_salt(("sqlite-preview-schema", request.epoch))
+                            .auto_shrink([false, false])
+                            .show(ui, |ui| {
+                                if report.tables.is_empty() {
+                                    ui.weak("No ordinary tables found in this SQLite database.");
+                                }
+                                let mut matched = 0usize;
+                                for (i, table) in report.tables.iter().enumerate() {
+                                    let sql = report.lines.get(i).map(String::as_str).unwrap_or("");
+                                    if !query.is_empty()
+                                        && !table.to_lowercase().contains(&query)
+                                        && !sql.to_lowercase().contains(&query)
+                                    {
+                                        continue;
+                                    }
+                                    matched += 1;
+                                    ui.horizontal(|ui| {
+                                        let title = format!("Browse {}", table.replace(['\n', '\r'], " "));
+                                        if ui
+                                            .add(egui::Button::new(title).truncate())
+                                            .on_hover_text(table)
+                                            .clicked()
+                                        {
+                                            action = Some(Action::Rows(table.clone(), 0));
+                                        }
+                                    });
+                                    if !sql.is_empty() {
+                                        egui::CollapsingHeader::new("Table definition")
+                                            .id_salt(("sqlite-schema-def", request.epoch, i))
+                                            .show(ui, |ui| {
+                                                ui.add(
+                                                    egui::Label::new(
+                                                        egui::RichText::new(sql).monospace(),
+                                                    )
+                                                    .wrap(),
+                                                );
+                                            });
+                                    }
+                                }
+                                if !report.tables.is_empty() && matched == 0 {
+                                    ui.weak("No tables match the filter.");
+                                }
+                            });
+                    }
+                }
+            }
+        }
+
+        let req = action.map(|action| {
+            self.pending = true;
+            Request {
+                epoch: self.epoch,
+                case: file.case_id.clone(),
+                file: file.id.clone(),
+                size: file.size.unwrap_or_default(),
+                name: file.name.clone(),
+                mime: file.mime_type.clone(),
+                action,
+            }
+        });
+        (req, open_hex)
+    }
     pub fn ui(&mut self, ui: &mut egui::Ui, file: &FileRecord) -> Option<Request> {
         let mut action = None;
         if ui
             .add_enabled(!self.pending, egui::Button::new("SQLite Explorer"))
-            .on_hover_text("Read-only main database · up to 128 MiB · WAL not included")
+            .on_hover_text("Read-only main database · up to 512 MiB · WAL not included")
             .clicked()
         {
             action = Some(Action::Schema);
@@ -183,7 +453,7 @@ impl Lab {
                                 "No rows".to_owned()
                             } else {
                                 format!(
-                                    "Rows {}–{}",
+                                    "Rows {}-{}",
                                     crate::grouped_count(*start as u64 + 1),
                                     crate::grouped_count(*start as u64 + count)
                                 )
@@ -364,8 +634,8 @@ impl Lab {
 }
 
 fn read_bytes(core: &NativeCore, cap: u64, r: &Request) -> Result<(Vec<u8>, String)> {
-    if r.size == 0 || r.size > 128 * 1024 * 1024 || cap == 0 {
-        return Err("Requires a known, nonzero file size up to 128 MiB".into());
+    if r.size == 0 || r.size > 512 * 1024 * 1024 || cap == 0 {
+        return Err("Requires a known, nonzero file size up to 512 MiB".into());
     }
     let mut data = Vec::with_capacity(r.size as usize);
     let mut mime = String::new();

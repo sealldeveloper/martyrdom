@@ -140,14 +140,6 @@ impl RecoveryConfig {
             decode_fixed::<20>(object.get("dpapiSystemMachineKeyHex"))?.map(Zeroizing::new);
         let system_user =
             decode_fixed::<20>(object.get("dpapiSystemUserKeyHex"))?.map(Zeroizing::new);
-        if password.is_none()
-            && nt_hash.is_none()
-            && prekey.is_none()
-            && system_machine.is_none()
-            && system_user.is_none()
-        {
-            return Err(PluginError::InvalidConfig);
-        }
         let max_input_bytes = match object.get("maxInputBytes") {
             None => HARD_MAX_INPUT_BYTES,
             Some(v) => v
@@ -392,10 +384,19 @@ fn profile_context(path: &str) -> Option<(String, String)> {
         if part.eq_ignore_ascii_case("Microsoft") {
             let protect = iter.next()?;
             let sid = iter.next()?;
-            let guid_raw = iter.next()?;
-            if !protect.eq_ignore_ascii_case("Protect") || iter.next().is_some() {
+            let first = iter.next()?;
+            if !protect.eq_ignore_ascii_case("Protect") {
                 return None;
             }
+            let guid_raw = match iter.next() {
+                None => first,
+                Some(second) => {
+                    if !first.eq_ignore_ascii_case("User") || iter.next().is_some() {
+                        return None;
+                    }
+                    second
+                }
+            };
             validate_sid(sid)?;
             let guid = normalize_guid(guid_raw)?;
             return Some((sid.to_owned(), guid));
@@ -455,7 +456,15 @@ mod tests {
     #[test]
     fn context_requires_exact_protect_sid_guid() {
         assert_eq!(profile_context(r"C:\Users\a\AppData\Roaming\Microsoft\Protect\S-1-5-21-1\00112233-4455-6677-8899-aabbccddeeff").unwrap().1, "00112233-4455-6677-8899-aabbccddeeff");
+        assert_eq!(
+            profile_context(r"C:\Windows\System32\Microsoft\Protect\S-1-5-18\User\00112233-4455-6677-8899-aabbccddeeff").unwrap(),
+            ("S-1-5-18".to_owned(), "00112233-4455-6677-8899-aabbccddeeff".to_owned())
+        );
         assert!(profile_context("/tmp/00112233-4455-6677-8899-aabbccddeeff").is_none());
+    }
+    #[test]
+    fn empty_config_is_accepted_and_reports_locked_on_masterkey() {
+        assert!(RecoveryConfig::from_json(&json!({})).is_ok());
     }
     #[test]
     fn preferred_is_a_recoverable_skip() {

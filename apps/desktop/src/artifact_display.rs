@@ -4442,6 +4442,95 @@ pub fn source_line(ui: &mut egui::Ui, row: &ArtifactRecord, can_open: bool) -> b
     open
 }
 
+fn login_password_section(
+    ui: &mut egui::Ui,
+    row: &ArtifactRecord,
+    context: SensitiveContext<'_>,
+    reveal_state: &mut RevealState,
+    request: &mut Option<RevealRequest>,
+) {
+    let attrs = &row.details["attributes"];
+    let secret_key = ["password", "decrypted_password", "password_value", "value"]
+        .into_iter()
+        .find(|key| {
+            let val = &attrs[*key];
+            !val.is_null()
+                && val.as_str().is_none_or(|s| !s.is_empty())
+                && (*key != "value" || context.declares_secret(&["attributes"], key))
+        });
+
+    egui::Frame::group(ui.style())
+        .inner_margin(egui::Margin::symmetric(8, 6))
+        .show(ui, |ui| {
+            ui.set_min_width(ui.available_width());
+            if let Some(key) = secret_key {
+                let path = ["attributes", key];
+                let pointer = encode_pointer(&path);
+                let revealed = reveal_state.revealed_value(&pointer).cloned();
+                let display = revealed
+                    .as_ref()
+                    .map(display_value)
+                    .unwrap_or_else(|| MASKED_VALUE.into());
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong("Stored password:");
+                    ui.add(egui::Label::new(display).wrap().selectable(false));
+                    let btn_label = if revealed.is_some() {
+                        "Hide password"
+                    } else {
+                        "Show password"
+                    };
+                    if ui
+                        .add_enabled(!reveal_state.pending(), egui::Button::new(btn_label))
+                        .clicked()
+                        && request.is_none()
+                    {
+                        *request = reveal_state.request(row, pointer);
+                    }
+                    if let Some(revealed_val) = &revealed
+                        && ui
+                            .small_button("Copy password")
+                            .on_hover_text("Copy the revealed password to the system clipboard")
+                            .clicked()
+                    {
+                        ui.ctx().copy_text(secret_copy_text(revealed_val));
+                    }
+                });
+            } else {
+                let present = attrs["password_value_present"].as_bool().unwrap_or(false)
+                    || attrs["encrypted_password_present"].as_bool().unwrap_or(false)
+                    || attrs["password_value_bytes"].as_u64().is_some_and(|n| n > 0)
+                    || attrs["encrypted_password_length"]
+                        .as_u64()
+                        .is_some_and(|n| n > 0);
+                let bytes = attrs["password_value_bytes"]
+                    .as_u64()
+                    .or_else(|| attrs["encrypted_password_length"].as_u64());
+                let state = attrs["decryption_state"].as_str();
+                ui.horizontal_wrapped(|ui| {
+                    ui.strong("Stored password:");
+                    if present {
+                        let summary = match (bytes, state) {
+                            (Some(n), Some(st)) => {
+                                format!("Encrypted in browser store ({n} bytes, {st})")
+                            }
+                            (Some(n), None) => format!("Encrypted in browser store ({n} bytes)"),
+                            (None, Some(st)) => format!("Encrypted in browser store ({st})"),
+                            (None, None) => "Encrypted in browser store".into(),
+                        };
+                        ui.label(summary);
+                    } else {
+                        ui.weak("Not stored");
+                    }
+                });
+                if present {
+                    ui.weak(
+                        "Re-run analysis with browser decryption credentials (Windows DPAPI password/key or Firefox primary password) to decrypt and view, or open the source database in Preview.",
+                    );
+                }
+            }
+        });
+}
+
 pub fn details(
     ui: &mut egui::Ui,
     row: &ArtifactRecord,
@@ -4513,6 +4602,9 @@ pub fn details(
     }
 
     let mut request = None;
+    if row.artifact_type == "web.login" {
+        login_password_section(ui, row, context, reveal_state, &mut request);
+    }
     if title_hidden {
         field_row(
             ui,
@@ -5622,6 +5714,65 @@ mod secret_tests {
         assert_eq!(
             cells(&embedded, false),
             ["invoice.hta", "text/html", "< 1 MiB", "yes"]
+        );
+    }
+
+    #[test]
+    fn web_login_details_offers_show_password_and_explains_encrypted_store() {
+        let with_secret = artifact(
+            "web.login",
+            "https://example.invalid",
+            json!({
+                "origin_url": "https://example.invalid",
+                "username": "alice",
+                "password": REDACTED_VALUE,
+                "secret_fields": ["password"]
+            }),
+        );
+        let mut state = RevealState::default();
+        let mut out = egui::Context::default().run_ui(Default::default(), |ui| {
+            let _ = details(ui, &with_secret, &mut state);
+        });
+        out.textures_delta.clear();
+        let labels: Vec<_> = out
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(labels.iter().any(|s| s == "Stored password:"), "{labels:?}");
+        assert!(labels.iter().any(|s| s == "Show password"), "{labels:?}");
+
+        let encrypted_only = artifact(
+            "web.login",
+            "https://example.invalid",
+            json!({
+                "origin_url": "https://example.invalid",
+                "username": "alice",
+                "password_value_present": true,
+                "password_value_bytes": 58
+            }),
+        );
+        let mut state2 = RevealState::default();
+        let mut out2 = egui::Context::default().run_ui(Default::default(), |ui| {
+            let _ = details(ui, &encrypted_only, &mut state2);
+        });
+        out2.textures_delta.clear();
+        let labels2: Vec<_> = out2
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) => Some(t.galley.text().to_owned()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            labels2
+                .iter()
+                .any(|s| s.contains("Encrypted in browser store (58 bytes)")),
+            "{labels2:?}"
         );
     }
 }

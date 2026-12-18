@@ -399,7 +399,7 @@ fn export_plaintext_database(
     }
     let mut file = File::open(&target)?;
     let mut hasher = Sha256::new();
-    let mut buffer = [0_u8; 128 * 1024];
+    let mut buffer = vec![0_u8; 128 * 1024];
     loop {
         check_cancelled(cancelled).inspect_err(|_| {
             let _ = fs::remove_file(&target);

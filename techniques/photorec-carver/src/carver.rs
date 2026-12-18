@@ -758,7 +758,7 @@ fn sha256_file(path: &Path, max_bytes: u64) -> Result<String, PluginError> {
     }
     let mut file = File::open(path)?;
     let mut hasher = Sha256::new();
-    let mut buffer = [0_u8; 1024 * 1024];
+    let mut buffer = vec![0_u8; 1024 * 1024];
     let mut read_total = 0_u64;
     loop {
         let read = file.read(&mut buffer)?;

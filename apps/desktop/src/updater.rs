@@ -272,7 +272,7 @@ fn copy_verified(
 ) -> Result<(), String> {
     let mut hasher = Sha256::new();
     let mut total = 0;
-    let mut buffer = [0; 128 * 1024];
+    let mut buffer = vec![0_u8; 128 * 1024];
     loop {
         if cancelled.load(Ordering::Relaxed) {
             return Err("Download cancelled".into());

@@ -16,7 +16,7 @@ pub mod vision;
 pub type Result<T> = std::result::Result<T, String>;
 
 const DEFAULT_READ_CAP: u64 = 4 * 1024 * 1024;
-const MAX_LAB_FILE_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_LAB_FILE_BYTES: u64 = 512 * 1024 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase", tag = "kind")]
@@ -49,6 +49,10 @@ pub enum LabAction {
 pub struct LabReport {
     pub lines: Vec<String>,
     pub tables: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub columns: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rows: Vec<Vec<String>>,
     pub more: bool,
     pub has_sheet: bool,
     pub sheet_width: Option<u32>,
@@ -62,6 +66,8 @@ impl LabReport {
         Self {
             lines,
             tables: Vec::new(),
+            columns: Vec::new(),
+            rows: Vec::new(),
             more: false,
             has_sheet: false,
             sheet_width: None,
@@ -77,6 +83,8 @@ impl LabReport {
         Self {
             lines,
             tables: Vec::new(),
+            columns: Vec::new(),
+            rows: Vec::new(),
             more: false,
             has_sheet: true,
             sheet_width: Some(width),
@@ -106,7 +114,7 @@ pub fn list_readers() -> Vec<LabReaderInfo> {
 pub fn read_media(core: &NativeCore, cap: u64, file: &FileRecord) -> Result<(Vec<u8>, String)> {
     let size = file.size.unwrap_or_default();
     if size == 0 || size > MAX_LAB_FILE_BYTES || cap == 0 {
-        return Err("Requires a known, nonzero file size up to 128 MiB".into());
+        return Err("Requires a known, nonzero file size up to 512 MiB".into());
     }
     let mut data = Vec::with_capacity(size as usize);
     let mut mime = String::new();
@@ -254,8 +262,10 @@ fn sqlite(
             name.replace('"', "\"\"")
         ))?;
         let n = stmt.column_count();
+        let col_names: Vec<String> = stmt.column_names().into_iter().map(str::to_owned).collect();
         report.tables.clear();
-        report.lines = vec![stmt.column_names().collect::<Vec<_>>().join(" | ")];
+        report.columns = col_names.clone();
+        report.lines = vec![col_names.join(" | ")];
         let mut rows = stmt.query([i64::try_from(offset)?])?;
         while let Some(row) = rows.next()? {
             if report.lines.len() > 50 {
@@ -263,20 +273,38 @@ fn sqlite(
                 break;
             }
             let mut cells = vec![];
+            let mut raw_cells = vec![];
             for i in 0..n {
-                cells.push(match row.get_ref(i)? {
-                    ValueRef::Null => "NULL".into(),
-                    ValueRef::Integer(v) => v.to_string(),
-                    ValueRef::Real(v) => v.to_string(),
-                    ValueRef::Blob(v) => format!("[{} bytes]", v.len()),
-                    ValueRef::Text(v) => format!(
-                        "{:?}{}",
-                        String::from_utf8_lossy(&v[..v.len().min(256)]),
-                        if v.len() > 256 { "…" } else { "" }
-                    ),
-                });
+                match row.get_ref(i)? {
+                    ValueRef::Null => {
+                        cells.push("NULL".into());
+                        raw_cells.push("NULL".into());
+                    }
+                    ValueRef::Integer(v) => {
+                        let s = v.to_string();
+                        cells.push(s.clone());
+                        raw_cells.push(s);
+                    }
+                    ValueRef::Real(v) => {
+                        let s = v.to_string();
+                        cells.push(s.clone());
+                        raw_cells.push(s);
+                    }
+                    ValueRef::Blob(v) => {
+                        let s = format!("[{} bytes]", v.len());
+                        cells.push(s.clone());
+                        raw_cells.push(s);
+                    }
+                    ValueRef::Text(v) => {
+                        let text = String::from_utf8_lossy(&v[..v.len().min(256)]);
+                        let suffix = if v.len() > 256 { "..." } else { "" };
+                        cells.push(format!("{:?}{}", text, if v.len() > 256 { "…" } else { "" }));
+                        raw_cells.push(format!("{text}{suffix}"));
+                    }
+                }
             }
             report.lines.push(cells.join(" | "));
+            report.rows.push(raw_cells);
         }
     }
     Ok(report)

@@ -1122,7 +1122,7 @@ fn copy_file(from: &Path, to: &Path, limit: u64, cancelled: &AtomicBool) -> Resu
         .create_new(true)
         .open(to)
         .map_err(|_| Failure::ExportFailed)?;
-    let mut buf = [0u8; 128 * 1024];
+    let mut buf = vec![0u8; 128 * 1024];
     let mut count = 0u64;
     loop {
         check_cancelled(cancelled)?;
@@ -1399,7 +1399,7 @@ fn export(
         file.seek(SeekFrom::Start(0))
             .map_err(|_| Failure::ExportFailed)?;
         let mut hasher = Sha256::new();
-        let mut buf = [0u8; 128 * 1024];
+        let mut buf = vec![0u8; 128 * 1024];
         let mut total = 0u64;
         loop {
             check_cancelled(cancelled)?;

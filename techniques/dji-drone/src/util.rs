@@ -55,7 +55,7 @@ pub fn read_bounded(
     let file = File::open(&input.staged_path)?;
     let mut reader: Take<File> = file.take(limit.saturating_add(1));
     let mut bytes = Vec::with_capacity(capacity);
-    let mut chunk = [0_u8; 1024 * 1024];
+    let mut chunk = vec![0_u8; 1024 * 1024];
     loop {
         check_cancel(cancelled)?;
         let count = reader.read(&mut chunk)?;

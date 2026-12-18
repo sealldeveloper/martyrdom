@@ -14,15 +14,19 @@ fn invoke(lines: &[Value]) -> Vec<Value> {
 }
 
 #[test]
-fn start_requires_ephemeral_unlock_and_never_echoes_it() {
+fn start_accepts_empty_config_rejects_invalid_and_never_echoes_secret() {
     let frames = invoke(&[
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"ps-test","config":{"dpapiPrekeyHex":"invalid-secret-sentinel"}}),
         json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"ps-test","config":{}}),
         json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"ps-test","config":{"dpapiPassword":"synthetic-secret-for-test"}}),
         json!({"type":"finish"}),
     ]);
     assert_eq!(frames[0]["code"], "INVALID_CONFIG");
     assert_eq!(frames[1]["type"], "ready");
-    assert!(!serde_json::to_string(&frames).unwrap().contains("synthetic-secret-for-test"));
+    assert_eq!(frames[2]["type"], "ready");
+    let encoded = serde_json::to_string(&frames).unwrap();
+    assert!(!encoded.contains("invalid-secret-sentinel"));
+    assert!(!encoded.contains("synthetic-secret-for-test"));
 }
 
 #[test]

@@ -466,7 +466,7 @@ fn copy_regular(
         .write(true)
         .create_new(true)
         .open(target)?;
-    let mut buffer = [0u8; 1024 * 1024];
+    let mut buffer = vec![0u8; 1024 * 1024];
     loop {
         check_cancelled(cancelled)?;
         let n = src.read(&mut buffer)?;

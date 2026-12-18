@@ -26,7 +26,7 @@ use zeroize::Zeroizing;
 pub const PLUGIN_ID: &str = "org.martyrdom.windows.credential-recovery";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_CREDENTIAL_BYTES: u64 = (i64::MAX - 1) as u64;
-pub const MAX_MASTERKEY_BYTES: u64 = 1024 * 1024;
+pub const MAX_MASTERKEY_BYTES: u64 = (i64::MAX - 1) as u64;
 
 #[derive(Clone, Deserialize)]
 pub struct InputMessage {
@@ -133,14 +133,6 @@ impl RecoveryConfig {
             decode_fixed::<20>(object.get("dpapiSystemMachineKeyHex"))?.map(Zeroizing::new);
         let system_user =
             decode_fixed::<20>(object.get("dpapiSystemUserKeyHex"))?.map(Zeroizing::new);
-        if password.is_none()
-            && nt_hash.is_none()
-            && prekey.is_none()
-            && system_machine.is_none()
-            && system_user.is_none()
-        {
-            return Err(PluginError::InvalidConfig);
-        }
         let max_input_bytes =
             object
                 .get("maxInputBytes")
@@ -888,7 +880,8 @@ mod tests {
     use super::*;
     #[test]
     fn config_is_strict_and_non_reflective() {
-        assert!(RecoveryConfig::from_json(&json!({})).is_err());
+        assert!(RecoveryConfig::from_json(&json!({})).is_ok());
+        assert!(RecoveryConfig::from_json(&json!({"unknownKey":"x"})).is_err());
         let error = RecoveryConfig::from_json(&json!({"dpapiPrekeyHex":"sentinel"}))
             .err()
             .unwrap();

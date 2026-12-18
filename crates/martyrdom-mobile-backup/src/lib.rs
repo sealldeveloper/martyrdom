@@ -428,7 +428,7 @@ fn copy_plain_payload<R: Read, W: Write>(
     sink: &mut PlainSink<W>,
     cancelled: &AtomicBool,
 ) -> Result<(), BackupError> {
-    let mut buffer = [0_u8; 128 * 1024];
+    let mut buffer = vec![0_u8; 128 * 1024];
     loop {
         check_cancelled(cancelled)?;
         let count = input.read(&mut buffer)?;

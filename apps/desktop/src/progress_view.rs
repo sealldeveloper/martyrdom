@@ -217,10 +217,62 @@ fn job_priority(j: &JobRecord) -> u8 {
 fn child_priority(j: &JobRecord) -> u8 {
     match j.status.as_str() {
         "running" => 0,
-        "failed" => 1,
-        "queued" => 2,
-        _ => 3,
+        "queued" => 1,
+        "failed" => 2,
+        "complete" => 3,
+        _ => 4,
     }
+}
+
+fn skipped_group_label(jobs: &[JobRecord], indices: &[usize]) -> String {
+    let total = indices.len();
+    let cancelled = indices
+        .iter()
+        .filter(|&&idx| jobs[idx].status == "cancelled")
+        .count();
+    if cancelled == 0 {
+        format!("Skipped ({total})")
+    } else if cancelled == total {
+        format!("Cancelled ({total})")
+    } else {
+        format!("Skipped ({total}, {cancelled} cancelled)")
+    }
+}
+
+fn format_elapsed_seconds(total_secs: u64) -> String {
+    let hours = total_secs / 3600;
+    let minutes = (total_secs % 3600) / 60;
+    let seconds = total_secs % 60;
+    if hours > 0 {
+        format!("{hours}h {minutes:02}m {seconds:02}s")
+    } else if minutes > 0 {
+        format!("{minutes}m {seconds:02}s")
+    } else {
+        format!("{seconds}s")
+    }
+}
+
+fn job_elapsed_seconds(job: &JobRecord, now_utc: chrono::DateTime<chrono::Utc>) -> Option<u64> {
+    let start_str = job
+        .started_at
+        .as_deref()
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&job.created_at);
+    let start = chrono::DateTime::parse_from_rfc3339(start_str)
+        .ok()?
+        .with_timezone(&chrono::Utc);
+    let end = if matches!(job.status.as_str(), "running" | "queued") {
+        now_utc
+    } else {
+        job.completed_at
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
+            .map(|dt| dt.with_timezone(&chrono::Utc))
+            .unwrap_or(now_utc)
+    };
+    let delta = end.signed_duration_since(start).num_seconds();
+    Some(delta.max(0) as u64)
 }
 
 fn build_dock_cache(
@@ -594,6 +646,28 @@ impl ProgressView {
                     if active > 1 {
                         ui.small(format!("{active} active"));
                     }
+                    let now_utc = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now());
+                    if let Some(secs) = job_elapsed_seconds(current, now_utc) {
+                        let elapsed = format_elapsed_seconds(secs);
+                        let is_live = matches!(current.status.as_str(), "running" | "queued");
+                        if is_live {
+                            ui.ctx().request_repaint_after(Duration::from_secs(1));
+                        }
+                        let timer_text = if is_live {
+                            format!("Elapsed {elapsed}")
+                        } else {
+                            elapsed
+                        };
+                        ui.add(
+                            egui::Label::new(
+                                egui::RichText::new(timer_text)
+                                    .size(12.)
+                                    .color(super::theme::SECONDARY),
+                            )
+                            .truncate(),
+                        )
+                        .on_hover_text("Total elapsed time for this analysis run");
+                    }
                     if ui.available_width() > 570. {
                         let name = source_label(sources, &current.data_source_id);
                         ui.add_sized([190., 20.], egui::Label::new(single_line(name)).truncate())
@@ -801,6 +875,22 @@ impl ProgressView {
                                     }
                                     ui.label(text);
                                 }
+                                {
+                                    let now_utc = chrono::DateTime::<chrono::Utc>::from(
+                                        std::time::SystemTime::now(),
+                                    );
+                                    if let Some(secs) = job_elapsed_seconds(job, now_utc) {
+                                        let elapsed = format_elapsed_seconds(secs);
+                                        let is_live =
+                                            matches!(job.status.as_str(), "running" | "queued");
+                                        let label = if is_live {
+                                            format!("Elapsed {elapsed}")
+                                        } else {
+                                            format!("Duration {elapsed}")
+                                        };
+                                        ui.weak(label);
+                                    }
+                                }
                                 if analysis
                                     && matches!(job.status.as_str(), "queued" | "running")
                                     && ui
@@ -932,18 +1022,112 @@ impl ProgressView {
                                 }
                                 let children = &dock_cache.visible_children[p_pos];
                                 attempt(ui, parent, !children.is_empty());
-                                for (i, &c_idx) in children.iter().enumerate() {
-                                    let child = &jobs[c_idx];
-                                    let run = self.data.as_ref().and_then(|s| s.run_for(&child.id));
-                                    current_row_indexed(
+                                if !children.is_empty() {
+                                    let running: Vec<usize> = children
+                                        .iter()
+                                        .copied()
+                                        .filter(|&c_idx| jobs[c_idx].status == "running")
+                                        .collect();
+                                    let queued: Vec<usize> = children
+                                        .iter()
+                                        .copied()
+                                        .filter(|&c_idx| jobs[c_idx].status == "queued")
+                                        .collect();
+                                    let failed: Vec<usize> = children
+                                        .iter()
+                                        .copied()
+                                        .filter(|&c_idx| jobs[c_idx].status == "failed")
+                                        .collect();
+                                    let completed: Vec<usize> = children
+                                        .iter()
+                                        .copied()
+                                        .filter(|&c_idx| jobs[c_idx].status == "complete")
+                                        .collect();
+                                    let skipped: Vec<usize> = children
+                                        .iter()
+                                        .copied()
+                                        .filter(|&c_idx| {
+                                            !matches!(
+                                                jobs[c_idx].status.as_str(),
+                                                "running" | "queued" | "failed" | "complete"
+                                            )
+                                        })
+                                        .collect();
+                                    let has_active = !running.is_empty() || !queued.is_empty();
+                                    let render_group =
+                                        |ui: &mut egui::Ui,
+                                         key: &str,
+                                         title: String,
+                                         color: egui::Color32,
+                                         default_open: bool,
+                                         group: &[usize]| {
+                                            if group.is_empty() {
+                                                return;
+                                            }
+                                            egui::CollapsingHeader::new(
+                                                egui::RichText::new(title).strong().color(color),
+                                            )
+                                            .id_salt(("progress-group", &parent.id, key))
+                                            .default_open(default_open)
+                                            .show(ui, |ui| {
+                                                for (i, &c_idx) in group.iter().enumerate() {
+                                                    let child = &jobs[c_idx];
+                                                    let run = self
+                                                        .data
+                                                        .as_ref()
+                                                        .and_then(|s| s.run_for(&child.id));
+                                                    current_row_indexed(
+                                                        ui,
+                                                        child,
+                                                        run,
+                                                        techniques,
+                                                        sources,
+                                                        tech_map.as_ref(),
+                                                        src_map.as_ref(),
+                                                        i,
+                                                    );
+                                                }
+                                            });
+                                        };
+                                    render_group(
                                         ui,
-                                        child,
-                                        run,
-                                        techniques,
-                                        sources,
-                                        tech_map.as_ref(),
-                                        src_map.as_ref(),
-                                        i,
+                                        "running",
+                                        format!("Running ({})", running.len()),
+                                        super::theme::ACCENT,
+                                        true,
+                                        &running,
+                                    );
+                                    render_group(
+                                        ui,
+                                        "queued",
+                                        format!("Queued ({})", queued.len()),
+                                        super::theme::TEXT,
+                                        true,
+                                        &queued,
+                                    );
+                                    render_group(
+                                        ui,
+                                        "failed",
+                                        format!("Failed ({})", failed.len()),
+                                        ui.visuals().error_fg_color,
+                                        true,
+                                        &failed,
+                                    );
+                                    render_group(
+                                        ui,
+                                        "completed",
+                                        format!("Completed ({})", completed.len()),
+                                        egui::Color32::from_rgb(114, 189, 145),
+                                        !has_active,
+                                        &completed,
+                                    );
+                                    render_group(
+                                        ui,
+                                        "skipped",
+                                        skipped_group_label(jobs, &skipped),
+                                        super::theme::SECONDARY,
+                                        false,
+                                        &skipped,
                                     );
                                 }
                             }
@@ -1890,5 +2074,114 @@ mod tests {
             })
             .collect();
         assert!(labels.contains(&"Delete source"), "{labels:?}");
+    }
+
+    #[test]
+    fn details_groups_running_queued_failed_and_completed_sections() {
+        let source = DataSourceRecord {
+            id: "source".into(),
+            case_id: "case".into(),
+            name: "Laptop1Final.E01".into(),
+            path: String::new(),
+            canonical_path: String::new(),
+            kind: "disk-image".into(),
+            status: "ready".into(),
+            file_count: 100,
+            artifact_count: 0,
+            technique_ids: vec![],
+            error: None,
+            created_at: "time".into(),
+            updated_at: "time".into(),
+        };
+        let template = fixture().jobs.pop().unwrap();
+        let mut jobs = vec![JobRecord {
+            id: "root".into(),
+            parent_job_id: None,
+            technique_id: None,
+            status: "running".into(),
+            processed: 2,
+            total: Some(6),
+            error: None,
+            message: "Running 6 techniques".into(),
+            ..template.clone()
+        }];
+        for (id, status) in [
+            ("done_a", "complete"),
+            ("queue_a", "queued"),
+            ("run_a", "running"),
+            ("skip_a", "skipped"),
+            ("fail_a", "failed"),
+            ("queue_b", "queued"),
+        ] {
+            jobs.push(JobRecord {
+                id: id.into(),
+                technique_id: Some(id.into()),
+                parent_job_id: Some("root".into()),
+                status: status.into(),
+                error: (status == "failed").then(|| "boom".into()),
+                ..template.clone()
+            });
+        }
+        let ctx = egui::Context::default();
+        let mut view = ProgressView {
+            open: true,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let _ = view.dock(
+                ui,
+                "case",
+                None,
+                std::slice::from_ref(&source),
+                &[],
+                &jobs,
+                None,
+                true,
+                true,
+                false,
+            );
+        });
+        output.textures_delta.clear();
+        let labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect();
+        let pos = |needle: &str| {
+            labels
+                .iter()
+                .position(|&s| s == needle)
+                .unwrap_or_else(|| panic!("missing {needle} in {labels:?}"))
+        };
+        assert!(pos("Running (1)") < pos("Queued (2)"));
+        assert!(pos("Queued (2)") < pos("Failed (1)"));
+        assert!(pos("Failed (1)") < pos("Completed (1)"));
+        assert!(pos("Completed (1)") < pos("Skipped (1)"));
+        // Active run keeps Running, Queued, Failed visible and Completed/Skipped collapsed by default.
+        assert!(labels.contains(&"run_a"));
+        assert!(labels.contains(&"queue_a"));
+        assert!(labels.contains(&"queue_b"));
+        assert!(labels.contains(&"fail_a"));
+        assert!(!labels.contains(&"done_a"));
+        assert!(!labels.contains(&"skip_a"));
+
+        // Elapsed timer formatting checks.
+        assert_eq!(format_elapsed_seconds(45), "45s");
+        assert_eq!(format_elapsed_seconds(198), "3m 18s");
+        assert_eq!(format_elapsed_seconds(3852), "1h 04m 12s");
+        let mut timed = template.clone();
+        timed.status = "complete".into();
+        timed.started_at = Some("2026-12-19T08:00:00Z".into());
+        timed.completed_at = Some("2026-12-19T08:03:18Z".into());
+        let now = chrono::DateTime::parse_from_rfc3339("2026-12-19T08:10:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert_eq!(job_elapsed_seconds(&timed, now), Some(198));
+        timed.status = "running".into();
+        timed.completed_at = None;
+        assert_eq!(job_elapsed_seconds(&timed, now), Some(600));
     }
 }

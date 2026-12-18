@@ -2448,11 +2448,6 @@ impl TskImageContentReader {
         let (context, vault_parent) =
             load_windows_credential_dpapi_context(&catalog, &source.id, object_id)?;
         let primary = load_catalog_member(&catalog, &source.id, object_id)?;
-        if primary.size > 16 * 1024 * 1024 {
-            return Err(AppError::PayloadTooLarge(
-                "image Windows credential primary exceeds 16 MiB".into(),
-            ));
-        }
         let bytes = self.read_range(
             case_id,
             source,
@@ -4157,7 +4152,6 @@ fn load_windows_credential_dpapi_context(
     })?;
     let parent = normalized_catalog_parent(&raw_parent);
     let lower = parent.to_ascii_lowercase();
-    let (volume_root, user_name) = windows_user_context(&parent)?;
     let credentials = lower.ends_with("/appdata/local/microsoft/credentials/")
         || lower.ends_with("/appdata/roaming/microsoft/credentials/");
     let parts = parent.trim_matches('/').split('/').collect::<Vec<_>>();
@@ -4176,15 +4170,39 @@ fn load_windows_credential_dpapi_context(
             "image Windows credential primary is outside a supported Credentials or Vault directory".into(),
         ));
     }
+    let (masterkey_parent, system_context) = if let Ok((volume_root, user_name)) =
+        windows_user_context(&parent)
+    {
+        (
+            format!("{volume_root}Users/{user_name}/AppData/Roaming/Microsoft/Protect/"),
+            false,
+        )
+    } else if let Some(idx) = lower
+        .find("/windows/system32/config/systemprofile/")
+        .map(|index| index + 1)
+        .or_else(|| {
+            lower
+                .starts_with("windows/system32/config/systemprofile/")
+                .then_some(0)
+        })
+    {
+        let volume_root = &parent[..idx];
+        (
+            format!("{volume_root}Windows/System32/Microsoft/Protect/S-1-5-18/"),
+            true,
+        )
+    } else {
+        return Err(AppError::Conflict(
+            "image DPAPI input has no canonical Windows Users or SystemProfile context".into(),
+        ));
+    };
     Ok((
         PendingDpapiContext {
             companions: Vec::new(),
             context_path: parent.trim_matches('/').to_owned(),
             fs_object_id,
-            masterkey_parent: format!(
-                "{volume_root}Users/{user_name}/AppData/Roaming/Microsoft/Protect/"
-            ),
-            system_context: false,
+            masterkey_parent,
+            system_context,
         },
         vault.then_some(parent),
     ))
@@ -4255,11 +4273,6 @@ fn load_vault_record_companions(
                 "image Windows Vault has case-colliding GUID record names".into(),
             ));
         }
-        if size > 16 * 1024 * 1024 {
-            return Err(AppError::PayloadTooLarge(
-                "image Windows Vault record exceeds 16 MiB".into(),
-            ));
-        }
         selected.push(ImageCompanion {
             file_id: format!("{source_id}:tsk:{id}"),
             name: name.clone(),
@@ -4270,11 +4283,6 @@ fn load_vault_record_companions(
     if selected.is_empty() {
         return Err(AppError::Conflict(
             "image Windows Vault has no GUID-named .vcrd records".into(),
-        ));
-    }
-    if selected.len() > 1024 {
-        return Err(AppError::PayloadTooLarge(
-            "image Windows Vault has more than 1024 records".into(),
         ));
     }
     selected.sort_by(|left, right| {
@@ -5033,6 +5041,7 @@ fn complete_dpapi_context(
             .collect::<Vec<_>>();
         let valid = if context.system_context {
             components.is_empty()
+                || (components.len() == 1 && components[0].eq_ignore_ascii_case("User"))
         } else {
             components.len() == 1 && components[0].starts_with("S-")
         };
@@ -8141,9 +8150,29 @@ mod tests {
 
         let connection = Connection::open(&catalog).unwrap();
         insert_electron_file(&connection, 7, vault, &record.to_ascii_uppercase(), 200);
+        insert_electron_file(
+            &connection,
+            8,
+            "/Windows/System32/config/systemprofile/AppData/Local/Microsoft/Credentials/",
+            "SYSCRED",
+            100,
+        );
+        insert_electron_file(
+            &connection,
+            9,
+            "/Windows/System32/Microsoft/Protect/S-1-5-18/User/",
+            guid,
+            30,
+        );
         drop(connection);
         let error = load_vault_record_companions(&catalog, "source", 1, vault).unwrap_err();
         assert!(error.to_string().contains("case-colliding"), "{error}");
+        let (sys_pending, sys_vault) =
+            load_windows_credential_dpapi_context(&catalog, "source", 8).unwrap();
+        assert!(sys_vault.is_none());
+        let sys_group = complete_dpapi_context(&catalog, "source", sys_pending, guid).unwrap();
+        assert_eq!(sys_group.companions.len(), 1);
+        assert!(sys_group.companions[0].source_path.contains("S-1-5-18/User/"));
     }
 
     #[test]

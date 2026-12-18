@@ -374,6 +374,23 @@ fn invalid_config_is_not_reflected_and_manifest_is_bounded() {
     ]);
     assert_eq!(frames[0]["code"], "INVALID_CONFIG");
     assert!(!stdout.contains(sentinel));
+    let t = tempdir().unwrap();
+    let cred = t.path().join("credential");
+    let mk = t.path().join("masterkey");
+    fs::write(&cred, hex::decode(CRED_FILE_HEX).unwrap()).unwrap();
+    fs::write(&mk, masterkey()).unwrap();
+    let (no_secret, no_secret_stdout) = run(&[
+        json!({"type":"start","protocol":"martyrdom.plugin/v1","run_id":"r","config":{}}),
+        json!({"type":"input","input_id":"i","staged_path":cred,"companions":[mk],"metadata":{"source_path":"C:/Users/alice/AppData/Local/Microsoft/Credentials/0123456789ABCDEF","companion_source_paths":{"masterkey":format!("C:/Users/alice/AppData/Roaming/Microsoft/Protect/S-1-5-21-1/{GUID}")}}}),
+        json!({"type":"finish"}),
+    ]);
+    assert_eq!(no_secret[0]["type"], "ready");
+    assert!(
+        no_secret
+            .iter()
+            .any(|f| f["code"] == "DPAPI_LOCKED" && f["recoverable"] == true)
+    );
+    assert!(!no_secret_stdout.contains("S3cr3t-P@ssw0rd!"));
     let manifest: Value = serde_json::from_slice(
         &fs::read(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("technique.json")).unwrap(),
     )

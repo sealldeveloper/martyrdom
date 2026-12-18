@@ -479,7 +479,7 @@ fn copy_bounded(
     }
     let mut r = File::open(src)?;
     let mut w = File::create_new(dst)?;
-    let mut buf = [0; 1024 * 1024];
+    let mut buf = vec![0_u8; 1024 * 1024];
     let mut n = 0;
     loop {
         check_cancelled(cancelled)?;

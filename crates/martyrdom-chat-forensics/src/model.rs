@@ -14,10 +14,10 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const PROTOCOL: &str = "martyrdom.plugin/v1";
 /// Maximum path-backed SQLite input. Buffered JSON/CSV/log inputs retain the
 /// separate 32 MiB ceiling below.
-pub const MAX_INPUT: u64 = 8 * 1024 * 1024 * 1024;
-pub const MAX_BUFFERED_INPUT: u64 = 32 * 1024 * 1024;
-pub const MAX_OUTPUT: u64 = 128 * 1024 * 1024;
-pub const MAX_RECORDS: u64 = 100_000;
+pub const MAX_INPUT: u64 = (i64::MAX - 1) as u64;
+pub const MAX_BUFFERED_INPUT: u64 = (i64::MAX - 1) as u64;
+pub const MAX_OUTPUT: u64 = (i64::MAX - 1) as u64;
+pub const MAX_RECORDS: u64 = (i64::MAX - 1) as u64;
 pub const MAX_TEXT: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
