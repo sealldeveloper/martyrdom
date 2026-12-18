@@ -8,8 +8,8 @@ pub const PLUGIN_ID: &str = "org.martyrdom.linux.journal";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const JOURNALCTL: &str = "/usr/bin/journalctl";
 pub const HARD_MAX_INPUT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
-pub const HARD_MAX_RECORDS: u64 = 10_000_000;
-pub const HARD_MAX_ARTIFACTS: u64 = 10_000_000;
+pub const HARD_MAX_RECORDS: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_ARTIFACTS: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_RECORD_BYTES: usize = 4 * 1024 * 1024;
 pub const HARD_MAX_FIELD_BYTES: usize = 1024 * 1024;
 
@@ -72,8 +72,8 @@ impl Default for ParseConfig {
     fn default() -> Self {
         Self {
             max_input_bytes: 2 * 1024 * 1024 * 1024,
-            max_records: 250_000,
-            max_artifacts: 250_000,
+            max_records: (i64::MAX - 1) as u64,
+            max_artifacts: (i64::MAX - 1) as u64,
             max_record_bytes: 512 * 1024,
             max_field_bytes: 16 * 1024,
             progress_interval: 1000,

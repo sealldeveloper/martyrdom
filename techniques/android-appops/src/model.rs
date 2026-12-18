@@ -6,7 +6,7 @@ use thiserror::Error;
 
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const HARD_MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
-pub const HARD_MAX_ARTIFACTS: u64 = 1_000_000;
+pub const HARD_MAX_ARTIFACTS: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_NODES: usize = 1_000_000;
 pub const HARD_MAX_DEPTH: usize = 128;
 pub const HARD_MAX_STRING_BYTES: usize = 1024 * 1024;
@@ -63,7 +63,7 @@ pub struct ParseConfig {
 impl Default for ParseConfig {
     fn default() -> Self {
         Self {
-            max_artifacts: 250_000,
+            max_artifacts: (i64::MAX - 1) as u64,
             max_input_bytes: HARD_MAX_INPUT_BYTES,
             max_nodes: 250_000,
             max_depth: 64,

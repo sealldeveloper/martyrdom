@@ -14,7 +14,7 @@ use zeroize::{Zeroize, Zeroizing};
 type HmacSha256 = Hmac<Sha256>;
 
 /// Maximum number of vault entries permitted in a single file.
-pub const MAX_ENTRIES: usize = 100_000;
+pub const MAX_ENTRIES: usize = (isize::MAX - 1) as usize;
 /// Maximum byte length of a single decoded field value.
 pub const MAX_FIELD_BYTES: usize = 1024 * 1024;
 /// Maximum cumulative byte length of extracted string fields across all entries.

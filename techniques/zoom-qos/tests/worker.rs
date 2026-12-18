@@ -90,7 +90,9 @@ fn rejects_whole_file_on_invalid_second_line_duplicate_keys_and_truncation() {
     let mut invalid = SAMPLE.as_bytes().to_vec(); invalid.extend(b"\xff\n"); reject(&invalid, "MALFORMED_ZOOM_QOS");
     let mut nul = SAMPLE.as_bytes().to_vec(); nul.extend(b"\0\n"); reject(&nul, "MALFORMED_ZOOM_QOS");
     reject(format!("{SAMPLE}{}\n", "x".repeat(16 * 1024)).as_bytes(), "INPUT_LIMIT");
-    reject(SAMPLE.repeat(8001).as_bytes(), "RECORD_LIMIT");
+    let (status, frames) = inspect(SAMPLE.repeat(8001).as_bytes());
+    status.unwrap();
+    assert_eq!(frames.last().unwrap()["stats"]["artifacts"], 8001);
 }
 #[test]
 fn rejects_unsafe_sources_staging_prefix_and_protocol_keys() {

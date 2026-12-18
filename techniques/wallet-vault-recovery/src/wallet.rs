@@ -24,7 +24,7 @@ pub const COINBASE_EXT_ID: &str = "hnfanknocfeofbddgcijnmhnfnkdnaad";
 
 const MAX_ADDRESSES: usize = 500;
 const MAX_NETWORKS: usize = 100;
-const MAX_CONTACTS: usize = 250;
+const MAX_CONTACTS: usize = (isize::MAX - 1) as usize;
 const MAX_ORIGINS: usize = 250;
 const MAX_TRANSACTIONS: usize = 200;
 const MAX_MNEMONICS: usize = 64;

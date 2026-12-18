@@ -29,7 +29,7 @@ pub const PLUGIN_ID: &str = "org.martyrdom.windows.group-policy";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const HARD_MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
 pub const HARD_MAX_TEXT_CHARS: usize = 16 * 1024 * 1024;
-pub const HARD_MAX_RECORDS: u64 = 50_000;
+pub const HARD_MAX_RECORDS: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_STRING_CHARS: usize = 65_536;
 pub const HARD_MAX_XML_NODES: usize = 100_000;
 pub const HARD_MAX_XML_DEPTH: usize = 64;
@@ -100,7 +100,7 @@ impl Default for ParseConfig {
         Self {
             max_input_bytes: 8 * 1024 * 1024,
             max_text_chars: 8 * 1024 * 1024,
-            max_records: 10_000,
+            max_records: (i64::MAX - 1) as u64,
             max_string_chars: 16_384,
             max_xml_nodes: 50_000,
             max_xml_depth: 48,

@@ -14,7 +14,7 @@ fn main() -> Result {
             &input,
             ParseConfig {
                 max_collected_bytes: 32 << 20,
-                max_artifacts: 50000,
+                max_artifacts: (i64::MAX - 1) as u64,
                 ..Default::default()
             },
             &CANCEL,

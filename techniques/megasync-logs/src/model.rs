@@ -10,7 +10,7 @@ pub const MAX_PHYSICAL_BYTES: u64 = 4 * 1024 * 1024;
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 pub const MAX_OUTPUT_BYTES: u64 = 4 * 1024 * 1024;
 pub const MAX_LINE_BYTES: usize = 8 * 1024;
-pub const MAX_RECORDS: usize = 8_000;
+pub const MAX_RECORDS: usize = (isize::MAX - 1) as usize;
 pub const MAX_LINES: usize = 40_000;
 
 #[derive(Debug, Clone, Deserialize)]

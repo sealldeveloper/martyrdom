@@ -9,7 +9,7 @@ pub const HARD_MAX_INPUT_BYTES: u64 = 4 * 1024 * 1024 * 1024 * 1024;
 pub const HARD_MAX_INPUT_FILES: u64 = 5_000_000;
 pub const HARD_MAX_OUTPUT_BYTES: u64 = 512 * 1024 * 1024 * 1024;
 pub const HARD_MAX_OUTPUT_FILES: u64 = 2_000_000;
-pub const HARD_MAX_ARTIFACTS: u64 = 5_000_000;
+pub const HARD_MAX_ARTIFACTS: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_TSV_BYTES: u64 = 512 * 1024 * 1024;
 pub const HARD_MAX_TIMELINE_BYTES: u64 = 64 * 1024 * 1024 * 1024;
 pub const HARD_MAX_TIMEOUT_SECONDS: u64 = 24 * 60 * 60;
@@ -91,7 +91,7 @@ const fn default_max_output_files() -> u64 {
     500_000
 }
 const fn default_max_artifacts() -> u64 {
-    1_000_000
+    (i64::MAX - 1) as u64
 }
 const fn default_max_tsv_bytes() -> u64 {
     128 * 1024 * 1024

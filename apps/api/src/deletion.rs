@@ -218,10 +218,7 @@ impl DeletionService {
                 continue;
             }
             let original = PathBuf::from(original);
-            if !original.is_absolute()
-                || candidate.starts_with(&original)
-                || original.starts_with(&candidate)
-            {
+            if !original.is_absolute() || paths_overlap(&candidate, &original) {
                 return Err(AppError::Conflict(
                     "workspace overlaps registered evidence; deletion refused".into(),
                 ));
@@ -280,6 +277,24 @@ fn owned_relative(scope: &DeleteScope) -> PathBuf {
     }
     p
 }
+fn paths_overlap(candidate: &Path, original: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        let normalize = |path: &Path| -> PathBuf {
+            let text = path.to_string_lossy();
+            let stripped = text.strip_prefix(r"\\?\").unwrap_or(&text);
+            PathBuf::from(stripped.to_ascii_lowercase())
+        };
+        let a = normalize(candidate);
+        let b = normalize(original);
+        a.starts_with(&b) || b.starts_with(&a)
+    }
+    #[cfg(not(windows))]
+    {
+        candidate.starts_with(original) || original.starts_with(candidate)
+    }
+}
+
 fn canonical_base(base: &Path) -> AppResult<PathBuf> {
     // Config roots can be absolute or relative, but no component may be a
     // symlink. This is a local storage root, never an evidence locator.
@@ -292,13 +307,32 @@ fn canonical_base(base: &Path) -> AppResult<PathBuf> {
     for component in absolute.components() {
         use std::path::Component;
         match component {
+            #[cfg(windows)]
+            Component::Prefix(prefix) => {
+                use std::path::Prefix;
+                if !matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_)) {
+                    return Err(AppError::Conflict("unsafe application storage root".into()));
+                }
+                walked.push(prefix.as_os_str());
+            }
             Component::RootDir => walked.push(component.as_os_str()),
             Component::Normal(name) => {
                 walked.push(name);
-                if fs::symlink_metadata(&walked)?.file_type().is_symlink() {
+                let meta = fs::symlink_metadata(&walked)?;
+                if meta.file_type().is_symlink() {
                     return Err(AppError::Conflict(
                         "symlinked application storage refused".into(),
                     ));
+                }
+                #[cfg(windows)]
+                {
+                    use std::os::windows::fs::MetadataExt;
+                    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+                    if meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+                        return Err(AppError::Conflict(
+                            "reparse point in application storage refused".into(),
+                        ));
+                    }
                 }
             }
             Component::CurDir => {}
@@ -528,31 +562,395 @@ mod owned {
         Ok(())
     }
 }
-#[cfg(target_os = "linux")]
+#[cfg(windows)]
+mod owned {
+    use super::*;
+    use std::os::windows::fs::MetadataExt;
+
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x400;
+
+    fn is_reparse_or_symlink(meta: &fs::Metadata) -> bool {
+        meta.file_type().is_symlink() || (meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT) != 0
+    }
+
+    fn clear_readonly(path: &Path, meta: &fs::Metadata) {
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            perms.set_readonly(false);
+            let _ = fs::set_permissions(path, perms);
+        }
+    }
+
+    pub fn available(base: &Path) -> bool {
+        fs::symlink_metadata(base)
+            .map(|meta| meta.is_dir() && !is_reparse_or_symlink(&meta))
+            .unwrap_or(false)
+    }
+
+    fn walk(dir: &Path, remove: bool, depth: usize, budget: &mut usize) -> AppResult<()> {
+        if depth > 128 {
+            return Err(AppError::Conflict(
+                "owned workspace nesting exceeds cleanup limit".into(),
+            ));
+        }
+        let entries = match fs::read_dir(dir) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(error.into()),
+        };
+        for entry in entries {
+            let entry = entry?;
+            if *budget == 0 {
+                return Err(AppError::Conflict(
+                    "owned tree exceeds cleanup entry limit".into(),
+                ));
+            }
+            *budget -= 1;
+            let child = entry.path();
+            let meta = match fs::symlink_metadata(&child) {
+                Ok(meta) => meta,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+                Err(error) => return Err(error.into()),
+            };
+            if is_reparse_or_symlink(&meta) {
+                if meta.is_dir() {
+                    return Err(AppError::Conflict(
+                        "owned workspace is unsafe, mounted, or cannot be opened without following links"
+                            .into(),
+                    ));
+                }
+                if remove {
+                    clear_readonly(&child, &meta);
+                    match fs::remove_file(&child) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+                continue;
+            }
+            if meta.is_dir() {
+                walk(&child, remove, depth + 1, budget)?;
+                if remove {
+                    clear_readonly(&child, &meta);
+                    match fs::remove_dir(&child) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+            } else if meta.is_file() {
+                if remove {
+                    clear_readonly(&child, &meta);
+                    match fs::remove_file(&child) {
+                        Ok(()) => {}
+                        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                        Err(error) => return Err(error.into()),
+                    }
+                }
+            } else {
+                return Err(AppError::Conflict(
+                    "nonregular owned workspace entry refused".into(),
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn tree(base: &Path, relative: &Path, remove: bool) -> AppResult<()> {
+        let mut current = base.to_path_buf();
+        let base_meta = fs::symlink_metadata(&current)?;
+        if !base_meta.is_dir() || is_reparse_or_symlink(&base_meta) {
+            return Err(AppError::Conflict(
+                "storage root cannot be opened without symlinks".into(),
+            ));
+        }
+        for part in relative.components() {
+            let std::path::Component::Normal(name) = part else {
+                return Err(AppError::Conflict("unsafe owned scope".into()));
+            };
+            current.push(name);
+            let meta = match fs::symlink_metadata(&current) {
+                Ok(meta) => meta,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+                Err(error) => return Err(error.into()),
+            };
+            if !meta.is_dir() || is_reparse_or_symlink(&meta) {
+                return Err(AppError::Conflict(
+                    "owned workspace is unsafe, mounted, or cannot be opened without following links"
+                        .into(),
+                ));
+            }
+        }
+        walk(&current, remove, 0, &mut 100_000)?;
+        if remove {
+            if let Ok(meta) = fs::symlink_metadata(&current) {
+                clear_readonly(&current, &meta);
+            }
+            match fs::remove_dir(&current) {
+                Ok(()) => {}
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+                Err(error) => return Err(error.into()),
+            }
+        }
+        Ok(())
+    }
+}
+
+#[cfg(all(unix, not(target_os = "linux")))]
+mod owned {
+    use super::*;
+    use std::{
+        ffi::{CStr, CString},
+        os::{
+            fd::{AsRawFd, FromRawFd, OwnedFd},
+            unix::ffi::OsStrExt,
+        },
+    };
+
+    fn fstat_dev(fd: i32) -> AppResult<u64> {
+        let mut st = std::mem::MaybeUninit::uninit();
+        if unsafe { libc::fstat(fd, st.as_mut_ptr()) } < 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        Ok(unsafe { st.assume_init() }.st_dev as u64)
+    }
+
+    fn open_beneath(dir: i32, name: &std::ffi::OsStr, expected_dev: u64) -> AppResult<Option<OwnedFd>> {
+        let name = CString::new(name.as_bytes())
+            .map_err(|_| AppError::Conflict("invalid owned path".into()))?;
+        let fd = unsafe {
+            libc::openat(
+                dir,
+                name.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            )
+        };
+        if fd >= 0 {
+            let owned = unsafe { OwnedFd::from_raw_fd(fd) };
+            if fstat_dev(owned.as_raw_fd())? != expected_dev {
+                return Err(AppError::Conflict(
+                    "owned workspace is unsafe, mounted, or cannot be opened without following links"
+                        .into(),
+                ));
+            }
+            return Ok(Some(owned));
+        }
+        let error = std::io::Error::last_os_error();
+        if error.raw_os_error() == Some(libc::ENOENT) {
+            return Ok(None);
+        }
+        Err(AppError::Conflict(
+            "owned workspace is unsafe, mounted, or cannot be opened without following links"
+                .into(),
+        ))
+    }
+
+    fn root(base: &Path) -> AppResult<OwnedFd> {
+        let start = CString::new("/").unwrap();
+        let fd = unsafe {
+            libc::open(
+                start.as_ptr(),
+                libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+            )
+        };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        let mut root = unsafe { OwnedFd::from_raw_fd(fd) };
+        for part in base.components() {
+            match part {
+                std::path::Component::RootDir | std::path::Component::CurDir => continue,
+                std::path::Component::Normal(name) => {
+                    let name = CString::new(name.as_bytes())
+                        .map_err(|_| AppError::Conflict("unsafe storage root".into()))?;
+                    let fd = unsafe {
+                        libc::openat(
+                            root.as_raw_fd(),
+                            name.as_ptr(),
+                            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_CLOEXEC | libc::O_NOFOLLOW,
+                        )
+                    };
+                    if fd < 0 {
+                        return Err(AppError::Conflict(
+                            "storage root cannot be opened without symlinks".into(),
+                        ));
+                    }
+                    root = unsafe { OwnedFd::from_raw_fd(fd) };
+                }
+                _ => return Err(AppError::Conflict("unsafe storage root".into())),
+            }
+        }
+        Ok(root)
+    }
+
+    pub fn available(base: &Path) -> bool {
+        root(base).is_ok()
+    }
+
+    fn entries(dir: &OwnedFd, budget: &mut usize) -> AppResult<Vec<std::ffi::OsString>> {
+        let fd = unsafe { libc::fcntl(dir.as_raw_fd(), libc::F_DUPFD_CLOEXEC, 0) };
+        if fd < 0 {
+            return Err(std::io::Error::last_os_error().into());
+        }
+        let stream = unsafe { libc::fdopendir(fd) };
+        if stream.is_null() {
+            unsafe { libc::close(fd) };
+            return Err(std::io::Error::last_os_error().into());
+        }
+        struct Stream(*mut libc::DIR);
+        impl Drop for Stream {
+            fn drop(&mut self) {
+                unsafe { libc::closedir(self.0) };
+            }
+        }
+        let stream = Stream(stream);
+        let mut names = Vec::new();
+        loop {
+            let entry = unsafe { libc::readdir(stream.0) };
+            if entry.is_null() {
+                break;
+            }
+            let name = unsafe { CStr::from_ptr((*entry).d_name.as_ptr()) };
+            if name.to_bytes() != b"." && name.to_bytes() != b".." {
+                if *budget == 0 {
+                    return Err(AppError::Conflict(
+                        "owned tree exceeds cleanup entry limit".into(),
+                    ));
+                }
+                *budget -= 1;
+                names.push(std::ffi::OsStr::from_bytes(name.to_bytes()).to_owned());
+            }
+        }
+        Ok(names)
+    }
+
+    fn stat(dir: i32, name: &std::ffi::OsStr) -> AppResult<Option<libc::stat>> {
+        let name = CString::new(name.as_bytes())
+            .map_err(|_| AppError::Conflict("invalid owned name".into()))?;
+        let mut st = std::mem::MaybeUninit::uninit();
+        if unsafe {
+            libc::fstatat(
+                dir,
+                name.as_ptr(),
+                st.as_mut_ptr(),
+                libc::AT_SYMLINK_NOFOLLOW,
+            )
+        } == 0
+        {
+            return Ok(Some(unsafe { st.assume_init() }));
+        }
+        if std::io::Error::last_os_error().raw_os_error() == Some(libc::ENOENT) {
+            return Ok(None);
+        }
+        Err(std::io::Error::last_os_error().into())
+    }
+
+    fn walk(
+        dir: &OwnedFd,
+        expected_dev: u64,
+        remove: bool,
+        depth: usize,
+        budget: &mut usize,
+    ) -> AppResult<()> {
+        if depth > 128 {
+            return Err(AppError::Conflict(
+                "owned workspace nesting exceeds cleanup limit".into(),
+            ));
+        }
+        for name in entries(dir, budget)? {
+            let Some(st) = stat(dir.as_raw_fd(), &name)? else {
+                continue;
+            };
+            let directory = st.st_mode & libc::S_IFMT == libc::S_IFDIR;
+            if directory {
+                if let Some(child) = open_beneath(dir.as_raw_fd(), &name, expected_dev)? {
+                    walk(&child, expected_dev, remove, depth + 1, budget)?;
+                }
+            } else if st.st_mode & libc::S_IFMT != libc::S_IFREG
+                && st.st_mode & libc::S_IFMT != libc::S_IFLNK
+            {
+                return Err(AppError::Conflict(
+                    "nonregular owned workspace entry refused".into(),
+                ));
+            }
+            if remove {
+                let name = CString::new(name.as_bytes()).unwrap();
+                if unsafe {
+                    libc::unlinkat(
+                        dir.as_raw_fd(),
+                        name.as_ptr(),
+                        if directory { libc::AT_REMOVEDIR } else { 0 },
+                    )
+                } < 0
+                    && std::io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT)
+                {
+                    return Err(std::io::Error::last_os_error().into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    pub fn tree(base: &Path, relative: &Path, remove: bool) -> AppResult<()> {
+        let root = root(base)?;
+        let expected_dev = fstat_dev(root.as_raw_fd())?;
+        let parts: Vec<_> = relative.components().collect();
+        let mut parent: Option<OwnedFd> = None;
+        for (i, part) in parts.iter().enumerate() {
+            let std::path::Component::Normal(name) = part else {
+                return Err(AppError::Conflict("unsafe owned scope".into()));
+            };
+            let fd = parent
+                .as_ref()
+                .map(AsRawFd::as_raw_fd)
+                .unwrap_or(root.as_raw_fd());
+            let Some(child) = open_beneath(fd, name, expected_dev)? else {
+                return Ok(());
+            };
+            if i + 1 == parts.len() {
+                walk(&child, expected_dev, remove, 0, &mut 100_000)?;
+                if remove {
+                    let name = CString::new(name.as_bytes()).unwrap();
+                    if unsafe { libc::unlinkat(fd, name.as_ptr(), libc::AT_REMOVEDIR) } < 0
+                        && std::io::Error::last_os_error().raw_os_error() != Some(libc::ENOENT)
+                    {
+                        return Err(std::io::Error::last_os_error().into());
+                    }
+                }
+                return Ok(());
+            }
+            parent = Some(child);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(any(target_os = "linux", windows, unix))]
 fn filesystem_available(base: &Path) -> bool {
     canonical_base(base).is_ok_and(|p| owned::available(&p))
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows, unix)))]
 fn filesystem_available(_: &Path) -> bool {
     false
 }
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows, unix))]
 fn inspect_owned(base: &Path, path: &Path) -> AppResult<()> {
     owned::tree(base, path, false)
 }
-#[cfg(target_os = "linux")]
+#[cfg(any(target_os = "linux", windows, unix))]
 fn remove_owned(base: &Path, path: &Path) -> AppResult<()> {
     owned::tree(base, path, true)
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows, unix)))]
 fn inspect_owned(_: &Path, _: &Path) -> AppResult<()> {
     Err(AppError::Conflict(
-        "safe owned cleanup requires Linux openat2 support".into(),
+        "safe owned cleanup is unsupported on this platform".into(),
     ))
 }
-#[cfg(not(target_os = "linux"))]
+#[cfg(not(any(target_os = "linux", windows, unix)))]
 fn remove_owned(_: &Path, _: &Path) -> AppResult<()> {
     Err(AppError::Conflict(
-        "safe owned cleanup requires Linux openat2 support".into(),
+        "safe owned cleanup is unsupported on this platform".into(),
     ))
 }

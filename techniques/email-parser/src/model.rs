@@ -8,13 +8,13 @@ pub const PLUGIN_ID: &str = "org.martyrdom.email.parser";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const HARD_MAX_INPUT_BYTES: u64 = 128 * 1024 * 1024;
 pub const HARD_MAX_MESSAGE_BYTES: u64 = 64 * 1024 * 1024;
-pub const HARD_MAX_MESSAGES: u64 = 100_000;
+pub const HARD_MAX_MESSAGES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_MIME_PARTS: usize = 5_000;
 pub const HARD_MAX_DECODED_BYTES_PER_MESSAGE: u64 = 128 * 1024 * 1024;
 pub const HARD_MAX_DECODED_BYTES_TOTAL: u64 = 512 * 1024 * 1024;
 pub const HARD_MAX_BODY_CHARS: usize = 1024 * 1024;
 pub const HARD_MAX_NESTED_DEPTH: usize = 16;
-pub const HARD_MAX_ARTIFACTS: u64 = 500_000;
+pub const HARD_MAX_ARTIFACTS: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_HEADER_VALUE_CHARS: usize = 16 * 1024;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -83,13 +83,13 @@ impl Default for ParseConfig {
         Self {
             max_input_bytes: HARD_MAX_INPUT_BYTES,
             max_message_bytes: 32 * 1024 * 1024,
-            max_messages: 10_000,
+            max_messages: (i64::MAX - 1) as u64,
             max_mime_parts: 1_000,
             max_decoded_bytes_per_message: 64 * 1024 * 1024,
             max_decoded_bytes_total: 256 * 1024 * 1024,
             max_body_chars: 128 * 1024,
             max_nested_depth: 4,
-            max_artifacts: 100_000,
+            max_artifacts: (i64::MAX - 1) as u64,
             progress_interval: 100,
             include_bodies: true,
         }

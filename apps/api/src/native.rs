@@ -2994,4 +2994,77 @@ mod tests {
         std::thread::sleep(Duration::from_millis(50));
         assert_eq!(self_calls.load(Ordering::SeqCst), 1);
     }
+
+    #[test]
+    fn failed_multipart_source_can_be_deleted_even_without_workspace_or_with_stale_jobs() {
+        let temp = tempfile::tempdir().unwrap();
+        let evidence_dir = temp.path().join("evidence");
+        std::fs::create_dir_all(&evidence_dir).unwrap();
+        let seg1 = evidence_dir.join("broken.E01");
+        let seg2 = evidence_dir.join("broken.E02");
+        std::fs::write(&seg1, b"not-a-valid-ewf-segment-1").unwrap();
+        std::fs::write(&seg2, b"not-a-valid-ewf-segment-2").unwrap();
+
+        let core = NativeCore::bootstrap(Config::for_data_dir(temp.path().join("data"))).unwrap();
+        assert!(core.deletion_capabilities().delete_data_sources);
+        let case = core
+            .create_case(CreateCase {
+                name: "Failed Multipart Case".into(),
+                number: "CASE-FAIL-1".into(),
+                examiner: "tester".into(),
+                description: String::new(),
+            })
+            .unwrap();
+        let source = core
+            .create_source(
+                &case.id,
+                CreateDataSource {
+                    name: Some("broken.E01".into()),
+                    path: seg1.display().to_string(),
+                    kind: "disk-image".into(),
+                    technique_ids: Some(Vec::new()),
+                    bitlocker_unlock: None,
+                },
+            )
+            .unwrap();
+
+        let deadline = Instant::now() + Duration::from_secs(15);
+        let mut status = source.status.clone();
+        while status != "failed" && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(50));
+            status = core
+                .list_sources(&case.id)
+                .unwrap()
+                .into_iter()
+                .find(|s| s.id == source.id)
+                .unwrap()
+                .status;
+        }
+        assert_eq!(status, "failed", "invalid multipart E01 should fail ingest");
+
+        let stale_job = JobRecord {
+            id: ulid::Ulid::new().to_string(),
+            case_id: case.id.clone(),
+            data_source_id: source.id.clone(),
+            technique_id: Some("org.martyrdom.test.stale".into()),
+            technique_version: Some("1.0.0".into()),
+            parent_job_id: None,
+            status: "queued".into(),
+            phase: "queued".into(),
+            processed: 0,
+            total: None,
+            warning_count: 0,
+            message: "stale".into(),
+            error: None,
+            created_at: crate::control::now(),
+            started_at: None,
+            completed_at: None,
+        };
+        core.state.control.create_job(&stale_job).unwrap();
+
+        core.delete_source(&case.id, &source.id).unwrap();
+        assert!(core.list_sources(&case.id).unwrap().is_empty());
+        assert!(seg1.is_file(), "original evidence segment 1 must remain intact");
+        assert!(seg2.is_file(), "original evidence segment 2 must remain intact");
+    }
 }

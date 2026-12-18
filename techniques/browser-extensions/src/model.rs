@@ -7,7 +7,7 @@ use thiserror::Error;
 pub const PLUGIN_ID: &str = "org.martyrdom.browser.extensions";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const HARD_MAX_INPUT_BYTES: u64 = 32 * 1024 * 1024;
-pub const HARD_MAX_ARTIFACTS: u64 = 10_000;
+pub const HARD_MAX_ARTIFACTS: u64 = (i64::MAX - 1) as u64;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct InputMessage {
@@ -61,7 +61,7 @@ pub struct ParseConfig {
 impl Default for ParseConfig {
     fn default() -> Self {
         Self {
-            max_artifacts: 1_000,
+            max_artifacts: (i64::MAX - 1) as u64,
             max_input_bytes: HARD_MAX_INPUT_BYTES,
             progress_interval: 1,
         }

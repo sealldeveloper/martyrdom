@@ -60,7 +60,7 @@ pub struct ParseLimits {
 impl Default for ParseLimits {
     fn default() -> Self {
         Self {
-            max_artifacts: 1_000_000,
+            max_artifacts: (isize::MAX - 1) as usize,
             max_input_bytes: 4 * 1024 * 1024 * 1024,
         }
     }

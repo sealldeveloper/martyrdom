@@ -618,19 +618,48 @@ pub(crate) fn stream_to_writer<W: Write>(
     Ok(written)
 }
 
+#[derive(Debug, Clone)]
+pub(crate) struct ZipExtractionProgress {
+    pub member_index: usize,
+    pub member_count: usize,
+    pub member_name: String,
+    pub extracted_bytes: u64,
+    pub total_bytes: u64,
+}
+
+#[allow(dead_code)]
 pub(crate) fn extract_wrapped_members(
     zip_path: &Path,
     members: &[WrappedMember],
     target_dir: &Path,
+) -> AppResult<Vec<(String, PathBuf, u64, String)>> {
+    extract_wrapped_members_with_progress(zip_path, members, target_dir, &mut |_| {})
+}
+
+pub(crate) fn extract_wrapped_members_with_progress(
+    zip_path: &Path,
+    members: &[WrappedMember],
+    target_dir: &Path,
+    on_progress: &mut dyn FnMut(ZipExtractionProgress),
 ) -> AppResult<Vec<(String, PathBuf, u64, String)>> {
     let file = open_readonly(zip_path).map_err(AppError::Conflict)?;
     let mut archive = ZipArchive::new(file)
         .map_err(|e| AppError::Conflict(format!("cannot open ZIP image: {e}")))?;
 
     let mut extracted = Vec::with_capacity(members.len());
-    let mut total_written = 0_u64;
-
+    let mut total_planned = 0_u64;
     for member in members {
+        total_planned = total_planned
+            .checked_add(member.size)
+            .filter(|&sum| sum <= MAX_WRAPPED_IMAGE_BYTES)
+            .ok_or_else(|| {
+                AppError::Conflict("wrapped ZIP disk image exceeds 128 GiB extraction limit".into())
+            })?;
+    }
+    let mut cumulative_written = 0_u64;
+    let member_count = members.len();
+
+    for (member_index, member) in members.iter().enumerate() {
         if member.filename.is_empty()
             || member.filename.contains(['/', '\\', '\0'])
             || matches!(member.filename.as_str(), "." | "..")
@@ -645,12 +674,15 @@ pub(crate) fn extract_wrapped_members(
                 "wrapped ZIP image member changed during extraction".into(),
             ));
         }
-        total_written = total_written
-            .checked_add(member.size)
-            .filter(|&sum| sum <= MAX_WRAPPED_IMAGE_BYTES)
-            .ok_or_else(|| {
-                AppError::Conflict("wrapped ZIP disk image exceeds 128 GiB extraction limit".into())
-            })?;
+
+        on_progress(ZipExtractionProgress {
+            member_index,
+            member_count,
+            member_name: member.filename.clone(),
+            extracted_bytes: cumulative_written,
+            total_bytes: total_planned,
+        });
+        let mut last_report = std::time::Instant::now();
 
         let dest = target_dir.join(&member.filename);
         let mut options = OpenOptions::new();
@@ -684,6 +716,17 @@ pub(crate) fn extract_wrapped_members(
             }
             hasher.update(&buf[..read]);
             output.write_all(&buf[..read])?;
+            cumulative_written = cumulative_written.saturating_add(read as u64);
+            if last_report.elapsed() >= std::time::Duration::from_millis(350) {
+                on_progress(ZipExtractionProgress {
+                    member_index,
+                    member_count,
+                    member_name: member.filename.clone(),
+                    extracted_bytes: cumulative_written,
+                    total_bytes: total_planned,
+                });
+                last_report = std::time::Instant::now();
+            }
         }
         if written != member.size {
             let _ = fs::remove_file(&dest);
@@ -695,6 +738,16 @@ pub(crate) fn extract_wrapped_members(
         output.sync_all()?;
         let digest = format!("{:x}", hasher.finalize());
         extracted.push((member.filename.clone(), dest, written, digest));
+    }
+
+    if let Some(last) = members.last() {
+        on_progress(ZipExtractionProgress {
+            member_index: member_count.saturating_sub(1),
+            member_count,
+            member_name: last.filename.clone(),
+            extracted_bytes: cumulative_written,
+            total_bytes: total_planned,
+        });
     }
 
     Ok(extracted)

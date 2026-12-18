@@ -8,7 +8,7 @@ pub const PLUGIN_ID: &str = "org.martyrdom.windows.defender";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const HARD_MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 pub const HARD_MAX_LINES: usize = 1_000_000;
-pub const HARD_MAX_RECORDS: usize = 100_000;
+pub const HARD_MAX_RECORDS: usize = (isize::MAX - 1) as usize;
 pub const HARD_MAX_LINE_BYTES: usize = 256 * 1024;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -69,7 +69,7 @@ impl Default for ParseConfig {
         Self {
             max_input_bytes: 16 * 1024 * 1024,
             max_lines: 100_000,
-            max_records: 10_000,
+            max_records: (isize::MAX - 1) as usize,
             max_line_bytes: 64 * 1024,
         }
     }

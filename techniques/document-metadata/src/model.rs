@@ -12,7 +12,7 @@ pub const HARD_MAX_METADATA_MEMBER_BYTES: u64 = 2 * 1024 * 1024;
 pub const HARD_MAX_PARSED_METADATA_BYTES: u64 = 16 * 1024 * 1024;
 pub const HARD_MAX_STRING_CHARS: usize = 16 * 1024;
 pub const HARD_MAX_EXTERNAL_REFERENCES: usize = 1_000;
-pub const HARD_MAX_ARTIFACTS: usize = 1_001;
+pub const HARD_MAX_ARTIFACTS: usize = (isize::MAX - 1) as usize;
 pub const HARD_MAX_ZIP_RATIO: u64 = 200;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -68,7 +68,7 @@ impl Default for ParseConfig {
             max_parsed_metadata_bytes: 8 * 1024 * 1024,
             max_string_chars: 8 * 1024,
             max_external_references: 500,
-            max_artifacts: 501,
+            max_artifacts: (isize::MAX - 1) as usize,
             max_zip_ratio: 100,
         }
     }

@@ -9,7 +9,7 @@ use std::{
 
 pub const ID: &str = "org.martyrdom.ntfs.resident-recovery";
 pub const MAX_INPUT: u64 = 4 * 1024 * 1024 * 1024;
-const MAX_RECORDS: u64 = 2_000_000;
+const MAX_RECORDS: u64 = (i64::MAX - 1) as u64;
 const MAX_FILES: usize = 256;
 const MAX_RECOVERED_BYTES: usize = 16 * 1024 * 1024;
 pub type Result<T> = std::result::Result<T, &'static str>;

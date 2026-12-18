@@ -115,10 +115,10 @@ fn bounded_rows_and_text() {
     }
     tx.commit().unwrap(); drop(db);
     let (stats,obs)=run(&input(&path)).unwrap();
-    assert_eq!(stats.records_seen,1001);
-    assert_eq!(stats.messages,1000);
+    assert_eq!(stats.records_seen,1002);
+    assert_eq!(stats.messages,1002);
     assert!(artifacts(&obs)[0]["attributes"].get("body").is_none());
-    assert!(obs.iter().any(|o|matches!(o,Observation::Warning("ROW_LIMIT",_))));
+    assert!(!obs.iter().any(|o|matches!(o,Observation::Warning("ROW_LIMIT",_))));
     drop(dir);
 }
 #[test]

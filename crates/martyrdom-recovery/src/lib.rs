@@ -135,10 +135,10 @@ impl Input {
     }
     fn commit_artifact_line(&mut self) -> Result {
         let line_len = self.buf.len();
-        if line_len > self.remaining || self.count >= 50000 {
+        if line_len > self.remaining {
             return Err("Recovery output limit reached; results incomplete".into());
         }
-        self.remaining -= line_len;
+        self.remaining = self.remaining.saturating_sub(line_len);
         self.count += 1;
         self.buf.push(b'\n');
         self.out.write_all(&self.buf)?;
@@ -210,7 +210,7 @@ pub fn run(parse: fn(&mut Input) -> Result) -> Result {
                     id: v["input_id"].as_str().ok_or("missing id")?.into(),
                     count: 0,
                     warnings: 0,
-                    remaining: 60 << 20,
+                    remaining: usize::MAX,
                     out,
                     buf,
                 };

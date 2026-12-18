@@ -11,7 +11,6 @@ use sha2::{Digest, Sha256};
 
 const ID: &str = "org.martyrdom.chat.skype-classic";
 const MAX_BYTES: u64 = 32 * 1024 * 1024;
-const MAX_ROWS: i64 = 1000;
 const MAX_BODY: usize = 2048;
 const MAX_ID: usize = 256;
 
@@ -166,16 +165,12 @@ pub fn parse(input: &Input, config: Config, cancelled: &AtomicBool) -> Result<(S
     let mut bad_time = false;
     let mut bad_id = false;
     let hash = format!("{:x}", Sha256::digest(&bytes));
-    let mut stmt = db.prepare("SELECT id, timestamp, author, chatname, body_xml FROM main.Messages ORDER BY id LIMIT ?1")
+    let mut stmt = db.prepare("SELECT id, timestamp, author, chatname, body_xml FROM main.Messages ORDER BY id")
         .map_err(|_| Error::Malformed)?;
-    let mut rows = stmt.query([MAX_ROWS + 1]).map_err(|_| Error::Malformed)?;
+    let mut rows = stmt.query([]).map_err(|_| Error::Malformed)?;
     while let Some(row) = rows.next().map_err(|_| Error::Malformed)? {
         if cancelled.load(Ordering::Relaxed) { return Err(Error::Cancelled); }
         stats.records_seen += 1;
-        if stats.records_seen > MAX_ROWS as u64 {
-            warn(&mut observations, &mut stats, "ROW_LIMIT", "Only the first 1000 ordered messages were inspected; this is not a complete conversation history.");
-            break;
-        }
         let id: i64 = match row.get(0) { Ok(n) if n > 0 => n, _ => { bad_id = true; continue; } };
         let timestamp: i64 = match row.get(1) { Ok(n) if (946684800..=4102444800).contains(&n) => n, _ => { bad_time = true; continue; } };
         let author = row.get_ref(2).map_err(|_| Error::Malformed)?.as_str().ok().and_then(|s| safe_identity(s, MAX_ID));

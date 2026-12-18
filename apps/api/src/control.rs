@@ -1989,11 +1989,26 @@ impl SqliteControlStore {
             let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
             let source = scope.source_id.as_deref();
             let key = source.unwrap_or("");
-            let busy: bool = tx.query_row(
-                "SELECT EXISTS(SELECT 1 FROM jobs WHERE case_id=? AND (? IS NULL OR data_source_id=?) AND status NOT IN('complete','failed','cancelled','skipped','blocked')) OR EXISTS(SELECT 1 FROM module_runs WHERE case_id=? AND (? IS NULL OR data_source_id=?) AND status NOT IN('complete','failed','cancelled','skipped','blocked'))",
-                params![scope.case_id, source, source, scope.case_id, source, source],
-                |r| r.get(0),
-            )?;
+            let failed_source: bool = if let Some(source_id) = source {
+                tx.query_row(
+                    "SELECT status = 'failed' FROM data_sources WHERE case_id=? AND id=?",
+                    params![scope.case_id, source_id],
+                    |r| r.get(0),
+                )
+                .optional()?
+                .unwrap_or(false)
+            } else {
+                false
+            };
+            let busy: bool = if failed_source {
+                false
+            } else {
+                tx.query_row(
+                    "SELECT EXISTS(SELECT 1 FROM jobs WHERE case_id=? AND (? IS NULL OR data_source_id=?) AND status NOT IN('complete','failed','cancelled','skipped','blocked')) OR EXISTS(SELECT 1 FROM module_runs WHERE case_id=? AND (? IS NULL OR data_source_id=?) AND status NOT IN('complete','failed','cancelled','skipped','blocked'))",
+                    params![scope.case_id, source, source, scope.case_id, source, source],
+                    |r| r.get(0),
+                )?
+            };
             if busy {
                 return Err(AppError::Conflict(
                     "active or queued jobs prevent deletion; no cancellation was performed".into(),

@@ -12,7 +12,7 @@ pub const MAX_FRAME_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
 pub const HARD_MAX_INPUT_BYTES: u64 = 256 * 1024 * 1024;
 pub const HARD_MAX_KEYFILE_BYTES: u64 = 1024 * 1024;
-pub const HARD_MAX_ENTRIES: u64 = 100_000;
+pub const HARD_MAX_ENTRIES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_FIELD_BYTES: usize = 1024 * 1024;
 pub const HARD_MAX_TOTAL_FIELD_BYTES: u64 = 64 * 1024 * 1024;
 
@@ -48,7 +48,7 @@ const fn default_max_input() -> u64 {
     HARD_MAX_INPUT_BYTES
 }
 const fn default_max_entries() -> u64 {
-    10_000
+    (i64::MAX - 1) as u64
 }
 const fn default_max_field() -> usize {
     HARD_MAX_FIELD_BYTES

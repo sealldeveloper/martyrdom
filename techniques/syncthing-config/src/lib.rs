@@ -12,7 +12,7 @@ use thiserror::Error;
 const ID: &str = "org.martyrdom.cloud.syncthing-config";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 const MAX_INPUT: u64 = 1024 * 1024;
-const MAX_EVENTS: usize = 50_000;
+const MAX_EVENTS: usize = (isize::MAX - 1) as usize;
 const MAX_DEPTH: usize = 32;
 const MAX_FOLDERS: usize = 128;
 

@@ -26,7 +26,7 @@ use zeroize::Zeroizing;
 pub const PLUGIN_ID: &str = "org.martyrdom.cloud.onedrive-odl-recovery";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_ODL_BYTES: u64 = 64 * 1024 * 1024;
-pub const DEFAULT_MAX_EVENTS: usize = 50_000;
+pub const DEFAULT_MAX_EVENTS: usize = (isize::MAX - 1) as usize;
 pub const MAX_EVENTS_CAP: usize = 100_000;
 
 #[derive(Clone, Deserialize)]

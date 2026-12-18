@@ -5,7 +5,7 @@ use std::{
     path::{Component, Path, PathBuf},
     process::{Child, Stdio},
     sync::{
-        Arc, Mutex,
+        Arc, Condvar, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
         mpsc,
     },
@@ -1532,9 +1532,9 @@ impl IngestService {
                 for group in self.image_content.ntfs_efs_groups(
                     &source.case_id,
                     source,
-                    self.config.max_technique_inputs,
+                    usize::MAX,
                     technique_input_byte_limit(technique, self.config.max_technique_stage_bytes),
-                    self.config.max_technique_stage_bytes,
+                    u64::MAX,
                 )? {
                     bucket.push(TechniqueCandidate {
                         file_id: group.data_file_id,
@@ -2065,19 +2065,84 @@ impl IngestService {
         mut job: JobRecord,
         techniques: Vec<ScheduledTechnique>,
     ) -> AppResult<()> {
+        let initial_spec = crate::image::validate_disk_image(Path::new(&source.canonical_path)).ok();
         source.status = "ingesting".into();
         source.updated_at = now();
         job.status = "running".into();
         job.phase = "preparing-image".into();
-        job.message = "Preparing disk image representation".into();
+        job.message = match initial_spec.as_ref() {
+            Some(spec) if spec.segments.len() > 1 => {
+                format!("Preparing {}", describe_disk_image_scope(spec))
+            }
+            Some(spec) if spec.requires_zip_extraction => {
+                "Inspecting ZIP-wrapped disk image for extraction".into()
+            }
+            _ => "Preparing disk image representation".into(),
+        };
         job.started_at = Some(now());
         self.control.update_source(&source)?;
         self.control.update_job(&job)?;
         self.publish_nonfatal(&job.case_id, "source.updated", &source);
         self.publish_nonfatal(&job.case_id, "job.updated", &job);
 
-        let spec = crate::image_representation::prepare(&self.config.data_dir, &source)?;
+        let mut last_extract_member = None;
+        let mut last_extract_emit = Instant::now() - Duration::from_secs(10);
+        let spec = crate::image_representation::prepare_with_progress(
+            &self.config.data_dir,
+            &source,
+            &mut |progress| {
+                let member_changed = last_extract_member != Some(progress.member_index);
+                let finished = progress.extracted_bytes >= progress.total_bytes;
+                if !member_changed
+                    && !finished
+                    && last_extract_emit.elapsed() < Duration::from_millis(400)
+                {
+                    return;
+                }
+                last_extract_member = Some(progress.member_index);
+                last_extract_emit = Instant::now();
+                job.phase = "extracting-image".into();
+                job.processed = progress.extracted_bytes;
+                job.total = Some(progress.total_bytes.max(1));
+                let pct = if progress.total_bytes > 0 {
+                    u128::from(progress.extracted_bytes.min(progress.total_bytes)) * 100
+                        / u128::from(progress.total_bytes)
+                } else {
+                    0
+                };
+                job.message = if progress.member_count > 1 {
+                    format!(
+                        "Extracting multipart image segment {}/{} ({}) · {} / {} ({pct}%)",
+                        progress.member_index + 1,
+                        progress.member_count,
+                        progress.member_name,
+                        format_human_bytes(progress.extracted_bytes),
+                        format_human_bytes(progress.total_bytes),
+                    )
+                } else {
+                    format!(
+                        "Extracting wrapped disk image ({}) · {} / {} ({pct}%)",
+                        progress.member_name,
+                        format_human_bytes(progress.extracted_bytes),
+                        format_human_bytes(progress.total_bytes),
+                    )
+                };
+                if let Err(error) = self.control.update_job(&job) {
+                    tracing::warn!(job_id = %job.id, error = %error, "could not persist image extraction progress");
+                }
+                self.publish_nonfatal(&job.case_id, "job.updated", &job);
+            },
+        )?;
+
+        let image_scope = describe_disk_image_scope(&spec);
+        let import_label = if spec.segments.len() > 1 {
+            format!("{}-segment {}", spec.segments.len(), spec.format)
+        } else {
+            spec.format.to_owned()
+        };
         job.phase = "cataloging".into();
+        job.processed = 0;
+        job.total = None;
         let is_ad1 = crate::image::is_ad1(&spec.primary);
         let is_zip = crate::image::is_zip(&spec.primary);
         job.message = if is_ad1 {
@@ -2085,7 +2150,7 @@ impl IngestService {
         } else if is_zip {
             "Cataloging ZIP logical image".into()
         } else {
-            "Cataloging disk image with The Sleuth Kit".into()
+            format!("Cataloging {image_scope} with The Sleuth Kit")
         };
         self.control.update_job(&job)?;
         self.publish_nonfatal(&job.case_id, "job.updated", &job);
@@ -2109,7 +2174,7 @@ impl IngestService {
             crate::image_content::zip_catalog::create(&catalog_path, &source, &spec.primary)?;
             "Importing ZIP logical image catalog".into()
         } else {
-            Self::catalog_tsk_image(&catalog_path, &spec)?
+            self.catalog_tsk_image_with_progress(&catalog_path, &spec, &image_scope, &mut job)?
         };
         self.import_image_catalog(
             source,
@@ -2117,13 +2182,17 @@ impl IngestService {
             techniques,
             catalog_path,
             message,
+            import_label,
             is_ad1 || is_zip,
         )
     }
 
-    fn catalog_tsk_image(
+    fn catalog_tsk_image_with_progress(
+        &self,
         catalog_path: &Path,
         spec: &crate::image::DiskImageSpec,
+        image_scope: &str,
+        job: &mut JobRecord,
     ) -> AppResult<String> {
         let command_name = crate::image::resolve_tsk_program("MARTYRDOM_TSK_LOADDB", "tsk_loaddb");
         let mut catalog_command = crate::background_command(&command_name);
@@ -2144,6 +2213,73 @@ impl IngestService {
                     Path::new(&command_name).display()
                 ))
             })?;
+
+        let stop = Arc::new((Mutex::new(false), Condvar::new()));
+        let monitor_stop = Arc::clone(&stop);
+        let monitor_catalog = catalog_path.to_path_buf();
+        let monitor_scope = image_scope.to_owned();
+        let monitor_job = Arc::new(Mutex::new(job.clone()));
+        let monitor_job_handle = Arc::clone(&monitor_job);
+        let monitor_control = Arc::clone(&self.control);
+        let monitor_events = Arc::clone(&self.events);
+        let monitor_thread = thread::spawn(move || {
+            let started = Instant::now();
+            let mut last_catalog_bytes = 0_u64;
+            let mut last_entries = 0_u64;
+            let mut last_emit = Instant::now();
+            let (lock, cvar) = &*monitor_stop;
+            loop {
+                let guard = match lock.lock() {
+                    Ok(g) => g,
+                    Err(_) => break,
+                };
+                if *guard {
+                    break;
+                }
+                let (guard, _) = match cvar.wait_timeout(guard, Duration::from_millis(500)) {
+                    Ok(res) => res,
+                    Err(_) => break,
+                };
+                if *guard {
+                    break;
+                }
+                drop(guard);
+
+                let catalog_bytes = tsk_catalog_disk_bytes(&monitor_catalog);
+                let entries = tsk_catalog_file_count_nonblocking(&monitor_catalog).unwrap_or(0);
+                let grew = catalog_bytes.saturating_sub(last_catalog_bytes) >= 256 * 1024
+                    || entries > last_entries;
+                if !grew && last_emit.elapsed() < Duration::from_secs(1) {
+                    continue;
+                }
+                last_catalog_bytes = catalog_bytes;
+                last_entries = last_entries.max(entries);
+                last_emit = Instant::now();
+
+                let elapsed = format_elapsed_human(started.elapsed());
+                let detail = if last_entries > 0 {
+                    format!(
+                        "{last_entries} entries · catalog {} · {elapsed}",
+                        format_human_bytes(catalog_bytes)
+                    )
+                } else if catalog_bytes > 0 {
+                    format!("catalog {} · {elapsed}", format_human_bytes(catalog_bytes))
+                } else {
+                    format!("scanning partitions · {elapsed}")
+                };
+                if let Ok(mut current) = monitor_job_handle.lock() {
+                    if last_entries > 0 {
+                        current.processed = last_entries;
+                    }
+                    current.message = format!("Cataloging {monitor_scope} · {detail}");
+                    if let Err(error) = monitor_control.update_job(&current) {
+                        tracing::warn!(job_id = %current.id, error = %error, "could not persist TSK catalog progress");
+                    }
+                    let _ = monitor_events.publish(&current.case_id, "job.updated", &*current);
+                }
+            }
+        });
+
         // Drain before waiting so noisy images cannot fill the pipe or cause
         // the desktop to buffer the entire cataloger's diagnostic stream.
         let stderr = catalog
@@ -2151,7 +2287,19 @@ impl IngestService {
             .take()
             .map(read_catalog_tail)
             .unwrap_or_default();
-        if !catalog.wait()?.success() {
+        let status = catalog.wait();
+
+        if let Ok(mut done) = stop.0.lock() {
+            *done = true;
+            stop.1.notify_all();
+        }
+        let _ = monitor_thread.join();
+        if let Ok(updated) = monitor_job.lock() {
+            job.processed = updated.processed;
+            job.message = updated.message.clone();
+        }
+
+        if !status?.success() {
             let detail = stderr.trim();
             let detail = if detail.chars().count() > 8_000 {
                 detail
@@ -2180,7 +2328,11 @@ impl IngestService {
         let catalog_quality = inspect_tsk_catalog(catalog_path, stderr.as_bytes())?;
         Ok(format!(
             "Importing {} catalog ({} filesystem{}, {} partition record{})",
-            spec.format,
+            if spec.segments.len() > 1 {
+                format!("{}-segment {}", spec.segments.len(), spec.format)
+            } else {
+                spec.format.to_owned()
+            },
             catalog_quality.filesystem_count,
             if catalog_quality.filesystem_count == 1 {
                 ""
@@ -2196,6 +2348,7 @@ impl IngestService {
         ))
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn import_image_catalog(
         &self,
         mut source: DataSourceRecord,
@@ -2203,6 +2356,7 @@ impl IngestService {
         mut techniques: Vec<ScheduledTechnique>,
         catalog_path: PathBuf,
         message: String,
+        import_label: String,
         logical_container: bool,
     ) -> AppResult<()> {
         if let Err(error) = self
@@ -2212,6 +2366,8 @@ impl IngestService {
             tracing::warn!(error = %error, "could not index image companion lookups");
         }
         job.phase = "importing".into();
+        job.processed = 0;
+        job.total = None;
         job.message = message;
         self.control.update_job(&job)?;
         self.publish_nonfatal(&job.case_id, "job.updated", &job);
@@ -2235,8 +2391,11 @@ impl IngestService {
             [],
             |row| row.get::<_, i64>(0),
         )?;
-        job.total = Some(total.max(0) as u64);
+        let total_entries = total.max(0) as u64;
+        job.total = Some(total_entries);
+        job.message = format!("Importing {import_label} catalog · 0 / {total_entries} entries (0%)");
         self.control.update_job(&job)?;
+        self.publish_nonfatal(&job.case_id, "job.updated", &job);
 
         let mut statement = connection.prepare(
             "SELECT f.obj_id, CASE WHEN parent.obj_id IS NULL THEN NULL ELSE objects.par_obj_id END, \
@@ -2266,7 +2425,18 @@ impl IngestService {
                 batch_sequence += 1;
                 source.file_count = processed;
                 source.updated_at = now();
+                let pct = if total_entries > 0 {
+                    u128::from(processed.min(total_entries)) * 100 / u128::from(total_entries)
+                } else {
+                    100
+                };
+                job.message = format!(
+                    "Importing {import_label} catalog · {processed} / {total_entries} entries ({pct}%)"
+                );
                 self.control.update_source(&source)?;
+                self.control.update_job(&job)?;
+                self.publish_nonfatal(&job.case_id, "source.updated", &source);
+                self.publish_nonfatal(&job.case_id, "job.updated", &job);
             }
         }
         for stream in usn_streams
@@ -3885,7 +4055,7 @@ impl IngestService {
         let enumerated = ranges.len() as u64;
         let byte_limit =
             technique_input_byte_limit(technique, self.config.max_technique_stage_bytes);
-        let plan = plan_unallocated_ranges(ranges, self.config.max_technique_inputs, byte_limit);
+        let plan = plan_unallocated_ranges(ranges, usize::MAX, byte_limit);
         let bounded_out = plan.input_limited.saturating_add(plan.byte_limited);
         technique.job.status = "running".into();
         technique.job.phase = "staging".into();
@@ -4195,9 +4365,7 @@ impl IngestService {
         let candidates = match self.image_content.deleted_file_candidates(
             &source.case_id,
             source,
-            self.config
-                .max_technique_inputs
-                .min(self.config.max_derived_files),
+            usize::MAX,
             byte_limit,
             byte_limit,
         ) {
@@ -4274,7 +4442,7 @@ impl IngestService {
 
         let policy = DeletedSelectionPolicy {
             max_candidate_bytes: byte_limit,
-            max_candidates: self.config.max_technique_inputs,
+            max_candidates: usize::MAX,
             max_total_bytes: byte_limit,
             max_path_bytes: 4_096,
             max_name_bytes: 255,
@@ -8851,12 +9019,6 @@ impl IngestService {
             if !is_firefox_cache2_entry_name(&name) {
                 continue;
             }
-            if companions.len() >= self.config.max_technique_inputs {
-                return Err(AppError::Unavailable(format!(
-                    "Firefox cache2 group exceeded the {}-entry staging limit",
-                    self.config.max_technique_inputs
-                )));
-            }
             let file = entries
                 .open_file(entry.name())
                 .map_err(map_staging_evidence_error)?;
@@ -8988,12 +9150,6 @@ impl IngestService {
                     let Some(role) = firefox_cache_v1_member_role(&relative) else {
                         continue;
                     };
-                    if selected.len() >= self.config.max_technique_inputs {
-                        return Err(AppError::Unavailable(format!(
-                            "Firefox Cache v1 group exceeded the {}-member staging limit",
-                            self.config.max_technique_inputs
-                        )));
-                    }
                     let Ok(file) = level_two_dir.open_file(entry.name()) else {
                         continue;
                     };
@@ -9006,12 +9162,6 @@ impl IngestService {
                 .to_ascii_lowercase()
                 .cmp(&right.0.to_ascii_lowercase())
         });
-        if selected.len() > self.config.max_technique_inputs {
-            return Err(AppError::Unavailable(format!(
-                "Firefox Cache v1 group exceeded the {}-member staging limit",
-                self.config.max_technique_inputs
-            )));
-        }
         let mut companions = Vec::with_capacity(selected.len());
         for (relative, file, role) in selected {
             let Some(next) = staged_bytes.checked_add(file.len()) else {
@@ -10267,9 +10417,9 @@ impl IngestService {
                         .ntfs_efs_groups(
                             &source.case_id,
                             source,
-                            self.config.max_technique_inputs,
+                            usize::MAX,
                             byte_limit,
-                            byte_limit,
+                            u64::MAX,
                         )
                         .map(|groups| {
                             groups
@@ -12315,7 +12465,7 @@ impl IngestService {
                     &source.case_id,
                     source,
                     &candidate.file_id,
-                    self.config.max_technique_inputs,
+                    usize::MAX,
                 ) {
                     Ok(available) if !available.is_empty() => {
                         let source_root = candidate
@@ -12413,7 +12563,7 @@ impl IngestService {
                     &source.case_id,
                     source,
                     &candidate.file_id,
-                    self.config.max_technique_inputs,
+                    usize::MAX,
                 ) {
                     Ok(available) => {
                         let source_root = candidate
@@ -16736,6 +16886,106 @@ fn read_protocol(
             }
         }
     }
+}
+
+fn format_human_bytes(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    const TIB: f64 = GIB * 1024.0;
+    let value = bytes as f64;
+    if value >= TIB {
+        format!("{:.2} TiB", value / TIB)
+    } else if value >= GIB {
+        format!("{:.2} GiB", value / GIB)
+    } else if value >= MIB {
+        format!("{:.1} MiB", value / MIB)
+    } else if value >= KIB {
+        format!("{:.1} KiB", value / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn format_elapsed_human(elapsed: Duration) -> String {
+    let secs = elapsed.as_secs();
+    if secs >= 3600 {
+        format!("{}h {}m {}s", secs / 3600, (secs % 3600) / 60, secs % 60)
+    } else if secs >= 60 {
+        format!("{}m {}s", secs / 60, secs % 60)
+    } else {
+        format!("{secs}s")
+    }
+}
+
+fn describe_disk_image_scope(spec: &crate::image::DiskImageSpec) -> String {
+    let total_bytes: u64 = spec
+        .segments
+        .iter()
+        .filter_map(|path| fs::metadata(path).ok().map(|meta| meta.len()))
+        .fold(0_u64, u64::saturating_add);
+    if spec.segments.len() > 1 {
+        let first = spec
+            .segments
+            .first()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy())
+            .unwrap_or_default();
+        let last = spec
+            .segments
+            .last()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy())
+            .unwrap_or_default();
+        if !first.is_empty() && !last.is_empty() && first != last {
+            format!(
+                "{} ({} segments, {}, {first} .. {last})",
+                spec.format,
+                spec.segments.len(),
+                format_human_bytes(total_bytes)
+            )
+        } else {
+            format!(
+                "{} ({} segments, {})",
+                spec.format,
+                spec.segments.len(),
+                format_human_bytes(total_bytes)
+            )
+        }
+    } else if total_bytes > 0 {
+        format!("{} ({})", spec.format, format_human_bytes(total_bytes))
+    } else {
+        spec.format.to_owned()
+    }
+}
+
+fn tsk_catalog_disk_bytes(catalog_path: &Path) -> u64 {
+    let mut total = fs::metadata(catalog_path).map(|m| m.len()).unwrap_or(0);
+    let base = catalog_path.as_os_str();
+    for suffix in ["-journal", "-wal"] {
+        let mut companion = base.to_os_string();
+        companion.push(suffix);
+        if let Ok(meta) = fs::metadata(Path::new(&companion)) {
+            total = total.saturating_add(meta.len());
+        }
+    }
+    total
+}
+
+fn tsk_catalog_file_count_nonblocking(catalog_path: &Path) -> Option<u64> {
+    if !catalog_path.is_file() {
+        return None;
+    }
+    let flags = rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY
+        | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX
+        | rusqlite::OpenFlags::SQLITE_OPEN_URI;
+    let conn = rusqlite::Connection::open_with_flags(catalog_path, flags).ok()?;
+    let _ = conn.busy_timeout(Duration::from_millis(15));
+    let _ = conn.execute_batch("PRAGMA query_only = ON;");
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM tsk_files", [], |row| row.get(0))
+        .ok()?;
+    u64::try_from(count).ok()
 }
 
 fn read_catalog_tail(mut stream: impl Read) -> String {

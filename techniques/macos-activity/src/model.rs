@@ -8,8 +8,8 @@ pub const PLUGIN_ID: &str = "org.martyrdom.macos.activity";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const SCHEMA_VERSION: &str = "1";
 const HARD_MAX_INPUT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
-const HARD_MAX_ARTIFACTS: u64 = 1_000_000;
-const HARD_MAX_RECORDS: u64 = 5_000_000;
+const HARD_MAX_ARTIFACTS: u64 = (i64::MAX - 1) as u64;
+const HARD_MAX_RECORDS: u64 = (i64::MAX - 1) as u64;
 const HARD_MAX_TEXT_BYTES: usize = 1024 * 1024;
 const HARD_MAX_PLIST_DEPTH: usize = 128;
 
@@ -73,8 +73,8 @@ impl Default for ParseConfig {
     fn default() -> Self {
         Self {
             max_input_bytes: 1024 * 1024 * 1024,
-            max_artifacts: 250_000,
-            max_records: 1_000_000,
+            max_artifacts: (i64::MAX - 1) as u64,
+            max_records: (i64::MAX - 1) as u64,
             max_text_bytes: 256 * 1024,
             max_plist_depth: 64,
             progress_interval: 500,

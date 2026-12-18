@@ -37,7 +37,7 @@ pub const MAX_TOTAL_OPVAULT_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_COMPANIONS: usize = 64;
 pub const MAX_FIELD_BYTES: usize = 1024 * 1024;
 pub const MAX_TOTAL_FIELD_BYTES: u64 = 32 * 1024 * 1024;
-pub const MAX_ENTRIES: u64 = 50_000;
+pub const MAX_ENTRIES: u64 = (i64::MAX - 1) as u64;
 
 #[derive(Clone, Deserialize)]
 pub struct InputMessage {

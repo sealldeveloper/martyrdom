@@ -6,7 +6,7 @@ use thiserror::Error;
 pub const PLUGIN_ID: &str = "org.martyrdom.cloud.sync";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const HARD_MAX_INPUT_BYTES: u64 = 128 * 1024 * 1024;
-pub const HARD_MAX_ARTIFACTS: u64 = 512;
+pub const HARD_MAX_ARTIFACTS: u64 = (i64::MAX - 1) as u64;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct InputMessage {

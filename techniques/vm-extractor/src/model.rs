@@ -8,7 +8,7 @@ pub const PLUGIN_ID: &str = "org.martyrdom.vm.extractor";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const HARD_MAX_CONFIG_BYTES: u64 = 8 * 1024 * 1024;
 pub const HARD_MAX_REFERENCES: usize = 4096;
-pub const HARD_MAX_ARTIFACTS: u64 = 10_000;
+pub const HARD_MAX_ARTIFACTS: u64 = (i64::MAX - 1) as u64;
 pub const DISK_PROBE_BYTES: usize = 64 * 1024;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -62,7 +62,7 @@ impl Default for ParseConfig {
         Self {
             max_config_bytes: 4 * 1024 * 1024,
             max_references: 1024,
-            max_artifacts: 4096,
+            max_artifacts: (i64::MAX - 1) as u64,
         }
     }
 }

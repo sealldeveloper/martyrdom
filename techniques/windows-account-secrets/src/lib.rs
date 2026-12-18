@@ -41,8 +41,8 @@ pub const PLUGIN_ID: &str = "org.martyrdom.windows.account-secrets";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const HARD_MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
 pub const HARD_MAX_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-pub const HARD_MAX_RECORDS: u64 = 5_000_000;
-pub const HARD_MAX_ARTIFACTS: u64 = 250_000;
+pub const HARD_MAX_RECORDS: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_ARTIFACTS: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_VALUE_BYTES: usize = 4 * 1024 * 1024;
 pub const HARD_MAX_SECRET_BYTES: usize = 1024 * 1024;
 pub const HARD_MAX_TEXT_BYTES: usize = 64 * 1024;
@@ -130,8 +130,8 @@ impl Default for ParseConfig {
         Self {
             max_input_bytes: 256 * 1024 * 1024,
             max_total_bytes: 1024 * 1024 * 1024,
-            max_records: 1_000_000,
-            max_artifacts: 100_000,
+            max_records: (i64::MAX - 1) as u64,
+            max_artifacts: (i64::MAX - 1) as u64,
             max_value_bytes: 1024 * 1024,
             max_secret_bytes: 256 * 1024,
             max_text_bytes: 32 * 1024,

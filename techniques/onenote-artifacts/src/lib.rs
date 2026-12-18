@@ -21,7 +21,7 @@ use thiserror::Error;
 pub const PLUGIN_ID: &str = "org.martyrdom.office.onenote";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_INPUT_BYTES: u64 = 128 * 1024 * 1024;
-pub const DEFAULT_MAX_ARTIFACTS: usize = 50_000;
+pub const DEFAULT_MAX_ARTIFACTS: usize = (isize::MAX - 1) as usize;
 pub const MAX_ARTIFACTS_CAP: usize = 100_000;
 
 #[derive(Clone, Deserialize)]

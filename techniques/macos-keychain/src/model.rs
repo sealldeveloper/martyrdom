@@ -7,7 +7,7 @@ pub const PLUGIN_ID: &str = "org.martyrdom.macos.keychain";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const SCHEMA_VERSION: &str = "1";
 const HARD_MAX_INPUT: u64 = 4 * 1024 * 1024 * 1024;
-const HARD_MAX_RECORDS: u64 = 2_000_000;
+const HARD_MAX_RECORDS: u64 = (i64::MAX - 1) as u64;
 const HARD_MAX_BLOB: u64 = 256 * 1024 * 1024;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -61,8 +61,8 @@ impl Default for ParseConfig {
     fn default() -> Self {
         Self {
             max_input_bytes: 1024 * 1024 * 1024,
-            max_records: 500_000,
-            max_artifacts: 500_000,
+            max_records: (i64::MAX - 1) as u64,
+            max_artifacts: (i64::MAX - 1) as u64,
             max_ciphertext_bytes: 64 * 1024 * 1024,
             progress_interval: 500,
         }

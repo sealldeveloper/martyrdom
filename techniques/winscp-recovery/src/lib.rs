@@ -26,8 +26,8 @@ pub const PLUGIN_ID: &str = "org.martyrdom.remote.winscp-recovery";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const MAX_INI_BYTES: u64 = 16 * 1024 * 1024;
 pub const MAX_HIVE_BYTES: u64 = 512 * 1024 * 1024;
-pub const DEFAULT_MAX_SESSIONS: usize = 10_000;
-pub const HARD_MAX_SESSIONS: usize = 100_000;
+pub const DEFAULT_MAX_SESSIONS: usize = (isize::MAX - 1) as usize;
+pub const HARD_MAX_SESSIONS: usize = (isize::MAX - 1) as usize;
 pub const MAX_MASTER_PASSWORD_BYTES: usize = 1024;
 
 #[derive(Clone, Deserialize)]

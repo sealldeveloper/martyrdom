@@ -8,8 +8,8 @@ pub const PLUGIN_ID: &str = "org.martyrdom.windows.usage";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const HARD_MAX_INPUT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 pub const HARD_MAX_ADAPTER_OUTPUT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
-pub const HARD_MAX_ARTIFACTS: u64 = 1_000_000;
-pub const HARD_MAX_RECORDS: u64 = 5_000_000;
+pub const HARD_MAX_ARTIFACTS: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_RECORDS: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_TEXT_BYTES: usize = 1024 * 1024;
 pub const HARD_MAX_RECORD_BYTES: usize = 8 * 1024 * 1024;
 pub const HARD_MAX_ID_MAP_ENTRIES: u64 = 1_000_000;
@@ -81,8 +81,8 @@ impl Default for ParseConfig {
         Self {
             max_input_bytes: HARD_MAX_INPUT_BYTES,
             max_adapter_output_bytes: 1024 * 1024 * 1024,
-            max_artifacts: 250_000,
-            max_records: 1_000_000,
+            max_artifacts: (i64::MAX - 1) as u64,
+            max_records: (i64::MAX - 1) as u64,
             max_text_bytes: 64 * 1024,
             max_record_bytes: 4 * 1024 * 1024,
             max_id_map_entries: 250_000,

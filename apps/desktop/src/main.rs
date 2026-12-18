@@ -6821,6 +6821,7 @@ impl Desktop {
             .cases
             .iter()
             .any(|c| c.id == case && c.status == "open");
+        let can_delete_source = self.online && self.deletion_capabilities.delete_data_sources;
         let (request, action) = self.progress_view.dock(
             ui,
             &case,
@@ -6831,6 +6832,7 @@ impl Desktop {
             self.latest_techniques.as_deref(),
             unlocked && !self.analysis_busy,
             can_retry,
+            can_delete_source,
         );
         if let Some(request) = request
             && !self.dispatch(Command::Progress(request.clone()))
@@ -6841,8 +6843,23 @@ impl Desktop {
             );
             ui.ctx().request_repaint();
         }
-        if let Some(command) = action {
-            self.analysis_busy = self.dispatch(command);
+        if let Some(dock_action) = action {
+            match dock_action {
+                progress_view::DockAction::Command(command) => {
+                    self.analysis_busy = self.dispatch(command);
+                }
+                progress_view::DockAction::DeleteSource {
+                    case_id,
+                    source_id,
+                    name,
+                } => {
+                    self.ask_delete(DeletionTarget::Source {
+                        case_id,
+                        source_id,
+                        name,
+                    });
+                }
+            }
         }
     }
 
@@ -7727,13 +7744,26 @@ impl Desktop {
                         self.cases.iter().any(|case| &case.id == case_id && case.status == "open")
                     });
                     if !self.sources.is_empty() {
-                    let heading = RichText::new(format!("Data sources  {}", self.sources.len())).size(12.).strong();
+                    let failed_count = self.sources.iter().filter(|s| s.status == "failed").count();
+                    let heading_text = if failed_count > 0 {
+                        format!("Data sources  {} · {} failed", self.sources.len(), failed_count)
+                    } else {
+                        format!("Data sources  {}", self.sources.len())
+                    };
+                    let heading = RichText::new(heading_text).size(12.).strong();
+                    let can_delete_sources = self.online && self.deletion_capabilities.delete_data_sources;
                     egui::CollapsingHeader::new((
                         group_icons::icon("Data sources", self.source_filter.is_some()),
-                        if self.source_filter.is_some() { heading.color(theme::ACCENT) } else { heading },
+                        if self.source_filter.is_some() {
+                            heading.color(theme::ACCENT)
+                        } else if failed_count > 0 {
+                            heading.color(ui.visuals().error_fg_color)
+                        } else {
+                            heading
+                        },
                     ))
                         .id_salt(("source-selector", &case))
-                        .default_open(false)
+                        .default_open(failed_count > 0)
                         .show(ui, |ui| {
                     let all = self.source_filter.is_none();
                     let icon = Self::database_icon(if all {theme::ACCENT} else {theme::MUTED});
@@ -7746,6 +7776,15 @@ impl Desktop {
                         let snapshot = memory_snapshot::is_snapshot(source);
                         let DataSourceRecord { id,name,status,file_count,artifact_count,kind,path,error,.. } = source;
                         let (file_count, artifact_count) = (*file_count, *artifact_count);
+                        let active_job_msg = matches!(status.as_str(), "ingesting" | "queued")
+                            .then(|| {
+                                self.jobs
+                                    .iter()
+                                    .rev()
+                                    .find(|j| j.data_source_id == *id && j.parent_job_id.is_none() && matches!(j.status.as_str(), "running" | "queued"))
+                                    .map(|j| j.message.clone())
+                            })
+                            .flatten();
                         ui.push_id(id, |ui| {
                             let selected = self.source_filter.as_deref() == Some(id);
                             let display = if name.trim().is_empty() { path } else { name };
@@ -7756,16 +7795,46 @@ impl Desktop {
                             let header = state.show_header(ui, |ui| {
                                 let display_line = artifact_display::single_line_cow(display);
                                 let text = RichText::new(display_line.as_ref()).color(if selected { theme::ACCENT } else { theme::TEXT });
+                                let show_inline_delete = status == "failed" && can_delete_sources;
+                                let button_width = if show_inline_delete {
+                                    (ui.available_width() - 56.).max(40.)
+                                } else {
+                                    ui.available_width()
+                                };
                                 let button = egui::Button::selectable(selected, (group_icons::icon("Source", selected), text))
                                     .right_text("   ")
-                                    .min_size(egui::vec2(ui.available_width(),29.)).truncate();
+                                    .min_size(egui::vec2(button_width, 29.)).truncate();
                                 let response = ui.add(button).on_hover_ui(|ui| {
                                     let counts = format!("{} · {}", count_label(file_count, "indexed entry"), count_label(artifact_count, "artifact"));
                                     ui.label(format!("{display}\n{info} · {status}\n{counts}\n{path}"));
+                                    if let Some(progress) = active_job_msg.as_deref().filter(|m| !m.is_empty()) {
+                                        ui.label(RichText::new(progress).color(theme::ACCENT));
+                                    }
+                                    if let Some(err) = error.as_deref().filter(|e| !e.is_empty()) {
+                                        ui.colored_label(ui.visuals().error_fg_color, err);
+                                    }
                                 });
                                 ui.painter().circle_filled(response.rect.right_center() - egui::vec2(11., 0.), 3., color);
                                 if response.clicked() {
                                     self.select_scope(Some(id.clone()));
+                                }
+                                if show_inline_delete
+                                    && ui
+                                        .add(
+                                            egui::Button::new(
+                                                RichText::new("Delete").small().color(Color32::WHITE),
+                                            )
+                                            .fill(Color32::from_rgb(147, 56, 61)),
+                                        )
+                                        .on_hover_text("Delete failed data source workspace data; original evidence is untouched")
+                                        .clicked()
+                                    && let Some(case_id) = self.active_id()
+                                {
+                                    self.ask_delete(DeletionTarget::Source {
+                                        case_id,
+                                        source_id: id.clone(),
+                                        name: if name.is_empty() { id.clone() } else { name.clone() },
+                                    });
                                 }
                             response.context_menu(|ui| {
                             ui.set_max_width(265.);
@@ -10183,8 +10252,45 @@ impl Desktop {
         if self.summary_source.as_deref() != Some(&source_id) {
             self.request_source_summary(source_id.clone());
         }
-        if let Some(source) = self.sources.iter().find(|source| source.id == source_id) {
-            ui.label(format!("Current source status: {}", source.status));
+        if let Some(source) = self
+            .sources
+            .iter()
+            .find(|source| source.id == source_id)
+            .cloned()
+        {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("Current source status: {}", source.status));
+                if source.status == "failed"
+                    && self.online
+                    && self.deletion_capabilities.delete_data_sources
+                    && ui
+                        .add(
+                            egui::Button::new(
+                                RichText::new("Delete failed source").color(Color32::WHITE),
+                            )
+                            .fill(Color32::from_rgb(147, 56, 61)),
+                        )
+                        .on_hover_text(
+                            "Delete this failed source's workspace records and working files; original evidence is untouched",
+                        )
+                        .clicked()
+                {
+                    self.ask_delete(DeletionTarget::Source {
+                        case_id: case_id.clone(),
+                        source_id: source.id.clone(),
+                        name: if source.name.is_empty() {
+                            source.id.clone()
+                        } else {
+                            source.name.clone()
+                        },
+                    });
+                }
+            });
+            if source.status == "failed"
+                && let Some(err) = source.error.as_deref().filter(|e| !e.is_empty())
+            {
+                ui.colored_label(ui.visuals().error_fg_color, err);
+            }
         }
         let status = match (
             &self.summary_snapshot,
@@ -14414,8 +14520,20 @@ impl Desktop {
             }
             ui.spacing_mut().scroll.dormant_handle_opacity = 0.85;
             ui.spacing_mut().scroll.fade.strength = 0.;
+            let is_failed_source = matches!(
+                &target,
+                DeletionTarget::Source {
+                    case_id,
+                    source_id,
+                    ..
+                } if self
+                    .sources
+                    .iter()
+                    .any(|s| &s.case_id == case_id && &s.id == source_id && s.status == "failed")
+            );
             ui.heading(match &target {
                 DeletionTarget::Case { .. } => "Delete case workspace data",
+                DeletionTarget::Source { .. } if is_failed_source => "Delete failed data source",
                 DeletionTarget::Source { .. } => "Delete data source workspace data",
             });
             ui.separator();
@@ -14432,7 +14550,13 @@ impl Desktop {
                         "The selected item, name, or deletion capability changed. Close and reopen the dialog after refreshing.",
                     );
                 }
-                if !busy { ui.label("Type the exact name without the quotes:"); }
+                if !busy {
+                    if is_failed_source {
+                        ui.label("Confirm deleting this failed data source from the case:");
+                    } else {
+                        ui.label("Type the exact name without the quotes:");
+                    }
+                }
                 let quoted = format!("\"{}\"", target.name());
                 ui.add(egui::Label::new(RichText::new(quoted).monospace().color(theme::TEXT)).wrap());
             });
@@ -14442,20 +14566,28 @@ impl Desktop {
                     ui.label("Deleting owned data. Keep this window open until completion.");
                 });
             } else {
-                let field_id = ui.make_persistent_id("confirmation");
-                let opening = ctx.read_response(field_id).is_none();
-                let confirmation = ui.add_enabled(current,
-                    egui::TextEdit::singleline(&mut self.deletion_confirmation)
-                        .id(field_id).desired_width(f32::INFINITY));
-                if opening && current { confirmation.request_focus(); }
+                if !is_failed_source {
+                    let field_id = ui.make_persistent_id("confirmation");
+                    let opening = ctx.read_response(field_id).is_none();
+                    let confirmation = ui.add_enabled(current,
+                        egui::TextEdit::singleline(&mut self.deletion_confirmation)
+                            .id(field_id).desired_width(f32::INFINITY));
+                    if opening && current { confirmation.request_focus(); }
+                }
                 ui.separator();
+                let confirmed = is_failed_source
+                    || (!self.deletion_confirmation.is_empty()
+                        && self.deletion_confirmation == target.name());
+                let button_label = if is_failed_source {
+                    "Delete failed data source"
+                } else {
+                    "Delete owned data"
+                };
                 ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 30.), egui::Layout::right_to_left(Align::Center), |ui| {
                     if ui
                         .add_enabled(
-                            current
-                                && !self.deletion_confirmation.is_empty()
-                                && self.deletion_confirmation == target.name(),
-                            egui::Button::new(RichText::new("Delete owned data").color(Color32::WHITE))
+                            current && confirmed,
+                            egui::Button::new(RichText::new(button_label).color(Color32::WHITE))
                                 .fill(Color32::from_rgb(147, 56, 61)),
                         )
                         .clicked()

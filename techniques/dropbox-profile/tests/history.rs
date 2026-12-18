@@ -76,10 +76,10 @@ fn unrelated_neighboring_wal_is_not_read_and_row_limit_is_explicit() {
     std::fs::write(temp.path().join("opaque-staged-wal"), b"NEVER_READ_SIDECAR_SECRET").unwrap();
     let (status, frames) = run(&path, SOURCE, vec![]);
     status.unwrap();
-    assert_eq!(frames[1]["code"], "HISTORY_ROW_LIMIT");
-    assert_eq!(frames.last().unwrap()["stats"]["artifacts"], 1_000);
-    assert_eq!(frames.last().unwrap()["stats"]["warnings"], 1);
-    assert_eq!(frames.iter().filter(|frame| frame["type"] == "artifact").count(), 1_000);
+    assert!(!frames.iter().any(|frame| frame["code"] == "HISTORY_ROW_LIMIT"));
+    assert_eq!(frames.last().unwrap()["stats"]["artifacts"], 1_001);
+    assert_eq!(frames.last().unwrap()["stats"]["warnings"], 0);
+    assert_eq!(frames.iter().filter(|frame| frame["type"] == "artifact").count(), 1_001);
     assert!(!serde_json::to_string(&frames).unwrap().contains("NEVER_READ_SIDECAR_SECRET"));
 }
 

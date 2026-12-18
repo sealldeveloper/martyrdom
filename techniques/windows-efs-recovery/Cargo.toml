@@ -24,6 +24,9 @@ sha2 = "0.10"
 thiserror = "2"
 zeroize = "1"
 
+[target.'cfg(windows)'.dependencies]
+openssl = { version = "0.10.82", features = ["vendored"] }
+
 [dev-dependencies]
 aes = "0.8"
 rand_chacha = "0.10"

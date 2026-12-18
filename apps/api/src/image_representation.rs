@@ -417,7 +417,11 @@ fn resolve_zip_wrapped(data_dir: &Path, source: &DataSourceRecord) -> AppResult<
     Ok(spec)
 }
 
-fn prepare_zip_wrapped(data_dir: &Path, source: &DataSourceRecord) -> AppResult<DiskImageSpec> {
+fn prepare_zip_wrapped(
+    data_dir: &Path,
+    source: &DataSourceRecord,
+    on_progress: &mut dyn FnMut(crate::zip_image::ZipExtractionProgress),
+) -> AppResult<DiskImageSpec> {
     let root = scoped_root(data_dir, &source.case_id, &source.id)?;
     let manifest_path = root.join("zip-manifest.json");
     if manifest_path.try_exists()? {
@@ -452,8 +456,12 @@ fn prepare_zip_wrapped(data_dir: &Path, source: &DataSourceRecord) -> AppResult<
         use std::os::unix::fs::PermissionsExt;
         fs::set_permissions(&extracted_dir, fs::Permissions::from_mode(0o700))?;
     }
-    let extracted = match crate::zip_image::extract_wrapped_members(zip_path, &members, &extracted_dir)
-    {
+    let extracted = match crate::zip_image::extract_wrapped_members_with_progress(
+        zip_path,
+        &members,
+        &extracted_dir,
+        on_progress,
+    ) {
         Ok(items) => items,
         Err(error) => {
             let _ = fs::remove_dir_all(&root);
@@ -607,9 +615,17 @@ fn create_workflow(root: &Path, case: &str, source: &str) -> AppResult<String> {
 /// Existing completed representations are immutable and reused, not overwritten.
 /// Any partial publication is a failure requiring explicit owned cleanup.
 pub fn prepare(data_dir: &Path, source: &DataSourceRecord) -> AppResult<DiskImageSpec> {
+    prepare_with_progress(data_dir, source, &mut |_| {})
+}
+
+pub(crate) fn prepare_with_progress(
+    data_dir: &Path,
+    source: &DataSourceRecord,
+    on_progress: &mut dyn FnMut(crate::zip_image::ZipExtractionProgress),
+) -> AppResult<DiskImageSpec> {
     let original = validate_disk_image(Path::new(&source.canonical_path))?;
     if original.requires_zip_extraction {
-        return prepare_zip_wrapped(data_dir, source);
+        return prepare_zip_wrapped(data_dir, source, on_progress);
     }
     if !original.requires_representation {
         return Ok(original);

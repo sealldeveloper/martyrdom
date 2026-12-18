@@ -7,8 +7,8 @@ use thiserror::Error;
 pub const PLUGIN_ID: &str = "org.martyrdom.windows.security";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const HARD_MAX_INPUT_BYTES: u64 = 1024 * 1024 * 1024;
-pub const HARD_MAX_ARTIFACTS: u64 = 500_000;
-pub const HARD_MAX_RECORDS: u64 = 5_000_000;
+pub const HARD_MAX_ARTIFACTS: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_RECORDS: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_TEXT_BYTES: usize = 128 * 1024;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -74,8 +74,8 @@ impl Default for ParseConfig {
     fn default() -> Self {
         Self {
             max_input_bytes: 512 * 1024 * 1024,
-            max_artifacts: 100_000,
-            max_records: 1_000_000,
+            max_artifacts: (i64::MAX - 1) as u64,
+            max_records: (i64::MAX - 1) as u64,
             max_text_bytes: 64 * 1024,
             progress_interval: 500,
             include_backup_hives: false,

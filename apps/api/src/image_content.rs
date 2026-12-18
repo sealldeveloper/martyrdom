@@ -34,11 +34,9 @@ const DEFAULT_SECTOR_SIZE: u64 = 512;
 const MAX_STDERR_BYTES: usize = 256 * 1024;
 const MAX_FLS_OUTPUT_BYTES: usize = 1024 * 1024;
 const MAX_ISTAT_OUTPUT_BYTES: usize = 1024 * 1024;
-const MAX_UNALLOCATED_RANGES: usize = 100_000;
-const MAX_DELETED_FILE_CANDIDATES: usize = 100_000;
+const EFS_DISCOVERY_CHUNK_SIZE: i64 = 10_000;
 const MAX_FILE_PREFIX_BYTES: usize = 4 * 1024 * 1024;
 const EFS_CIPHERTEXT_SECTOR_BYTES: u64 = 512;
-const MAX_EFS_IMAGE_GROUPS: usize = 100_000;
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1811,7 +1809,7 @@ impl TskImageContentReader {
         }
         load_verified_deleted_file_candidates(
             &catalog_path,
-            maximum_files.min(MAX_DELETED_FILE_CANDIDATES),
+            maximum_files,
             maximum_file_bytes,
             maximum_total_bytes,
         )
@@ -1842,7 +1840,7 @@ impl TskImageContentReader {
         let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
         let verified = load_verified_deleted_file_candidates(
             &catalog_path,
-            MAX_DELETED_FILE_CANDIDATES,
+            usize::MAX,
             u64::MAX,
             u64::MAX,
         )?
@@ -1920,7 +1918,7 @@ impl TskImageContentReader {
         load_verified_efs_groups(
             &catalog,
             &source.id,
-            maximum_files.min(MAX_EFS_IMAGE_GROUPS),
+            maximum_files,
             maximum_file_bytes,
             maximum_total_bytes,
         )
@@ -1957,7 +1955,7 @@ impl TskImageContentReader {
         let verified = load_verified_efs_groups(
             &catalog,
             &source.id,
-            MAX_EFS_IMAGE_GROUPS,
+            usize::MAX,
             maximum_file_bytes,
             u64::MAX,
         )?
@@ -3129,33 +3127,24 @@ fn load_verified_deleted_file_candidates(
             AND f.meta_type=1 AND COALESCE(f.dir_type,0)<>3
             AND (COALESCE(f.dir_flags,0)&2)<>0
             AND (COALESCE(f.meta_flags,0)&2)<>0
-          ORDER BY f.fs_obj_id,f.meta_addr,COALESCE(f.meta_seq,-1),f.obj_id
-          LIMIT ?1",
+          ORDER BY f.fs_obj_id,f.meta_addr,COALESCE(f.meta_seq,-1),f.obj_id",
     )?;
-    let rows = statement.query_map(
-        [i64::try_from(MAX_DELETED_FILE_CANDIDATES + 1).unwrap()],
-        |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, Option<i64>>(2)?,
-                row.get::<_, Option<i64>>(3)?,
-                row.get::<_, i64>(4)?,
-                row.get::<_, Option<i64>>(5)?,
-                row.get::<_, i64>(6)?,
-                decode_tsk_catalog_text(&row.get::<_, Vec<u8>>(7)?, TskCatalogTextKind::Component),
-                decode_tsk_catalog_text(&row.get::<_, Vec<u8>>(8)?, TskCatalogTextKind::Path),
-                row.get::<_, i64>(9)?,
-                row.get::<_, i64>(10)?,
-            ))
-        },
-    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, Option<i64>>(2)?,
+            row.get::<_, Option<i64>>(3)?,
+            row.get::<_, i64>(4)?,
+            row.get::<_, Option<i64>>(5)?,
+            row.get::<_, i64>(6)?,
+            decode_tsk_catalog_text(&row.get::<_, Vec<u8>>(7)?, TskCatalogTextKind::Component),
+            decode_tsk_catalog_text(&row.get::<_, Vec<u8>>(8)?, TskCatalogTextKind::Path),
+            row.get::<_, i64>(9)?,
+            row.get::<_, i64>(10)?,
+        ))
+    })?;
     let raw = rows.collect::<Result<Vec<_>, _>>()?;
-    if raw.len() > MAX_DELETED_FILE_CANDIDATES {
-        return Err(AppError::Unavailable(format!(
-            "The Sleuth Kit catalog exceeds the {MAX_DELETED_FILE_CANDIDATES}-row deleted-file limit"
-        )));
-    }
 
     let mut stream_identities = HashMap::<(i64, i64, Option<i64>), HashSet<(i64, i64)>>::new();
     for row in &raw {
@@ -3345,32 +3334,28 @@ fn load_verified_unallocated_ranges(
            JOIN tsk_file_layout l ON l.obj_id=f.obj_id
            JOIN tsk_fs_info fs ON fs.obj_id=f.fs_obj_id
            JOIN tsk_image_info img ON img.obj_id=f.data_source_obj_id
-          WHERE f.type=4 AND f.name LIKE 'Unalloc!_%' ESCAPE '!'
-          ORDER BY l.byte_start,f.obj_id,l.sequence
-          LIMIT ?1",
+           WHERE f.type=4 AND f.name LIKE 'Unalloc!_%' ESCAPE '!'
+           ORDER BY l.byte_start,f.obj_id,l.sequence",
     )?;
-    let rows = statement.query_map(
-        [i64::try_from(MAX_UNALLOCATED_RANGES + 1).unwrap()],
-        |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, i64>(3)?,
-                row.get::<_, i64>(4)?,
-                row.get::<_, i64>(5)?,
-                row.get::<_, i64>(6)?,
-                row.get::<_, i64>(7)?,
-                row.get::<_, i64>(8)?,
-                row.get::<_, i64>(9)?,
-                row.get::<_, i64>(10)?,
-                row.get::<_, i64>(11)?,
-                row.get::<_, i64>(12)?,
-                row.get::<_, i64>(13)?,
-                row.get::<_, i64>(14)?,
-            ))
-        },
-    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, i64>(3)?,
+            row.get::<_, i64>(4)?,
+            row.get::<_, i64>(5)?,
+            row.get::<_, i64>(6)?,
+            row.get::<_, i64>(7)?,
+            row.get::<_, i64>(8)?,
+            row.get::<_, i64>(9)?,
+            row.get::<_, i64>(10)?,
+            row.get::<_, i64>(11)?,
+            row.get::<_, i64>(12)?,
+            row.get::<_, i64>(13)?,
+            row.get::<_, i64>(14)?,
+        ))
+    })?;
 
     let mut verified = Vec::new();
     let mut object_sizes = HashMap::<i64, (u64, u64)>::new();
@@ -3393,11 +3378,6 @@ fn load_verified_unallocated_ranges(
             sector_size,
             image_size,
         ) = row?;
-        if verified.len() == MAX_UNALLOCATED_RANGES {
-            return Err(AppError::Unavailable(format!(
-                "The Sleuth Kit catalog exceeds the {MAX_UNALLOCATED_RANGES}-range unallocated-space limit"
-            )));
-        }
         if object_id < 0 || sequence < 0 {
             return Err(AppError::Conflict(
                 "unallocated layout contains a negative object or sequence identifier".into(),
@@ -3984,11 +3964,6 @@ fn load_electron_profile_companions(
             if data_members == 0 {
                 return Err(AppError::Conflict(
                     "image Electron LevelDB group contains no .log/.ldb/.sst data members".into(),
-                ));
-            }
-            if data_members > 4_096 {
-                return Err(AppError::PayloadTooLarge(
-                    "image Electron LevelDB group exceeds the 4096-data-member limit".into(),
                 ));
             }
         }
@@ -6356,102 +6331,102 @@ fn discover_ntfs_efs_streams(
             PRIMARY KEY(fs_obj_id,meta_addr)
          );",
     )?;
-    let candidates = {
-        let mut statement = connection.prepare(
-            "SELECT data.fs_obj_id,data.meta_addr,data.attr_id,data.size,fs.img_offset,
-                    COALESCE(NULLIF(img.ssize,0),512)
-               FROM tsk_files data
-               JOIN tsk_fs_info fs ON fs.obj_id=data.fs_obj_id AND fs.fs_type=1
-               JOIN tsk_image_info img ON img.obj_id=data.data_source_obj_id
-              WHERE data.type=0 AND data.attr_type=128 AND data.obj_id>0
-                AND data.fs_obj_id>0 AND data.meta_addr>=0 AND data.attr_id>=0
-                AND data.size>0 AND COALESCE(data.has_layout,0)=0
-                AND COALESCE(data.meta_type,0)=1 AND COALESCE(data.dir_type,0)<>3
-                AND (COALESCE(data.dir_flags,0)&3)=1
-                AND (COALESCE(data.meta_flags,0)&3)=1
-                AND NOT EXISTS(SELECT 1 FROM tsk_files efs
-                    WHERE efs.fs_obj_id=data.fs_obj_id AND efs.meta_addr=data.meta_addr
-                      AND efs.type=0 AND efs.attr_type=256)
-                AND NOT EXISTS(SELECT 1 FROM martyrdom_ntfs_efs_scans scan
-                    WHERE scan.fs_obj_id=data.fs_obj_id AND scan.meta_addr=data.meta_addr)
-              GROUP BY data.fs_obj_id,data.meta_addr
-              ORDER BY data.fs_obj_id,data.meta_addr
-              LIMIT ?",
-        )?;
-        let rows = statement.query_map(params![MAX_EFS_IMAGE_GROUPS as i64 + 1], |row| {
-            Ok((
-                row.get::<_, i64>(0)?,
-                row.get::<_, i64>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, i64>(3)?,
-                row.get::<_, i64>(4)?,
-                row.get::<_, i64>(5)?,
-            ))
-        })?;
-        let mut candidates = Vec::new();
-        for row in rows {
-            let (fs, meta, attr, size, offset, sector) = row?;
-            candidates.push(EfsDiscoveryCandidate {
-                filesystem_object_id: fs,
-                metadata_address: meta,
-                data_attribute_id: attr,
-                data_size: u64::try_from(size).map_err(|_| {
-                    AppError::Conflict("NTFS data attribute has a negative size".into())
-                })?,
-                filesystem_offset_bytes: u64::try_from(offset).map_err(|_| {
-                    AppError::Conflict("NTFS filesystem has a negative image offset".into())
-                })?,
-                sector_size: u64::try_from(sector)
-                    .ok()
-                    .filter(|value| *value > 0)
-                    .unwrap_or(DEFAULT_SECTOR_SIZE),
-            });
-        }
-        candidates
-    };
-    if candidates.len() > MAX_EFS_IMAGE_GROUPS {
-        return Err(AppError::Conflict(format!(
-            "EFS discovery exceeds the {MAX_EFS_IMAGE_GROUPS}-record limit"
-        )));
-    }
-    for candidate in candidates {
-        if candidate.filesystem_offset_bytes % candidate.sector_size != 0 {
-            return Err(AppError::Conflict(
-                "NTFS filesystem offset is not sector aligned".into(),
-            ));
-        }
-        let output = runner.inspect_file(
-            istat_program,
-            &TskMetadataInvocation {
-                segments: segments.to_vec(),
-                sector_size: candidate.sector_size,
-                filesystem_offset_sectors: candidate.filesystem_offset_bytes
-                    / candidate.sector_size,
-                metadata_address: candidate.metadata_address,
-            },
-            timeout,
-        )?;
-        let parsed = parse_efs_istat(&output, candidate.metadata_address)?;
-        if parsed.efs_attribute_id.is_some()
-            && (parsed.data_attribute_id != candidate.data_attribute_id
-                || parsed.data_size != candidate.data_size)
-        {
-            return Err(AppError::Conflict(
-                "istat data attribute no longer matches the TSK catalog".into(),
-            ));
-        }
-        let transaction = connection.transaction()?;
-        transaction.execute(
-            "INSERT INTO martyrdom_ntfs_efs_scans(fs_obj_id,meta_addr,data_attr_id,data_size) VALUES(?,?,?,?)",
-            params![candidate.filesystem_object_id,candidate.metadata_address,candidate.data_attribute_id,i64::try_from(candidate.data_size).map_err(|_| AppError::Conflict("NTFS data size exceeds catalog range".into()))?],
-        )?;
-        if let (Some(attribute_id), Some(size)) = (parsed.efs_attribute_id, parsed.efs_size) {
-            transaction.execute(
-                "INSERT INTO martyrdom_ntfs_efs_streams(fs_obj_id,meta_addr,data_attr_id,efs_attr_id,efs_size) VALUES(?,?,?,?,?)",
-                params![candidate.filesystem_object_id,candidate.metadata_address,candidate.data_attribute_id,attribute_id,i64::try_from(size).map_err(|_| AppError::Conflict("EFS metadata size exceeds catalog range".into()))?],
+    loop {
+        let candidates = {
+            let mut statement = connection.prepare(
+                "SELECT data.fs_obj_id,data.meta_addr,data.attr_id,data.size,fs.img_offset,
+                        COALESCE(NULLIF(img.ssize,0),512)
+                   FROM tsk_files data
+                   JOIN tsk_fs_info fs ON fs.obj_id=data.fs_obj_id AND fs.fs_type=1
+                   JOIN tsk_image_info img ON img.obj_id=data.data_source_obj_id
+                  WHERE data.type=0 AND data.attr_type=128 AND data.obj_id>0
+                    AND data.fs_obj_id>0 AND data.meta_addr>=0 AND data.attr_id>=0
+                    AND data.size>0 AND COALESCE(data.has_layout,0)=0
+                    AND COALESCE(data.meta_type,0)=1 AND COALESCE(data.dir_type,0)<>3
+                    AND (COALESCE(data.dir_flags,0)&3)=1
+                    AND (COALESCE(data.meta_flags,0)&3)=1
+                    AND NOT EXISTS(SELECT 1 FROM tsk_files efs
+                        WHERE efs.fs_obj_id=data.fs_obj_id AND efs.meta_addr=data.meta_addr
+                          AND efs.type=0 AND efs.attr_type=256)
+                    AND NOT EXISTS(SELECT 1 FROM martyrdom_ntfs_efs_scans scan
+                        WHERE scan.fs_obj_id=data.fs_obj_id AND scan.meta_addr=data.meta_addr)
+                  GROUP BY data.fs_obj_id,data.meta_addr
+                  ORDER BY data.fs_obj_id,data.meta_addr
+                  LIMIT ?",
             )?;
+            let rows = statement.query_map(params![EFS_DISCOVERY_CHUNK_SIZE], |row| {
+                Ok((
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, i64>(1)?,
+                    row.get::<_, i64>(2)?,
+                    row.get::<_, i64>(3)?,
+                    row.get::<_, i64>(4)?,
+                    row.get::<_, i64>(5)?,
+                ))
+            })?;
+            let mut candidates = Vec::new();
+            for row in rows {
+                let (fs, meta, attr, size, offset, sector) = row?;
+                candidates.push(EfsDiscoveryCandidate {
+                    filesystem_object_id: fs,
+                    metadata_address: meta,
+                    data_attribute_id: attr,
+                    data_size: u64::try_from(size).map_err(|_| {
+                        AppError::Conflict("NTFS data attribute has a negative size".into())
+                    })?,
+                    filesystem_offset_bytes: u64::try_from(offset).map_err(|_| {
+                        AppError::Conflict("NTFS filesystem has a negative image offset".into())
+                    })?,
+                    sector_size: u64::try_from(sector)
+                        .ok()
+                        .filter(|value| *value > 0)
+                        .unwrap_or(DEFAULT_SECTOR_SIZE),
+                });
+            }
+            candidates
+        };
+        if candidates.is_empty() {
+            break;
         }
-        transaction.commit()?;
+        for candidate in candidates {
+            if candidate.filesystem_offset_bytes % candidate.sector_size != 0 {
+                return Err(AppError::Conflict(
+                    "NTFS filesystem offset is not sector aligned".into(),
+                ));
+            }
+            let output = runner.inspect_file(
+                istat_program,
+                &TskMetadataInvocation {
+                    segments: segments.to_vec(),
+                    sector_size: candidate.sector_size,
+                    filesystem_offset_sectors: candidate.filesystem_offset_bytes
+                        / candidate.sector_size,
+                    metadata_address: candidate.metadata_address,
+                },
+                timeout,
+            )?;
+            let parsed = parse_efs_istat(&output, candidate.metadata_address)?;
+            if parsed.efs_attribute_id.is_some()
+                && (parsed.data_attribute_id != candidate.data_attribute_id
+                    || parsed.data_size != candidate.data_size)
+            {
+                return Err(AppError::Conflict(
+                    "istat data attribute no longer matches the TSK catalog".into(),
+                ));
+            }
+            let transaction = connection.transaction()?;
+            transaction.execute(
+                "INSERT INTO martyrdom_ntfs_efs_scans(fs_obj_id,meta_addr,data_attr_id,data_size) VALUES(?,?,?,?)",
+                params![candidate.filesystem_object_id,candidate.metadata_address,candidate.data_attribute_id,i64::try_from(candidate.data_size).map_err(|_| AppError::Conflict("NTFS data size exceeds catalog range".into()))?],
+            )?;
+            if let (Some(attribute_id), Some(size)) = (parsed.efs_attribute_id, parsed.efs_size) {
+                transaction.execute(
+                    "INSERT INTO martyrdom_ntfs_efs_streams(fs_obj_id,meta_addr,data_attr_id,efs_attr_id,efs_size) VALUES(?,?,?,?,?)",
+                    params![candidate.filesystem_object_id,candidate.metadata_address,candidate.data_attribute_id,attribute_id,i64::try_from(size).map_err(|_| AppError::Conflict("EFS metadata size exceeds catalog range".into()))?],
+                )?;
+            }
+            transaction.commit()?;
+        }
     }
     Ok(())
 }

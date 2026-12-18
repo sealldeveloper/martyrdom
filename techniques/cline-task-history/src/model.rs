@@ -9,7 +9,7 @@ pub const PROTOCOL: &str = "martyrdom.plugin/v1";
 pub const MAX_PHYSICAL_BYTES: u64 = 8 * 1024 * 1024;
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
 pub const MAX_OUTPUT_BYTES: u64 = 2 * 1024 * 1024;
-pub const MAX_MESSAGES: usize = 2048;
+pub const MAX_MESSAGES: usize = (isize::MAX - 1) as usize;
 pub const MAX_BLOCKS: usize = 16384;
 pub const MAX_BLOCKS_PER_MESSAGE: usize = 512;
 

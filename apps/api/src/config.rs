@@ -86,13 +86,13 @@ impl Config {
             tsk_icat_program: None,
             tsk_fls_program: None,
             max_technique_inputs: env_usize("MARTYRDOM_MAX_TECHNIQUE_INPUTS", 10_000)
-                .clamp(1, 100_000),
+                .clamp(1, usize::MAX),
             max_technique_stage_bytes: env_u64(
                 "MARTYRDOM_MAX_TECHNIQUE_STAGE_BYTES",
                 8 * 1024 * 1024 * 1024,
             )
             .clamp(1024 * 1024, 64 * 1024 * 1024 * 1024),
-            max_derived_files: env_usize("MARTYRDOM_MAX_DERIVED_FILES", 10_000).clamp(1, 100_000),
+            max_derived_files: env_usize("MARTYRDOM_MAX_DERIVED_FILES", usize::MAX).max(1),
             max_derived_bytes: env_u64("MARTYRDOM_MAX_DERIVED_BYTES", 4 * 1024 * 1024 * 1024)
                 .clamp(1024 * 1024, 64 * 1024 * 1024 * 1024),
             max_derived_depth: env_u64("MARTYRDOM_MAX_DERIVED_DEPTH", 4).clamp(1, 16) as u32,

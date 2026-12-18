@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::{Artifact, ArtifactSink, ParseStats, PluginError, Provenance, valid_sync_path,
     model::{PLUGIN_ID, PLUGIN_VERSION}, reader::check_cancelled};
 
-const MAX_ROWS: usize = 1_000;
+const MAX_ROWS: usize = (isize::MAX - 1) as usize;
 const MAX_PATH: usize = 2_048;
 
 struct SyncEvent {

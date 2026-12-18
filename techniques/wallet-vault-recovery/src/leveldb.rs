@@ -49,7 +49,7 @@ pub struct LevelDbConfig {
 impl Default for LevelDbConfig {
     fn default() -> Self {
         Self {
-            max_records: 250_000,
+            max_records: (i64::MAX - 1) as u64,
             max_value_bytes: 8 * 1024 * 1024,
             max_collected_bytes: 32 * 1024 * 1024,
         }

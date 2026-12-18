@@ -37,8 +37,8 @@ pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const HARD_MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
 pub const HARD_MAX_TOTAL_BYTES: u64 = 128 * 1024 * 1024;
 pub const MAX_JSON_INPUT_BYTES: u64 = 16 * 1024 * 1024;
-pub const HARD_MAX_RECORDS: u64 = 500_000;
-pub const HARD_MAX_ARTIFACTS: u64 = 1_000;
+pub const HARD_MAX_RECORDS: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_ARTIFACTS: u64 = (i64::MAX - 1) as u64;
 const MAX_LEVELDB_MEMBERS: usize = 4_096;
 
 #[derive(Clone, Deserialize)]
@@ -137,7 +137,7 @@ impl Default for RecoveryConfig {
             wallet_password: None,
             max_input_bytes: HARD_MAX_INPUT_BYTES,
             max_total_bytes: HARD_MAX_TOTAL_BYTES,
-            max_records: 250_000,
+            max_records: (i64::MAX - 1) as u64,
             max_artifacts: HARD_MAX_ARTIFACTS,
         }
     }

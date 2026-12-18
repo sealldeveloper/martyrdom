@@ -151,6 +151,15 @@ pub(super) struct ProgressView {
     coverage_cache: Option<CachedCoverage>,
 }
 
+pub(super) enum DockAction {
+    Command(super::Command),
+    DeleteSource {
+        case_id: String,
+        source_id: String,
+        name: String,
+    },
+}
+
 fn jobs_dock_fingerprint(case: &str, jobs: &[JobRecord]) -> u64 {
     let mut h = std::collections::hash_map::DefaultHasher::new();
     jobs.len().hash(&mut h);
@@ -161,6 +170,10 @@ fn jobs_dock_fingerprint(case: &str, jobs: &[JobRecord]) -> u64 {
             j.data_source_id.hash(&mut h);
             j.parent_job_id.hash(&mut h);
             j.status.hash(&mut h);
+            j.phase.hash(&mut h);
+            j.processed.hash(&mut h);
+            j.total.hash(&mut h);
+            j.message.hash(&mut h);
         }
     }
     h.finish()
@@ -174,6 +187,7 @@ fn sources_dock_fingerprint(case: &str, sources: &[DataSourceRecord]) -> u64 {
             idx.hash(&mut h);
             s.id.hash(&mut h);
             s.kind.hash(&mut h);
+            s.status.hash(&mut h);
         }
     }
     h.finish()
@@ -360,6 +374,55 @@ fn progress_counts(processed: u64, total: Option<u64>) -> (f32, String) {
     (fraction, text)
 }
 
+fn format_byte_count(bytes: u64) -> String {
+    const KIB: f64 = 1024.0;
+    const MIB: f64 = KIB * 1024.0;
+    const GIB: f64 = MIB * 1024.0;
+    const TIB: f64 = GIB * 1024.0;
+    let value = bytes as f64;
+    if value >= TIB {
+        format!("{:.2} TiB", value / TIB)
+    } else if value >= GIB {
+        format!("{:.2} GiB", value / GIB)
+    } else if value >= MIB {
+        format!("{:.1} MiB", value / MIB)
+    } else if value >= KIB {
+        format!("{:.1} KiB", value / KIB)
+    } else {
+        format!("{bytes} B")
+    }
+}
+
+fn job_progress_display(job: &JobRecord) -> (f32, String) {
+    if job.phase == "extracting-image"
+        && let Some(total) = job.total.filter(|&n| n > 0)
+    {
+        let clamped = job.processed.min(total);
+        let percent = u128::from(clamped) * 100 / u128::from(total);
+        let fraction = (clamped as f64 / total as f64) as f32;
+        return (
+            fraction,
+            format!(
+                "{} / {}   ·   {percent}%",
+                format_byte_count(clamped),
+                format_byte_count(total)
+            ),
+        );
+    }
+    if job.total.is_none() && job.processed == 0 && matches!(job.status.as_str(), "queued" | "running") {
+        let label = match job.phase.as_str() {
+            "preparing-image" => "preparing",
+            "extracting-image" => "extracting",
+            "cataloging" => "cataloging",
+            "importing" => "importing",
+            other if !other.is_empty() => other,
+            _ => "working",
+        };
+        return (0., label.to_owned());
+    }
+    progress_counts(job.processed, job.total)
+}
+
 impl ProgressView {
     pub(super) fn clear(&mut self) {
         *self = Self {
@@ -456,6 +519,7 @@ impl ProgressView {
             .and_then(|c| c.caption.as_deref())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub(super) fn dock(
         &mut self,
         ui: &mut egui::Ui,
@@ -467,7 +531,8 @@ impl ProgressView {
         latest: Option<&[JobRecord]>,
         enabled: bool,
         can_retry: bool,
-    ) -> (Option<Request>, Option<super::Command>) {
+        can_delete_source: bool,
+    ) -> (Option<Request>, Option<DockAction>) {
         let jobs_fp = jobs_dock_fingerprint(case, jobs);
         let sources_fp = sources_dock_fingerprint(case, sources);
         let need_rebuild = self.dock_cache.as_ref().is_none_or(|c| {
@@ -537,7 +602,7 @@ impl ProgressView {
                             });
                     }
                     let total = current.total.filter(|&n| n > 0);
-                    let (fraction, text) = progress_counts(current.processed, total);
+                    let (fraction, text) = job_progress_display(current);
                     if total.is_none() && active > 0 {
                         ui.spinner();
                     }
@@ -552,27 +617,53 @@ impl ProgressView {
                     // Missing totals have no meaningful percentage. Avoid a misleading
                     // empty bar on a completed job; use the space for its status instead.
                     let toggled = if width >= 48. {
-                        let meter = if total.is_some() {
-                            ui.add(
-                                egui::ProgressBar::new(fraction)
-                                    .corner_radius(0)
-                                    .desired_width(width)
-                                    .desired_height(9.)
-                                    .fill(color),
-                            )
+                        if total.is_some() {
+                            let show_msg = active > 0 && !message.is_empty() && width >= 260.;
+                            let mut clicked = false;
+                            let bar_width = if show_msg {
+                                let msg_w = (width * 0.52).min(360.);
+                                let msg_resp = ui
+                                    .add_sized(
+                                        [msg_w, 20.],
+                                        egui::Label::new(
+                                            egui::RichText::new(single_line(message)).small(),
+                                        )
+                                        .truncate(),
+                                    )
+                                    .interact(egui::Sense::click())
+                                    .on_hover_ui(|ui| {
+                                        ui.label(message);
+                                    });
+                                clicked |= msg_resp.clicked();
+                                (width - msg_w - ui.spacing().item_spacing.x).max(48.)
+                            } else {
+                                width
+                            };
+                            let bar_resp = ui
+                                .add(
+                                    egui::ProgressBar::new(fraction)
+                                        .corner_radius(0)
+                                        .desired_width(bar_width)
+                                        .desired_height(9.)
+                                        .fill(color),
+                                )
+                                .interact(egui::Sense::click())
+                                .on_hover_ui(|ui| {
+                                    ui.label(message);
+                                });
+                            clicked || bar_resp.clicked()
                         } else {
                             ui.add_sized(
                                 [width, 20.],
                                 egui::Label::new(egui::RichText::new(single_line(message)).small())
                                     .truncate(),
                             )
-                        };
-                        meter
                             .interact(egui::Sense::click())
                             .on_hover_ui(|ui| {
                                 ui.label(message);
                             })
                             .clicked()
+                        }
                     } else {
                         false
                     };
@@ -696,7 +787,19 @@ impl ProgressView {
                                 }
                                 if self.history || visible > 1 || show_details {
                                     ui.label(&job.status);
-                                    ui.label(progress_counts(job.processed, job.total).1);
+                                    let (frac, text) = job_progress_display(job);
+                                    if matches!(job.status.as_str(), "running")
+                                        && job.total.is_some_and(|n| n > 0)
+                                    {
+                                        ui.add(
+                                            egui::ProgressBar::new(frac)
+                                                .corner_radius(0)
+                                                .desired_width(110.)
+                                                .desired_height(7.)
+                                                .fill(super::theme::ACCENT),
+                                        );
+                                    }
+                                    ui.label(text);
                                 }
                                 if analysis
                                     && matches!(job.status.as_str(), "queued" | "running")
@@ -704,11 +807,13 @@ impl ProgressView {
                                         .add_enabled(enabled, egui::Button::new("Cancel"))
                                         .clicked()
                                 {
-                                    action = Some(super::Command::CancelAnalysis {
-                                        case_id: case.into(),
-                                        source_id: job.data_source_id.clone(),
-                                        job_id: job.id.clone(),
-                                    });
+                                    action = Some(DockAction::Command(
+                                        super::Command::CancelAnalysis {
+                                            case_id: case.into(),
+                                            source_id: job.data_source_id.clone(),
+                                            job_id: job.id.clone(),
+                                        },
+                                    ));
                                 }
                                 if analysis
                                     && matches!(
@@ -722,10 +827,38 @@ impl ProgressView {
                                         )
                                         .clicked()
                                 {
-                                    action = Some(super::Command::RetryAnalysis {
+                                    action = Some(DockAction::Command(
+                                        super::Command::RetryAnalysis {
+                                            case_id: case.into(),
+                                            source_id: job.data_source_id.clone(),
+                                            job_id: job.id.clone(),
+                                        },
+                                    ));
+                                }
+                                let source_failed = sources.iter().any(|s| {
+                                    s.case_id == case
+                                        && s.id == job.data_source_id
+                                        && s.status == "failed"
+                                });
+                                if can_delete_source
+                                    && source_failed
+                                    && ui
+                                        .add(
+                                            egui::Button::new(
+                                                egui::RichText::new("Delete source")
+                                                    .color(egui::Color32::WHITE),
+                                            )
+                                            .fill(egui::Color32::from_rgb(147, 56, 61)),
+                                        )
+                                        .on_hover_text(
+                                            "Delete this failed source's workspace records and working files; original evidence is untouched",
+                                        )
+                                        .clicked()
+                                {
+                                    action = Some(DockAction::DeleteSource {
                                         case_id: case.into(),
                                         source_id: job.data_source_id.clone(),
-                                        job_id: job.id.clone(),
+                                        name: name.to_owned(),
                                     });
                                 }
                                 // Keep the summary beside Retry so it doesn't cost a progress row.
@@ -1378,7 +1511,7 @@ mod tests {
         let mut render = |history, rows: &[JobRecord], expected: &[&str], count| {
             view.history = history;
             let mut output = ctx.run_ui(Default::default(), |ui| {
-                let _ = view.dock(ui, "case", None, &sources, &[], rows, None, true, false);
+                let _ = view.dock(ui, "case", None, &sources, &[], rows, None, true, false, false);
             });
             // Headless test: inspect the text shapes without a GPU texture upload.
             output.textures_delta.clear();
@@ -1490,6 +1623,7 @@ mod tests {
                     rows,
                     None,
                     true,
+                    false,
                     false,
                 );
             });
@@ -1688,5 +1822,73 @@ mod tests {
             summary(None, &[], "queued", 0, Some(0), 0, false),
             "Job · queued · 0 / 0"
         );
+    }
+
+    #[test]
+    fn failed_source_exposes_delete_button_and_multipart_progress_formats_bytes() {
+        let mut job = fixture().jobs.pop().unwrap();
+        job.parent_job_id = None;
+        job.technique_id = None;
+        job.status = "running".into();
+        job.phase = "extracting-image".into();
+        job.processed = 512 * 1024 * 1024;
+        job.total = Some(2 * 1024 * 1024 * 1024);
+        let (frac, text) = job_progress_display(&job);
+        assert!((frac - 0.25).abs() < 0.01);
+        assert!(text.contains("512.0 MiB"), "{text}");
+        assert!(text.contains("2.00 GiB"), "{text}");
+        assert!(text.contains("25%"), "{text}");
+
+        job.phase = "cataloging".into();
+        job.processed = 0;
+        job.total = None;
+        let (_, phase_text) = job_progress_display(&job);
+        assert_eq!(phase_text, "cataloging");
+
+        let failed_source = DataSourceRecord {
+            id: "source".into(),
+            case_id: "case".into(),
+            name: "Laptop1Final.E01".into(),
+            path: "/evidence/Laptop1Final.E01".into(),
+            canonical_path: "/evidence/Laptop1Final.E01".into(),
+            kind: "disk-image".into(),
+            status: "failed".into(),
+            file_count: 0,
+            artifact_count: 0,
+            technique_ids: vec![],
+            error: Some("tsk_loaddb failed".into()),
+            created_at: "time".into(),
+            updated_at: "time".into(),
+        };
+        job.status = "failed".into();
+        job.error = Some("tsk_loaddb failed".into());
+        let mut view = ProgressView {
+            open: true,
+            ..Default::default()
+        };
+        let mut output = egui::Context::default().run_ui(Default::default(), |ui| {
+            let _ = view.dock(
+                ui,
+                "case",
+                None,
+                std::slice::from_ref(&failed_source),
+                &[],
+                std::slice::from_ref(&job),
+                None,
+                true,
+                true,
+                true,
+            );
+        });
+        output.textures_delta.clear();
+        let labels: Vec<_> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(t) => Some(t.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(labels.contains(&"Delete source"), "{labels:?}");
     }
 }

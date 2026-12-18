@@ -12,8 +12,8 @@ pub const DEFAULT_MAX_SCAN_BYTES: u64 = 128 * 1024 * 1024;
 pub const HARD_MAX_SCAN_BYTES: u64 = 512 * 1024 * 1024;
 pub const DEFAULT_SCAN_CHUNK_BYTES: usize = 1024 * 1024;
 pub const HARD_MAX_SCAN_CHUNK_BYTES: usize = 4 * 1024 * 1024;
-pub const DEFAULT_MAX_ARTIFACTS: usize = 1024;
-pub const HARD_MAX_ARTIFACTS: usize = 4096;
+pub const DEFAULT_MAX_ARTIFACTS: usize = (isize::MAX - 1) as usize;
+pub const HARD_MAX_ARTIFACTS: usize = (isize::MAX - 1) as usize;
 pub const DEFAULT_MAX_MATCHES_PER_FORMAT: usize = 128;
 pub const HARD_MAX_MATCHES_PER_FORMAT: usize = 1024;
 
