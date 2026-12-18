@@ -1,4 +1,5 @@
 use std::{
+    ffi::OsString,
     fs,
     path::{Path, PathBuf},
 };
@@ -16,6 +17,9 @@ pub struct DiskImageSpec {
     /// Sparse VMDK is NEVER handed to a raw TSK adapter. The coordinator must
     /// prepare/resolve its verified durable representation first.
     pub requires_representation: bool,
+    /// ZIP archive wrapping a single supported disk image (or segmented set)
+    /// that must be safely unpacked into the source-scoped representation dir.
+    pub requires_zip_extraction: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -57,13 +61,25 @@ pub fn validate_disk_image(path: &Path) -> AppResult<DiskImageSpec> {
             supported_image_extensions()
         ))
     })?;
-    let (format, segmented) = classify_extension(&extension).ok_or_else(|| {
+    let (mut format, segmented) = classify_extension(&extension).ok_or_else(|| {
         AppError::BadRequest(format!(
             "unsupported disk-image format '.{extension}'; expected {}",
             supported_image_extensions()
         ))
     })?;
-    let tsk_image_type = validate_container_compatibility(&canonical, &extension)?;
+    let mut requires_zip_extraction = false;
+    let tsk_image_type = if extension == "zip" {
+        match crate::zip_image::validate_zip(&canonical)? {
+            crate::zip_image::ZipLayout::Logical => None,
+            crate::zip_image::ZipLayout::WrappedDiskImage(_) => {
+                format = "ZIP wrapped disk image";
+                requires_zip_extraction = true;
+                None
+            }
+        }
+    } else {
+        validate_container_compatibility(&canonical, &extension)?
+    };
     let requires_representation = extension == "vmdk" && tsk_image_type.is_none();
 
     let mut segments = if segmented {
@@ -81,6 +97,7 @@ pub fn validate_disk_image(path: &Path) -> AppResult<DiskImageSpec> {
         format,
         tsk_image_type,
         requires_representation,
+        requires_zip_extraction,
     })
 }
 
@@ -92,7 +109,74 @@ pub fn image_type_for_path(path: &Path) -> Option<&'static str> {
 }
 
 pub fn supported_image_extensions() -> &'static str {
-    ".img, .dd, .raw, split .001, .iso, .ad1, .E01/.Ex01, .aff/.afd/.afm, standalone supported streamOptimized/flat .vmdk, or fixed/raw-compatible .vhd"
+    ".img, .dd, .raw, split .001, .iso, .ad1, .zip, .E01/.Ex01, .aff/.afd/.afm, standalone supported streamOptimized/flat .vmdk, or fixed/raw-compatible .vhd"
+}
+
+/// Resolve a Sleuth Kit CLI executable (`tsk_loaddb`, `icat`, `fls`, `istat`,
+/// `blkcat`), checking an explicit environment override first, then bundled
+/// copies beside the current executable (`<exe_dir>/tsk/<name>` and
+/// `<exe_dir>/<name>`), before falling back to `PATH`.
+pub fn resolve_tsk_program(env_var: &str, default_name: &str) -> OsString {
+    if let Some(configured) = std::env::var_os(env_var)
+        && !configured.is_empty()
+    {
+        return configured;
+    }
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(dir) = exe.parent()
+    {
+        for base in [dir.join("tsk"), dir.to_path_buf()] {
+            let direct = base.join(default_name);
+            if direct.is_file() {
+                return direct.into_os_string();
+            }
+            if cfg!(windows) {
+                let exe_path = direct.with_extension("exe");
+                if exe_path.is_file() {
+                    return exe_path.into_os_string();
+                }
+            }
+        }
+    }
+    OsString::from(default_name)
+}
+
+/// Convert a canonical filesystem path into a CLI argument safe for Sleuth Kit
+/// and `libewf`. On Windows, `Path::canonicalize()` returns `\\?\` verbatim
+/// paths that cause `libewf` (in `tsk_loaddb`, `icat`, `fls`) to misidentify
+/// multipart `.E01` images as raw files with size `-1`. Strip `\\?\` when the
+/// stripped path fits in standard Win32 `MAX_PATH`.
+pub fn tsk_cli_path(path: &Path) -> OsString {
+    strip_windows_verbatim_for_cli(path)
+}
+
+fn strip_windows_verbatim_for_cli(path: &Path) -> OsString {
+    #[cfg(windows)]
+    {
+        strip_verbatim_str(path)
+            .map(OsString::from)
+            .unwrap_or_else(|| path.as_os_str().to_owned())
+    }
+    #[cfg(not(windows))]
+    {
+        path.as_os_str().to_owned()
+    }
+}
+
+#[cfg(any(windows, test))]
+fn strip_verbatim_str(path: &Path) -> Option<String> {
+    let text = path.to_str()?;
+    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        let candidate = format!(r"\\{unc}");
+        if candidate.len() < 260 {
+            return Some(candidate);
+        }
+    } else if let Some(plain) = text.strip_prefix(r"\\?\") {
+        if plain.len() < 260 {
+            return Some(plain.to_owned());
+        }
+    }
+    None
 }
 
 /// Converts a raw byte string from a TSK SQLite catalog into a safe, stable
@@ -226,6 +310,30 @@ pub(crate) fn is_ad1(path: &Path) -> bool {
     extension_lower(path).as_deref() == Some("ad1")
 }
 
+pub(crate) fn is_zip(path: &Path) -> bool {
+    extension_lower(path).as_deref() == Some("zip")
+}
+
+pub(crate) fn is_logical_container(path: &Path) -> bool {
+    is_ad1(path) || is_zip(path)
+}
+
+pub(crate) fn is_supported_inner_disk_extension(extension: &str) -> bool {
+    extension != "zip" && classify_extension(extension).is_some()
+}
+
+pub(crate) fn is_ewf_extension(extension: &str) -> bool {
+    ewf_segment_number(extension).is_some()
+}
+
+pub(crate) fn is_raw_segment_extension(extension: &str) -> bool {
+    raw_segment_number(extension).is_some()
+}
+
+pub(crate) fn segment_info(extension: &str) -> Option<(&'static str, u32)> {
+    segment_kind(extension)
+}
+
 fn extension_lower(path: &Path) -> Option<String> {
     path.extension()
         .map(|value| value.to_string_lossy().to_ascii_lowercase())
@@ -236,6 +344,7 @@ fn classify_extension(extension: &str) -> Option<(&'static str, bool)> {
         "img" | "dd" | "raw" => Some(("Raw image", false)),
         "iso" => Some(("ISO image", false)),
         "ad1" => Some(("AD1 logical image", false)),
+        "zip" => Some(("ZIP logical image", false)),
         "aff" => Some(("AFF image", false)),
         "afd" => Some(("AFF segmented image", false)),
         "afm" => Some(("AFF metadata image", false)),
@@ -416,6 +525,24 @@ mod tests {
     use tempfile::tempdir;
 
     use super::*;
+
+    #[test]
+    fn strips_windows_verbatim_prefix_for_tsk_cli_paths() {
+        assert_eq!(
+            strip_verbatim_str(Path::new(r"\\?\D:\Downloads\Laptop1Final.E01")).as_deref(),
+            Some(r"D:\Downloads\Laptop1Final.E01")
+        );
+        assert_eq!(
+            strip_verbatim_str(Path::new(r"\\?\UNC\server\share\disk.E01")).as_deref(),
+            Some(r"\\server\share\disk.E01")
+        );
+        assert_eq!(
+            strip_verbatim_str(Path::new(r"D:\Downloads\Laptop1Final.E01")),
+            None
+        );
+        let long = format!(r"\\?\D:\{}\disk.E01", "a".repeat(260));
+        assert_eq!(strip_verbatim_str(Path::new(&long)), None);
+    }
 
     #[test]
     fn orders_ewf_segments_from_any_selected_member() {

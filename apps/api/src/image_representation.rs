@@ -218,7 +218,30 @@ pub fn ensure_quiescent(data_dir: &Path, case: &str, source: Option<&str>) -> Ap
 /// Resolve only; never converts, repairs, follows a stored raw path, or falls
 /// back to interpreting a sparse VMDK as raw bytes.
 pub fn resolve(data_dir: &Path, source: &DataSourceRecord) -> AppResult<DiskImageSpec> {
-    let original = validate_disk_image(Path::new(&source.canonical_path))?;
+    let source_path = Path::new(&source.canonical_path);
+    if crate::image::is_zip(source_path) {
+        let root = scoped_root(data_dir, &source.case_id, &source.id)?;
+        if root.join("zip-manifest.json").try_exists()? {
+            return resolve_zip_wrapped(data_dir, source);
+        }
+        let info = fs::symlink_metadata(source_path)?;
+        if info.file_type().is_symlink() || !info.is_file() {
+            return Err(refused("ZIP disk-image source must be a regular file"));
+        }
+        let canonical = source_path.canonicalize()?;
+        return Ok(DiskImageSpec {
+            primary: canonical.clone(),
+            segments: vec![canonical],
+            format: "ZIP logical image",
+            tsk_image_type: None,
+            requires_representation: false,
+            requires_zip_extraction: false,
+        });
+    }
+    let original = validate_disk_image(source_path)?;
+    if original.requires_zip_extraction {
+        return resolve_zip_wrapped(data_dir, source);
+    }
     if !original.requires_representation {
         return Ok(original);
     }
@@ -290,7 +313,185 @@ pub fn resolve(data_dir: &Path, source: &DataSourceRecord) -> AppResult<DiskImag
         format: "VMware stream-optimized disk (derived RAW)",
         tsk_image_type: Some("raw"),
         requires_representation: false,
+        requires_zip_extraction: false,
     })
+}
+
+fn zip_source_stamp(path: &Path) -> AppResult<String> {
+    let info = fs::symlink_metadata(path)?;
+    if info.file_type().is_symlink() || !info.is_file() {
+        return Err(refused("ZIP source must be a regular file"));
+    }
+    let modified = info
+        .modified()?
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_err(|_| refused("invalid ZIP modification time"))?
+        .as_nanos();
+    #[cfg(unix)]
+    let key = {
+        use std::os::unix::fs::MetadataExt;
+        format!(
+            "{}:{}:{}:{}",
+            info.dev(),
+            info.ino(),
+            info.ctime(),
+            info.ctime_nsec()
+        )
+    };
+    #[cfg(not(unix))]
+    let key = path.to_string_lossy();
+    Ok(format!("{key}:{}:{modified}", info.len()))
+}
+
+fn zip_stamp_matches(saved: &str, current: &str) -> bool {
+    if saved == current {
+        return true;
+    }
+    #[cfg(unix)]
+    if let (Some((device, old)), Some((_, new))) = (saved.split_once(':'), current.split_once(':'))
+    {
+        return device.parse::<u64>().is_ok() && old == new;
+    }
+    false
+}
+
+fn resolve_zip_wrapped(data_dir: &Path, source: &DataSourceRecord) -> AppResult<DiskImageSpec> {
+    let root = scoped_root(data_dir, &source.case_id, &source.id)?;
+    let extracted_dir = root.join("zip-extracted");
+    checked_path(&extracted_dir)?;
+    let manifest_path = root.join("zip-manifest.json");
+    checked_path(&manifest_path)?;
+    let bytes = fs::read(&manifest_path)?;
+    if bytes.len() as u64 > MANIFEST_MAX {
+        return Err(refused("ZIP manifest exceeds bound"));
+    }
+    let manifest: Value =
+        serde_json::from_slice(&bytes).map_err(|_| refused("invalid ZIP manifest"))?;
+    if manifest["schemaVersion"] != 1
+        || manifest["profile"] != "zip-wrapped-disk-image-v1"
+        || manifest["caseId"] != source.case_id
+        || manifest["sourceId"] != source.id
+        || manifest["sourcePath"] != source.canonical_path
+    {
+        return Err(refused("ZIP manifest lineage mismatch"));
+    }
+    let saved_stamp = manifest["sourceStamp"]
+        .as_str()
+        .ok_or_else(|| refused("missing ZIP source stamp"))?;
+    let current_stamp = zip_source_stamp(Path::new(&source.canonical_path))?;
+    if !zip_stamp_matches(saved_stamp, &current_stamp) {
+        return Err(refused(
+            "Original ZIP archive changed since indexing; re-verify before retrying",
+        ));
+    }
+    let files = manifest["files"]
+        .as_array()
+        .filter(|arr| !arr.is_empty())
+        .ok_or_else(|| refused("ZIP manifest contains no extracted files"))?;
+    let mut primary = None;
+    for entry in files {
+        let name = entry["name"]
+            .as_str()
+            .filter(|n| !n.is_empty() && !n.contains(['/', '\\', '\0']) && !matches!(*n, "." | ".."))
+            .ok_or_else(|| refused("invalid extracted filename in ZIP manifest"))?;
+        let expected_bytes = entry["bytes"]
+            .as_u64()
+            .ok_or_else(|| refused("missing extracted byte count in ZIP manifest"))?;
+        let candidate = extracted_dir.join(name);
+        checked_path(&candidate)?;
+        let info = fs::symlink_metadata(&candidate)?;
+        if info.file_type().is_symlink() || !info.is_file() || info.len() != expected_bytes {
+            return Err(refused("extracted ZIP disk image changed or missing"));
+        }
+        if primary.is_none() {
+            primary = Some(candidate);
+        }
+    }
+    let primary = primary.ok_or_else(|| refused("missing primary extracted disk image"))?;
+    let spec = validate_disk_image(&primary)?;
+    if spec.requires_representation || spec.requires_zip_extraction {
+        return Err(refused(
+            "nested archives or sparse VMDK inside ZIP are unsupported",
+        ));
+    }
+    Ok(spec)
+}
+
+fn prepare_zip_wrapped(data_dir: &Path, source: &DataSourceRecord) -> AppResult<DiskImageSpec> {
+    let root = scoped_root(data_dir, &source.case_id, &source.id)?;
+    let manifest_path = root.join("zip-manifest.json");
+    if manifest_path.try_exists()? {
+        return resolve_zip_wrapped(data_dir, source);
+    }
+    let zip_path = Path::new(&source.canonical_path);
+    let stamp = zip_source_stamp(zip_path)?;
+    let members = match crate::zip_image::validate_zip(zip_path)? {
+        crate::zip_image::ZipLayout::WrappedDiskImage(members) => members,
+        crate::zip_image::ZipLayout::Logical => {
+            return Err(refused("ZIP archive no longer wraps a disk image"));
+        }
+    };
+    let parent = root
+        .parent()
+        .ok_or_else(|| refused("missing workspace parent"))?;
+    fs::create_dir_all(parent)?;
+    checked_path(parent)?;
+    if root.try_exists()? {
+        fs::remove_dir_all(&root)?;
+    }
+    fs::create_dir(&root)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&root, fs::Permissions::from_mode(0o700))?;
+    }
+    let extracted_dir = root.join("zip-extracted");
+    fs::create_dir(&extracted_dir)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(&extracted_dir, fs::Permissions::from_mode(0o700))?;
+    }
+    let extracted = match crate::zip_image::extract_wrapped_members(zip_path, &members, &extracted_dir)
+    {
+        Ok(items) => items,
+        Err(error) => {
+            let _ = fs::remove_dir_all(&root);
+            return Err(error);
+        }
+    };
+    if zip_source_stamp(zip_path)? != stamp {
+        let _ = fs::remove_dir_all(&root);
+        return Err(refused("ZIP archive changed during extraction"));
+    }
+    let files_json: Vec<Value> = extracted
+        .iter()
+        .map(|(name, _, bytes, sha256)| {
+            serde_json::json!({"name": name, "bytes": bytes, "sha256": sha256})
+        })
+        .collect();
+    let manifest = serde_json::json!({
+        "schemaVersion": 1,
+        "profile": "zip-wrapped-disk-image-v1",
+        "caseId": source.case_id,
+        "sourceId": source.id,
+        "sourcePath": source.canonical_path,
+        "sourceStamp": stamp,
+        "files": files_json,
+    });
+    let mut options = fs::OpenOptions::new();
+    options.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        options
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC);
+    }
+    let mut file = options.open(&manifest_path)?;
+    file.write_all(&serde_json::to_vec(&manifest)?)?;
+    file.sync_all()?;
+    resolve_zip_wrapped(data_dir, source)
 }
 fn helper() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../scripts/convert_vmdk_derived.py")
@@ -407,6 +608,9 @@ fn create_workflow(root: &Path, case: &str, source: &str) -> AppResult<String> {
 /// Any partial publication is a failure requiring explicit owned cleanup.
 pub fn prepare(data_dir: &Path, source: &DataSourceRecord) -> AppResult<DiskImageSpec> {
     let original = validate_disk_image(Path::new(&source.canonical_path))?;
+    if original.requires_zip_extraction {
+        return prepare_zip_wrapped(data_dir, source);
+    }
     if !original.requires_representation {
         return Ok(original);
     }

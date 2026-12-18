@@ -113,12 +113,12 @@ impl AppState {
                 .tsk_icat_program
                 .as_ref()
                 .map(|program| program.as_os_str().to_owned())
-                .unwrap_or_else(|| "icat".into()),
+                .unwrap_or_else(|| crate::image::resolve_tsk_program("MARTYRDOM_TSK_ICAT", "icat")),
             config
                 .tsk_fls_program
                 .as_ref()
                 .map(|program| program.as_os_str().to_owned())
-                .unwrap_or_else(|| "fls".into()),
+                .unwrap_or_else(|| crate::image::resolve_tsk_program("MARTYRDOM_TSK_FLS", "fls")),
         ));
         let ingest = IngestService::new(
             control.clone(),

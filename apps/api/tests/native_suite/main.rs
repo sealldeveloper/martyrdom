@@ -9,5 +9,6 @@ mod native_firefox_recovery;
 mod native_hierarchy_commands;
 mod native_steganography;
 mod native_strings;
+mod native_zip;
 mod outbox_integration;
 mod recovery_worker_e2e;

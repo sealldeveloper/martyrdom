@@ -44,6 +44,7 @@ pub mod registry_catalog;
 mod state;
 pub mod strings;
 pub mod windows;
+pub(crate) mod zip_image;
 
 #[cfg(feature = "http")]
 pub use api::router;

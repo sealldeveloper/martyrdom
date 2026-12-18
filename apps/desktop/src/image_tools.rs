@@ -8,7 +8,7 @@ pub fn availability() -> String {
         ("MARTYRDOM_TSK_ICAT", "icat"),
         ("MARTYRDOM_TSK_FLS", "fls"),
     ] {
-        let configured = env::var_os(variable).unwrap_or_else(|| tool.into());
+        let configured = martyrdom_api::image::resolve_tsk_program(variable, tool);
         let path = Path::new(&configured);
         let found = if path.components().count() > 1 {
             path.is_file()
@@ -28,7 +28,7 @@ pub fn availability() -> String {
         "TSK program files found. Format compatibility is checked on admission.".into()
     } else {
         format!(
-            "TSK tools not found: {}. Image indexing or content reads may fail.",
+            "TSK tools not found: {}. Logical AD1/ZIP images still work; raw/E01 disk images need The Sleuth Kit.",
             missing.join(", ")
         )
     }

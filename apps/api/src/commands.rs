@@ -427,8 +427,13 @@ pub(crate) fn probe_bitlocker_source_command(
     state: &AppState,
     input: ProbeBitlockerSource,
 ) -> AppResult<BitlockerProbeResponse> {
-    let canonical = validate_disk_image(Path::new(&input.path))?.primary;
-    validate_source_workspace_separation(&state.config, &canonical)?;
+    let spec = validate_disk_image(Path::new(&input.path))?;
+    if crate::image::is_logical_container(&spec.primary) {
+        return Err(AppError::BadRequest(
+            "BitLocker probing is not supported for AD1 or ZIP containers".into(),
+        ));
+    }
+    validate_source_workspace_separation(&state.config, &spec.primary)?;
     crate::bitlocker::probe_path(&input.path)
 }
 
@@ -490,7 +495,14 @@ pub(crate) fn create_configured_source(
     let canonical = match kind.as_str() {
         "memory-dump" => crate::ingest::memory::validate_path(Path::new(&input.path)),
         "directory" => validate_directory_root(Path::new(&input.path)),
-        "disk-image" => validate_disk_image(Path::new(&input.path)).map(|spec| spec.primary),
+        "disk-image" => validate_disk_image(Path::new(&input.path)).and_then(|spec| {
+            if bitlocker_unlock.is_some() && crate::image::is_logical_container(&spec.primary) {
+                return Err(AppError::BadRequest(
+                    "BitLocker unlock is not supported for AD1 or ZIP containers".into(),
+                ));
+            }
+            Ok(spec.primary)
+        }),
         _ => Err(AppError::BadRequest(format!(
             "unsupported data-source kind '{kind}'"
         ))),
