@@ -8,10 +8,10 @@ pub const PLUGIN_ID: &str = "org.martyrdom.archive.protection";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const PARSER_VERSION: &str = "martyrdom-archive-protection/1";
 
-const DEFAULT_MAX_INPUT_BYTES: u64 = 8 * 1024 * 1024 * 1024;
-const HARD_MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024 * 1024;
-const DEFAULT_MAX_HEADER_BYTES: u64 = 64 * 1024 * 1024;
-const HARD_MAX_HEADER_BYTES: u64 = 256 * 1024 * 1024;
+const DEFAULT_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
+const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
+const DEFAULT_MAX_HEADER_BYTES: u64 = (i64::MAX - 1) as u64;
+const HARD_MAX_HEADER_BYTES: u64 = (i64::MAX - 1) as u64;
 const DEFAULT_MAX_ENTRIES: u64 = (i64::MAX - 1) as u64;
 const HARD_MAX_ENTRIES: u64 = (i64::MAX - 1) as u64;
 const DEFAULT_MAX_EVIDENCE_RANGES: usize = 256;

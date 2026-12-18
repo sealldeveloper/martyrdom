@@ -14,7 +14,7 @@ pub const ODL_BLOCK_SIGNATURE: u32 = 0xCCDD_EEFF;
 pub const ODL_BLOCK_SIGNATURE_BYTES: [u8; 4] = ODL_BLOCK_SIGNATURE.to_le_bytes();
 pub const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
 
-pub const MAX_DECOMPRESSED_BYTES: usize = 128 * 1024 * 1024;
+pub const MAX_DECOMPRESSED_BYTES: usize = (isize::MAX - 1) as usize;
 pub const MAX_COMPRESSION_RATIO: u64 = 100;
 pub const MAX_BLOCK_DATA_LEN: usize = 4 * 1024 * 1024;
 pub const MAX_CODE_IDENT_LEN: usize = 512;

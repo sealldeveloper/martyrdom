@@ -27,8 +27,8 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-const MAX_LINE_BYTES: usize = 64 * 1024;
-const MAX_LOG_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_LINE_BYTES: usize = (isize::MAX - 1) as usize;
+const MAX_LOG_BYTES: u64 = (i64::MAX - 1) as u64;
 const MAX_LOGS: usize = 2;
 const MAX_VALUE_BYTES: usize = 64 * 1024;
 const MOBAXTERM_REG_PATH: &str = r"Software\Mobatek\MobaXterm";

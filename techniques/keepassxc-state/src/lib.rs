@@ -12,9 +12,9 @@ use reader::{check_cancelled, read_prefix};
 pub const PLUGIN_ID: &str = "org.martyrdom.password.keepassxc-state";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const PROTOCOL: &str = "martyrdom.plugin/v1";
-pub const MAX_PHYSICAL_BYTES: u64 = 65_536;
+pub const MAX_PHYSICAL_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const MAX_FRAME_BYTES: usize = 65_536;
-pub const MAX_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_OUTPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]

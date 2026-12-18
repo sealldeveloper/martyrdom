@@ -6,7 +6,7 @@ use thiserror::Error;
 
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const TECHNIQUE_ID: &str = "org.martyrdom.data-source.integrity";
-pub const HARD_MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024 * 1024 * 1024;
+pub const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_SEGMENTS: usize = 16_384;
 pub const HARD_MAX_CHECKPOINT_BYTES: u64 = 256 * 1024;
 pub const HARD_MAX_LABEL_BYTES: usize = 4_096;

@@ -16,8 +16,8 @@ use yara_x::{Compiler, PatternKind, Rules, Scanner, SourceCode};
 
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const ENGINE_VERSION: &str = "1.25.0";
-pub const HARD_MAX_FILE_BYTES: u64 = 512 * 1024 * 1024;
-pub const HARD_MAX_RULE_BYTES: u64 = 64 * 1024 * 1024;
+pub const HARD_MAX_FILE_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_RULE_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_RULE_FILES: usize = 2_048;
 pub const HARD_MAX_MATCHES_PER_PATTERN: usize = 4_096;
 pub const HARD_MAX_MATCHED_RULES: usize = 10_000;

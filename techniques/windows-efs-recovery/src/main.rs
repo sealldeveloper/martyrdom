@@ -18,7 +18,7 @@ use zeroize::Zeroizing;
 
 const PROTOCOL: &str = "martyrdom.plugin/v1";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const MAX_PROTOCOL_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_PROTOCOL_OUTPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 
 #[derive(Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]

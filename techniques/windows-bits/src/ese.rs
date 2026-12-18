@@ -34,7 +34,7 @@ const CATALOG_TYPE_COLUMN: u16 = 2;
 const CATALOG_TYPE_LONG_VALUE: u16 = 4;
 
 /// Maximum aggregate bytes cached for reassembling separated Long Values from a single file.
-const MAX_TOTAL_LV_BYTES: usize = 64 * 1024 * 1024;
+const MAX_TOTAL_LV_BYTES: usize = (isize::MAX - 1) as usize;
 /// Maximum number of chunks allowed per separated Long Value ID.
 const MAX_CHUNKS_PER_LV: usize = 4_096;
 

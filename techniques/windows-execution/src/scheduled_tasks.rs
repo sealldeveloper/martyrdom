@@ -11,7 +11,7 @@ use crate::{
     time::{primary_timestamp, xml_time_json},
 };
 
-const HARD_MAX_TASK_BYTES: u64 = 16 * 1024 * 1024;
+const HARD_MAX_TASK_BYTES: u64 = (i64::MAX - 1) as u64;
 
 struct XmlBuffer {
     text: String,

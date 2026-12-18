@@ -5,7 +5,7 @@ use crate::{
 };
 use std::{collections::BTreeMap, fs::File, io::Read, sync::atomic::AtomicBool};
 
-const MAX_BYTES: u64 = 64 << 20;
+const MAX_BYTES: u64 = (i64::MAX - 1) as u64;
 const MAX_BLOCKS: usize = 65_536;
 const MAX_DEPTH: usize = 32;
 type Result<T> = std::result::Result<T, PluginError>;

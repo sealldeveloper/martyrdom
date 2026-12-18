@@ -4,7 +4,7 @@ use crate::{Artifact, Config, Error, Guard, Input, Service, Sink, Stats, VERSION
 use serde_json::{Map, Value, json};
 use std::{fs, io::Read};
 
-const MAX_PROFILE_BYTES: u64 = 1024 * 1024;
+const MAX_PROFILE_BYTES: u64 = (i64::MAX - 1) as u64;
 const MAX_WORKSPACES: usize = 128;
 const INVALID: Error = Error::Malformed("Slack workspace profile metadata");
 

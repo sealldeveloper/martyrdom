@@ -7,12 +7,12 @@ use zeroize::Zeroizing;
 
 pub const PLUGIN_ID: &str = "org.martyrdom.chat.electron-secrets";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const HARD_MAX_INPUT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-pub const HARD_MAX_TOTAL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+pub const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_TOTAL_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_ARTIFACTS: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_RECORDS: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_SECRET_BYTES: usize = 1024 * 1024;
-pub const MAX_CONFIG_BYTES: u64 = 1024 * 1024;
+pub const MAX_CONFIG_BYTES: u64 = (i64::MAX - 1) as u64;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct InputMessage {
@@ -85,7 +85,7 @@ impl Default for ParseConfig {
             max_records: (i64::MAX - 1) as u64,
             max_secret_bytes: HARD_MAX_SECRET_BYTES,
             max_value_bytes: HARD_MAX_SECRET_BYTES,
-            max_collected_bytes: 64 * 1024 * 1024,
+            max_collected_bytes: (isize::MAX - 1) as usize,
             progress_interval: 1_000,
         }
     }

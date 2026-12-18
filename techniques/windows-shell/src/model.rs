@@ -6,10 +6,10 @@ use thiserror::Error;
 
 pub const PLUGIN_ID: &str = "org.martyrdom.windows.shell";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const HARD_MAX_INPUT_BYTES: u64 = 1024 * 1024 * 1024;
+pub const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_ARTIFACTS: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_STREAMS: u64 = 100_000;
-pub const HARD_MAX_STRING_BYTES: usize = 1024 * 1024;
+pub const HARD_MAX_STRING_BYTES: usize = (isize::MAX - 1) as usize;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct InputMessage {
@@ -71,10 +71,10 @@ pub struct ParseConfig {
 impl Default for ParseConfig {
     fn default() -> Self {
         Self {
-            max_input_bytes: 512 * 1024 * 1024,
+            max_input_bytes: (i64::MAX - 1) as u64,
             max_artifacts: (i64::MAX - 1) as u64,
             max_streams: 20_000,
-            max_string_bytes: 256 * 1024,
+            max_string_bytes: (isize::MAX - 1) as usize,
             progress_interval: 250,
         }
     }

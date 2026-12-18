@@ -28,7 +28,7 @@ use zeroize::Zeroizing;
 
 use crate::InputMessage;
 
-const MAX_LOCAL_STATE_BYTES: u64 = 1024 * 1024;
+const MAX_LOCAL_STATE_BYTES: u64 = (i64::MAX - 1) as u64;
 const MAX_MASTERKEY_BYTES: u64 = 1024 * 1024;
 const MAX_ENCODED_KEY_BYTES: usize = 256 * 1024;
 const ABE_FLAG_AES_256_GCM: u8 = 1;

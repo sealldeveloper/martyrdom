@@ -34,7 +34,7 @@ pub const PAGE_SIZE: usize = 8192;
 /// Fixed size of each Page Table of Contents entry (4 x u32 LE).
 pub const TOC_ENTRY_SIZE: usize = 16;
 /// Maximum reassembled record size (2 MiB) to bound memory usage.
-pub const MAX_RECORD_BYTES: usize = 2 * 1024 * 1024;
+pub const MAX_RECORD_BYTES: usize = (isize::MAX - 1) as usize;
 /// Default WMI persistence namespace when not explicitly encoded in a record.
 pub const DEFAULT_NAMESPACE: &str = r"root\subscription";
 

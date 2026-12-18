@@ -6,10 +6,10 @@ use thiserror::Error;
 
 pub const PLUGIN_ID: &str = "org.martyrdom.windows.thumbcache";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const HARD_MAX_INPUT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+pub const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_ENTRIES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_IDENTIFIER_BYTES: u64 = 1024 * 1024;
-pub const HARD_MAX_THUMBNAIL_BYTES: u64 = 256 * 1024 * 1024;
+pub const HARD_MAX_THUMBNAIL_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_DIMENSION: u32 = 1_000_000;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -74,7 +74,7 @@ pub struct ParseConfig {
 impl Default for ParseConfig {
     fn default() -> Self {
         Self {
-            max_input_bytes: 1024 * 1024 * 1024,
+            max_input_bytes: (i64::MAX - 1) as u64,
             max_entries: (i64::MAX - 1) as u64,
             max_identifier_bytes: 64 * 1024,
             max_thumbnail_bytes: 64 * 1024 * 1024,

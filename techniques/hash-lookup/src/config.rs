@@ -9,9 +9,9 @@ use crate::model::{
     sanitize_text,
 };
 
-const DEFAULT_MAX_INPUT_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
-const DEFAULT_MAX_HASH_SET_BYTES: u64 = 512 * 1024 * 1024;
-const DEFAULT_MAX_TOTAL_HASH_SET_BYTES: u64 = 1024 * 1024 * 1024;
+const DEFAULT_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
+const DEFAULT_MAX_HASH_SET_BYTES: u64 = (i64::MAX - 1) as u64;
+const DEFAULT_MAX_TOTAL_HASH_SET_BYTES: u64 = (i64::MAX - 1) as u64;
 const DEFAULT_MAX_HASH_ENTRIES: usize = 2_000_000;
 const DEFAULT_MAX_HITS: usize = 4_096;
 const DEFAULT_PROGRESS_BYTES: u64 = 64 * 1024 * 1024;

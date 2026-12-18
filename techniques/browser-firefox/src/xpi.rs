@@ -14,7 +14,7 @@ use crate::{Artifact, ParseLimits, ParseResult, Provenance};
 #[cfg(test)]
 use crate::installed_xpi_path;
 
-const MAX_XPI_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_XPI_BYTES: u64 = (i64::MAX - 1) as u64;
 const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
 const MAX_ENTRIES: usize = 4096;
 const MAX_ITEMS: usize = 256;

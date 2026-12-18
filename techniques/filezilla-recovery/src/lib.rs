@@ -30,8 +30,8 @@ use zeroize::Zeroizing;
 
 pub const PLUGIN_ID: &str = "org.martyrdom.remote.filezilla-recovery";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const MAX_XML_BYTES: u64 = 16 * 1024 * 1024;
-pub const MAX_SQLITE_BYTES: u64 = 128 * 1024 * 1024;
+pub const MAX_XML_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const MAX_SQLITE_BYTES: u64 = (i64::MAX - 1) as u64;
 const MAX_MASTER_PASSWORD_BYTES: usize = 1024;
 const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 const OPERATION_LABEL: &str = "offline FileZilla credential and transfer queue recovery";

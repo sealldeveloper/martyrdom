@@ -35,8 +35,8 @@ use crate::{
 
 pub const PLUGIN_ID: &str = "org.martyrdom.chat.telegram-tdata-recovery";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
-pub const MAX_TOTAL_STAGED_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const MAX_TOTAL_STAGED_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const MAX_COMPANIONS: usize = 256;
 pub const MAX_PASSCODE_BYTES: usize = 1024;
 const MAX_SOURCE_PATH_CHARS: usize = 4096;

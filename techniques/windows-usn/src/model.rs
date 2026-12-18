@@ -7,11 +7,11 @@ use thiserror::Error;
 pub const PLUGIN_ID: &str = "org.martyrdom.windows.usn";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub const HARD_MAX_INPUT_BYTES: u64 = 256 * 1024 * 1024 * 1024;
+pub const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_RECORDS: u64 = (i64::MAX - 1) as u64;
-pub const HARD_MAX_RECORD_BYTES: u64 = 1024 * 1024;
+pub const HARD_MAX_RECORD_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_FILENAME_BYTES: u64 = 64 * 1024;
-pub const HARD_MAX_OUTPUT_BYTES: u64 = 127 * 1024 * 1024;
+pub const HARD_MAX_OUTPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct InputMessage {
@@ -70,11 +70,11 @@ pub struct ParseConfig {
 impl Default for ParseConfig {
     fn default() -> Self {
         Self {
-            max_input_bytes: 64 * 1024 * 1024 * 1024,
+            max_input_bytes: (i64::MAX - 1) as u64,
             max_records: (i64::MAX - 1) as u64,
-            max_record_bytes: 64 * 1024,
+            max_record_bytes: (i64::MAX - 1) as u64,
             max_filename_bytes: 4 * 1024,
-            max_output_bytes: 120 * 1024 * 1024,
+            max_output_bytes: (i64::MAX - 1) as u64,
         }
     }
 }

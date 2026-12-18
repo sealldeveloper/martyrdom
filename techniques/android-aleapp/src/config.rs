@@ -5,17 +5,17 @@ use serde_json::Value;
 
 use crate::PluginError;
 
-pub const HARD_MAX_INPUT_BYTES: u64 = 4 * 1024 * 1024 * 1024 * 1024;
+pub const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_INPUT_FILES: u64 = 5_000_000;
-pub const HARD_MAX_OUTPUT_BYTES: u64 = 512 * 1024 * 1024 * 1024;
+pub const HARD_MAX_OUTPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_OUTPUT_FILES: u64 = 2_000_000;
 pub const HARD_MAX_ARTIFACTS: u64 = (i64::MAX - 1) as u64;
-pub const HARD_MAX_TSV_BYTES: u64 = 512 * 1024 * 1024;
-pub const HARD_MAX_TIMELINE_BYTES: u64 = 64 * 1024 * 1024 * 1024;
-pub const HARD_MAX_TIMELINE_ROW_BYTES: u64 = 64 * 1024 * 1024;
+pub const HARD_MAX_TSV_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_TIMELINE_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_TIMELINE_ROW_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_TIMEOUT_SECONDS: u64 = 24 * 60 * 60;
 pub const HARD_MAX_MEMORY_MB: u64 = 64 * 1024;
-pub const HARD_MAX_FIELD_BYTES: usize = 4 * 1024 * 1024;
+pub const HARD_MAX_FIELD_BYTES: usize = (isize::MAX - 1) as usize;
 
 #[derive(Debug, Clone, Copy, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
@@ -82,14 +82,12 @@ const fn default_input_type() -> InputType {
     InputType::Auto
 }
 const fn default_max_input_bytes() -> u64 {
-    512 * 1024 * 1024 * 1024
-}
+    (i64::MAX - 1) as u64}
 const fn default_max_input_files() -> u64 {
     1_000_000
 }
 const fn default_max_output_bytes() -> u64 {
-    64 * 1024 * 1024 * 1024
-}
+    (i64::MAX - 1) as u64}
 const fn default_max_output_files() -> u64 {
     500_000
 }
@@ -97,8 +95,7 @@ const fn default_max_artifacts() -> u64 {
     (i64::MAX - 1) as u64
 }
 const fn default_max_tsv_bytes() -> u64 {
-    128 * 1024 * 1024
-}
+    (i64::MAX - 1) as u64}
 const fn default_max_timeline_bytes() -> u64 {
     8 * 1024 * 1024 * 1024
 }
@@ -106,8 +103,7 @@ const fn default_max_timeline_row_bytes() -> u64 {
     8 * 1024 * 1024
 }
 const fn default_max_field_bytes() -> usize {
-    1024 * 1024
-}
+    (isize::MAX - 1) as usize}
 const fn default_timeout_seconds() -> u64 {
     2 * 60 * 60
 }

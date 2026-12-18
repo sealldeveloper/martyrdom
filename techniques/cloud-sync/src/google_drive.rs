@@ -14,7 +14,7 @@ use rusqlite::{Connection, OpenFlags, OptionalExtension, types::ValueRef};
 use serde_json::{Map, Value};
 use crate::{model::{Artifact, InputMessage, ParseConfig, ParseStats, PluginError, Provenance, Warning, PLUGIN_ID, PLUGIN_VERSION}, parser::ArtifactSink};
 
-const MAX_DATABASE_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_DATABASE_BYTES: u64 = (i64::MAX - 1) as u64;
 const MAX_ITEMS: u64 = (i64::MAX - 1) as u64;
 
 fn unsupported(message: &str) -> PluginError { PluginError::UnsupportedInput(message.into()) }

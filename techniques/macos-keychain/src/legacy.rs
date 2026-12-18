@@ -24,7 +24,7 @@ const TABLE_METADATA: u32 = 0x8000_8000;
 const TABLE_SYMMETRIC_KEY: u32 = 17;
 const MAGIC_CMS_IV: [u8; 8] = [0x4a, 0xdd, 0xa2, 0x2c, 0x79, 0xe8, 0x21, 0x05];
 const MAX_TABLES: usize = 4096;
-const MAX_RECORD_BYTES: usize = 64 * 1024 * 1024;
+const MAX_RECORD_BYTES: usize = (isize::MAX - 1) as usize;
 const MAX_SECRET_BYTES: usize = 1024 * 1024;
 
 #[derive(Clone, Copy, Default)]

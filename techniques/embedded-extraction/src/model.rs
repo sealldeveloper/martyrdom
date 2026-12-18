@@ -6,13 +6,13 @@ use thiserror::Error;
 
 pub const PLUGIN_ID: &str = "org.martyrdom.embedded.extraction";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const HARD_MAX_INPUT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-pub const HARD_MAX_MEMBER_BYTES: u64 = 256 * 1024 * 1024;
-pub const HARD_MAX_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-pub const HARD_MAX_MEMBERS: u64 = 100_000;
+pub const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_MEMBER_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_TOTAL_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_MEMBERS: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_DEPTH: u32 = 8;
 pub const HARD_MAX_COMPRESSION_RATIO: u64 = 600;
-pub const HARD_MAX_NESTED_BYTES: u64 = 64 * 1024 * 1024;
+pub const HARD_MAX_NESTED_BYTES: u64 = (i64::MAX - 1) as u64;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct InputMessage {
@@ -85,8 +85,8 @@ impl Default for ParseConfig {
     fn default() -> Self {
         Self {
             output_directory: None,
-            max_input_bytes: 512 * 1024 * 1024,
-            max_member_bytes: 64 * 1024 * 1024,
+            max_input_bytes: (i64::MAX - 1) as u64,
+            max_member_bytes: (i64::MAX - 1) as u64,
             max_total_extracted_bytes: 512 * 1024 * 1024,
             max_members: 10_000,
             max_nesting_depth: 4,

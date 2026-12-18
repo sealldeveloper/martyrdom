@@ -69,7 +69,7 @@ impl Default for ParseLimits {
     fn default() -> Self {
         Self {
             max_artifacts: (isize::MAX - 1) as usize,
-            max_input_bytes: 4 * 1024 * 1024 * 1024,
+            max_input_bytes: (i64::MAX - 1) as u64,
         }
     }
 }

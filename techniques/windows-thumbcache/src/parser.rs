@@ -20,7 +20,7 @@ use crate::{
 
 const OUTPUT_TYPE: &str = "media.thumbnail_cache_entry";
 const SUPPORTED_VERSIONS: &[u32] = &[20, 21, 26, 28, 30, 31, 32];
-const MAX_ARTIFACT_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_ARTIFACT_BYTES: u64 = (i64::MAX - 1) as u64;
 
 // Cache entries are consecutive. Track the logical position to avoid seeking
 // separately for every header, identifier and payload read.

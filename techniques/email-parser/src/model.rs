@@ -6,12 +6,12 @@ use thiserror::Error;
 
 pub const PLUGIN_ID: &str = "org.martyrdom.email.parser";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const HARD_MAX_INPUT_BYTES: u64 = 128 * 1024 * 1024;
+pub const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_MESSAGE_BYTES: u64 = 64 * 1024 * 1024;
 pub const HARD_MAX_MESSAGES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_MIME_PARTS: usize = 5_000;
-pub const HARD_MAX_DECODED_BYTES_PER_MESSAGE: u64 = 128 * 1024 * 1024;
-pub const HARD_MAX_DECODED_BYTES_TOTAL: u64 = 512 * 1024 * 1024;
+pub const HARD_MAX_DECODED_BYTES_PER_MESSAGE: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_DECODED_BYTES_TOTAL: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_BODY_CHARS: usize = 1024 * 1024;
 pub const HARD_MAX_NESTED_DEPTH: usize = 16;
 pub const HARD_MAX_ARTIFACTS: u64 = (i64::MAX - 1) as u64;

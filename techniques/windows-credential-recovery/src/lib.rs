@@ -25,7 +25,7 @@ use zeroize::Zeroizing;
 
 pub const PLUGIN_ID: &str = "org.martyrdom.windows.credential-recovery";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const MAX_CREDENTIAL_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_CREDENTIAL_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const MAX_MASTERKEY_BYTES: u64 = 1024 * 1024;
 
 #[derive(Clone, Deserialize)]

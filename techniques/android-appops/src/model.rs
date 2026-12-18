@@ -5,11 +5,11 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const HARD_MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
+pub const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_ARTIFACTS: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_NODES: usize = 1_000_000;
 pub const HARD_MAX_DEPTH: usize = 128;
-pub const HARD_MAX_STRING_BYTES: usize = 1024 * 1024;
+pub const HARD_MAX_STRING_BYTES: usize = (isize::MAX - 1) as usize;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct InputMessage {

@@ -26,7 +26,7 @@ pub fn parse_audit_policy_csv(
     cancelled: &AtomicBool,
     sink: &mut dyn ArtifactSink,
 ) -> Result<ParseStats, PluginError> {
-    const MAX_AUDIT_CSV_BYTES: u64 = 16 * 1024 * 1024;
+    const MAX_AUDIT_CSV_BYTES: u64 = (i64::MAX - 1) as u64;
     let limit = config.max_input_bytes.min(MAX_AUDIT_CSV_BYTES);
     if size > limit {
         return Err(PluginError::InputTooLarge {

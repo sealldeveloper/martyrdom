@@ -14,7 +14,7 @@ pub const MAPPING_TRAILER: u32 = 0x0000_DCBA;
 /// Sentinel indicating an unmapped/free logical page slot.
 pub const UNMAPPED_PAGE: u32 = 0xFFFF_FFFF;
 /// Maximum allowed size of a staged `MAPPING*.MAP` companion (16 MiB).
-pub const MAX_MAPPING_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_MAPPING_BYTES: u64 = (i64::MAX - 1) as u64;
 /// Maximum number of logical page entries supported (65,536 * 8 KiB = 512 MiB).
 pub const MAX_MAPPING_ENTRIES: usize = 65_536;
 

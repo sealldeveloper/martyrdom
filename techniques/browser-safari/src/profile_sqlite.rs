@@ -11,7 +11,7 @@ use crate::{
 
 const MAX_TABLES: usize = 128;
 const MAX_COLUMNS: usize = 256;
-const MAX_TEXT_BYTES: usize = 1024 * 1024;
+const MAX_TEXT_BYTES: usize = (isize::MAX - 1) as usize;
 
 pub(crate) fn parse_session_database(
     path: &Path,

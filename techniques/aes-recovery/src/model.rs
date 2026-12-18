@@ -7,8 +7,8 @@ use thiserror::Error;
 
 pub const PLUGIN_ID: &str = "org.martyrdom.crypto.aes-recovery";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const HARD_MAX_INPUT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-pub const HARD_MAX_OUTPUT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+pub const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_OUTPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 
 #[derive(Clone, Deserialize)]
 pub struct InputMessage {

@@ -8,9 +8,9 @@ pub const TECHNIQUE_ID: &str = "org.martyrdom.filesystem.deleted-recovery";
 pub const TECHNIQUE_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const RELATIONSHIP: &str = "recovered_deleted_file";
 pub const RECOVERY_METHOD: &str = "coordinator_tsk_icat_recover_v1";
-pub const HARD_MAX_CANDIDATE_BYTES: u64 = 16 * 1024 * 1024 * 1024 * 1024;
+pub const HARD_MAX_CANDIDATE_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_CANDIDATES: usize = 100_000;
-pub const HARD_MAX_TOTAL_BYTES: u64 = 16 * 1024 * 1024 * 1024 * 1024;
+pub const HARD_MAX_TOTAL_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_PATH_BYTES: usize = 16 * 1024;
 pub const HARD_MAX_NAME_BYTES: usize = 1_024;
 pub const HARD_MAX_STREAMS: usize = 128;
@@ -106,9 +106,9 @@ pub struct SelectionPolicy {
 impl Default for SelectionPolicy {
     fn default() -> Self {
         Self {
-            max_candidate_bytes: 4 * 1024 * 1024 * 1024,
+            max_candidate_bytes: (i64::MAX - 1) as u64,
             max_candidates: 10_000,
-            max_total_bytes: 4 * 1024 * 1024 * 1024,
+            max_total_bytes: (i64::MAX - 1) as u64,
             max_path_bytes: 4_096,
             max_name_bytes: 255,
         }

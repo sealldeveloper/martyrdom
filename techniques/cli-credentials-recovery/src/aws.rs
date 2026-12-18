@@ -8,7 +8,7 @@ use serde_json::{Map, Value, json};
 use std::sync::atomic::AtomicBool;
 use zeroize::Zeroizing;
 
-const MAX_LINE_BYTES: usize = 64 * 1024;
+const MAX_LINE_BYTES: usize = (isize::MAX - 1) as usize;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum AwsFileKind {

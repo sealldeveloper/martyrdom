@@ -6,12 +6,12 @@ use thiserror::Error;
 
 pub const PLUGIN_ID: &str = "org.martyrdom.windows.usage";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const HARD_MAX_INPUT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
-pub const HARD_MAX_ADAPTER_OUTPUT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+pub const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_ADAPTER_OUTPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_ARTIFACTS: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_RECORDS: u64 = (i64::MAX - 1) as u64;
-pub const HARD_MAX_TEXT_BYTES: usize = 1024 * 1024;
-pub const HARD_MAX_RECORD_BYTES: usize = 8 * 1024 * 1024;
+pub const HARD_MAX_TEXT_BYTES: usize = (isize::MAX - 1) as usize;
+pub const HARD_MAX_RECORD_BYTES: usize = (isize::MAX - 1) as usize;
 pub const HARD_MAX_ID_MAP_ENTRIES: u64 = 1_000_000;
 
 #[derive(Debug, Clone, Deserialize)]
@@ -83,8 +83,8 @@ impl Default for ParseConfig {
             max_adapter_output_bytes: 1024 * 1024 * 1024,
             max_artifacts: (i64::MAX - 1) as u64,
             max_records: (i64::MAX - 1) as u64,
-            max_text_bytes: 64 * 1024,
-            max_record_bytes: 4 * 1024 * 1024,
+            max_text_bytes: (isize::MAX - 1) as usize,
+            max_record_bytes: (isize::MAX - 1) as usize,
             max_id_map_entries: 250_000,
             progress_interval: 500,
             adapter_timeout_seconds: 600,

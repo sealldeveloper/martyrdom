@@ -21,7 +21,7 @@ use zip::ZipArchive;
 use crate::error::{AppError, AppResult};
 
 pub(crate) const MAX_ZIP_ENTRIES: usize = 500_000;
-pub(crate) const MAX_WRAPPED_IMAGE_BYTES: u64 = 128 * 1024 * 1024 * 1024;
+pub(crate) const MAX_WRAPPED_IMAGE_BYTES: u64 = 16 * 1024 * 1024 * 1024 * 1024;
 const MAX_COMPANION_METADATA_BYTES: u64 = 1024 * 1024;
 const STREAM_BUFFER_BYTES: usize = 64 * 1024;
 

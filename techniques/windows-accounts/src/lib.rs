@@ -26,11 +26,11 @@ use question_metadata::QuestionMetadata;
 
 pub const PLUGIN_ID: &str = "org.martyrdom.windows.accounts";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const HARD_MAX_INPUT_BYTES: u64 = 1024 * 1024 * 1024;
-pub const HARD_MAX_TOTAL_BYTES: u64 = 3 * 1024 * 1024 * 1024;
+pub const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_TOTAL_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_ARTIFACTS: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_RECORDS: u64 = (i64::MAX - 1) as u64;
-pub const HARD_MAX_TEXT_BYTES: usize = 128 * 1024;
+pub const HARD_MAX_TEXT_BYTES: usize = (isize::MAX - 1) as usize;
 const FILETIME_UNIX_EPOCH: i128 = 116_444_736_000_000_000;
 const FILETIME_TICKS_PER_SECOND: i128 = 10_000_000;
 
@@ -96,11 +96,11 @@ pub struct ParseConfig {
 impl Default for ParseConfig {
     fn default() -> Self {
         Self {
-            max_input_bytes: 512 * 1024 * 1024,
-            max_total_bytes: 1536 * 1024 * 1024,
+            max_input_bytes: (i64::MAX - 1) as u64,
+            max_total_bytes: (i64::MAX - 1) as u64,
             max_artifacts: (i64::MAX - 1) as u64,
             max_records: (i64::MAX - 1) as u64,
-            max_text_bytes: 64 * 1024,
+            max_text_bytes: (isize::MAX - 1) as usize,
             progress_interval: 500,
             include_backup_hives: false,
         }

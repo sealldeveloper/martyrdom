@@ -22,7 +22,7 @@ use crate::{
 };
 
 const HASH_CHUNK_BYTES: usize = 1024 * 1024;
-const MAX_PROVIDER_OUTPUT_BYTES: usize = 4 * 1024 * 1024;
+const MAX_PROVIDER_OUTPUT_BYTES: usize = (isize::MAX - 1) as usize;
 const MAX_PROVIDER_STDERR_BYTES: usize = 64 * 1024;
 
 pub trait DetectionProvider: Send {

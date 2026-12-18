@@ -27,7 +27,7 @@ use zeroize::Zeroizing;
 
 pub const PLUGIN_ID: &str = "org.martyrdom.remote.rdcman-recovery";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const MAX_MASTERKEY_BYTES: u64 = 1024 * 1024;
 const MAX_PASSWORD_B64_BYTES: usize = 256 * 1024;
 const MAX_SECRET_CHARS: usize = 4096;

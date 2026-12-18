@@ -8,8 +8,8 @@ pub const PLUGIN_ID: &str = "org.martyrdom.object.detection";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const PROVIDER_PROTOCOL: &str = "martyrdom.object-detection-provider/v1";
 
-const DEFAULT_MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
-const HARD_MAX_INPUT_BYTES: u64 = 256 * 1024 * 1024;
+const DEFAULT_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
+const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 const DEFAULT_MAX_MODEL_BYTES: u64 = 1024 * 1024 * 1024;
 const HARD_MAX_MODEL_BYTES: u64 = 4 * 1024 * 1024 * 1024;
 const DEFAULT_MAX_PIXELS: u64 = 25_000_000;

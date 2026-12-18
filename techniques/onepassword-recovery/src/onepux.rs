@@ -13,7 +13,7 @@ use zeroize::Zeroizing;
 use zip::ZipArchive;
 
 pub const MAX_1PUX_ENTRIES: usize = 10_000;
-pub const MAX_1PUX_MEMBER_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_1PUX_MEMBER_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const MAX_1PUX_ITEMS: usize = 50_000;
 
 #[derive(Debug, Error)]

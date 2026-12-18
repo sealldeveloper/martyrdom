@@ -7,9 +7,9 @@ use thiserror::Error;
 pub const PLUGIN_ID: &str = "org.martyrdom.windows.recycle-bin";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub const HARD_MAX_INPUT_BYTES: u64 = 1024 * 1024;
+pub const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_PATH_UNITS: u64 = 32_768;
-pub const HARD_MAX_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
+pub const HARD_MAX_OUTPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct InputMessage {
@@ -68,7 +68,7 @@ impl Default for ParseConfig {
         Self {
             max_input_bytes: HARD_MAX_INPUT_BYTES,
             max_path_units: HARD_MAX_PATH_UNITS,
-            max_output_bytes: 8 * 1024 * 1024,
+            max_output_bytes: (i64::MAX - 1) as u64,
         }
     }
 }

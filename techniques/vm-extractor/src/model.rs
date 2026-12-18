@@ -6,7 +6,7 @@ use thiserror::Error;
 
 pub const PLUGIN_ID: &str = "org.martyrdom.vm.extractor";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const HARD_MAX_CONFIG_BYTES: u64 = 8 * 1024 * 1024;
+pub const HARD_MAX_CONFIG_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_REFERENCES: usize = 4096;
 pub const HARD_MAX_ARTIFACTS: u64 = (i64::MAX - 1) as u64;
 pub const DISK_PROBE_BYTES: usize = 64 * 1024;

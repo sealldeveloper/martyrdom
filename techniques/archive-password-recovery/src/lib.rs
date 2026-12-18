@@ -6,9 +6,9 @@ use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
 const MAX_INPUT: u64 = 512 * 1024 * 1024;
-const MAX_MEMBER: u64 = 64 * 1024 * 1024;
+const MAX_MEMBER: u64 = (i64::MAX - 1) as u64;
 const MAX_TOTAL: u64 = 256 * 1024 * 1024;
-const MAX_MEMBERS: usize = 10_000;
+const MAX_MEMBERS: usize = (isize::MAX - 1) as usize;
 const MAX_RATIO: u64 = 200;
 
 #[derive(Deserialize)]

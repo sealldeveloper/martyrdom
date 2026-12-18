@@ -20,7 +20,7 @@ use crate::{
 
 const SUPPORTED_VERSIONS: &[u32] = &[17, 23, 26, 30, 31];
 const SCCA_HEADER_SIZE: usize = 84;
-const MAX_OUTPUT_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_OUTPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 
 pub trait ArtifactSink {
     fn artifact(&mut self, artifact: Artifact) -> Result<(), PluginError>;

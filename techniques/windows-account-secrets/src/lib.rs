@@ -39,13 +39,13 @@ use zeroize::Zeroizing;
 
 pub const PLUGIN_ID: &str = "org.martyrdom.windows.account-secrets";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const HARD_MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
-pub const HARD_MAX_TOTAL_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+pub const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_TOTAL_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_RECORDS: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_ARTIFACTS: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_VALUE_BYTES: usize = 4 * 1024 * 1024;
 pub const HARD_MAX_SECRET_BYTES: usize = 1024 * 1024;
-pub const HARD_MAX_TEXT_BYTES: usize = 64 * 1024;
+pub const HARD_MAX_TEXT_BYTES: usize = (isize::MAX - 1) as usize;
 pub const HARD_MAX_QUESTIONS: usize = 32;
 const MAX_CLASS_BYTES: usize = 64;
 const MAX_HASH_BLOB_BYTES: usize = 4096;
@@ -128,13 +128,13 @@ pub struct ParseConfig {
 impl Default for ParseConfig {
     fn default() -> Self {
         Self {
-            max_input_bytes: 256 * 1024 * 1024,
-            max_total_bytes: 1024 * 1024 * 1024,
+            max_input_bytes: (i64::MAX - 1) as u64,
+            max_total_bytes: (i64::MAX - 1) as u64,
             max_records: (i64::MAX - 1) as u64,
             max_artifacts: (i64::MAX - 1) as u64,
             max_value_bytes: 1024 * 1024,
             max_secret_bytes: 256 * 1024,
-            max_text_bytes: 32 * 1024,
+            max_text_bytes: (isize::MAX - 1) as usize,
             max_questions: 10,
             progress_interval: 100,
         }

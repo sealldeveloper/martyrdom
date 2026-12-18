@@ -60,7 +60,7 @@ pub struct ParseConfig {
 impl Default for ParseConfig {
     fn default() -> Self {
         Self {
-            max_input_bytes: 1024 * 1024 * 1024,
+            max_input_bytes: (i64::MAX - 1) as u64,
             max_records: (i64::MAX - 1) as u64,
             max_artifacts: (i64::MAX - 1) as u64,
             max_ciphertext_bytes: 64 * 1024 * 1024,

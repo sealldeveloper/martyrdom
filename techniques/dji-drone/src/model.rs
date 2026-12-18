@@ -6,12 +6,12 @@ use thiserror::Error;
 
 pub const PLUGIN_ID: &str = "org.martyrdom.dji.drone";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const DEFAULT_MAX_DAT_BYTES: u64 = 128 * 1024 * 1024;
-pub const HARD_MAX_DAT_BYTES: u64 = 256 * 1024 * 1024;
-pub const DEFAULT_MAX_MEDIA_BYTES: u64 = 64 * 1024 * 1024;
-pub const HARD_MAX_MEDIA_BYTES: u64 = 128 * 1024 * 1024;
-pub const DEFAULT_MAX_XMP_BYTES: usize = 2 * 1024 * 1024;
-pub const HARD_MAX_XMP_BYTES: usize = 4 * 1024 * 1024;
+pub const DEFAULT_MAX_DAT_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_DAT_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const DEFAULT_MAX_MEDIA_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_MEDIA_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const DEFAULT_MAX_XMP_BYTES: usize = (isize::MAX - 1) as usize;
+pub const HARD_MAX_XMP_BYTES: usize = (isize::MAX - 1) as usize;
 pub const DEFAULT_MAX_POINTS: u64 = 50_000;
 pub const HARD_MAX_POINTS: u64 = 200_000;
 

@@ -27,7 +27,7 @@ use crate::{
 
 pub const PLUGIN_ID: &str = "org.martyrdom.windows.powershell-history";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const DEFAULT_MAX_COMMANDS: usize = 50_000;
 pub const MAX_COMMANDS_CAP: usize = 50_000;
 const MAX_EMBEDDED_COMMAND_CHARS: usize = 4_096;

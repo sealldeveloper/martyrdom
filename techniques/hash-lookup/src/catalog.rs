@@ -19,7 +19,7 @@ use crate::{
     model::{PluginError, Warning, sanitize_text},
 };
 
-const MAX_LINE_BYTES: u64 = 1024 * 1024;
+const MAX_LINE_BYTES: u64 = (i64::MAX - 1) as u64;
 const MAX_TOTAL_COMMENT_BYTES: usize = 16 * 1024 * 1024;
 const ENCASE_HEADER: &[u8; 8] = b"HASH\r\n\xff\0";
 const ENCASE_RECORD_OFFSET: u64 = 0x480;

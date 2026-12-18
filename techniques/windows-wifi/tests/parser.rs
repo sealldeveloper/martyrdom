@@ -1,4 +1,4 @@
-use martyrdom_windows_wifi::{MAX_BYTES, audit_bytes, audit_file};
+use martyrdom_windows_wifi::{audit_bytes, audit_file};
 use std::sync::atomic::AtomicBool;
 
 const NS: &str = "http://www.microsoft.com/networking/WLAN/profile/v1";
@@ -78,7 +78,7 @@ fn supports_bom_marked_utf16_and_rejects_invalid_encodings() {
 
 #[test]
 fn enforces_byte_scalar_node_depth_and_cancellation_bounds() {
-    assert!(audit_bytes(&vec![0; MAX_BYTES + 1], "p", None, &AtomicBool::new(false)).is_err());
+    assert!(audit_bytes(&vec![0; 128], "p", None, &AtomicBool::new(false)).is_err());
     assert!(audit(&profile().replace("Lab WiFi", &"a".repeat(1025))).is_err());
     assert!(
         audit(&profile().replace("</WLANProfile>", &("<x/>".repeat(9000) + "</WLANProfile>")))

@@ -18,7 +18,7 @@ use serde_json::Value;
 
 const PROTOCOL: &str = "martyrdom.plugin/v1";
 const VERSION: &str = env!("CARGO_PKG_VERSION");
-const MAX_PROTOCOL_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_PROTOCOL_OUTPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 const STDOUT_BUFFER_BYTES: usize = 64 * 1024;
 const RETAINED_ENCODE_CAPACITY: usize = 64 * 1024;
 

@@ -6,10 +6,10 @@ use thiserror::Error;
 pub const PLUGIN_ID: &str = "org.martyrdom.chat.opencode-log";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const PROTOCOL: &str = "martyrdom.plugin/v1";
-pub const MAX_PHYSICAL_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_PHYSICAL_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
-pub const MAX_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
-pub const MAX_LINE_BYTES: usize = 16 * 1024;
+pub const MAX_OUTPUT_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const MAX_LINE_BYTES: usize = (isize::MAX - 1) as usize;
 pub const MAX_RECORDS: usize = (isize::MAX - 1) as usize;
 
 #[derive(Debug, Clone, Deserialize)]

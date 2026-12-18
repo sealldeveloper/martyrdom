@@ -18,7 +18,7 @@ use crate::{
 const COOKIE_MAGIC: &[u8; 4] = b"cook";
 const PAGE_MAGIC: u32 = 0x0000_0100;
 const MAX_PAGES: usize = 100_000;
-const MAX_PAGE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_PAGE_BYTES: usize = (isize::MAX - 1) as usize;
 const MAX_COOKIES_PER_PAGE: usize = 1_000_000;
 const MIN_COOKIE_BYTES: usize = 56;
 const MAX_STRING_BYTES: usize = 1024 * 1024;

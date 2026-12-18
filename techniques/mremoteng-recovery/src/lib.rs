@@ -28,7 +28,7 @@ use zeroize::Zeroizing;
 
 pub const PLUGIN_ID: &str = "org.martyrdom.remote.mremoteng-recovery";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const MAX_INPUT_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 const MAX_MASTER_PASSWORD_BYTES: usize = 1024;
 const OPERATION_LABEL: &str = "offline mRemoteNG connection and credential recovery";
 

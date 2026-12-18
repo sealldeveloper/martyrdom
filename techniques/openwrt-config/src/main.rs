@@ -12,7 +12,7 @@ use std::{
     thread,
 };
 const FRAME_LIMIT: u64 = 64 * 1024;
-const OUTPUT_LIMIT: usize = 32 * 1024 * 1024;
+const OUTPUT_LIMIT: usize = (isize::MAX - 1) as usize;
 const OUTPUT_BUFFER_CAPACITY: usize = 64 * 1024;
 const MAX_RETAINED_ENCODED_CAPACITY: usize = 64 * 1024;
 

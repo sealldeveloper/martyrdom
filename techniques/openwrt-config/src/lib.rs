@@ -9,7 +9,7 @@ use std::{
     sync::atomic::{AtomicBool, Ordering},
 };
 pub const ID: &str = "org.martyrdom.linux.openwrt";
-pub const MAX_BYTES: usize = 16 * 1024 * 1024;
+pub const MAX_BYTES: usize = (isize::MAX - 1) as usize;
 type Result<T> = std::result::Result<T, &'static str>;
 fn check(c: &AtomicBool) -> Result<()> {
     if c.load(Ordering::Relaxed) {

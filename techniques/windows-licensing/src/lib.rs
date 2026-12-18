@@ -10,7 +10,7 @@ use std::{
 };
 
 pub const ID: &str = "org.martyrdom.windows.licensing";
-pub const MAX_BYTES: usize = 512 * 1024 * 1024;
+pub const MAX_BYTES: usize = (isize::MAX - 1) as usize;
 const MAX_TEXT: usize = 4096;
 const CURRENT: &str = r"Microsoft\Windows NT\CurrentVersion";
 const SPP: &str = r"Microsoft\Windows NT\CurrentVersion\SoftwareProtectionPlatform";

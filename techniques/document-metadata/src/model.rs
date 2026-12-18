@@ -5,11 +5,11 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 
 pub const PLUGIN_ID: &str = "org.martyrdom.document.metadata";
-pub const HARD_MAX_INPUT_BYTES: u64 = 256 * 1024 * 1024;
+pub const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_ARCHIVE_ENTRIES: usize = 10_000;
-pub const HARD_MAX_UNCOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
-pub const HARD_MAX_METADATA_MEMBER_BYTES: u64 = 2 * 1024 * 1024;
-pub const HARD_MAX_PARSED_METADATA_BYTES: u64 = 16 * 1024 * 1024;
+pub const HARD_MAX_UNCOMPRESSED_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_METADATA_MEMBER_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_PARSED_METADATA_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_STRING_CHARS: usize = 16 * 1024;
 pub const HARD_MAX_EXTERNAL_REFERENCES: usize = 1_000;
 pub const HARD_MAX_ARTIFACTS: usize = (isize::MAX - 1) as usize;
@@ -63,7 +63,7 @@ impl Default for ParseConfig {
         Self {
             max_input_bytes: HARD_MAX_INPUT_BYTES,
             max_archive_entries: 5_000,
-            max_uncompressed_bytes: 256 * 1024 * 1024,
+            max_uncompressed_bytes: (i64::MAX - 1) as u64,
             max_metadata_member_bytes: 1024 * 1024,
             max_parsed_metadata_bytes: 8 * 1024 * 1024,
             max_string_chars: 8 * 1024,

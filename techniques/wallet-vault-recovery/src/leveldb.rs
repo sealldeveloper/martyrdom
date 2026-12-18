@@ -51,7 +51,7 @@ impl Default for LevelDbConfig {
         Self {
             max_records: (i64::MAX - 1) as u64,
             max_value_bytes: 8 * 1024 * 1024,
-            max_collected_bytes: 32 * 1024 * 1024,
+            max_collected_bytes: (isize::MAX - 1) as usize,
         }
     }
 }

@@ -6,11 +6,11 @@ use thiserror::Error;
 pub const PLUGIN_ID: &str = "org.martyrdom.chat.mirc-logs";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const PROTOCOL: &str = "martyrdom.plugin/v1";
-pub const MAX_PHYSICAL_BYTES: u64 = 1024 * 1024;
+pub const MAX_PHYSICAL_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
-pub const MAX_OUTPUT_BYTES: u64 = 2 * 1024 * 1024;
+pub const MAX_OUTPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const MAX_LINES: usize = 10_000;
-pub const MAX_LINE_BYTES: usize = 8 * 1024;
+pub const MAX_LINE_BYTES: usize = (isize::MAX - 1) as usize;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]

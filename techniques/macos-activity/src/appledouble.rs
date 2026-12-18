@@ -16,7 +16,7 @@ use std::{
     sync::atomic::AtomicBool,
 };
 
-const MAX_BYTES: u64 = 64 << 20;
+const MAX_BYTES: u64 = (i64::MAX - 1) as u64;
 const MAX_COUNT: usize = 4096;
 const TAGS: &str = "com.apple.metadata:_kMDItemUserTags";
 const QUARANTINE: &str = "com.apple.quarantine";

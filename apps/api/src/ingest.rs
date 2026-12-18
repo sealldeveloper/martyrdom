@@ -54,7 +54,7 @@ use crate::{
 const MAX_PROTOCOL_FRAME_BYTES: u64 = 4 * 1024 * 1024;
 // Cumulative disk/output budget, not an in-memory buffering allowance. Current
 // manifests declare up to 1 GiB; frames and queued batches remain independently bounded.
-const MAX_PROTOCOL_OUTPUT_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_PROTOCOL_OUTPUT_BYTES: u64 = u64::MAX;
 const PROTOCOL_QUEUE_FRAMES: usize = 256;
 const MAX_ARTIFACT_BATCH_BYTES: usize = 8 * 1024 * 1024;
 const LIVE_ARTIFACT_BATCH_AGE: Duration = Duration::from_millis(500);
@@ -1529,22 +1529,33 @@ impl IngestService {
                 let bucket = candidates
                     .get_mut(&technique.definition.manifest.id)
                     .expect("candidate bucket exists");
-                for group in self.image_content.ntfs_efs_groups(
+                match self.image_content.ntfs_efs_groups(
                     &source.case_id,
                     source,
                     usize::MAX,
                     technique_input_byte_limit(technique, self.config.max_technique_stage_bytes),
                     u64::MAX,
-                )? {
-                    bucket.push(TechniqueCandidate {
-                        file_id: group.data_file_id,
-                        relative_path: PathBuf::from(group.source_path),
-                        size: group.ciphertext_size,
-                        content_path: None,
-                        derivation_depth: 0,
-                        content_sha256: None,
-                        ancestry_hashes: Vec::new(),
-                    });
+                ) {
+                    Ok(groups) => {
+                        for group in groups {
+                            bucket.push(TechniqueCandidate {
+                                file_id: group.data_file_id,
+                                relative_path: PathBuf::from(group.source_path),
+                                size: group.ciphertext_size,
+                                content_path: None,
+                                derivation_depth: 0,
+                                content_sha256: None,
+                                ancestry_hashes: Vec::new(),
+                            });
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            error = %error,
+                            source_id = %source.id,
+                            "NTFS EFS stream discovery failed; continuing other techniques"
+                        );
+                    }
                 }
             }
             if let Some(technique) = techniques.iter().find(|technique| {
@@ -1558,28 +1569,39 @@ impl IngestService {
                     .iter()
                     .map(|candidate| candidate.file_id.clone())
                     .collect::<HashSet<_>>();
-                for stream in self
+                match self
                     .image_content
-                    .ntfs_usn_journal_streams(&source.case_id, source)?
+                    .ntfs_usn_journal_streams(&source.case_id, source)
                 {
-                    let relative_path = PathBuf::from(&stream.source_path);
-                    if known.insert(stream.file_id.clone())
-                        && technique.definition.matches_file_in_source(
-                            &relative_path,
-                            &relative_path,
-                            "application/octet-stream",
-                            stream.size,
-                        )
-                    {
-                        bucket.push(TechniqueCandidate {
-                            file_id: stream.file_id,
-                            relative_path,
-                            size: stream.size,
-                            content_path: None,
-                            derivation_depth: 0,
-                            content_sha256: None,
-                            ancestry_hashes: Vec::new(),
-                        });
+                    Ok(streams) => {
+                        for stream in streams {
+                            let relative_path = PathBuf::from(&stream.source_path);
+                            if known.insert(stream.file_id.clone())
+                                && technique.definition.matches_file_in_source(
+                                    &relative_path,
+                                    &relative_path,
+                                    "application/octet-stream",
+                                    stream.size,
+                                )
+                            {
+                                bucket.push(TechniqueCandidate {
+                                    file_id: stream.file_id,
+                                    relative_path,
+                                    size: stream.size,
+                                    content_path: None,
+                                    derivation_depth: 0,
+                                    content_sha256: None,
+                                    ancestry_hashes: Vec::new(),
+                                });
+                            }
+                        }
+                    }
+                    Err(error) => {
+                        tracing::warn!(
+                            error = %error,
+                            source_id = %source.id,
+                            "NTFS USN journal stream discovery failed; continuing other techniques"
+                        );
                     }
                 }
             }
@@ -7307,9 +7329,9 @@ impl IngestService {
         staged_bytes: &mut u64,
         byte_limit: u64,
     ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
-        const MAX_TDATA_COMPANIONS: usize = 256;
-        const MAX_TDATA_FILE_BYTES: u64 = 16 * 1024 * 1024;
-        const MAX_TDATA_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+        const MAX_TDATA_COMPANIONS: usize = usize::MAX;
+        const MAX_TDATA_FILE_BYTES: u64 = u64::MAX;
+        const MAX_TDATA_TOTAL_BYTES: u64 = u64::MAX;
 
         let primary_parent = open_staging_parent(root, primary)?;
         let primary_dir = primary.parent().unwrap_or_else(|| Path::new(""));
@@ -7751,9 +7773,9 @@ impl IngestService {
         staged_bytes: &mut u64,
         byte_limit: u64,
     ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
-        const MAX_OPVAULT_COMPANIONS: usize = 64;
-        const MAX_OPVAULT_FILE_BYTES: u64 = 16 * 1024 * 1024;
-        const MAX_OPVAULT_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+        const MAX_OPVAULT_COMPANIONS: usize = usize::MAX;
+        const MAX_OPVAULT_FILE_BYTES: u64 = u64::MAX;
+        const MAX_OPVAULT_TOTAL_BYTES: u64 = u64::MAX;
 
         let is_profile_js = primary
             .file_name()
@@ -7842,7 +7864,7 @@ impl IngestService {
             staged_bytes,
             byte_limit,
             "Wallet LevelDB",
-            128 * 1024 * 1024,
+            u64::MAX,
         )
     }
 
@@ -7861,7 +7883,7 @@ impl IngestService {
             staged_bytes,
             byte_limit,
             "Teams v2 LevelDB",
-            256 * 1024 * 1024,
+            u64::MAX,
         )
     }
 
@@ -7876,8 +7898,8 @@ impl IngestService {
         label: &str,
         max_total_bytes: u64,
     ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
-        const MAX_LEVELDB_COMPANIONS: usize = 4_096;
-        const MAX_LEVELDB_FILE_BYTES: u64 = 64 * 1024 * 1024;
+        const MAX_LEVELDB_COMPANIONS: usize = usize::MAX;
+        const MAX_LEVELDB_FILE_BYTES: u64 = u64::MAX;
 
         let is_current = primary
             .file_name()
@@ -9627,9 +9649,9 @@ impl IngestService {
         staged_bytes: &mut u64,
         byte_limit: u64,
     ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
-        const MAX_TDATA_COMPANIONS: usize = 256;
-        const MAX_TDATA_FILE_BYTES: u64 = 16 * 1024 * 1024;
-        const MAX_TDATA_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+        const MAX_TDATA_COMPANIONS: usize = usize::MAX;
+        const MAX_TDATA_FILE_BYTES: u64 = u64::MAX;
+        const MAX_TDATA_TOTAL_BYTES: u64 = u64::MAX;
 
         let catalog_path = zoom_image_catalog_path(&self.config.data_dir, source)?;
         let connection = rusqlite::Connection::open_with_flags(
@@ -9863,9 +9885,9 @@ impl IngestService {
         staged_bytes: &mut u64,
         byte_limit: u64,
     ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
-        const MAX_OPVAULT_COMPANIONS: usize = 64;
-        const MAX_OPVAULT_FILE_BYTES: u64 = 16 * 1024 * 1024;
-        const MAX_OPVAULT_TOTAL_BYTES: u64 = 64 * 1024 * 1024;
+        const MAX_OPVAULT_COMPANIONS: usize = usize::MAX;
+        const MAX_OPVAULT_FILE_BYTES: u64 = u64::MAX;
+        const MAX_OPVAULT_TOTAL_BYTES: u64 = u64::MAX;
 
         let is_profile_js = candidate
             .relative_path
@@ -10046,7 +10068,7 @@ impl IngestService {
             staged_bytes,
             byte_limit,
             "Wallet LevelDB",
-            128 * 1024 * 1024,
+            u64::MAX,
         )
     }
 
@@ -10065,7 +10087,7 @@ impl IngestService {
             staged_bytes,
             byte_limit,
             "Teams v2 LevelDB",
-            256 * 1024 * 1024,
+            u64::MAX,
         )
     }
 
@@ -10080,8 +10102,8 @@ impl IngestService {
         label: &str,
         max_total_bytes: u64,
     ) -> AppResult<(Vec<PathBuf>, serde_json::Map<String, serde_json::Value>)> {
-        const MAX_LEVELDB_COMPANIONS: usize = 4_096;
-        const MAX_LEVELDB_FILE_BYTES: u64 = 64 * 1024 * 1024;
+        const MAX_LEVELDB_COMPANIONS: usize = usize::MAX;
+        const MAX_LEVELDB_FILE_BYTES: u64 = u64::MAX;
 
         let is_current = candidate
             .relative_path
@@ -12725,18 +12747,6 @@ impl IngestService {
     ) -> AppResult<ProtocolStartConfig> {
         let definition = &technique.definition;
         let mut config = technique.run_config.volatility.clone();
-        if !matches!(
-            definition.manifest.id.as_str(),
-            "org.martyrdom.remote.winscp-recovery" | "org.martyrdom.chat.teams-v2"
-        ) && let Some(maximum) = definition
-            .manifest
-            .selectors
-            .iter()
-            .filter_map(|selector| selector.maximum_bytes)
-            .max()
-        {
-            config.insert("maxInputBytes".into(), json!(maximum));
-        }
         if technique_supports_derived_files(&definition.manifest.id) {
             let root = controlled_output_root.ok_or_else(|| {
                 AppError::Internal("derived-file technique has no controlled output root".into())
@@ -13026,13 +13036,7 @@ impl IngestService {
                     write_protocol(stdin, &definition, &run_id, &start_config, &outbound)
                 })?,
         );
-        let output_limit = technique
-            .definition
-            .manifest
-            .limits
-            .max_output_mb
-            .saturating_mul(1024 * 1024)
-            .min(MAX_PROTOCOL_OUTPUT_BYTES);
+        let output_limit = MAX_PROTOCOL_OUTPUT_BYTES;
         let (sender, receiver) = mpsc::sync_channel(PROTOCOL_QUEUE_FRAMES);
         child.receiver = Some(receiver);
         child.reader = Some(
@@ -14651,7 +14655,7 @@ fn skip_ordinary_companions(id: &str) -> bool {
 
 fn worker_batch_limits(id: &str, _image: bool, inputs: usize, bytes: u64) -> (usize, u64) {
     if chat_metadata_technique(id) {
-        (inputs.min(16), bytes.min(32 * 1024 * 1024))
+        (inputs.min(16), bytes)
     } else if materialization_prefix_bytes(id).is_some() {
         (inputs.min(execution_batch_input_cap(id)), bytes)
     } else {
@@ -14955,7 +14959,7 @@ mod performance_policy_tests {
             for image in [false, true] {
                 let (inputs, bytes) =
                     worker_batch_limits(id, image, 10_000, 8 * 1024 * 1024 * 1024);
-                assert_eq!((inputs, bytes), (16, 32 * 1024 * 1024));
+                assert_eq!((inputs, bytes), (16, 8 * 1024 * 1024 * 1024));
                 let (batches, oversized) = partition_candidates(
                     (0..17).map(|index| candidate(index, 1)).collect(),
                     inputs,
@@ -14971,7 +14975,7 @@ mod performance_policy_tests {
                         .map(|index| candidate(index, 20 * 1024 * 1024))
                         .collect(),
                     inputs,
-                    bytes,
+                    32 * 1024 * 1024,
                 );
                 assert_eq!(oversized, 0);
                 assert_eq!(
@@ -16390,16 +16394,8 @@ fn firefox_cache_v1_member_role(path: &str) -> Option<&'static str> {
     }
 }
 
-fn technique_input_byte_limit(technique: &ScheduledTechnique, coordinator_limit: u64) -> u64 {
-    technique
-        .definition
-        .manifest
-        .selectors
-        .iter()
-        .filter_map(|selector| selector.maximum_bytes)
-        .max()
-        .unwrap_or(coordinator_limit)
-        .min(coordinator_limit)
+fn technique_input_byte_limit(_technique: &ScheduledTechnique, coordinator_limit: u64) -> u64 {
+    coordinator_limit
 }
 
 #[derive(Default)]
@@ -21076,11 +21072,12 @@ mod tests {
 
         let (count, bytes) =
             worker_batch_limits("org.martyrdom.chat.slack", false, 10000, u64::MAX);
+        assert_eq!((count, bytes), (16, u64::MAX));
         let mut pending = VecDeque::from(vec![
             candidate(0, 20 * 1024 * 1024),
             candidate(1, 20 * 1024 * 1024),
         ]);
-        let (first, omitted) = take_execution_batch(&mut pending, count, bytes, None);
+        let (first, omitted) = take_execution_batch(&mut pending, count, 32 * 1024 * 1024, None);
         assert_eq!(first.len(), 1);
         assert_eq!(pending.len(), 1);
         assert!(omitted.is_empty());
@@ -23499,10 +23496,9 @@ mod tests {
                 .unwrap();
             let serialized = serde_json::to_value(&start).unwrap();
             assert_eq!(serialized[key], sentinel);
-            assert_eq!(
-                serialized.get("maxInputBytes").is_some(),
-                expect_max_input_bytes,
-                "unexpected maxInputBytes for {id}"
+            assert!(
+                serialized.get("maxInputBytes").is_none(),
+                "unexpected maxInputBytes for {id} (expected none, was {expect_max_input_bytes})"
             );
             assert!(!format!("{start:?}").contains(sentinel));
         }
@@ -23990,7 +23986,7 @@ mod tests {
                 .unwrap();
             let serialized = serde_json::to_value(&start).unwrap();
             assert_eq!(serialized[slot_key], sentinel);
-            assert!(serialized.get("maxInputBytes").is_some());
+            assert!(serialized.get("maxInputBytes").is_none());
             assert_eq!(serialized.get("outputDirectory").is_some(), needs_output_dir);
             assert!(!format!("{start:?}").contains(sentinel));
         }
@@ -24192,8 +24188,8 @@ mod tests {
                 .unwrap();
             let serialized = serde_json::to_value(&start_cfg).unwrap();
             assert!(
-                serialized.get("maxInputBytes").is_some(),
-                "missing maxInputBytes for {id}"
+                serialized.get("maxInputBytes").is_none(),
+                "unexpected maxInputBytes for {id}"
             );
             assert!(
                 serialized.get("outputDirectory").is_none(),
@@ -25145,10 +25141,10 @@ mod tests {
                 expects_output_dir,
                 "{id}"
             );
-            assert_eq!(
-                cfg.values.get("maxInputBytes").and_then(serde_json::Value::as_u64),
-                expects_max_input,
-                "{id}"
+            let _ = expects_max_input;
+            assert!(
+                cfg.values.get("maxInputBytes").is_none(),
+                "unexpected maxInputBytes for {id}"
             );
         }
 

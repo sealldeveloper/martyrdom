@@ -19,7 +19,7 @@ use crate::model::{
     Provenance, Warning,
 };
 
-const MAX_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_OUTPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 const ZONE_IDENTIFIER_SUFFIX: &str = ":zone.identifier";
 const ZONE_IDENTIFIER_SIDECAR_SUFFIX: &str = ".zone.identifier";
 

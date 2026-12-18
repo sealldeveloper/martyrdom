@@ -15,7 +15,7 @@ use walkdir::WalkDir;
 
 use crate::{AdapterConfig, InputMessage, InputType, PluginError};
 
-const MAX_BACKEND_BYTES: u64 = 1024 * 1024 * 1024;
+const MAX_BACKEND_BYTES: u64 = (i64::MAX - 1) as u64;
 const MAX_VERSION_OUTPUT_BYTES: u64 = 64 * 1024;
 const PROBE_TIMEOUT: Duration = Duration::from_secs(15);
 

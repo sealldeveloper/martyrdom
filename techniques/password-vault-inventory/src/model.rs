@@ -8,11 +8,11 @@ pub const PLUGIN_ID: &str = "org.martyrdom.password.vault-inventory";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const PROTOCOL: &str = "martyrdom.plugin/v1";
 pub const MAX_PREFIX_BYTES: usize = 64 * 1024;
-pub const MAX_PHYSICAL_BYTES: u64 = 16 * 1024 * 1024 * 1024;
+pub const MAX_PHYSICAL_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const MAX_LOCATOR_BYTES: usize = 4096;
 pub const MAX_FILENAME_BYTES: usize = 255;
 pub const MAX_FRAME_BYTES: usize = 64 * 1024;
-pub const MAX_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_OUTPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]

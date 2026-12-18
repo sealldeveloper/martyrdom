@@ -15,7 +15,7 @@ use crate::model::{
     Provenance, Warning,
 };
 
-const MAX_ARTIFACT_BYTES: u64 = 1024 * 1024;
+const MAX_ARTIFACT_BYTES: u64 = (i64::MAX - 1) as u64;
 const SUPPORT_PATH: &str = "/programdata/microsoft/windows defender/support/";
 
 pub trait ArtifactSink {

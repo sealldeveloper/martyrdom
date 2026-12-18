@@ -6,16 +6,16 @@ use thiserror::Error;
 
 pub const PLUGIN_ID: &str = "org.martyrdom.gpx.analyzer";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const DEFAULT_MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
-pub const HARD_MAX_INPUT_BYTES: u64 = 256 * 1024 * 1024;
+pub const DEFAULT_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const DEFAULT_MAX_XML_DEPTH: usize = 64;
 pub const HARD_MAX_XML_DEPTH: usize = 128;
 pub const DEFAULT_MAX_XML_EVENTS: u64 = 2_000_000;
 pub const HARD_MAX_XML_EVENTS: u64 = 8_000_000;
 pub const DEFAULT_MAX_POINTS: u64 = 25_000;
 pub const HARD_MAX_POINTS: u64 = 100_000;
-pub const DEFAULT_MAX_TEXT_BYTES: usize = 16 * 1024;
-pub const HARD_MAX_TEXT_BYTES: usize = 64 * 1024;
+pub const DEFAULT_MAX_TEXT_BYTES: usize = (isize::MAX - 1) as usize;
+pub const HARD_MAX_TEXT_BYTES: usize = (isize::MAX - 1) as usize;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct InputMessage {

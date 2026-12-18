@@ -10,7 +10,7 @@ use std::{
 };
 
 pub const ID: &str = "org.martyrdom.windows.wifi";
-pub const MAX_BYTES: usize = 1024 * 1024;
+pub const MAX_BYTES: usize = (isize::MAX - 1) as usize;
 const WLAN_NS: &str = "http://www.microsoft.com/networking/WLAN/profile/v1";
 
 fn check(cancelled: &AtomicBool) -> Result<(), &'static str> {

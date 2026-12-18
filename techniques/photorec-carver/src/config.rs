@@ -5,11 +5,11 @@ use serde_json::Value;
 
 use crate::PluginError;
 
-const HARD_MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024 * 1024 * 1024;
-const HARD_MAX_RECOVERED_BYTES: u64 = 1024 * 1024 * 1024 * 1024;
+const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
+const HARD_MAX_RECOVERED_BYTES: u64 = (i64::MAX - 1) as u64;
 const HARD_MAX_RECOVERED_FILES: u64 = 1_000_000;
 const HARD_MAX_TIMEOUT_SECONDS: u64 = 24 * 60 * 60;
-const HARD_MAX_REPORT_BYTES: u64 = 256 * 1024 * 1024;
+const HARD_MAX_REPORT_BYTES: u64 = (i64::MAX - 1) as u64;
 
 /// PhotoRec file-family names published by Autopsy 4.23. They are deliberately
 /// case-sensitive because PhotoRec's scripted `fileopt` menu is case-sensitive.

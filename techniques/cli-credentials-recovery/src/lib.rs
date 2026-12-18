@@ -31,15 +31,15 @@ use zeroize::Zeroizing;
 pub const PLUGIN_ID: &str = "org.martyrdom.cloud.cli-credentials";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 
-pub const MAX_MSAL_BYTES: u64 = 16 * 1024 * 1024;
-pub const MAX_AWS_BYTES: u64 = 4 * 1024 * 1024;
-pub const MAX_KUBE_BYTES: u64 = 16 * 1024 * 1024;
-pub const MAX_GIT_BYTES: u64 = 4 * 1024 * 1024;
-pub const MAX_MOBAXTERM_INI_BYTES: u64 = 16 * 1024 * 1024;
-pub const MAX_HIVE_BYTES: u64 = 512 * 1024 * 1024;
+pub const MAX_MSAL_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const MAX_AWS_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const MAX_KUBE_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const MAX_GIT_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const MAX_MOBAXTERM_INI_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const MAX_HIVE_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const MAX_MASTERKEY_BYTES: u64 = 1024 * 1024;
 pub const MAX_SECRET_CONFIG_BYTES: usize = 1024;
-pub const MAX_ENTRIES_PER_FILE: usize = 10_000;
+pub const MAX_ENTRIES_PER_FILE: usize = (isize::MAX - 1) as usize;
 
 #[derive(Clone, Deserialize)]
 pub struct InputMessage {

@@ -16,9 +16,9 @@ type HmacSha256 = Hmac<Sha256>;
 /// Maximum number of vault entries permitted in a single file.
 pub const MAX_ENTRIES: usize = (isize::MAX - 1) as usize;
 /// Maximum byte length of a single decoded field value.
-pub const MAX_FIELD_BYTES: usize = 1024 * 1024;
+pub const MAX_FIELD_BYTES: usize = (isize::MAX - 1) as usize;
 /// Maximum cumulative byte length of extracted string fields across all entries.
-pub const MAX_TOTAL_FIELD_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_TOTAL_FIELD_BYTES: u64 = (i64::MAX - 1) as u64;
 /// Maximum fields permitted inside the header or a single record.
 const MAX_FIELDS_PER_RECORD: usize = 256;
 /// Maximum metadata string length for header fields.

@@ -23,7 +23,7 @@ use thiserror::Error;
 
 pub const PLUGIN_ID: &str = "org.martyrdom.chat.zoom-decrypted";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const MAX_SQLITE_BYTES: u64 = 2 * 1024 * 1024 * 1024;
+pub const MAX_SQLITE_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const MAX_ROWS_PER_TABLE: usize = 50_000;
 const OPERATION_LABEL: &str = "offline decrypted Zoom SQLite parsing";
 

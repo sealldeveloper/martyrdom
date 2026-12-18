@@ -11,7 +11,7 @@ pub const ID: &str = "org.martyrdom.ntfs.resident-recovery";
 pub const MAX_INPUT: u64 = 4 * 1024 * 1024 * 1024;
 const MAX_RECORDS: u64 = (i64::MAX - 1) as u64;
 const MAX_FILES: usize = 256;
-const MAX_RECOVERED_BYTES: usize = 16 * 1024 * 1024;
+const MAX_RECOVERED_BYTES: usize = (isize::MAX - 1) as usize;
 pub type Result<T> = std::result::Result<T, &'static str>;
 
 fn u16le(b: &[u8], o: usize) -> Result<u16> {

@@ -6,10 +6,10 @@ use thiserror::Error;
 
 pub const PLUGIN_ID: &str = "org.martyrdom.keyword.search";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const HARD_MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
-pub const HARD_MAX_EXTRACTED_TEXT_BYTES: usize = 32 * 1024 * 1024;
-pub const HARD_MAX_ARCHIVE_MEMBER_BYTES: u64 = 16 * 1024 * 1024;
-pub const HARD_MAX_ARCHIVE_MEMBERS: usize = 4096;
+pub const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_EXTRACTED_TEXT_BYTES: usize = (isize::MAX - 1) as usize;
+pub const HARD_MAX_ARCHIVE_MEMBER_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_ARCHIVE_MEMBERS: usize = (isize::MAX - 1) as usize;
 pub const HARD_MAX_HITS_PER_INPUT: usize = 100_000;
 pub const HARD_MAX_LISTS: usize = 128;
 pub const HARD_MAX_EXPRESSIONS: usize = 2048;

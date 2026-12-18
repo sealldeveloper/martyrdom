@@ -9,10 +9,10 @@ pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 
 pub const DEFAULT_MAX_TILES: u64 = 2_000;
 pub const HARD_MAX_TILES: u64 = 10_000;
-pub const DEFAULT_MAX_INPUT_BYTES: u64 = 128 * 1024 * 1024;
-pub const HARD_MAX_INPUT_BYTES: u64 = 128 * 1024 * 1024;
-pub const DEFAULT_MAX_DERIVED_BYTES: u64 = 256 * 1024 * 1024;
-pub const HARD_MAX_DERIVED_BYTES: u64 = 512 * 1024 * 1024;
+pub const DEFAULT_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const DEFAULT_MAX_DERIVED_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_DERIVED_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const MAX_TILE_DIMENSION: u16 = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]

@@ -5,10 +5,10 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const HARD_MAX_INPUT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-pub const HARD_MAX_BOOKMARK_BYTES: u64 = 128 * 1024 * 1024;
-pub const HARD_MAX_JSON_BYTES: u64 = 128 * 1024 * 1024;
-pub const HARD_MAX_SESSION_BYTES: u64 = 256 * 1024 * 1024;
+pub const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_BOOKMARK_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_JSON_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_SESSION_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_ARTIFACTS: u64 = (i64::MAX - 1) as u64;
 
 #[derive(Debug, Clone, Deserialize)]

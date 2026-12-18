@@ -31,12 +31,12 @@ use zeroize::{Zeroize, Zeroizing};
 
 pub const PLUGIN_ID: &str = "org.martyrdom.password.onepassword-recovery";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const MAX_OPVAULT_FILE_BYTES: u64 = 16 * 1024 * 1024;
-pub const MAX_1PUX_INPUT_BYTES: u64 = 128 * 1024 * 1024;
-pub const MAX_TOTAL_OPVAULT_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_OPVAULT_FILE_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const MAX_1PUX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const MAX_TOTAL_OPVAULT_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const MAX_COMPANIONS: usize = 64;
-pub const MAX_FIELD_BYTES: usize = 1024 * 1024;
-pub const MAX_TOTAL_FIELD_BYTES: u64 = 32 * 1024 * 1024;
+pub const MAX_FIELD_BYTES: usize = (isize::MAX - 1) as usize;
+pub const MAX_TOTAL_FIELD_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const MAX_ENTRIES: u64 = (i64::MAX - 1) as u64;
 
 #[derive(Clone, Deserialize)]

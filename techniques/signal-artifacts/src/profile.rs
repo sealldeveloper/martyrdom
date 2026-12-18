@@ -5,7 +5,7 @@ use serde::de::{Deserializer, IgnoredAny, MapAccess, Visitor};
 use serde_json::json;
 use crate::{Context, Error, Input, emit};
 
-pub const MAX_CONFIG_BYTES: u64 = 64 * 1024;
+pub const MAX_CONFIG_BYTES: u64 = (i64::MAX - 1) as u64;
 
 // source_path is path attribution supplied by the coordinator, not proof that
 // Signal authored the file. Never use this string as a path to open.

@@ -18,10 +18,10 @@ use thiserror::Error;
 use crate::InputMessage;
 
 pub const HEADER_PLUGIN_ID: &str = "org.martyrdom.email.headers";
-pub const HEADER_PROTOCOL_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
-pub const MAX_HEADER_SOURCE_BYTES: u64 = 256 * 1024 * 1024;
-pub const MAX_HEADER_BYTES: usize = 65536;
-pub const MAX_HEADER_OUTPUT_BYTES: u64 = 128 * 1024;
+pub const HEADER_PROTOCOL_OUTPUT_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const MAX_HEADER_SOURCE_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const MAX_HEADER_BYTES: usize = (isize::MAX - 1) as usize;
+pub const MAX_HEADER_OUTPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 const MAX_FIELDS: usize = 256;
 const ALLOWED: &[&str] = &[
     "from",
@@ -48,7 +48,7 @@ impl Default for HeaderConfig {
             max_input_bytes: MAX_HEADER_SOURCE_BYTES,
             max_header_bytes: MAX_HEADER_BYTES,
             max_read_prefix_bytes: MAX_HEADER_BYTES + 1,
-            max_field_bytes: 4096,
+            max_field_bytes: (isize::MAX - 1) as usize,
             max_output_bytes: MAX_HEADER_OUTPUT_BYTES,
         }
     }
@@ -66,7 +66,7 @@ impl HeaderConfig {
                 "maxInputBytes" => MAX_HEADER_SOURCE_BYTES,
                 "maxHeaderBytes" => MAX_HEADER_BYTES as u64,
                 "maxReadPrefixBytes" => MAX_HEADER_BYTES as u64 + 1,
-                "maxFieldBytes" => 4096,
+                "maxFieldBytes" => (isize::MAX - 1) as u64,
                 "maxOutputBytes" => MAX_HEADER_OUTPUT_BYTES,
                 _ => return Err(HeaderError::InvalidConfig),
             };
@@ -193,7 +193,7 @@ fn read_prefix(
     config: HeaderConfig,
     cancel: &AtomicBool,
 ) -> Result<Vec<u8>, HeaderError> {
-    let mut bytes = Vec::with_capacity(config.max_header_bytes + 1);
+    let mut bytes = Vec::with_capacity(config.max_header_bytes.min(64 * 1024));
     let mut line_start = 0;
     loop {
         check_cancel(cancel)?;

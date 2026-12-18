@@ -9,12 +9,12 @@ pub const PLUGIN_ID: &str = "org.martyrdom.firefox.credential-audit";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const PARSER_VERSION: &str = "martyrdom-firefox-credential-audit/1";
 
-pub const HARD_MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
-pub const HARD_MAX_JSON_BYTES: u64 = 64 * 1024 * 1024;
+pub const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_JSON_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_LOGIN_ENTRIES: usize = 1_000_000;
 pub const HARD_MAX_ENCRYPTED_FIELD_BYTES: usize = 1024 * 1024;
 pub const HARD_MAX_CANDIDATES: usize = 4096;
-pub const HARD_MAX_CANDIDATE_BYTES: usize = 1024;
+pub const HARD_MAX_CANDIDATE_BYTES: usize = (isize::MAX - 1) as usize;
 pub const HARD_MAX_CANDIDATE_TOTAL_BYTES: usize = 1024 * 1024;
 pub const HARD_MAX_KDF_ITERATIONS: u32 = 10_000_000;
 pub const HARD_MAX_KDF_WORK: u64 = 100_000_000;

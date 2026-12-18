@@ -4,7 +4,7 @@ use crate::leveldb::{read_varint32, snappy_decompress};
 
 const MAX_DEPTH: usize = 32;
 const MAX_NODES: usize = 16_384;
-const MAX_STRING_BYTES: usize = 512 * 1024;
+const MAX_STRING_BYTES: usize = (isize::MAX - 1) as usize;
 const MAX_COLLECTION_ITEMS: usize = 8_192;
 const MAX_EMBEDDED_OBJECTS: usize = 32;
 const MAX_SNAPPY_VALUE_BYTES: usize = 4 * 1024 * 1024;

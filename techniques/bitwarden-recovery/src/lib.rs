@@ -30,7 +30,7 @@ use zeroize::Zeroizing;
 
 pub const PLUGIN_ID: &str = "org.martyrdom.password.bitwarden-recovery";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
+pub const MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 
 #[derive(Clone, Deserialize)]
 pub struct InputMessage {

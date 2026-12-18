@@ -17,8 +17,8 @@ use crate::{
     nss::{MAX_LOGIN_FIELD_ENCODED_BYTES, NssDecryptor, companion_source_path, find_key_database},
 };
 
-const MAX_TEXT_INPUT_BYTES: u64 = 128 * 1024 * 1024;
-const MAX_SESSION_OUTPUT_BYTES: usize = 128 * 1024 * 1024;
+const MAX_TEXT_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
+const MAX_SESSION_OUTPUT_BYTES: usize = (isize::MAX - 1) as usize;
 const MAX_ATTRIBUTE_CHARS: usize = 256 * 1024;
 
 pub struct LoginDecryptConfig<'a> {

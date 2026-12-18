@@ -13,7 +13,7 @@ use sha2::{Digest, Sha256};
 use std::{collections::HashMap, sync::atomic::AtomicBool};
 
 const MAX_BODY_BYTES: usize = 64 * 1024;
-const MAX_FIELD_BYTES: usize = 4096;
+const MAX_FIELD_BYTES: usize = (isize::MAX - 1) as usize;
 const MAX_PARTICIPANTS: usize = 512;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

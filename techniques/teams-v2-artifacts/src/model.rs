@@ -9,17 +9,17 @@ pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const PROTOCOL: &str = "martyrdom.plugin/v1";
 pub const APP_NAME: &str = "Microsoft Teams v2 (MSIX WebView2)";
 
-pub const HARD_MAX_CURRENT_BYTES: u64 = 1024 * 1024;
-pub const HARD_MAX_INPUT_BYTES: u64 = 256 * 1024 * 1024;
-pub const HARD_MAX_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
+pub const HARD_MAX_CURRENT_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_TOTAL_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_RECORDS: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_ARTIFACTS: u64 = (i64::MAX - 1) as u64;
-pub const HARD_MAX_OUTPUT_BYTES: u64 = 64 * 1024 * 1024;
+pub const HARD_MAX_OUTPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_LEVELDB_FILES: usize = 4_096;
 pub const HARD_MAX_LEVELDB_BLOCK_BYTES: usize = 8 * 1024 * 1024;
 pub const HARD_MAX_LEVELDB_RECORD_BYTES: usize = 8 * 1024 * 1024;
 pub const HARD_MAX_VALUE_BYTES: usize = 2 * 1024 * 1024;
-pub const HARD_MAX_COLLECTED_BYTES: usize = 128 * 1024 * 1024;
+pub const HARD_MAX_COLLECTED_BYTES: usize = (isize::MAX - 1) as usize;
 pub const HARD_MAX_BODY_TEXT_BYTES: usize = 64 * 1024;
 pub const HARD_MAX_BODY_HTML_BYTES: usize = 16 * 1024;
 

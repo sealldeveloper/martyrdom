@@ -6,10 +6,10 @@ use thiserror::Error;
 
 pub const PLUGIN_ID: &str = "org.martyrdom.firmware.layout";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const DEFAULT_MAX_INPUT_BYTES: u64 = 512 * 1024 * 1024;
-pub const HARD_MAX_INPUT_BYTES: u64 = 2 * 1024 * 1024 * 1024;
-pub const DEFAULT_MAX_SCAN_BYTES: u64 = 128 * 1024 * 1024;
-pub const HARD_MAX_SCAN_BYTES: u64 = 512 * 1024 * 1024;
+pub const DEFAULT_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const DEFAULT_MAX_SCAN_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_SCAN_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const DEFAULT_SCAN_CHUNK_BYTES: usize = 1024 * 1024;
 pub const HARD_MAX_SCAN_CHUNK_BYTES: usize = 4 * 1024 * 1024;
 pub const DEFAULT_MAX_ARTIFACTS: usize = (isize::MAX - 1) as usize;

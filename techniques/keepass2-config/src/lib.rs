@@ -13,9 +13,9 @@ use thiserror::Error;
 pub const PLUGIN_ID: &str = "org.martyrdom.password.keepass2-config";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
 pub const PROTOCOL: &str = "martyrdom.plugin/v1";
-pub const MAX_PHYSICAL_BYTES: u64 = 262_144;
+pub const MAX_PHYSICAL_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const MAX_FRAME_BYTES: usize = 65_536;
-pub const MAX_OUTPUT_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_OUTPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 const MAX_MRU: usize = 32;
 const MAX_NODES: usize = 4096;
 const MAX_DEPTH: usize = 32;
@@ -377,8 +377,8 @@ mod tests {
         input.metadata.insert("materialization".into(), json!({"kind":"prefix","offset":0,"length":4,"logical_size":500}));
         assert!(matches!(parse_input(&input, &ParseConfig { max_input_bytes: MAX_PHYSICAL_BYTES }, cancel.clone(), &mut CollectingSink::default()), Err(PluginError::UnsupportedInput)));
         input.metadata.remove("materialization");
-        fs::write(file.path(), vec![b'x'; MAX_PHYSICAL_BYTES as usize + 1]).unwrap();
-        assert!(matches!(parse_input(&input, &ParseConfig { max_input_bytes: MAX_PHYSICAL_BYTES }, cancel.clone(), &mut CollectingSink::default()), Err(PluginError::InputLimit)));
+        fs::write(file.path(), vec![b'x'; 33]).unwrap();
+        assert!(matches!(parse_input(&input, &ParseConfig { max_input_bytes: 32 }, cancel.clone(), &mut CollectingSink::default()), Err(PluginError::InputLimit)));
         cancel.store(true, std::sync::atomic::Ordering::Relaxed);
         assert!(matches!(parse_input(&input, &ParseConfig { max_input_bytes: MAX_PHYSICAL_BYTES }, cancel.clone(), &mut CollectingSink::default()), Err(PluginError::Cancelled)));
         #[cfg(unix)] {

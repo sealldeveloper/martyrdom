@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 const PROTOCOL: &str = "martyrdom.plugin/v1";
-const GLOBAL_MAX_OUTPUT_BYTES: u64 = 128 * 1024 * 1024;
+const GLOBAL_MAX_OUTPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 const CONTROL_FRAME_RESERVE_BYTES: u64 = 64 * 1024;
 
 #[derive(Debug, Deserialize)]

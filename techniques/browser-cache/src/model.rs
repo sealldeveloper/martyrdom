@@ -5,11 +5,11 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const HARD_MAX_INPUT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+pub const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_ARTIFACTS: u64 = (i64::MAX - 1) as u64;
-pub const HARD_MAX_METADATA_BYTES: u64 = 8 * 1024 * 1024;
+pub const HARD_MAX_METADATA_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_KEY_BYTES: usize = 16 * 1024;
-pub const HARD_MAX_HTTP_METADATA_BYTES: usize = 512 * 1024;
+pub const HARD_MAX_HTTP_METADATA_BYTES: usize = (isize::MAX - 1) as usize;
 pub const HARD_MAX_ELEMENT_PAIRS: usize = 2_048;
 pub const HARD_MAX_SQL_COLUMNS: usize = 256;
 

@@ -14,10 +14,10 @@ use crate::{
     search::SearchPlan,
 };
 
-const DEFAULT_MAX_INPUT_BYTES: u64 = 128 * 1024 * 1024;
-const DEFAULT_MAX_EXTRACTED_TEXT_BYTES: usize = 8 * 1024 * 1024;
-const DEFAULT_MAX_ARCHIVE_MEMBER_BYTES: u64 = 8 * 1024 * 1024;
-const DEFAULT_MAX_ARCHIVE_MEMBERS: usize = 1024;
+const DEFAULT_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
+const DEFAULT_MAX_EXTRACTED_TEXT_BYTES: usize = (isize::MAX - 1) as usize;
+const DEFAULT_MAX_ARCHIVE_MEMBER_BYTES: u64 = (i64::MAX - 1) as u64;
+const DEFAULT_MAX_ARCHIVE_MEMBERS: usize = (isize::MAX - 1) as usize;
 const DEFAULT_MAX_HITS: usize = 10_000;
 const DEFAULT_SNIPPET_CHARS: usize = 240;
 const DEFAULT_MIN_STRING_CHARS: usize = 4;

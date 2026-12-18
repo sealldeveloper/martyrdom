@@ -9,7 +9,7 @@ use serde_json::{Map, json};
 use std::sync::atomic::AtomicBool;
 use zeroize::Zeroizing;
 
-const MAX_LINE_BYTES: usize = 16 * 1024;
+const MAX_LINE_BYTES: usize = (isize::MAX - 1) as usize;
 
 struct ParsedGitCredential {
     scheme: String,

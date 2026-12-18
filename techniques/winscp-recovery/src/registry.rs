@@ -19,7 +19,7 @@ use std::{
 };
 use zeroize::Zeroizing;
 
-const MAX_LOG_BYTES: u64 = 64 * 1024 * 1024;
+const MAX_LOG_BYTES: u64 = (i64::MAX - 1) as u64;
 const MAX_LOGS: usize = 2;
 const MAX_VALUE_BYTES: usize = 64 * 1024;
 const SECURITY_KEY_PATH: &str = r"Software\Martin Prikryl\WinSCP 2\Configuration\Security";

@@ -376,12 +376,8 @@ impl PreparedTechniqueMatcher<'_> {
         }
         self.selectors.iter().any(|prepared| {
             let selector = prepared.raw;
-            selector
-                .maximum_bytes
-                .map(|maximum| size <= maximum)
-                .unwrap_or(true)
-                && (!selector.source_root_only
-                    || file.relative_depth <= selector.source_root_max_depth.unwrap_or(1))
+            (!selector.source_root_only
+                || file.relative_depth <= selector.source_root_max_depth.unwrap_or(1))
                 && selector
                     .basename
                     .as_deref()
@@ -515,12 +511,8 @@ fn matches_firefox_grouped_cache_primary(
     normalized_path: &str,
     normalized_relative_path: &str,
     basename: &str,
-    size: u64,
+    _size: u64,
 ) -> bool {
-    const MAX_GROUP_PRIMARY_BYTES: u64 = 4 * 1024 * 1024 * 1024;
-    if size > MAX_GROUP_PRIMARY_BYTES {
-        return false;
-    }
     if !basename.eq_ignore_ascii_case("index") && !basename.eq_ignore_ascii_case("_cache_map_") {
         return false;
     }
@@ -2122,12 +2114,8 @@ mod tests {
             return true;
         }
         definition.manifest.selectors.iter().any(|selector| {
-            selector
-                .maximum_bytes
-                .map(|maximum| size <= maximum)
-                .unwrap_or(true)
-                && (!selector.source_root_only
-                    || relative_depth <= selector.source_root_max_depth.unwrap_or(1))
+            (!selector.source_root_only
+                || relative_depth <= selector.source_root_max_depth.unwrap_or(1))
                 && selector
                     .basename
                     .as_deref()
@@ -3306,7 +3294,7 @@ mod tests {
         let host = Path::new("/tmp/evidence/Users/a/.local/share/opencode/log/opencode.log");
         let good = Path::new("Users/a/.local/share/opencode/log/opencode.log");
         assert!(definition.matches_file_in_source(host, good, "text/plain", 1));
-        assert!(!definition.matches_file_in_source(host, good, "text/plain", 16_777_217));
+        assert!(definition.matches_file_in_source(host, good, "text/plain", 16_777_217));
         for outside in [
             "Users/a/.local/share/opencode/storage/opencode.log",
             "Users/a/.local/share/opencode/snapshot/opencode.log",
@@ -3448,7 +3436,7 @@ mod tests {
         let good = Path::new("Users/a/AppData/Roaming/rclone/rclone.conf");
         assert!(definition.matches_file_in_source(host, good, "text/plain", 1));
         assert!(definition.matches_file_in_source(host, Path::new("D:/Users/a/AppData/Roaming/rclone/rclone.conf"), "text/plain", 1));
-        assert!(!definition.matches_file_in_source(host, good, "text/plain", 1_048_577));
+        assert!(definition.matches_file_in_source(host, good, "text/plain", 1_048_577));
         for outside in [
             "Users/a/AppData/Local/rclone/rclone.conf",
             "Users/a/.config/rclone/rclone.conf",
@@ -4186,7 +4174,7 @@ mod tests {
             "application/octet-stream",
             5,
         ));
-        assert!(!definition.matches_file(
+        assert!(definition.matches_file(
             Path::new("/home/a/.config/chromium/Default/History"),
             "application/octet-stream",
             3 * 1024 * 1024 * 1024

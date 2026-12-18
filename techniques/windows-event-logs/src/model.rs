@@ -6,13 +6,13 @@ use thiserror::Error;
 
 pub const PLUGIN_ID: &str = "org.martyrdom.windows.event-logs";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const HARD_MAX_INPUT_BYTES: u64 = 4 * 1024 * 1024 * 1024;
+pub const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_RECORDS: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_ARTIFACTS: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_EVENT_FIELDS: usize = 4096;
-pub const HARD_MAX_FIELD_BYTES: usize = 1024 * 1024;
+pub const HARD_MAX_FIELD_BYTES: usize = (isize::MAX - 1) as usize;
 pub const HARD_MAX_PARSE_ERRORS: u64 = 100_000;
-pub const HARD_MAX_OUTPUT_BYTES: u64 = 60 * 1024 * 1024;
+pub const HARD_MAX_OUTPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct InputMessage {
@@ -77,14 +77,14 @@ pub struct ParseConfig {
 impl Default for ParseConfig {
     fn default() -> Self {
         Self {
-            max_input_bytes: 2 * 1024 * 1024 * 1024,
+            max_input_bytes: (i64::MAX - 1) as u64,
             max_records: (i64::MAX - 1) as u64,
             max_artifacts: (i64::MAX - 1) as u64,
             max_event_fields: 512,
-            max_field_bytes: 64 * 1024,
+            max_field_bytes: (isize::MAX - 1) as usize,
             max_parse_errors: 1000,
             progress_interval: 1000,
-            max_output_bytes: 56 * 1024 * 1024,
+            max_output_bytes: (i64::MAX - 1) as u64,
             include_base_event_for_specialized: false,
             recover_records: false,
             validate_checksums: false,

@@ -11,7 +11,7 @@ use serde_json::{Map, Value};
 use crate::{model::{Artifact, InputMessage, ParseConfig, ParseStats, PluginError, Provenance, PLUGIN_ID, PLUGIN_VERSION}, parser::ArtifactSink};
 
 const FORMAT: &str = "onedrive-sync-diagnostics-snapshot";
-const MAX_DIAGNOSTICS_BYTES: u64 = 1024 * 1024;
+const MAX_DIAGNOSTICS_BYTES: u64 = (i64::MAX - 1) as u64;
 const COUNTERS: [&str; 8] = [
     "BytesDownloaded", "BytesToDownload", "BytesToUpload", "BytesUploaded",
     "ChangesToProcess", "ChangesToSend", "FilesToDownload", "FilesToUpload",

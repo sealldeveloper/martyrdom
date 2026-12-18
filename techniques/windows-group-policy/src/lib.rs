@@ -27,13 +27,13 @@ type Aes256CbcDec = cbc::Decryptor<Aes256>;
 
 pub const PLUGIN_ID: &str = "org.martyrdom.windows.group-policy";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const HARD_MAX_INPUT_BYTES: u64 = 16 * 1024 * 1024;
+pub const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_TEXT_CHARS: usize = 16 * 1024 * 1024;
 pub const HARD_MAX_RECORDS: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_STRING_CHARS: usize = 65_536;
 pub const HARD_MAX_XML_NODES: usize = 100_000;
 pub const HARD_MAX_XML_DEPTH: usize = 64;
-pub const HARD_MAX_OUTPUT_BYTES: u64 = 32 * 1024 * 1024;
+pub const HARD_MAX_OUTPUT_BYTES: u64 = (i64::MAX - 1) as u64;
 const GPP_AES_KEY: [u8; 32] = [
     0x4e, 0x99, 0x06, 0xe8, 0xfc, 0xb6, 0x6c, 0xc9, 0xfa, 0xf4, 0x93, 0x10, 0x62, 0x0f, 0xfe, 0xe8,
     0xf4, 0x96, 0xe8, 0x06, 0xcc, 0x05, 0x79, 0x90, 0x20, 0x9b, 0x09, 0xa4, 0x33, 0xb6, 0x6c, 0x1b,
@@ -98,13 +98,13 @@ pub struct ParseConfig {
 impl Default for ParseConfig {
     fn default() -> Self {
         Self {
-            max_input_bytes: 8 * 1024 * 1024,
+            max_input_bytes: (i64::MAX - 1) as u64,
             max_text_chars: 8 * 1024 * 1024,
             max_records: (i64::MAX - 1) as u64,
             max_string_chars: 16_384,
             max_xml_nodes: 50_000,
             max_xml_depth: 48,
-            max_output_bytes: 16 * 1024 * 1024,
+            max_output_bytes: (i64::MAX - 1) as u64,
         }
     }
 }

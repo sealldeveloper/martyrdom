@@ -8,7 +8,7 @@ use std::{
 use zeroize::Zeroizing;
 
 const MAX_INI_LINE_BYTES: usize = 128 * 1024;
-const MAX_FIELD_BYTES: usize = 8192;
+const MAX_FIELD_BYTES: usize = (isize::MAX - 1) as usize;
 
 /// Decodes WinSCP INI percent-encoding (`%20`, `%2F`, `%3A`, UTF-8 `%XX` bytes).
 pub fn percent_decode(input: &str) -> String {

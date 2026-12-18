@@ -10,7 +10,7 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 const ID: &str = "org.martyrdom.chat.skype-classic";
-const MAX_BYTES: u64 = 32 * 1024 * 1024;
+const MAX_BYTES: u64 = (i64::MAX - 1) as u64;
 const MAX_BODY: usize = 2048;
 const MAX_ID: usize = 256;
 

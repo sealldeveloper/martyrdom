@@ -6,12 +6,12 @@ use thiserror::Error;
 
 pub const PLUGIN_ID: &str = "org.martyrdom.windows.prefetch";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const HARD_MAX_INPUT_BYTES: u64 = 64 * 1024 * 1024;
-pub const HARD_MAX_DECOMPRESSED_BYTES: u64 = 128 * 1024 * 1024;
+pub const HARD_MAX_INPUT_BYTES: u64 = (i64::MAX - 1) as u64;
+pub const HARD_MAX_DECOMPRESSED_BYTES: u64 = (i64::MAX - 1) as u64;
 pub const HARD_MAX_REFERENCED_PATHS: usize = 250_000;
 pub const HARD_MAX_VOLUMES: usize = 1_024;
 pub const HARD_MAX_DIRECTORY_STRINGS: usize = 250_000;
-pub const HARD_MAX_STRING_BYTES: usize = 1024 * 1024;
+pub const HARD_MAX_STRING_BYTES: usize = (isize::MAX - 1) as usize;
 
 #[derive(Debug, Clone, Deserialize)]
 pub struct InputMessage {
@@ -71,12 +71,12 @@ pub struct ParseConfig {
 impl Default for ParseConfig {
     fn default() -> Self {
         Self {
-            max_input_bytes: 16 * 1024 * 1024,
-            max_decompressed_bytes: 64 * 1024 * 1024,
+            max_input_bytes: (i64::MAX - 1) as u64,
+            max_decompressed_bytes: (i64::MAX - 1) as u64,
             max_referenced_paths: 50_000,
             max_volumes: 128,
             max_directory_strings: 50_000,
-            max_string_bytes: 64 * 1024,
+            max_string_bytes: (isize::MAX - 1) as usize,
         }
     }
 }

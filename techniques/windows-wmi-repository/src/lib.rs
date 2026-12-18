@@ -28,7 +28,7 @@ use thiserror::Error;
 
 pub const PLUGIN_ID: &str = "org.martyrdom.windows.wmi-repository";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const MAX_OBJECTS_BYTES: u64 = 536_870_912; // 512 MiB
+pub const MAX_OBJECTS_BYTES: u64 = (i64::MAX - 1) as u64; // 512 MiB
 pub const DEFAULT_MAX_RECORDS: usize = (isize::MAX - 1) as usize;
 pub const MAX_RECORDS_CAP: usize = 100_000;
 

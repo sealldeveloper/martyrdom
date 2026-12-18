@@ -25,7 +25,7 @@ use zeroize::Zeroizing;
 
 pub const PLUGIN_ID: &str = "org.martyrdom.cloud.rclone-recovery";
 pub const PLUGIN_VERSION: &str = env!("CARGO_PKG_VERSION");
-pub const MAX_CONFIG_BYTES: u64 = 16 * 1024 * 1024;
+pub const MAX_CONFIG_BYTES: u64 = (i64::MAX - 1) as u64;
 const ENCRYPT_V0_METHOD: &str = "rclone_encrypt_v0_scrypt_nacl_secretbox";
 
 #[derive(Clone, Deserialize)]

@@ -47,8 +47,8 @@ const SQLITE_MAGIC: &[u8; 16] = b"SQLite format 3\0";
 /// MIME type emitted for verified decrypted SQLite databases.
 pub const SQLITE_MIME_TYPE: &str = "application/vnd.sqlite3";
 
-const MAX_BACKUP_BYTES: u64 = 512 * 1024 * 1024;
-const MAX_DECOMPRESSED_BYTES: u64 = 512 * 1024 * 1024;
+const MAX_BACKUP_BYTES: u64 = (i64::MAX - 1) as u64;
+const MAX_DECOMPRESSED_BYTES: u64 = (i64::MAX - 1) as u64;
 const MAX_EXPANSION_RATIO: u64 = 100;
 const MAX_HEADER_READ: usize = 4096;
 const MAX_KEYFILE_BYTES: u64 = 1024;

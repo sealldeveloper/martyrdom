@@ -19,7 +19,7 @@ use zeroize::Zeroizing;
 
 use crate::model::InputMessage;
 
-const MAX_LOCAL_STATE_BYTES: u64 = 1024 * 1024;
+const MAX_LOCAL_STATE_BYTES: u64 = (i64::MAX - 1) as u64;
 const MAX_MASTERKEY_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, Copy, Default)]

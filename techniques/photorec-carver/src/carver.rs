@@ -25,7 +25,7 @@ use crate::{
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
 const POLL_INTERVAL: Duration = Duration::from_millis(100);
 const METRICS_INTERVAL: Duration = Duration::from_secs(1);
-const MAX_BACKEND_BYTES: u64 = 128 * 1024 * 1024;
+const MAX_BACKEND_BYTES: u64 = (i64::MAX - 1) as u64;
 const MAX_WARNING_FRAMES: u64 = 100;
 
 #[derive(Debug, Clone)]

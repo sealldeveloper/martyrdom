@@ -32,9 +32,10 @@ pub(crate) mod zip_catalog;
 
 const DEFAULT_SECTOR_SIZE: u64 = 512;
 const MAX_STDERR_BYTES: usize = 256 * 1024;
-const MAX_FLS_OUTPUT_BYTES: usize = 1024 * 1024;
-const MAX_ISTAT_OUTPUT_BYTES: usize = 1024 * 1024;
+const MAX_FLS_OUTPUT_BYTES: usize = usize::MAX;
+const MAX_ISTAT_OUTPUT_BYTES: usize = usize::MAX;
 const EFS_DISCOVERY_CHUNK_SIZE: i64 = 10_000;
+const MFT_EFS_PREFILTER_TIMEOUT: Duration = Duration::from_secs(300);
 const MAX_FILE_PREFIX_BYTES: usize = 4 * 1024 * 1024;
 const EFS_CIPHERTEXT_SECTOR_BYTES: u64 = 512;
 const POLL_INTERVAL: Duration = Duration::from_millis(10);
@@ -130,6 +131,21 @@ trait TskCommandRunner: Send + Sync {
         Err(AppError::Unavailable(
             "The Sleuth Kit block reader is not configured".into(),
         ))
+    }
+
+    /// Stream `$MFT` once via `icat` to identify MFT record addresses that
+    /// might hold `$EFS` (`$STANDARD_INFORMATION` encrypted bit `0x4000`,
+    /// `$ATTRIBUTE_LIST`, `$LOGGED_UTILITY_STREAM`, or any malformed record).
+    /// Returns `Some((suspect_meta_addrs, total_records))` on clean EOF, or
+    /// `None` to fall back to per-record `istat`.
+    fn scan_mft_efs_candidates(
+        &self,
+        _program: &OsStr,
+        _invocation: &TskInvocation,
+        _mft_size: u64,
+        _timeout: Duration,
+    ) -> Option<(std::collections::HashSet<i64>, i64)> {
+        None
     }
 }
 
@@ -250,6 +266,7 @@ impl TskCommandRunner for CliTskCommandRunner {
     ) -> AppResult<Vec<u8>> {
         let mut command = Command::new(program);
         command
+            .arg("-r")
             .arg("-b")
             .arg(invocation.sector_size.to_string())
             .arg("-o")
@@ -260,6 +277,57 @@ impl TskCommandRunner for CliTskCommandRunner {
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
         run_bounded_tsk_output(command, "istat", MAX_ISTAT_OUTPUT_BYTES, timeout)
+    }
+
+    fn scan_mft_efs_candidates(
+        &self,
+        program: &OsStr,
+        invocation: &TskInvocation,
+        mft_size: u64,
+        timeout: Duration,
+    ) -> Option<(std::collections::HashSet<i64>, i64)> {
+        let mut command = Command::new(program);
+        command
+            .arg("-b")
+            .arg(invocation.sector_size.to_string())
+            .arg("-o")
+            .arg(invocation.filesystem_offset_sectors.to_string());
+        if let Some(image_type) = &invocation.image_type {
+            command.arg("-i").arg(image_type);
+        }
+        command
+            .args(invocation.segments.iter().map(|s| crate::image::tsk_cli_path(s)))
+            .arg(&invocation.address)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        let deadline = Instant::now() + timeout;
+        isolate_tsk_process(&mut command);
+        let mut child = TskExecution::new(command.spawn().ok()?, deadline);
+        let stdout_receiver = child
+            .start_io("icat-mft", move |stdout| {
+                scan_mft_stream_for_efs(stdout, mft_size)
+            })
+            .ok()?;
+        loop {
+            let wait = POLL_INTERVAL.min(deadline.saturating_duration_since(Instant::now()));
+            match stdout_receiver.recv_timeout(wait) {
+                Ok(Ok(Some(result))) => {
+                    let status = wait_until(&mut child, deadline).ok()?;
+                    let _ = child.finish();
+                    return status.success().then_some(result);
+                }
+                Ok(_) | Err(mpsc::RecvTimeoutError::Disconnected) => {
+                    let _ = child.finish();
+                    return None;
+                }
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+            }
+            if Instant::now() >= deadline {
+                let _ = child.finish();
+                return None;
+            }
+        }
     }
 
     fn list_directory(
@@ -1910,6 +1978,8 @@ impl TskImageContentReader {
         discover_ntfs_efs_streams(
             &catalog,
             &spec.segments,
+            spec.tsk_image_type,
+            &self.program,
             &self.istat_program,
             self.timeout,
             self.runner.as_ref(),
@@ -6306,9 +6376,294 @@ struct EfsDiscoveryCandidate {
     sector_size: u64,
 }
 
+fn mft_record_may_have_efs(record: &mut [u8]) -> bool {
+    if record.len() < 512 || record.len() % 512 != 0 || &record[0..4] != b"FILE" {
+        return true;
+    }
+    let usa_offset = u16::from_le_bytes([record[4], record[5]]) as usize;
+    let usa_count = u16::from_le_bytes([record[6], record[7]]) as usize;
+    let sectors = record.len() / 512;
+    if usa_count < 1 + sectors
+        || usa_offset
+            .checked_add(usa_count.saturating_mul(2))
+            .is_none_or(|end| end > record.len())
+    {
+        return true;
+    }
+    let usn = [record[usa_offset], record[usa_offset + 1]];
+    for sector in 0..sectors {
+        let tail = (sector + 1) * 512 - 2;
+        if record[tail] != usn[0] || record[tail + 1] != usn[1] {
+            return true;
+        }
+        let fix = usa_offset + (sector + 1) * 2;
+        record[tail] = record[fix];
+        record[tail + 1] = record[fix + 1];
+    }
+    let first_attr = u16::from_le_bytes([record[20], record[21]]) as usize;
+    if first_attr < 48 || first_attr + 4 > record.len() {
+        return true;
+    }
+    let mut pos = first_attr;
+    while pos + 4 <= record.len() {
+        let attr_type = u32::from_le_bytes([
+            record[pos],
+            record[pos + 1],
+            record[pos + 2],
+            record[pos + 3],
+        ]);
+        if attr_type == 0xFFFF_FFFF {
+            return false;
+        }
+        if pos + 8 > record.len() {
+            return true;
+        }
+        let attr_len = u32::from_le_bytes([
+            record[pos + 4],
+            record[pos + 5],
+            record[pos + 6],
+            record[pos + 7],
+        ]) as usize;
+        if attr_len < 16 || pos.checked_add(attr_len).is_none_or(|end| end > record.len()) {
+            return true;
+        }
+        // $ATTRIBUTE_LIST (0x20) may reference extension records with $EFS;
+        // $LOGGED_UTILITY_STREAM (0x100) may itself be $EFS.
+        if attr_type == 0x20 || attr_type == 0x100 {
+            return true;
+        }
+        if attr_type == 0x10 {
+            // $STANDARD_INFORMATION: require resident attribute and check
+            // FILE_ATTRIBUTE_ENCRYPTED (0x4000) at value offset 32.
+            if record[pos + 8] != 0 || attr_len < 24 {
+                return true;
+            }
+            let val_len = u32::from_le_bytes([
+                record[pos + 16],
+                record[pos + 17],
+                record[pos + 18],
+                record[pos + 19],
+            ]) as usize;
+            let val_off = u16::from_le_bytes([record[pos + 20], record[pos + 21]]) as usize;
+            if val_len < 36 || val_off.checked_add(val_len).is_none_or(|end| end > attr_len) {
+                return true;
+            }
+            let flags = u32::from_le_bytes([
+                record[pos + val_off + 32],
+                record[pos + val_off + 33],
+                record[pos + val_off + 34],
+                record[pos + val_off + 35],
+            ]);
+            if (flags & 0x4000) != 0 {
+                return true;
+            }
+        }
+        pos += attr_len;
+    }
+    true
+}
+
+fn read_exact_or_eof(reader: &mut impl Read, buf: &mut [u8]) -> IoResult<usize> {
+    let mut filled = 0;
+    while filled < buf.len() {
+        match reader.read(&mut buf[filled..]) {
+            Ok(0) => break,
+            Ok(n) => filled += n,
+            Err(error) if error.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(filled)
+}
+
+fn scan_mft_stream_for_efs(
+    mut reader: impl Read,
+    expected_mft_size: u64,
+) -> IoResult<Option<(std::collections::HashSet<i64>, i64)>> {
+    if expected_mft_size < 512 {
+        return Ok(None);
+    }
+    let mut header = [0_u8; 512];
+    if read_exact_or_eof(&mut reader, &mut header)? < 512 || &header[0..4] != b"FILE" {
+        return Ok(None);
+    }
+    let record_size = u32::from_le_bytes([header[28], header[29], header[30], header[31]]) as usize;
+    if !(512..=4096).contains(&record_size)
+        || !record_size.is_power_of_two()
+        || !expected_mft_size.is_multiple_of(record_size as u64)
+    {
+        return Ok(None);
+    }
+    let mut record = vec![0_u8; record_size];
+    record[..512].copy_from_slice(&header);
+    if record_size > 512 && read_exact_or_eof(&mut reader, &mut record[512..])? < record_size - 512 {
+        return Ok(None);
+    }
+    let mut suspect = std::collections::HashSet::new();
+    let mut index: i64 = 0;
+    let mut total_read = record_size as u64;
+    if mft_record_may_have_efs(&mut record) {
+        suspect.insert(index);
+    }
+    index += 1;
+    loop {
+        let got = read_exact_or_eof(&mut reader, &mut record)?;
+        if got == 0 {
+            break;
+        }
+        if got != record_size {
+            return Ok(None);
+        }
+        total_read = total_read.saturating_add(record_size as u64);
+        if total_read > expected_mft_size {
+            return Ok(None);
+        }
+        if mft_record_may_have_efs(&mut record) {
+            suspect.insert(index);
+        }
+        index += 1;
+    }
+    if total_read != expected_mft_size {
+        return Ok(None);
+    }
+    Ok(Some((suspect, index)))
+}
+
+fn prefilter_ntfs_efs_via_mft(
+    connection: &mut Connection,
+    segments: &[PathBuf],
+    image_type: Option<&str>,
+    icat_program: &OsStr,
+    timeout: Duration,
+    runner: &dyn TskCommandRunner,
+) -> AppResult<()> {
+    let mft_rows: Vec<(i64, i64, u64, u64, u64)> = {
+        let mut statement = connection.prepare(
+            "SELECT fs.obj_id, mft.attr_id, mft.size, fs.img_offset,
+                    COALESCE(NULLIF(img.ssize,0),512)
+               FROM tsk_fs_info fs
+               JOIN tsk_files mft ON mft.fs_obj_id=fs.obj_id
+                AND mft.meta_addr=0 AND mft.type=0 AND mft.attr_type=128
+                AND mft.attr_id>=0 AND mft.size>=512
+               JOIN tsk_image_info img ON img.obj_id=mft.data_source_obj_id
+              WHERE fs.fs_type=1
+                AND EXISTS(
+                    SELECT 1 FROM tsk_files data
+                     WHERE data.fs_obj_id=fs.obj_id
+                       AND data.type=0 AND data.attr_type=128 AND data.obj_id>0
+                       AND data.meta_addr>=0 AND data.attr_id>=0
+                       AND data.size>0 AND COALESCE(data.has_layout,0)=0
+                       AND COALESCE(data.meta_type,0)=1 AND COALESCE(data.dir_type,0)<>3
+                       AND (COALESCE(data.dir_flags,0)&3)=1
+                       AND (COALESCE(data.meta_flags,0)&3)=1
+                       AND NOT EXISTS(SELECT 1 FROM tsk_files efs
+                           WHERE efs.fs_obj_id=data.fs_obj_id AND efs.meta_addr=data.meta_addr
+                             AND efs.type=0 AND efs.attr_type=256)
+                       AND NOT EXISTS(SELECT 1 FROM martyrdom_ntfs_efs_scans scan
+                           WHERE scan.fs_obj_id=data.fs_obj_id AND scan.meta_addr=data.meta_addr)
+                )
+              GROUP BY fs.obj_id
+              ORDER BY fs.obj_id",
+        )?;
+        let rows = statement.query_map([], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (fs_id, attr_id, size, offset, sector) = row?;
+            let Ok(size) = u64::try_from(size) else {
+                continue;
+            };
+            let Ok(offset) = u64::try_from(offset) else {
+                continue;
+            };
+            let sector = u64::try_from(sector)
+                .ok()
+                .filter(|v| *v > 0)
+                .unwrap_or(DEFAULT_SECTOR_SIZE);
+            if offset % sector == 0 {
+                out.push((fs_id, attr_id, size, offset, sector));
+            }
+        }
+        out
+    };
+
+    for (fs_obj_id, attr_id, mft_size, fs_offset, sector_size) in mft_rows {
+        let invocation = TskInvocation {
+            segments: segments.to_vec(),
+            image_type: image_type.map(str::to_owned),
+            sector_size,
+            filesystem_offset_sectors: fs_offset / sector_size,
+            address: format!("0-128-{attr_id}"),
+            slack: false,
+            recover_deleted: false,
+            output_prefix_bytes: 0,
+        };
+        let Some((suspect, total_records)) = runner.scan_mft_efs_candidates(
+            icat_program,
+            &invocation,
+            mft_size,
+            timeout.max(MFT_EFS_PREFILTER_TIMEOUT),
+        ) else {
+            continue;
+        };
+        let non_efs_candidates: Vec<(i64, i64, i64)> = {
+            let mut statement = connection.prepare(
+                "SELECT data.meta_addr, data.attr_id, data.size
+                   FROM tsk_files data
+                  WHERE data.fs_obj_id=?1
+                    AND data.type=0 AND data.attr_type=128 AND data.obj_id>0
+                    AND data.meta_addr>=0 AND data.meta_addr<?2 AND data.attr_id>=0
+                    AND data.size>0 AND COALESCE(data.has_layout,0)=0
+                    AND COALESCE(data.meta_type,0)=1 AND COALESCE(data.dir_type,0)<>3
+                    AND (COALESCE(data.dir_flags,0)&3)=1
+                    AND (COALESCE(data.meta_flags,0)&3)=1
+                    AND NOT EXISTS(SELECT 1 FROM tsk_files efs
+                        WHERE efs.fs_obj_id=data.fs_obj_id AND efs.meta_addr=data.meta_addr
+                          AND efs.type=0 AND efs.attr_type=256)
+                    AND NOT EXISTS(SELECT 1 FROM martyrdom_ntfs_efs_scans scan
+                        WHERE scan.fs_obj_id=data.fs_obj_id AND scan.meta_addr=data.meta_addr)
+                  GROUP BY data.meta_addr",
+            )?;
+            let rows = statement.query_map(params![fs_obj_id, total_records], |row| {
+                Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?, row.get::<_, i64>(2)?))
+            })?;
+            let mut out = Vec::new();
+            for row in rows {
+                let (meta_addr, data_attr_id, data_size) = row?;
+                if !suspect.contains(&meta_addr) {
+                    out.push((meta_addr, data_attr_id, data_size));
+                }
+            }
+            out
+        };
+        if !non_efs_candidates.is_empty() {
+            let transaction = connection.transaction()?;
+            {
+                let mut insert = transaction.prepare(
+                    "INSERT OR IGNORE INTO martyrdom_ntfs_efs_scans(fs_obj_id,meta_addr,data_attr_id,data_size) VALUES(?,?,?,?)",
+                )?;
+                for (meta_addr, data_attr_id, data_size) in non_efs_candidates {
+                    insert.execute(params![fs_obj_id, meta_addr, data_attr_id, data_size])?;
+                }
+            }
+            transaction.commit()?;
+        }
+    }
+    Ok(())
+}
+
 fn discover_ntfs_efs_streams(
     catalog_path: &Path,
     segments: &[PathBuf],
+    image_type: Option<&str>,
+    icat_program: &OsStr,
     istat_program: &OsStr,
     timeout: Duration,
     runner: &dyn TskCommandRunner,
@@ -6330,6 +6685,14 @@ fn discover_ntfs_efs_streams(
             data_size INTEGER NOT NULL,
             PRIMARY KEY(fs_obj_id,meta_addr)
          );",
+    )?;
+    prefilter_ntfs_efs_via_mft(
+        &mut connection,
+        segments,
+        image_type,
+        icat_program,
+        timeout,
+        runner,
     )?;
     loop {
         let candidates = {
@@ -10669,5 +11032,75 @@ mod tests {
             msal_dpapi_masterkey_guid(raw_dpapi).as_deref(),
             Some("5e9ff133-40e3-4abe-8a2e-2b4e62bd0cc6")
         );
+    }
+
+    fn build_synthetic_mft_record(stdinfo_flags: u32, extra_attr_type: Option<u32>, bad_usa: bool) -> Vec<u8> {
+        let mut rec = vec![0_u8; 1024];
+        rec[0..4].copy_from_slice(b"FILE");
+        // USA at offset 48, count = 3 (USN + 2 sectors)
+        rec[4..6].copy_from_slice(&48_u16.to_le_bytes());
+        rec[6..8].copy_from_slice(&3_u16.to_le_bytes());
+        // First attribute at offset 56
+        rec[20..22].copy_from_slice(&56_u16.to_le_bytes());
+        // Allocated record size = 1024
+        rec[28..32].copy_from_slice(&1024_u32.to_le_bytes());
+        // USA values
+        let usn = [0xAA, 0xBB];
+        rec[48..50].copy_from_slice(&usn);
+        rec[50..52].copy_from_slice(&[0x00, 0x00]);
+        rec[52..54].copy_from_slice(&[0x00, 0x00]);
+        rec[510..512].copy_from_slice(&usn);
+        rec[1022..1024].copy_from_slice(if bad_usa { &[0xCC, 0xDD] } else { &usn });
+
+        // $STANDARD_INFORMATION (0x10), resident, header 24 bytes + 48 bytes content = 72 bytes
+        let mut pos = 56;
+        rec[pos..pos + 4].copy_from_slice(&0x10_u32.to_le_bytes());
+        rec[pos + 4..pos + 8].copy_from_slice(&72_u32.to_le_bytes());
+        rec[pos + 8] = 0; // resident
+        rec[pos + 16..pos + 20].copy_from_slice(&48_u32.to_le_bytes());
+        rec[pos + 20..pos + 22].copy_from_slice(&24_u16.to_le_bytes());
+        rec[pos + 24 + 32..pos + 24 + 36].copy_from_slice(&stdinfo_flags.to_le_bytes());
+        pos += 72;
+
+        if let Some(extra) = extra_attr_type {
+            rec[pos..pos + 4].copy_from_slice(&extra.to_le_bytes());
+            rec[pos + 4..pos + 8].copy_from_slice(&24_u32.to_le_bytes());
+            pos += 24;
+        }
+        rec[pos..pos + 4].copy_from_slice(&0xFFFF_FFFF_u32.to_le_bytes());
+        rec
+    }
+
+    #[test]
+    fn mft_efs_prefilter_skips_plain_records_and_keeps_encrypted_or_malformed() {
+        let mut plain = build_synthetic_mft_record(0x20, None, false);
+        assert!(!mft_record_may_have_efs(&mut plain));
+
+        let mut encrypted = build_synthetic_mft_record(0x4020, None, false);
+        assert!(mft_record_may_have_efs(&mut encrypted));
+
+        let mut logged_stream = build_synthetic_mft_record(0x20, Some(0x100), false);
+        assert!(mft_record_may_have_efs(&mut logged_stream));
+
+        let mut attr_list = build_synthetic_mft_record(0x20, Some(0x20), false);
+        assert!(mft_record_may_have_efs(&mut attr_list));
+
+        let mut corrupt_usa = build_synthetic_mft_record(0x20, None, true);
+        assert!(mft_record_may_have_efs(&mut corrupt_usa));
+
+        let mut stream = Vec::new();
+        stream.extend_from_slice(&build_synthetic_mft_record(0x20, None, false));
+        stream.extend_from_slice(&build_synthetic_mft_record(0x4000, None, false));
+        stream.extend_from_slice(&build_synthetic_mft_record(0x20, Some(0x100), false));
+        stream.extend_from_slice(&build_synthetic_mft_record(0x20, None, false));
+        let (suspect, total) =
+            scan_mft_stream_for_efs(stream.as_slice(), stream.len() as u64)
+                .unwrap()
+                .unwrap();
+        assert_eq!(total, 4);
+        assert!(suspect.contains(&1));
+        assert!(suspect.contains(&2));
+        assert!(!suspect.contains(&0));
+        assert!(!suspect.contains(&3));
     }
 }
