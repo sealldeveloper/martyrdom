@@ -3511,7 +3511,12 @@ impl Desktop {
                 })
             })
             .flatten()
-            .cloned();
+            .cloned()
+            .or_else(|| {
+                (self.inspector_tab == InspectorTab::Parsed)
+                    .then(|| self.direct_artifact().cloned())
+                    .flatten()
+            });
         self.artifact_reveal
             .select(row.as_ref(), self.artifact_reveal_view_generation());
     }
@@ -6117,10 +6122,6 @@ impl Desktop {
                     self.background_artifacts = None;
                     match page {
                         Ok(page) => {
-                            // Even a background refresh can replace a current
-                            // row under the same page request ID. Never retain
-                            // exact plaintext across a refreshed artifact page.
-                            self.artifact_reveal.clear();
                             self.artifacts = page.items.into();
                             self.artifact_total = page.total;
                             self.artifact_next = page.next_cursor;
@@ -6134,6 +6135,10 @@ impl Desktop {
                                     self.selected_artifact = Some(selection.id);
                                 }
                             }
+                            // Only clear an active reveal if the selected artifact
+                            // disappeared or changed identity; never auto-recensor
+                            // on a background live-poll refresh of the same row.
+                            self.sync_artifact_reveal_selection();
                         }
                         Err(e) => {
                             self.pending_artifact = None;

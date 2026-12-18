@@ -204,11 +204,11 @@ impl OsAccountsView {
         if self.accounts.pending.is_some() {
             return vec![];
         }
-        // Keep the page, cursor, selected identity and detail during a same-scope
-        // refresh. The returned page will either retain it or choose the
-        // first current account; a scope switch still clears everything.
+        // Keep the page, cursor, selected identity, detail, and any active
+        // reveal during a same-scope background refresh. The returned page
+        // will retain the reveal if the same account and credential remain
+        // present, and clear it if they disappear; scope switches still clear.
         self.refreshing_selection = true;
-        self.clear_credential_reveal();
         self.request_accounts().into_iter().collect()
     }
 
@@ -274,8 +274,10 @@ impl OsAccountsView {
         if !present {
             return false;
         }
-        self.selected_credential_id = Some(credential_id.to_owned());
-        self.clear_credential_reveal();
+        if self.selected_credential_id.as_deref() != Some(credential_id) {
+            self.selected_credential_id = Some(credential_id.to_owned());
+            self.clear_credential_reveal();
+        }
         true
     }
 
@@ -482,12 +484,17 @@ impl OsAccountsView {
                 } else {
                     None
                 };
+                let same_account = details.is_some()
+                    && self.details.as_ref().map(|d| d.summary.id.as_str())
+                        == details.as_ref().map(|d| d.summary.id.as_str());
                 self.details = details;
                 self.attributes = PageState::default();
                 self.associations = PageState::default();
                 self.credentials = PageState::default();
-                self.selected_credential_id = None;
-                self.clear_credential_reveal();
+                if !same_account {
+                    self.selected_credential_id = None;
+                    self.clear_credential_reveal();
+                }
                 self.select_tab(self.tab).into_iter().collect()
             }
             Ok(OsAccountsResponse::Attributes(page)) => {
@@ -514,19 +521,28 @@ impl OsAccountsView {
             }
             Ok(OsAccountsResponse::Credentials(page)) => {
                 self.credentials.pending = None;
-                self.clear_credential_reveal();
                 if page.items.len() > usize::from(self.query.limit) {
+                    self.clear_credential_reveal();
                     self.credentials.error =
                         Some("Credential page exceeded the requested bound.".into());
                     self.selected_credential_id = None;
                 } else {
                     self.credentials.error = None;
+                    let prior_selected = self.selected_credential_id.clone();
                     self.selected_credential_id = self
                         .selected_credential_id
                         .as_ref()
                         .filter(|selected| page.items.iter().any(|item| &item.id == *selected))
                         .cloned()
                         .or_else(|| page.items.first().map(|item| item.id.clone()));
+                    if self.selected_credential_id != prior_selected
+                        || self.revealed_credential.as_ref().is_some_and(|revealed| {
+                            Some(revealed.id.as_str()) != self.selected_credential_id.as_deref()
+                                || Some(revealed.account_id.as_str()) != self.selected_id.as_deref()
+                        })
+                    {
+                        self.clear_credential_reveal();
+                    }
                     self.credentials.page = Some(page);
                 }
                 vec![]
@@ -724,7 +740,6 @@ impl OsAccountsView {
         }))?;
         self.credentials.error = None;
         self.credentials.pending = Some(request.clone());
-        self.clear_credential_reveal();
         Some(request)
     }
 
@@ -2826,5 +2841,59 @@ mod tests {
         assert!(view.credentials.page.is_none());
         assert!(view.selected_credential_id.is_none());
         assert!(!view.selected_credential_revealed());
+    }
+
+    #[test]
+    fn same_scope_refresh_preserves_revealed_credential_while_present() {
+        let mut view = OsAccountsView::new();
+        load_account(&mut view, Some("source"), "alice");
+        let list = view.select_tab(AccountTab::Credentials).unwrap();
+        view.apply_reply(
+            &list,
+            Ok(OsAccountsResponse::Credentials(page(
+                vec![credential_summary("credential-a", "alice")],
+                None,
+                None,
+            ))),
+        );
+        let reveal = view.reveal_selected_credential().unwrap();
+        view.apply_reply(
+            &reveal,
+            Ok(OsAccountsResponse::RevealedCredential(Some(
+                revealed_credential("credential-a", "alice", "KEEP-VISIBLE"),
+            ))),
+        );
+        assert!(view.selected_credential_revealed());
+
+        // Background live refresh of the same scope and account keeps the value revealed.
+        let search = view.refresh().remove(0);
+        assert!(view.selected_credential_revealed());
+        let detail = view
+            .apply_reply(
+                &search,
+                Ok(OsAccountsResponse::Accounts(page(
+                    vec![account("alice")],
+                    None,
+                    None,
+                ))),
+            )
+            .remove(0);
+        assert!(view.selected_credential_revealed());
+        let creds = view
+            .apply_reply(
+                &detail,
+                Ok(OsAccountsResponse::Detail(Some(details("alice")))),
+            )
+            .remove(0);
+        assert!(view.selected_credential_revealed());
+        view.apply_reply(
+            &creds,
+            Ok(OsAccountsResponse::Credentials(page(
+                vec![credential_summary("credential-a", "alice")],
+                None,
+                None,
+            ))),
+        );
+        assert!(view.selected_credential_revealed());
     }
 }
