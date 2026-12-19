@@ -69,6 +69,7 @@ const STAGING_PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 mod capacity;
 pub mod perf_metrics;
 mod inprocess_hash;
+mod inprocess_perceptual;
 pub mod perf_routes;
 const EXECUTION_PARENT_LIMIT: usize = 8;
 const EXECUTION_QUANTUM_BYTES: u64 = 256 * 1024 * 1024;

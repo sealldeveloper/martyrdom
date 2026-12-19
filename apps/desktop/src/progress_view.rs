@@ -432,6 +432,9 @@ fn format_elapsed_seconds(total_secs: u64) -> String {
 }
 
 fn job_elapsed_seconds(job: &JobRecord, now_utc: chrono::DateTime<chrono::Utc>) -> Option<u64> {
+    if job.elapsed_ms > 0 {
+        return Some(job.elapsed_ms / 1_000);
+    }
     let start_str = job
         .started_at
         .as_deref()
@@ -677,11 +680,23 @@ fn job_eta_seconds(job: &JobRecord, now: chrono::DateTime<chrono::Utc>) -> Optio
     if job.processed == 0 || job.processed >= total {
         return None;
     }
+    // Avoid wild ETA extrapolations from the first 1-3 items when hundreds/thousands
+    // remain (especially right after a priority bucket starts feeding a technique).
+    if total > 16 && job.processed < 4 {
+        return None;
+    }
+    let remaining = total - job.processed;
+    if job.elapsed_ms >= 1_000 {
+        let eta_ms = (u128::from(job.elapsed_ms) * u128::from(remaining)
+            + u128::from(job.processed) / 2)
+            / u128::from(job.processed);
+        let eta_secs = (eta_ms + 500) / 1_000;
+        return Some(u64::try_from(eta_secs.max(1)).unwrap_or(u64::MAX));
+    }
     let elapsed = job_elapsed_seconds(job, now)?;
     if elapsed < 2 {
         return None;
     }
-    let remaining = total - job.processed;
     let eta = (u128::from(elapsed) * u128::from(remaining) + u128::from(job.processed) / 2)
         / u128::from(job.processed);
     Some(u64::try_from(eta.max(1)).unwrap_or(u64::MAX))
@@ -3069,5 +3084,34 @@ mod tests {
             labels.iter().any(|l| l.contains("Elapsed: 1m 24s")),
             "expected Elapsed timestamp entry: {labels:?}"
         );
+    }
+
+    #[test]
+    fn job_eta_suppresses_early_spikes_and_prefers_active_elapsed_ms() {
+        let now = chrono::DateTime::parse_from_rfc3339("2026-01-15T12:00:00Z")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        let mut job = fixture().jobs.pop().unwrap();
+        job.status = "running".into();
+        job.phase = "processing".into();
+        // Started 2 hours ago (e.g., idle during Bucket 0 or across a restart),
+        // but only 1 of 25,000 items has completed.
+        job.started_at = Some("2026-01-15T10:00:00Z".into());
+        job.completed_at = None;
+        job.processed = 1;
+        job.total = Some(25_000);
+        job.elapsed_ms = 500;
+        assert_eq!(
+            job_eta_seconds(&job, now),
+            None,
+            "1/25,000 must not extrapolate a multi-thousand-hour ETA"
+        );
+
+        // Once enough items have completed, ETA uses active elapsed_ms (10s for 1,000 items
+        // => 240s remaining for 24,000 items), not the stale 2-hour started_at wall clock.
+        job.processed = 1_000;
+        job.elapsed_ms = 10_000;
+        assert_eq!(job_elapsed_seconds(&job, now), Some(10));
+        assert_eq!(job_eta_seconds(&job, now), Some(240));
     }
 }

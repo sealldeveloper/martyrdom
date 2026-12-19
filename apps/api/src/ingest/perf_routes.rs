@@ -50,6 +50,10 @@ use super::inprocess_hash::{
     ComputedInProcessHashes, InProcessHashConfig, InProcessHashError, StreamingMultiHasher,
     build_hash_artifact_frame, hash_file_inprocess,
 };
+use super::inprocess_perceptual::{
+    PERCEPTUAL_INMEMORY_MAX_BYTES, build_perceptual_artifact_frame, hash_image_bytes,
+    hash_image_file,
+};
 use super::{
     ANALYSIS_CANCELLED, DerivedClaims, EXECUTION_QUANTUM_BYTES, FinishFrame, IngestService,
     InputFrame, LIVE_ARTIFACT_BATCH_AGE, MAX_ARTIFACT_BATCH_BYTES, MAX_PROTOCOL_OUTPUT_BYTES,
@@ -2318,6 +2322,7 @@ impl IngestService {
         let mut slot_inprocess_hash_cfg: Vec<Option<InProcessHashConfig>> =
             vec![None; active_indices.len()];
         let mut slot_inprocess_read_bytes: Vec<usize> = vec![0; active_indices.len()];
+        let mut slot_inprocess_full_limit: Vec<Option<usize>> = vec![None; active_indices.len()];
 
         for (slot_pos, &tech_idx) in active_indices.iter().enumerate() {
             let id = techniques[tech_idx].definition.manifest.id.clone();
@@ -2325,8 +2330,17 @@ impl IngestService {
             let dropped = overflow.get(&id).copied().unwrap_or(0);
             let mut inproc_hash_cfg: Option<InProcessHashConfig> = None;
             let mut inproc_read_bytes: usize = 0;
+            let mut inproc_full_limit: Option<usize> = None;
+            let manifest_exe = techniques[tech_idx]
+                .definition
+                .manifest
+                .executable
+                .first()
+                .cloned();
             let backend = if opts.allow_inprocess && inprocess_fastpath_enabled() {
-                if id == "org.martyrdom.file.type" {
+                if id == "org.martyrdom.file.type"
+                    && manifest_exe.as_deref() == Some("martyrdom-file-type")
+                {
                     let read_bytes = self
                         .technique_start_config(&mut techniques[tech_idx], None)
                         .ok()
@@ -2341,7 +2355,9 @@ impl IngestService {
                         });
                     inproc_read_bytes = read_bytes;
                     SlotBackend::InProcess
-                } else if id == "org.martyrdom.extension.mismatch" {
+                } else if id == "org.martyrdom.extension.mismatch"
+                    && manifest_exe.as_deref() == Some("martyrdom-extension-mismatch")
+                {
                     let read_bytes = self
                         .technique_start_config(&mut techniques[tech_idx], None)
                         .ok()
@@ -2355,6 +2371,7 @@ impl IngestService {
                     inproc_read_bytes = read_bytes;
                     SlotBackend::InProcess
                 } else if id == "org.martyrdom.hash.lookup"
+                    && manifest_exe.as_deref() == Some("martyrdom-hash-lookup")
                     && let Ok(start_cfg) =
                         self.technique_start_config(&mut techniques[tech_idx], None)
                     && let Some(hash_cfg) = InProcessHashConfig::from_start_config(
@@ -2362,6 +2379,11 @@ impl IngestService {
                     )
                 {
                     inproc_hash_cfg = Some(hash_cfg);
+                    SlotBackend::InProcess
+                } else if id == "org.martyrdom.image.perceptual"
+                    && manifest_exe.as_deref() == Some("martyrdom-perceptual-hashing")
+                {
+                    inproc_full_limit = Some(PERCEPTUAL_INMEMORY_MAX_BYTES);
                     SlotBackend::InProcess
                 } else if let Some(exe) =
                     self.resolve_technique_executable(&techniques[tech_idx].definition)
@@ -2395,6 +2417,7 @@ impl IngestService {
             };
             slot_inprocess_hash_cfg[slot_pos] = inproc_hash_cfg;
             slot_inprocess_read_bytes[slot_pos] = inproc_read_bytes;
+            slot_inprocess_full_limit[slot_pos] = inproc_full_limit;
             let mut rec = techniques[tech_idx].clone();
             let prior_done = self
                 .control
@@ -2765,6 +2788,7 @@ impl IngestService {
             let slot_is_inprocess_ref = &slot_is_inprocess;
             let slot_inprocess_hash_cfg_ref = &slot_inprocess_hash_cfg;
             let slot_inprocess_read_bytes_ref = &slot_inprocess_read_bytes;
+            let slot_inprocess_full_limit_ref = &slot_inprocess_full_limit;
             let slot_run_ids_ref = &slot_run_ids;
             let slot_cancel_flags_ref = &slot_cancel_flags;
             let slot_defer_flags_ref = &slot_defer_flags;
@@ -2842,25 +2866,37 @@ impl IngestService {
                             if root.is_none()
                                 && candidate.content_path.is_none()
                                 && !any_needs_companions
-                                && targets.iter().all(|&s| slot_is_inprocess_ref[s])
+                                && targets.iter().all(|&s| {
+                                    slot_is_inprocess_ref[s]
+                                        && slot_inprocess_full_limit_ref[s]
+                                            .is_none_or(|lim| candidate.size <= lim as u64)
+                                })
                             {
                                 // Zero-temp-file direct in-memory streaming from EWF/Raw/NTFS!
                                 // Streams each file directly from the in-process chunk cache into
                                 // memory (computing MD5/SHA-1/SHA-256 on the fly and capturing the
-                                // 64 KiB prefix for file.type / extension.mismatch) with ZERO
-                                // temporary files on disk and ZERO OS AV scanner overhead.
+                                // 64 KiB prefix for file.type / extension.mismatch or full image
+                                // bytes <= 16 MiB for perceptual hashing) with ZERO temp files on
+                                // disk and ZERO OS AV scanner overhead.
                                 let t0 = Instant::now();
                                 let hash_cfg = targets
                                     .iter()
                                     .find_map(|&s| slot_inprocess_hash_cfg_ref[s].as_ref());
-                                let capture_prefix_len = targets
+                                let needs_full_capture = targets
+                                    .iter()
+                                    .any(|&s| slot_inprocess_full_limit_ref[s].is_some());
+                                let mut capture_prefix_len = targets
                                     .iter()
                                     .map(|&s| slot_inprocess_read_bytes_ref[s])
                                     .max()
                                     .unwrap_or(0);
+                                if needs_full_capture {
+                                    capture_prefix_len =
+                                        capture_prefix_len.max(candidate.size as usize);
+                                }
                                 let want_hash = hash_cfg
                                     .is_some_and(|cfg| candidate.size <= cfg.max_input_bytes);
-                                let max_bytes = if want_hash {
+                                let max_bytes = if want_hash || needs_full_capture {
                                     None
                                 } else {
                                     Some(candidate.size.min(capture_prefix_len as u64))
@@ -3402,7 +3438,8 @@ impl IngestService {
         let config_json = serde_json::Value::Object(start_config.values.clone());
         let tech_id = technique.definition.manifest.id.clone();
         let base_elapsed_ms = technique.run.elapsed_ms.max(technique.job.elapsed_ms);
-        let session_started = Instant::now();
+        let first_input_at: std::sync::OnceLock<Instant> = std::sync::OnceLock::new();
+        let first_input_ref = &first_input_at;
         let base_processed = technique.job.processed;
         let base_artifacts = technique.run.artifact_count;
         let base_warnings = technique.job.warning_count;
@@ -3433,8 +3470,10 @@ impl IngestService {
             let proc_now = base_processed.saturating_add(total_processed.load(Ordering::Relaxed));
             let arts_now = base_artifacts.saturating_add(total_artifacts.load(Ordering::Relaxed));
             let warn_now = base_warnings.saturating_add(total_warnings.load(Ordering::Relaxed));
-            let elapsed =
-                base_elapsed_ms.saturating_add(session_started.elapsed().as_millis() as u64);
+            let session_ms = first_input_ref
+                .get()
+                .map_or(0, |t| t.elapsed().as_millis() as u64);
+            let elapsed = base_elapsed_ms.saturating_add(session_ms);
             snap.job.processed = proc_now;
             snap.run.processed = proc_now;
             snap.run.artifact_count = arts_now;
@@ -3525,6 +3564,7 @@ impl IngestService {
                             };
 
                             while let Ok(env) = rx.recv() {
+                                let _ = first_input_ref.set(Instant::now());
                                 if abort_c.load(Ordering::Relaxed)
                                     || coord.is_shutting_down()
                                     || coord.technique_cancelled(&tech_c)
@@ -3763,6 +3803,7 @@ impl IngestService {
                             };
 
                             while let Ok(env) = rx.recv() {
+                                let _ = first_input_ref.set(Instant::now());
                                 if abort_c.load(Ordering::Relaxed)
                                     || coord.is_shutting_down()
                                     || coord.technique_cancelled(&tech_c)
@@ -3972,6 +4013,7 @@ impl IngestService {
                             };
 
                             while let Ok(env) = rx.recv() {
+                                let _ = first_input_ref.set(Instant::now());
                                 if abort_c.load(Ordering::Relaxed)
                                     || coord.is_shutting_down()
                                     || coord.technique_cancelled(&tech_c)
@@ -4084,6 +4126,156 @@ impl IngestService {
                     }
                 });
             }
+            "org.martyrdom.image.perceptual" => {
+                thread::scope(|scope| {
+                    for rx in rxs {
+                        let coord = self.clone();
+                        let tech_c = tech_template.clone();
+                        let sink_c = sink_tx.cloned();
+                        let proc_c = &total_processed;
+                        let rej_c = &total_rejected;
+                        let arts_c = &total_artifacts;
+                        let warn_c = &total_warnings;
+                        let err_c = &first_error;
+                        let abort_c = abort.clone();
+                        scope.spawn(move || {
+                            let mut pending_rows: Vec<ArtifactRecord> = Vec::new();
+                            let mut pending_checkpoints: Vec<String> = Vec::new();
+                            let mut pending_oldest: Option<Instant> = None;
+
+                            let flush_rows = |rows: &mut Vec<ArtifactRecord>,
+                                              checkpoints: &mut Vec<String>,
+                                              oldest: &mut Option<Instant>|
+                             -> AppResult<()> {
+                                if rows.is_empty() && checkpoints.is_empty() {
+                                    return Ok(());
+                                }
+                                let count = rows.len() as u64;
+                                let seq = coord
+                                    .artifact_batch_sequence
+                                    .fetch_add(1, Ordering::AcqRel);
+                                let batch = ArtifactBatch {
+                                    case_id: source.case_id.clone(),
+                                    source_id: source.id.clone(),
+                                    rows: std::mem::take(rows),
+                                    batch_sequence: seq,
+                                    module_run_id: Some(tech_c.run.id.clone()),
+                                    technique_id: Some(tech_c.run.technique_id.clone()),
+                                };
+                                let completed_file_ids = std::mem::take(checkpoints);
+                                *oldest = None;
+                                if let Some(tx) = sink_c.as_ref() {
+                                    tx.send(SinkSubmission {
+                                        batch,
+                                        job_id: tech_c.job.id.clone(),
+                                        live_run: tech_c.run.clone(),
+                                        completed_file_ids,
+                                    })
+                                    .map_err(|_| {
+                                        AppError::Unavailable("async duckdb sink closed".into())
+                                    })?;
+                                } else {
+                                    if !batch.rows.is_empty() {
+                                        let t0 = Instant::now();
+                                        let commit = coord.analytics.append_artifact_batch(&batch)?;
+                                        perf_metrics::add_duckdb_append(
+                                            t0.elapsed().as_nanos() as u64,
+                                        );
+                                        if commit.rows > 0 {
+                                            perf_metrics::record_first_artifact();
+                                        }
+                                    }
+                                    if !completed_file_ids.is_empty() {
+                                        coord
+                                            .control
+                                            .record_completed_inputs(&tech_c.run.id, &completed_file_ids)?;
+                                    }
+                                }
+                                arts_c.fetch_add(count, Ordering::Relaxed);
+                                Ok(())
+                            };
+
+                            while let Ok(env) = rx.recv() {
+                                let _ = first_input_ref.set(Instant::now());
+                                if abort_c.load(Ordering::Relaxed)
+                                    || coord.is_shutting_down()
+                                    || coord.technique_cancelled(&tech_c)
+                                {
+                                    abort_c.store(true, Ordering::Release);
+                                    break;
+                                }
+                                let staged = &env.staged;
+                                let computed_res = if let Some(mem) = env.in_memory.as_ref()
+                                    && mem.prefix.len() as u64 == mem.logical_size
+                                {
+                                    hash_image_bytes(&mem.prefix)
+                                } else {
+                                    hash_image_file(&staged.staged_path)
+                                };
+                                match computed_res {
+                                    Ok(computed) => {
+                                        let frame =
+                                            build_perceptual_artifact_frame(staged, &computed);
+                                        if validate_artifact_payload(
+                                            &frame,
+                                            &tech_c.definition.manifest.outputs,
+                                        )
+                                        .is_ok()
+                                            && let Ok(record) = normalize_artifact(
+                                                source, &tech_c, staged, &frame,
+                                            )
+                                        {
+                                            if pending_rows.is_empty() {
+                                                pending_oldest = Some(Instant::now());
+                                            }
+                                            pending_rows.push(record);
+                                        }
+                                        proc_c.fetch_add(1, Ordering::Relaxed);
+                                        maybe_persist_ref(&coord);
+                                    }
+                                    Err(_) => {
+                                        warn_c.fetch_add(1, Ordering::Relaxed);
+                                        proc_c.fetch_add(1, Ordering::Relaxed);
+                                        rej_c.fetch_add(1, Ordering::Relaxed);
+                                        maybe_persist_ref(&coord);
+                                    }
+                                }
+                                if pending_checkpoints.is_empty() && pending_oldest.is_none() {
+                                    pending_oldest = Some(Instant::now());
+                                }
+                                pending_checkpoints.push(staged.file_id.clone());
+                                if pending_rows.len() >= 1_000
+                                    || pending_checkpoints.len() >= 500
+                                    || pending_oldest
+                                        .is_some_and(|t| t.elapsed() >= LIVE_ARTIFACT_BATCH_AGE)
+                                {
+                                    if let Err(err) = flush_rows(
+                                        &mut pending_rows,
+                                        &mut pending_checkpoints,
+                                        &mut pending_oldest,
+                                    ) {
+                                        let mut g = err_c.lock().unwrap();
+                                        if g.is_none() {
+                                            *g = Some(err.to_string());
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                            if let Err(err) = flush_rows(
+                                &mut pending_rows,
+                                &mut pending_checkpoints,
+                                &mut pending_oldest,
+                            ) {
+                                let mut g = err_c.lock().unwrap();
+                                if g.is_none() {
+                                    *g = Some(err.to_string());
+                                }
+                            }
+                        });
+                    }
+                });
+            }
             _ => {
                 return Err(AppError::Internal(format!(
                     "unsupported in-process technique '{tech_id}'"
@@ -4098,7 +4290,10 @@ impl IngestService {
         let rejected = total_rejected.load(Ordering::Relaxed);
         let artifacts = total_artifacts.load(Ordering::Relaxed);
         let warnings = total_warnings.load(Ordering::Relaxed);
-        let elapsed = base_elapsed_ms.saturating_add(session_started.elapsed().as_millis() as u64);
+        let session_ms = first_input_at
+            .get()
+            .map_or(0, |t| t.elapsed().as_millis() as u64);
+        let elapsed = base_elapsed_ms.saturating_add(session_ms);
         technique.job.processed = technique.job.processed.saturating_add(processed);
         technique.run.processed = technique.job.processed;
         technique.run.artifact_count = technique.run.artifact_count.saturating_add(artifacts);
@@ -4269,11 +4464,14 @@ impl IngestService {
             Arc::new(Mutex::new(HashMap::new()));
         let total_sent = Arc::new(AtomicUsize::new(0));
         let writer_done = Arc::new(AtomicBool::new(false));
+        let first_input_at: Arc<std::sync::OnceLock<Instant>> =
+            Arc::new(std::sync::OnceLock::new());
 
         let inflight_writer = inflight.clone();
         let total_sent_writer = total_sent.clone();
         let writer_done_flag = writer_done.clone();
         let last_activity_writer = last_activity_ms.clone();
+        let first_input_writer = first_input_at.clone();
         let io_writer = child.io.clone();
         let definition = technique.definition.clone();
         let run_id = protocol_run_id.to_owned();
@@ -4298,6 +4496,7 @@ impl IngestService {
                     let mut writer = BufWriter::with_capacity(64 * 1024, stdin);
                     let write_one =
                         |env: StreamEnvelope, writer: &mut BufWriter<_>| -> AppResult<()> {
+                            let _ = first_input_writer.get_or_init(Instant::now);
                             let frame_id = env.staged.input_id.clone();
                             let frame_obj = env.staged.file_id.clone();
                             let frame_path = env.staged.staged_path.clone();
@@ -4381,8 +4580,10 @@ impl IngestService {
 
         let worker_base_elapsed_ms = technique.run.elapsed_ms.max(technique.job.elapsed_ms);
         let update_worker_elapsed = |tech: &mut ScheduledTechnique| {
-            let ms = worker_base_elapsed_ms
-                .saturating_add(started.elapsed().as_millis() as u64);
+            let session_ms = first_input_at
+                .get()
+                .map_or(0, |t| t.elapsed().as_millis() as u64);
+            let ms = worker_base_elapsed_ms.saturating_add(session_ms);
             tech.job.elapsed_ms = ms;
             tech.run.elapsed_ms = ms;
         };
