@@ -18,6 +18,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Err("MARTYRDOM_BIND must be a loopback address in local mode".into());
     }
     let state = AppState::bootstrap(config)?;
+    if let Err(error) = state.resume_interrupted_analyses() {
+        tracing::warn!(error = %error, "could not auto-resume interrupted analyses");
+    }
     let listener = tokio::net::TcpListener::bind(bind).await?;
     tracing::info!(address = %listener.local_addr()?, analytics = state.analytics.engine_name(), "Martyrdom API listening");
     axum::serve(listener, router(state)).await?;

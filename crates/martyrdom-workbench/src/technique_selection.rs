@@ -239,6 +239,7 @@ mod tests {
             created_at: created_at.into(),
             started_at: None,
             completed_at: None,
+            elapsed_ms: 0,
         }
     }
 

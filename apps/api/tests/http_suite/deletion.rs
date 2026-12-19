@@ -125,6 +125,7 @@ impl Fixture {
                 created_at: now(),
                 started_at: Some(now()),
                 completed_at: Some(now()),
+                elapsed_ms: 0,
             };
             state
                 .control
@@ -253,6 +254,7 @@ fn job(case: &str, source: &str, status: &str) -> JobRecord {
         created_at: now(),
         started_at: Some(now()),
         completed_at: Some(now()),
+        elapsed_ms: 0,
     }
 }
 

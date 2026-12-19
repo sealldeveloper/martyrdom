@@ -15722,6 +15722,7 @@ fn completion_wakeup_only_matches_one_active_parent_in_the_case() {
         created_at: String::new(),
         started_at: None,
         completed_at: None,
+        elapsed_ms: 0,
     };
     let mut jobs = [
         parent.clone(),
@@ -16161,6 +16162,11 @@ impl eframe::App for Desktop {
 
     fn on_exit(&mut self, _gl: Option<&eframe::glow::Context>) {
         self.save_active_preferences(true);
+        if let Ok(guard) = self.core_handle.lock()
+            && let Some(core) = guard.as_ref()
+        {
+            core.suspend_for_shutdown();
+        }
     }
 }
 

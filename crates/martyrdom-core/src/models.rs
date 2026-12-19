@@ -367,6 +367,10 @@ pub struct JobRecord {
     pub created_at: String,
     pub started_at: Option<String>,
     pub completed_at: Option<String>,
+    /// Accumulated active execution time in milliseconds across sessions.
+    /// Excludes idle time while the application was closed between resumes.
+    #[serde(default)]
+    pub elapsed_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -387,6 +391,10 @@ pub struct ModuleRunRecord {
     pub created_at: String,
     pub started_at: Option<String>,
     pub completed_at: Option<String>,
+    /// Accumulated active execution time in milliseconds across sessions.
+    /// Excludes idle time while the application was closed between resumes.
+    #[serde(default)]
+    pub elapsed_ms: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

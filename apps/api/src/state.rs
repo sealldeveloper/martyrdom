@@ -1,8 +1,8 @@
 use std::{
-    collections::HashSet,
+    collections::{BTreeMap, HashMap, HashSet},
     fs::{File, OpenOptions},
     path::Path,
-    sync::{Arc, OnceLock},
+    sync::{Arc, Mutex, OnceLock},
 };
 
 use martyrdom_outbox::{CommitCoordinator, RunConsistency};
@@ -12,12 +12,12 @@ use crate::{
     bitlocker::BitlockerLeases,
     commands::{database_lock_path, normalize_storage_path},
     config::Config,
-    control::{DynControlStore, SqliteControlStore, now},
+    control::{DynControlStore, ResumableAnalysisJob, SqliteControlStore, now},
     error::{AppError, AppResult},
     events::{DynEventBus, EventBus},
     favicon::FaviconCache,
     image_content::TskImageContentReader,
-    ingest::IngestService,
+    ingest::{IngestService, ScheduledTechnique, TechniqueRunConfig},
     models::ArtifactDeclarationFacet,
     plugins::TechniqueCatalog,
     registry::{RegistryApiService, build_registry_service},
@@ -37,6 +37,7 @@ pub struct AppState {
     pub(crate) bitlocker_leases: BitlockerLeases,
     pub(crate) favicon_cache: Arc<FaviconCache>,
     pub(crate) artifact_declaration_facets: Arc<OnceLock<Vec<ArtifactDeclarationFacet>>>,
+    pending_resumes: Arc<Mutex<Vec<ResumableAnalysisJob>>>,
     registry: Arc<RegistryApiService>,
     _instance_locks: Arc<Vec<File>>,
 }
@@ -64,9 +65,26 @@ impl AppState {
         )?);
         deletion.recover()?;
         reconcile_file_batch_outbox(&control, &analytics, &config.control_db)?;
+        let technique_roots = config.technique_roots();
+        if technique_roots.is_empty() {
+            return Err(AppError::Internal(
+                "no technique root is configured; set MARTYRDOM_TECHNIQUE_ROOT or MARTYRDOM_TECHNIQUE_DEV_ROOT".into(),
+            ));
+        }
+        let techniques = Arc::new(TechniqueCatalog::discover(&technique_roots)?);
         // Exclusive instance locks fence previous coordinators. No new work
         // can start until bootstrap returns, and committed batches are durable.
-        sqlite_control.interrupt_orphaned_jobs()?;
+        // Identify replayable in-progress analysis plans that can safely resume
+        // across restarts, and mark everything else interrupted as before.
+        let mut resumable_jobs = Vec::new();
+        let mut keep_parent_ids = Vec::new();
+        for candidate in sqlite_control.list_resumable_analysis_jobs()? {
+            if can_resume_analysis_job(&candidate, &control, &deletion, &techniques)? {
+                keep_parent_ids.push(candidate.parent.id.clone());
+                resumable_jobs.push(candidate);
+            }
+        }
+        sqlite_control.interrupt_non_resumable_orphaned_jobs(&keep_parent_ids)?;
         let mut durable_module_runs = Vec::new();
         let mut durable_sources = Vec::new();
         for case in control.list_cases()? {
@@ -102,13 +120,6 @@ impl AppState {
             &config.control_db,
             config.event_backlog,
         )?);
-        let technique_roots = config.technique_roots();
-        if technique_roots.is_empty() {
-            return Err(AppError::Internal(
-                "no technique root is configured; set MARTYRDOM_TECHNIQUE_ROOT or MARTYRDOM_TECHNIQUE_DEV_ROOT".into(),
-            ));
-        }
-        let techniques = Arc::new(TechniqueCatalog::discover(&technique_roots)?);
         let bitlocker_leases = BitlockerLeases::default();
         let image_content = Arc::new(
             TskImageContentReader::with_programs(
@@ -154,6 +165,7 @@ impl AppState {
             bitlocker_leases,
             favicon_cache,
             artifact_declaration_facets: Arc::new(OnceLock::new()),
+            pending_resumes: Arc::new(Mutex::new(resumable_jobs)),
             registry,
             _instance_locks: instance_locks,
         })
@@ -162,6 +174,249 @@ impl AppState {
     pub(crate) fn registry(&self) -> Arc<RegistryApiService> {
         self.registry.clone()
     }
+
+    /// Re-launches any replayable analysis jobs that were mid-run when the
+    /// previous session closed or crashed, preserving `started_at`, `elapsed_ms`,
+    /// completed sibling techniques, and exact-once per-input checkpoints.
+    /// Must be called within an active Tokio runtime context.
+    pub fn resume_interrupted_analyses(&self) -> AppResult<usize> {
+        let pending = {
+            let mut guard = self
+                .pending_resumes
+                .lock()
+                .map_err(|_| AppError::Internal("pending_resumes lock poisoned".into()))?;
+            std::mem::take(&mut *guard)
+        };
+        if pending.is_empty() {
+            return Ok(0);
+        }
+        let mut resumed = 0usize;
+        for item in pending {
+            let Some(source) = self
+                .control
+                .get_source(&item.parent.case_id, &item.parent.data_source_id)?
+            else {
+                continue;
+            };
+            let volatility =
+                match crate::ingest::memory::validated_config(&source.kind, None) {
+                    Ok(v) => v,
+                    Err(error) => {
+                        tracing::warn!(
+                            job_id = %item.parent.id,
+                            error = %error,
+                            "could not validate source config while resuming analysis"
+                        );
+                        continue;
+                    }
+                };
+            let mut child_by_id: HashMap<String, crate::models::JobRecord> = item
+                .children
+                .into_iter()
+                .map(|j| (j.id.clone(), j))
+                .collect();
+            let mut run_by_tech: HashMap<String, crate::models::ModuleRunRecord> = item
+                .runs
+                .into_iter()
+                .map(|r| (r.technique_id.clone(), r))
+                .collect();
+
+            let mut ordered_tech_ids: Vec<String> = Vec::new();
+            for tid in &item.plan.technique_ids {
+                if run_by_tech.contains_key(tid) {
+                    ordered_tech_ids.push(tid.clone());
+                }
+            }
+            for tid in run_by_tech.keys() {
+                if !ordered_tech_ids.contains(tid) {
+                    ordered_tech_ids.push(tid.clone());
+                }
+            }
+
+            let resolved = match self
+                .techniques
+                .resolve_selection(Some(&ordered_tech_ids), &source.kind)
+            {
+                Ok(defs) => defs,
+                Err(error) => {
+                    tracing::warn!(
+                        job_id = %item.parent.id,
+                        error = %error,
+                        "could not resolve techniques while resuming analysis"
+                    );
+                    continue;
+                }
+            };
+            let def_by_id: HashMap<String, crate::plugins::TechniqueDefinition> = resolved
+                .into_iter()
+                .map(|d| (d.manifest.id.clone(), d))
+                .collect();
+
+            let mut scheduled = Vec::with_capacity(ordered_tech_ids.len());
+            let mut valid = true;
+            for tid in ordered_tech_ids {
+                let Some(mut run) = run_by_tech.remove(&tid) else {
+                    valid = false;
+                    break;
+                };
+                let Some(mut job) = child_by_id.remove(&run.job_id) else {
+                    valid = false;
+                    break;
+                };
+                let Some(definition) = def_by_id.get(&tid).cloned() else {
+                    valid = false;
+                    break;
+                };
+
+                let terminal = matches!(
+                    run.status.as_str(),
+                    "complete" | "failed" | "skipped" | "cancelled"
+                );
+                if !terminal {
+                    // Prune any uncommitted DuckDB rows whose inputs were not
+                    // durably checkpointed before the previous exit so resumed
+                    // execution produces exact-once artifacts.
+                    let checkpointed = self.control.list_completed_inputs(&run.id)?;
+                    let kept_artifacts = self.analytics.prune_uncheckpointed_run_artifacts(
+                        &source.case_id,
+                        &source.id,
+                        &run.id,
+                        &checkpointed,
+                    )?;
+                    run.artifact_count = kept_artifacts;
+                    run.processed = checkpointed.len() as u64;
+                    job.processed = run.processed;
+                    if job.phase == "paused" || job.status == "running" {
+                        job.phase = "resuming".into();
+                    }
+                    let stale_stage = self
+                        .config
+                        .data_dir
+                        .join("cases")
+                        .join(&source.case_id)
+                        .join("sources")
+                        .join(&source.id)
+                        .join("techniques")
+                        .join(&run.id);
+                    if stale_stage.exists() {
+                        let _ = std::fs::remove_dir_all(&stale_stage);
+                    }
+                    self.control.update_job(&job)?;
+                    self.control.update_module_run(&run)?;
+                }
+
+                let run_config = if tid == "org.martyrdom.browser.firefox" {
+                    TechniqueRunConfig::firefox(None, item.plan.firefox_decrypt_logins)
+                } else if tid == "org.martyrdom.browser.chromium" {
+                    TechniqueRunConfig::chromium(
+                        None,
+                        None,
+                        item.plan.chromium_decrypt_secrets,
+                        item.plan.chromium_platform.clone(),
+                        BTreeMap::new(),
+                        false,
+                    )
+                } else if tid == "org.martyrdom.chat.electron-secrets" {
+                    TechniqueRunConfig::electron(
+                        None,
+                        None,
+                        item.plan.electron_decrypt_secrets,
+                        item.plan.electron_platform.clone(),
+                        BTreeMap::new(),
+                        false,
+                    )
+                } else if tid == "org.martyrdom.chat.zoom-native-db" {
+                    TechniqueRunConfig::zoom(item.plan.zoom_decrypt, BTreeMap::new())
+                } else {
+                    TechniqueRunConfig::for_source(&tid, &volatility)
+                };
+
+                scheduled.push(ScheduledTechnique {
+                    definition,
+                    job,
+                    run,
+                    run_config,
+                });
+            }
+
+            if !valid || scheduled.is_empty() {
+                continue;
+            }
+
+            let mut parent = item.parent;
+            parent.status = "running".into();
+            parent.phase = "resuming".into();
+            self.control.update_job(&parent)?;
+            self.ingest.start_analysis(source, parent.clone(), scheduled)?;
+            tracing::info!(
+                job_id = %parent.id,
+                case_id = %parent.case_id,
+                elapsed_ms = parent.elapsed_ms,
+                "resumed interrupted analysis job"
+            );
+            resumed += 1;
+        }
+        Ok(resumed)
+    }
+}
+
+fn can_resume_analysis_job(
+    candidate: &ResumableAnalysisJob,
+    control: &DynControlStore,
+    deletion: &crate::deletion::DeletionService,
+    techniques: &TechniqueCatalog,
+) -> AppResult<bool> {
+    if !candidate.plan.replayable || candidate.runs.is_empty() {
+        return Ok(false);
+    }
+    let Some(case) = control.get_case(&candidate.parent.case_id)? else {
+        return Ok(false);
+    };
+    if case.status != "open" {
+        return Ok(false);
+    }
+    let Some(source) =
+        control.get_source(&candidate.parent.case_id, &candidate.parent.data_source_id)?
+    else {
+        return Ok(false);
+    };
+    if source.status != "ready" {
+        return Ok(false);
+    }
+    if deletion.pending(&case.id, Some(&source.id))? {
+        return Ok(false);
+    }
+    if source.kind == "directory" && !Path::new(&source.canonical_path).is_dir() {
+        return Ok(false);
+    }
+    let child_ids: HashSet<&str> = candidate.children.iter().map(|j| j.id.as_str()).collect();
+    let mut tech_ids = Vec::with_capacity(candidate.runs.len());
+    for run in &candidate.runs {
+        if !child_ids.contains(run.job_id.as_str()) {
+            return Ok(false);
+        }
+        tech_ids.push(run.technique_id.clone());
+    }
+    let Ok(resolved) = techniques.resolve_selection(Some(&tech_ids), &source.kind) else {
+        return Ok(false);
+    };
+    let version_by_id: HashMap<&str, &str> = resolved
+        .iter()
+        .map(|d| (d.manifest.id.as_str(), d.manifest.version.as_str()))
+        .collect();
+    for run in &candidate.runs {
+        let Some(&installed_ver) = version_by_id.get(run.technique_id.as_str()) else {
+            return Ok(false);
+        };
+        let unfinished = !matches!(
+            run.status.as_str(),
+            "complete" | "failed" | "skipped" | "cancelled"
+        );
+        if unfinished && installed_ver != run.technique_version {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 fn acquire_instance_locks(config: &Config) -> AppResult<Vec<File>> {

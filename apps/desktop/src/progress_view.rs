@@ -360,6 +360,56 @@ fn progress_counts(processed: u64, total: Option<u64>) -> (f32, String) {
     (fraction, text)
 }
 
+fn format_duration_ms(ms: u64) -> String {
+    if ms < 100 {
+        return format!("{ms}ms");
+    }
+    if ms < 10_000 {
+        return format!("{:.1}s", ms as f64 / 1_000.0);
+    }
+    let total_secs = ms / 1_000;
+    if total_secs < 60 {
+        return format!("{total_secs}s");
+    }
+    let mins = total_secs / 60;
+    let secs = total_secs % 60;
+    if mins < 60 {
+        return format!("{mins}m {secs:02}s");
+    }
+    let hours = mins / 60;
+    let rem_mins = mins % 60;
+    format!("{hours}h {rem_mins:02}m {secs:02}s")
+}
+
+fn effective_elapsed_ms(
+    elapsed_ms: u64,
+    started_at: Option<&str>,
+    completed_at: Option<&str>,
+) -> Option<u64> {
+    if elapsed_ms > 0 {
+        return Some(elapsed_ms);
+    }
+    let (Some(start), Some(end)) = (started_at, completed_at) else {
+        return None;
+    };
+    let s = chrono::DateTime::parse_from_rfc3339(start).ok()?;
+    let e = chrono::DateTime::parse_from_rfc3339(end).ok()?;
+    let diff = (e - s).num_milliseconds();
+    (diff > 0).then_some(diff as u64)
+}
+
+fn display_status<'a>(status: &'a str, phase: &str) -> &'a str {
+    if status == "running" {
+        match phase {
+            "resuming" => "resuming",
+            "paused" => "paused",
+            _ => status,
+        }
+    } else {
+        status
+    }
+}
+
 impl ProgressView {
     pub(super) fn clear(&mut self) {
         *self = Self {
@@ -525,7 +575,19 @@ impl ProgressView {
                         "complete" => egui::Color32::from_rgb(114, 189, 145),
                         _ => super::theme::ACCENT,
                     };
-                    ui.colored_label(color, &current.status);
+                    ui.colored_label(color, display_status(&current.status, &current.phase));
+                    if let Some(ms) = effective_elapsed_ms(
+                        current.elapsed_ms,
+                        current.started_at.as_deref(),
+                        current.completed_at.as_deref(),
+                    ) {
+                        ui.label(
+                            egui::RichText::new(format_duration_ms(ms))
+                                .small()
+                                .color(super::theme::SECONDARY),
+                        )
+                        .on_hover_text("Active elapsed runtime (preserved across app restarts).");
+                    }
                     if active > 1 {
                         ui.small(format!("{active} active"));
                     }
@@ -695,8 +757,19 @@ impl ProgressView {
                                     });
                                 }
                                 if self.history || visible > 1 || show_details {
-                                    ui.label(&job.status);
+                                    ui.label(display_status(&job.status, &job.phase));
                                     ui.label(progress_counts(job.processed, job.total).1);
+                                    if let Some(ms) = effective_elapsed_ms(
+                                        job.elapsed_ms,
+                                        job.started_at.as_deref(),
+                                        job.completed_at.as_deref(),
+                                    ) {
+                                        ui.label(
+                                            egui::RichText::new(format_duration_ms(ms))
+                                                .small()
+                                                .color(super::theme::SECONDARY),
+                                        );
+                                    }
                                 }
                                 if analysis
                                     && matches!(job.status.as_str(), "queued" | "running")
@@ -769,6 +842,11 @@ impl ProgressView {
                                     &job.created_at,
                                     job.started_at.as_deref(),
                                     job.completed_at.as_deref(),
+                                    effective_elapsed_ms(
+                                        job.elapsed_ms,
+                                        job.started_at.as_deref(),
+                                        job.completed_at.as_deref(),
+                                    ),
                                 );
                             }
                             if let Some(err) = job.error.as_ref().filter(|_| expanded) {
@@ -925,7 +1003,12 @@ impl ProgressView {
                 for index in start..end {
                     if self.jobs_tab {
                         let job = &records.jobs[index];
-                        egui::CollapsingHeader::new(summary_indexed(job.technique_id.as_deref(), techniques, tech_map.as_ref(), &job.status, job.processed, job.total, job.warning_count, job.error.is_some()))
+                        let elapsed = effective_elapsed_ms(
+                            job.elapsed_ms,
+                            job.started_at.as_deref(),
+                            job.completed_at.as_deref(),
+                        );
+                        egui::CollapsingHeader::new(summary_indexed(job.technique_id.as_deref(), techniques, tech_map.as_ref(), display_status(&job.status, &job.phase), job.processed, job.total, job.warning_count, job.error.is_some(), elapsed))
                             .wrap_mode(egui::TextWrapMode::Wrap)
                             .id_salt((case, "job", &job.id)).show(ui, |ui| {
                                 job_details_indexed(ui, job, sources, src_map.as_ref());
@@ -933,12 +1016,17 @@ impl ProgressView {
                     } else {
                         let run = &records.runs[index];
                         let job = snapshot.job_for(run);
-                        egui::CollapsingHeader::new(summary_indexed(Some(&run.technique_id), techniques, tech_map.as_ref(), &run.status, run.processed, job.and_then(|j| j.total), run.warning_count, run.error.is_some()))
+                        let elapsed = effective_elapsed_ms(
+                            run.elapsed_ms.max(job.map_or(0, |j| j.elapsed_ms)),
+                            run.started_at.as_deref(),
+                            run.completed_at.as_deref(),
+                        );
+                        egui::CollapsingHeader::new(summary_indexed(Some(&run.technique_id), techniques, tech_map.as_ref(), &run.status, run.processed, job.and_then(|j| j.total), run.warning_count, run.error.is_some(), elapsed))
                             .wrap_mode(egui::TextWrapMode::Wrap)
                             .id_salt((case, "run", &run.id)).show(ui, |ui| {
                                 ui.label(format!("{} · {} · {}", run.technique_id, run.technique_version, crate::count_label(run.artifact_count, "artifact")));
                                 ui.small(format!("Source: {} ({}) · Run: {}", source_label_indexed(sources, src_map.as_ref(), &run.data_source_id), run.data_source_id, run.id));
-                                times(ui, &run.created_at, run.started_at.as_deref(), run.completed_at.as_deref());
+                                times(ui, &run.created_at, run.started_at.as_deref(), run.completed_at.as_deref(), elapsed);
                                 diagnostics(ui, run.warning_count, &run.message, run.error.as_deref());
                                 ui.separator();
                                 if let Some(job) = job { job_details_indexed(ui, job, sources, src_map.as_ref()); }
@@ -1116,7 +1204,7 @@ fn current_row_indexed(
                     );
                 };
                 cell(ui, (width * 0.24).min(320.), name, theme::TEXT);
-                cell(ui, 80., &job.status, color);
+                cell(ui, 80., display_status(&job.status, &job.phase), color);
                 let (fraction, counts) = if width > 580. {
                     progress_counts(job.processed, job.total)
                 } else {
@@ -1150,6 +1238,24 @@ fn current_row_indexed(
                     None => Cow::Borrowed(""),
                 };
                 cell(ui, 100., &findings, theme::SECONDARY);
+                if width > 680. {
+                    let row_elapsed = effective_elapsed_ms(
+                        run.map_or(0, |r| r.elapsed_ms).max(job.elapsed_ms),
+                        job.started_at
+                            .as_deref()
+                            .or_else(|| run.and_then(|r| r.started_at.as_deref())),
+                        job.completed_at
+                            .as_deref()
+                            .or_else(|| run.and_then(|r| r.completed_at.as_deref())),
+                    );
+                    let elapsed_text = row_elapsed.map(format_duration_ms);
+                    cell(
+                        ui,
+                        64.,
+                        elapsed_text.as_deref().unwrap_or(""),
+                        theme::SECONDARY,
+                    );
+                }
                 if job.warning_count > 0 {
                     let warn = ui.visuals().warn_fg_color;
                     cell(
@@ -1197,7 +1303,7 @@ fn summary(
     warnings: u64,
     error: bool,
 ) -> String {
-    summary_indexed(id, techniques, None, status, processed, total, warnings, error)
+    summary_indexed(id, techniques, None, status, processed, total, warnings, error, None)
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -1210,16 +1316,20 @@ fn summary_indexed(
     total: Option<u64>,
     warnings: u64,
     error: bool,
+    elapsed_ms: Option<u64>,
 ) -> String {
     use std::fmt::Write;
     let name = id.map_or("Job", |id| technique_label_indexed(techniques, tech_map, id));
-    let mut label = String::with_capacity(name.len() + status.len() + 48);
+    let mut label = String::with_capacity(name.len() + status.len() + 64);
     let _ = write!(label, "{name} · {status} · {processed} / ");
     match total {
         Some(t) => {
             let _ = write!(label, "{t}");
         }
         None => label.push('?'),
+    }
+    if let Some(ms) = elapsed_ms {
+        let _ = write!(label, " · {}", format_duration_ms(ms));
     }
     if warnings > 0 {
         let _ = write!(label, " · warnings: {warnings}");
@@ -1258,13 +1368,32 @@ fn job_details_indexed(
         &job.created_at,
         job.started_at.as_deref(),
         job.completed_at.as_deref(),
+        effective_elapsed_ms(
+            job.elapsed_ms,
+            job.started_at.as_deref(),
+            job.completed_at.as_deref(),
+        ),
     );
     diagnostics(ui, job.warning_count, &job.message, job.error.as_deref());
 }
 
-fn times(ui: &mut egui::Ui, created: &str, start: Option<&str>, finish: Option<&str>) {
+fn times(
+    ui: &mut egui::Ui,
+    created: &str,
+    start: Option<&str>,
+    finish: Option<&str>,
+    elapsed_ms: Option<u64>,
+) {
     // Wrap between timestamps, never between a label and its value.
     ui.horizontal_wrapped(|ui| {
+        if let Some(ms) = elapsed_ms {
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(format!("Elapsed: {}", format_duration_ms(ms))).small(),
+                )
+                .extend(),
+            );
+        }
         for (label, value) in [
             ("Created", created),
             ("Started", start.unwrap_or("Not recorded")),
@@ -1311,6 +1440,7 @@ mod tests {
             created_at: "time".into(),
             started_at: None,
             completed_at: None,
+            elapsed_ms: 0,
         };
         let run = ModuleRunRecord {
             id: "run1".into(),
@@ -1328,6 +1458,7 @@ mod tests {
             created_at: "time".into(),
             started_at: None,
             completed_at: None,
+            elapsed_ms: 0,
         };
         NativeProgress {
             jobs: vec![job],
@@ -1687,6 +1818,80 @@ mod tests {
         assert_eq!(
             summary(None, &[], "queued", 0, Some(0), 0, false),
             "Job · queued · 0 / 0"
+        );
+    }
+
+    #[test]
+    fn formats_preserved_elapsed_timing_and_resume_states() {
+        assert_eq!(format_duration_ms(45), "45ms");
+        assert_eq!(format_duration_ms(450), "0.5s");
+        assert_eq!(format_duration_ms(3_200), "3.2s");
+        assert_eq!(format_duration_ms(45_000), "45s");
+        assert_eq!(format_duration_ms(125_000), "2m 05s");
+        assert_eq!(format_duration_ms(3_852_000), "1h 04m 12s");
+
+        assert_eq!(display_status("running", "resuming"), "resuming");
+        assert_eq!(display_status("running", "paused"), "paused");
+        assert_eq!(display_status("running", "parsing"), "running");
+        assert_eq!(display_status("complete", "complete"), "complete");
+
+        let source = DataSourceRecord {
+            id: "source".into(),
+            case_id: "case".into(),
+            name: "Disk".into(),
+            path: String::new(),
+            canonical_path: String::new(),
+            kind: "directory".into(),
+            status: "ready".into(),
+            file_count: 10,
+            artifact_count: 5,
+            technique_ids: vec![],
+            error: None,
+            created_at: "2026-01-15T10:00:00Z".into(),
+            updated_at: "2026-01-15T10:00:00Z".into(),
+        };
+        let mut parent = fixture().jobs.pop().unwrap();
+        parent.id = "parent".into();
+        parent.parent_job_id = None;
+        parent.technique_id = None;
+        parent.status = "running".into();
+        parent.phase = "resuming".into();
+        parent.elapsed_ms = 84_000;
+        parent.error = None;
+        parent.message = "Resuming 1 remaining technique".into();
+
+        let ctx = egui::Context::default();
+        let mut view = ProgressView {
+            open: true,
+            ..Default::default()
+        };
+        let mut output = ctx.run_ui(Default::default(), |ui| {
+            let _ = view.dock(
+                ui,
+                "case",
+                None,
+                std::slice::from_ref(&source),
+                &[],
+                std::slice::from_ref(&parent),
+                None,
+                true,
+                false,
+            );
+        });
+        output.textures_delta.clear();
+        let labels: Vec<&str> = output
+            .shapes
+            .iter()
+            .filter_map(|shape| match &shape.shape {
+                egui::Shape::Text(text) => Some(text.galley.text()),
+                _ => None,
+            })
+            .collect();
+        assert!(labels.contains(&"resuming"), "expected resuming badge: {labels:?}");
+        assert!(labels.contains(&"1m 24s"), "expected 1m 24s elapsed badge: {labels:?}");
+        assert!(
+            labels.iter().any(|l| l.contains("Elapsed: 1m 24s")),
+            "expected Elapsed timestamp entry: {labels:?}"
         );
     }
 }
