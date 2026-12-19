@@ -26,6 +26,7 @@ const ALL_ROUTES: &[(&str, ExecutionRoute)] = &[
     ("full_hybrid_shared", ExecutionRoute::FullHybridShared),
     ("full_hybrid_zero_copy", ExecutionRoute::FullHybridZeroCopy),
     ("full_hybrid_sharded", ExecutionRoute::FullHybridSharded),
+    ("production", ExecutionRoute::Production),
 ];
 
 struct BenchResult {
@@ -71,6 +72,61 @@ fn main() {
     // Discover which techniques are available and have compiled binaries.
     let available_ids = discover_available_techniques(tmp_root.path(), &bin_dir, &dev_root);
     println!("Discovered {} installed file-mode techniques with compiled binaries.\n", available_ids.len());
+
+    if scenario_filter == "--seed" {
+        let out_dir = PathBuf::from(args.get(2).expect("seed dir arg"));
+        let ev_dir = out_dir.join("evidence");
+        let data_dir = out_dir.join("data");
+        let _ = fs::remove_dir_all(&out_dir);
+        let file_count = build_scenario_1_many_techniques(&ev_dir);
+        let techs = select_scenario_1_techniques(&available_ids);
+        // Ensure default production route (no override!) is exercised.
+        unsafe {
+            std::env::remove_var("MARTYRDOM_EXECUTION_ROUTE");
+        }
+        let cfg = make_config(&data_dir, &bin_dir, &dev_root);
+        let core = NativeCore::bootstrap(cfg).expect("bootstrap seed core");
+        let case = core
+            .create_case(CreateCase {
+                name: "Streaming Perf Verification".into(),
+                number: "PERF-VERIFY".into(),
+                examiner: "examiner".into(),
+                description: "Disposable verification case for hybrid streaming execution".into(),
+            })
+            .expect("create case");
+        let source = core
+            .create_source(
+                &case.id,
+                CreateDataSource {
+                    name: Some("SyntheticEvidence".into()),
+                    path: ev_dir.to_string_lossy().into_owned(),
+                    kind: "directory".into(),
+                    technique_ids: Some(Vec::new()),
+                    bitlocker_unlock: None,
+                },
+            )
+            .expect("create source");
+        wait_for_all_jobs_terminal(&core, &case.id);
+        let t0 = Instant::now();
+        let req: CreateAnalysisRun =
+            serde_json::from_value(json!({ "techniqueIds": techs })).expect("analysis req");
+        let analysis = core
+            .start_analysis(&case.id, &source.id, req)
+            .expect("start analysis");
+        wait_for_job_terminal(&core, &case.id, &analysis.job.id);
+        let ms = t0.elapsed().as_secs_f64() * 1000.0;
+        let facets = core
+            .artifact_facets(&case.id, Some(&source.id))
+            .expect("facets");
+        println!(
+            "Seeded disposable case at {} ({file_count} files, {} techniques, {} artifacts in {:.0} ms)",
+            data_dir.display(),
+            techs.len(),
+            facets.total,
+            ms
+        );
+        return;
+    }
 
     if scenario_filter == "all" || scenario_filter == "1" {
         let ev_dir = tmp_root.path().join("evidence_s1");

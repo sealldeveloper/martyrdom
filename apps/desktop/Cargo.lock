@@ -2633,6 +2633,8 @@ dependencies = [
  "martyrdom-core",
  "martyrdom-deleted-file-recovery",
  "martyrdom-evidence",
+ "martyrdom-extension-mismatch",
+ "martyrdom-file-type",
  "martyrdom-outbox",
  "martyrdom-registry-view",
  "martyrdom-source-summary",
@@ -2717,6 +2719,26 @@ dependencies = [
  "serde",
  "thiserror 2.0.21",
  "windows-sys 0.61.2",
+]
+
+[[package]]
+name = "martyrdom-extension-mismatch"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "martyrdom-file-type"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

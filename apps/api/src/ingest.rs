@@ -2446,9 +2446,17 @@ impl IngestService {
         overflow: &HashMap<String, u64>,
     ) -> TechniqueOutcome {
         perf_metrics::mark_run_start();
-        let route = perf_routes::ExecutionRoute::from_env();
+        let route = match perf_routes::ExecutionRoute::explicit_from_env() {
+            Some(explicit) => explicit,
+            None if self.config.analysis_worker_slots.is_some() => {
+                perf_routes::ExecutionRoute::Baseline
+            }
+            None => perf_routes::ExecutionRoute::Production,
+        };
         if route != perf_routes::ExecutionRoute::Baseline {
-            return self.run_experimental_route(route, root, source, techniques, candidates, overflow);
+            return self.run_experimental_route(
+                route, root, source, techniques, candidates, overflow,
+            );
         }
         self.run_selected_techniques_baseline(root, source, techniques, candidates, overflow)
     }

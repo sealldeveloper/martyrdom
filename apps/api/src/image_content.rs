@@ -1840,15 +1840,9 @@ impl TskImageContentReader {
         }
         validate_stage_target(&self.data_dir, case_id, &source.id, target)?;
         let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
-        let verified = load_verified_deleted_file_candidates(
-            &catalog_path,
-            MAX_DELETED_FILE_CANDIDATES,
-            u64::MAX,
-            u64::MAX,
-        )?
-        .into_iter()
-        .find(|current| current.id == candidate.id)
-        .ok_or_else(|| AppError::NotFound("deleted image file".into()))?;
+        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        let verified = verify_single_deleted_file_candidate(&connection, candidate)?;
+        drop(connection);
         if verified != *candidate {
             return Err(AppError::Conflict(
                 "deleted file no longer matches the TSK catalog".into(),
@@ -1954,16 +1948,10 @@ impl TskImageContentReader {
             )));
         }
         let catalog = catalog_path(&self.data_dir, case_id, &source.id)?;
-        let verified = load_verified_efs_groups(
-            &catalog,
-            &source.id,
-            MAX_EFS_IMAGE_GROUPS,
-            maximum_file_bytes,
-            u64::MAX,
-        )?
-        .into_iter()
-        .find(|candidate| candidate.data_file_id == group.data_file_id)
-        .ok_or_else(|| AppError::NotFound("EFS image file".into()))?;
+        let connection = self.catalog_pool.checkout(&catalog)?;
+        let verified =
+            verify_single_efs_group(&connection, &source.id, group, maximum_file_bytes)?;
+        drop(connection);
         if verified != *group {
             return Err(AppError::Conflict(
                 "EFS input no longer matches the TSK catalog".into(),
@@ -2114,10 +2102,9 @@ impl TskImageContentReader {
         }
         validate_stage_target(&self.data_dir, case_id, &source.id, target)?;
         let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
-        let verified = load_verified_unallocated_ranges(&catalog_path)?
-            .into_iter()
-            .find(|candidate| candidate.public.id == range.id)
-            .ok_or_else(|| AppError::NotFound("unallocated image range".into()))?;
+        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        let verified = verify_single_unallocated_range(&connection, range)?;
+        drop(connection);
         if verified.public != *range {
             return Err(AppError::Conflict(
                 "unallocated range no longer matches the TSK catalog".into(),
@@ -2180,6 +2167,35 @@ impl TskImageContentReader {
              ON tsk_files(fs_obj_id,meta_addr,COALESCE(attr_type,-1),COALESCE(attr_id,-1),obj_id) \
              WHERE type=0;",
         )?;
+        // Optional TSK-specific partial indexes (AD1/ZIP catalogs use a narrower
+        // `tsk_files` schema without `has_layout` or `tsk_file_layout`).
+        let _ = connection.execute_batch(
+            "CREATE INDEX IF NOT EXISTS martyrdom_deleted_candidates \
+             ON tsk_files(fs_obj_id, meta_addr, obj_id) \
+             WHERE type=0 AND COALESCE(has_layout,0)=0 AND meta_type=1 \
+               AND (COALESCE(dir_flags,0)&2)<>0 AND (COALESCE(meta_flags,0)&2)<>0;",
+        );
+        let _ = connection.execute_batch(
+            "CREATE INDEX IF NOT EXISTS martyrdom_unallocated_files \
+             ON tsk_files(obj_id) WHERE type=4;",
+        );
+        let _ = connection.execute_batch(
+            "CREATE INDEX IF NOT EXISTS martyrdom_efs_attr_256 \
+             ON tsk_files(fs_obj_id, meta_addr, obj_id) WHERE type=0 AND attr_type=256;",
+        );
+        let has_layout_table = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='tsk_file_layout')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap_or(false);
+        if has_layout_table {
+            let _ = connection.execute_batch(
+                "CREATE INDEX IF NOT EXISTS martyrdom_file_layout_by_obj \
+                 ON tsk_file_layout(obj_id, sequence);",
+            );
+        }
         self.catalog_pool.invalidate(&catalog_path);
         Ok(())
     }
@@ -3550,6 +3566,171 @@ fn load_verified_deleted_file_candidates(
     Ok(candidates)
 }
 
+/// O(1)/O(log N) single-candidate re-verification for `extract_deleted_file`.
+/// Replaces re-scanning the entire `tsk_files` table on every extracted file while
+/// enforcing the exact same row flags, stream-identity uniqueness, path hygiene,
+/// and sector-alignment invariants as `load_verified_deleted_file_candidates`.
+fn verify_single_deleted_file_candidate(
+    connection: &Connection,
+    candidate: &DeletedFileCandidate,
+) -> AppResult<DeletedFileCandidate> {
+    if candidate.source_object_id <= 0 {
+        return Err(AppError::NotFound("deleted image file".into()));
+    }
+    let mut statement = connection.prepare_cached(
+        "SELECT f.obj_id,f.fs_obj_id,f.attr_type,f.attr_id,f.meta_addr,f.meta_seq,
+                f.size,CAST(f.name AS BLOB),
+                CAST(COALESCE(f.parent_path,'') AS BLOB),fs.img_offset,
+                COALESCE(NULLIF(img.ssize,0),512)
+           FROM tsk_files f
+           JOIN tsk_fs_info fs ON fs.obj_id=f.fs_obj_id
+           JOIN tsk_image_info img ON img.obj_id=f.data_source_obj_id
+          WHERE f.obj_id=?1
+            AND f.type=0 AND COALESCE(f.has_layout,0)=0
+            AND f.meta_type=1 AND COALESCE(f.dir_type,0)<>3
+            AND (COALESCE(f.dir_flags,0)&2)<>0
+            AND (COALESCE(f.meta_flags,0)&2)<>0",
+    )?;
+    let row = statement
+        .query_row([candidate.source_object_id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, Option<i64>>(5)?,
+                row.get::<_, i64>(6)?,
+                decode_tsk_catalog_text(&row.get::<_, Vec<u8>>(7)?, TskCatalogTextKind::Component),
+                decode_tsk_catalog_text(&row.get::<_, Vec<u8>>(8)?, TskCatalogTextKind::Path),
+                row.get::<_, i64>(9)?,
+                row.get::<_, i64>(10)?,
+            ))
+        })
+        .optional()?
+        .ok_or_else(|| AppError::NotFound("deleted image file".into()))?;
+    let (
+        object_id,
+        filesystem_object_id,
+        attribute_type,
+        attribute_id,
+        metadata_address,
+        metadata_sequence,
+        size,
+        name,
+        parent_path,
+        filesystem_offset,
+        sector_size,
+    ) = row;
+    let Some(attribute_type) = attribute_type.filter(|value| *value > 0) else {
+        return Err(AppError::NotFound("deleted image file".into()));
+    };
+    let Some(attribute_id) = attribute_id.filter(|value| *value >= 0) else {
+        return Err(AppError::NotFound("deleted image file".into()));
+    };
+    let mut sibling_stmt = connection.prepare_cached(
+        "SELECT attr_type, attr_id FROM tsk_files
+          WHERE type=0 AND fs_obj_id=?1 AND meta_addr=?2
+            AND COALESCE(has_layout,0)=0
+            AND meta_type=1 AND COALESCE(dir_type,0)<>3
+            AND (COALESCE(dir_flags,0)&2)<>0
+            AND (COALESCE(meta_flags,0)&2)<>0
+            AND meta_seq IS ?3
+            AND attr_type > 0 AND attr_id >= 0",
+    )?;
+    let mut distinct_streams = HashSet::new();
+    let siblings = sibling_stmt.query_map(
+        params![filesystem_object_id, metadata_address, metadata_sequence],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+    )?;
+    for s in siblings {
+        distinct_streams.insert(s?);
+        if distinct_streams.len() > 1 {
+            return Err(AppError::NotFound("deleted image file".into()));
+        }
+    }
+    if distinct_streams.len() != 1 {
+        return Err(AppError::NotFound("deleted image file".into()));
+    }
+    let Ok(size) = u64::try_from(size) else {
+        return Err(AppError::Conflict(
+            "TSK deleted-file catalog contains a negative size".into(),
+        ));
+    };
+    if size == 0 {
+        return Err(AppError::NotFound("deleted image file".into()));
+    }
+    if object_id <= 0 || filesystem_object_id <= 0 || metadata_address < 0 {
+        return Err(AppError::Conflict(
+            "TSK deleted-file catalog contains a negative or zero identity".into(),
+        ));
+    }
+    if name.is_empty()
+        || name.len() > 255
+        || matches!(name.as_str(), "." | "..")
+        || name.contains(['/', '\\'])
+        || name.chars().any(char::is_control)
+    {
+        return Err(AppError::NotFound("deleted image file".into()));
+    }
+    if parent_path.len() > 4_096
+        || parent_path
+            .chars()
+            .any(|value| value == '\0' || value.is_control())
+        || parent_path
+            .split(['/', '\\'])
+            .any(|component| matches!(component, "." | ".."))
+    {
+        return Err(AppError::NotFound("deleted image file".into()));
+    }
+    let filesystem_offset =
+        nonnegative_catalog_u64(filesystem_offset, "deleted-file filesystem image offset")?;
+    let sector_size = nonnegative_catalog_u64(sector_size, "deleted-file sector size")?;
+    if sector_size == 0 || filesystem_offset % sector_size != 0 {
+        return Err(AppError::Conflict(format!(
+            "deleted-file filesystem offset {filesystem_offset} is not aligned to sector size {sector_size}"
+        )));
+    }
+    let logical_path = if parent_path.is_empty() || parent_path == "/" {
+        format!("/{name}")
+    } else {
+        format!("{}/{name}", parent_path.trim_end_matches(['/', '\\']))
+    };
+    if logical_path.len() > 4_096 {
+        return Err(AppError::NotFound("deleted image file".into()));
+    }
+    let attribute_type = u32::try_from(attribute_type)
+        .map_err(|_| AppError::Conflict("deleted-file attribute type exceeds u32".into()))?;
+    let attribute_id = u16::try_from(attribute_id)
+        .map_err(|_| AppError::Conflict("deleted-file attribute id exceeds u16".into()))?;
+    let metadata_address_u64 = u64::try_from(metadata_address)
+        .map_err(|_| AppError::Conflict("deleted-file metadata address is negative".into()))?;
+    let metadata_sequence_u64 = metadata_sequence
+        .map(|value| {
+            u64::try_from(value).map_err(|_| {
+                AppError::Conflict("deleted-file metadata sequence is negative".into())
+            })
+        })
+        .transpose()?;
+    let id = format!(
+        "tsk-deleted:{object_id}:{filesystem_object_id}:{metadata_address}:{attribute_type}:{attribute_id}"
+    );
+    Ok(DeletedFileCandidate {
+        id,
+        source_object_id: object_id,
+        filesystem_id: format!("tsk-fs:{filesystem_object_id}"),
+        filesystem_offset_sectors: filesystem_offset / sector_size,
+        sector_size,
+        metadata_address: metadata_address_u64,
+        metadata_sequence: metadata_sequence_u64,
+        attribute_type: Some(attribute_type),
+        attribute_id: Some(attribute_id),
+        logical_path,
+        name,
+        size,
+    })
+}
+
 fn deleted_candidate_invocation(candidate: &DeletedFileCandidate) -> AppResult<TskInvocation> {
     let address = match (candidate.attribute_type, candidate.attribute_id) {
         (Some(attribute_type), Some(attribute_id)) if attribute_type > 0 => {
@@ -3782,6 +3963,210 @@ fn load_verified_unallocated_ranges(
         previous_id = Some(range.public.id.clone());
     }
     Ok(verified)
+}
+
+/// O(1)/O(log N) single-range re-verification for `extract_unallocated_range`.
+/// Looks up only the single virtual unallocated object by primary key `f.obj_id`
+/// and verifies all of its layout extents instead of scanning the full catalog.
+fn verify_single_unallocated_range(
+    connection: &Connection,
+    range: &UnallocatedRange,
+) -> AppResult<VerifiedUnallocatedRange> {
+    let rest = range
+        .id
+        .strip_prefix("tsk-unallocated:")
+        .ok_or_else(|| AppError::NotFound("unallocated image range".into()))?;
+    let (obj_str, seq_str) = rest
+        .split_once(':')
+        .ok_or_else(|| AppError::NotFound("unallocated image range".into()))?;
+    let target_object_id = obj_str
+        .parse::<i64>()
+        .map_err(|_| AppError::NotFound("unallocated image range".into()))?;
+    let target_sequence = seq_str
+        .parse::<i64>()
+        .map_err(|_| AppError::NotFound("unallocated image range".into()))?;
+    if target_object_id < 0 || target_sequence < 0 {
+        return Err(AppError::NotFound("unallocated image range".into()));
+    }
+
+    let mut statement = connection.prepare_cached(
+        "SELECT f.obj_id,l.sequence,l.byte_start,l.byte_len,f.size,
+                COALESCE(f.has_layout,0),COALESCE(f.dir_type,0),
+                COALESCE(f.meta_type,0),COALESCE(f.dir_flags,0),
+                COALESCE(f.meta_flags,0),fs.img_offset,fs.block_size,
+                fs.block_count,COALESCE(NULLIF(img.ssize,0),512),img.size
+           FROM tsk_files f
+           JOIN tsk_file_layout l ON l.obj_id=f.obj_id
+           JOIN tsk_fs_info fs ON fs.obj_id=f.fs_obj_id
+           JOIN tsk_image_info img ON img.obj_id=f.data_source_obj_id
+          WHERE f.obj_id=?1 AND f.type=4 AND f.name LIKE 'Unalloc!_%' ESCAPE '!'
+          ORDER BY l.byte_start,l.sequence",
+    )?;
+    let rows = statement.query_map([target_object_id], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, i64>(3)?,
+            row.get::<_, i64>(4)?,
+            row.get::<_, i64>(5)?,
+            row.get::<_, i64>(6)?,
+            row.get::<_, i64>(7)?,
+            row.get::<_, i64>(8)?,
+            row.get::<_, i64>(9)?,
+            row.get::<_, i64>(10)?,
+            row.get::<_, i64>(11)?,
+            row.get::<_, i64>(12)?,
+            row.get::<_, i64>(13)?,
+            row.get::<_, i64>(14)?,
+        ))
+    })?;
+
+    let mut expected_object_size: Option<u64> = None;
+    let mut layout_size_sum = 0_u64;
+    let mut seen_sequences = HashSet::new();
+    let mut previous_end: Option<u64> = None;
+    let mut previous_id: Option<String> = None;
+    let mut matched: Option<VerifiedUnallocatedRange> = None;
+
+    for row in rows {
+        let (
+            object_id,
+            sequence,
+            byte_start,
+            byte_len,
+            file_size,
+            has_layout,
+            directory_type,
+            metadata_type,
+            directory_flags,
+            metadata_flags,
+            filesystem_offset,
+            block_size,
+            filesystem_block_count,
+            sector_size,
+            image_size,
+        ) = row?;
+        if object_id < 0 || sequence < 0 {
+            return Err(AppError::Conflict(
+                "unallocated layout contains a negative object or sequence identifier".into(),
+            ));
+        }
+        if has_layout != 1
+            || directory_type != 5
+            || metadata_type != 1
+            || directory_flags & 2 == 0
+            || metadata_flags & 2 == 0
+        {
+            return Err(AppError::Conflict(format!(
+                "TSK virtual unallocated object {object_id} has inconsistent type or allocation flags"
+            )));
+        }
+        let source_offset = nonnegative_catalog_u64(byte_start, "unallocated byte offset")?;
+        let length = nonnegative_catalog_u64(byte_len, "unallocated byte length")?;
+        let object_size = nonnegative_catalog_u64(file_size, "unallocated object size")?;
+        let filesystem_offset =
+            nonnegative_catalog_u64(filesystem_offset, "filesystem image offset")?;
+        let block_size = nonnegative_catalog_u64(block_size, "filesystem block size")?;
+        let filesystem_block_count =
+            nonnegative_catalog_u64(filesystem_block_count, "filesystem block count")?;
+        let sector_size = nonnegative_catalog_u64(sector_size, "image sector size")?;
+        let image_size = nonnegative_catalog_u64(image_size, "logical image size")?;
+        if length == 0 || object_size == 0 || block_size == 0 || sector_size == 0 {
+            return Err(AppError::Conflict(format!(
+                "TSK virtual unallocated object {object_id} contains a zero size or alignment"
+            )));
+        }
+        if filesystem_offset % sector_size != 0 {
+            return Err(AppError::Conflict(format!(
+                "filesystem offset {filesystem_offset} is not aligned to sector size {sector_size}"
+            )));
+        }
+        let relative_offset = source_offset.checked_sub(filesystem_offset).ok_or_else(|| {
+            AppError::Conflict(format!(
+                "unallocated range {source_offset} begins before its filesystem at {filesystem_offset}"
+            ))
+        })?;
+        if relative_offset % block_size != 0 || length % block_size != 0 {
+            return Err(AppError::Conflict(format!(
+                "unallocated range at {source_offset} is not aligned to filesystem block size {block_size}"
+            )));
+        }
+        let range_end = source_offset
+            .checked_add(length)
+            .ok_or_else(|| AppError::Conflict("unallocated range end overflow".into()))?;
+        let filesystem_bytes = block_size
+            .checked_mul(filesystem_block_count)
+            .ok_or_else(|| AppError::Conflict("filesystem byte size overflow".into()))?;
+        let filesystem_end = filesystem_offset
+            .checked_add(filesystem_bytes)
+            .ok_or_else(|| AppError::Conflict("filesystem end overflow".into()))?;
+        if range_end > filesystem_end || range_end > image_size {
+            return Err(AppError::Conflict(format!(
+                "unallocated range at {source_offset} extends beyond its filesystem or logical image"
+            )));
+        }
+        let block_count = length / block_size;
+        let block_address = relative_offset / block_size;
+        let block_end = block_address
+            .checked_add(block_count)
+            .ok_or_else(|| AppError::Conflict("unallocated block range overflow".into()))?;
+        if block_end > filesystem_block_count {
+            return Err(AppError::Conflict(
+                "unallocated block range exceeds the filesystem block count".into(),
+            ));
+        }
+        if let Some(prev) = expected_object_size
+            && prev != object_size
+        {
+            return Err(AppError::Conflict(format!(
+                "TSK virtual unallocated object {object_id} has inconsistent sizes"
+            )));
+        }
+        expected_object_size = Some(object_size);
+        layout_size_sum = layout_size_sum
+            .checked_add(length)
+            .ok_or_else(|| AppError::Conflict("unallocated object layout size overflow".into()))?;
+        let id = format!("tsk-unallocated:{object_id}:{sequence}");
+        if !seen_sequences.insert(sequence) {
+            return Err(AppError::Conflict(format!(
+                "TSK virtual unallocated layout identifier '{id}' is duplicated"
+            )));
+        }
+        if let Some(end) = previous_end
+            && source_offset < end
+        {
+            return Err(AppError::Conflict(format!(
+                "unallocated ranges '{}' and '{id}' overlap",
+                previous_id.as_deref().unwrap_or("unknown"),
+            )));
+        }
+        previous_end = Some(range_end);
+        previous_id = Some(id.clone());
+        if sequence == target_sequence {
+            matched = Some(VerifiedUnallocatedRange {
+                public: UnallocatedRange {
+                    id,
+                    source_offset,
+                    length,
+                },
+                filesystem_offset,
+                sector_size,
+                block_size,
+                block_address,
+                block_count,
+            });
+        }
+    }
+
+    if let Some(object_size) = expected_object_size
+        && object_size != layout_size_sum
+    {
+        return Err(AppError::Conflict(format!(
+            "TSK virtual unallocated object {target_object_id} size {object_size} does not match its {layout_size_sum}-byte layout"
+        )));
+    }
+    matched.ok_or_else(|| AppError::NotFound("unallocated image range".into()))
 }
 
 fn nonnegative_catalog_u64(value: i64, label: &str) -> AppResult<u64> {
@@ -7744,6 +8129,207 @@ fn load_verified_efs_groups(
             .then_with(|| left.data_file_id.cmp(&right.data_file_id))
     });
     Ok(groups)
+}
+
+/// O(1)/O(log N) single-record re-verification for `extract_ntfs_efs_group`.
+/// Looks up `(fs_obj_id, meta_addr)` from `data_file_id` via primary key and
+/// verifies only that record's `$DATA` and `$EFS` attributes via the indexed
+/// `(fs_obj_id, meta_addr, ...)` lookup instead of scanning the entire catalog.
+fn verify_single_efs_group(
+    connection: &Connection,
+    source_id: &str,
+    group: &EfsImageGroup,
+    maximum_file_bytes: u64,
+) -> AppResult<EfsImageGroup> {
+    let data_object_id = parse_object_id(source_id, &group.data_file_id)?;
+    let mut locator_stmt = connection.prepare_cached(
+        "SELECT fs_obj_id, meta_addr FROM tsk_files WHERE obj_id=?1",
+    )?;
+    let (fs_obj_id, meta_addr): (Option<i64>, Option<i64>) = locator_stmt
+        .query_row([data_object_id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?
+        .ok_or_else(|| AppError::NotFound("EFS image file".into()))?;
+    let (Some(filesystem_object_id), Some(metadata_address)) = (fs_obj_id, meta_addr) else {
+        return Err(AppError::NotFound("EFS image file".into()));
+    };
+    if filesystem_object_id <= 0 || metadata_address < 0 {
+        return Err(AppError::Conflict(
+            "EFS catalog contains a negative or invalid object identifier".into(),
+        ));
+    }
+
+    let mut rows_stmt = connection.prepare_cached(
+        "SELECT obj_id,fs_obj_id,meta_addr,attr_type,attr_id,type,COALESCE(has_layout,0),
+                COALESCE(dir_type,0),COALESCE(meta_type,0),COALESCE(dir_flags,0),
+                COALESCE(meta_flags,0),COALESCE(size,0),name,COALESCE(parent_path,'')
+           FROM tsk_files
+          WHERE type=0 AND fs_obj_id=?1 AND meta_addr=?2 AND attr_type IN (128,256)
+          ORDER BY attr_type,attr_id,obj_id",
+    )?;
+    let mut rows = rows_stmt
+        .query_map(params![filesystem_object_id, metadata_address], |row| {
+            Ok(EfsCatalogRow {
+                object_id: row.get(0)?,
+                filesystem_object_id: row.get(1)?,
+                metadata_address: row.get(2)?,
+                attribute_type: row.get(3)?,
+                attribute_id: row.get(4)?,
+                database_type: row.get(5)?,
+                has_layout: row.get(6)?,
+                directory_type: row.get(7)?,
+                metadata_type: row.get(8)?,
+                directory_flags: row.get(9)?,
+                metadata_flags: row.get(10)?,
+                size: row.get(11)?,
+                name: row.get(12)?,
+                parent_path: row.get(13)?,
+                discovered: false,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let table_exists = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='martyrdom_ntfs_efs_streams')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if table_exists {
+        let mut disc_stmt = connection.prepare_cached(
+            "SELECT stream.fs_obj_id,stream.meta_addr,stream.efs_attr_id,stream.efs_size,
+                    data.data_source_obj_id,COALESCE(data.has_layout,0),
+                    COALESCE(data.dir_type,0),COALESCE(data.meta_type,0),
+                    COALESCE(data.dir_flags,0),COALESCE(data.meta_flags,0),
+                    data.name,COALESCE(data.parent_path,'')
+               FROM martyrdom_ntfs_efs_streams stream
+               JOIN tsk_files data ON data.fs_obj_id=stream.fs_obj_id
+                    AND data.meta_addr=stream.meta_addr AND data.type=0
+                    AND data.attr_type=128 AND data.attr_id=stream.data_attr_id
+              WHERE stream.fs_obj_id=?1 AND stream.meta_addr=?2",
+        )?;
+        for item in disc_stmt.query_map(params![filesystem_object_id, metadata_address], |row| {
+            Ok(EfsCatalogRow {
+                object_id: 0,
+                filesystem_object_id: row.get(0)?,
+                metadata_address: row.get(1)?,
+                attribute_type: 256,
+                attribute_id: row.get(2)?,
+                database_type: 0,
+                size: row.get(3)?,
+                has_layout: row.get(5)?,
+                directory_type: row.get(6)?,
+                metadata_type: row.get(7)?,
+                directory_flags: row.get(8)?,
+                metadata_flags: row.get(9)?,
+                name: format!("{}:$EFS", row.get::<_, String>(10)?),
+                parent_path: row.get(11)?,
+                discovered: true,
+            })
+        })? {
+            rows.push(item?);
+        }
+    }
+
+    for row in &rows {
+        if (!row.discovered && row.object_id <= 0)
+            || row.filesystem_object_id <= 0
+            || row.metadata_address < 0
+            || row.attribute_id < 0
+        {
+            return Err(AppError::Conflict(
+                "EFS catalog contains a negative or invalid object identifier".into(),
+            ));
+        }
+    }
+    if !rows.iter().any(|row| row.attribute_type == 256) {
+        return Err(AppError::NotFound("EFS image file".into()));
+    }
+    let data = rows
+        .iter()
+        .filter(|row| row.attribute_type == 128)
+        .collect::<Vec<_>>();
+    let efs = rows
+        .iter()
+        .filter(|row| row.attribute_type == 256)
+        .collect::<Vec<_>>();
+    if data.len() != 1 || efs.len() != 1 {
+        return Err(AppError::Conflict(
+            "EFS record has ambiguous data or metadata attributes".into(),
+        ));
+    }
+    let data = data[0];
+    let efs = efs[0];
+    for row in [data, efs] {
+        if row.database_type != 0
+            || row.has_layout != 0
+            || row.metadata_type != 1
+            || row.directory_type == 3
+            || row.directory_flags & 3 != 1
+            || row.metadata_flags & 3 != 1
+        {
+            return Err(AppError::Conflict(
+                "EFS record is deleted, virtual, non-regular, or unallocated".into(),
+            ));
+        }
+    }
+    let data_parent = data.parent_path.replace('\\', "/");
+    let efs_parent = efs.parent_path.replace('\\', "/");
+    let inline_stream_name = format!("{}:$EFS", data.name);
+    let nested_stream_parent = format!("{}/{}/", data_parent.trim_end_matches('/'), data.name);
+    let exact_efs_path = (efs_parent == data_parent
+        && (efs.name == data.name || efs.name == inline_stream_name))
+        || (efs.name == "$EFS" && efs_parent == nested_stream_parent);
+    if !exact_efs_path {
+        return Err(AppError::Conflict(
+            "EFS attributes do not have one exact same-record path".into(),
+        ));
+    }
+    if data.name.is_empty()
+        || data.name == "."
+        || data.name == ".."
+        || data.name.contains(['/', ':', '\0', '\\'])
+    {
+        return Err(AppError::Conflict(
+            "EFS catalog contains an unsafe filename".into(),
+        ));
+    }
+    let logical_size = u64::try_from(data.size)
+        .ok()
+        .filter(|size| *size > 0)
+        .ok_or_else(|| AppError::Conflict("EFS data has an invalid logical size".into()))?;
+    let efs_size = u64::try_from(efs.size)
+        .ok()
+        .filter(|size| *size > 0)
+        .ok_or_else(|| AppError::Conflict("EFS metadata has an invalid size".into()))?;
+    let ciphertext_size = logical_size
+        .checked_add(EFS_CIPHERTEXT_SECTOR_BYTES - 1)
+        .map(|size| size / EFS_CIPHERTEXT_SECTOR_BYTES * EFS_CIPHERTEXT_SECTOR_BYTES)
+        .ok_or_else(|| AppError::Conflict("EFS ciphertext size overflow".into()))?;
+    if ciphertext_size > maximum_file_bytes || efs_size > maximum_file_bytes {
+        return Err(AppError::NotFound("EFS image file".into()));
+    }
+    let source_path = if data_parent.is_empty() || data_parent == "/" {
+        format!("/{}", data.name)
+    } else {
+        format!("{}/{}", data_parent.trim_end_matches('/'), data.name)
+    };
+    Ok(EfsImageGroup {
+        data_file_id: format!("{source_id}:tsk:{}", data.object_id),
+        efs_file_id: if efs.discovered {
+            ntfs_efs_stream_file_id(
+                source_id,
+                efs.filesystem_object_id,
+                efs.metadata_address,
+                efs.attribute_id,
+            )
+        } else {
+            format!("{source_id}:tsk:{}", efs.object_id)
+        },
+        name: data.name.clone(),
+        source_path,
+        logical_size,
+        ciphertext_size,
+        efs_size,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11837,5 +12423,64 @@ mod tests {
         assert_eq!(ssms.len(), 1);
         assert_eq!(ssms[0].file_id, "SOURCE1:tsk:521");
         assert_eq!(ssms[0].name, "11111111-2222-3333-4444-555555555555");
+    }
+
+    #[test]
+    fn single_item_verifiers_use_indexed_lookups_instead_of_full_table_scans() {
+        let dir = tempdir().unwrap();
+        let catalog = dir.path().join("tsk.sqlite");
+        let conn = Connection::open(&catalog).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE tsk_image_info (obj_id INTEGER PRIMARY KEY, size INTEGER, ssize INTEGER);
+             CREATE TABLE tsk_fs_info (obj_id INTEGER PRIMARY KEY, img_offset INTEGER, block_size INTEGER, block_count INTEGER);
+             CREATE TABLE tsk_files (
+                 obj_id INTEGER PRIMARY KEY, fs_obj_id INTEGER, data_source_obj_id INTEGER,
+                 attr_type INTEGER, attr_id INTEGER, name TEXT, parent_path TEXT,
+                 type INTEGER, has_layout INTEGER, dir_type INTEGER, meta_type INTEGER,
+                 dir_flags INTEGER, meta_flags INTEGER, size INTEGER, meta_addr INTEGER, meta_seq INTEGER
+             );
+             CREATE TABLE tsk_file_layout (obj_id INTEGER, byte_start INTEGER, byte_len INTEGER, sequence INTEGER);
+             CREATE INDEX martyrdom_slack_base_by_stream
+               ON tsk_files(fs_obj_id,meta_addr,COALESCE(attr_type,-1),COALESCE(attr_id,-1),obj_id)
+               WHERE type=0;
+             CREATE INDEX martyrdom_file_layout_by_obj ON tsk_file_layout(obj_id, sequence);",
+        )
+        .unwrap();
+
+        let explain = |sql: &str| -> Vec<String> {
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            stmt.query_map([], |row| row.get::<_, String>(3))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+
+        let del_pk = explain(
+            "SELECT f.obj_id FROM tsk_files f JOIN tsk_fs_info fs ON fs.obj_id=f.fs_obj_id \
+             JOIN tsk_image_info img ON img.obj_id=f.data_source_obj_id WHERE f.obj_id=1",
+        );
+        assert!(
+            del_pk.iter().all(|line| !line.contains("SCAN tsk_files")),
+            "deleted primary-key lookup must not full-scan tsk_files: {del_pk:?}"
+        );
+
+        let del_siblings = explain(
+            "SELECT attr_type, attr_id FROM tsk_files WHERE type=0 AND fs_obj_id=1 AND meta_addr=2",
+        );
+        assert!(
+            del_siblings.iter().any(|line| line.contains("martyrdom_slack_base_by_stream")),
+            "deleted/EFS sibling verification must use stream index: {del_siblings:?}"
+        );
+
+        let unalloc = explain(
+            "SELECT f.obj_id, l.sequence FROM tsk_files f JOIN tsk_file_layout l ON l.obj_id=f.obj_id \
+             WHERE f.obj_id=1 AND f.type=4",
+        );
+        assert!(
+            unalloc
+                .iter()
+                .all(|line| !line.contains("SCAN tsk_files") && !line.contains("SCAN tsk_file_layout")),
+            "unallocated verification must use indexed lookups: {unalloc:?}"
+        );
     }
 }

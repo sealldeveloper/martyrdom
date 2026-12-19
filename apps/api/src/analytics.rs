@@ -11017,4 +11017,91 @@ mod tests {
             assert_eq!(is_raw_timestamp_key(key), expected, "key={key:?}");
         }
     }
+
+    #[test]
+    fn mixed_artifact_batches_and_bulk_promotion_are_atomic_and_current() {
+        let dir = tempdir().unwrap();
+        let store = DuckDbAnalyticsStore::new(dir.path().join("analytics.duckdb"));
+        store.initialize().unwrap();
+
+        let mk_row = |id: &str, parser: &str| ArtifactRecord {
+            id: id.into(),
+            case_id: "CASE1".into(),
+            data_source_id: "SRC1".into(),
+            file_id: Some("F1".into()),
+            artifact_type: "test.item".into(),
+            title: id.into(),
+            value: id.into(),
+            source: "a.txt".into(),
+            timestamp: None,
+            domain: None,
+            details: serde_json::json!({"k": id}),
+            parser_id: parser.into(),
+            parser_version: "1.0.0".into(),
+            provenance: serde_json::json!({}),
+        };
+
+        let batches = vec![
+            ArtifactBatch {
+                case_id: "CASE1".into(),
+                source_id: "SRC1".into(),
+                rows: vec![mk_row("A1", "org.martyrdom.alpha")],
+                batch_sequence: 1,
+                module_run_id: Some("RUN_A1".into()),
+                technique_id: Some("org.martyrdom.alpha".into()),
+            },
+            ArtifactBatch {
+                case_id: "CASE1".into(),
+                source_id: "SRC1".into(),
+                rows: vec![
+                    mk_row("B1", "org.martyrdom.beta"),
+                    mk_row("B2", "org.martyrdom.beta"),
+                ],
+                batch_sequence: 2,
+                module_run_id: Some("RUN_B1".into()),
+                technique_id: Some("org.martyrdom.beta".into()),
+            },
+        ];
+
+        let commits = store.append_mixed_artifact_batches(&batches).unwrap();
+        assert_eq!(commits.len(), 2);
+        assert_eq!(commits[0].rows, 1);
+        assert_eq!(commits[1].rows, 2);
+        assert_eq!(store.current_artifact_count("CASE1", "SRC1").unwrap(), 0);
+
+        store
+            .promote_artifact_runs_bulk(
+                "CASE1",
+                "SRC1",
+                &[
+                    ("org.martyrdom.alpha".into(), "1.0.0".into(), "RUN_A1".into()),
+                    ("org.martyrdom.beta".into(), "1.0.0".into(), "RUN_B1".into()),
+                ],
+            )
+            .unwrap();
+        assert_eq!(store.current_artifact_count("CASE1", "SRC1").unwrap(), 3);
+
+        // Superseding alpha in a new run must flip old RUN_A1 off and new RUN_A2 on, leaving beta intact.
+        store
+            .append_mixed_artifact_batches(&[ArtifactBatch {
+                case_id: "CASE1".into(),
+                source_id: "SRC1".into(),
+                rows: vec![
+                    mk_row("A2", "org.martyrdom.alpha"),
+                    mk_row("A3", "org.martyrdom.alpha"),
+                ],
+                batch_sequence: 3,
+                module_run_id: Some("RUN_A2".into()),
+                technique_id: Some("org.martyrdom.alpha".into()),
+            }])
+            .unwrap();
+        store
+            .promote_artifact_runs_bulk(
+                "CASE1",
+                "SRC1",
+                &[("org.martyrdom.alpha".into(), "1.0.0".into(), "RUN_A2".into())],
+            )
+            .unwrap();
+        assert_eq!(store.current_artifact_count("CASE1", "SRC1").unwrap(), 4);
+    }
 }
