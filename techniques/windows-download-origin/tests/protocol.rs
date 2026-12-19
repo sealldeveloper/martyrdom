@@ -65,7 +65,13 @@ fn protocol_emits_ready_secret_safe_artifact_and_complete() {
         .find(|frame| frame["type"] == "complete")
         .unwrap();
     assert_eq!(complete["stats"]["artifacts"], 1);
-    for secret in ["HOST_SECRET", "REFERRER_SECRET", "download-password"] {
-        assert!(!stdout.contains(secret));
-    }
+    assert_eq!(
+        artifact["artifact"]["attributes"]["hostUrl"]["rawValueEmitted"],
+        true
+    );
+    assert_eq!(
+        artifact["artifact"]["attributes"]["hostUrl"]["path"],
+        "/private/build/payload.exe"
+    );
+    assert!(!stdout.contains("SHOULD_NOT_LEAK"));
 }

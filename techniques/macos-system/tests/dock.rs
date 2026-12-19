@@ -145,7 +145,7 @@ fn bounds_and_empty_collections_are_honest() {
     );
 }
 #[test]
-fn secrets_and_opaque_bookmarks_do_not_escape() {
+fn urls_are_preserved_verbatim_and_opaque_bookmarks_are_not_guessed() {
     for url in [
         "https://user:password@example.invalid/",
         "https://example.invalid/?access_token=private",
@@ -155,11 +155,18 @@ fn secrets_and_opaque_bookmarks_do_not_escape() {
         d.insert("persistent-apps".into(), Plist::Array(vec![tile(url)]));
         let s = parse(&Plist::Dictionary(d), SOURCE, ParseConfig::default()).unwrap();
         let a = &s.artifacts[0];
-        assert!(!a.attributes.contains_key("target_url"));
-        assert_eq!(a.attributes["redacted_fields"], true);
+        assert_eq!(a.attributes["target_url"], url);
+        assert!(!a.attributes.contains_key("redacted_fields"));
         assert_eq!(a.attributes["label"], "Evidence Viewer");
-        assert!(!serde_json::to_string(a).unwrap().contains(url));
     }
+    let mut d = plist::Dictionary::new();
+    d.insert(
+        "persistent-apps".into(),
+        Plist::Array(vec![tile("https://example.invalid/\x01bad")]),
+    );
+    let s = parse(&Plist::Dictionary(d), SOURCE, ParseConfig::default()).unwrap();
+    assert!(!s.artifacts[0].attributes.contains_key("target_url"));
+
     let mut bookmark = plist::Dictionary::new();
     bookmark.insert("book".into(), Plist::Data(vec![1, 2, 3]));
     let mut item = plist::Dictionary::new();

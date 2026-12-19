@@ -7,8 +7,7 @@ use sha2::{Digest, Sha256};
 use crate::{
     model::{InputMessage, ParseConfig, ParseStats, PluginError, normalize_path, source_name},
     parser::{
-        ArtifactSink, artifact, check_cancelled, emit_artifact, emit_warning, looks_secret,
-        put_string, safe_text,
+        ArtifactSink, artifact, check_cancelled, emit_artifact, emit_warning, put_string, safe_text,
     },
 };
 
@@ -561,15 +560,8 @@ fn parse_launch_item(
         put_string(&mut attrs, "program_path", program);
     }
     if !args.is_empty() {
-        if args.iter().any(|value| looks_secret(value)) {
-            attrs.insert("program_arguments_redacted".into(), Value::Bool(true));
-            attrs.insert(
-                "redaction_reason".into(),
-                Value::String("credential-like launch argument".into()),
-            );
-        } else {
-            attrs.insert("program_arguments".into(), json!(args));
-        }
+        attrs.insert("program_arguments".into(), json!(args));
+        attrs.insert("program_arguments_redacted".into(), Value::Bool(false));
     }
     copy_first(dict, &mut attrs, "working_directory", &["WorkingDirectory"]);
     copy_first(dict, &mut attrs, "user_name", &["UserName"]);
@@ -721,7 +713,7 @@ fn parse_login_items(
             continue;
         }
         let mut attrs = base_attrs("login_item");
-        put_target(&mut attrs, "target_path", &candidate.value);
+        put_target(&mut attrs, "target_path", &candidate.value, config.max_text_bytes);
         put_string(&mut attrs, "source_definition_path", source_name(input));
         if let Some(reason) = unusual_startup_reason(&candidate.value) {
             attrs.insert("unusual_location".into(), Value::Bool(true));
@@ -772,7 +764,7 @@ fn parse_webloc(
     let target = first_string(dict, &["URL"])
         .ok_or_else(|| PluginError::Malformed("webloc has no URL".into()))?;
     let mut attrs = base_attrs("internet_location");
-    put_target(&mut attrs, "target", &target);
+    put_target(&mut attrs, "target", &target, config.max_text_bytes);
     attrs.insert("field_provenance".into(), json!({"target":"/URL"}));
     let mut stats = one_record();
     emit_artifact(
@@ -823,7 +815,7 @@ fn parse_recent_items(
             continue;
         }
         let mut attrs = base_attrs("recent_item");
-        put_target(&mut attrs, "target", &candidate.value);
+        put_target(&mut attrs, "target", &candidate.value, config.max_text_bytes);
         put_string(&mut attrs, "source_list", source_name(input));
         if let Some(raw) = candidate.timestamp.as_ref() {
             put_string(&mut attrs, "timestamp_raw", raw);
@@ -1149,34 +1141,12 @@ fn join_install_path(prefix: &str, bundle: &str) -> String {
         )
     }
 }
-fn put_target(attrs: &mut Map<String, Value>, key: &str, target: &str) {
-    if target_has_credentials(target) {
-        attrs.insert(format!("{key}_redacted"), Value::Bool(true));
-        attrs.insert(
-            "redaction_reason".into(),
-            Value::String("credential-like URL content".into()),
-        );
-    } else {
-        put_string(attrs, key, target);
+fn put_target(attrs: &mut Map<String, Value>, key: &str, target: &str, max_text_bytes: usize) {
+    if let Some(clean) = safe_text(target, max_text_bytes) {
+        if !clean.bytes().any(|b| b.is_ascii_control()) {
+            put_string(attrs, key, clean);
+        }
     }
-}
-fn target_has_credentials(target: &str) -> bool {
-    let lower = target.to_ascii_lowercase();
-    let authority = lower
-        .split_once("://")
-        .and_then(|(_, rest)| rest.split('/').next());
-    authority.is_some_and(|value| value.contains('@') && value.contains(':'))
-        || [
-            "token=",
-            "access_token=",
-            "password=",
-            "passwd=",
-            "secret=",
-            "apikey=",
-            "api_key=",
-        ]
-        .iter()
-        .any(|needle| lower.contains(needle))
 }
 fn escape_pointer(value: &str) -> String {
     value.replace('~', "~0").replace('/', "~1")

@@ -28,8 +28,7 @@ mod i30;
 mod image_tools;
 mod image_view_controls;
 mod linux_snapshot;
-mod mcp;
-mod mcp_view;
+mod abi_session_view;
 mod media_playback;
 mod memory_compare;
 mod memory_explorer;
@@ -74,7 +73,7 @@ use std::{
     io::{Read, Write},
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, Sender, SyncSender, TryRecvError, TrySendError},
     },
@@ -1991,6 +1990,7 @@ fn run_core(
     ctx: egui::Context,
     hex_generation: Arc<AtomicU64>,
     preview_generation: Arc<AtomicU64>,
+    core_handle: Arc<Mutex<Option<NativeCore>>>,
 ) {
     let core = desktop_config().and_then(|config| {
         let max_content_bytes = config.max_content_bytes;
@@ -2008,6 +2008,14 @@ fn run_core(
             return;
         }
     };
+    struct CoreSlotGuard(Arc<Mutex<Option<NativeCore>>>);
+    impl Drop for CoreSlotGuard {
+        fn drop(&mut self) {
+            *self.0.lock().unwrap_or_else(|e| e.into_inner()) = None;
+        }
+    }
+    *core_handle.lock().unwrap_or_else(|e| e.into_inner()) = Some(core.clone());
+    let _core_slot_guard = CoreSlotGuard(core_handle);
     let completion_tx = tx.clone();
     let completion_ctx = ctx.clone();
     core.on_parent_complete(move |case, job| {
@@ -3124,12 +3132,40 @@ struct Desktop {
     analysis_telegram_passcode: String,
     analysis_telegram_recover_auth_keys: bool,
     analysis_decrypt_whatsapp: bool,
+    analysis_defender_extract_sample: bool,
+    analysis_ai_ide_capture_secret_env: bool,
     analysis_whatsapp_e2ee_key: String,
     analysis_whatsapp_key: String,
     analysis_onedrive_key_hex: String,
     analysis_filezilla_master_password: String,
     analysis_mobaxterm_master_password: String,
     analysis_mobaxterm_session_p: String,
+    analysis_pdf_password: String,
+    analysis_sevenzip_password: String,
+    analysis_pgadmin_master_password: String,
+    analysis_ssh_pgp_passphrase: String,
+    analysis_volume_passphrase: String,
+    analysis_volume_format: String,
+    analysis_volume_veracrypt_pim: String,
+    analysis_apple_notes_password: String,
+    analysis_authenticator_password: String,
+    analysis_tier2_vault_password: String,
+    analysis_tier2_vault_email: String,
+    analysis_tier2_lastpass_iterations: String,
+    analysis_tier2_keyfile_hex: String,
+    analysis_desktop_wallet_password: String,
+    analysis_cloud_vault_password: String,
+    analysis_backup_container_password: String,
+    analysis_apple_dmg_passphrase: String,
+    analysis_apple_dmg_extract_decrypted: bool,
+    analysis_mail_primary_password: String,
+    analysis_notes_password: String,
+    analysis_session_db_key_hex: String,
+    analysis_securecrt_passphrase: String,
+    analysis_terminal_windows_username: String,
+    analysis_terminal_windows_user_sid: String,
+    analysis_royalts_password: String,
+    analysis_ansible_vault_password: String,
     analysis_keychain_candidates: Vec<KeychainSecretCandidate>,
     analysis_keychain_candidates_loading: bool,
     analysis_keychain_candidates_error: Option<String>,
@@ -3154,7 +3190,8 @@ struct Desktop {
     source_bitlocker_error: Option<String>,
     memory_explorer: memory_explorer::Explorer,
     memory_options: memory_view::MemoryOptions,
-    mcp: mcp_view::Integration,
+    core_handle: Arc<Mutex<Option<NativeCore>>>,
+    abi_session: abi_session_view::Integration,
     custom_techniques: bool,
     selected_techniques: Vec<String>,
     last_poll: Instant,
@@ -3179,6 +3216,8 @@ impl Desktop {
         let worker_hex_generation = Arc::clone(&hex_generation);
         let preview_generation = Arc::new(AtomicU64::new(0));
         let worker_preview_generation = Arc::clone(&preview_generation);
+        let core_handle = Arc::new(Mutex::new(None));
+        let worker_core_handle = Arc::clone(&core_handle);
         thread::Builder::new()
             .name("martyrdom-core".into())
             .spawn(move || {
@@ -3190,6 +3229,7 @@ impl Desktop {
                     ctx,
                     worker_hex_generation,
                     worker_preview_generation,
+                    worker_core_handle,
                 )
             })
             .expect("create desktop core worker");
@@ -3424,12 +3464,40 @@ impl Desktop {
             analysis_telegram_passcode: String::new(),
             analysis_telegram_recover_auth_keys: false,
             analysis_decrypt_whatsapp: false,
+            analysis_defender_extract_sample: false,
+            analysis_ai_ide_capture_secret_env: false,
             analysis_whatsapp_e2ee_key: String::new(),
             analysis_whatsapp_key: String::new(),
             analysis_onedrive_key_hex: String::new(),
             analysis_filezilla_master_password: String::new(),
             analysis_mobaxterm_master_password: String::new(),
             analysis_mobaxterm_session_p: String::new(),
+            analysis_pdf_password: String::new(),
+            analysis_sevenzip_password: String::new(),
+            analysis_pgadmin_master_password: String::new(),
+            analysis_ssh_pgp_passphrase: String::new(),
+            analysis_volume_passphrase: String::new(),
+            analysis_volume_format: "auto".into(),
+            analysis_volume_veracrypt_pim: String::new(),
+            analysis_apple_notes_password: String::new(),
+            analysis_authenticator_password: String::new(),
+            analysis_tier2_vault_password: String::new(),
+            analysis_tier2_vault_email: String::new(),
+            analysis_tier2_lastpass_iterations: String::new(),
+            analysis_tier2_keyfile_hex: String::new(),
+            analysis_desktop_wallet_password: String::new(),
+            analysis_cloud_vault_password: String::new(),
+            analysis_backup_container_password: String::new(),
+            analysis_apple_dmg_passphrase: String::new(),
+            analysis_apple_dmg_extract_decrypted: false,
+            analysis_mail_primary_password: String::new(),
+            analysis_notes_password: String::new(),
+            analysis_session_db_key_hex: String::new(),
+            analysis_securecrt_passphrase: String::new(),
+            analysis_terminal_windows_username: String::new(),
+            analysis_terminal_windows_user_sid: String::new(),
+            analysis_royalts_password: String::new(),
+            analysis_ansible_vault_password: String::new(),
             analysis_keychain_candidates: Vec::new(),
             analysis_keychain_candidates_loading: false,
             analysis_keychain_candidates_error: None,
@@ -3454,7 +3522,8 @@ impl Desktop {
             source_bitlocker_error: None,
             memory_options: Default::default(),
             memory_explorer: Default::default(),
-            mcp: Default::default(),
+            core_handle,
+            abi_session: Default::default(),
             custom_techniques: false,
             selected_techniques: vec![],
             last_poll: Instant::now(),
@@ -3629,12 +3698,40 @@ impl Desktop {
         self.analysis_telegram_passcode.zeroize();
         self.analysis_telegram_recover_auth_keys = false;
         self.analysis_decrypt_whatsapp = false;
+        self.analysis_defender_extract_sample = false;
+        self.analysis_ai_ide_capture_secret_env = false;
         self.analysis_whatsapp_e2ee_key.zeroize();
         self.analysis_whatsapp_key.zeroize();
         self.analysis_onedrive_key_hex.zeroize();
         self.analysis_filezilla_master_password.zeroize();
         self.analysis_mobaxterm_master_password.zeroize();
         self.analysis_mobaxterm_session_p.zeroize();
+        self.analysis_pdf_password.zeroize();
+        self.analysis_sevenzip_password.zeroize();
+        self.analysis_pgadmin_master_password.zeroize();
+        self.analysis_ssh_pgp_passphrase.zeroize();
+        self.analysis_volume_passphrase.zeroize();
+        self.analysis_volume_format = "auto".into();
+        self.analysis_volume_veracrypt_pim.zeroize();
+        self.analysis_apple_notes_password.zeroize();
+        self.analysis_authenticator_password.zeroize();
+        self.analysis_tier2_vault_password.zeroize();
+        self.analysis_tier2_vault_email.zeroize();
+        self.analysis_tier2_lastpass_iterations.zeroize();
+        self.analysis_tier2_keyfile_hex.zeroize();
+        self.analysis_desktop_wallet_password.zeroize();
+        self.analysis_cloud_vault_password.zeroize();
+        self.analysis_backup_container_password.zeroize();
+        self.analysis_apple_dmg_passphrase.zeroize();
+        self.analysis_apple_dmg_extract_decrypted = false;
+        self.analysis_mail_primary_password.zeroize();
+        self.analysis_notes_password.zeroize();
+        self.analysis_session_db_key_hex.zeroize();
+        self.analysis_securecrt_passphrase.zeroize();
+        self.analysis_terminal_windows_username.zeroize();
+        self.analysis_terminal_windows_user_sid.zeroize();
+        self.analysis_royalts_password.zeroize();
+        self.analysis_ansible_vault_password.zeroize();
         self.clear_analysis_secret_references();
     }
 
@@ -3875,7 +3972,7 @@ impl Desktop {
 
     fn forget_active_case(&mut self) {
         self.memory_explorer = Default::default();
-        self.mcp = Default::default();
+        self.abi_session.invalidate_snapshot();
         self.invalidate_evidence();
         self.active_case = None;
         self.sources = Arc::default();
@@ -6594,6 +6691,13 @@ impl Desktop {
             self.updates.open = true;
             ui.close();
         }
+        if ui
+            .add_enabled(self.online, egui::Button::new("ABI session"))
+            .clicked()
+        {
+            self.abi_session.open = true;
+            ui.close();
+        }
         ui.separator();
         ui.spacing_mut().item_spacing.y = 2.;
         ui.spacing_mut().interact_size.y = 28.;
@@ -6612,13 +6716,6 @@ impl Desktop {
             if let Some(source) = &self.source_filter {
                 self.memory_explorer.source.clone_from(source);
             }
-            ui.close();
-        }
-        if ui
-            .add_enabled(has_case, egui::Button::new("MCP integration"))
-            .clicked()
-        {
-            self.mcp.open = true;
             ui.close();
         }
         for (title, mode) in [("Browser downloads", evidence_links::Mode::Downloads), ("Cross-device correlation", evidence_links::Mode::Devices)] {
@@ -7961,6 +8058,8 @@ impl Desktop {
                                 self.analysis_decrypt_dropbox = false;
                                 self.analysis_telegram_recover_auth_keys = false;
                                 self.analysis_decrypt_whatsapp = false;
+                                self.analysis_defender_extract_sample = false;
+                                self.analysis_ai_ide_capture_secret_env = false;
                                 self.clear_analysis_secrets();
                                 #[cfg(debug_assertions)]
                                 if std::env::var_os("MARTYRDOM_GUI_UAT_RECOVERY_CONTROLS")
@@ -12141,6 +12240,24 @@ impl Desktop {
                     rdcman_selected: bool,
                     filezilla_selected: bool,
                     cli_credentials_selected: bool,
+                    defender_quarantine_selected: bool,
+                    pdf_password_selected: bool,
+                    sevenzip_password_selected: bool,
+                    db_client_credentials_selected: bool,
+                    ssh_pgp_keys_selected: bool,
+                    volume_headers_selected: bool,
+                    apple_notes_selected: bool,
+                    ai_ide_artifacts_selected: bool,
+                    authenticator_backup_selected: bool,
+                    password_managers_tier2_selected: bool,
+                    desktop_crypto_wallets_selected: bool,
+                    cloud_vault_selected: bool,
+                    backup_container_selected: bool,
+                    apple_dmg_selected: bool,
+                    mail_credentials_selected: bool,
+                    encrypted_notes_selected: bool,
+                    terminal_sftp_selected: bool,
+                    devops_secrets_selected: bool,
                 }
                 let modal_state = egui::ScrollArea::vertical()
                     .id_salt(("analysis-form", &source.id, expanded, reviewing))
@@ -12198,6 +12315,24 @@ impl Desktop {
                 let mut rdcman_selected = false;
                 let mut filezilla_selected = false;
                 let mut cli_credentials_selected = false;
+                let mut defender_quarantine_selected = false;
+                let mut pdf_password_selected = false;
+                let mut sevenzip_password_selected = false;
+                let mut db_client_credentials_selected = false;
+                let mut ssh_pgp_keys_selected = false;
+                let mut volume_headers_selected = false;
+                let mut apple_notes_selected = false;
+                let mut ai_ide_artifacts_selected = false;
+                let mut authenticator_backup_selected = false;
+                let mut password_managers_tier2_selected = false;
+                let mut desktop_crypto_wallets_selected = false;
+                let mut cloud_vault_selected = false;
+                let mut backup_container_selected = false;
+                let mut apple_dmg_selected = false;
+                let mut mail_credentials_selected = false;
+                let mut encrypted_notes_selected = false;
+                let mut terminal_sftp_selected = false;
+                let mut devops_secrets_selected = false;
                 let mut windows_account_secrets_selected = false;
                 let mut memory_selected = false;
                 for t in &self.techniques {
@@ -12246,6 +12381,24 @@ impl Desktop {
                         RDCMAN_RECOVERY => rdcman_selected = true,
                         FILEZILLA_RECOVERY => filezilla_selected = true,
                         CLI_CREDENTIALS_RECOVERY => cli_credentials_selected = true,
+                        DEFENDER_QUARANTINE => defender_quarantine_selected = true,
+                        PDF_PASSWORD_RECOVERY => pdf_password_selected = true,
+                        SEVENZIP_PASSWORD_RECOVERY => sevenzip_password_selected = true,
+                        DB_CLIENT_CREDENTIALS => db_client_credentials_selected = true,
+                        SSH_PGP_KEYS => ssh_pgp_keys_selected = true,
+                        VOLUME_HEADERS => volume_headers_selected = true,
+                        APPLE_NOTES_RECOVERY => apple_notes_selected = true,
+                        AI_IDE_ARTIFACTS => ai_ide_artifacts_selected = true,
+                        AUTHENTICATOR_BACKUP_RECOVERY => authenticator_backup_selected = true,
+                        PASSWORD_MANAGERS_TIER2_RECOVERY => password_managers_tier2_selected = true,
+                        DESKTOP_CRYPTO_WALLETS => desktop_crypto_wallets_selected = true,
+                        CLOUD_VAULT_RECOVERY => cloud_vault_selected = true,
+                        BACKUP_CONTAINER_RECOVERY => backup_container_selected = true,
+                        APPLE_DMG_RECOVERY => apple_dmg_selected = true,
+                        MAIL_CREDENTIALS_RECOVERY => mail_credentials_selected = true,
+                        ENCRYPTED_NOTES_RECOVERY => encrypted_notes_selected = true,
+                        TERMINAL_SFTP_RECOVERY => terminal_sftp_selected = true,
+                        DEVOPS_SECRETS_RECOVERY => devops_secrets_selected = true,
                         ACCOUNTS => windows_account_secrets_selected = true,
                         MEMORY => memory_selected = true,
                         _ => {}
@@ -12392,6 +12545,9 @@ impl Desktop {
                     (POWERSHELL_CREDENTIAL_RECOVERY, powershell_credential_selected),
                     (RDCMAN_RECOVERY, rdcman_selected),
                     (CLI_CREDENTIALS_RECOVERY, cli_credentials_selected),
+                    (MAIL_CREDENTIALS_RECOVERY, mail_credentials_selected),
+                    (TERMINAL_SFTP_RECOVERY, terminal_sftp_selected),
+                    (DEVOPS_SECRETS_RECOVERY, devops_secrets_selected),
                     (CHROMIUM, chromium_dpapi_target),
                     (ELECTRON, electron_dpapi_target), (ZOOM, zoom_dpapi_target),
                     (DROPBOX_DBX, dropbox_dpapi_target)];
@@ -12800,6 +12956,390 @@ impl Desktop {
                     self.analysis_decrypt_whatsapp = false;
                     self.analysis_whatsapp_e2ee_key.zeroize();
                     self.analysis_whatsapp_key.zeroize();
+                }
+                if defender_quarantine_selected && focus == DEFENDER_QUARANTINE {
+                    ui.separator();
+                    ui.checkbox(
+                        &mut self.analysis_defender_extract_sample,
+                        "Extract quarantined Defender samples (.quarantined, restricted)",
+                    );
+                    ui.small("Default is metadata and hashes only. Enabling this option writes decrypted quarantined payloads as restricted read-only .quarantined files inside the case. Extracted samples may be malicious.");
+                } else if !defender_quarantine_selected {
+                    self.analysis_defender_extract_sample = false;
+                }
+                if pdf_password_selected && focus == PDF_PASSWORD_RECOVERY {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "PDF password recovery publishes verified decrypted PDFs as restricted derived case content.");
+                    ui.small("Supports Standard Security Handler R2 through R6 (RC4 and AES-128/AES-256). Leave blank to auto-unlock permissions-only PDFs (empty user password) and inventory password-locked PDFs. Supplied passwords are never saved in the case.");
+                    ui.label("PDF password (optional)");
+                    let pw_id = ui.make_persistent_id("pdf-password-analysis-password");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_pdf_password)
+                        .id(pw_id).password(true).desired_width(420.0)
+                        .hint_text("Leave blank for empty user password or metadata inspection"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), pw_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), pw_id, state);
+                    }
+                } else if !pdf_password_selected {
+                    self.analysis_pdf_password.zeroize();
+                }
+                if sevenzip_password_selected && focus == SEVENZIP_PASSWORD_RECOVERY {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "Encrypted 7-Zip recovery publishes CRC32-verified members as restricted derived case content.");
+                    ui.small("Supports 7zAES encrypted .7z archives (including encrypted headers). Leave blank for metadata-only encryption inspection. Supplied passwords are never saved in the case.");
+                    ui.label("7-Zip archive password (optional)");
+                    let pw_id = ui.make_persistent_id("sevenzip-password-analysis-password");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_sevenzip_password)
+                        .id(pw_id).password(true).desired_width(420.0)
+                        .hint_text("Leave blank for metadata-only inspection"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), pw_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), pw_id, state);
+                    }
+                } else if !sevenzip_password_selected {
+                    self.analysis_sevenzip_password.zeroize();
+                }
+                if db_client_credentials_selected && focus == DB_CLIENT_CREDENTIALS {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "Database client credential recovery persists recovered connection passwords as restricted secret case evidence.");
+                    ui.small("DBeaver, Navicat, and HeidiSQL require no password. Supply an optional ephemeral pgAdmin 4 master password to decrypt saved pgadmin4.db server passwords. Supplied values are never saved in the case.");
+                    ui.label("pgAdmin 4 master password (optional)");
+                    let pw_id = ui.make_persistent_id("db-client-analysis-pgadmin-password");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_pgadmin_master_password)
+                        .id(pw_id).password(true).desired_width(420.0)
+                        .hint_text("Optional pgAdmin 4 master password"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), pw_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), pw_id, state);
+                    }
+                } else if !db_client_credentials_selected {
+                    self.analysis_pgadmin_master_password.zeroize();
+                }
+                if ssh_pgp_keys_selected && focus == SSH_PGP_KEYS {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "SSH and PGP key audit inventories key metadata and optionally verifies a passphrase without emitting raw private key material.");
+                    ui.small("Leave blank for metadata-only inventory of OpenSSH, PuTTY PPK, PEM, and OpenPGP secret keys. Supply an optional ephemeral passphrase to verify encrypted OpenSSH or PuTTY keys offline. Supplied values are never saved in the case.");
+                    ui.label("Key passphrase (optional)");
+                    let pw_id = ui.make_persistent_id("ssh-pgp-analysis-passphrase");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_ssh_pgp_passphrase)
+                        .id(pw_id).password(true).desired_width(420.0)
+                        .hint_text("Leave blank for metadata-only inventory"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), pw_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), pw_id, state);
+                    }
+                } else if !ssh_pgp_keys_selected {
+                    self.analysis_ssh_pgp_passphrase.zeroize();
+                }
+                if volume_headers_selected && focus == VOLUME_HEADERS {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "Volume encryption header analysis inspects LUKS1, LUKS2, VeraCrypt, and TrueCrypt headers offline without mounting or persisting key material.");
+                    ui.small("Leave passphrase blank for LUKS metadata inspection and VeraCrypt/TrueCrypt candidate detection. Supply an optional ephemeral passphrase (and optional VeraCrypt PIM) to verify headers offline. Supplied values are never saved in the case.");
+                    ui.horizontal(|ui| {
+                        ui.label("Volume format:");
+                        egui::ComboBox::from_id_salt("volume-headers-format")
+                            .selected_text(match self.analysis_volume_format.as_str() {
+                                "luks" => "LUKS (1/2)",
+                                "veracrypt" => "VeraCrypt",
+                                "truecrypt" => "TrueCrypt",
+                                _ => "Auto-detect",
+                            })
+                            .show_ui(ui, |ui| {
+                                ui.selectable_value(&mut self.analysis_volume_format, "auto".into(), "Auto-detect");
+                                ui.selectable_value(&mut self.analysis_volume_format, "luks".into(), "LUKS (1/2)");
+                                ui.selectable_value(&mut self.analysis_volume_format, "veracrypt".into(), "VeraCrypt");
+                                ui.selectable_value(&mut self.analysis_volume_format, "truecrypt".into(), "TrueCrypt");
+                            });
+                    });
+                    if matches!(self.analysis_volume_format.as_str(), "luks" | "truecrypt") {
+                        self.analysis_volume_veracrypt_pim.zeroize();
+                    }
+                    ui.label("Volume passphrase (optional)");
+                    let pw_id = ui.make_persistent_id("volume-headers-analysis-passphrase");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_volume_passphrase)
+                        .id(pw_id).password(true).desired_width(420.0)
+                        .hint_text("Leave blank for metadata-only header inspection"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), pw_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), pw_id, state);
+                    }
+                    if matches!(self.analysis_volume_format.as_str(), "auto" | "veracrypt") {
+                        ui.label("VeraCrypt PIM (optional, 1 to 5000)");
+                        let pim_id = ui.make_persistent_id("volume-headers-analysis-pim");
+                        ui.add(egui::TextEdit::singleline(&mut self.analysis_volume_veracrypt_pim)
+                            .id(pim_id).desired_width(180.0)
+                            .hint_text("Default PIM if blank"));
+                        if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), pim_id) {
+                            state.clear_undoer();
+                            egui::TextEdit::store_state(ui.ctx(), pim_id, state);
+                        }
+                    }
+                } else if !volume_headers_selected {
+                    self.analysis_volume_passphrase.zeroize();
+                    self.analysis_volume_format = "auto".into();
+                    self.analysis_volume_veracrypt_pim.zeroize();
+                }
+                if apple_notes_selected && focus == APPLE_NOTES_RECOVERY {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "Apple Notes recovery persists decrypted locked-note text as restricted secret case evidence.");
+                    ui.small("Unlocked notes in NoteStore.sqlite are parsed without a password. Supply an optional ephemeral password to authenticate and decrypt password-locked notes. Supplied values are never saved in the case.");
+                    ui.label("Apple Notes locked-note password (optional)");
+                    let pw_id = ui.make_persistent_id("apple-notes-analysis-password");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_apple_notes_password)
+                        .id(pw_id).password(true).desired_width(420.0)
+                        .hint_text("Leave blank for unlocked notes and locked metadata only"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), pw_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), pw_id, state);
+                    }
+                } else if !apple_notes_selected {
+                    self.analysis_apple_notes_password.zeroize();
+                }
+                if ai_ide_artifacts_selected && focus == AI_IDE_ARTIFACTS {
+                    ui.separator();
+                    ui.checkbox(
+                        &mut self.analysis_ai_ide_capture_secret_env,
+                        "Capture secret MCP environment values (redacted at rest)",
+                    );
+                    ui.small("Default redacts sensitive MCP environment variables and HTTP headers to key names only. Enabling this option stores captured values as secret case evidence that remains redacted until explicitly revealed.");
+                } else if !ai_ide_artifacts_selected {
+                    self.analysis_ai_ide_capture_secret_env = false;
+                }
+                if authenticator_backup_selected && focus == AUTHENTICATOR_BACKUP_RECOVERY {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "Authenticator backup recovery persists decrypted TOTP/HOTP secrets as restricted secret case evidence.");
+                    ui.small("Leave blank for metadata-only inspection of encrypted backups and plaintext export parsing. Supply an optional ephemeral backup password to decrypt Aegis, 2FAS, andOTP, or Ente Auth backups offline. Supplied values are never saved in the case.");
+                    ui.label("Authenticator backup password (optional)");
+                    let pw_id = ui.make_persistent_id("authenticator-backup-analysis-password");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_authenticator_password)
+                        .id(pw_id).password(true).desired_width(420.0)
+                        .hint_text("Leave blank for metadata-only or plaintext exports"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), pw_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), pw_id, state);
+                    }
+                } else if !authenticator_backup_selected {
+                    self.analysis_authenticator_password.zeroize();
+                }
+                if password_managers_tier2_selected && focus == PASSWORD_MANAGERS_TIER2_RECOVERY {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "Tier-2 password manager recovery persists decrypted vault credentials as restricted secret case evidence.");
+                    ui.small("Supports KeePass 1.x (.kdb), LastPass local vaults, Dashlane containers, and Enpass vaults. Supplied passwords, emails, and keyfile bytes are ephemeral and never saved in the case.");
+                    ui.label("Vault master password (optional)");
+                    let pw_id = ui.make_persistent_id("tier2-pwmgr-analysis-password");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_tier2_vault_password)
+                        .id(pw_id).password(true).desired_width(420.0)
+                        .hint_text("Leave blank for locked metadata inventory only"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), pw_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), pw_id, state);
+                    }
+                    ui.label("Account email override (optional, for LastPass KDF salt)");
+                    let email_id = ui.make_persistent_id("tier2-pwmgr-analysis-email");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_tier2_vault_email)
+                        .id(email_id).desired_width(360.0)
+                        .hint_text("alice@example.com"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), email_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), email_id, state);
+                    }
+                    ui.label("LastPass PBKDF2 iterations override (optional, 1 to 2000000)");
+                    let iter_id = ui.make_persistent_id("tier2-pwmgr-analysis-iterations");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_tier2_lastpass_iterations)
+                        .id(iter_id).desired_width(200.0)
+                        .hint_text("Use vault ITER value if blank"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), iter_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), iter_id, state);
+                    }
+                    ui.label("KeePass 1.x keyfile hex bytes (optional)");
+                    let kf_id = ui.make_persistent_id("tier2-pwmgr-analysis-keyfile-hex");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_tier2_keyfile_hex)
+                        .id(kf_id).password(true).desired_width(420.0)
+                        .hint_text("Optional hex-encoded keyfile bytes"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), kf_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), kf_id, state);
+                    }
+                } else if !password_managers_tier2_selected {
+                    self.analysis_tier2_vault_password.zeroize();
+                    self.analysis_tier2_vault_email.zeroize();
+                    self.analysis_tier2_lastpass_iterations.zeroize();
+                    self.analysis_tier2_keyfile_hex.zeroize();
+                }
+                if desktop_crypto_wallets_selected && focus == DESKTOP_CRYPTO_WALLETS {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "Desktop crypto wallet recovery persists decrypted seed phrases, private keys, and master keys as restricted secret case evidence.");
+                    ui.small("Supports Ethereum Keystore V3, Electrum, Exodus SECO, and Bitcoin Core wallet.dat files. Leave blank for public address and KDF metadata inventory only. Supplied passwords are never saved in the case.");
+                    ui.label("Wallet password (optional)");
+                    let pw_id = ui.make_persistent_id("desktop-crypto-wallets-analysis-password");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_desktop_wallet_password)
+                        .id(pw_id).password(true).desired_width(420.0)
+                        .hint_text("Leave blank for metadata and public addresses only"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), pw_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), pw_id, state);
+                    }
+                } else if !desktop_crypto_wallets_selected {
+                    self.analysis_desktop_wallet_password.zeroize();
+                }
+                if cloud_vault_selected && focus == CLOUD_VAULT_RECOVERY {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "Cloud vault recovery writes decrypted Cryptomator files as restricted derived evidence for downstream analysis.");
+                    ui.small("Supports Cryptomator Format 6/7/8 and EncFS v6 vaults offline. Leave blank for locked vault metadata inspection only. Supplied passwords are never saved in the case.");
+                    ui.label("Cloud vault password (optional)");
+                    let pw_id = ui.make_persistent_id("cloud-vault-analysis-password");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_cloud_vault_password)
+                        .id(pw_id).password(true).desired_width(420.0)
+                        .hint_text("Leave blank for metadata-only inspection"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), pw_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), pw_id, state);
+                    }
+                } else if !cloud_vault_selected {
+                    self.analysis_cloud_vault_password.zeroize();
+                }
+                if backup_container_selected && focus == BACKUP_CONTAINER_RECOVERY {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "Encrypted backup container recovery writes decrypted RAR5 members, Age payloads, and AESCrypt files as restricted derived evidence.");
+                    ui.small("Supports RAR5, Age, AESCrypt v2, Restic keys, and BorgBackup keys offline. Leave blank for locked container metadata inspection only. Supplied passwords are never saved in the case.");
+                    ui.label("Backup container password (optional)");
+                    let pw_id = ui.make_persistent_id("backup-container-analysis-password");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_backup_container_password)
+                        .id(pw_id).password(true).desired_width(420.0)
+                        .hint_text("Leave blank for metadata-only inspection"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), pw_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), pw_id, state);
+                    }
+                } else if !backup_container_selected {
+                    self.analysis_backup_container_password.zeroize();
+                }
+                if apple_dmg_selected && focus == APPLE_DMG_RECOVERY {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "Apple DMG recovery inspects encrypted encrcdsa (v2) and cdsaencr (v1) headers offline without mounting or persisting key material.");
+                    ui.small("Leave passphrase blank for header metadata inventory only. Supply an optional ephemeral passphrase to verify the DMG keyblob and detect the inner filesystem format. Supplied values are never saved in the case.");
+                    ui.label("DMG passphrase (optional)");
+                    let pw_id = ui.make_persistent_id("apple-dmg-analysis-passphrase");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_apple_dmg_passphrase)
+                        .id(pw_id).password(true).desired_width(420.0)
+                        .hint_text("Leave blank for header metadata inventory only"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), pw_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), pw_id, state);
+                    }
+                    ui.checkbox(
+                        &mut self.analysis_apple_dmg_extract_decrypted,
+                        "Export bounded decrypted DMG copy for downstream analysis (opt-in)",
+                    );
+                    ui.small("Disabled by default. When enabled with a valid passphrase, writes a bounded decrypted copy (up to 64 MiB default) into the case derived-file store.");
+                } else if !apple_dmg_selected {
+                    self.analysis_apple_dmg_passphrase.zeroize();
+                    self.analysis_apple_dmg_extract_decrypted = false;
+                }
+                if mail_credentials_selected && focus == MAIL_CREDENTIALS_RECOVERY {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "Mail client credential recovery persists recovered passwords as restricted case evidence.");
+                    ui.small("Supports Thunderbird/SeaMonkey NSS stores, Outlook NTUSER.DAT hives, and eM Client accounts.dat offline. Supply an optional Thunderbird/SeaMonkey Primary Password below, or User DPAPI recovery material above for Outlook/eM Client. Supplied values are never saved in the case.");
+                    ui.label("Thunderbird / SeaMonkey Primary Password (optional)");
+                    let pw_id = ui.make_persistent_id("mail-credentials-primary-password");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_mail_primary_password)
+                        .id(pw_id).password(true).desired_width(420.0)
+                        .hint_text("Leave blank to try empty primary password or metadata inventory"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), pw_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), pw_id, state);
+                    }
+                } else if !mail_credentials_selected {
+                    self.analysis_mail_primary_password.zeroize();
+                }
+                if encrypted_notes_selected && focus == ENCRYPTED_NOTES_RECOVERY {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "Encrypted notes recovery persists decrypted note bodies as restricted case evidence.");
+                    ui.small("Supports Standard Notes 003/004 backups, Joplin E2EE databases, Session Desktop SQLCipher verification, and Outlook PST/OST mail stores offline. Leave fields blank for locked inventory or PST/OST parsing only. Supplied values are never saved in the case.");
+                    ui.label("Standard Notes / Joplin master password (optional)");
+                    let pw_id = ui.make_persistent_id("encrypted-notes-master-password");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_notes_password)
+                        .id(pw_id).password(true).desired_width(420.0)
+                        .hint_text("Leave blank for locked inventory or PST/OST parsing"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), pw_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), pw_id, state);
+                    }
+                    ui.label("Session Desktop SQLCipher key hex override (optional, 64 hex characters)");
+                    let key_id = ui.make_persistent_id("encrypted-notes-session-db-key-hex");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_session_db_key_hex)
+                        .id(key_id).password(true).desired_width(420.0)
+                        .hint_text("64 hexadecimal characters (32-byte key)"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), key_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), key_id, state);
+                    }
+                } else if !encrypted_notes_selected {
+                    self.analysis_notes_password.zeroize();
+                    self.analysis_session_db_key_hex.zeroize();
+                }
+                if terminal_sftp_selected && focus == TERMINAL_SFTP_RECOVERY {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "Terminal, SFTP, and Subversion recovery persists recovered session credentials as restricted case evidence.");
+                    ui.small("Supports SecureCRT, Xshell, Xftp, Royal TS, CoreFTP, FlashFXP, SmartFTP, and Subversion offline. Use User DPAPI fields above for SmartFTP/Subversion wincrypt blobs. Supplied values are never saved in the case.");
+                    ui.label("SecureCRT config passphrase (optional)");
+                    let crt_id = ui.make_persistent_id("terminal-sftp-securecrt-passphrase");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_securecrt_passphrase)
+                        .id(crt_id).password(true).desired_width(420.0)
+                        .hint_text("Optional SecureCRT config passphrase"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), crt_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), crt_id, state);
+                    }
+                    ui.label("Windows username for Xshell / Xftp (optional)");
+                    let user_id = ui.make_persistent_id("terminal-sftp-windows-username");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_terminal_windows_username)
+                        .id(user_id).desired_width(420.0)
+                        .hint_text("e.g., Alice"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), user_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), user_id, state);
+                    }
+                    ui.label("Windows user SID for Xshell / Xftp (optional)");
+                    let sid_id = ui.make_persistent_id("terminal-sftp-windows-user-sid");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_terminal_windows_user_sid)
+                        .id(sid_id).desired_width(420.0)
+                        .hint_text("e.g., S-1-5-21-..."));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), sid_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), sid_id, state);
+                    }
+                    ui.label("Royal TS document password (optional)");
+                    let rts_id = ui.make_persistent_id("terminal-sftp-royalts-password");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_royalts_password)
+                        .id(rts_id).password(true).desired_width(420.0)
+                        .hint_text("Optional Royal TS document password"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), rts_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), rts_id, state);
+                    }
+                } else if !terminal_sftp_selected {
+                    self.analysis_securecrt_passphrase.zeroize();
+                    self.analysis_terminal_windows_username.zeroize();
+                    self.analysis_terminal_windows_user_sid.zeroize();
+                    self.analysis_royalts_password.zeroize();
+                }
+                if devops_secrets_selected && focus == DEVOPS_SECRETS_RECOVERY {
+                    ui.separator();
+                    ui.colored_label(Color32::LIGHT_RED, "DevOps secrets recovery persists recovered credentials as restricted case evidence.");
+                    ui.small("Supports Jenkins credentials.xml, Ansible Vault files, SSMS SqlStudio.bin, and Terraform state files offline. Use User DPAPI fields above for SSMS SqlStudio.bin passwords. Supplied values are never saved in the case.");
+                    ui.label("Ansible Vault password (optional)");
+                    let av_id = ui.make_persistent_id("devops-secrets-ansible-vault-password");
+                    ui.add(egui::TextEdit::singleline(&mut self.analysis_ansible_vault_password)
+                        .id(av_id).password(true).desired_width(420.0)
+                        .hint_text("Leave blank for locked Ansible Vault inventory"));
+                    if let Some(mut state) = egui::TextEdit::load_state(ui.ctx(), av_id) {
+                        state.clear_undoer();
+                        egui::TextEdit::store_state(ui.ctx(), av_id, state);
+                    }
+                } else if !devops_secrets_selected {
+                    self.analysis_ansible_vault_password.zeroize();
                 }
                 if firefox_selected && focus == FIREFOX {
                     ui.separator();
@@ -13321,6 +13861,98 @@ impl Desktop {
                     analysis_secret_text_valid(&self.analysis_mobaxterm_master_password);
                 let mobaxterm_session_p_ok =
                     analysis_secret_text_valid(&self.analysis_mobaxterm_session_p);
+                let pdf_password_ok = analysis_secret_text_valid(&self.analysis_pdf_password);
+                let sevenzip_password_ok =
+                    analysis_secret_text_valid(&self.analysis_sevenzip_password);
+                let pgadmin_master_password_ok =
+                    analysis_secret_text_valid(&self.analysis_pgadmin_master_password);
+                let ssh_pgp_passphrase_ok =
+                    analysis_secret_text_valid(&self.analysis_ssh_pgp_passphrase);
+                let volume_passphrase_ok =
+                    analysis_secret_text_valid(&self.analysis_volume_passphrase);
+                let volume_pim_trimmed = self.analysis_volume_veracrypt_pim.trim();
+                let volume_pim_ok = volume_pim_trimmed.is_empty()
+                    || volume_pim_trimmed
+                        .parse::<u32>()
+                        .ok()
+                        .is_some_and(|n| (1..=5_000).contains(&n));
+                let volume_pim_compatible = volume_pim_trimmed.is_empty()
+                    || !matches!(self.analysis_volume_format.as_str(), "luks" | "truecrypt");
+                let apple_notes_password_ok =
+                    analysis_secret_text_valid(&self.analysis_apple_notes_password);
+                let authenticator_password_ok =
+                    analysis_secret_text_valid(&self.analysis_authenticator_password);
+                let tier2_vault_password_ok =
+                    analysis_secret_text_valid(&self.analysis_tier2_vault_password);
+                let tier2_vault_email_trimmed = self.analysis_tier2_vault_email.trim();
+                let tier2_vault_email_ok = tier2_vault_email_trimmed.is_empty()
+                    || (tier2_vault_email_trimmed.len() <= 512
+                        && !tier2_vault_email_trimmed.chars().any(char::is_control));
+                let tier2_lastpass_iterations_trimmed =
+                    self.analysis_tier2_lastpass_iterations.trim();
+                let tier2_lastpass_iterations_ok = tier2_lastpass_iterations_trimmed.is_empty()
+                    || tier2_lastpass_iterations_trimmed
+                        .parse::<u32>()
+                        .ok()
+                        .is_some_and(|n| (1..=2_000_000).contains(&n));
+                let tier2_keyfile_hex_trimmed = self.analysis_tier2_keyfile_hex.trim();
+                let tier2_keyfile_hex_ok = tier2_keyfile_hex_trimmed.is_empty()
+                    || (tier2_keyfile_hex_trimmed.len() <= 65_536 * 2
+                        && tier2_keyfile_hex_trimmed.len() % 2 == 0
+                        && tier2_keyfile_hex_trimmed
+                            .bytes()
+                            .all(|b| b.is_ascii_hexdigit()));
+                let desktop_wallet_password_ok =
+                    analysis_secret_text_valid(&self.analysis_desktop_wallet_password);
+                let cloud_vault_password_ok =
+                    analysis_secret_text_valid(&self.analysis_cloud_vault_password);
+                let backup_container_password_ok =
+                    analysis_secret_text_valid(&self.analysis_backup_container_password);
+                let apple_dmg_passphrase_ok =
+                    analysis_secret_text_valid(&self.analysis_apple_dmg_passphrase);
+                let mail_primary_password_ok =
+                    analysis_secret_text_valid(&self.analysis_mail_primary_password);
+                let notes_password_ok =
+                    analysis_secret_text_valid(&self.analysis_notes_password);
+                let session_db_key_ok = self.analysis_session_db_key_hex.is_empty()
+                    || (self.analysis_session_db_key_hex.len() == 64
+                        && self
+                            .analysis_session_db_key_hex
+                            .bytes()
+                            .all(|b| b.is_ascii_hexdigit()));
+                let securecrt_passphrase_ok =
+                    analysis_secret_text_valid(&self.analysis_securecrt_passphrase);
+                let terminal_username_ok = self.analysis_terminal_windows_username.is_empty()
+                    || (self.analysis_terminal_windows_username.len() <= 256
+                        && !self
+                            .analysis_terminal_windows_username
+                            .chars()
+                            .any(char::is_control));
+                let terminal_sid_ok = self.analysis_terminal_windows_user_sid.is_empty()
+                    || {
+                        let sid = self.analysis_terminal_windows_user_sid.as_str();
+                        let mut parts = sid.split('-');
+                        sid.len() <= 128
+                            && parts.next() == Some("S")
+                            && {
+                                let mut count = 0usize;
+                                let mut valid = true;
+                                for part in parts {
+                                    if part.is_empty()
+                                        || !part.bytes().all(|b| b.is_ascii_digit())
+                                    {
+                                        valid = false;
+                                        break;
+                                    }
+                                    count += 1;
+                                }
+                                valid && count >= 3
+                            }
+                    };
+                let royalts_password_ok =
+                    analysis_secret_text_valid(&self.analysis_royalts_password);
+                let ansible_vault_password_ok =
+                    analysis_secret_text_valid(&self.analysis_ansible_vault_password);
                 let pending = &mut self.analysis_picker.pending;
                 pending.clear();
                 let mut check = |id: &'static str, valid: bool| {
@@ -13377,6 +14009,37 @@ impl Desktop {
                     CLI_CREDENTIALS_RECOVERY,
                     mobaxterm_master_password_ok && mobaxterm_session_p_ok,
                 );
+                check(PDF_PASSWORD_RECOVERY, pdf_password_ok);
+                check(SEVENZIP_PASSWORD_RECOVERY, sevenzip_password_ok);
+                check(DB_CLIENT_CREDENTIALS, pgadmin_master_password_ok);
+                check(SSH_PGP_KEYS, ssh_pgp_passphrase_ok);
+                check(
+                    VOLUME_HEADERS,
+                    volume_passphrase_ok && volume_pim_ok && volume_pim_compatible,
+                );
+                check(APPLE_NOTES_RECOVERY, apple_notes_password_ok);
+                check(AUTHENTICATOR_BACKUP_RECOVERY, authenticator_password_ok);
+                check(
+                    PASSWORD_MANAGERS_TIER2_RECOVERY,
+                    tier2_vault_password_ok
+                        && tier2_vault_email_ok
+                        && tier2_lastpass_iterations_ok
+                        && tier2_keyfile_hex_ok,
+                );
+                check(DESKTOP_CRYPTO_WALLETS, desktop_wallet_password_ok);
+                check(CLOUD_VAULT_RECOVERY, cloud_vault_password_ok);
+                check(BACKUP_CONTAINER_RECOVERY, backup_container_password_ok);
+                check(APPLE_DMG_RECOVERY, apple_dmg_passphrase_ok);
+                check(MAIL_CREDENTIALS_RECOVERY, mail_primary_password_ok);
+                check(ENCRYPTED_NOTES_RECOVERY, notes_password_ok && session_db_key_ok);
+                check(
+                    TERMINAL_SFTP_RECOVERY,
+                    securecrt_passphrase_ok
+                        && terminal_username_ok
+                        && terminal_sid_ok
+                        && royalts_password_ok,
+                );
+                check(DEVOPS_SECRETS_RECOVERY, ansible_vault_password_ok);
                 let memory_needed = source.kind == "memory-dump"
                     && (!self.analysis_custom || memory_selected);
                 check(MEMORY, !memory_needed || self.memory_options.valid());
@@ -13451,6 +14114,39 @@ impl Desktop {
                     if !mobaxterm_master_password_ok { ui.colored_label(Color32::LIGHT_RED, "MobaXterm master password must be at most 1024 bytes with no NUL characters."); }
                     if !mobaxterm_session_p_ok { ui.colored_label(Color32::LIGHT_RED, "MobaXterm SessionP key must be at most 1024 bytes with no NUL characters."); }
                 }
+                if focus == PDF_PASSWORD_RECOVERY && !pdf_password_ok { ui.colored_label(Color32::LIGHT_RED, "PDF password must be at most 1024 bytes with no NUL characters."); }
+                if focus == SEVENZIP_PASSWORD_RECOVERY && !sevenzip_password_ok { ui.colored_label(Color32::LIGHT_RED, "7-Zip password must be at most 1024 bytes with no NUL characters."); }
+                if focus == DB_CLIENT_CREDENTIALS && !pgadmin_master_password_ok { ui.colored_label(Color32::LIGHT_RED, "pgAdmin 4 master password must be at most 1024 bytes with no NUL characters."); }
+                if focus == SSH_PGP_KEYS && !ssh_pgp_passphrase_ok { ui.colored_label(Color32::LIGHT_RED, "SSH/PGP key passphrase must be at most 1024 bytes with no NUL characters."); }
+                if focus == VOLUME_HEADERS {
+                    if !volume_passphrase_ok { ui.colored_label(Color32::LIGHT_RED, "Volume passphrase must be at most 1024 bytes with no NUL characters."); }
+                    if !volume_pim_ok { ui.colored_label(Color32::LIGHT_RED, "VeraCrypt PIM must be an integer between 1 and 5000."); }
+                    if !volume_pim_compatible { ui.colored_label(Color32::LIGHT_RED, "VeraCrypt PIM cannot be combined with LUKS or TrueCrypt volume format."); }
+                }
+                if focus == APPLE_NOTES_RECOVERY && !apple_notes_password_ok { ui.colored_label(Color32::LIGHT_RED, "Apple Notes password must be at most 1024 bytes with no NUL characters."); }
+                if focus == AUTHENTICATOR_BACKUP_RECOVERY && !authenticator_password_ok { ui.colored_label(Color32::LIGHT_RED, "Authenticator backup password must be at most 1024 bytes with no NUL characters."); }
+                if focus == PASSWORD_MANAGERS_TIER2_RECOVERY {
+                    if !tier2_vault_password_ok { ui.colored_label(Color32::LIGHT_RED, "Vault master password must be at most 1024 bytes with no NUL characters."); }
+                    if !tier2_vault_email_ok { ui.colored_label(Color32::LIGHT_RED, "Account email override must be at most 512 bytes with no control characters."); }
+                    if !tier2_lastpass_iterations_ok { ui.colored_label(Color32::LIGHT_RED, "LastPass iterations must be an integer between 1 and 2000000."); }
+                    if !tier2_keyfile_hex_ok { ui.colored_label(Color32::LIGHT_RED, "Keyfile hex must be even-length hexadecimal bytes (up to 64 KiB)."); }
+                }
+                if focus == DESKTOP_CRYPTO_WALLETS && !desktop_wallet_password_ok { ui.colored_label(Color32::LIGHT_RED, "Desktop wallet password must be at most 1024 bytes with no NUL characters."); }
+                if focus == CLOUD_VAULT_RECOVERY && !cloud_vault_password_ok { ui.colored_label(Color32::LIGHT_RED, "Cloud vault password must be at most 1024 bytes with no NUL characters."); }
+                if focus == BACKUP_CONTAINER_RECOVERY && !backup_container_password_ok { ui.colored_label(Color32::LIGHT_RED, "Backup container password must be at most 1024 bytes with no NUL characters."); }
+                if focus == APPLE_DMG_RECOVERY && !apple_dmg_passphrase_ok { ui.colored_label(Color32::LIGHT_RED, "Apple DMG passphrase must be at most 1024 bytes with no NUL characters."); }
+                if focus == MAIL_CREDENTIALS_RECOVERY && !mail_primary_password_ok { ui.colored_label(Color32::LIGHT_RED, "Mail client primary password must be at most 1024 bytes with no NUL characters."); }
+                if focus == ENCRYPTED_NOTES_RECOVERY {
+                    if !notes_password_ok { ui.colored_label(Color32::LIGHT_RED, "Notes password must be at most 1024 bytes with no NUL characters."); }
+                    if !session_db_key_ok { ui.colored_label(Color32::LIGHT_RED, "Session Desktop SQLCipher key must be exactly 64 hexadecimal characters."); }
+                }
+                if focus == TERMINAL_SFTP_RECOVERY {
+                    if !securecrt_passphrase_ok { ui.colored_label(Color32::LIGHT_RED, "SecureCRT passphrase must be at most 1024 bytes with no NUL characters."); }
+                    if !terminal_username_ok { ui.colored_label(Color32::LIGHT_RED, "Windows username must be at most 256 bytes with no control characters."); }
+                    if !terminal_sid_ok { ui.colored_label(Color32::LIGHT_RED, "Windows user SID must be a valid SID (e.g., S-1-5-21-...)."); }
+                    if !royalts_password_ok { ui.colored_label(Color32::LIGHT_RED, "Royal TS password must be at most 1024 bytes with no NUL characters."); }
+                }
+                if focus == DEVOPS_SECRETS_RECOVERY && !ansible_vault_password_ok { ui.colored_label(Color32::LIGHT_RED, "Ansible Vault password must be at most 1024 bytes with no NUL characters."); }
                 ModalSelectionState {
                     selected_count,
                     secrets_ok: pending.is_empty(),
@@ -13484,6 +14180,24 @@ impl Desktop {
                     rdcman_selected,
                     filezilla_selected,
                     cli_credentials_selected,
+                    defender_quarantine_selected,
+                    pdf_password_selected,
+                    sevenzip_password_selected,
+                    db_client_credentials_selected,
+                    ssh_pgp_keys_selected,
+                    volume_headers_selected,
+                    apple_notes_selected,
+                    ai_ide_artifacts_selected,
+                    authenticator_backup_selected,
+                    password_managers_tier2_selected,
+                    desktop_crypto_wallets_selected,
+                    cloud_vault_selected,
+                    backup_container_selected,
+                    apple_dmg_selected,
+                    mail_credentials_selected,
+                    encrypted_notes_selected,
+                    terminal_sftp_selected,
+                    devops_secrets_selected,
                 }
                 }).inner
                 }).inner;
@@ -13520,6 +14234,24 @@ impl Desktop {
                     rdcman_selected,
                     filezilla_selected,
                     cli_credentials_selected,
+                    defender_quarantine_selected,
+                    pdf_password_selected,
+                    sevenzip_password_selected,
+                    db_client_credentials_selected,
+                    ssh_pgp_keys_selected,
+                    volume_headers_selected,
+                    apple_notes_selected,
+                    ai_ide_artifacts_selected,
+                    authenticator_backup_selected,
+                    password_managers_tier2_selected,
+                    desktop_crypto_wallets_selected,
+                    cloud_vault_selected,
+                    backup_container_selected,
+                    apple_dmg_selected,
+                    mail_credentials_selected,
+                    encrypted_notes_selected,
+                    terminal_sftp_selected,
+                    devops_secrets_selected,
                 } = modal_state;
                 ui.separator();
                 ui.allocate_ui_with_layout(egui::vec2(ui.available_width(), 28.), egui::Layout::right_to_left(Align::Center), |ui| {
@@ -13696,6 +14428,8 @@ impl Desktop {
                             if dpapi_selected || wifi_recovery_selected || wireguard_recovery_selected
                                 || credential_recovery_selected || powershell_credential_selected
                                 || rdcman_selected || cli_credentials_selected
+                                || mail_credentials_selected || terminal_sftp_selected
+                                || devops_secrets_selected
                                 || chromium_dpapi_target || electron_dpapi_target
                                 || zoom_dpapi_target || dropbox_dpapi_target
                             {
@@ -13763,6 +14497,37 @@ impl Desktop {
                                                 kind,
                                                 value: secret.clone(),
                                             });
+                                        }
+                                        if let Some(dpapi_slot) = match slot {
+                                            "password" => Some("dpapiPassword"),
+                                            "ntHashHex" => Some("dpapiNtHashHex"),
+                                            "prekeyHex" => Some("dpapiPrekeyHex"),
+                                            _ => None,
+                                        } {
+                                            if mail_credentials_selected {
+                                                analysis_secrets.push(AnalysisSecretInput {
+                                                    technique_id: "org.martyrdom.mail.credentials-recovery".into(),
+                                                    slot: dpapi_slot.into(),
+                                                    kind,
+                                                    value: secret.clone(),
+                                                });
+                                            }
+                                            if terminal_sftp_selected {
+                                                analysis_secrets.push(AnalysisSecretInput {
+                                                    technique_id: "org.martyrdom.remote.terminal-sftp-recovery".into(),
+                                                    slot: dpapi_slot.into(),
+                                                    kind,
+                                                    value: secret.clone(),
+                                                });
+                                            }
+                                            if devops_secrets_selected {
+                                                analysis_secrets.push(AnalysisSecretInput {
+                                                    technique_id: "org.martyrdom.dev.devops-secrets-recovery".into(),
+                                                    slot: dpapi_slot.into(),
+                                                    kind,
+                                                    value: secret.clone(),
+                                                });
+                                            }
                                         }
                                         if chromium_dpapi_target {
                                             analysis_secrets.push(AnalysisSecretInput {
@@ -14032,6 +14797,27 @@ impl Desktop {
                                     });
                                 }
                             }
+                            if defender_quarantine_selected
+                                && std::mem::take(&mut self.analysis_defender_extract_sample)
+                            {
+                                analysis_secrets.push(AnalysisSecretInput {
+                                    technique_id: "org.martyrdom.windows.defender-quarantine"
+                                        .into(),
+                                    slot: "extractQuarantinedSample".into(),
+                                    kind: AnalysisSecretKind::Text,
+                                    value: EphemeralSecret::new("true".into()),
+                                });
+                            }
+                            if ai_ide_artifacts_selected
+                                && std::mem::take(&mut self.analysis_ai_ide_capture_secret_env)
+                            {
+                                analysis_secrets.push(AnalysisSecretInput {
+                                    technique_id: "org.martyrdom.ai.ide-artifacts".into(),
+                                    slot: "captureSecretEnv".into(),
+                                    kind: AnalysisSecretKind::Text,
+                                    value: EphemeralSecret::new("true".into()),
+                                });
+                            }
                             if onedrive_odl_selected && !self.analysis_onedrive_key_hex.is_empty() {
                                 analysis_secrets.push(AnalysisSecretInput {
                                     technique_id: "org.martyrdom.cloud.onedrive-odl-recovery".into(),
@@ -14073,6 +14859,323 @@ impl Desktop {
                                         )),
                                     });
                                 }
+                            }
+                            if pdf_password_selected && !self.analysis_pdf_password.is_empty() {
+                                analysis_secrets.push(AnalysisSecretInput {
+                                    technique_id: "org.martyrdom.document.pdf-password-recovery"
+                                        .into(),
+                                    slot: "password".into(),
+                                    kind: AnalysisSecretKind::Password,
+                                    value: EphemeralSecret::new(std::mem::take(
+                                        &mut self.analysis_pdf_password,
+                                    )),
+                                });
+                            }
+                            if sevenzip_password_selected
+                                && !self.analysis_sevenzip_password.is_empty()
+                            {
+                                analysis_secrets.push(AnalysisSecretInput {
+                                    technique_id: "org.martyrdom.archive.sevenzip-recovery".into(),
+                                    slot: "password".into(),
+                                    kind: AnalysisSecretKind::Password,
+                                    value: EphemeralSecret::new(std::mem::take(
+                                        &mut self.analysis_sevenzip_password,
+                                    )),
+                                });
+                            }
+                            if db_client_credentials_selected
+                                && !self.analysis_pgadmin_master_password.is_empty()
+                            {
+                                analysis_secrets.push(AnalysisSecretInput {
+                                    technique_id: "org.martyrdom.db.client-credentials".into(),
+                                    slot: "pgadminMasterPassword".into(),
+                                    kind: AnalysisSecretKind::Password,
+                                    value: EphemeralSecret::new(std::mem::take(
+                                        &mut self.analysis_pgadmin_master_password,
+                                    )),
+                                });
+                            }
+                            if ssh_pgp_keys_selected
+                                && !self.analysis_ssh_pgp_passphrase.is_empty()
+                            {
+                                analysis_secrets.push(AnalysisSecretInput {
+                                    technique_id: "org.martyrdom.crypto.ssh-pgp-keys".into(),
+                                    slot: "keyPassphrase".into(),
+                                    kind: AnalysisSecretKind::Password,
+                                    value: EphemeralSecret::new(std::mem::take(
+                                        &mut self.analysis_ssh_pgp_passphrase,
+                                    )),
+                                });
+                            }
+                            if volume_headers_selected {
+                                if !self.analysis_volume_passphrase.is_empty() {
+                                    analysis_secrets.push(AnalysisSecretInput {
+                                        technique_id: "org.martyrdom.crypto.volume-headers".into(),
+                                        slot: "volumePassphrase".into(),
+                                        kind: AnalysisSecretKind::Password,
+                                        value: EphemeralSecret::new(std::mem::take(
+                                            &mut self.analysis_volume_passphrase,
+                                        )),
+                                    });
+                                }
+                                let fmt = std::mem::replace(
+                                    &mut self.analysis_volume_format,
+                                    "auto".into(),
+                                );
+                                if fmt != "auto" {
+                                    analysis_secrets.push(AnalysisSecretInput {
+                                        technique_id: "org.martyrdom.crypto.volume-headers".into(),
+                                        slot: "volumeFormat".into(),
+                                        kind: AnalysisSecretKind::Text,
+                                        value: EphemeralSecret::new(fmt),
+                                    });
+                                }
+                                if !self.analysis_volume_veracrypt_pim.is_empty() {
+                                    let mut raw_pim =
+                                        std::mem::take(&mut self.analysis_volume_veracrypt_pim);
+                                    let trimmed = raw_pim.trim().to_owned();
+                                    raw_pim.zeroize();
+                                    if !trimmed.is_empty() {
+                                        analysis_secrets.push(AnalysisSecretInput {
+                                            technique_id: "org.martyrdom.crypto.volume-headers"
+                                                .into(),
+                                            slot: "veracryptPim".into(),
+                                            kind: AnalysisSecretKind::Text,
+                                            value: EphemeralSecret::new(trimmed),
+                                        });
+                                    }
+                                }
+                            }
+                            if apple_notes_selected
+                                && !self.analysis_apple_notes_password.is_empty()
+                            {
+                                analysis_secrets.push(AnalysisSecretInput {
+                                    technique_id: "org.martyrdom.apple.notes-recovery".into(),
+                                    slot: "appleNotesPassword".into(),
+                                    kind: AnalysisSecretKind::Password,
+                                    value: EphemeralSecret::new(std::mem::take(
+                                        &mut self.analysis_apple_notes_password,
+                                    )),
+                                });
+                            }
+                            if authenticator_backup_selected
+                                && !self.analysis_authenticator_password.is_empty()
+                            {
+                                analysis_secrets.push(AnalysisSecretInput {
+                                    technique_id: "org.martyrdom.auth.backup-recovery".into(),
+                                    slot: "authenticatorPassword".into(),
+                                    kind: AnalysisSecretKind::Password,
+                                    value: EphemeralSecret::new(std::mem::take(
+                                        &mut self.analysis_authenticator_password,
+                                    )),
+                                });
+                            }
+                            if password_managers_tier2_selected {
+                                if !self.analysis_tier2_vault_password.is_empty() {
+                                    analysis_secrets.push(AnalysisSecretInput {
+                                        technique_id:
+                                            "org.martyrdom.password.managers-tier2-recovery".into(),
+                                        slot: "vaultPassword".into(),
+                                        kind: AnalysisSecretKind::Password,
+                                        value: EphemeralSecret::new(std::mem::take(
+                                            &mut self.analysis_tier2_vault_password,
+                                        )),
+                                    });
+                                }
+                                if !self.analysis_tier2_vault_email.is_empty() {
+                                    let mut raw_email =
+                                        std::mem::take(&mut self.analysis_tier2_vault_email);
+                                    let trimmed = raw_email.trim().to_owned();
+                                    raw_email.zeroize();
+                                    if !trimmed.is_empty() {
+                                        analysis_secrets.push(AnalysisSecretInput {
+                                            technique_id:
+                                                "org.martyrdom.password.managers-tier2-recovery"
+                                                    .into(),
+                                            slot: "vaultEmail".into(),
+                                            kind: AnalysisSecretKind::Text,
+                                            value: EphemeralSecret::new(trimmed),
+                                        });
+                                    }
+                                }
+                                if !self.analysis_tier2_lastpass_iterations.is_empty() {
+                                    let mut raw_iters = std::mem::take(
+                                        &mut self.analysis_tier2_lastpass_iterations,
+                                    );
+                                    let trimmed = raw_iters.trim().to_owned();
+                                    raw_iters.zeroize();
+                                    if !trimmed.is_empty() {
+                                        analysis_secrets.push(AnalysisSecretInput {
+                                            technique_id:
+                                                "org.martyrdom.password.managers-tier2-recovery"
+                                                    .into(),
+                                            slot: "lastpassIterations".into(),
+                                            kind: AnalysisSecretKind::Text,
+                                            value: EphemeralSecret::new(trimmed),
+                                        });
+                                    }
+                                }
+                                if !self.analysis_tier2_keyfile_hex.is_empty() {
+                                    let mut raw_kf =
+                                        std::mem::take(&mut self.analysis_tier2_keyfile_hex);
+                                    let trimmed = raw_kf.trim().to_owned();
+                                    raw_kf.zeroize();
+                                    if !trimmed.is_empty() {
+                                        analysis_secrets.push(AnalysisSecretInput {
+                                            technique_id:
+                                                "org.martyrdom.password.managers-tier2-recovery"
+                                                    .into(),
+                                            slot: "keyfileHex".into(),
+                                            kind: AnalysisSecretKind::Password,
+                                            value: EphemeralSecret::new(trimmed),
+                                        });
+                                    }
+                                }
+                            }
+                            if desktop_crypto_wallets_selected
+                                && !self.analysis_desktop_wallet_password.is_empty()
+                            {
+                                analysis_secrets.push(AnalysisSecretInput {
+                                    technique_id: "org.martyrdom.crypto.desktop-wallets".into(),
+                                    slot: "walletPassword".into(),
+                                    kind: AnalysisSecretKind::Password,
+                                    value: EphemeralSecret::new(std::mem::take(
+                                        &mut self.analysis_desktop_wallet_password,
+                                    )),
+                                });
+                            }
+                            if cloud_vault_selected
+                                && !self.analysis_cloud_vault_password.is_empty()
+                            {
+                                analysis_secrets.push(AnalysisSecretInput {
+                                    technique_id: "org.martyrdom.cloud.vault-recovery".into(),
+                                    slot: "vaultPassword".into(),
+                                    kind: AnalysisSecretKind::Password,
+                                    value: EphemeralSecret::new(std::mem::take(
+                                        &mut self.analysis_cloud_vault_password,
+                                    )),
+                                });
+                            }
+                            if backup_container_selected
+                                && !self.analysis_backup_container_password.is_empty()
+                            {
+                                analysis_secrets.push(AnalysisSecretInput {
+                                    technique_id:
+                                        "org.martyrdom.archive.backup-container-recovery".into(),
+                                    slot: "backupPassword".into(),
+                                    kind: AnalysisSecretKind::Password,
+                                    value: EphemeralSecret::new(std::mem::take(
+                                        &mut self.analysis_backup_container_password,
+                                    )),
+                                });
+                            }
+                            if apple_dmg_selected {
+                                if !self.analysis_apple_dmg_passphrase.is_empty() {
+                                    analysis_secrets.push(AnalysisSecretInput {
+                                        technique_id: "org.martyrdom.apple.dmg-recovery".into(),
+                                        slot: "dmgPassphrase".into(),
+                                        kind: AnalysisSecretKind::Password,
+                                        value: EphemeralSecret::new(std::mem::take(
+                                            &mut self.analysis_apple_dmg_passphrase,
+                                        )),
+                                    });
+                                }
+                                if std::mem::take(&mut self.analysis_apple_dmg_extract_decrypted) {
+                                    analysis_secrets.push(AnalysisSecretInput {
+                                        technique_id: "org.martyrdom.apple.dmg-recovery".into(),
+                                        slot: "extractDecryptedDmg".into(),
+                                        kind: AnalysisSecretKind::Text,
+                                        value: EphemeralSecret::new("true".into()),
+                                    });
+                                }
+                            }
+                            if mail_credentials_selected
+                                && !self.analysis_mail_primary_password.is_empty()
+                            {
+                                analysis_secrets.push(AnalysisSecretInput {
+                                    technique_id: "org.martyrdom.mail.credentials-recovery".into(),
+                                    slot: "primaryPassword".into(),
+                                    kind: AnalysisSecretKind::Password,
+                                    value: EphemeralSecret::new(std::mem::take(
+                                        &mut self.analysis_mail_primary_password,
+                                    )),
+                                });
+                            }
+                            if encrypted_notes_selected {
+                                if !self.analysis_notes_password.is_empty() {
+                                    analysis_secrets.push(AnalysisSecretInput {
+                                        technique_id: "org.martyrdom.notes.encrypted-recovery".into(),
+                                        slot: "notesPassword".into(),
+                                        kind: AnalysisSecretKind::Password,
+                                        value: EphemeralSecret::new(std::mem::take(
+                                            &mut self.analysis_notes_password,
+                                        )),
+                                    });
+                                }
+                                if !self.analysis_session_db_key_hex.is_empty() {
+                                    analysis_secrets.push(AnalysisSecretInput {
+                                        technique_id: "org.martyrdom.notes.encrypted-recovery".into(),
+                                        slot: "sessionDbKeyHex".into(),
+                                        kind: AnalysisSecretKind::Password,
+                                        value: EphemeralSecret::new(std::mem::take(
+                                            &mut self.analysis_session_db_key_hex,
+                                        )),
+                                    });
+                                }
+                            }
+                            if terminal_sftp_selected {
+                                if !self.analysis_securecrt_passphrase.is_empty() {
+                                    analysis_secrets.push(AnalysisSecretInput {
+                                        technique_id: "org.martyrdom.remote.terminal-sftp-recovery".into(),
+                                        slot: "securecrtPassphrase".into(),
+                                        kind: AnalysisSecretKind::Password,
+                                        value: EphemeralSecret::new(std::mem::take(
+                                            &mut self.analysis_securecrt_passphrase,
+                                        )),
+                                    });
+                                }
+                                if !self.analysis_terminal_windows_username.is_empty() {
+                                    analysis_secrets.push(AnalysisSecretInput {
+                                        technique_id: "org.martyrdom.remote.terminal-sftp-recovery".into(),
+                                        slot: "windowsUsername".into(),
+                                        kind: AnalysisSecretKind::Text,
+                                        value: EphemeralSecret::new(std::mem::take(
+                                            &mut self.analysis_terminal_windows_username,
+                                        )),
+                                    });
+                                }
+                                if !self.analysis_terminal_windows_user_sid.is_empty() {
+                                    analysis_secrets.push(AnalysisSecretInput {
+                                        technique_id: "org.martyrdom.remote.terminal-sftp-recovery".into(),
+                                        slot: "windowsUserSid".into(),
+                                        kind: AnalysisSecretKind::Text,
+                                        value: EphemeralSecret::new(std::mem::take(
+                                            &mut self.analysis_terminal_windows_user_sid,
+                                        )),
+                                    });
+                                }
+                                if !self.analysis_royalts_password.is_empty() {
+                                    analysis_secrets.push(AnalysisSecretInput {
+                                        technique_id: "org.martyrdom.remote.terminal-sftp-recovery".into(),
+                                        slot: "royaltsPassword".into(),
+                                        kind: AnalysisSecretKind::Password,
+                                        value: EphemeralSecret::new(std::mem::take(
+                                            &mut self.analysis_royalts_password,
+                                        )),
+                                    });
+                                }
+                            }
+                            if devops_secrets_selected
+                                && !self.analysis_ansible_vault_password.is_empty()
+                            {
+                                analysis_secrets.push(AnalysisSecretInput {
+                                    technique_id: "org.martyrdom.dev.devops-secrets-recovery".into(),
+                                    slot: "ansibleVaultPassword".into(),
+                                    kind: AnalysisSecretKind::Password,
+                                    value: EphemeralSecret::new(std::mem::take(
+                                        &mut self.analysis_ansible_vault_password,
+                                    )),
+                                });
                             }
                             let chromium_use_recovered_keychain_secret = chromium_selected
                                 && keychain_selected
@@ -15202,7 +16305,7 @@ impl eframe::App for Desktop {
         self.extract_dialog(&ctx);
         self.source_dialog(&ctx);
         self.analysis_dialog(&ctx);
-        self.mcp_ui(&ctx);
+        self.abi_session_ui(&ctx);
         if self.sources_verified
             && let Some(case) = self.active_case.as_deref()
             && let Some(request) = self.memory_explorer.show(
@@ -17575,14 +18678,12 @@ pub fn start_desktop(build_version: &'static str) -> eframe::Result {
         .as_deref()
         .and_then(|s| s.to_str())
     {
-        Some("--mcp") => {
-            if mcp::stdio(build_version).is_err() {
-                std::process::exit(1);
-            }
+        Some("--version") => {
+            println!("martyrdom {build_version}");
             return Ok(());
         }
-        Some("--mcp-skill") => {
-            print!("{}", mcp_view::SKILL);
+        Some("--abi-skill") => {
+            print!("{}", abi_session_view::SKILL);
             return Ok(());
         }
         _ => {}

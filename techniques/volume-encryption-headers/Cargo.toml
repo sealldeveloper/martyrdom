@@ -1,0 +1,38 @@
+[package]
+name = "martyrdom-volume-encryption-headers"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Opt-in bounded offline LUKS1, LUKS2, VeraCrypt, and TrueCrypt volume encryption header analyzer and passphrase verifier for Martyrdom"
+publish = false
+
+[lib]
+name = "martyrdom_volume_encryption_headers"
+path = "src/lib.rs"
+
+[[bin]]
+name = "martyrdom-volume-encryption-headers"
+path = "src/main.rs"
+
+[dependencies]
+aes = "0.8"
+base64 = "0.22"
+cbc = { version = "0.1", features = ["alloc"] }
+crc32fast = "1.5"
+hex = "0.4"
+hmac = "0.12"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+rust-argon2 = { version = "3.0.0", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+sha2 = "0.10"
+subtle = "2"
+thiserror = "2"
+zeroize = "1"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"

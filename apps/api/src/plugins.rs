@@ -1415,11 +1415,23 @@ fn trusted_catalog_policy(
             "archive-password-recovery",
             "martyrdom-archive-password-recovery",
         ),
+        "org.martyrdom.archive.sevenzip-recovery" => (
+            "Authenticates and recovers 7zAES encrypted 7-Zip (.7z) archive members using an optional ephemeral examiner-supplied password, publishing CRC32-verified plaintext as restricted derived content.",
+            false,
+            "sevenzip-password-recovery",
+            "martyrdom-sevenzip-password-recovery",
+        ),
         "org.martyrdom.document.password-recovery" => (
             "Authenticates and recovers ECMA-376 Agile encrypted OOXML documents using an ephemeral examiner-supplied password, publishing verified plaintext as restricted derived content.",
             false,
             "document-password-recovery",
             "martyrdom-document-password-recovery",
+        ),
+        "org.martyrdom.document.pdf-password-recovery" => (
+            "Authenticates and recovers Standard Security Handler (R2-R6) encrypted PDF documents using an optional ephemeral password or empty user password, publishing verified plaintext as restricted derived content.",
+            false,
+            "pdf-password-recovery",
+            "martyrdom-pdf-password-recovery",
         ),
         "org.martyrdom.crypto.aes-recovery" => (
             "Recovers an AES-CBC encrypted file with examiner-supplied per-run key and IV material, publishing verified plaintext as restricted derived content.",
@@ -1715,6 +1727,210 @@ fn trusted_catalog_policy(
             "onenote-artifacts",
             "martyrdom-onenote-artifacts",
         ),
+        "org.martyrdom.windows.defender-quarantine" => (
+            "Decrypts Windows Defender quarantine Entries and ResourceData files for metadata and hashes, with opt-in restricted sample extraction.",
+            false,
+            "windows-defender-quarantine",
+            "martyrdom-windows-defender-quarantine",
+        ),
+        "org.martyrdom.windows.pca-wer" => (
+            "Parses Windows 11 Program Compatibility Assistant execution logs and Windows Error Reporting crash reports.",
+            false,
+            "windows-pca-wer",
+            "martyrdom-windows-pca-wer",
+        ),
+        "org.martyrdom.windows.cryptnet-cache" => (
+            "Parses Windows CryptnetUrlCache metadata records and correlates optional cached payload companions.",
+            false,
+            "windows-cryptnet-cache",
+            "martyrdom-windows-cryptnet-cache",
+        ),
+        "org.martyrdom.mail.outlook-autocomplete" => (
+            "Parses Microsoft Outlook autocomplete caches (Stream_Autocomplete and NK2) for recipient history and weights.",
+            false,
+            "outlook-autocomplete",
+            "martyrdom-outlook-autocomplete",
+        ),
+        "org.martyrdom.remote.rmm-vnc" => (
+            "Recovers ScreenConnect, Splashtop, and MeshAgent session and log evidence and RealVNC, TightVNC, and UltraVNC configurations and credentials.",
+            false,
+            "rmm-vnc-artifacts",
+            "martyrdom-rmm-vnc-artifacts",
+        ),
+        "org.martyrdom.db.client-credentials" => (
+            "Recovers saved database connections and credentials from DBeaver, Navicat, HeidiSQL, and pgAdmin 4 stores using an optional ephemeral pgAdmin master password.",
+            false,
+            "db-client-credentials",
+            "martyrdom-db-client-credentials",
+        ),
+        "org.martyrdom.crypto.ssh-pgp-keys" => (
+            "Inventories OpenSSH, PuTTY PPK, and PEM private keys and OpenPGP secret keyrings with optional ephemeral passphrase verification without emitting raw private key material.",
+            false,
+            "ssh-pgp-key-audit",
+            "martyrdom-ssh-pgp-key-audit",
+        ),
+        "org.martyrdom.crypto.volume-headers" => (
+            "Inspects LUKS1, LUKS2, VeraCrypt, and TrueCrypt volume encryption headers via bounded prefix reads with optional ephemeral passphrase verification without mounting or persisting key material.",
+            false,
+            "volume-encryption-headers",
+            "martyrdom-volume-encryption-headers",
+        ),
+        "org.martyrdom.apple.notes-recovery" => (
+            "Parses Apple Notes NoteStore.sqlite databases and authenticates locked-note decryption using an optional ephemeral password.",
+            false,
+            "apple-notes-recovery",
+            "martyrdom-apple-notes-recovery",
+        ),
+        "org.martyrdom.ai.ide-artifacts" => (
+            "Parses Cursor and Windsurf state.vscdb AI chat history, Claude Desktop and IDE MCP server configs, and Claude MCP logs with opt-in secret environment value capture.",
+            false,
+            "ai-ide-artifacts",
+            "martyrdom-ai-ide-artifacts",
+        ),
+        "org.martyrdom.dev.jetbrains" => (
+            "Parses JetBrains IDE recentProjects.xml and recentSolutions.xml histories, dataSources.xml database connections, and LocalHistory change sets.",
+            false,
+            "jetbrains-artifacts",
+            "martyrdom-jetbrains-artifacts",
+        ),
+        "org.martyrdom.dev.api-clients" => (
+            "Extracts saved API requests, environments, and classified credentials from Postman backups and IndexedDB caches, Insomnia NeDB stores, and Bruno collections.",
+            false,
+            "api-client-artifacts",
+            "martyrdom-api-client-artifacts",
+        ),
+        "org.martyrdom.office.notes-apps" => (
+            "Parses Notion Desktop, Obsidian vault configs, Joplin SQLite databases, and Evernote Legacy EXB databases into note entries and workspace configurations.",
+            false,
+            "notes-apps-artifacts",
+            "martyrdom-notes-apps-artifacts",
+        ),
+        "org.martyrdom.network.vpn-clients" => (
+            "Parses Tailscale, OpenVPN, Mullvad VPN, and ProtonVPN configurations, state files, and connection logs without emitting raw private keys or auth tokens.",
+            false,
+            "vpn-client-artifacts",
+            "martyrdom-vpn-client-artifacts",
+        ),
+        "org.martyrdom.macos.unified-logs" => (
+            "Parses macOS Unified Log (.tracev3) binary archives with optional timesync and uuidtext companions into structured log events.",
+            false,
+            "macos-unified-logs",
+            "martyrdom-macos-unified-logs",
+        ),
+        "org.martyrdom.macos.spotlight" => (
+            "Parses macOS Spotlight store.db index databases to reconstruct file paths, timestamps, quarantine WhereFroms, and orphaned or deleted entries.",
+            false,
+            "macos-spotlight",
+            "martyrdom-macos-spotlight",
+        ),
+        "org.martyrdom.linux.auditd" => (
+            "Parses and correlates multi-line Linux auditd logs including EXECVE command lines, decoded sockaddr endpoints, and SELinux AVC denials.",
+            false,
+            "linux-auditd",
+            "martyrdom-linux-auditd",
+        ),
+        "org.martyrdom.linux.shell-history" => (
+            "Parses Bash, Zsh, Fish, Python, SQL, less, and Vim histories alongside SSH known_hosts, authorized_keys, and client config files.",
+            false,
+            "linux-shell-ssh-history",
+            "martyrdom-linux-shell-ssh-history",
+        ),
+        "org.martyrdom.server.web-container-logs" => (
+            "Parses Apache, Nginx, Caddy, HAProxy, and Squid access logs alongside Docker configs, containerd meta.db, and Docker or Kubernetes container logs.",
+            false,
+            "web-server-container-logs",
+            "martyrdom-web-server-container-logs",
+        ),
+        "org.martyrdom.chat.live-caches" => (
+            "Parses Slack, Discord, and Element desktop LevelDB caches, state configs, and Discord Chromium HTTP caches into chat messages, accounts, and channels without emitting raw auth tokens.",
+            false,
+            "live-chat-caches",
+            "martyrdom-live-chat-caches",
+        ),
+        "org.martyrdom.network.captures" => (
+            "Parses PCAP, PCAPNG, HAR, and Fiddler SAZ network captures into DNS queries, TLS handshakes with JA3 fingerprints, HTTP sessions, and SMB2 or Kerberos protocol events without emitting raw auth headers.",
+            false,
+            "network-capture-artifacts",
+            "martyrdom-network-capture-artifacts",
+        ),
+        "org.martyrdom.geolocation.history" => (
+            "Parses Google Location History, Garmin FIT, TCX, GPX tracks, and Apple Health exports into normalized geolocation points and fitness activity records.",
+            false,
+            "location-fitness-artifacts",
+            "martyrdom-location-fitness-artifacts",
+        ),
+        "org.martyrdom.app.gaming" => (
+            "Parses Steam VDF configs and logs, Epic Games Launcher manifests and logs, Minecraft launcher profiles and logs, and Roblox storage and logs into gaming accounts and activity events.",
+            false,
+            "gaming-artifacts",
+            "martyrdom-gaming-artifacts",
+        ),
+        "org.martyrdom.auth.backup-recovery" => (
+            "Recovers TOTP and HOTP authenticator entries from Aegis, 2FAS, andOTP, Ente Auth, and Google Authenticator backups using an optional ephemeral backup password.",
+            false,
+            "authenticator-backup-recovery",
+            "martyrdom-authenticator-backup-recovery",
+        ),
+        "org.martyrdom.password.managers-tier2-recovery" => (
+            "Recovers vault entries and metadata from KeePass 1.x (.kdb), LastPass local vaults, Dashlane containers, and Enpass vaults using optional ephemeral credentials.",
+            false,
+            "password-managers-tier2-recovery",
+            "martyrdom-password-managers-tier2-recovery",
+        ),
+        "org.martyrdom.crypto.desktop-wallets" => (
+            "Inspects and optionally decrypts Ethereum Keystore V3, Electrum, Exodus SECO, and Bitcoin Core desktop wallets using an optional ephemeral wallet password.",
+            false,
+            "desktop-crypto-wallet-recovery",
+            "martyrdom-desktop-crypto-wallet-recovery",
+        ),
+        "org.martyrdom.cloud.vault-recovery" => (
+            "Inspects and optionally decrypts Cryptomator Format 6/7/8 and EncFS v6 encrypted cloud vaults offline, emitting decrypted files for downstream analysis.",
+            false,
+            "cloud-vault-recovery",
+            "martyrdom-cloud-vault-recovery",
+        ),
+        "org.martyrdom.archive.backup-container-recovery" => (
+            "Inspects and optionally decrypts RAR5, Age, AESCrypt v2, Restic, and BorgBackup encrypted backup containers offline, emitting decrypted copies and archive members.",
+            false,
+            "backup-container-recovery",
+            "martyrdom-backup-container-recovery",
+        ),
+        "org.martyrdom.apple.dmg-recovery" => (
+            "Inspects macOS encrypted DMG (encrcdsa v2 and cdsaencr v1) headers offline with optional ephemeral passphrase verification and opt-in decrypted copy export.",
+            false,
+            "apple-dmg-recovery",
+            "martyrdom-apple-dmg-recovery",
+        ),
+        "org.martyrdom.mail.credentials-recovery" => (
+            "Recovers saved credentials and account inventories from Thunderbird/SeaMonkey NSS stores, Outlook NTUSER.DAT hives, and eM Client databases using optional ephemeral primary password or User DPAPI recovery material.",
+            false,
+            "mail-client-credentials-recovery",
+            "martyrdom-mail-client-credentials-recovery",
+        ),
+        "org.martyrdom.notes.encrypted-recovery" => (
+            "Decrypts Standard Notes 003/004 backups and Joplin E2EE databases, verifies Session Desktop SQLCipher keys, and parses Outlook PST/OST mail stores offline.",
+            false,
+            "encrypted-notes-chat-recovery",
+            "martyrdom-encrypted-notes-chat-recovery",
+        ),
+        "org.martyrdom.remote.terminal-sftp-recovery" => (
+            "Recovers saved credentials from SecureCRT, Xshell, Xftp, Royal TS, CoreFTP, FlashFXP, SmartFTP, and Subversion configs offline using optional ephemeral passphrases, user context, or User DPAPI material.",
+            false,
+            "terminal-sftp-credentials-recovery",
+            "martyrdom-terminal-sftp-credentials-recovery",
+        ),
+        "org.martyrdom.remote.enterprise-vpn-rmm" => (
+            "Recovers TeamViewer and FortiClient credentials, AnyDesk and Cisco AnyConnect configs, GlobalProtect logs, and Cyberduck bookmarks offline.",
+            false,
+            "enterprise-vpn-rmm-recovery",
+            "martyrdom-enterprise-vpn-rmm-recovery",
+        ),
+        "org.martyrdom.dev.devops-secrets-recovery" => (
+            "Recovers Jenkins credentials.xml secrets, Ansible Vault encrypted files, SSMS SqlStudio.bin connections, and Terraform state secrets offline using optional ephemeral Ansible Vault or User DPAPI material.",
+            false,
+            "devops-secrets-recovery",
+            "martyrdom-devops-secrets-recovery",
+        ),
         _ => ("", false, "", ""),
     };
     let trusted_identity = package_name == expected_package && program == expected_program;
@@ -1736,19 +1952,29 @@ fn catalog_category(id: &str) -> &'static str {
         "org.martyrdom.cloud.sync" => "Cloud Sync",
         id if id.starts_with("org.martyrdom.windows.") => "Windows",
         id if id.starts_with("org.martyrdom.linux.") => "Linux",
-        id if id.starts_with("org.martyrdom.macos.") => "macOS",
+        id if id.starts_with("org.martyrdom.macos.")
+            || id == "org.martyrdom.apple.dmg-recovery" =>
+        {
+            "macOS"
+        }
         "org.martyrdom.remote.activity"
         | "org.martyrdom.remote.winscp-recovery"
         | "org.martyrdom.remote.mremoteng-recovery"
         | "org.martyrdom.remote.rdcman-recovery"
         | "org.martyrdom.remote.filezilla-recovery"
+        | "org.martyrdom.remote.rmm-vnc"
         | "org.martyrdom.cloud.google-drive"
         | "org.martyrdom.cloud.onedrive"
         | "org.martyrdom.cloud.onedrive-odl-recovery"
-        | "org.martyrdom.ai.history" => "Recent Activity",
+        | "org.martyrdom.ai.history"
+        | "org.martyrdom.ai.ide-artifacts"
+        | "org.martyrdom.dev.jetbrains"
+        | "org.martyrdom.app.gaming" => "Recent Activity",
         "org.martyrdom.image.perceptual" | "org.martyrdom.audio.transcription" => "Media",
         "org.martyrdom.office.autorecovery"
         | "org.martyrdom.office.onenote"
+        | "org.martyrdom.office.notes-apps"
+        | "org.martyrdom.notes.encrypted-recovery"
         | "org.martyrdom.pdf.revisions" => "File Analysis",
         "org.martyrdom.docker.artifacts" | "org.martyrdom.bluetooth.history"
         | "org.martyrdom.git.history" | "org.martyrdom.cloud.dropbox"
@@ -1775,7 +2001,9 @@ fn catalog_category(id: &str) -> &'static str {
         | "org.martyrdom.app.zoom-qos"
         | "org.martyrdom.chat.opencode-log"
         | "org.martyrdom.chat.zoom-native-db"
-        | "org.martyrdom.chat.zoom-decrypted" => "Communications",
+        | "org.martyrdom.chat.zoom-decrypted"
+        | "org.martyrdom.chat.live-caches"
+        | "org.martyrdom.mail.outlook-autocomplete" => "Communications",
         "org.martyrdom.transfer.filezilla-client" => "File Transfer",
         "org.martyrdom.cloud.google-drive-sync-log"
         | "org.martyrdom.cloud.megasync-logs"
@@ -1790,12 +2018,31 @@ fn catalog_category(id: &str) -> &'static str {
         | "org.martyrdom.password.pwsafe-recovery"
         | "org.martyrdom.password.bitwarden-recovery"
         | "org.martyrdom.password.onepassword-recovery"
+        | "org.martyrdom.password.managers-tier2-recovery"
+        | "org.martyrdom.auth.backup-recovery"
         | "org.martyrdom.crypto.wallet-vault-recovery"
+        | "org.martyrdom.crypto.desktop-wallets"
+        | "org.martyrdom.cloud.vault-recovery"
         | "org.martyrdom.cloud.cli-credentials"
+        | "org.martyrdom.db.client-credentials"
+        | "org.martyrdom.dev.api-clients"
+        | "org.martyrdom.dev.devops-secrets-recovery"
+        | "org.martyrdom.mail.credentials-recovery"
+        | "org.martyrdom.remote.terminal-sftp-recovery"
+        | "org.martyrdom.crypto.ssh-pgp-keys"
+        | "org.martyrdom.crypto.volume-headers"
         | "org.martyrdom.crypto.aes-recovery" => "Security",
+        "org.martyrdom.network.vpn-clients"
+        | "org.martyrdom.remote.enterprise-vpn-rmm"
+        | "org.martyrdom.network.captures"
+        | "org.martyrdom.server.web-container-logs" => "Network",
         id if id.starts_with("org.martyrdom.android.") => "Mobile",
-        "org.martyrdom.ios.ileapp" | "org.martyrdom.ios.backup-recovery" => "Mobile",
-        "org.martyrdom.dji.drone" | "org.martyrdom.gpx.analyzer" => "Geolocation",
+        "org.martyrdom.ios.ileapp"
+        | "org.martyrdom.ios.backup-recovery"
+        | "org.martyrdom.apple.notes-recovery" => "Mobile",
+        "org.martyrdom.dji.drone"
+        | "org.martyrdom.gpx.analyzer"
+        | "org.martyrdom.geolocation.history" => "Geolocation",
         "org.martyrdom.file.type"
         | "org.martyrdom.extension.mismatch"
         | "org.martyrdom.encryption.detection"
@@ -1820,7 +2067,10 @@ fn catalog_category(id: &str) -> &'static str {
         "org.martyrdom.data-source.integrity" => "Data Integrity",
         "org.martyrdom.archive.protection"
         | "org.martyrdom.archive.password-recovery"
+        | "org.martyrdom.archive.sevenzip-recovery"
+        | "org.martyrdom.archive.backup-container-recovery"
         | "org.martyrdom.document.password-recovery"
+        | "org.martyrdom.document.pdf-password-recovery"
         | "org.martyrdom.steganography" => "File Analysis",
         _ => "Other",
     }
@@ -1847,9 +2097,19 @@ fn technique_platform(id: &str) -> &'static str {
         | "org.martyrdom.chat.teams-v2"
         | "org.martyrdom.remote.winscp-recovery"
         | "org.martyrdom.remote.mremoteng-recovery"
-        | "org.martyrdom.remote.rdcman-recovery" => "windows",
-        id if id.starts_with("org.martyrdom.linux.") => "linux",
-        id if id.starts_with("org.martyrdom.macos.") => "macos",
+        | "org.martyrdom.remote.rdcman-recovery"
+        | "org.martyrdom.remote.rmm-vnc"
+        | "org.martyrdom.mail.outlook-autocomplete" => "windows",
+        id if id.starts_with("org.martyrdom.linux.")
+            && id != "org.martyrdom.linux.shell-history" =>
+        {
+            "linux"
+        }
+        id if id.starts_with("org.martyrdom.macos.")
+            || id == "org.martyrdom.apple.dmg-recovery" =>
+        {
+            "macos"
+        }
         id if id.starts_with("org.martyrdom.android.") => "android",
         "org.martyrdom.ios.ileapp" | "org.martyrdom.ios.backup-recovery" => "ios",
         "org.martyrdom.recent-activity"
@@ -1890,10 +2150,37 @@ fn technique_platform(id: &str) -> &'static str {
         | "org.martyrdom.password.pwsafe-recovery"
         | "org.martyrdom.password.bitwarden-recovery"
         | "org.martyrdom.password.onepassword-recovery"
+        | "org.martyrdom.password.managers-tier2-recovery"
+        | "org.martyrdom.auth.backup-recovery"
         | "org.martyrdom.crypto.wallet-vault-recovery"
+        | "org.martyrdom.crypto.desktop-wallets"
+        | "org.martyrdom.cloud.vault-recovery"
         | "org.martyrdom.cloud.cli-credentials"
         | "org.martyrdom.archive.password-recovery"
+        | "org.martyrdom.archive.sevenzip-recovery"
         | "org.martyrdom.document.password-recovery"
+        | "org.martyrdom.document.pdf-password-recovery"
+        | "org.martyrdom.db.client-credentials"
+        | "org.martyrdom.crypto.ssh-pgp-keys"
+        | "org.martyrdom.crypto.volume-headers"
+        | "org.martyrdom.apple.notes-recovery"
+        | "org.martyrdom.ai.ide-artifacts"
+        | "org.martyrdom.dev.jetbrains"
+        | "org.martyrdom.dev.api-clients"
+        | "org.martyrdom.office.notes-apps"
+        | "org.martyrdom.network.vpn-clients"
+        | "org.martyrdom.linux.shell-history"
+        | "org.martyrdom.server.web-container-logs"
+        | "org.martyrdom.chat.live-caches"
+        | "org.martyrdom.network.captures"
+        | "org.martyrdom.geolocation.history"
+        | "org.martyrdom.app.gaming"
+        | "org.martyrdom.archive.backup-container-recovery"
+        | "org.martyrdom.mail.credentials-recovery"
+        | "org.martyrdom.notes.encrypted-recovery"
+        | "org.martyrdom.remote.terminal-sftp-recovery"
+        | "org.martyrdom.remote.enterprise-vpn-rmm"
+        | "org.martyrdom.dev.devops-secrets-recovery"
         | "org.martyrdom.crypto.aes-recovery" => "cross-platform",
         id if id.starts_with("org.martyrdom.browser.")
             || id == "org.martyrdom.cloud.sync"
@@ -1914,7 +2201,12 @@ fn execution_priority(id: &str) -> u8 {
         | "org.martyrdom.chat.whatsapp-crypt-recovery"
         | "org.martyrdom.chat.zoom-native-db"
         | "org.martyrdom.archive.password-recovery"
+        | "org.martyrdom.archive.sevenzip-recovery"
+        | "org.martyrdom.archive.backup-container-recovery"
+        | "org.martyrdom.cloud.vault-recovery"
+        | "org.martyrdom.apple.dmg-recovery"
         | "org.martyrdom.document.password-recovery"
+        | "org.martyrdom.document.pdf-password-recovery"
         | "org.martyrdom.android.adb-backup-recovery"
         | "org.martyrdom.ios.backup-recovery"
         | "org.martyrdom.windows.efs-recovery" => 5,
@@ -1922,7 +2214,8 @@ fn execution_priority(id: &str) -> u8 {
         | "org.martyrdom.photorec.carver"
         | "org.martyrdom.filesystem.deleted-recovery"
         | "org.martyrdom.ntfs.resident-recovery"
-        | "org.martyrdom.windows.rdp-bitmap-cache" => 10,
+        | "org.martyrdom.windows.rdp-bitmap-cache"
+        | "org.martyrdom.windows.defender-quarantine" => 10,
         "org.martyrdom.hash.lookup" => 20,
         "org.martyrdom.extension.mismatch" => 80,
         "org.martyrdom.interesting.files" => 90,
@@ -3890,6 +4183,105 @@ mod tests {
     }
 
     #[test]
+    fn batch8_recovery_modules_are_default_off_registered_and_prioritized() {
+        let catalog = TechniqueCatalog::bundled().unwrap();
+        let defaults = catalog.resolve_selection(None, "directory").unwrap();
+        for (package, id, executable, category, platform) in [
+            (
+                "pdf-password-recovery",
+                "org.martyrdom.document.pdf-password-recovery",
+                "martyrdom-pdf-password-recovery",
+                "File Analysis",
+                "cross-platform",
+            ),
+            (
+                "sevenzip-password-recovery",
+                "org.martyrdom.archive.sevenzip-recovery",
+                "martyrdom-sevenzip-password-recovery",
+                "File Analysis",
+                "cross-platform",
+            ),
+            (
+                "db-client-credentials",
+                "org.martyrdom.db.client-credentials",
+                "martyrdom-db-client-credentials",
+                "Security",
+                "cross-platform",
+            ),
+            (
+                "ssh-pgp-key-audit",
+                "org.martyrdom.crypto.ssh-pgp-keys",
+                "martyrdom-ssh-pgp-key-audit",
+                "Security",
+                "cross-platform",
+            ),
+            (
+                "volume-encryption-headers",
+                "org.martyrdom.crypto.volume-headers",
+                "martyrdom-volume-encryption-headers",
+                "Security",
+                "cross-platform",
+            ),
+            (
+                "apple-notes-recovery",
+                "org.martyrdom.apple.notes-recovery",
+                "martyrdom-apple-notes-recovery",
+                "Mobile",
+                "cross-platform",
+            ),
+        ] {
+            let definition = catalog.definitions.get(id).expect("bundled Batch 8 technique");
+            assert_eq!(definition.package_directory.file_name().unwrap(), package);
+            assert_eq!(definition.manifest.executable[0], executable);
+            assert_eq!(definition.category, category);
+            assert_eq!(technique_platform(id), platform);
+            assert!(!definition.enabled_by_default);
+            assert!(definition.supports_source_kind("directory"));
+            assert!(definition.supports_source_kind("disk-image"));
+            assert!(
+                !definition
+                    .description
+                    .contains("Explicit selection is required")
+            );
+            assert!(!defaults.iter().any(|d| d.manifest.id == id));
+            assert_eq!(
+                catalog
+                    .resolve_selection(Some(&[id.to_owned()]), "disk-image")
+                    .unwrap()
+                    .len(),
+                1
+            );
+        }
+
+        // Batch 8 derived-file decryptors execute at priority 5 ahead of embedded extraction and PDF/document parsers.
+        let ordered = catalog
+            .resolve_selection(
+                Some(&[
+                    "org.martyrdom.document.metadata".into(),
+                    "org.martyrdom.embedded.extraction".into(),
+                    "org.martyrdom.document.pdf-password-recovery".into(),
+                    "org.martyrdom.archive.sevenzip-recovery".into(),
+                    "org.martyrdom.file.type".into(),
+                ]),
+                "directory",
+            )
+            .unwrap();
+        assert_eq!(
+            ordered
+                .iter()
+                .map(|d| d.manifest.id.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "org.martyrdom.file.type",
+                "org.martyrdom.archive.sevenzip-recovery",
+                "org.martyrdom.document.pdf-password-recovery",
+                "org.martyrdom.embedded.extraction",
+                "org.martyrdom.document.metadata",
+            ]
+        );
+    }
+
+    #[test]
     fn chat_and_vault_lookalikes_do_not_inherit_identity_policy() {
         assert_eq!(catalog_category("org.martyrdom.password.keepassxc-state-lookalike"), "Other");
         assert_eq!(catalog_category("org.martyrdom.chat.unreviewed"), "Other");
@@ -5058,5 +5450,497 @@ mod tests {
                 "org.martyrdom.picture.analyzer",
             ]
         );
+    }
+
+    #[test]
+    fn batch7_enterprise_ir_techniques_are_registered_default_off_and_identity_bound() {
+        let catalog = TechniqueCatalog::bundled().unwrap();
+        let summaries = catalog.summaries();
+        let defaults = catalog.resolve_selection(None, "directory").unwrap();
+
+        for (id, package, executable, category, platform, expected_priority) in [
+            (
+                "org.martyrdom.windows.defender-quarantine",
+                "windows-defender-quarantine",
+                "martyrdom-windows-defender-quarantine",
+                "Windows",
+                "windows",
+                10u8,
+            ),
+            (
+                "org.martyrdom.windows.pca-wer",
+                "windows-pca-wer",
+                "martyrdom-windows-pca-wer",
+                "Windows",
+                "windows",
+                50u8,
+            ),
+            (
+                "org.martyrdom.windows.cryptnet-cache",
+                "windows-cryptnet-cache",
+                "martyrdom-windows-cryptnet-cache",
+                "Windows",
+                "windows",
+                50u8,
+            ),
+            (
+                "org.martyrdom.mail.outlook-autocomplete",
+                "outlook-autocomplete",
+                "martyrdom-outlook-autocomplete",
+                "Communications",
+                "windows",
+                50u8,
+            ),
+            (
+                "org.martyrdom.remote.rmm-vnc",
+                "rmm-vnc-artifacts",
+                "martyrdom-rmm-vnc-artifacts",
+                "Recent Activity",
+                "windows",
+                50u8,
+            ),
+        ] {
+            let summary = summaries
+                .iter()
+                .find(|technique| technique.id == id)
+                .unwrap_or_else(|| panic!("missing technique {id}"));
+            assert!(!summary.enabled_by_default, "{id} must be default-off");
+            assert_eq!(summary.category, category);
+            assert_eq!(technique_platform(id), platform);
+            assert_eq!(execution_priority(id), expected_priority);
+            assert!(
+                !defaults.iter().any(|definition| definition.manifest.id == id),
+                "{id} must not be selected by default"
+            );
+            let def = catalog.definitions.get(id).unwrap();
+            assert_eq!(def.package_directory.file_name().unwrap(), package);
+            assert_eq!(def.manifest.executable, vec![executable.to_owned()]);
+            assert!(
+                !def.description.contains("Explicit selection is required"),
+                "{id} failed trusted identity binding"
+            );
+            assert!(
+                catalog
+                    .resolve_selection(Some(&[id.into()]), "directory")
+                    .is_ok()
+            );
+            assert!(
+                catalog
+                    .resolve_selection(Some(&[id.into()]), "disk-image")
+                    .is_ok()
+            );
+        }
+
+        // Defender quarantine (priority 10) runs ahead of hash lookup (20) and YARA (50).
+        let ordered = catalog
+            .resolve_selection(
+                Some(&[
+                    "org.martyrdom.yara.analyzer".into(),
+                    "org.martyrdom.hash.lookup".into(),
+                    "org.martyrdom.windows.defender-quarantine".into(),
+                ]),
+                "directory",
+            )
+            .unwrap();
+        assert_eq!(
+            ordered
+                .iter()
+                .map(|d| d.manifest.id.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "org.martyrdom.windows.defender-quarantine",
+                "org.martyrdom.hash.lookup",
+                "org.martyrdom.yara.analyzer",
+            ]
+        );
+    }
+
+    #[test]
+    fn batch9_techniques_are_registered_default_off_and_identity_bound() {
+        let catalog = TechniqueCatalog::bundled().unwrap();
+        let summaries = catalog.summaries();
+        let defaults = catalog.resolve_selection(None, "directory").unwrap();
+
+        for (id, package, executable, category, platform) in [
+            (
+                "org.martyrdom.ai.ide-artifacts",
+                "ai-ide-artifacts",
+                "martyrdom-ai-ide-artifacts",
+                "Recent Activity",
+                "cross-platform",
+            ),
+            (
+                "org.martyrdom.dev.jetbrains",
+                "jetbrains-artifacts",
+                "martyrdom-jetbrains-artifacts",
+                "Recent Activity",
+                "cross-platform",
+            ),
+            (
+                "org.martyrdom.dev.api-clients",
+                "api-client-artifacts",
+                "martyrdom-api-client-artifacts",
+                "Security",
+                "cross-platform",
+            ),
+            (
+                "org.martyrdom.office.notes-apps",
+                "notes-apps-artifacts",
+                "martyrdom-notes-apps-artifacts",
+                "File Analysis",
+                "cross-platform",
+            ),
+            (
+                "org.martyrdom.network.vpn-clients",
+                "vpn-client-artifacts",
+                "martyrdom-vpn-client-artifacts",
+                "Network",
+                "cross-platform",
+            ),
+        ] {
+            let summary = summaries
+                .iter()
+                .find(|technique| technique.id == id)
+                .unwrap_or_else(|| panic!("missing technique {id}"));
+            assert!(!summary.enabled_by_default, "{id} must be default-off");
+            assert_eq!(summary.category, category);
+            assert_eq!(technique_platform(id), platform);
+            assert!(
+                !defaults.iter().any(|definition| definition.manifest.id == id),
+                "{id} must not be selected by default"
+            );
+            let def = catalog.definitions.get(id).unwrap();
+            assert_eq!(def.package_directory.file_name().unwrap(), package);
+            assert_eq!(def.manifest.executable, vec![executable.to_owned()]);
+            assert!(
+                !def.description.contains("Explicit selection is required"),
+                "{id} failed trusted identity binding"
+            );
+            assert!(
+                catalog
+                    .resolve_selection(Some(&[id.into()]), "directory")
+                    .is_ok()
+            );
+            assert!(
+                catalog
+                    .resolve_selection(Some(&[id.into()]), "disk-image")
+                    .is_ok()
+            );
+        }
+    }
+
+    #[test]
+    fn batch10_techniques_are_registered_default_off_and_identity_bound() {
+        let catalog = TechniqueCatalog::bundled().unwrap();
+        let summaries = catalog.summaries();
+        let defaults = catalog.resolve_selection(None, "directory").unwrap();
+
+        for (id, package, executable, category, platform) in [
+            (
+                "org.martyrdom.macos.unified-logs",
+                "macos-unified-logs",
+                "martyrdom-macos-unified-logs",
+                "macOS",
+                "macos",
+            ),
+            (
+                "org.martyrdom.macos.spotlight",
+                "macos-spotlight",
+                "martyrdom-macos-spotlight",
+                "macOS",
+                "macos",
+            ),
+            (
+                "org.martyrdom.linux.auditd",
+                "linux-auditd",
+                "martyrdom-linux-auditd",
+                "Linux",
+                "linux",
+            ),
+            (
+                "org.martyrdom.linux.shell-history",
+                "linux-shell-ssh-history",
+                "martyrdom-linux-shell-ssh-history",
+                "Linux",
+                "cross-platform",
+            ),
+            (
+                "org.martyrdom.server.web-container-logs",
+                "web-server-container-logs",
+                "martyrdom-web-server-container-logs",
+                "Network",
+                "cross-platform",
+            ),
+        ] {
+            let summary = summaries
+                .iter()
+                .find(|technique| technique.id == id)
+                .unwrap_or_else(|| panic!("missing technique {id}"));
+            assert!(!summary.enabled_by_default, "{id} must be default-off");
+            assert_eq!(summary.category, category);
+            assert_eq!(technique_platform(id), platform);
+            assert!(
+                !defaults.iter().any(|definition| definition.manifest.id == id),
+                "{id} must not be selected by default"
+            );
+            let def = catalog.definitions.get(id).unwrap();
+            assert_eq!(def.package_directory.file_name().unwrap(), package);
+            assert_eq!(def.manifest.executable, vec![executable.to_owned()]);
+            assert!(
+                !def.description.contains("Explicit selection is required"),
+                "{id} failed trusted identity binding"
+            );
+            assert!(
+                catalog
+                    .resolve_selection(Some(&[id.into()]), "directory")
+                    .is_ok()
+            );
+            assert!(
+                catalog
+                    .resolve_selection(Some(&[id.into()]), "disk-image")
+                    .is_ok()
+            );
+        }
+    }
+
+    #[test]
+    fn batch11_techniques_are_registered_default_off_and_identity_bound() {
+        let catalog = TechniqueCatalog::bundled().unwrap();
+        let summaries = catalog.summaries();
+        let defaults = catalog.resolve_selection(None, "directory").unwrap();
+
+        for (id, package, executable, category, platform) in [
+            (
+                "org.martyrdom.chat.live-caches",
+                "live-chat-caches",
+                "martyrdom-live-chat-caches",
+                "Communications",
+                "cross-platform",
+            ),
+            (
+                "org.martyrdom.network.captures",
+                "network-capture-artifacts",
+                "martyrdom-network-capture-artifacts",
+                "Network",
+                "cross-platform",
+            ),
+            (
+                "org.martyrdom.geolocation.history",
+                "location-fitness-artifacts",
+                "martyrdom-location-fitness-artifacts",
+                "Geolocation",
+                "cross-platform",
+            ),
+            (
+                "org.martyrdom.app.gaming",
+                "gaming-artifacts",
+                "martyrdom-gaming-artifacts",
+                "Recent Activity",
+                "cross-platform",
+            ),
+        ] {
+            let summary = summaries
+                .iter()
+                .find(|technique| technique.id == id)
+                .unwrap_or_else(|| panic!("missing technique {id}"));
+            assert!(!summary.enabled_by_default, "{id} must be default-off");
+            assert_eq!(summary.category, category);
+            assert_eq!(technique_platform(id), platform);
+            assert!(
+                !defaults.iter().any(|definition| definition.manifest.id == id),
+                "{id} must not be selected by default"
+            );
+            let def = catalog.definitions.get(id).unwrap();
+            assert_eq!(def.package_directory.file_name().unwrap(), package);
+            assert_eq!(def.manifest.executable, vec![executable.to_owned()]);
+            assert!(
+                !def.description.contains("Explicit selection is required"),
+                "{id} failed trusted identity binding"
+            );
+            assert!(
+                catalog
+                    .resolve_selection(Some(&[id.into()]), "directory")
+                    .is_ok()
+            );
+            assert!(
+                catalog
+                    .resolve_selection(Some(&[id.into()]), "disk-image")
+                    .is_ok()
+            );
+        }
+    }
+
+    #[test]
+    fn batch12_recovery_modules_are_default_off_registered_and_prioritized() {
+        let catalog = TechniqueCatalog::bundled().unwrap();
+        let defaults = catalog.resolve_selection(None, "directory").unwrap();
+        for (package, id, executable, category, platform) in [
+            (
+                "authenticator-backup-recovery",
+                "org.martyrdom.auth.backup-recovery",
+                "martyrdom-authenticator-backup-recovery",
+                "Security",
+                "cross-platform",
+            ),
+            (
+                "password-managers-tier2-recovery",
+                "org.martyrdom.password.managers-tier2-recovery",
+                "martyrdom-password-managers-tier2-recovery",
+                "Security",
+                "cross-platform",
+            ),
+            (
+                "desktop-crypto-wallet-recovery",
+                "org.martyrdom.crypto.desktop-wallets",
+                "martyrdom-desktop-crypto-wallet-recovery",
+                "Security",
+                "cross-platform",
+            ),
+            (
+                "cloud-vault-recovery",
+                "org.martyrdom.cloud.vault-recovery",
+                "martyrdom-cloud-vault-recovery",
+                "Security",
+                "cross-platform",
+            ),
+            (
+                "backup-container-recovery",
+                "org.martyrdom.archive.backup-container-recovery",
+                "martyrdom-backup-container-recovery",
+                "File Analysis",
+                "cross-platform",
+            ),
+            (
+                "apple-dmg-recovery",
+                "org.martyrdom.apple.dmg-recovery",
+                "martyrdom-apple-dmg-recovery",
+                "macOS",
+                "macos",
+            ),
+        ] {
+            let definition = catalog
+                .definitions
+                .get(id)
+                .unwrap_or_else(|| panic!("missing bundled Batch 12 technique {id}"));
+            assert_eq!(definition.package_directory.file_name().unwrap(), package);
+            assert_eq!(definition.manifest.executable, vec![executable.to_owned()]);
+            assert_eq!(definition.category, category);
+            assert_eq!(technique_platform(id), platform);
+            assert!(!definition.enabled_by_default);
+            assert!(definition.supports_source_kind("directory"));
+            assert!(definition.supports_source_kind("disk-image"));
+            assert!(
+                !definition
+                    .description
+                    .contains("Explicit selection is required"),
+                "{id} failed trusted identity binding"
+            );
+            assert!(!defaults.iter().any(|d| d.manifest.id == id));
+            assert_eq!(
+                catalog
+                    .resolve_selection(Some(&[id.to_owned()]), "disk-image")
+                    .unwrap()
+                    .len(),
+                1
+            );
+        }
+
+        // Batch 12 derived-file decryptors execute at priority 5 ahead of embedded extraction and downstream parsers.
+        let ordered = catalog
+            .resolve_selection(
+                Some(&[
+                    "org.martyrdom.document.metadata".into(),
+                    "org.martyrdom.embedded.extraction".into(),
+                    "org.martyrdom.cloud.vault-recovery".into(),
+                    "org.martyrdom.archive.backup-container-recovery".into(),
+                    "org.martyrdom.apple.dmg-recovery".into(),
+                    "org.martyrdom.file.type".into(),
+                ]),
+                "directory",
+            )
+            .unwrap();
+        assert_eq!(
+            ordered
+                .iter()
+                .map(|d| d.manifest.id.as_str())
+                .collect::<Vec<_>>(),
+            [
+                "org.martyrdom.file.type",
+                "org.martyrdom.apple.dmg-recovery",
+                "org.martyrdom.archive.backup-container-recovery",
+                "org.martyrdom.cloud.vault-recovery",
+                "org.martyrdom.embedded.extraction",
+                "org.martyrdom.document.metadata",
+            ]
+        );
+    }
+
+    #[test]
+    fn batch13_recovery_modules_are_default_off_and_identity_bound() {
+        let catalog = TechniqueCatalog::bundled().unwrap();
+        let defaults = catalog.resolve_selection(None, "directory").unwrap();
+        for (package, id, executable, category, platform) in [
+            (
+                "mail-client-credentials-recovery",
+                "org.martyrdom.mail.credentials-recovery",
+                "martyrdom-mail-client-credentials-recovery",
+                "Security",
+                "cross-platform",
+            ),
+            (
+                "encrypted-notes-chat-recovery",
+                "org.martyrdom.notes.encrypted-recovery",
+                "martyrdom-encrypted-notes-chat-recovery",
+                "File Analysis",
+                "cross-platform",
+            ),
+            (
+                "terminal-sftp-credentials-recovery",
+                "org.martyrdom.remote.terminal-sftp-recovery",
+                "martyrdom-terminal-sftp-credentials-recovery",
+                "Security",
+                "cross-platform",
+            ),
+            (
+                "enterprise-vpn-rmm-recovery",
+                "org.martyrdom.remote.enterprise-vpn-rmm",
+                "martyrdom-enterprise-vpn-rmm-recovery",
+                "Network",
+                "cross-platform",
+            ),
+            (
+                "devops-secrets-recovery",
+                "org.martyrdom.dev.devops-secrets-recovery",
+                "martyrdom-devops-secrets-recovery",
+                "Security",
+                "cross-platform",
+            ),
+        ] {
+            let definition = catalog
+                .definitions
+                .get(id)
+                .unwrap_or_else(|| panic!("missing bundled Batch 13 technique {id}"));
+            assert_eq!(definition.package_directory.file_name().unwrap(), package);
+            assert_eq!(definition.manifest.executable, vec![executable.to_owned()]);
+            assert_eq!(definition.category, category);
+            assert_eq!(technique_platform(id), platform);
+            assert!(!definition.enabled_by_default);
+            assert!(definition.supports_source_kind("directory"));
+            assert!(definition.supports_source_kind("disk-image"));
+            assert!(
+                !definition
+                    .description
+                    .contains("Explicit selection is required"),
+                "{id} failed trusted identity binding"
+            );
+            assert!(!defaults.iter().any(|d| d.manifest.id == id));
+            assert_eq!(
+                catalog
+                    .resolve_selection(Some(&[id.to_owned()]), "disk-image")
+                    .unwrap()
+                    .len(),
+                1
+            );
+        }
     }
 }

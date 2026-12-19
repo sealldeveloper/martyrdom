@@ -37,6 +37,26 @@ pub mod module {
     pub const RDCMAN_RECOVERY: &str = "org.martyrdom.remote.rdcman-recovery";
     pub const FILEZILLA_RECOVERY: &str = "org.martyrdom.remote.filezilla-recovery";
     pub const CLI_CREDENTIALS_RECOVERY: &str = "org.martyrdom.cloud.cli-credentials";
+    pub const DEFENDER_QUARANTINE: &str = "org.martyrdom.windows.defender-quarantine";
+    pub const PDF_PASSWORD_RECOVERY: &str = "org.martyrdom.document.pdf-password-recovery";
+    pub const SEVENZIP_PASSWORD_RECOVERY: &str = "org.martyrdom.archive.sevenzip-recovery";
+    pub const DB_CLIENT_CREDENTIALS: &str = "org.martyrdom.db.client-credentials";
+    pub const SSH_PGP_KEYS: &str = "org.martyrdom.crypto.ssh-pgp-keys";
+    pub const VOLUME_HEADERS: &str = "org.martyrdom.crypto.volume-headers";
+    pub const APPLE_NOTES_RECOVERY: &str = "org.martyrdom.apple.notes-recovery";
+    pub const AI_IDE_ARTIFACTS: &str = "org.martyrdom.ai.ide-artifacts";
+    pub const AUTHENTICATOR_BACKUP_RECOVERY: &str = "org.martyrdom.auth.backup-recovery";
+    pub const PASSWORD_MANAGERS_TIER2_RECOVERY: &str =
+        "org.martyrdom.password.managers-tier2-recovery";
+    pub const DESKTOP_CRYPTO_WALLETS: &str = "org.martyrdom.crypto.desktop-wallets";
+    pub const CLOUD_VAULT_RECOVERY: &str = "org.martyrdom.cloud.vault-recovery";
+    pub const BACKUP_CONTAINER_RECOVERY: &str =
+        "org.martyrdom.archive.backup-container-recovery";
+    pub const APPLE_DMG_RECOVERY: &str = "org.martyrdom.apple.dmg-recovery";
+    pub const MAIL_CREDENTIALS_RECOVERY: &str = "org.martyrdom.mail.credentials-recovery";
+    pub const ENCRYPTED_NOTES_RECOVERY: &str = "org.martyrdom.notes.encrypted-recovery";
+    pub const TERMINAL_SFTP_RECOVERY: &str = "org.martyrdom.remote.terminal-sftp-recovery";
+    pub const DEVOPS_SECRETS_RECOVERY: &str = "org.martyrdom.dev.devops-secrets-recovery";
 }
 
 #[derive(Default, PartialEq, Eq, Clone, Copy)]

@@ -1,0 +1,43 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.crypto.volume-headers",
+  "name": "Volume encryption header analysis (LUKS / VeraCrypt)",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-volume-encryption-headers"],
+  "mode": "file",
+  "selectors": [
+    {
+      "extension": "luks",
+      "caseSensitive": false,
+      "maximumBytes": 17179869184
+    },
+    {
+      "extension": "hc",
+      "caseSensitive": false,
+      "maximumBytes": 17179869184
+    },
+    {
+      "extension": "tc",
+      "caseSensitive": false,
+      "maximumBytes": 17179869184
+    },
+    {
+      "extension": "vc",
+      "caseSensitive": false,
+      "maximumBytes": 17179869184
+    },
+    {
+      "basenamePrefix": "luks",
+      "caseSensitive": false,
+      "maximumBytes": 17179869184
+    }
+  ],
+  "outputs": ["crypto.volume_header"],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 16
+  }
+}

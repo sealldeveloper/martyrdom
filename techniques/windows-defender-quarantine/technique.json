@@ -1,0 +1,34 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.defender-quarantine",
+  "name": "Windows Defender quarantine recovery",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-windows-defender-quarantine"],
+  "mode": "file",
+  "selectors": [
+    {
+      "pathContains": "Windows Defender/Quarantine/Entries",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "pathContains": "Windows Defender/Quarantine/ResourceData",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basenamePrefix": "{",
+      "pathContains": "Quarantine",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    }
+  ],
+  "outputs": ["windows.defender_quarantine"],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 32
+  }
+}

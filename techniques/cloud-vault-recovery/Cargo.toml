@@ -1,0 +1,36 @@
+[package]
+name = "martyrdom-cloud-vault-recovery"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Opt-in offline forensic recovery for encrypted cloud vaults (Cryptomator Format 6/7/8 and EncFS)"
+publish = false
+
+[lib]
+name = "martyrdom_cloud_vault_recovery"
+path = "src/lib.rs"
+
+[[bin]]
+name = "martyrdom-cloud-vault-recovery"
+path = "src/main.rs"
+
+[dependencies]
+aes = "0.8"
+aes-gcm = "0.10"
+base64 = "0.22"
+blowfish = "0.9"
+ctr = "0.9"
+hex = "0.4"
+hmac = "0.12"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+roxmltree = "0.20"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+sha2 = "0.10"
+subtle = "2"
+thiserror = "2"
+zeroize = "1"
+
+[dev-dependencies]
+tempfile = "3"

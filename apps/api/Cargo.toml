@@ -51,6 +51,8 @@ martyrdom-accounts = { path = "../../crates/martyrdom-accounts" }
 martyrdom-core = { path = "../../crates/martyrdom-core" }
 martyrdom-deleted-file-recovery = { path = "../../techniques/deleted-file-recovery" }
 martyrdom-evidence = { path = "../../crates/martyrdom-evidence" }
+martyrdom-extension-mismatch = { path = "../../techniques/extension-mismatch" }
+martyrdom-file-type = { path = "../../techniques/file-type" }
 martyrdom-outbox = { path = "../../crates/martyrdom-outbox" }
 martyrdom-registry-view = { path = "../../crates/martyrdom-registry-view" }
 martyrdom-source-summary = { path = "../../crates/martyrdom-source-summary" }

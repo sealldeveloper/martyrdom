@@ -6,7 +6,9 @@ license = "GPL-3.0-only"
 description = "Headless forensic workbench engines shared by Martyrdom Desktop and libmartyrdom C ABI"
 
 [dependencies]
+base64 = "0.22"
 chrono = { version = "=0.4.46", default-features = false, features = ["std"] }
+getrandom = "0.4"
 image = { version = "=0.25.10", default-features = false, features = ["bmp", "gif", "ico", "jpeg", "png", "tiff", "webp"] }
 martyrdom-api = { path = "../../apps/api", default-features = false }
 martyrdom-core = { path = "../martyrdom-core" }
@@ -21,6 +23,7 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 sha2 = "=0.10.9"
 tempfile = "3"
+zeroize = "1"
 zip = { version = "=9.0.5", default-features = false, features = ["deflate-flate2"] }
 
 [profile.dev]

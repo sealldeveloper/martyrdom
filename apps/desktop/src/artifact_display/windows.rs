@@ -37,7 +37,7 @@ pub(super) fn columns(kind: &str) -> Option<[(&'static str, &'static str); 4]> {
 
 fn safe<'a>(row: &ArtifactRecord, v: &'a Value) -> Option<&'a str> {
     let s = text(v.as_str()?)?;
-    if s.contains("://") || s.contains(['?', '=', '\n', '\r']) || candidate_is_sensitive(row, s) {
+    if s.bytes().any(|b| b.is_ascii_control()) || candidate_is_sensitive(row, s) {
         return None;
     }
     Some(s)
@@ -53,6 +53,8 @@ fn evidence(raw: &str) -> &str {
         "background_activity_manager" => "BAM",
         "desktop_activity_moderator" => "DAM",
         "prefetch" => "Prefetch",
+        "pca_app_launch_dic" => "PCA AppLaunchDic",
+        "pca_general_db" => "PCA GeneralDb",
         "process_created" => "Process creation",
         "successful_logon" => "Successful logon",
         "session_logon" => "Session logon",
@@ -135,14 +137,21 @@ pub(super) fn cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
             let kind = if a.get("value_name_rot13").is_some() {
                 "UserAssist"
             } else {
-                evidence(field(&["evidence_kind", "action", "provider"]))
+                evidence(field(&[
+                    "evidence_kind",
+                    "source_artifact",
+                    "action",
+                    "provider",
+                ]))
             };
             (
                 field(&[
                     "process_path",
+                    "executable_name",
                     "executableName",
-                    "path",
+                    "executable_path",
                     "executablePath",
+                    "path",
                     "program",
                 ]),
                 kind,
@@ -152,6 +161,7 @@ pub(super) fn cells(row: &ArtifactRecord) -> Option<[&str; 4]> {
                     "profile_name",
                     "user_sid",
                     "computer",
+                    "vendor",
                 ]),
             )
         }
@@ -335,8 +345,15 @@ pub(super) fn summary(row: &ArtifactRecord) -> Option<Vec<String>> {
             ]
         }
         "os.program_execution" if a.get("event_id").is_none() => &[
-            ("Run count", "run_count"),
+            ("Executable name", "executable_name"),
+            ("Executable path", "executable_path"),
             ("Executable path", "executablePath"),
+            ("Source artifact", "source_artifact"),
+            ("Product name", "product_name"),
+            ("Vendor", "vendor"),
+            ("File version", "file_version"),
+            ("Exit message", "exit_message"),
+            ("Run count", "run_count"),
             ("Prefetch hash", "prefetchHash"),
             ("User SID", "user_sid"),
         ],
@@ -532,6 +549,12 @@ mod tests {
                 "BAM",
             ),
             (
+                "os.program_execution",
+                json!({"executable_name":"tool.exe", "executable_path":"C:\\Users\\analyst\\tool.exe", "source_artifact":"pca_app_launch_dic"}),
+                "tool.exe",
+                "PCA AppLaunchDic",
+            ),
+            (
                 "os.prefetch_execution",
                 json!({"executableName":"C.EXE", "runCount":0}),
                 "C.EXE",
@@ -563,5 +586,72 @@ mod tests {
             assert!(display.contains(detail), "{kind}");
             assert!(!display.contains("hidden-marker"));
         }
+    }
+
+    #[test]
+    fn safe_allows_urls_queries_and_equals_but_rejects_controls_and_secrets() {
+        let url_mru = row(
+            "os.application_mru",
+            json!({
+                "application": "Edge",
+                "item": "https://example.test/download?id=42&mode=raw",
+                "profile_name": "analyst"
+            }),
+        );
+        assert_eq!(
+            cells(&url_mru, false),
+            [
+                "Edge",
+                "https://example.test/download?id=42&mode=raw",
+                "analyst",
+                "now"
+            ]
+        );
+        assert!(
+            redacted_record(&url_mru)
+                .contains("Recent item: https://example.test/download?id=42&mode=raw")
+        );
+
+        let eq_path = row(
+            "os.deleted_item",
+            json!({
+                "original_name": "report=final.txt",
+                "original_path": "C:\\Users\\analyst\\report=final.txt",
+                "payload_state": "present"
+            }),
+        );
+        assert_eq!(
+            cells(&eq_path, false),
+            [
+                "report=final.txt",
+                "C:\\Users\\analyst\\report=final.txt",
+                "present",
+                "now"
+            ]
+        );
+
+        for bad in [
+            "line1\nline2",
+            "line1\rline2",
+            "nul\x00byte",
+            "tab\tchar",
+            "del\x7fchar",
+        ] {
+            let record = row(
+                "os.application_mru",
+                json!({"application": "App", "item": bad}),
+            );
+            assert_eq!(cells(&record, false)[1], "");
+        }
+
+        let sensitive = row(
+            "os.application_mru",
+            json!({
+                "application": "App",
+                "item": "super-secret-value",
+                "password": "super-secret-value"
+            }),
+        );
+        assert_eq!(cells(&sensitive, false)[1], "");
     }
 }

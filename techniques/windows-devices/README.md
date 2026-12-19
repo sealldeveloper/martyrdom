@@ -15,7 +15,7 @@ network-share evidence. The executable is `martyrdom-windows-devices`.
 | Active `...\Control\Network` and `...\Services\Tcpip\Parameters\Interfaces` | `network.interface` | Adapter configuration and DHCP metadata. Interface records with the same stable GUID are merged across hives; secondary provenance is retained in `corroborating_provenance`. |
 | `SOFTWARE\Microsoft\Windows NT\CurrentVersion\NetworkCards` | `network.interface` | Adapter inventory corroboration. It merges by exact ServiceName/GUID and is not treated as traffic evidence. |
 | `NTUSER.DAT\Network\<drive>` and Explorer `MountPoints2\##server#share` | `network.share` | Per-profile mapped-share evidence with SID/profile context when supplied by the coordinator. No passwords are read. |
-| WLAN profile XML under `ProgramData\Microsoft\Wlansvc\Profiles\Interfaces` | `network.wifi` | Profile name, SSID/name or hex, connection mode/type, authentication, encryption, 802.1X/FIPS flags, and MAC-randomization metadata. Credential-bearing XML subtrees are never copied. |
+| WLAN profile XML under `ProgramData\Microsoft\Wlansvc\Profiles\Interfaces` | `network.wifi` | Profile name, SSID/name or hex, connection mode/type, authentication, encryption, 802.1X/FIPS flags, MAC-randomization metadata, and `sharedKey` fields (`keyType`, `protected`, and bounded verbatim `keyMaterial`). |
 | `Windows\INF\setupapi.dev.log` | `os.device_connection` | Bounded USB/Bluetooth installation sections with exact byte range. Section-start time is preserved as local wall-clock time with unknown timezone; UTC is never invented. |
 
 The manifest declares exactly these output types:
@@ -106,18 +106,15 @@ subnet-mask values, or credential material were logged. The original's inode,
 size, mtime, atime and ctime were unchanged around mandatory-no-atime inspection.
 This is field-availability proof, not an API ingestion/retest claim.
 
-## Secret handling
+## Credential handling
 
-- WLAN `sharedKey`, key material, passphrases, PSKs, EAP identities, and other
-  credential subtrees are never selected, serialized, logged, or included in
-  provenance strings. Only non-secret authentication/encryption mode names are
-  emitted.
-- Registry values whose names indicate password, passphrase, PSK, or key
-  material are blocked by the field helpers.
-- The worker does not decrypt DPAPI material, expose Wi-Fi keys, execute
-  evidence, mutate evidence, or use the network.
-- Synthetic tests contain `NEVER-EMIT-WLAN-SECRET` and assert that neither the
-  value nor its XML element name reaches artifact/protocol output.
+- WLAN `sharedKey` fields (`keyType`, `protected`, and `keyMaterial` — whether a
+  plaintext passphrase or protected DPAPI hex blob) are emitted verbatim within
+  `maxTextBytes` bounds without stripping or decrypting them.
+- The worker does not decrypt DPAPI material, execute evidence, mutate evidence,
+  or use the network.
+- Synthetic tests verify verbatim bounded emission of plaintext and protected
+  DPAPI `keyMaterial` values.
 
 ## Selector safety and transaction logs
 
@@ -156,12 +153,13 @@ and parsing loops are bounded; cancellation is checked throughout.
 
 ## Validation
 
-Synthetic fixtures cover a WLAN profile containing a sentinel secret and a
-bounded SetupAPI section. Unit/protocol tests cover path classification,
-canonical timestamps, separator-insensitive USB correlation, secret-name
-blocking, malformed/non-WLAN XML rejection, and local-time handling. The
-optional live-corpus test reads (never writes) `MARTYRDOM_WINDOWS_REGISTRY_CORPUS`
-or `/tmp/jimmy-registry-readonly` when present.
+Synthetic fixtures cover a WLAN profile containing `sharedKey`/`keyMaterial`
+and a bounded SetupAPI section. Unit/protocol tests cover path classification,
+canonical timestamps, separator-insensitive USB correlation, verbatim bounded
+WLAN `keyMaterial` emission, malformed/non-WLAN XML rejection, and local-time
+handling. The optional live-corpus test reads (never writes)
+`MARTYRDOM_WINDOWS_REGISTRY_CORPUS` or `/tmp/jimmy-registry-readonly` when
+present.
 
 ```bash
 cargo test --all-targets

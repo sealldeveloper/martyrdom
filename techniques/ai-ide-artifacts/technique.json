@@ -1,0 +1,82 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.ai.ide-artifacts",
+  "name": "AI IDE and MCP desktop artifacts (Cursor/Windsurf/Claude)",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-ai-ide-artifacts"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "state.vscdb",
+      "pathContainsAny": [
+        "Cursor",
+        "Windsurf"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 1073741824
+    },
+    {
+      "basename": "mcp.json",
+      "pathContainsAny": [
+        ".cursor",
+        ".windsurf",
+        ".codeium"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "claude_desktop_config.json",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basenamePrefix": "mcp",
+      "extension": "log",
+      "pathContains": "Claude",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "main.log",
+      "pathContains": "Claude",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "state.vscdb",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 1073741824
+    },
+    {
+      "basename": "claude_desktop_config.json",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "mcp.json",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    }
+  ],
+  "outputs": [
+    "ai.message",
+    "ai.mcp_config",
+    "ai.mcp_event"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 600,
+    "maxOutputMb": 64
+  }
+}

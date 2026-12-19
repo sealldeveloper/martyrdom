@@ -8,9 +8,9 @@ replaces, the browser, email, picture, Plaso, and recent-activity techniques.
 
 | Evidence | Output | Notes |
 |---|---|---|
-| VS Code workspace and local history JSON, JetBrains recent projects, Git HEAD/branch reflogs, GitHub Desktop repositories and log timestamps, Terminal/iTerm preferences, Homebrew receipts, Docker context/container metadata and VMware Fusion inventory | `os.developer_activity` | Private references, not proof of execution. Reflog target IDs and update times are not commit messages or author dates. Terminal preferences and VMX are filename only. No profiles, history contents, remote URLs, log bodies, environment or command fields are copied into these traces. Developer JSON/XML is capped at 4 MiB, logs, inventory and receipts at 16 MiB. Strict JSON only. |
+| VS Code workspace and local history JSON, JetBrains recent projects, Git HEAD/branch reflogs, GitHub Desktop repositories and log timestamps, Terminal/iTerm preferences, Homebrew receipts, Docker context/container metadata and VMware Fusion inventory | `os.developer_activity` | Private references, not proof of execution. Reflog target IDs and update times are not commit messages or author dates. Terminal preferences and VMX are filename only. Extracted developer paths and URLs are preserved verbatim within bounded length limits (excluding ASCII control characters). Developer JSON/XML is capped at 4 MiB, logs, inventory and receipts at 16 MiB. Strict JSON only. |
 | User and nested `Library/Preferences/*.plist`, `Library/Saved Application State/*.savedState/windows.plist`, `Library/Containers/*/.com.apple.containermanagerd.metadata.plist`, `Library/Application Support/**/*.plist`, Dock applications and LaunchServices handler roles | `os.application_trace` | Reference only, not proof of installation or execution. Generic preferences and window state are filename-only; AppleDouble sidecars are skipped. Names fall back to the final identifier component. Bundle ID and version are omitted if unknown. Source path and locator are retained. |
-| `Library/Preferences/com.apple.dock.plist` | `os.dock_item` | Explicit persistent/recent Dock tile labels, bundle IDs and URL strings. Configuration only, not installation/execution/event time; bookmark blobs and date fields are ignored. Credential-looking strings are omitted. |
+| `Library/Preferences/com.apple.dock.plist` | `os.dock_item` | Explicit persistent/recent Dock tile labels, bundle IDs and URL strings preserved verbatim within bounded length limits (excluding ASCII control characters). Configuration only, not installation/execution/event time; bookmark blobs and date fields are ignored. |
 | `SystemVersion.plist` | `os.system_info` | Product, visible/product version, build, server version. |
 | `/etc/localtime` TZif | `os.system_info` | TZif version, abbreviations and v2+ POSIX footer. An IANA identifier is emitted only if supplied as evidence metadata because TZif bytes do not uniquely encode it. |
 | `SystemConfiguration/preferences.plist` | `os.system_info`, `network.interface` | Computer/local host names and bounded network service/interface configuration. |
@@ -21,10 +21,10 @@ replaces, the browser, email, picture, Plaso, and recent-activity techniques.
 | MacPorts `registry.db` | `os.installed_application` | Read-only schema-probed records, staged WAL/SHM support and up to 64 directly recorded file paths. |
 | launchd plists | `os.service`, `os.autorun_entry`, `os.scheduled_task` | Program/arguments, user/group, launch and calendar/interval evidence. |
 | StartupItems/login-item plists | `os.autorun_entry` | Only explicit paths. Opaque bookmark blobs are not guessed. |
-| cron, at, periodic and shell startup files | `os.scheduled_task`, `os.autorun_entry` | Exact line and byte-range provenance. Credential-looking commands are redacted. |
+| cron, at, periodic and shell startup files | `os.scheduled_task`, `os.autorun_entry` | Exact line and byte-range provenance. Commands are preserved verbatim. |
 | fstab/autofs maps | `os.volume_mount` | Device/source, mount point, type/map and options. |
 | shell histories | `os.shell_history` | Optional (enabled by default), bounded and sensitivity-marked. zsh epoch timestamps are normalized while retaining the decimal raw value. |
-| recent-item plists, SFL and `.webloc` | `os.recent_item` | Explicit paths/URLs only. |
+| recent-item plists, SFL and `.webloc` | `os.recent_item` | Explicit paths/URLs preserved verbatim within bounded length limits (excluding ASCII control characters). |
 
 Every `os.installed_application` has an `install_path`. `executable_path` is
 included only when directly supported by `CFBundleExecutable` or a package
@@ -46,7 +46,9 @@ is not classified as malicious.
   binary length and a redaction marker.
 - Shell commands are `restricted`; account/profile/network/recent evidence is
   `private` or `internal`.
-- Secret-looking shell lines are redacted wholesale.
+- Shell history, cron, startup script, and launchd commands are preserved verbatim
+  (classified `restricted` where applicable); set `includeShellCommands=false` to
+  disable shell history parsing.
 
 Configuration keys are `maxInputBytes`, `maxArtifacts`, `maxRecords`,
 `maxTextBytes`, `maxPlistDepth`, `progressInterval`, `includeShellCommands`, and

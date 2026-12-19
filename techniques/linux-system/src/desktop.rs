@@ -2,7 +2,7 @@
 use crate::{
     InputMessage, ParseStats, PluginError,
     model::source_name,
-    parser::{Emitter, artifact_for_file, base_attributes, redact_command},
+    parser::{Emitter, artifact_for_file, base_attributes},
 };
 use chrono::{DateTime, NaiveDateTime, SecondsFormat};
 use percent_encoding::percent_decode_str;
@@ -117,7 +117,6 @@ fn decode_path(raw: &str) -> Option<String> {
     let s = percent_decode_str(raw).decode_utf8().ok()?;
     if s.contains(['?', '#', '=', ':', '@', '`', '$', ';', '|'])
         || s.chars().any(char::is_control)
-        || redact_command(&s).1
     {
         return None;
     }
@@ -128,7 +127,6 @@ fn identifier(s: &str) -> bool {
         && s.len() <= 255
         && s.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b".-_+".contains(&b))
-        && !redact_command(s).1
 }
 fn mime(s: &str) -> bool {
     s.split_once('/')
@@ -215,8 +213,7 @@ impl Context<'_, '_> {
                     if value.len() <= 256
                         && value
                             .chars()
-                            .all(|c| c.is_alphanumeric() || " .-_+()".contains(c))
-                        && !redact_command(value).1 =>
+                            .all(|c| c.is_alphanumeric() || " .-_+()".contains(c)) =>
                 {
                     fields.insert("name".into(), json!(value));
                 }

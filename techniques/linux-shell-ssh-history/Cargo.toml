@@ -1,0 +1,26 @@
+[package]
+name = "martyrdom-linux-shell-ssh-history"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Opt-in offline Linux shell, REPL history, and SSH trust/config forensic parser for Martyrdom"
+publish = false
+
+[lib]
+name = "martyrdom_linux_shell_ssh_history"
+path = "src/lib.rs"
+
+[[bin]]
+name = "martyrdom-linux-shell-ssh-history"
+path = "src/main.rs"
+
+[dependencies]
+base64 = "0.22"
+hex = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"

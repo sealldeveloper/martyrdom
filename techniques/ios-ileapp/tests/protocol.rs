@@ -54,7 +54,7 @@ fn run_protocol(messages: &[Value]) -> Vec<Value> {
 }
 
 #[test]
-fn fake_backend_emits_report_selected_artifacts_timeline_and_secret_safe_provenance() {
+fn fake_backend_emits_report_selected_artifacts_timeline_and_verbatim_fields() {
     let temp = tempdir().unwrap();
     let backend = fake_backend(temp.path());
     let input = temp.path().join("iphone-logical.zip");
@@ -120,7 +120,12 @@ fn fake_backend_emits_report_selected_artifacts_timeline_and_secret_safe_provena
     assert_eq!(message["artifact"]["attributes"]["message"], "fixture text");
     assert_eq!(
         message["artifact"]["attributes"]["fields"]["access_token"],
-        "[REDACTED]"
+        "do-not-emit"
+    );
+    assert!(
+        message["artifact"]["attributes"]
+            .get("redacted_columns")
+            .is_none()
     );
     assert_eq!(message["artifact"]["sensitivity"], "restricted");
     assert_eq!(
@@ -148,11 +153,14 @@ fn fake_backend_emits_report_selected_artifacts_timeline_and_secret_safe_provena
     assert_eq!(timeline["artifact"]["provenance"]["rowid"], 1);
     assert_eq!(
         timeline["artifact"]["attributes"]["fields"]["Password"],
-        "[REDACTED]"
+        "do-not-emit"
+    );
+    assert!(
+        timeline["artifact"]["attributes"]
+            .get("redacted_columns")
+            .is_none()
     );
 
-    let serialized = serde_json::to_string(&frames).unwrap();
-    assert!(!serialized.contains("do-not-emit"));
     let derived = frames
         .iter()
         .find(|frame| frame["type"] == "derived_file")

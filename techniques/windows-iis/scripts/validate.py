@@ -105,22 +105,24 @@ class Evidence:
         assert attributes['fields_byte_offset'] == self.fields_offset, 'active field offset mismatch'
         self.counts.update(artifacts=1, artifact_frame_bytes=wire_bytes)
         self.counts['timestamps'] += artifact['timestamp'] is not None
-        for key in ('cookie_present', 'query_present'):
+        for key in ('cookie_present', 'authorization_present', 'query_present'):
             self.counts[key] += attributes[key]
         self.counts['retained_paths'] += attributes['uri_path']['value'] is not None
         self.counts['redacted_path_segments'] += attributes['uri_path'].get('redacted_segments', 0)
         self.counts['ua_products'] += len(attributes['user_agent']['products'])
         self.counts['retained_accounts'] += attributes['account']['value'] is not None
+        self.counts['retained_cookies'] += attributes['cookie']['value'] is not None
+        self.counts['retained_authorizations'] += attributes['authorization']['value'] is not None
         self.counts['unknown_columns'] += attributes['unknown_column_count']
         if self.path == ROOT / 'fixtures/changing.log.txt':
             negative_schema_checks(artifact)
         if self.path == ROOT / 'fixtures/display.log.txt':
             expected = ['GET 200 /admin/login.aspx',
-                        '[method unavailable] [status unavailable] /[REDACTED]/[REDACTED]',
-                        'GET 404 [path omitted]',
+                        '[method unavailable] [status unavailable] /token/RAW_AUTH_SENTINEL',
+                        'GET 404 /bad%2FRAW_AUTH_SENTINEL',
                         '[method unavailable] [status unavailable] [path omitted]']
             assert attributes['title'] == attributes['value'] == expected[self.counts['artifacts'] - 1]
-            assert 'RAW_AUTH_SENTINEL' not in json.dumps(artifact), 'raw authentication sentinel escaped'
+            assert attributes['uri_path']['redacted_segments'] == 0
 
     def completion(self, stats):
         assert not self.complete, 'duplicate completion'
@@ -147,12 +149,12 @@ class Evidence:
 
 
 def negative_schema_checks(artifact):
-    for mutation in ('type', 'raw_cookie', 'span', 'title', 'value'):
+    for mutation in ('type', 'unknown_attr', 'span', 'title', 'value'):
         wrong = copy.deepcopy(artifact)
         if mutation == 'type':
             wrong['type'] = 'web.unknown'
-        elif mutation == 'raw_cookie':
-            wrong['attributes']['raw_cookie'] = 'SYNTHETIC_SECRET'
+        elif mutation == 'unknown_attr':
+            wrong['attributes']['unknown_extra'] = 'SYNTHETIC_SECRET'
         elif mutation == 'span':
             del wrong['provenance']['byteOffset']
         elif mutation == 'title':

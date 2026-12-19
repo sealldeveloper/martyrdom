@@ -2014,15 +2014,9 @@ impl TskImageContentReader {
         }
         validate_stage_target(&self.data_dir, case_id, &source.id, target)?;
         let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
-        let verified = load_verified_deleted_file_candidates(
-            &catalog_path,
-            usize::MAX,
-            u64::MAX,
-            u64::MAX,
-        )?
-        .into_iter()
-        .find(|current| current.id == candidate.id)
-        .ok_or_else(|| AppError::NotFound("deleted image file".into()))?;
+        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        let verified = verify_single_deleted_file_candidate(&connection, candidate)?;
+        drop(connection);
         if verified != *candidate {
             return Err(AppError::Conflict(
                 "deleted file no longer matches the TSK catalog".into(),
@@ -2130,16 +2124,10 @@ impl TskImageContentReader {
             )));
         }
         let catalog = catalog_path(&self.data_dir, case_id, &source.id)?;
-        let verified = load_verified_efs_groups(
-            &catalog,
-            &source.id,
-            usize::MAX,
-            maximum_file_bytes,
-            u64::MAX,
-        )?
-        .into_iter()
-        .find(|candidate| candidate.data_file_id == group.data_file_id)
-        .ok_or_else(|| AppError::NotFound("EFS image file".into()))?;
+        let connection = self.catalog_pool.checkout(&catalog)?;
+        let verified =
+            verify_single_efs_group(&connection, &source.id, group, maximum_file_bytes)?;
+        drop(connection);
         if verified != *group {
             return Err(AppError::Conflict(
                 "EFS input no longer matches the TSK catalog".into(),
@@ -2290,10 +2278,9 @@ impl TskImageContentReader {
         }
         validate_stage_target(&self.data_dir, case_id, &source.id, target)?;
         let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
-        let verified = load_verified_unallocated_ranges(&catalog_path)?
-            .into_iter()
-            .find(|candidate| candidate.public.id == range.id)
-            .ok_or_else(|| AppError::NotFound("unallocated image range".into()))?;
+        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        let verified = verify_single_unallocated_range(&connection, range)?;
+        drop(connection);
         if verified.public != *range {
             return Err(AppError::Conflict(
                 "unallocated range no longer matches the TSK catalog".into(),
@@ -2356,6 +2343,35 @@ impl TskImageContentReader {
              ON tsk_files(fs_obj_id,meta_addr,COALESCE(attr_type,-1),COALESCE(attr_id,-1),obj_id) \
              WHERE type=0;",
         )?;
+        // Optional TSK-specific partial indexes (AD1/ZIP catalogs use a narrower
+        // `tsk_files` schema without `has_layout` or `tsk_file_layout`).
+        let _ = connection.execute_batch(
+            "CREATE INDEX IF NOT EXISTS martyrdom_deleted_candidates \
+             ON tsk_files(fs_obj_id, meta_addr, obj_id) \
+             WHERE type=0 AND COALESCE(has_layout,0)=0 AND meta_type=1 \
+               AND (COALESCE(dir_flags,0)&2)<>0 AND (COALESCE(meta_flags,0)&2)<>0;",
+        );
+        let _ = connection.execute_batch(
+            "CREATE INDEX IF NOT EXISTS martyrdom_unallocated_files \
+             ON tsk_files(obj_id) WHERE type=4;",
+        );
+        let _ = connection.execute_batch(
+            "CREATE INDEX IF NOT EXISTS martyrdom_efs_attr_256 \
+             ON tsk_files(fs_obj_id, meta_addr, obj_id) WHERE type=0 AND attr_type=256;",
+        );
+        let has_layout_table = connection
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='tsk_file_layout')",
+                [],
+                |row| row.get::<_, bool>(0),
+            )
+            .unwrap_or(false);
+        if has_layout_table {
+            let _ = connection.execute_batch(
+                "CREATE INDEX IF NOT EXISTS martyrdom_file_layout_by_obj \
+                 ON tsk_file_layout(obj_id, sequence);",
+            );
+        }
         self.catalog_pool.invalidate(&catalog_path);
         Ok(())
     }
@@ -2675,6 +2691,82 @@ impl TskImageContentReader {
         )
     }
 
+    pub fn db_client_dbeaver_companion(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Option<ImageCompanion>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        let primary_name: String = connection
+            .query_row(
+                "SELECT name FROM tsk_files WHERE obj_id=?",
+                params![object_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+        if !primary_name.eq_ignore_ascii_case("credentials-config.json") {
+            return Ok(None);
+        }
+        load_same_dir_named_companion_with_connection(
+            &connection,
+            &source.id,
+            object_id,
+            "data-sources.json",
+            16 * 1024 * 1024,
+            "DBeaver data-sources.json",
+        )
+    }
+
+    pub fn jetbrains_companion(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Option<ImageCompanion>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        let primary_name: String = connection
+            .query_row(
+                "SELECT name FROM tsk_files WHERE obj_id=?",
+                params![object_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+        if primary_name.eq_ignore_ascii_case("dataSources.xml") {
+            load_same_dir_named_companion_with_connection(
+                &connection,
+                &source.id,
+                object_id,
+                "dataSources.local.xml",
+                16 * 1024 * 1024,
+                "JetBrains dataSources.local.xml",
+            )
+        } else if primary_name.eq_ignore_ascii_case("changes.storageData") {
+            load_same_dir_named_companion_with_connection(
+                &connection,
+                &source.id,
+                object_id,
+                "changes.storageRecordIndex",
+                64 * 1024 * 1024,
+                "JetBrains changes.storageRecordIndex",
+            )
+        } else {
+            Ok(None)
+        }
+    }
+
     pub fn windows_wmi_repository_companions(
         &self,
         case_id: &str,
@@ -2754,6 +2846,84 @@ impl TskImageContentReader {
             512 * 1024 * 1024,
             "Zoom SQLite -wal",
         )
+    }
+
+    pub fn windows_cryptnet_content_companion(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Option<ImageCompanion>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        load_cryptnet_content_companion_with_connection(&connection, &source.id, object_id)
+    }
+
+    pub fn web_container_logs_companion(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Option<ImageCompanion>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        let primary_name: String = connection
+            .query_row(
+                "SELECT name FROM tsk_files WHERE obj_id=?",
+                params![object_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+        if !primary_name.eq_ignore_ascii_case("config.v2.json") {
+            return Ok(None);
+        }
+        load_same_dir_named_companion_with_connection(
+            &connection,
+            &source.id,
+            object_id,
+            "hostconfig.json",
+            16 * 1024 * 1024,
+            "Docker hostconfig.json",
+        )
+    }
+
+    pub fn macos_unified_logs_timesync_companions(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Vec<ImageCompanion>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        load_macos_timesync_companions_with_connection(&connection, &source.id, object_id)
+    }
+
+    pub fn cloud_vault_companions(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Vec<(String, ImageCompanion)>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let connection = self.catalog_pool.checkout(&catalog_path)?;
+        load_cloud_vault_companions_with_connection(&connection, &source.id, object_id)
     }
 
     pub fn rdcman_dpapi_companions(
@@ -2895,6 +3065,114 @@ impl TskImageContentReader {
         let object_id = parse_object_id(&source.id, file_id)?;
         let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
         load_firefox_login_companions(&catalog_path, &source.id, object_id)
+    }
+
+    pub fn mail_credentials_companions(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Vec<ImageCompanion>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let connection = self.catalog_pool.checkout(&catalog)?;
+        let primary_name: String = connection
+            .query_row(
+                "SELECT name FROM tsk_files WHERE obj_id=?",
+                params![object_id],
+                |row| row.get(0),
+            )
+            .optional()?
+            .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+        let lower = primary_name.to_ascii_lowercase();
+        if lower == "logins.json" {
+            let prefs = load_same_dir_named_companion_with_connection(
+                &connection,
+                &source.id,
+                object_id,
+                "prefs.js",
+                64 * 1024 * 1024,
+                "mail client prefs.js",
+            )?;
+            drop(connection);
+            let mut companions = load_firefox_login_companions(&catalog, &source.id, object_id)?;
+            if let Some(prefs) = prefs {
+                companions.push(prefs);
+            }
+            return Ok(companions);
+        }
+        drop(connection);
+        if lower == "ntuser.dat" || lower == "accounts.dat" {
+            return load_all_optional_user_dpapi_masterkeys(&catalog, &source.id, object_id);
+        }
+        Ok(Vec::new())
+    }
+
+    pub fn encrypted_notes_companions(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Vec<ImageCompanion>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let connection = self.catalog_pool.checkout(&catalog)?;
+        load_session_desktop_companions_with_connection(&connection, &source.id, object_id)
+    }
+
+    pub fn terminal_sftp_dpapi_companions(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Vec<ImageCompanion>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let connection = self.catalog_pool.checkout(&catalog)?;
+        let (raw_parent, name): (String, String) = connection
+            .query_row(
+                "SELECT COALESCE(parent_path,''),name FROM tsk_files WHERE obj_id=?",
+                params![object_id],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+        drop(connection);
+        let full_lower = format!(
+            "{}{}",
+            normalized_catalog_parent(&raw_parent),
+            name
+        )
+        .to_ascii_lowercase();
+        let needs_dpapi = full_lower.contains("/svn.simple/")
+            || (name.to_ascii_lowercase().ends_with(".xml") && full_lower.contains("smartftp"));
+        if !needs_dpapi {
+            return Ok(Vec::new());
+        }
+        load_all_optional_user_dpapi_masterkeys(&catalog, &source.id, object_id)
+    }
+
+    pub fn devops_secrets_companions(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+    ) -> AppResult<Vec<ImageCompanion>> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        let object_id = parse_object_id(&source.id, file_id)?;
+        let catalog = catalog_path(&self.data_dir, case_id, &source.id)?;
+        load_devops_secrets_companions(&catalog, &source.id, object_id)
     }
 
     pub fn firefox_cache2_members(
@@ -3450,6 +3728,171 @@ fn load_verified_deleted_file_candidates(
     Ok(candidates)
 }
 
+/// O(1)/O(log N) single-candidate re-verification for `extract_deleted_file`.
+/// Replaces re-scanning the entire `tsk_files` table on every extracted file while
+/// enforcing the exact same row flags, stream-identity uniqueness, path hygiene,
+/// and sector-alignment invariants as `load_verified_deleted_file_candidates`.
+fn verify_single_deleted_file_candidate(
+    connection: &Connection,
+    candidate: &DeletedFileCandidate,
+) -> AppResult<DeletedFileCandidate> {
+    if candidate.source_object_id <= 0 {
+        return Err(AppError::NotFound("deleted image file".into()));
+    }
+    let mut statement = connection.prepare_cached(
+        "SELECT f.obj_id,f.fs_obj_id,f.attr_type,f.attr_id,f.meta_addr,f.meta_seq,
+                f.size,CAST(f.name AS BLOB),
+                CAST(COALESCE(f.parent_path,'') AS BLOB),fs.img_offset,
+                COALESCE(NULLIF(img.ssize,0),512)
+           FROM tsk_files f
+           JOIN tsk_fs_info fs ON fs.obj_id=f.fs_obj_id
+           JOIN tsk_image_info img ON img.obj_id=f.data_source_obj_id
+          WHERE f.obj_id=?1
+            AND f.type=0 AND COALESCE(f.has_layout,0)=0
+            AND f.meta_type=1 AND COALESCE(f.dir_type,0)<>3
+            AND (COALESCE(f.dir_flags,0)&2)<>0
+            AND (COALESCE(f.meta_flags,0)&2)<>0",
+    )?;
+    let row = statement
+        .query_row([candidate.source_object_id], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+                row.get::<_, Option<i64>>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, Option<i64>>(5)?,
+                row.get::<_, i64>(6)?,
+                decode_tsk_catalog_text(&row.get::<_, Vec<u8>>(7)?, TskCatalogTextKind::Component),
+                decode_tsk_catalog_text(&row.get::<_, Vec<u8>>(8)?, TskCatalogTextKind::Path),
+                row.get::<_, i64>(9)?,
+                row.get::<_, i64>(10)?,
+            ))
+        })
+        .optional()?
+        .ok_or_else(|| AppError::NotFound("deleted image file".into()))?;
+    let (
+        object_id,
+        filesystem_object_id,
+        attribute_type,
+        attribute_id,
+        metadata_address,
+        metadata_sequence,
+        size,
+        name,
+        parent_path,
+        filesystem_offset,
+        sector_size,
+    ) = row;
+    let Some(attribute_type) = attribute_type.filter(|value| *value > 0) else {
+        return Err(AppError::NotFound("deleted image file".into()));
+    };
+    let Some(attribute_id) = attribute_id.filter(|value| *value >= 0) else {
+        return Err(AppError::NotFound("deleted image file".into()));
+    };
+    let mut sibling_stmt = connection.prepare_cached(
+        "SELECT attr_type, attr_id FROM tsk_files
+          WHERE type=0 AND fs_obj_id=?1 AND meta_addr=?2
+            AND COALESCE(has_layout,0)=0
+            AND meta_type=1 AND COALESCE(dir_type,0)<>3
+            AND (COALESCE(dir_flags,0)&2)<>0
+            AND (COALESCE(meta_flags,0)&2)<>0
+            AND meta_seq IS ?3
+            AND attr_type > 0 AND attr_id >= 0",
+    )?;
+    let mut distinct_streams = HashSet::new();
+    let siblings = sibling_stmt.query_map(
+        params![filesystem_object_id, metadata_address, metadata_sequence],
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?)),
+    )?;
+    for s in siblings {
+        distinct_streams.insert(s?);
+        if distinct_streams.len() > 1 {
+            return Err(AppError::NotFound("deleted image file".into()));
+        }
+    }
+    if distinct_streams.len() != 1 {
+        return Err(AppError::NotFound("deleted image file".into()));
+    }
+    let Ok(size) = u64::try_from(size) else {
+        return Err(AppError::Conflict(
+            "TSK deleted-file catalog contains a negative size".into(),
+        ));
+    };
+    if size == 0 {
+        return Err(AppError::NotFound("deleted image file".into()));
+    }
+    if object_id <= 0 || filesystem_object_id <= 0 || metadata_address < 0 {
+        return Err(AppError::Conflict(
+            "TSK deleted-file catalog contains a negative or zero identity".into(),
+        ));
+    }
+    if name.is_empty()
+        || name.len() > 255
+        || matches!(name.as_str(), "." | "..")
+        || name.contains(['/', '\\'])
+        || name.chars().any(char::is_control)
+    {
+        return Err(AppError::NotFound("deleted image file".into()));
+    }
+    if parent_path.len() > 4_096
+        || parent_path
+            .chars()
+            .any(|value| value == '\0' || value.is_control())
+        || parent_path
+            .split(['/', '\\'])
+            .any(|component| matches!(component, "." | ".."))
+    {
+        return Err(AppError::NotFound("deleted image file".into()));
+    }
+    let filesystem_offset =
+        nonnegative_catalog_u64(filesystem_offset, "deleted-file filesystem image offset")?;
+    let sector_size = nonnegative_catalog_u64(sector_size, "deleted-file sector size")?;
+    if sector_size == 0 || filesystem_offset % sector_size != 0 {
+        return Err(AppError::Conflict(format!(
+            "deleted-file filesystem offset {filesystem_offset} is not aligned to sector size {sector_size}"
+        )));
+    }
+    let logical_path = if parent_path.is_empty() || parent_path == "/" {
+        format!("/{name}")
+    } else {
+        format!("{}/{name}", parent_path.trim_end_matches(['/', '\\']))
+    };
+    if logical_path.len() > 4_096 {
+        return Err(AppError::NotFound("deleted image file".into()));
+    }
+    let attribute_type = u32::try_from(attribute_type)
+        .map_err(|_| AppError::Conflict("deleted-file attribute type exceeds u32".into()))?;
+    let attribute_id = u16::try_from(attribute_id)
+        .map_err(|_| AppError::Conflict("deleted-file attribute id exceeds u16".into()))?;
+    let metadata_address_u64 = u64::try_from(metadata_address)
+        .map_err(|_| AppError::Conflict("deleted-file metadata address is negative".into()))?;
+    let metadata_sequence_u64 = metadata_sequence
+        .map(|value| {
+            u64::try_from(value).map_err(|_| {
+                AppError::Conflict("deleted-file metadata sequence is negative".into())
+            })
+        })
+        .transpose()?;
+    let id = format!(
+        "tsk-deleted:{object_id}:{filesystem_object_id}:{metadata_address}:{attribute_type}:{attribute_id}"
+    );
+    Ok(DeletedFileCandidate {
+        id,
+        source_object_id: object_id,
+        filesystem_id: format!("tsk-fs:{filesystem_object_id}"),
+        filesystem_offset_sectors: filesystem_offset / sector_size,
+        sector_size,
+        metadata_address: metadata_address_u64,
+        metadata_sequence: metadata_sequence_u64,
+        attribute_type: Some(attribute_type),
+        attribute_id: Some(attribute_id),
+        logical_path,
+        name,
+        size,
+    })
+}
+
 fn deleted_candidate_invocation(candidate: &DeletedFileCandidate) -> AppResult<TskInvocation> {
     let address = match (candidate.attribute_type, candidate.attribute_id) {
         (Some(attribute_type), Some(attribute_id)) if attribute_type > 0 => {
@@ -3673,6 +4116,210 @@ fn load_verified_unallocated_ranges(
         previous_id = Some(range.public.id.clone());
     }
     Ok(verified)
+}
+
+/// O(1)/O(log N) single-range re-verification for `extract_unallocated_range`.
+/// Looks up only the single virtual unallocated object by primary key `f.obj_id`
+/// and verifies all of its layout extents instead of scanning the full catalog.
+fn verify_single_unallocated_range(
+    connection: &Connection,
+    range: &UnallocatedRange,
+) -> AppResult<VerifiedUnallocatedRange> {
+    let rest = range
+        .id
+        .strip_prefix("tsk-unallocated:")
+        .ok_or_else(|| AppError::NotFound("unallocated image range".into()))?;
+    let (obj_str, seq_str) = rest
+        .split_once(':')
+        .ok_or_else(|| AppError::NotFound("unallocated image range".into()))?;
+    let target_object_id = obj_str
+        .parse::<i64>()
+        .map_err(|_| AppError::NotFound("unallocated image range".into()))?;
+    let target_sequence = seq_str
+        .parse::<i64>()
+        .map_err(|_| AppError::NotFound("unallocated image range".into()))?;
+    if target_object_id < 0 || target_sequence < 0 {
+        return Err(AppError::NotFound("unallocated image range".into()));
+    }
+
+    let mut statement = connection.prepare_cached(
+        "SELECT f.obj_id,l.sequence,l.byte_start,l.byte_len,f.size,
+                COALESCE(f.has_layout,0),COALESCE(f.dir_type,0),
+                COALESCE(f.meta_type,0),COALESCE(f.dir_flags,0),
+                COALESCE(f.meta_flags,0),fs.img_offset,fs.block_size,
+                fs.block_count,COALESCE(NULLIF(img.ssize,0),512),img.size
+           FROM tsk_files f
+           JOIN tsk_file_layout l ON l.obj_id=f.obj_id
+           JOIN tsk_fs_info fs ON fs.obj_id=f.fs_obj_id
+           JOIN tsk_image_info img ON img.obj_id=f.data_source_obj_id
+          WHERE f.obj_id=?1 AND f.type=4 AND f.name LIKE 'Unalloc!_%' ESCAPE '!'
+          ORDER BY l.byte_start,l.sequence",
+    )?;
+    let rows = statement.query_map([target_object_id], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, i64>(2)?,
+            row.get::<_, i64>(3)?,
+            row.get::<_, i64>(4)?,
+            row.get::<_, i64>(5)?,
+            row.get::<_, i64>(6)?,
+            row.get::<_, i64>(7)?,
+            row.get::<_, i64>(8)?,
+            row.get::<_, i64>(9)?,
+            row.get::<_, i64>(10)?,
+            row.get::<_, i64>(11)?,
+            row.get::<_, i64>(12)?,
+            row.get::<_, i64>(13)?,
+            row.get::<_, i64>(14)?,
+        ))
+    })?;
+
+    let mut expected_object_size: Option<u64> = None;
+    let mut layout_size_sum = 0_u64;
+    let mut seen_sequences = HashSet::new();
+    let mut previous_end: Option<u64> = None;
+    let mut previous_id: Option<String> = None;
+    let mut matched: Option<VerifiedUnallocatedRange> = None;
+
+    for row in rows {
+        let (
+            object_id,
+            sequence,
+            byte_start,
+            byte_len,
+            file_size,
+            has_layout,
+            directory_type,
+            metadata_type,
+            directory_flags,
+            metadata_flags,
+            filesystem_offset,
+            block_size,
+            filesystem_block_count,
+            sector_size,
+            image_size,
+        ) = row?;
+        if object_id < 0 || sequence < 0 {
+            return Err(AppError::Conflict(
+                "unallocated layout contains a negative object or sequence identifier".into(),
+            ));
+        }
+        if has_layout != 1
+            || directory_type != 5
+            || metadata_type != 1
+            || directory_flags & 2 == 0
+            || metadata_flags & 2 == 0
+        {
+            return Err(AppError::Conflict(format!(
+                "TSK virtual unallocated object {object_id} has inconsistent type or allocation flags"
+            )));
+        }
+        let source_offset = nonnegative_catalog_u64(byte_start, "unallocated byte offset")?;
+        let length = nonnegative_catalog_u64(byte_len, "unallocated byte length")?;
+        let object_size = nonnegative_catalog_u64(file_size, "unallocated object size")?;
+        let filesystem_offset =
+            nonnegative_catalog_u64(filesystem_offset, "filesystem image offset")?;
+        let block_size = nonnegative_catalog_u64(block_size, "filesystem block size")?;
+        let filesystem_block_count =
+            nonnegative_catalog_u64(filesystem_block_count, "filesystem block count")?;
+        let sector_size = nonnegative_catalog_u64(sector_size, "image sector size")?;
+        let image_size = nonnegative_catalog_u64(image_size, "logical image size")?;
+        if length == 0 || object_size == 0 || block_size == 0 || sector_size == 0 {
+            return Err(AppError::Conflict(format!(
+                "TSK virtual unallocated object {object_id} contains a zero size or alignment"
+            )));
+        }
+        if filesystem_offset % sector_size != 0 {
+            return Err(AppError::Conflict(format!(
+                "filesystem offset {filesystem_offset} is not aligned to sector size {sector_size}"
+            )));
+        }
+        let relative_offset = source_offset.checked_sub(filesystem_offset).ok_or_else(|| {
+            AppError::Conflict(format!(
+                "unallocated range {source_offset} begins before its filesystem at {filesystem_offset}"
+            ))
+        })?;
+        if relative_offset % block_size != 0 || length % block_size != 0 {
+            return Err(AppError::Conflict(format!(
+                "unallocated range at {source_offset} is not aligned to filesystem block size {block_size}"
+            )));
+        }
+        let range_end = source_offset
+            .checked_add(length)
+            .ok_or_else(|| AppError::Conflict("unallocated range end overflow".into()))?;
+        let filesystem_bytes = block_size
+            .checked_mul(filesystem_block_count)
+            .ok_or_else(|| AppError::Conflict("filesystem byte size overflow".into()))?;
+        let filesystem_end = filesystem_offset
+            .checked_add(filesystem_bytes)
+            .ok_or_else(|| AppError::Conflict("filesystem end overflow".into()))?;
+        if range_end > filesystem_end || range_end > image_size {
+            return Err(AppError::Conflict(format!(
+                "unallocated range at {source_offset} extends beyond its filesystem or logical image"
+            )));
+        }
+        let block_count = length / block_size;
+        let block_address = relative_offset / block_size;
+        let block_end = block_address
+            .checked_add(block_count)
+            .ok_or_else(|| AppError::Conflict("unallocated block range overflow".into()))?;
+        if block_end > filesystem_block_count {
+            return Err(AppError::Conflict(
+                "unallocated block range exceeds the filesystem block count".into(),
+            ));
+        }
+        if let Some(prev) = expected_object_size
+            && prev != object_size
+        {
+            return Err(AppError::Conflict(format!(
+                "TSK virtual unallocated object {object_id} has inconsistent sizes"
+            )));
+        }
+        expected_object_size = Some(object_size);
+        layout_size_sum = layout_size_sum
+            .checked_add(length)
+            .ok_or_else(|| AppError::Conflict("unallocated object layout size overflow".into()))?;
+        let id = format!("tsk-unallocated:{object_id}:{sequence}");
+        if !seen_sequences.insert(sequence) {
+            return Err(AppError::Conflict(format!(
+                "TSK virtual unallocated layout identifier '{id}' is duplicated"
+            )));
+        }
+        if let Some(end) = previous_end
+            && source_offset < end
+        {
+            return Err(AppError::Conflict(format!(
+                "unallocated ranges '{}' and '{id}' overlap",
+                previous_id.as_deref().unwrap_or("unknown"),
+            )));
+        }
+        previous_end = Some(range_end);
+        previous_id = Some(id.clone());
+        if sequence == target_sequence {
+            matched = Some(VerifiedUnallocatedRange {
+                public: UnallocatedRange {
+                    id,
+                    source_offset,
+                    length,
+                },
+                filesystem_offset,
+                sector_size,
+                block_size,
+                block_address,
+                block_count,
+            });
+        }
+    }
+
+    if let Some(object_size) = expected_object_size
+        && object_size != layout_size_sum
+    {
+        return Err(AppError::Conflict(format!(
+            "TSK virtual unallocated object {target_object_id} size {object_size} does not match its {layout_size_sum}-byte layout"
+        )));
+    }
+    matched.ok_or_else(|| AppError::NotFound("unallocated image range".into()))
 }
 
 fn nonnegative_catalog_u64(value: i64, label: &str) -> AppResult<u64> {
@@ -5549,6 +6196,292 @@ fn find_optional_user_dpapi_masterkey(
     Ok(matches.pop())
 }
 
+pub(crate) fn is_canonical_guid_filename(name: &str) -> bool {
+    if name.len() != 36 {
+        return false;
+    }
+    name.bytes().enumerate().all(|(idx, b)| {
+        if matches!(idx, 8 | 13 | 18 | 23) {
+            b == b'-'
+        } else {
+            b.is_ascii_hexdigit()
+        }
+    })
+}
+
+fn load_all_optional_user_dpapi_masterkeys(
+    catalog_path: &Path,
+    source_id: &str,
+    object_id: i64,
+) -> AppResult<Vec<ImageCompanion>> {
+    const MAX_MASTERKEYS: usize = 64;
+    const MAX_MASTERKEY_BYTES: u64 = 1024 * 1024;
+    let Some((fs_object_id, masterkey_parent, _)) =
+        load_optional_user_dpapi_context(catalog_path, object_id)?
+    else {
+        return Ok(Vec::new());
+    };
+    let connection = Connection::open_with_flags(
+        catalog_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let mut statement = connection.prepare(
+        "SELECT obj_id,COALESCE(parent_path,''),name,COALESCE(size,0) FROM tsk_files \
+         WHERE fs_obj_id=? AND type=0 \
+           AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 \
+           AND (COALESCE(dir_flags,0)&2)=0 AND (COALESCE(meta_flags,0)&2)=0 \
+           AND lower(replace(COALESCE(parent_path,''),char(92),'/')) LIKE lower(?) \
+         ORDER BY obj_id",
+    )?;
+    let pattern = format!("{masterkey_parent}%");
+    let rows = statement.query_map(params![fs_object_id, pattern], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+        ))
+    })?;
+    let mut seen_guids = HashSet::new();
+    let mut companions = Vec::new();
+    for row in rows {
+        let (id, raw_parent, name, size) = row?;
+        if !is_canonical_guid_filename(&name) {
+            continue;
+        }
+        let parent = normalized_catalog_parent(&raw_parent);
+        let Some(relative) = strip_case_insensitive_prefix(&parent, &masterkey_parent) else {
+            continue;
+        };
+        let components = relative
+            .trim_matches('/')
+            .split('/')
+            .filter(|value| !value.is_empty())
+            .collect::<Vec<_>>();
+        if components.len() != 1 || !components[0].starts_with("S-") {
+            continue;
+        }
+        let size = u64::try_from(size)
+            .map_err(|_| AppError::Conflict("image DPAPI master key has negative size".into()))?;
+        if size > MAX_MASTERKEY_BYTES {
+            return Err(AppError::PayloadTooLarge(
+                "image DPAPI master key exceeds the 1 MiB limit".into(),
+            ));
+        }
+        let guid_key = name.to_ascii_lowercase();
+        if !seen_guids.insert(guid_key) {
+            return Err(AppError::Conflict(format!(
+                "image DPAPI master key '{name}' is ambiguous under user Protect directory"
+            )));
+        }
+        companions.push(ImageCompanion {
+            file_id: format!("{source_id}:tsk:{id}"),
+            source_path: catalog_relative_path(&parent, &name),
+            name,
+            size,
+        });
+        if companions.len() >= MAX_MASTERKEYS {
+            break;
+        }
+    }
+    Ok(companions)
+}
+
+fn load_named_companion_in_dir(
+    connection: &Connection,
+    source_id: &str,
+    fs_object_id: i64,
+    target_parent: &str,
+    wanted_name: &str,
+    max_bytes: u64,
+    label: &str,
+) -> AppResult<Option<ImageCompanion>> {
+    let mut statement = connection.prepare_cached(
+        "SELECT obj_id,COALESCE(parent_path,''),name,COALESCE(size,0) FROM tsk_files \
+         WHERE fs_obj_id=? AND lower(replace(COALESCE(parent_path,''),char(92),'/'))=lower(?) \
+           AND lower(name)=lower(?) AND type=0 \
+           AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 \
+           AND (COALESCE(dir_flags,0)&2)=0 AND (COALESCE(meta_flags,0)&2)=0 \
+         ORDER BY obj_id",
+    )?;
+    let rows = statement.query_map(params![fs_object_id, target_parent, wanted_name], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+        ))
+    })?;
+    let mut matches = Vec::new();
+    for row in rows {
+        let (id, raw_parent, name, size) = row?;
+        let size = u64::try_from(size)
+            .map_err(|_| AppError::Conflict(format!("{label} companion has negative size")))?;
+        if size > max_bytes {
+            return Err(AppError::PayloadTooLarge(format!(
+                "{label} companion exceeds the {max_bytes}-byte limit"
+            )));
+        }
+        let parent = normalized_catalog_parent(&raw_parent);
+        matches.push(ImageCompanion {
+            file_id: format!("{source_id}:tsk:{id}"),
+            source_path: catalog_relative_path(&parent, &name),
+            name,
+            size,
+        });
+    }
+    if matches.len() > 1 {
+        return Err(AppError::Conflict(format!(
+            "{label} companion '{wanted_name}' is ambiguous"
+        )));
+    }
+    Ok(matches.pop())
+}
+
+fn load_session_desktop_companions_with_connection(
+    connection: &Connection,
+    source_id: &str,
+    object_id: i64,
+) -> AppResult<Vec<ImageCompanion>> {
+    const MAX_SESSION_CONFIG_BYTES: u64 = 16 * 1024 * 1024;
+    const MAX_SESSION_DB_BYTES: u64 = 256 * 1024 * 1024;
+    let (fs_object_id, raw_parent, name): (Option<i64>, String, String) = connection
+        .query_row(
+            "SELECT fs_obj_id,COALESCE(parent_path,''),name FROM tsk_files WHERE obj_id=?",
+            params![object_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+    let Some(fs_object_id) = fs_object_id else {
+        return Ok(Vec::new());
+    };
+    let parent = normalized_catalog_parent(&raw_parent);
+    let lower = name.to_ascii_lowercase();
+    if lower == "db.sqlite" {
+        let trimmed = parent.trim_end_matches('/');
+        if let Some((session_parent, last_dir)) = trimmed.rsplit_once('/')
+            && last_dir.eq_ignore_ascii_case("sql")
+        {
+            let config_parent = if session_parent.is_empty() {
+                "/".to_owned()
+            } else {
+                format!("{session_parent}/")
+            };
+            if let Some(cfg) = load_named_companion_in_dir(
+                connection,
+                source_id,
+                fs_object_id,
+                &config_parent,
+                "config.json",
+                MAX_SESSION_CONFIG_BYTES,
+                "Session Desktop config.json",
+            )? {
+                return Ok(vec![cfg]);
+            }
+        }
+    } else if lower == "config.json" {
+        let sql_parent = format!("{parent}sql/");
+        if let Some(db) = load_named_companion_in_dir(
+            connection,
+            source_id,
+            fs_object_id,
+            &sql_parent,
+            "db.sqlite",
+            MAX_SESSION_DB_BYTES,
+            "Session Desktop db.sqlite",
+        )? {
+            return Ok(vec![db]);
+        }
+    }
+    Ok(Vec::new())
+}
+
+fn load_devops_secrets_companions(
+    catalog_path: &Path,
+    source_id: &str,
+    object_id: i64,
+) -> AppResult<Vec<ImageCompanion>> {
+    const MAX_JENKINS_KEY_BYTES: u64 = 1024 * 1024;
+    const MAX_JENKINS_CREDS_BYTES: u64 = 16 * 1024 * 1024;
+    let connection = Connection::open_with_flags(
+        catalog_path,
+        OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    )?;
+    let (fs_object_id, raw_parent, name): (Option<i64>, String, String) = connection
+        .query_row(
+            "SELECT fs_obj_id,COALESCE(parent_path,''),name FROM tsk_files WHERE obj_id=?",
+            params![object_id],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+        )
+        .optional()?
+        .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+    let Some(fs_object_id) = fs_object_id else {
+        return Ok(Vec::new());
+    };
+    let parent = normalized_catalog_parent(&raw_parent);
+    let lower = name.to_ascii_lowercase();
+    if lower == "credentials.xml" {
+        let secrets_parent = format!("{parent}secrets/");
+        let mut companions = Vec::new();
+        for wanted in ["master.key", "hudson.util.Secret"] {
+            if let Some(member) = load_named_companion_in_dir(
+                &connection,
+                source_id,
+                fs_object_id,
+                &secrets_parent,
+                wanted,
+                MAX_JENKINS_KEY_BYTES,
+                "Jenkins secret",
+            )? {
+                companions.push(member);
+            }
+        }
+        return Ok(companions);
+    }
+    if lower == "hudson.util.secret" {
+        let mut companions = Vec::new();
+        if let Some(mk) = load_named_companion_in_dir(
+            &connection,
+            source_id,
+            fs_object_id,
+            &parent,
+            "master.key",
+            MAX_JENKINS_KEY_BYTES,
+            "Jenkins master.key",
+        )? {
+            companions.push(mk);
+        }
+        let trimmed = parent.trim_end_matches('/');
+        if let Some((jenkins_home, last_dir)) = trimmed.rsplit_once('/')
+            && last_dir.eq_ignore_ascii_case("secrets")
+        {
+            let creds_parent = if jenkins_home.is_empty() {
+                "/".to_owned()
+            } else {
+                format!("{jenkins_home}/")
+            };
+            if let Some(creds) = load_named_companion_in_dir(
+                &connection,
+                source_id,
+                fs_object_id,
+                &creds_parent,
+                "credentials.xml",
+                MAX_JENKINS_CREDS_BYTES,
+                "Jenkins credentials.xml",
+            )? {
+                companions.push(creds);
+            }
+        }
+        return Ok(companions);
+    }
+    drop(connection);
+    if lower == "sqlstudio.bin" {
+        return load_all_optional_user_dpapi_masterkeys(catalog_path, source_id, object_id);
+    }
+    Ok(Vec::new())
+}
+
 fn load_same_dir_named_companion_with_connection(
     connection: &Connection,
     source_id: &str,
@@ -5608,6 +6541,403 @@ fn load_same_dir_named_companion_with_connection(
         name,
         size,
     }))
+}
+
+fn load_cryptnet_content_companion_with_connection(
+    connection: &Connection,
+    source_id: &str,
+    object_id: i64,
+) -> AppResult<Option<ImageCompanion>> {
+    const MAX_CRYPTNET_CONTENT_BYTES: u64 = 64 * 1024 * 1024;
+    let mut lookup = connection.prepare_cached(
+        "SELECT fs_obj_id, name, COALESCE(parent_path,'') FROM tsk_files WHERE obj_id=?",
+    )?;
+    let (fs_object_id, primary_name, parent_path): (Option<i64>, String, String) = lookup
+        .query_row(params![object_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .optional()?
+        .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+    let fs_object_id = fs_object_id.ok_or_else(|| {
+        AppError::BadRequest("image catalog file does not belong to a filesystem".into())
+    })?;
+    if primary_name.is_empty()
+        || primary_name.contains(['/', '\\'])
+        || primary_name.chars().any(char::is_control)
+    {
+        return Ok(None);
+    }
+    let normalized_parent = parent_path.replace('\\', "/");
+    let trimmed = normalized_parent.trim_end_matches('/');
+    let (prefix, last_segment) = match trimmed.rsplit_once('/') {
+        Some((prefix, segment)) => (prefix, segment),
+        None => ("", trimmed),
+    };
+    if !last_segment.eq_ignore_ascii_case("MetaData") {
+        return Ok(None);
+    }
+    let content_parent = if prefix.is_empty() {
+        "/Content/".to_owned()
+    } else {
+        format!("{prefix}/Content/")
+    };
+    let mut statement = connection.prepare_cached(
+        "SELECT obj_id, name, COALESCE(parent_path,''), COALESCE(size,0) FROM tsk_files \
+         WHERE fs_obj_id=? AND lower(replace(COALESCE(parent_path,''), '\\', '/'))=lower(?) \
+           AND lower(name)=lower(?) \
+           AND type=0 \
+           AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 \
+           AND (COALESCE(dir_flags,0) & 2)=0 AND (COALESCE(meta_flags,0) & 2)=0 \
+         ORDER BY obj_id",
+    )?;
+    let rows = statement.query_map(params![fs_object_id, content_parent, primary_name], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, i64>(3)?,
+        ))
+    })?;
+    let mut matches = Vec::new();
+    for row in rows {
+        matches.push(row?);
+    }
+    if matches.len() > 1 {
+        return Err(AppError::Conflict(
+            "image CryptnetUrlCache Content companion is ambiguous in directory".into(),
+        ));
+    }
+    let Some((id, name, actual_parent, size)) = matches.pop() else {
+        return Ok(None);
+    };
+    let size = u64::try_from(size).map_err(|_| {
+        AppError::Conflict(
+            "image CryptnetUrlCache Content companion has a negative catalog size".into(),
+        )
+    })?;
+    if size > MAX_CRYPTNET_CONTENT_BYTES {
+        return Err(AppError::PayloadTooLarge(format!(
+            "image CryptnetUrlCache Content companion exceeds the {MAX_CRYPTNET_CONTENT_BYTES}-byte limit"
+        )));
+    }
+    Ok(Some(ImageCompanion {
+        file_id: format!("{source_id}:tsk:{id}"),
+        source_path: catalog_relative_path(&actual_parent, &name),
+        name,
+        size,
+    }))
+}
+
+fn load_macos_timesync_companions_with_connection(
+    connection: &Connection,
+    source_id: &str,
+    object_id: i64,
+) -> AppResult<Vec<ImageCompanion>> {
+    const MAX_TIMESYNC_FILES: usize = 64;
+    const MAX_TIMESYNC_FILE_BYTES: u64 = 4 * 1024 * 1024;
+    const MAX_TIMESYNC_TOTAL_BYTES: u64 = 16 * 1024 * 1024;
+
+    let mut lookup = connection.prepare_cached(
+        "SELECT fs_obj_id, name, COALESCE(parent_path,'') FROM tsk_files WHERE obj_id=?",
+    )?;
+    let (fs_object_id, primary_name, parent_path): (Option<i64>, String, String) = lookup
+        .query_row(params![object_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .optional()?
+        .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+    let fs_object_id = fs_object_id.ok_or_else(|| {
+        AppError::BadRequest("image catalog file does not belong to a filesystem".into())
+    })?;
+    if !primary_name.to_ascii_lowercase().ends_with(".tracev3") {
+        return Ok(Vec::new());
+    }
+
+    let normalized_parent = parent_path.replace('\\', "/");
+    let segments: Vec<&str> = normalized_parent
+        .split('/')
+        .filter(|segment| !segment.is_empty())
+        .collect();
+    let mut candidate_dirs: Vec<String> = Vec::new();
+    let mut push_candidate = |parts: &[&str]| {
+        let dir = if parts.is_empty() {
+            "/timesync/".to_owned()
+        } else {
+            format!("/{}/timesync/", parts.join("/"))
+        };
+        if !candidate_dirs.iter().any(|existing| existing.eq_ignore_ascii_case(&dir)) {
+            candidate_dirs.push(dir);
+        }
+    };
+    if segments.len() >= 1 {
+        push_candidate(&segments[..segments.len() - 1]);
+    }
+    push_candidate(&segments);
+    if segments.len() >= 2 {
+        push_candidate(&segments[..segments.len() - 2]);
+    }
+
+    let mut statement = connection.prepare_cached(
+        "SELECT obj_id, name, COALESCE(parent_path,''), COALESCE(size,0) FROM tsk_files \
+         WHERE fs_obj_id=? AND lower(replace(COALESCE(parent_path,''), '\\', '/'))=lower(?) \
+           AND lower(name) LIKE '%.timesync' \
+           AND type=0 \
+           AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 \
+           AND (COALESCE(dir_flags,0) & 2)=0 AND (COALESCE(meta_flags,0) & 2)=0 \
+         ORDER BY lower(name), obj_id",
+    )?;
+
+    for candidate_dir in candidate_dirs {
+        let rows = statement.query_map(params![fs_object_id, candidate_dir], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })?;
+        let mut companions = Vec::new();
+        let mut seen_names = HashSet::new();
+        let mut total_bytes = 0u64;
+        for row in rows {
+            let (id, name, actual_parent, raw_size) = row?;
+            if name.is_empty()
+                || name.contains(['/', '\\'])
+                || name.chars().any(char::is_control)
+            {
+                continue;
+            }
+            let Ok(size) = u64::try_from(raw_size) else {
+                continue;
+            };
+            if size == 0 || size > MAX_TIMESYNC_FILE_BYTES {
+                continue;
+            }
+            let lower = name.to_ascii_lowercase();
+            if !seen_names.insert(lower) {
+                continue;
+            }
+            if companions.len() >= MAX_TIMESYNC_FILES {
+                break;
+            }
+            let Some(next_total) = total_bytes.checked_add(size) else {
+                break;
+            };
+            if next_total > MAX_TIMESYNC_TOTAL_BYTES {
+                break;
+            }
+            total_bytes = next_total;
+            companions.push(ImageCompanion {
+                file_id: format!("{source_id}:tsk:{id}"),
+                source_path: catalog_relative_path(&actual_parent, &name),
+                name,
+                size,
+            });
+        }
+        if !companions.is_empty() {
+            return Ok(companions);
+        }
+    }
+
+    Ok(Vec::new())
+}
+
+fn load_cloud_vault_companions_with_connection(
+    connection: &Connection,
+    source_id: &str,
+    object_id: i64,
+) -> AppResult<Vec<(String, ImageCompanion)>> {
+    const MAX_METADATA_BYTES: u64 = 1024 * 1024;
+    const MAX_DATA_FILES: usize = 64;
+    const MAX_DATA_FILE_BYTES: u64 = 16 * 1024 * 1024;
+    const MAX_DATA_TOTAL_BYTES: u64 = 32 * 1024 * 1024;
+    const MAX_DATA_DEPTH: usize = 6;
+
+    let mut lookup = connection.prepare_cached(
+        "SELECT fs_obj_id, name, COALESCE(parent_path,'') FROM tsk_files WHERE obj_id=?",
+    )?;
+    let (fs_object_id, primary_name, parent_path): (Option<i64>, String, String) = lookup
+        .query_row(params![object_id], |row| {
+            Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+        })
+        .optional()?
+        .ok_or_else(|| AppError::NotFound("image catalog file".into()))?;
+    let fs_object_id = fs_object_id.ok_or_else(|| {
+        AppError::BadRequest("image catalog file does not belong to a filesystem".into())
+    })?;
+
+    let lower = primary_name.to_ascii_lowercase();
+    let mut results: Vec<(String, ImageCompanion)> = Vec::new();
+
+    if lower == "vault.cryptomator" || lower == "masterkey.cryptomator" {
+        let sibling_name = if lower == "vault.cryptomator" {
+            "masterkey.cryptomator"
+        } else {
+            "vault.cryptomator"
+        };
+        if let Some(sibling) = load_same_dir_named_companion_with_connection(
+            connection,
+            source_id,
+            object_id,
+            sibling_name,
+            MAX_METADATA_BYTES,
+            "Cryptomator vault metadata",
+        )? {
+            results.push((sibling.name.clone(), sibling));
+        }
+
+        let normalized_parent = parent_path.replace('\\', "/");
+        let parent_trimmed = normalized_parent.trim_matches('/');
+        let d_prefix = if parent_trimmed.is_empty() {
+            "/d/".to_owned()
+        } else {
+            format!("/{parent_trimmed}/d/")
+        };
+        let like_pattern = format!("{d_prefix}%");
+        let mut stmt = connection.prepare_cached(
+            "SELECT obj_id, name, COALESCE(parent_path,''), COALESCE(size,0) FROM tsk_files \
+             WHERE fs_obj_id=? AND lower(replace(COALESCE(parent_path,''), '\\', '/')) LIKE lower(?) \
+               AND (lower(name) LIKE '%.c9r' OR lower(name) LIKE '%.c9s') \
+               AND type=0 \
+               AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 \
+               AND (COALESCE(dir_flags,0) & 2)=0 AND (COALESCE(meta_flags,0) & 2)=0 \
+             ORDER BY lower(replace(COALESCE(parent_path,''), '\\', '/')), lower(name), obj_id",
+        )?;
+        let rows = stmt.query_map(params![fs_object_id, like_pattern], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, String>(2)?,
+                row.get::<_, i64>(3)?,
+            ))
+        })?;
+        let d_prefix_lower = d_prefix.to_ascii_lowercase();
+        let mut seen_rel = HashSet::new();
+        let mut data_count = 0usize;
+        let mut total_bytes = 0u64;
+        for row in rows {
+            let (id, name, actual_parent, raw_size) = row?;
+            if name.is_empty()
+                || name == "."
+                || name == ".."
+                || name.contains(['/', '\\'])
+                || name.chars().any(char::is_control)
+            {
+                continue;
+            }
+            let Ok(size) = u64::try_from(raw_size) else {
+                continue;
+            };
+            if size > MAX_DATA_FILE_BYTES {
+                continue;
+            }
+            let norm_actual = actual_parent.replace('\\', "/");
+            let norm_actual_with_slashes = format!("/{}/", norm_actual.trim_matches('/'));
+            if !norm_actual_with_slashes
+                .to_ascii_lowercase()
+                .starts_with(&d_prefix_lower)
+            {
+                continue;
+            }
+            let tail = &norm_actual_with_slashes[d_prefix.len()..];
+            let mut rel_parts = vec!["d"];
+            let mut safe = true;
+            for seg in tail.split('/').filter(|s| !s.is_empty()) {
+                if seg == "." || seg == ".." || seg.chars().any(char::is_control) {
+                    safe = false;
+                    break;
+                }
+                rel_parts.push(seg);
+            }
+            if !safe || rel_parts.len() > MAX_DATA_DEPTH {
+                continue;
+            }
+            rel_parts.push(&name);
+            let rel_path = rel_parts.join("/");
+            if !seen_rel.insert(rel_path.to_ascii_lowercase()) {
+                continue;
+            }
+            if data_count >= MAX_DATA_FILES {
+                break;
+            }
+            let Some(next_total) = total_bytes.checked_add(size) else {
+                break;
+            };
+            if next_total > MAX_DATA_TOTAL_BYTES {
+                continue;
+            }
+            total_bytes = next_total;
+            data_count += 1;
+            results.push((
+                rel_path,
+                ImageCompanion {
+                    file_id: format!("{source_id}:tsk:{id}"),
+                    source_path: catalog_relative_path(&actual_parent, &name),
+                    name,
+                    size,
+                },
+            ));
+        }
+        return Ok(results);
+    }
+
+    if lower.ends_with(".c9r") && lower.len() > 4 {
+        let normalized_parent = parent_path.replace('\\', "/");
+        let segments: Vec<&str> = normalized_parent
+            .split('/')
+            .filter(|segment| !segment.is_empty())
+            .collect();
+        let mut stmt = connection.prepare_cached(
+            "SELECT obj_id, name, COALESCE(parent_path,''), COALESCE(size,0) FROM tsk_files \
+             WHERE fs_obj_id=? AND lower(replace(COALESCE(parent_path,''), '\\', '/'))=lower(?) \
+               AND lower(name)=lower(?) \
+               AND type=0 \
+               AND COALESCE(meta_type,0)=1 AND COALESCE(dir_type,0)<>3 \
+               AND (COALESCE(dir_flags,0) & 2)=0 AND (COALESCE(meta_flags,0) & 2)=0 \
+             ORDER BY obj_id",
+        )?;
+        for wanted in ["masterkey.cryptomator", "vault.cryptomator"] {
+            for up in 0..=3usize {
+                if up > segments.len() {
+                    break;
+                }
+                let dir_slice = &segments[..segments.len() - up];
+                let candidate_dir = if dir_slice.is_empty() {
+                    "/".to_owned()
+                } else {
+                    format!("/{}/", dir_slice.join("/"))
+                };
+                let mut rows = stmt.query_map(params![fs_object_id, candidate_dir, wanted], |row| {
+                    Ok((
+                        row.get::<_, i64>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, String>(2)?,
+                        row.get::<_, i64>(3)?,
+                    ))
+                })?;
+                if let Some(first) = rows.next() {
+                    let (id, name, actual_parent, raw_size) = first?;
+                    let Ok(size) = u64::try_from(raw_size) else {
+                        continue;
+                    };
+                    if size <= MAX_METADATA_BYTES {
+                        results.push((
+                            name.clone(),
+                            ImageCompanion {
+                                file_id: format!("{source_id}:tsk:{id}"),
+                                source_path: catalog_relative_path(&actual_parent, &name),
+                                name,
+                                size,
+                            },
+                        ));
+                    }
+                    break;
+                }
+            }
+        }
+    }
+
+    Ok(results)
 }
 
 fn decode_bounded_windows_text(bytes: &[u8]) -> AppResult<String> {
@@ -7254,6 +8584,207 @@ fn load_verified_efs_groups(
             .then_with(|| left.data_file_id.cmp(&right.data_file_id))
     });
     Ok(groups)
+}
+
+/// O(1)/O(log N) single-record re-verification for `extract_ntfs_efs_group`.
+/// Looks up `(fs_obj_id, meta_addr)` from `data_file_id` via primary key and
+/// verifies only that record's `$DATA` and `$EFS` attributes via the indexed
+/// `(fs_obj_id, meta_addr, ...)` lookup instead of scanning the entire catalog.
+fn verify_single_efs_group(
+    connection: &Connection,
+    source_id: &str,
+    group: &EfsImageGroup,
+    maximum_file_bytes: u64,
+) -> AppResult<EfsImageGroup> {
+    let data_object_id = parse_object_id(source_id, &group.data_file_id)?;
+    let mut locator_stmt = connection.prepare_cached(
+        "SELECT fs_obj_id, meta_addr FROM tsk_files WHERE obj_id=?1",
+    )?;
+    let (fs_obj_id, meta_addr): (Option<i64>, Option<i64>) = locator_stmt
+        .query_row([data_object_id], |row| Ok((row.get(0)?, row.get(1)?)))
+        .optional()?
+        .ok_or_else(|| AppError::NotFound("EFS image file".into()))?;
+    let (Some(filesystem_object_id), Some(metadata_address)) = (fs_obj_id, meta_addr) else {
+        return Err(AppError::NotFound("EFS image file".into()));
+    };
+    if filesystem_object_id <= 0 || metadata_address < 0 {
+        return Err(AppError::Conflict(
+            "EFS catalog contains a negative or invalid object identifier".into(),
+        ));
+    }
+
+    let mut rows_stmt = connection.prepare_cached(
+        "SELECT obj_id,fs_obj_id,meta_addr,attr_type,attr_id,type,COALESCE(has_layout,0),
+                COALESCE(dir_type,0),COALESCE(meta_type,0),COALESCE(dir_flags,0),
+                COALESCE(meta_flags,0),COALESCE(size,0),name,COALESCE(parent_path,'')
+           FROM tsk_files
+          WHERE type=0 AND fs_obj_id=?1 AND meta_addr=?2 AND attr_type IN (128,256)
+          ORDER BY attr_type,attr_id,obj_id",
+    )?;
+    let mut rows = rows_stmt
+        .query_map(params![filesystem_object_id, metadata_address], |row| {
+            Ok(EfsCatalogRow {
+                object_id: row.get(0)?,
+                filesystem_object_id: row.get(1)?,
+                metadata_address: row.get(2)?,
+                attribute_type: row.get(3)?,
+                attribute_id: row.get(4)?,
+                database_type: row.get(5)?,
+                has_layout: row.get(6)?,
+                directory_type: row.get(7)?,
+                metadata_type: row.get(8)?,
+                directory_flags: row.get(9)?,
+                metadata_flags: row.get(10)?,
+                size: row.get(11)?,
+                name: row.get(12)?,
+                parent_path: row.get(13)?,
+                discovered: false,
+            })
+        })?
+        .collect::<Result<Vec<_>, _>>()?;
+
+    let table_exists = connection.query_row(
+        "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type='table' AND name='martyrdom_ntfs_efs_streams')",
+        [],
+        |row| row.get::<_, bool>(0),
+    )?;
+    if table_exists {
+        let mut disc_stmt = connection.prepare_cached(
+            "SELECT stream.fs_obj_id,stream.meta_addr,stream.efs_attr_id,stream.efs_size,
+                    data.data_source_obj_id,COALESCE(data.has_layout,0),
+                    COALESCE(data.dir_type,0),COALESCE(data.meta_type,0),
+                    COALESCE(data.dir_flags,0),COALESCE(data.meta_flags,0),
+                    data.name,COALESCE(data.parent_path,'')
+               FROM martyrdom_ntfs_efs_streams stream
+               JOIN tsk_files data ON data.fs_obj_id=stream.fs_obj_id
+                    AND data.meta_addr=stream.meta_addr AND data.type=0
+                    AND data.attr_type=128 AND data.attr_id=stream.data_attr_id
+              WHERE stream.fs_obj_id=?1 AND stream.meta_addr=?2",
+        )?;
+        for item in disc_stmt.query_map(params![filesystem_object_id, metadata_address], |row| {
+            Ok(EfsCatalogRow {
+                object_id: 0,
+                filesystem_object_id: row.get(0)?,
+                metadata_address: row.get(1)?,
+                attribute_type: 256,
+                attribute_id: row.get(2)?,
+                database_type: 0,
+                size: row.get(3)?,
+                has_layout: row.get(5)?,
+                directory_type: row.get(6)?,
+                metadata_type: row.get(7)?,
+                directory_flags: row.get(8)?,
+                metadata_flags: row.get(9)?,
+                name: format!("{}:$EFS", row.get::<_, String>(10)?),
+                parent_path: row.get(11)?,
+                discovered: true,
+            })
+        })? {
+            rows.push(item?);
+        }
+    }
+
+    for row in &rows {
+        if (!row.discovered && row.object_id <= 0)
+            || row.filesystem_object_id <= 0
+            || row.metadata_address < 0
+            || row.attribute_id < 0
+        {
+            return Err(AppError::Conflict(
+                "EFS catalog contains a negative or invalid object identifier".into(),
+            ));
+        }
+    }
+    if !rows.iter().any(|row| row.attribute_type == 256) {
+        return Err(AppError::NotFound("EFS image file".into()));
+    }
+    let data = rows
+        .iter()
+        .filter(|row| row.attribute_type == 128)
+        .collect::<Vec<_>>();
+    let efs = rows
+        .iter()
+        .filter(|row| row.attribute_type == 256)
+        .collect::<Vec<_>>();
+    if data.len() != 1 || efs.len() != 1 {
+        return Err(AppError::Conflict(
+            "EFS record has ambiguous data or metadata attributes".into(),
+        ));
+    }
+    let data = data[0];
+    let efs = efs[0];
+    for row in [data, efs] {
+        if row.database_type != 0
+            || row.has_layout != 0
+            || row.metadata_type != 1
+            || row.directory_type == 3
+            || row.directory_flags & 3 != 1
+            || row.metadata_flags & 3 != 1
+        {
+            return Err(AppError::Conflict(
+                "EFS record is deleted, virtual, non-regular, or unallocated".into(),
+            ));
+        }
+    }
+    let data_parent = data.parent_path.replace('\\', "/");
+    let efs_parent = efs.parent_path.replace('\\', "/");
+    let inline_stream_name = format!("{}:$EFS", data.name);
+    let nested_stream_parent = format!("{}/{}/", data_parent.trim_end_matches('/'), data.name);
+    let exact_efs_path = (efs_parent == data_parent
+        && (efs.name == data.name || efs.name == inline_stream_name))
+        || (efs.name == "$EFS" && efs_parent == nested_stream_parent);
+    if !exact_efs_path {
+        return Err(AppError::Conflict(
+            "EFS attributes do not have one exact same-record path".into(),
+        ));
+    }
+    if data.name.is_empty()
+        || data.name == "."
+        || data.name == ".."
+        || data.name.contains(['/', ':', '\0', '\\'])
+    {
+        return Err(AppError::Conflict(
+            "EFS catalog contains an unsafe filename".into(),
+        ));
+    }
+    let logical_size = u64::try_from(data.size)
+        .ok()
+        .filter(|size| *size > 0)
+        .ok_or_else(|| AppError::Conflict("EFS data has an invalid logical size".into()))?;
+    let efs_size = u64::try_from(efs.size)
+        .ok()
+        .filter(|size| *size > 0)
+        .ok_or_else(|| AppError::Conflict("EFS metadata has an invalid size".into()))?;
+    let ciphertext_size = logical_size
+        .checked_add(EFS_CIPHERTEXT_SECTOR_BYTES - 1)
+        .map(|size| size / EFS_CIPHERTEXT_SECTOR_BYTES * EFS_CIPHERTEXT_SECTOR_BYTES)
+        .ok_or_else(|| AppError::Conflict("EFS ciphertext size overflow".into()))?;
+    if ciphertext_size > maximum_file_bytes || efs_size > maximum_file_bytes {
+        return Err(AppError::NotFound("EFS image file".into()));
+    }
+    let source_path = if data_parent.is_empty() || data_parent == "/" {
+        format!("/{}", data.name)
+    } else {
+        format!("{}/{}", data_parent.trim_end_matches('/'), data.name)
+    };
+    Ok(EfsImageGroup {
+        data_file_id: format!("{source_id}:tsk:{}", data.object_id),
+        efs_file_id: if efs.discovered {
+            ntfs_efs_stream_file_id(
+                source_id,
+                efs.filesystem_object_id,
+                efs.metadata_address,
+                efs.attribute_id,
+            )
+        } else {
+            format!("{source_id}:tsk:{}", efs.object_id)
+        },
+        name: data.name.clone(),
+        source_path,
+        logical_size,
+        ciphertext_size,
+        efs_size,
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -11239,5 +12770,262 @@ mod tests {
         assert!(suspect.contains(&2));
         assert!(!suspect.contains(&0));
         assert!(!suspect.contains(&3));
+    }
+
+    #[test]
+    fn batch7_cryptnet_content_companion_lookup() {
+        let temp = tempdir().unwrap();
+        let catalog = temp.path().join("batch7.sqlite");
+        create_catalog(&catalog, 1, 0);
+        let connection = Connection::open(&catalog).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO tsk_files VALUES(200,7,1,128,4,300,0,0,5,1,1,1,256,'A1B2C3D4E5F60718293A4B5C6D7E8F90','/Users/alice/AppData/LocalLow/Microsoft/CryptnetUrlCache/MetaData/');
+                 INSERT INTO tsk_files VALUES(201,7,1,128,4,301,0,0,5,1,1,1,4096,'a1b2c3d4e5f60718293a4b5c6d7e8f90','/Users/alice/AppData/LocalLow/Microsoft/CryptnetUrlCache/Content/');
+                 INSERT INTO tsk_files VALUES(202,7,1,128,4,302,0,0,5,1,1,1,4096,'a1b2c3d4e5f60718293a4b5c6d7e8f90','/Users/bob/AppData/LocalLow/Microsoft/CryptnetUrlCache/Content/');
+                 INSERT INTO tsk_files VALUES(210,7,1,128,4,310,0,0,5,1,1,1,256,'11111111111111111111111111111111','/Users/alice/AppData/LocalLow/Microsoft/CryptnetUrlCache/MetaData/');
+                 INSERT INTO tsk_files VALUES(211,7,1,128,4,311,0,0,5,1,1,1,70000000,'11111111111111111111111111111111','/Users/alice/AppData/LocalLow/Microsoft/CryptnetUrlCache/Content/');
+                 INSERT INTO tsk_files VALUES(220,7,1,128,4,320,0,0,5,1,1,1,256,'22222222222222222222222222222222','/Users/alice/AppData/LocalLow/Microsoft/CryptnetUrlCache/MetaData/');
+                 INSERT INTO tsk_files VALUES(221,7,1,128,4,321,0,0,3,1,1,1,128,'22222222222222222222222222222222','/Users/alice/AppData/LocalLow/Microsoft/CryptnetUrlCache/Content/');
+                 INSERT INTO tsk_files VALUES(230,7,1,128,4,330,0,0,5,1,1,1,256,'33333333333333333333333333333333','/Users/alice/AppData/LocalLow/Microsoft/CryptnetUrlCache/Other/');",
+            )
+            .unwrap();
+
+        // Exact sibling Content/<MD5> lookup (case-insensitive, same user directory).
+        let matched = load_cryptnet_content_companion_with_connection(&connection, "SOURCE1", 200)
+            .unwrap()
+            .unwrap();
+        assert_eq!(matched.file_id, "SOURCE1:tsk:201");
+        assert_eq!(matched.size, 4096);
+        assert_eq!(
+            matched.source_path,
+            "Users/alice/AppData/LocalLow/Microsoft/CryptnetUrlCache/Content/a1b2c3d4e5f60718293a4b5c6d7e8f90"
+        );
+
+        // Oversized (> 64 MiB) Content companion is rejected.
+        assert!(load_cryptnet_content_companion_with_connection(&connection, "SOURCE1", 210).is_err());
+
+        // Symlink (dir_type=3) Content companion is ignored.
+        assert!(
+            load_cryptnet_content_companion_with_connection(&connection, "SOURCE1", 220)
+                .unwrap()
+                .is_none()
+        );
+
+        // Non-MetaData parent returns None.
+        assert!(
+            load_cryptnet_content_companion_with_connection(&connection, "SOURCE1", 230)
+                .unwrap()
+                .is_none()
+        );
+    }
+
+    #[test]
+    fn batch10_web_container_and_macos_timesync_companion_lookup() {
+        let temp = tempdir().unwrap();
+        let catalog = temp.path().join("batch10.sqlite");
+        create_catalog(&catalog, 1, 0);
+        let connection = Connection::open(&catalog).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO tsk_files VALUES(300,7,1,128,4,400,0,0,5,1,1,1,512,'config.v2.json','/var/lib/docker/containers/abc123/');
+                 INSERT INTO tsk_files VALUES(301,7,1,128,4,401,0,0,5,1,1,1,1024,'hostconfig.json','/var/lib/docker/containers/abc123/');
+                 INSERT INTO tsk_files VALUES(310,7,1,128,4,410,0,0,5,1,1,1,512,'config.v2.json','/var/lib/docker/containers/oversized/');
+                 INSERT INTO tsk_files VALUES(311,7,1,128,4,411,0,0,5,1,1,1,20000000,'hostconfig.json','/var/lib/docker/containers/oversized/');
+                 INSERT INTO tsk_files VALUES(320,7,1,128,4,420,0,0,5,1,1,1,4096,'0000000000000001.tracev3','/private/var/db/diagnostics/Persist/');
+                 INSERT INTO tsk_files VALUES(321,7,1,128,4,421,0,0,5,1,1,1,128,'0000000000000002.timesync','/private/var/db/diagnostics/timesync/');
+                 INSERT INTO tsk_files VALUES(322,7,1,128,4,422,0,0,5,1,1,1,256,'0000000000000001.timesync','/private/var/db/diagnostics/timesync/');
+                 INSERT INTO tsk_files VALUES(323,7,1,128,4,423,0,0,3,1,1,1,64,'0000000000000003.timesync','/private/var/db/diagnostics/timesync/');
+                 INSERT INTO tsk_files VALUES(324,7,1,128,4,424,0,0,5,1,1,1,5000000,'0000000000000004.timesync','/private/var/db/diagnostics/timesync/');",
+            )
+            .unwrap();
+
+        // Docker sibling hostconfig.json next to config.v2.json (bounded <= 16 MiB).
+        let hostconfig = load_same_dir_named_companion_with_connection(
+            &connection,
+            "SOURCE1",
+            300,
+            "hostconfig.json",
+            16 * 1024 * 1024,
+            "Docker hostconfig.json",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(hostconfig.file_id, "SOURCE1:tsk:301");
+        assert_eq!(hostconfig.name, "hostconfig.json");
+        assert_eq!(hostconfig.size, 1024);
+
+        // Oversized (> 16 MiB) hostconfig.json is rejected.
+        assert!(
+            load_same_dir_named_companion_with_connection(
+                &connection,
+                "SOURCE1",
+                310,
+                "hostconfig.json",
+                16 * 1024 * 1024,
+                "Docker hostconfig.json",
+            )
+            .is_err()
+        );
+
+        // macOS Unified Logs sibling ../timesync/*.timesync skips symlinks and > 4 MiB files, sorted deterministically.
+        let timesync =
+            load_macos_timesync_companions_with_connection(&connection, "SOURCE1", 320).unwrap();
+        assert_eq!(timesync.len(), 2);
+        assert_eq!(timesync[0].name, "0000000000000001.timesync");
+        assert_eq!(timesync[1].name, "0000000000000002.timesync");
+    }
+
+    #[test]
+    fn batch12_cloud_vault_companion_lookup() {
+        let temp = tempdir().unwrap();
+        let catalog = temp.path().join("batch12.sqlite");
+        create_catalog(&catalog, 1, 0);
+        let connection = Connection::open(&catalog).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO tsk_files VALUES(400,7,1,128,4,500,0,0,5,1,1,1,512,'vault.cryptomator','/Users/alice/Vault/');
+                 INSERT INTO tsk_files VALUES(401,7,1,128,4,501,0,0,5,1,1,1,1024,'masterkey.cryptomator','/Users/alice/Vault/');
+                 INSERT INTO tsk_files VALUES(402,7,1,128,4,502,0,0,5,1,1,1,2048,'AAAA.c9r','/Users/alice/Vault/d/AB/CDEF01234567890123456789012345/');
+                 INSERT INTO tsk_files VALUES(403,7,1,128,4,503,0,0,3,1,1,1,128,'LINK.c9r','/Users/alice/Vault/d/AB/CDEF01234567890123456789012345/');",
+            )
+            .unwrap();
+
+        let from_vault =
+            load_cloud_vault_companions_with_connection(&connection, "SOURCE1", 400).unwrap();
+        assert_eq!(from_vault.len(), 2);
+        assert_eq!(from_vault[0].0, "masterkey.cryptomator");
+        assert_eq!(from_vault[0].1.file_id, "SOURCE1:tsk:401");
+        assert_eq!(
+            from_vault[1].0,
+            "d/AB/CDEF01234567890123456789012345/AAAA.c9r"
+        );
+        assert_eq!(from_vault[1].1.file_id, "SOURCE1:tsk:402");
+
+        let from_mk =
+            load_cloud_vault_companions_with_connection(&connection, "SOURCE1", 401).unwrap();
+        assert_eq!(from_mk.len(), 2);
+        assert_eq!(from_mk[0].0, "vault.cryptomator");
+        assert_eq!(
+            from_mk[1].0,
+            "d/AB/CDEF01234567890123456789012345/AAAA.c9r"
+        );
+
+        let from_c9r =
+            load_cloud_vault_companions_with_connection(&connection, "SOURCE1", 402).unwrap();
+        assert_eq!(from_c9r.len(), 2);
+        assert_eq!(from_c9r[0].0, "masterkey.cryptomator");
+        assert_eq!(from_c9r[1].0, "vault.cryptomator");
+    }
+
+    #[test]
+    fn batch13_session_jenkins_and_user_dpapi_companion_lookup() {
+        let temp = tempdir().unwrap();
+        let catalog = temp.path().join("batch13.sqlite");
+        create_catalog(&catalog, 1, 0);
+        let connection = Connection::open(&catalog).unwrap();
+        connection
+            .execute_batch(
+                "INSERT INTO tsk_files VALUES(500,7,1,128,4,600,0,0,5,1,1,1,4096,'db.sqlite','/Users/alice/AppData/Roaming/Session/sql/');
+                 INSERT INTO tsk_files VALUES(501,7,1,128,4,601,0,0,5,1,1,1,512,'config.json','/Users/alice/AppData/Roaming/Session/');
+                 INSERT INTO tsk_files VALUES(510,7,1,128,4,610,0,0,5,1,1,1,2048,'credentials.xml','/var/lib/jenkins/');
+                 INSERT INTO tsk_files VALUES(511,7,1,128,4,611,0,0,5,1,1,1,256,'master.key','/var/lib/jenkins/secrets/');
+                 INSERT INTO tsk_files VALUES(512,7,1,128,4,612,0,0,5,1,1,1,256,'hudson.util.Secret','/var/lib/jenkins/secrets/');
+                 INSERT INTO tsk_files VALUES(520,7,1,128,4,620,0,0,5,1,1,1,4096,'SqlStudio.bin','/Users/alice/AppData/Roaming/Microsoft/SQL Server Management Studio/18.0/');
+                 INSERT INTO tsk_files VALUES(521,7,1,128,4,621,0,0,5,1,1,1,512,'11111111-2222-3333-4444-555555555555','/Users/alice/AppData/Roaming/Microsoft/Protect/S-1-5-21-1-2-3-1001/');
+                 INSERT INTO tsk_files VALUES(522,7,1,128,4,622,0,0,5,1,1,1,512,'22222222-3333-4444-5555-666666666666','/Users/bob/AppData/Roaming/Microsoft/Protect/S-1-5-21-1-2-3-1002/');
+                 INSERT INTO tsk_files VALUES(523,7,1,128,4,623,0,0,5,1,1,1,64,'Preferred','/Users/alice/AppData/Roaming/Microsoft/Protect/S-1-5-21-1-2-3-1001/');",
+            )
+            .unwrap();
+
+        // Session Desktop db.sqlite <-> config.json
+        let from_db =
+            load_session_desktop_companions_with_connection(&connection, "SOURCE1", 500).unwrap();
+        assert_eq!(from_db.len(), 1);
+        assert_eq!(from_db[0].file_id, "SOURCE1:tsk:501");
+        assert_eq!(from_db[0].name, "config.json");
+
+        let from_cfg =
+            load_session_desktop_companions_with_connection(&connection, "SOURCE1", 501).unwrap();
+        assert_eq!(from_cfg.len(), 1);
+        assert_eq!(from_cfg[0].file_id, "SOURCE1:tsk:500");
+        assert_eq!(from_cfg[0].name, "db.sqlite");
+
+        // Jenkins credentials.xml -> secrets/master.key + secrets/hudson.util.Secret
+        let jenkins = load_devops_secrets_companions(&catalog, "SOURCE1", 510).unwrap();
+        assert_eq!(jenkins.len(), 2);
+        assert_eq!(jenkins[0].name, "master.key");
+        assert_eq!(jenkins[1].name, "hudson.util.Secret");
+
+        // Jenkins hudson.util.Secret -> sibling master.key + parent credentials.xml
+        let jenkins_rev = load_devops_secrets_companions(&catalog, "SOURCE1", 512).unwrap();
+        assert_eq!(jenkins_rev.len(), 2);
+        assert_eq!(jenkins_rev[0].name, "master.key");
+        assert_eq!(jenkins_rev[1].name, "credentials.xml");
+
+        // SSMS SqlStudio.bin -> same-user DPAPI master key only (skips Preferred and bob's key).
+        let ssms = load_devops_secrets_companions(&catalog, "SOURCE1", 520).unwrap();
+        assert_eq!(ssms.len(), 1);
+        assert_eq!(ssms[0].file_id, "SOURCE1:tsk:521");
+        assert_eq!(ssms[0].name, "11111111-2222-3333-4444-555555555555");
+    }
+
+    #[test]
+    fn single_item_verifiers_use_indexed_lookups_instead_of_full_table_scans() {
+        let dir = tempdir().unwrap();
+        let catalog = dir.path().join("tsk.sqlite");
+        let conn = Connection::open(&catalog).unwrap();
+        conn.execute_batch(
+            "CREATE TABLE tsk_image_info (obj_id INTEGER PRIMARY KEY, size INTEGER, ssize INTEGER);
+             CREATE TABLE tsk_fs_info (obj_id INTEGER PRIMARY KEY, img_offset INTEGER, block_size INTEGER, block_count INTEGER);
+             CREATE TABLE tsk_files (
+                 obj_id INTEGER PRIMARY KEY, fs_obj_id INTEGER, data_source_obj_id INTEGER,
+                 attr_type INTEGER, attr_id INTEGER, name TEXT, parent_path TEXT,
+                 type INTEGER, has_layout INTEGER, dir_type INTEGER, meta_type INTEGER,
+                 dir_flags INTEGER, meta_flags INTEGER, size INTEGER, meta_addr INTEGER, meta_seq INTEGER
+             );
+             CREATE TABLE tsk_file_layout (obj_id INTEGER, byte_start INTEGER, byte_len INTEGER, sequence INTEGER);
+             CREATE INDEX martyrdom_slack_base_by_stream
+               ON tsk_files(fs_obj_id,meta_addr,COALESCE(attr_type,-1),COALESCE(attr_id,-1),obj_id)
+               WHERE type=0;
+             CREATE INDEX martyrdom_file_layout_by_obj ON tsk_file_layout(obj_id, sequence);",
+        )
+        .unwrap();
+
+        let explain = |sql: &str| -> Vec<String> {
+            let mut stmt = conn.prepare(&format!("EXPLAIN QUERY PLAN {sql}")).unwrap();
+            stmt.query_map([], |row| row.get::<_, String>(3))
+                .unwrap()
+                .map(|r| r.unwrap())
+                .collect()
+        };
+
+        let del_pk = explain(
+            "SELECT f.obj_id FROM tsk_files f JOIN tsk_fs_info fs ON fs.obj_id=f.fs_obj_id \
+             JOIN tsk_image_info img ON img.obj_id=f.data_source_obj_id WHERE f.obj_id=1",
+        );
+        assert!(
+            del_pk.iter().all(|line| !line.contains("SCAN tsk_files")),
+            "deleted primary-key lookup must not full-scan tsk_files: {del_pk:?}"
+        );
+
+        let del_siblings = explain(
+            "SELECT attr_type, attr_id FROM tsk_files WHERE type=0 AND fs_obj_id=1 AND meta_addr=2",
+        );
+        assert!(
+            del_siblings.iter().any(|line| line.contains("martyrdom_slack_base_by_stream")),
+            "deleted/EFS sibling verification must use stream index: {del_siblings:?}"
+        );
+
+        let unalloc = explain(
+            "SELECT f.obj_id, l.sequence FROM tsk_files f JOIN tsk_file_layout l ON l.obj_id=f.obj_id \
+             WHERE f.obj_id=1 AND f.type=4",
+        );
+        assert!(
+            unalloc
+                .iter()
+                .all(|line| !line.contains("SCAN tsk_files") && !line.contains("SCAN tsk_file_layout")),
+            "unallocated verification must use indexed lookups: {unalloc:?}"
+        );
     }
 }

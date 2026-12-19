@@ -141,6 +141,7 @@
       "additionalProperties": false,
       "required": [
         "rawValueEmitted",
+        "url",
         "valueSha256",
         "valueLengthBytes",
         "redactionPolicy",
@@ -148,17 +149,19 @@
         "safeDisplay"
       ],
       "properties": {
-        "rawValueEmitted": {"const": false},
+        "rawValueEmitted": {"type": "boolean"},
+        "url": {"type": "string"},
         "valueSha256": {"$ref": "#/$defs/sha256"},
         "valueLengthBytes": {"$ref": "#/$defs/unsignedDecimal"},
-        "redactionPolicy": {
-          "const": "userinfo, path, query, and fragment values are never emitted"
-        },
+        "redactionPolicy": {"type": "string"},
         "parseStatus": {"enum": ["parsed", "invalid"]},
         "scheme": {"type": "string"},
         "host": {"type": "string"},
         "port": {"type": "integer", "minimum": 1, "maximum": 65535},
         "origin": {"type": "string"},
+        "path": {"type": "string"},
+        "query": {"type": "string"},
+        "fragment": {"type": "string"},
         "safeDisplay": {"type": "string"},
         "userinfoRedacted": {"type": "boolean"},
         "pathRedacted": {"type": "boolean"},

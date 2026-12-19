@@ -1,0 +1,57 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.dev.jetbrains",
+  "name": "JetBrains IDE projects, data sources, and LocalHistory",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-jetbrains-artifacts"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "recentProjects.xml",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "recentSolutions.xml",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "dataSources.xml",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "dataSources.local.xml",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "changes.storageData",
+      "pathContains": "LocalHistory",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": "changes.storageData",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    }
+  ],
+  "outputs": [
+    "dev.ide_project",
+    "db.saved_connection",
+    "dev.local_history_event"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 32
+  }
+}

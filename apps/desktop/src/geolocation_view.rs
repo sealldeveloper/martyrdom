@@ -1982,4 +1982,50 @@ mod tests {
             .collect::<HashSet<_>>();
         assert!(clusters.len() <= GRID_X as usize * GRID_Y as usize);
     }
+
+    #[test]
+    fn location_fitness_geo_artifact_parses_into_geopoint() {
+        let row = ArtifactRecord {
+            id: "geo-fit-1".into(),
+            case_id: "case-1".into(),
+            data_source_id: "src-1".into(),
+            file_id: Some("file-1".into()),
+            artifact_type: "geo.location".into(),
+            title: "Morning Run".into(),
+            value: "37.77490, -122.41940 · garmin_fit · track_point".into(),
+            source: "exports/activity.fit".into(),
+            timestamp: Some("2025-05-02T07:15:00Z".into()),
+            domain: None,
+            parser_id: "org.martyrdom.geolocation.history".into(),
+            parser_version: "0.1.0".into(),
+            provenance: json!({"parser": "org.martyrdom.geolocation.history"}),
+            details: json!({
+                "category": "geolocation",
+                "sensitivity": "private",
+                "attributes": {
+                    "latitude": 37.7749,
+                    "longitude": -122.4194,
+                    "altitude_m": 42.5,
+                    "accuracy_m": 6.0,
+                    "location_kind": "track_point",
+                    "source_app": "garmin_fit",
+                    "timestamp": "2025-05-02T07:15:00Z",
+                    "timestamp_raw": "2025-05-02T07:15:00Z",
+                    "source_timezone": "UTC"
+                }
+            }),
+        };
+        let point = GeoPoint::from_artifact(&row).expect("valid location-fitness geo.location");
+        assert_eq!(point.label, "Morning Run");
+        assert!((point.latitude - 37.7749).abs() < 1e-6);
+        assert!((point.longitude - (-122.4194)).abs() < 1e-6);
+        assert_eq!(point.altitude_m, Some(42.5));
+        assert_eq!(point.accuracy_m, Some(6.0));
+        assert_eq!(point.category, "track_point");
+        assert_eq!(point.sensitivity, "sensitive");
+        assert_eq!(point.timestamp.as_deref(), Some("2025-05-02T07:15:00Z"));
+        assert_eq!(point.raw_timestamp.as_deref(), Some("2025-05-02T07:15:00Z"));
+        assert_eq!(point.source_timezone.as_deref(), Some("UTC"));
+        assert_eq!(point.parser, "org.martyrdom.geolocation.history");
+    }
 }

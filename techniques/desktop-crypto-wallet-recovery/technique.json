@@ -1,0 +1,91 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.crypto.desktop-wallets",
+  "name": "Desktop crypto wallet recovery",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-desktop-crypto-wallet-recovery"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basenamePrefix": "UTC--",
+      "pathContains": "/keystore/",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basenamePrefix": "UTC--",
+      "extension": "json",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "pathContainsAny": [
+        "/.electrum/wallets/",
+        "/Electrum/wallets/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "basename": "default_wallet",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "basename": "seed.seco",
+      "pathContains": "/exodus.wallet/",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "extension": "seco",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "wallet.dat",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basenamePrefix": "UTC--",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basename": "default_wallet",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "basename": "seed.seco",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "wallet.dat",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    }
+  ],
+  "outputs": [
+    "crypto.wallet_vault"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 600,
+    "maxOutputMb": 32
+  }
+}

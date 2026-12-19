@@ -1,0 +1,3630 @@
+//! Production hybrid streaming execution engine for Martyrdom techniques, plus
+//! benchmark route selectors for head-to-head comparison against the legacy
+//! batched scheduler.
+//!
+//! Architecture overview (`ExecutionRoute::Production`, the default):
+//! 1. **In-process multi-threaded fast-path** for universal core scanners
+//!    (`org.martyrdom.file.type` and `org.martyrdom.extension.mismatch`) using
+//!    the exact same library crates as the standalone worker binaries — zero
+//!    process spawns, zero JSONL IPC, and inline MIME routing into downstream
+//!    MIME-dependent techniques without a global DuckDB catalog re-scan.
+//! 2. **Single-pass file-centric fan-out + persistent streaming workers** for
+//!    all ordinary file-mode techniques:
+//!    - *Directory sources*: verified read-only zero-copy path pass-through via
+//!      `EvidenceRoot` (with automatic fallback to shared refcounted staging for
+//!      prefix-truncated, derived, or SQLite-companion-bearing files).
+//!    - *Disk-image sources*: parallel bounded `icat` / container extraction
+//!      (4 concurrent extractors) into a shared refcounted `SharedStagedEntry`
+//!      so each matched image file is extracted **once** across all matching
+//!      techniques and deleted as soon as the last worker emits `complete`.
+//! 3. **Byte-threshold multi-worker sharding** (`k = 4` persistent workers when
+//!    total matched bytes >= 16 MiB or inputs >= 5,000) so CPU-heavy broad
+//!    scanners saturate multiple cores without adding spawn overhead on small runs.
+//! 4. **Decoupled single-writer async coalescing DuckDB sink + bulk promotion**:
+//!    workers never block on DuckDB `COMMIT`; artifacts across all concurrent
+//!    workers merge into vectorized `append_mixed_artifact_batches` commits and
+//!    complete in a single atomic `promote_artifact_runs_bulk` transaction.
+//! 5. **Seamless compatibility** for producers (`derived_file`), Keychain
+//!    handoff, special companion/group techniques, non-file adapters, and
+//!    cooperative cancellation (`AnalysisCancellation`).
+
+use std::{
+    collections::{HashMap, HashSet, VecDeque},
+    fs,
+    io::{BufWriter, Write},
+    path::{Path, PathBuf},
+    process::Stdio,
+    sync::{
+        Arc, Condvar, Mutex,
+        atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering},
+        mpsc,
+    },
+    thread,
+    time::{Duration, Instant},
+};
+
+use martyrdom_evidence::{EvidenceDirectory, EvidenceRoot, RootOptions};
+use serde_json::json;
+
+use super::{
+    ANALYSIS_CANCELLED, DerivedClaims, EXECUTION_QUANTUM_BYTES, FinishFrame, IngestService,
+    InputFrame, LIVE_ARTIFACT_BATCH_AGE, MAX_ARTIFACT_BATCH_BYTES, MAX_PROTOCOL_OUTPUT_BYTES,
+    PROTOCOL_QUEUE_FRAMES, PendingArtifacts, ProtocolRead, ScheduledTechnique, StagedInput,
+    StartFrame, TechniqueCandidate, TechniqueOutcome, WorkerExecution, api_clients_technique,
+    base_input_metadata, chromium_dpapi_consumer_technique, cli_credentials_recovery_technique,
+    cloud_vault_recovery_technique, copy_staging_evidence, copy_staging_evidence_prefix_checked,
+    db_client_credentials_technique, defers_for_file_type_classification,
+    devops_secrets_recovery_technique,
+    dropbox_dbx_recovery_technique, electron_secret_technique, encrypted_notes_recovery_technique,
+    filezilla_recovery_technique, is_non_firmware_mime, is_registry_hive_candidate,
+    jetbrains_technique,
+    keepass_recovery_technique, live_chat_caches_technique, macos_unified_logs_technique,
+    mail_credentials_recovery_technique, materialization_prefix_bytes, merge_outcome,
+    mime_for_candidate, normalize_artifact, onedrive_odl_recovery_technique,
+    onepassword_recovery_technique, open_staging_child, open_staging_parent_cached,
+    optional_technique_preflight, perf_metrics, rdcman_recovery_technique, read_bounded_stderr,
+    read_protocol, safe_basename, set_read_only, skip_ordinary_companions, stage_derived_prefix,
+    teams_v2_technique, technique_input_byte_limit, technique_supports_derived_files,
+    telegram_tdata_recovery_technique, terminal_sftp_recovery_technique, truncate,
+    validate_artifact_payload, validate_derived_content_path, wait_after_protocol,
+    wallet_vault_recovery_technique, web_container_logs_technique, whatsapp_crypt_recovery_technique,
+    windows_account_secret_technique, windows_credential_recovery_technique,
+    windows_cryptnet_cache_technique, windows_powershell_credential_recovery_technique,
+    windows_wifi_recovery_technique, windows_wireguard_recovery_technique,
+    windows_wmi_repository_technique, worker_pipe, write_frame, zoom_decrypted_technique,
+    zoom_native_db_technique,
+};
+use crate::{
+    control::now,
+    error::{AppError, AppResult},
+    models::{ArtifactBatch, ArtifactRecord, DataSourceRecord, ModuleRunRecord},
+    plugins::{PreparedCatalogMatcher, PreparedFileMatch, TechniqueDefinition, TechniqueMode},
+};
+
+const SHARD_BYTES_THRESHOLD: u64 = 16 * 1024 * 1024;
+const SHARD_INPUTS_THRESHOLD: usize = 5_000;
+const DEFAULT_SHARD_WORKERS: usize = 4;
+const IMAGE_EXTRACT_CONCURRENCY: usize = 4;
+const STREAM_WINDOW_DIRECTORY: usize = 256;
+const STREAM_WINDOW_IMAGE: usize = 64;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ExecutionRoute {
+    /// Production default: Hybrid Streaming Engine + Shared/Zero-Copy Staging +
+    /// Async Coalesced DuckDB Sink + Bulk Promotion + Adaptive Sharding + In-Process Fast-Path.
+    Production,
+    /// Legacy Route A: Original batched `ExecutionGovernor` scheduler.
+    Baseline,
+    /// Route D: Batched execution with parallel + 4096 + SQLite-throttle fixes.
+    FastBatches,
+    /// Route B: 1 persistent streaming worker per active technique + rolling per-technique staging.
+    PersistentStream,
+    /// Route C1: Single-pass file-centric fan-out + shared refcounted staging + persistent streaming workers.
+    SharedStageStream,
+    /// Route C2: Verified zero-copy direct read-only path pass-through + persistent streaming workers.
+    ZeroCopyStream,
+    /// Route E1: SharedStageStream + decoupled async coalesced DuckDB writer + bulk promotion.
+    FullHybridShared,
+    /// Route E2: ZeroCopyStream + decoupled async coalesced DuckDB writer + bulk promotion.
+    FullHybridZeroCopy,
+    /// Route E3: FullHybridZeroCopy + forced 4x sharding (>= 64 inputs).
+    FullHybridSharded,
+}
+
+impl ExecutionRoute {
+    pub fn from_env() -> Self {
+        match std::env::var("MARTYRDOM_EXECUTION_ROUTE")
+            .unwrap_or_default()
+            .trim()
+            .to_ascii_lowercase()
+            .as_str()
+        {
+            "baseline" | "legacy" | "a" => Self::Baseline,
+            "fast_batches" | "fast-batches" | "d" => Self::FastBatches,
+            "persistent_stream" | "persistent-stream" | "b" => Self::PersistentStream,
+            "shared_stage_stream" | "shared-stage-stream" | "c1" => Self::SharedStageStream,
+            "zero_copy_stream" | "zero-copy-stream" | "c2" => Self::ZeroCopyStream,
+            "full_hybrid_shared" | "full-hybrid-shared" | "e1" => Self::FullHybridShared,
+            "full_hybrid_zero_copy" | "full-hybrid-zero-copy" | "e2" => Self::FullHybridZeroCopy,
+            "full_hybrid_sharded" | "full-hybrid-sharded" | "e3" => Self::FullHybridSharded,
+            "production" | "hybrid" | "" => Self::Production,
+            _ => Self::Production,
+        }
+    }
+
+    pub fn explicit_from_env() -> Option<Self> {
+        let raw = std::env::var("MARTYRDOM_EXECUTION_ROUTE").ok()?;
+        if raw.trim().is_empty() {
+            return None;
+        }
+        Some(Self::from_env())
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Production => "PROD: Hybrid Stream+InProc+AutoShard",
+            Self::Baseline => "A: Legacy Baseline (old main batches)",
+            Self::FastBatches => "D: Fast Batches (parallel+4096+throttle)",
+            Self::PersistentStream => "B: Persistent Streaming (per-tech stage)",
+            Self::SharedStageStream => "C1: Shared-Stage Single-Pass Stream",
+            Self::ZeroCopyStream => "C2: Zero-Copy Direct Stream",
+            Self::FullHybridShared => "E1: Hybrid (SharedStage+AsyncDB+Bulk)",
+            Self::FullHybridZeroCopy => "E2: Hybrid (ZeroCopy+AsyncDB+Bulk)",
+            Self::FullHybridSharded => "E3: Hybrid (ZeroCopy+AsyncDB+4xShard)",
+        }
+    }
+}
+
+fn fast_slot_count() -> usize {
+    let cpus = std::thread::available_parallelism().map_or(2, |n| n.get());
+    cpus.saturating_sub(if cpus <= 4 { 1 } else { 2 })
+        .clamp(2, 12)
+}
+
+fn inprocess_fastpath_enabled() -> bool {
+    match std::env::var("MARTYRDOM_INPROCESS_FASTPATH")
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase()
+        .as_str()
+    {
+        "0" | "false" | "off" | "no" => false,
+        "1" | "true" | "on" | "yes" => true,
+        // Default ON in production; OFF under `cfg!(test)` so unit tests that
+        // inject custom mock scripts for `martyrdom-file-type` still exercise them.
+        _ => !cfg!(test),
+    }
+}
+
+/// Returns `true` if a technique uses specialized coordinator-side companion
+/// staging, custom directory layout, derived-file production, or a dedicated
+/// adapter rather than ordinary single-file streaming.
+fn needs_specialized_staging(id: &str) -> bool {
+    technique_supports_derived_files(id)
+        || id == "org.martyrdom.photorec.carver"
+        || id == "org.martyrdom.filesystem.deleted-recovery"
+        || id == "org.martyrdom.browser.cache"
+        || id == "org.martyrdom.browser.firefox"
+        || id == "org.martyrdom.firefox.credential-audit"
+        || id == "org.martyrdom.windows.usn"
+        || id == "org.martyrdom.windows.efs-recovery"
+        || windows_account_secret_technique(id)
+        || windows_wifi_recovery_technique(id)
+        || windows_wireguard_recovery_technique(id)
+        || windows_credential_recovery_technique(id)
+        || windows_powershell_credential_recovery_technique(id)
+        || chromium_dpapi_consumer_technique(id)
+        || electron_secret_technique(id)
+        || zoom_native_db_technique(id)
+        || dropbox_dbx_recovery_technique(id)
+        || telegram_tdata_recovery_technique(id)
+        || whatsapp_crypt_recovery_technique(id)
+        || keepass_recovery_technique(id)
+        || onepassword_recovery_technique(id)
+        || wallet_vault_recovery_technique(id)
+        || cloud_vault_recovery_technique(id)
+        || onedrive_odl_recovery_technique(id)
+        || rdcman_recovery_technique(id)
+        || filezilla_recovery_technique(id)
+        || db_client_credentials_technique(id)
+        || jetbrains_technique(id)
+        || api_clients_technique(id)
+        || live_chat_caches_technique(id)
+        || web_container_logs_technique(id)
+        || macos_unified_logs_technique(id)
+        || cli_credentials_recovery_technique(id)
+        || mail_credentials_recovery_technique(id)
+        || encrypted_notes_recovery_technique(id)
+        || terminal_sftp_recovery_technique(id)
+        || devops_secrets_recovery_technique(id)
+        || windows_wmi_repository_technique(id)
+        || teams_v2_technique(id)
+        || zoom_decrypted_technique(id)
+        || windows_cryptnet_cache_technique(id)
+}
+
+fn is_inprocess_candidate(technique: &ScheduledTechnique) -> bool {
+    if !inprocess_fastpath_enabled() {
+        return false;
+    }
+    matches!(
+        technique.definition.manifest.id.as_str(),
+        "org.martyrdom.file.type" | "org.martyrdom.extension.mismatch"
+    )
+}
+
+/// Refcounted staged file directory that automatically deletes itself once every
+/// matching technique has completed processing the input.
+struct SharedStagedEntry {
+    stage_dir: Option<PathBuf>,
+    staged_path: PathBuf,
+    companions: Vec<PathBuf>,
+    permit: Option<Arc<StagingWindow>>,
+}
+
+impl Drop for SharedStagedEntry {
+    fn drop(&mut self) {
+        if let Some(dir) = self.stage_dir.take() {
+            let t0 = Instant::now();
+            let _ = fs::remove_dir_all(&dir);
+            perf_metrics::add_cleanup(t0.elapsed().as_nanos() as u64);
+        }
+        if let Some(permit) = self.permit.take() {
+            permit.release();
+        }
+    }
+}
+
+/// Bounds how many files can be simultaneously staged on disk in streaming mode.
+struct StagingWindow {
+    max_in_flight: usize,
+    state: Mutex<usize>,
+    cv: Condvar,
+}
+
+impl StagingWindow {
+    fn new(max_in_flight: usize) -> Arc<Self> {
+        Arc::new(Self {
+            max_in_flight: max_in_flight.max(1),
+            state: Mutex::new(0),
+            cv: Condvar::new(),
+        })
+    }
+
+    fn acquire(&self) {
+        let mut count = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        while *count >= self.max_in_flight {
+            count = self.cv.wait(count).unwrap_or_else(|e| e.into_inner());
+        }
+        *count += 1;
+    }
+
+    fn release(&self) {
+        let mut count = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        *count = count.saturating_sub(1);
+        self.cv.notify_one();
+    }
+}
+
+struct SinkSubmission {
+    batch: ArtifactBatch,
+    job_id: String,
+    live_run: ModuleRunRecord,
+}
+
+/// Decoupled single-writer async coalescing DuckDB artifact sink.
+/// Workers push batches without waiting for DuckDB `COMMIT`; the sink merges
+/// batches across all techniques into large single-transaction Appender commits,
+/// marks runs live, and publishes `ingest.batchCommitted` events.
+struct AsyncArtifactSink {
+    sender: Option<mpsc::SyncSender<SinkSubmission>>,
+    handle: Option<thread::JoinHandle<AppResult<()>>>,
+}
+
+impl AsyncArtifactSink {
+    fn spawn(
+        service: IngestService,
+        coalesce_rows: usize,
+        coalesce_age: Duration,
+    ) -> Self {
+        let (sender, receiver) = mpsc::sync_channel::<SinkSubmission>(256);
+        let handle = thread::Builder::new()
+            .name("async-duckdb-sink".into())
+            .spawn(move || -> AppResult<()> {
+                let mut pending: Vec<SinkSubmission> = Vec::new();
+                let mut pending_rows: usize = 0;
+                let mut oldest: Option<Instant> = None;
+
+                let flush = |pending: &mut Vec<SinkSubmission>,
+                             pending_rows: &mut usize,
+                             oldest: &mut Option<Instant>|
+                 -> AppResult<()> {
+                    if pending.is_empty() {
+                        return Ok(());
+                    }
+                    let submissions = std::mem::take(pending);
+                    *pending_rows = 0;
+                    *oldest = None;
+                    let batches: Vec<ArtifactBatch> =
+                        submissions.iter().map(|s| s.batch.clone()).collect();
+                    let t0 = Instant::now();
+                    let commits = service.analytics.append_mixed_artifact_batches(&batches)?;
+                    perf_metrics::add_duckdb_append(t0.elapsed().as_nanos() as u64);
+                    for (sub, commit) in submissions.iter().zip(commits.iter()) {
+                        if commit.rows > 0 {
+                            perf_metrics::record_first_artifact();
+                            service.analytics.set_live_run(&sub.live_run, true);
+                            service.publish_nonfatal(
+                                &sub.batch.case_id,
+                                "ingest.batchCommitted",
+                                &json!({
+                                    "jobId": sub.job_id,
+                                    "moduleRunId": sub.live_run.id,
+                                    "techniqueId": sub.live_run.technique_id,
+                                    "dataSourceId": sub.batch.source_id,
+                                    "kind": "artifacts",
+                                    "rows": commit.rows,
+                                    "watermark": commit.watermark,
+                                    "batchSequence": sub.batch.batch_sequence,
+                                }),
+                            );
+                        }
+                    }
+                    Ok(())
+                };
+
+                loop {
+                    let timeout = oldest
+                        .map(|t| coalesce_age.saturating_sub(t.elapsed()))
+                        .unwrap_or(Duration::from_millis(100));
+                    match receiver.recv_timeout(timeout) {
+                        Ok(sub) => {
+                            if sub.batch.rows.is_empty() {
+                                continue;
+                            }
+                            if oldest.is_none() {
+                                oldest = Some(Instant::now());
+                            }
+                            pending_rows += sub.batch.rows.len();
+                            pending.push(sub);
+                            while pending_rows < coalesce_rows {
+                                match receiver.try_recv() {
+                                    Ok(next) => {
+                                        if !next.batch.rows.is_empty() {
+                                            pending_rows += next.batch.rows.len();
+                                            pending.push(next);
+                                        }
+                                    }
+                                    Err(_) => break,
+                                }
+                            }
+                            if pending_rows >= coalesce_rows
+                                || oldest.is_some_and(|t| t.elapsed() >= coalesce_age)
+                            {
+                                flush(&mut pending, &mut pending_rows, &mut oldest)?;
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Timeout) => {
+                            if !pending.is_empty()
+                                && oldest.is_some_and(|t| t.elapsed() >= coalesce_age)
+                            {
+                                flush(&mut pending, &mut pending_rows, &mut oldest)?;
+                            }
+                        }
+                        Err(mpsc::RecvTimeoutError::Disconnected) => {
+                            flush(&mut pending, &mut pending_rows, &mut oldest)?;
+                            break;
+                        }
+                    }
+                }
+                Ok(())
+            })
+            .expect("spawn async-duckdb-sink");
+        Self {
+            sender: Some(sender),
+            handle: Some(handle),
+        }
+    }
+
+    fn sender(&self) -> mpsc::SyncSender<SinkSubmission> {
+        self.sender.as_ref().expect("sink open").clone()
+    }
+
+    fn finish(mut self) -> AppResult<()> {
+        self.sender.take();
+        if let Some(handle) = self.handle.take() {
+            handle
+                .join()
+                .map_err(|_| AppError::Task("async duckdb sink panicked".into()))??;
+        }
+        Ok(())
+    }
+}
+
+struct StreamEnvelope {
+    staged: StagedInput,
+    _lease: Option<Arc<SharedStagedEntry>>,
+}
+
+#[derive(Clone, Copy)]
+enum StagingStrategy {
+    /// Route B: Each technique copies its own files on a rolling basis.
+    PerTechniqueRolling,
+    /// Route C1 / E1 / Disk Images: Single-pass fan-out extracts/copies each unique file ONCE with refcount.
+    SharedRefcounted,
+    /// Route C2 / E2 / E3 / Production Directory: Verified read-only direct path pass-through with fallback to shared staging.
+    ZeroCopyDirect,
+}
+
+#[derive(Clone, Copy)]
+struct StreamingOptions {
+    staging: StagingStrategy,
+    async_duckdb: bool,
+    bulk_promote: bool,
+    shard_workers: usize,
+    shard_inputs_threshold: usize,
+    shard_bytes_threshold: u64,
+    allow_inprocess: bool,
+}
+
+impl IngestService {
+    /// Entrypoint dispatching production hybrid streaming or benchmark routes.
+    pub(super) fn run_experimental_route(
+        &self,
+        route: ExecutionRoute,
+        root: Option<&Path>,
+        source: &DataSourceRecord,
+        techniques: &mut [ScheduledTechnique],
+        candidates: &mut HashMap<String, Vec<TechniqueCandidate>>,
+        overflow: &HashMap<String, u64>,
+    ) -> TechniqueOutcome {
+        struct RouteControlCleanup {
+            cancellations: Arc<Mutex<HashMap<String, Arc<AtomicBool>>>>,
+            deferrals: Arc<Mutex<HashMap<String, u64>>>,
+            job_ids: Vec<String>,
+        }
+        impl Drop for RouteControlCleanup {
+            fn drop(&mut self) {
+                if let Ok(mut map) = self.cancellations.lock() {
+                    for id in &self.job_ids {
+                        map.remove(id);
+                    }
+                }
+                if let Ok(mut map) = self.deferrals.lock() {
+                    for id in &self.job_ids {
+                        map.remove(id);
+                    }
+                }
+            }
+        }
+        let mut owned_job_ids = Vec::new();
+        if route != ExecutionRoute::Baseline
+            && let Ok(mut map) = self.technique_cancellations.lock()
+        {
+            for t in techniques.iter() {
+                if !map.contains_key(&t.job.id) {
+                    map.insert(t.job.id.clone(), Arc::new(AtomicBool::new(false)));
+                    owned_job_ids.push(t.job.id.clone());
+                }
+            }
+        }
+        let _route_controls = RouteControlCleanup {
+            cancellations: self.technique_cancellations.clone(),
+            deferrals: self.technique_deferrals.clone(),
+            job_ids: owned_job_ids,
+        };
+        match route {
+            ExecutionRoute::Baseline => {
+                self.run_selected_techniques_baseline(root, source, techniques, candidates, overflow)
+            }
+            ExecutionRoute::Production => self.run_production_hybrid(
+                root,
+                source,
+                techniques,
+                candidates,
+                overflow,
+            ),
+            ExecutionRoute::FastBatches => {
+                self.run_fast_batches_route(root, source, techniques, candidates, overflow)
+            }
+            ExecutionRoute::PersistentStream => self.run_streaming_route(
+                root,
+                source,
+                techniques,
+                candidates,
+                overflow,
+                StreamingOptions {
+                    staging: StagingStrategy::PerTechniqueRolling,
+                    async_duckdb: false,
+                    bulk_promote: false,
+                    shard_workers: 1,
+                    shard_inputs_threshold: usize::MAX,
+                    shard_bytes_threshold: u64::MAX,
+                    allow_inprocess: false,
+                },
+            ),
+            ExecutionRoute::SharedStageStream => self.run_streaming_route(
+                root,
+                source,
+                techniques,
+                candidates,
+                overflow,
+                StreamingOptions {
+                    staging: StagingStrategy::SharedRefcounted,
+                    async_duckdb: false,
+                    bulk_promote: false,
+                    shard_workers: 1,
+                    shard_inputs_threshold: usize::MAX,
+                    shard_bytes_threshold: u64::MAX,
+                    allow_inprocess: false,
+                },
+            ),
+            ExecutionRoute::ZeroCopyStream => self.run_streaming_route(
+                root,
+                source,
+                techniques,
+                candidates,
+                overflow,
+                StreamingOptions {
+                    staging: StagingStrategy::ZeroCopyDirect,
+                    async_duckdb: false,
+                    bulk_promote: false,
+                    shard_workers: 1,
+                    shard_inputs_threshold: usize::MAX,
+                    shard_bytes_threshold: u64::MAX,
+                    allow_inprocess: false,
+                },
+            ),
+            ExecutionRoute::FullHybridShared => self.run_streaming_route(
+                root,
+                source,
+                techniques,
+                candidates,
+                overflow,
+                StreamingOptions {
+                    staging: StagingStrategy::SharedRefcounted,
+                    async_duckdb: true,
+                    bulk_promote: true,
+                    shard_workers: 1,
+                    shard_inputs_threshold: usize::MAX,
+                    shard_bytes_threshold: u64::MAX,
+                    allow_inprocess: false,
+                },
+            ),
+            ExecutionRoute::FullHybridZeroCopy => self.run_streaming_route(
+                root,
+                source,
+                techniques,
+                candidates,
+                overflow,
+                StreamingOptions {
+                    staging: StagingStrategy::ZeroCopyDirect,
+                    async_duckdb: true,
+                    bulk_promote: true,
+                    shard_workers: 1,
+                    shard_inputs_threshold: usize::MAX,
+                    shard_bytes_threshold: u64::MAX,
+                    allow_inprocess: false,
+                },
+            ),
+            ExecutionRoute::FullHybridSharded => self.run_streaming_route(
+                root,
+                source,
+                techniques,
+                candidates,
+                overflow,
+                StreamingOptions {
+                    staging: StagingStrategy::ZeroCopyDirect,
+                    async_duckdb: true,
+                    bulk_promote: true,
+                    shard_workers: DEFAULT_SHARD_WORKERS,
+                    shard_inputs_threshold: 64,
+                    shard_bytes_threshold: SHARD_BYTES_THRESHOLD,
+                    allow_inprocess: false,
+                },
+            ),
+        }
+    }
+
+    /// Production default engine:
+    /// - Streams all ordinary file-mode techniques (zero-copy direct for directories,
+    ///   parallel 4x single-pass shared staging for disk images), with in-process
+    ///   multi-threaded fast-path for `file-type` and `extension-mismatch`, adaptive
+    ///   byte/count 4x sharding, coalesced async DuckDB commits, and bulk promotion.
+    /// - Delegates specialized companion/producer/Keychain-handoff/adapter techniques
+    ///   cleanly to the battle-tested specialized coordinator path, then streams any
+    ///   newly derived producer files into downstream techniques!
+    fn run_production_hybrid(
+        &self,
+        root: Option<&Path>,
+        source: &DataSourceRecord,
+        techniques: &mut [ScheduledTechnique],
+        candidates: &mut HashMap<String, Vec<TechniqueCandidate>>,
+        overflow: &HashMap<String, u64>,
+    ) -> TechniqueOutcome {
+        if techniques.is_empty() {
+            return TechniqueOutcome::default();
+        }
+        let keychain_handoff_active = techniques.iter().any(|t| {
+            matches!(
+                t.definition.manifest.id.as_str(),
+                "org.martyrdom.browser.chromium"
+                    if t.run_config.chromium_use_recovered_keychain_secret
+            ) || matches!(
+                t.definition.manifest.id.as_str(),
+                "org.martyrdom.chat.electron-secrets"
+                    if t.run_config.electron_use_recovered_keychain_secret
+            )
+        });
+
+        let mut specialized_indices = Vec::new();
+        let mut streamable_indices = Vec::new();
+
+        for (idx, t) in techniques.iter().enumerate() {
+            let id = &t.definition.manifest.id;
+            let has_registry_hive = !skip_ordinary_companions(id)
+                && candidates
+                    .get(id)
+                    .is_some_and(|list| list.iter().any(|c| is_registry_hive_candidate(&c.relative_path)));
+            let is_specialized = t.definition.manifest.mode != TechniqueMode::File
+                || needs_specialized_staging(id)
+                || has_registry_hive
+                || (keychain_handoff_active && id == "org.martyrdom.macos.keychain")
+                || t.run_config.firefox_primary_password.is_some();
+            if is_specialized {
+                specialized_indices.push(idx);
+            } else {
+                streamable_indices.push(idx);
+            }
+        }
+
+        // Fast path: if every selected technique is streamable (the common case for
+        // broad scans and most multi-technique analyses), run the pure streaming engine!
+        let opts = StreamingOptions {
+            staging: if root.is_some() {
+                StagingStrategy::ZeroCopyDirect
+            } else {
+                StagingStrategy::SharedRefcounted
+            },
+            async_duckdb: true,
+            bulk_promote: true,
+            shard_workers: DEFAULT_SHARD_WORKERS,
+            shard_inputs_threshold: SHARD_INPUTS_THRESHOLD,
+            shard_bytes_threshold: SHARD_BYTES_THRESHOLD,
+            allow_inprocess: true,
+        };
+
+        if specialized_indices.is_empty() {
+            return self.run_streaming_route(root, source, techniques, candidates, overflow, opts);
+        }
+
+        if streamable_indices.is_empty() {
+            return self.run_selected_techniques_baseline(
+                root, source, techniques, candidates, overflow,
+            );
+        }
+
+        // Mixed run (streamable + specialized/producers/Keychain):
+        // 1. If any producer exists, run specialized techniques first if they produce
+        //    derived files, OR run streamable non-MIME techniques immediately so
+        //    `file-type` classifies existing files first, then run specialized techniques,
+        //    then feed any derived files into streamable techniques.
+        let has_producers = specialized_indices
+            .iter()
+            .any(|&i| technique_supports_derived_files(&techniques[i].definition.manifest.id));
+        let has_classifier_streamable = streamable_indices
+            .iter()
+            .any(|&i| techniques[i].definition.manifest.id == "org.martyrdom.file.type");
+
+        let mut aggregate = TechniqueOutcome::default();
+
+        // Phase A: Run streamable techniques on all currently indexed files right away
+        // (unless producers exist and will emit derived files that streamable techniques
+        // also need to process — in which case we still run `file-type` + immediate
+        // techniques now, and if derived files are produced we do a clean derived pass!).
+        let mut streamable_subset: Vec<ScheduledTechnique> = streamable_indices
+            .iter()
+            .map(|&i| ScheduledTechnique {
+                definition: techniques[i].definition.clone(),
+                job: techniques[i].job.clone(),
+                run: techniques[i].run.clone(),
+                run_config: std::mem::take(&mut techniques[i].run_config),
+            })
+            .collect();
+        let mut streamable_candidates = HashMap::new();
+        let mut streamable_overflow = HashMap::new();
+        for t in &streamable_subset {
+            let id = &t.definition.manifest.id;
+            if let Some(c) = candidates.remove(id) {
+                streamable_candidates.insert(id.clone(), c);
+            }
+            if let Some(&ov) = overflow.get(id) {
+                streamable_overflow.insert(id.clone(), ov);
+            }
+        }
+
+        // When producers are present, run them first if no classifier is in streamable,
+        // otherwise run classifier/streamable first so MIME projections exist for producers,
+        // then run producers + specialized, then run a derived pass if any derived files arrived!
+        let _ = (has_producers, has_classifier_streamable);
+        let phase_a_out = self.run_streaming_route(
+            root,
+            source,
+            &mut streamable_subset,
+            &mut streamable_candidates,
+            &streamable_overflow,
+            opts,
+        );
+        merge_outcome(&mut aggregate, phase_a_out);
+        for (&orig_idx, updated) in streamable_indices.iter().zip(streamable_subset.into_iter()) {
+            techniques[orig_idx] = updated;
+        }
+
+        // Phase B: Run specialized techniques (producers, DPAPI/companion, Keychain handoff, adapters).
+        let mut specialized_subset: Vec<ScheduledTechnique> = specialized_indices
+            .iter()
+            .map(|&i| ScheduledTechnique {
+                definition: techniques[i].definition.clone(),
+                job: techniques[i].job.clone(),
+                run: techniques[i].run.clone(),
+                run_config: std::mem::take(&mut techniques[i].run_config),
+            })
+            .collect();
+        let mut specialized_candidates = HashMap::new();
+        let mut specialized_overflow = HashMap::new();
+        for t in &specialized_subset {
+            let id = &t.definition.manifest.id;
+            if let Some(c) = candidates.remove(id) {
+                specialized_candidates.insert(id.clone(), c);
+            }
+            if let Some(&ov) = overflow.get(id) {
+                specialized_overflow.insert(id.clone(), ov);
+            }
+        }
+        // If `file-type` ran in Phase A and any specialized technique has a MIME selector,
+        // refresh its candidates from the newly updated catalog!
+        let mime_spec_templates: Vec<ScheduledTechnique> = specialized_subset
+            .iter()
+            .filter(|t| {
+                t.definition
+                    .manifest
+                    .selectors
+                    .iter()
+                    .any(|s| s.mime_type.is_some())
+            })
+            .cloned()
+            .collect();
+        if !mime_spec_templates.is_empty() {
+            if let Ok((refreshed, _)) =
+                self.collect_indexed_candidates(source, &mime_spec_templates)
+            {
+                for (id, list) in refreshed {
+                    specialized_candidates.insert(id, list);
+                }
+            }
+        }
+        let phase_b_out = self.run_selected_techniques_baseline(
+            root,
+            source,
+            &mut specialized_subset,
+            &mut specialized_candidates,
+            &specialized_overflow,
+        );
+        let derived_children = phase_b_out.derived.clone();
+        merge_outcome(&mut aggregate, phase_b_out);
+        for (&orig_idx, updated) in specialized_indices.iter().zip(specialized_subset.into_iter()) {
+            techniques[orig_idx] = updated;
+        }
+
+        // Phase C: If producers emitted derived files, route them into matching streamable
+        // techniques in a fast follow-up streaming pass (skipping original already-processed files)!
+        if !derived_children.is_empty() {
+            let mut derived_map: HashMap<String, Vec<TechniqueCandidate>> = HashMap::new();
+            let stream_defs: Vec<TechniqueDefinition> = streamable_indices
+                .iter()
+                .map(|&i| techniques[i].definition.clone())
+                .collect();
+            let stream_matchers: Vec<_> = stream_defs
+                .iter()
+                .map(TechniqueDefinition::prepared_matcher)
+                .collect();
+            let catalog_matcher = PreparedCatalogMatcher::new(&stream_matchers);
+            let mut matched_pos = Vec::new();
+            for child in &derived_children {
+                let prepared = PreparedFileMatch::new(&child.relative_path, &child.relative_path);
+                let mime = mime_for_candidate(child);
+                catalog_matcher.matching_indices_into(&prepared, &mime, child.size, &mut matched_pos);
+                for &pos in &matched_pos {
+                    derived_map
+                        .entry(stream_defs[pos].manifest.id.clone())
+                        .or_default()
+                        .push(child.clone());
+                }
+            }
+            let rerun_indices: Vec<usize> = streamable_indices
+                .iter()
+                .copied()
+                .filter(|&i| {
+                    derived_map
+                        .get(&techniques[i].definition.manifest.id)
+                        .is_some_and(|v| !v.is_empty())
+                })
+                .collect();
+            if !rerun_indices.is_empty() {
+                let mut rerun_subset: Vec<ScheduledTechnique> = rerun_indices
+                    .iter()
+                    .map(|&i| techniques[i].clone())
+                    .collect();
+                let phase_c_out = self.run_streaming_route(
+                    root,
+                    source,
+                    &mut rerun_subset,
+                    &mut derived_map,
+                    &HashMap::new(),
+                    opts,
+                );
+                merge_outcome(&mut aggregate, phase_c_out);
+                for (&orig_idx, updated) in rerun_indices.iter().zip(rerun_subset.into_iter()) {
+                    techniques[orig_idx] = updated;
+                }
+            }
+        }
+
+        aggregate
+    }
+
+    /// Route D: Keep batched worker-per-batch execution, but remove:
+    /// 1) `heavy_sources` 1-per-source serialization lock
+    /// 2) `capacity::slots()` 2 -> +1/s cold ramp
+    /// 3) `active_nodes > 1` batch cap shrinking (256 -> 4096)
+    /// 4) blocking MIME-independent techniques behind `file-type`
+    /// 5) excessive SQLite `persist_technique` writes per batch
+    fn run_fast_batches_route(
+        &self,
+        root: Option<&Path>,
+        source: &DataSourceRecord,
+        techniques: &mut [ScheduledTechnique],
+        candidates: &mut HashMap<String, Vec<TechniqueCandidate>>,
+        overflow: &HashMap<String, u64>,
+    ) -> TechniqueOutcome {
+        let Some(root) = root else {
+            return self.run_selected_techniques_baseline(
+                None, source, techniques, candidates, overflow,
+            );
+        };
+        let slots = fast_slot_count();
+        let classifier_idx = techniques
+            .iter()
+            .position(|t| t.definition.manifest.id == "org.martyrdom.file.type");
+
+        let mut mime_dep_indices = Vec::new();
+        let mut immediate_indices = Vec::new();
+        for (i, t) in techniques.iter().enumerate() {
+            let needs_mime = classifier_idx.is_some()
+                && Some(i) != classifier_idx
+                && defers_for_file_type_classification(&t.definition);
+            if needs_mime {
+                mime_dep_indices.push(i);
+            } else {
+                immediate_indices.push(i);
+            }
+        }
+
+        let mut aggregate = TechniqueOutcome::default();
+        self.run_batched_group_parallel(
+            root,
+            source,
+            techniques,
+            &immediate_indices,
+            candidates,
+            overflow,
+            slots,
+            &mut aggregate,
+        );
+
+        if !mime_dep_indices.is_empty() {
+            let templates: Vec<ScheduledTechnique> =
+                mime_dep_indices.iter().map(|&i| techniques[i].clone()).collect();
+            let t0 = Instant::now();
+            if let Ok((mut refreshed, _)) = self.collect_indexed_candidates(source, &templates) {
+                perf_metrics::add_selection(t0.elapsed().as_nanos() as u64);
+                for (k, v) in refreshed.drain() {
+                    candidates.insert(k, v);
+                }
+            }
+            self.run_batched_group_parallel(
+                root,
+                source,
+                techniques,
+                &mime_dep_indices,
+                candidates,
+                overflow,
+                slots,
+                &mut aggregate,
+            );
+        }
+
+        aggregate
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_batched_group_parallel(
+        &self,
+        root: &Path,
+        source: &DataSourceRecord,
+        techniques: &mut [ScheduledTechnique],
+        indices: &[usize],
+        candidates: &mut HashMap<String, Vec<TechniqueCandidate>>,
+        overflow: &HashMap<String, u64>,
+        slots: usize,
+        aggregate: &mut TechniqueOutcome,
+    ) {
+        let mut work_queue = VecDeque::new();
+        for &idx in indices {
+            let id = techniques[idx].definition.manifest.id.clone();
+            let matched = candidates.remove(&id).unwrap_or_default();
+            let dropped = overflow.get(&id).copied().unwrap_or(0);
+            if matched.is_empty() {
+                if techniques[idx].definition.manifest.mode == TechniqueMode::File
+                    && id != "org.martyrdom.photorec.carver"
+                {
+                    self.finish_technique(
+                        &mut techniques[idx],
+                        "skipped",
+                        "no-matching-inputs",
+                        "No indexed files matched this technique's selectors",
+                        None,
+                    );
+                }
+                continue;
+            }
+            let record = techniques[idx].clone();
+            work_queue.push_back((idx, record, matched, dropped));
+        }
+
+        if work_queue.is_empty() {
+            return;
+        }
+
+        let queue = Mutex::new(work_queue);
+        let results: Mutex<Vec<(usize, ScheduledTechnique, TechniqueOutcome)>> =
+            Mutex::new(Vec::new());
+        let worker_count = slots.min(indices.len().max(1));
+
+        thread::scope(|scope| {
+            for _ in 0..worker_count {
+                let queue_ref = &queue;
+                let results_ref = &results;
+                let coord = self.clone();
+                scope.spawn(move || {
+                    loop {
+                        let next = { queue_ref.lock().unwrap().pop_front() };
+                        let Some((idx, mut record, matched, dropped)) = next else {
+                            break;
+                        };
+                        let outcome = coord.run_single_technique_large_batches(
+                            root,
+                            source,
+                            &mut record,
+                            matched,
+                            dropped,
+                        );
+                        results_ref.lock().unwrap().push((idx, record, outcome));
+                    }
+                });
+            }
+        });
+
+        for (idx, record, outcome) in results.into_inner().unwrap() {
+            techniques[idx] = record;
+            aggregate.processed += outcome.processed;
+            aggregate.artifacts += outcome.artifacts;
+            aggregate.warnings += outcome.warnings;
+        }
+    }
+
+    fn run_single_technique_large_batches(
+        &self,
+        root: &Path,
+        source: &DataSourceRecord,
+        technique: &mut ScheduledTechnique,
+        matched: Vec<TechniqueCandidate>,
+        dropped: u64,
+    ) -> TechniqueOutcome {
+        let technique_id = technique.definition.manifest.id.clone();
+        match optional_technique_preflight(&technique_id, || {
+            self.technique_start_config(technique, None)
+        }) {
+            Ok(Some(completion)) => {
+                self.finish_technique(
+                    technique,
+                    &completion.status,
+                    &completion.phase,
+                    &completion.message,
+                    completion.error,
+                );
+                return TechniqueOutcome::default();
+            }
+            Ok(None) => {}
+            Err(error) => {
+                let msg = error.to_string();
+                self.finish_technique(
+                    technique,
+                    "failed",
+                    "execution-failed",
+                    &msg,
+                    Some(msg.clone()),
+                );
+                return TechniqueOutcome {
+                    warnings: 1,
+                    ..TechniqueOutcome::default()
+                };
+            }
+        }
+        let Some(executable) = self.resolve_technique_executable(&technique.definition) else {
+            self.finish_technique(
+                technique,
+                "skipped",
+                "runner-unavailable",
+                "Technique executable unavailable",
+                None,
+            );
+            return TechniqueOutcome {
+                warnings: 1,
+                ..TechniqueOutcome::default()
+            };
+        };
+        let prefix_bytes = materialization_prefix_bytes(&technique_id);
+        let stage_limit =
+            technique_input_byte_limit(technique, self.config.max_technique_stage_bytes)
+                .min(EXECUTION_QUANTUM_BYTES);
+        let batch_cap = 4_096usize.min(self.config.max_technique_inputs);
+        let (batches, oversized) = super::partition_candidates_by_size(
+            matched,
+            batch_cap,
+            stage_limit,
+            |c| prefix_bytes.map_or(c.size, |l| c.size.min(l)),
+        );
+
+        let total_inputs: u64 = batches.iter().map(|b| b.len() as u64).sum();
+        technique.job.status = "running".into();
+        technique.job.phase = "parsing".into();
+        technique.job.total = Some(total_inputs);
+        technique.job.started_at = Some(now());
+        technique.job.warning_count += oversized + dropped;
+        technique.run.status = "running".into();
+        technique.run.started_at = technique.job.started_at.clone();
+        technique.run.warning_count = technique.job.warning_count;
+
+        let mut total_outcome = TechniqueOutcome::default();
+        let mut successful_batches = 0u64;
+        let mut failed: Option<String> = None;
+
+        for (batch_idx, batch) in batches.into_iter().enumerate() {
+            if self.technique_cancelled(technique) {
+                failed = Some(ANALYSIS_CANCELLED.into());
+                break;
+            }
+            let stage = match self.stage_technique_inputs_execution(
+                root,
+                source,
+                technique,
+                &batch,
+                batch_idx,
+            ) {
+                Ok(s) => s,
+                Err(err) => {
+                    failed = Some(format!("Could not stage worker batch: {err}"));
+                    break;
+                }
+            };
+            if stage.staged.is_empty() {
+                let _ = fs::remove_dir_all(&stage.stage_root);
+                continue;
+            }
+            let protocol_run_id = format!("{}:batch-{batch_idx:06}", technique.run.id);
+            let controlled_output_root =
+                technique_supports_derived_files(&technique_id).then(|| stage.stage_root.join("output"));
+            match self.execute_technique(
+                source,
+                technique,
+                &executable,
+                &protocol_run_id,
+                &stage.staged,
+                controlled_output_root,
+            ) {
+                Ok(outcome) => {
+                    if outcome.processed > 0 && !outcome.all_rejected() {
+                        successful_batches += 1;
+                    }
+                    total_outcome.processed += outcome.processed;
+                    total_outcome.artifacts += outcome.artifacts;
+                    total_outcome.warnings += outcome.warnings;
+                }
+                Err(err) => {
+                    failed = Some(format!("Technique worker failed: {err}"));
+                }
+            }
+            let t_clean = Instant::now();
+            let _ = fs::remove_dir_all(&stage.stage_root);
+            perf_metrics::add_cleanup(t_clean.elapsed().as_nanos() as u64);
+            if failed.is_some() {
+                break;
+            }
+        }
+        self.remove_technique_stage_root(source, technique);
+
+        if self.technique_cancelled(technique) {
+            self.finish_technique(technique, "cancelled", "cancelled", ANALYSIS_CANCELLED, None);
+        } else if let Some(msg) = failed {
+            self.finish_technique(technique, "failed", "failed", &msg, Some(msg.clone()));
+            total_outcome.warnings += 1;
+        } else if successful_batches == 0 {
+            self.finish_technique(
+                technique,
+                "skipped",
+                "inputs-rejected",
+                "No inputs could be parsed",
+                None,
+            );
+        } else {
+            let msg = format!(
+                "Processed {} inputs in {} fast batches and committed {} artifacts",
+                technique.run.processed, successful_batches, technique.run.artifact_count
+            );
+            self.finish_technique(technique, "complete", "complete", &msg, None);
+        }
+        total_outcome
+    }
+
+    /// Unified streaming engine supporting BOTH directory sources (`Some(root)`)
+    /// and disk-image sources (`None`)!
+    fn run_streaming_route(
+        &self,
+        root: Option<&Path>,
+        source: &DataSourceRecord,
+        techniques: &mut [ScheduledTechnique],
+        candidates: &mut HashMap<String, Vec<TechniqueCandidate>>,
+        overflow: &HashMap<String, u64>,
+        opts: StreamingOptions,
+    ) -> TechniqueOutcome {
+        // For disk images, PerTechniqueRolling falls back to SharedRefcounted so
+        // every image file is extracted once rather than redundantly per technique.
+        let effective_staging = if root.is_none() {
+            StagingStrategy::SharedRefcounted
+        } else {
+            opts.staging
+        };
+        let opts = StreamingOptions {
+            staging: effective_staging,
+            ..opts
+        };
+
+        let async_sink = opts.async_duckdb.then(|| {
+            AsyncArtifactSink::spawn(
+                self.clone(),
+                self.config.ingest_batch_rows.max(5_000),
+                Duration::from_millis(200),
+            )
+        });
+        let sink_tx = async_sink.as_ref().map(|s| s.sender());
+
+        let classifier_idx = techniques
+            .iter()
+            .position(|t| t.definition.manifest.id == "org.martyrdom.file.type");
+
+        let mut mime_dep_indices = Vec::new();
+        let mut active_indices = Vec::new();
+        let mut skipped_indices = Vec::new();
+        let mut fallback_mime_candidates: HashMap<usize, Vec<TechniqueCandidate>> = HashMap::new();
+
+        for (i, t) in techniques.iter_mut().enumerate() {
+            let id = t.definition.manifest.id.clone();
+            if self.technique_cancelled(t) {
+                self.finish_technique(t, "cancelled", "cancelled", ANALYSIS_CANCELLED, None);
+                continue;
+            }
+            if t.definition.manifest.mode != TechniqueMode::File
+                || id == "org.martyrdom.photorec.carver"
+            {
+                skipped_indices.push((i, "runner-unsupported", "Unsupported in file streaming mode"));
+                continue;
+            }
+            match optional_technique_preflight(&id, || self.technique_start_config(t, None)) {
+                Ok(Some(completion)) => {
+                    self.finish_technique(
+                        t,
+                        &completion.status,
+                        &completion.phase,
+                        &completion.message,
+                        completion.error,
+                    );
+                    continue;
+                }
+                Ok(None) => {}
+                Err(error) => {
+                    let msg = error.to_string();
+                    self.finish_technique(
+                        t,
+                        "failed",
+                        "execution-failed",
+                        &msg,
+                        Some(msg.clone()),
+                    );
+                    continue;
+                }
+            }
+            let needs_mime = classifier_idx.is_some()
+                && Some(i) != classifier_idx
+                && defers_for_file_type_classification(&t.definition);
+            if needs_mime {
+                if let Some(orig) = candidates.remove(&id) {
+                    fallback_mime_candidates.insert(i, orig);
+                }
+                mime_dep_indices.push(i);
+            } else if candidates.get(&id).is_some_and(|v| !v.is_empty()) {
+                active_indices.push(i);
+            } else {
+                skipped_indices.push((
+                    i,
+                    "no-matching-inputs",
+                    "No indexed files matched this technique's selectors",
+                ));
+            }
+        }
+
+        for (idx, phase, msg) in skipped_indices {
+            self.finish_technique(&mut techniques[idx], "skipped", phase, msg, None);
+        }
+
+        let mime_dep_defs: Vec<TechniqueDefinition> = mime_dep_indices
+            .iter()
+            .map(|&i| techniques[i].definition.clone())
+            .collect();
+        let mime_dep_matchers: Vec<_> = mime_dep_defs
+            .iter()
+            .map(TechniqueDefinition::prepared_matcher)
+            .collect();
+        let mime_catalog_matcher = PreparedCatalogMatcher::new(&mime_dep_matchers);
+
+        let mut aggregate = TechniqueOutcome::default();
+        let mut discovered_mime_candidates: HashMap<usize, Vec<(TechniqueCandidate, String)>> =
+            HashMap::new();
+        let mut promoted_runs: Vec<(usize, String, String, String)> = Vec::new();
+
+        match opts.staging {
+            StagingStrategy::PerTechniqueRolling => {
+                if let Some(dir_root) = root {
+                    self.run_streaming_per_technique(
+                        dir_root,
+                        source,
+                        techniques,
+                        &active_indices,
+                        candidates,
+                        overflow,
+                        &opts,
+                        sink_tx.as_ref(),
+                        classifier_idx,
+                        &mime_dep_indices,
+                        &mime_catalog_matcher,
+                        &mut discovered_mime_candidates,
+                        &mut promoted_runs,
+                        &mut aggregate,
+                    );
+                }
+            }
+            StagingStrategy::SharedRefcounted | StagingStrategy::ZeroCopyDirect => {
+                self.run_streaming_single_pass_fanout(
+                    root,
+                    source,
+                    techniques,
+                    &active_indices,
+                    candidates,
+                    overflow,
+                    &opts,
+                    sink_tx.as_ref(),
+                    classifier_idx,
+                    &mime_dep_indices,
+                    &mime_catalog_matcher,
+                    &mut discovered_mime_candidates,
+                    &mut promoted_runs,
+                    &mut aggregate,
+                );
+            }
+        }
+
+        // Run any MIME-dependent techniques that received live-discovered inputs from `file-type`
+        // merged with any path/extension-matched inputs that had no conflicting MIME override.
+        if !mime_dep_indices.is_empty() {
+            let mut active_mime_indices = Vec::new();
+            for &idx in &mime_dep_indices {
+                if self.technique_cancelled(&techniques[idx])
+                    || self.is_technique_cancel_requested(&techniques[idx].job.id)
+                {
+                    self.finish_technique(
+                        &mut techniques[idx],
+                        "cancelled",
+                        "cancelled",
+                        ANALYSIS_CANCELLED,
+                        None,
+                    );
+                    continue;
+                }
+                let id = techniques[idx].definition.manifest.id.clone();
+                let is_firmware = id == "org.martyrdom.firmware.layout";
+                let mut seen = HashSet::new();
+                let mut list = Vec::new();
+                for (cand, detected_mime) in
+                    discovered_mime_candidates.remove(&idx).unwrap_or_default()
+                {
+                    if seen.insert(cand.file_id.clone())
+                        && (!is_firmware
+                            || (cand.size >= 12 && !is_non_firmware_mime(&detected_mime)))
+                    {
+                        list.push(cand);
+                    }
+                }
+                for cand in fallback_mime_candidates.remove(&idx).unwrap_or_default() {
+                    if seen.insert(cand.file_id.clone())
+                        && (!is_firmware
+                            || (cand.size >= 12
+                                && !is_non_firmware_mime(&mime_for_candidate(&cand))))
+                    {
+                        list.push(cand);
+                    }
+                }
+                if list.is_empty() {
+                    self.finish_technique(
+                        &mut techniques[idx],
+                        "skipped",
+                        "no-matching-inputs",
+                        "No indexed files matched this technique's MIME selectors",
+                        None,
+                    );
+                } else {
+                    candidates.insert(id, list);
+                    active_mime_indices.push(idx);
+                }
+            }
+            if !active_mime_indices.is_empty() {
+                let mut unused = HashMap::new();
+                match opts.staging {
+                    StagingStrategy::PerTechniqueRolling => {
+                        if let Some(dir_root) = root {
+                            self.run_streaming_per_technique(
+                                dir_root,
+                                source,
+                                techniques,
+                                &active_mime_indices,
+                                candidates,
+                                overflow,
+                                &opts,
+                                sink_tx.as_ref(),
+                                None,
+                                &[],
+                                &mime_catalog_matcher,
+                                &mut unused,
+                                &mut promoted_runs,
+                                &mut aggregate,
+                            );
+                        }
+                    }
+                    StagingStrategy::SharedRefcounted | StagingStrategy::ZeroCopyDirect => {
+                        self.run_streaming_single_pass_fanout(
+                            root,
+                            source,
+                            techniques,
+                            &active_mime_indices,
+                            candidates,
+                            overflow,
+                            &opts,
+                            sink_tx.as_ref(),
+                            None,
+                            &[],
+                            &mime_catalog_matcher,
+                            &mut unused,
+                            &mut promoted_runs,
+                            &mut aggregate,
+                        );
+                    }
+                }
+            }
+        }
+
+        // Drain the async DuckDB sink BEFORE promoting runs so every row is durably committed.
+        drop(sink_tx);
+        let mut sink_failed = None;
+        if let Some(sink) = async_sink {
+            if let Err(err) = sink.finish() {
+                tracing::error!(error = %err, "async duckdb sink failed");
+                sink_failed = Some(err.to_string());
+                aggregate.warnings += 1;
+            }
+        }
+
+        // Perform bulk atomic promotion in ONE DuckDB transaction!
+        if opts.bulk_promote && !promoted_runs.is_empty() {
+            if let Some(err_msg) = sink_failed {
+                for (idx, _, _, _) in &promoted_runs {
+                    let t = &mut techniques[*idx];
+                    self.finish_technique(
+                        t,
+                        "failed",
+                        "artifact-commit-failed",
+                        &err_msg,
+                        Some(err_msg.clone()),
+                    );
+                }
+            } else {
+                let bulk_args: Vec<(String, String, String)> = promoted_runs
+                    .iter()
+                    .map(|(_, tid, ver, run_id)| (tid.clone(), ver.clone(), run_id.clone()))
+                    .collect();
+                let t0 = Instant::now();
+                match self
+                    .analytics
+                    .promote_artifact_runs_bulk(&source.case_id, &source.id, &bulk_args)
+                {
+                    Ok(watermark) => {
+                        perf_metrics::add_duckdb_promote(t0.elapsed().as_nanos() as u64);
+                        let completed_at = now();
+                        for (idx, _, _, _) in &promoted_runs {
+                            let t = &mut techniques[*idx];
+                            t.run_config.clear_secrets();
+                            self.analytics.set_live_run(&t.run, false);
+                            self.publish_nonfatal(
+                                &t.run.case_id,
+                                "ingest.batchCommitted",
+                                &json!({
+                                    "jobId": t.job.id,
+                                    "moduleRunId": t.run.id,
+                                    "techniqueId": t.run.technique_id,
+                                    "dataSourceId": t.run.data_source_id,
+                                    "kind": "artifacts",
+                                    "rows": t.run.artifact_count,
+                                    "watermark": watermark,
+                                    "currentSet": true,
+                                }),
+                            );
+                            t.job.status = "complete".into();
+                            t.job.phase = "complete".into();
+                            t.job.completed_at = Some(completed_at.clone());
+                            t.run.status = "complete".into();
+                            t.run.completed_at = Some(completed_at.clone());
+                            self.persist_technique(t);
+                        }
+                    }
+                    Err(err) => {
+                        let msg = err.to_string();
+                        tracing::error!(error = %msg, "bulk promotion failed");
+                        aggregate.warnings += 1;
+                        for (idx, _, _, _) in &promoted_runs {
+                            let t = &mut techniques[*idx];
+                            self.finish_technique(
+                                t,
+                                "failed",
+                                "artifact-promotion-failed",
+                                "Analysis output was retained for audit but could not become the current result set",
+                                Some(msg.clone()),
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
+        aggregate
+    }
+
+    /// Route B: Each technique owns a persistent streaming worker + bounded rolling staging thread.
+    #[allow(clippy::too_many_arguments)]
+    fn run_streaming_per_technique(
+        &self,
+        root: &Path,
+        source: &DataSourceRecord,
+        techniques: &mut [ScheduledTechnique],
+        active_indices: &[usize],
+        candidates: &mut HashMap<String, Vec<TechniqueCandidate>>,
+        overflow: &HashMap<String, u64>,
+        opts: &StreamingOptions,
+        sink_tx: Option<&mpsc::SyncSender<SinkSubmission>>,
+        classifier_idx: Option<usize>,
+        mime_dep_indices: &[usize],
+        mime_catalog_matcher: &PreparedCatalogMatcher<'_, '_>,
+        discovered_mime: &mut HashMap<usize, Vec<(TechniqueCandidate, String)>>,
+        promoted_runs: &mut Vec<(usize, String, String, String)>,
+        aggregate: &mut TechniqueOutcome,
+    ) {
+        if active_indices.is_empty() {
+            return;
+        }
+        let slots = fast_slot_count();
+        let mut work_queue = VecDeque::new();
+        for &idx in active_indices {
+            let id = techniques[idx].definition.manifest.id.clone();
+            let matched = candidates.remove(&id).unwrap_or_default();
+            let dropped = overflow.get(&id).copied().unwrap_or(0);
+            work_queue.push_back((idx, techniques[idx].clone(), matched, dropped));
+        }
+
+        let queue = Mutex::new(work_queue);
+        let results: Mutex<Vec<(usize, ScheduledTechnique, TechniqueOutcome, bool)>> =
+            Mutex::new(Vec::new());
+        let mime_out: Mutex<HashMap<usize, Vec<(TechniqueCandidate, String)>>> =
+            Mutex::new(HashMap::new());
+        let worker_threads = slots.min(active_indices.len());
+
+        thread::scope(|scope| {
+            for _ in 0..worker_threads {
+                let queue_ref = &queue;
+                let results_ref = &results;
+                let mime_out_ref = &mime_out;
+                let mut coord = self.clone();
+                let sink_cloned = sink_tx.cloned();
+                scope.spawn(move || {
+                    loop {
+                        let next = { queue_ref.lock().unwrap().pop_front() };
+                        let Some((idx, mut record, matched, dropped)) = next else {
+                            break;
+                        };
+                        coord.technique_abort = coord.technique_cancel_flag(&record.job.id);
+                        let is_classifier =
+                            Some(idx) == classifier_idx && !mime_dep_indices.is_empty();
+                        let (outcome, succeeded) = coord.run_persistent_worker_rolling_stage(
+                            root,
+                            source,
+                            &mut record,
+                            matched,
+                            dropped,
+                            opts,
+                            sink_cloned.as_ref(),
+                            is_classifier.then_some((
+                                mime_dep_indices,
+                                mime_catalog_matcher,
+                                mime_out_ref,
+                            )),
+                        );
+                        results_ref
+                            .lock()
+                            .unwrap()
+                            .push((idx, record, outcome, succeeded));
+                    }
+                });
+            }
+        });
+
+        for (k, v) in mime_out.into_inner().unwrap() {
+            discovered_mime.entry(k).or_default().extend(v);
+        }
+        for (idx, record, outcome, succeeded) in results.into_inner().unwrap() {
+            techniques[idx] = record;
+            if succeeded && opts.bulk_promote {
+                let t = &techniques[idx];
+                promoted_runs.push((
+                    idx,
+                    t.run.technique_id.clone(),
+                    t.run.technique_version.clone(),
+                    t.run.id.clone(),
+                ));
+            }
+            aggregate.processed += outcome.processed;
+            aggregate.artifacts += outcome.artifacts;
+            aggregate.warnings += outcome.warnings;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn run_persistent_worker_rolling_stage(
+        &self,
+        root: &Path,
+        source: &DataSourceRecord,
+        technique: &mut ScheduledTechnique,
+        matched: Vec<TechniqueCandidate>,
+        dropped: u64,
+        opts: &StreamingOptions,
+        sink_tx: Option<&mpsc::SyncSender<SinkSubmission>>,
+        mime_router: Option<(
+            &[usize],
+            &PreparedCatalogMatcher<'_, '_>,
+            &Mutex<HashMap<usize, Vec<(TechniqueCandidate, String)>>>,
+        )>,
+    ) -> (TechniqueOutcome, bool) {
+        let Some(executable) = self.resolve_technique_executable(&technique.definition) else {
+            self.finish_technique(
+                technique,
+                "skipped",
+                "runner-unavailable",
+                "Technique executable unavailable",
+                None,
+            );
+            return (
+                TechniqueOutcome {
+                    warnings: 1,
+                    ..TechniqueOutcome::default()
+                },
+                false,
+            );
+        };
+
+        let technique_id = technique.definition.manifest.id.clone();
+        let total = matched.len() as u64;
+        technique.job.status = "running".into();
+        technique.job.phase = "parsing".into();
+        technique.job.total = Some(total);
+        technique.job.started_at = Some(now());
+        technique.job.warning_count += dropped;
+        technique.run.status = "running".into();
+        technique.run.started_at = technique.job.started_at.clone();
+        technique.run.warning_count = technique.job.warning_count;
+
+        let stage_base = self
+            .config
+            .data_dir
+            .join("cases")
+            .join(&source.case_id)
+            .join("sources")
+            .join(&source.id)
+            .join("techniques")
+            .join(&technique.run.id)
+            .join("stream");
+        let _ = fs::create_dir_all(&stage_base);
+
+        let window = StagingWindow::new(64);
+        let (input_tx, input_rx) = mpsc::sync_channel::<StreamEnvelope>(64);
+
+        let worker_run_id = format!("{}:stream-0", technique.run.id);
+        let prefix_bytes = materialization_prefix_bytes(&technique_id);
+        let byte_limit =
+            technique_input_byte_limit(technique, self.config.max_technique_stage_bytes);
+        let skip_comp = skip_ordinary_companions(&technique_id);
+        let root_buf = root.to_path_buf();
+        let stage_base_clone = stage_base.clone();
+        let data_dir = self.config.data_dir.clone();
+        let source_clone = source.clone();
+        let run_id_clone = worker_run_id.clone();
+        let window_clone = window.clone();
+        let cancel_check_coord = self.clone();
+        let cancel_check_tech = technique.clone();
+
+        let candidate_by_file: HashMap<String, TechniqueCandidate> = if mime_router.is_some() {
+            matched
+                .iter()
+                .map(|c| (c.file_id.clone(), c.clone()))
+                .collect()
+        } else {
+            HashMap::new()
+        };
+
+        let mut outcome = TechniqueOutcome::default();
+        let mut failed: Option<String> = None;
+
+        thread::scope(|scope| {
+            let stager = scope.spawn(move || {
+                let Ok(evidence_root) = EvidenceRoot::open(&root_buf, RootOptions::default()) else {
+                    return;
+                };
+                let mut parent_cache = HashMap::<PathBuf, EvidenceDirectory>::new();
+                for (seq, candidate) in matched.into_iter().enumerate() {
+                    if cancel_check_coord.technique_cancelled(&cancel_check_tech) {
+                        break;
+                    }
+                    let materialized_size =
+                        prefix_bytes.map_or(candidate.size, |l| candidate.size.min(l));
+                    if materialized_size > byte_limit {
+                        continue;
+                    }
+                    window_clone.acquire();
+                    let t0 = Instant::now();
+                    let input_dir = stage_base_clone.join(format!("in-{seq:06}"));
+                    if fs::create_dir_all(&input_dir).is_err() {
+                        window_clone.release();
+                        continue;
+                    }
+                    let staged_name = safe_basename(&candidate.relative_path)
+                        .unwrap_or_else(|_| "input.bin".into());
+                    let staged_path = input_dir.join(staged_name);
+                    let mut companions = Vec::new();
+                    let mut copied_bytes = 0u64;
+                    let mut copied_files = 0u64;
+
+                    let ok = if let Some(content_path) = &candidate.content_path {
+                        if prefix_bytes.is_some() {
+                            stage_derived_prefix(
+                                &data_dir,
+                                &source_clone,
+                                content_path,
+                                candidate.size,
+                                materialized_size,
+                                &staged_path,
+                            )
+                            .is_ok()
+                        } else if let Ok((resolved, _)) =
+                            validate_derived_content_path(&data_dir, &source_clone, content_path)
+                        {
+                            fs::copy(&resolved, &staged_path).is_ok()
+                        } else {
+                            false
+                        }
+                    } else if let Ok(parent) = open_staging_parent_cached(
+                        &evidence_root,
+                        &candidate.relative_path,
+                        &mut parent_cache,
+                    ) && let Ok(original) = open_staging_child(
+                        &evidence_root,
+                        parent,
+                        candidate.relative_path.file_name().unwrap_or_default(),
+                    ) {
+                        let copy_ok = if prefix_bytes.is_some() {
+                            copy_staging_evidence_prefix_checked(
+                                &evidence_root,
+                                &original,
+                                candidate.size,
+                                materialized_size,
+                                &staged_path,
+                                false,
+                            )
+                            .is_ok()
+                        } else {
+                            copy_staging_evidence(&evidence_root, &original, &staged_path).is_ok()
+                        };
+                        if copy_ok && !skip_comp {
+                            if let Some(base) = candidate.relative_path.file_name() {
+                                for suffix in ["-wal", "-shm", "-journal"] {
+                                    let mut cname = base.to_os_string();
+                                    cname.push(suffix);
+                                    if let Ok(comp) =
+                                        open_staging_child(&evidence_root, parent, &cname)
+                                    {
+                                        let target = input_dir.join(&cname);
+                                        if copy_staging_evidence(&evidence_root, &comp, &target)
+                                            .is_ok()
+                                        {
+                                            let _ = set_read_only(&target);
+                                            copied_bytes += comp.len();
+                                            copied_files += 1;
+                                            companions.push(target);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        copy_ok
+                    } else {
+                        false
+                    };
+
+                    if !ok {
+                        let _ = fs::remove_dir_all(&input_dir);
+                        window_clone.release();
+                        continue;
+                    }
+                    let _ = set_read_only(&staged_path);
+                    copied_bytes += materialized_size;
+                    copied_files += 1;
+                    perf_metrics::add_staging(
+                        t0.elapsed().as_nanos() as u64,
+                        copied_files,
+                        copied_bytes,
+                    );
+
+                    let mut metadata = base_input_metadata(&candidate);
+                    if prefix_bytes.is_some() {
+                        metadata.insert(
+                            "materialization".into(),
+                            json!({
+                                "kind": "prefix", "offset": 0, "length": materialized_size,
+                                "logical_size": candidate.size,
+                            }),
+                        );
+                    }
+                    let staged = StagedInput {
+                        input_id: format!("in-{seq:06}"),
+                        worker_run_id: run_id_clone.clone(),
+                        file_id: candidate.file_id.clone(),
+                        source_path: candidate
+                            .relative_path
+                            .to_string_lossy()
+                            .replace('\\', "/"),
+                        staged_path: staged_path.clone(),
+                        companions: companions.clone(),
+                        metadata,
+                        derivation_depth: candidate.derivation_depth,
+                        content_sha256: candidate.content_sha256.clone(),
+                        ancestry_hashes: candidate.ancestry_hashes.clone(),
+                    };
+                    let lease = Arc::new(SharedStagedEntry {
+                        stage_dir: Some(input_dir),
+                        staged_path,
+                        companions,
+                        permit: Some(window_clone.clone()),
+                    });
+                    if input_tx
+                        .send(StreamEnvelope {
+                            staged,
+                            _lease: Some(lease),
+                        })
+                        .is_err()
+                    {
+                        break;
+                    }
+                }
+            });
+
+            match self.execute_streaming_worker(
+                source,
+                technique,
+                &executable,
+                &worker_run_id,
+                input_rx,
+                sink_tx,
+                mime_router.map(|(indices, matcher, out)| {
+                    (Some(root), indices, matcher, out, &candidate_by_file)
+                }),
+            ) {
+                Ok(res) => outcome = res,
+                Err(err) => failed = Some(format!("Streaming worker failed: {err}")),
+            }
+            let _ = stager.join();
+        });
+
+        let t_clean = Instant::now();
+        let _ = fs::remove_dir_all(&stage_base);
+        self.remove_technique_stage_root(source, technique);
+        perf_metrics::add_cleanup(t_clean.elapsed().as_nanos() as u64);
+
+        self.finalize_streaming_technique(technique, outcome, failed, opts.bulk_promote)
+    }
+
+    /// Single-pass file-centric fan-out supporting:
+    /// - Directory zero-copy direct read-only pass-through (with safe fallback to shared staging)
+    /// - Disk-image parallel 4x shared-stage extraction (each matched file extracted ONCE!)
+    /// - In-process multi-threaded fast-path for `file-type` and `extension-mismatch`
+    /// - Adaptive byte/count multi-worker sharding (`k = 4` persistent workers)
+    #[allow(clippy::too_many_arguments)]
+    fn run_streaming_single_pass_fanout(
+        &self,
+        root: Option<&Path>,
+        source: &DataSourceRecord,
+        techniques: &mut [ScheduledTechnique],
+        active_indices: &[usize],
+        candidates: &mut HashMap<String, Vec<TechniqueCandidate>>,
+        overflow: &HashMap<String, u64>,
+        opts: &StreamingOptions,
+        sink_tx: Option<&mpsc::SyncSender<SinkSubmission>>,
+        classifier_idx: Option<usize>,
+        mime_dep_indices: &[usize],
+        mime_catalog_matcher: &PreparedCatalogMatcher<'_, '_>,
+        discovered_mime: &mut HashMap<usize, Vec<(TechniqueCandidate, String)>>,
+        promoted_runs: &mut Vec<(usize, String, String, String)>,
+        aggregate: &mut TechniqueOutcome,
+    ) {
+        if active_indices.is_empty() {
+            return;
+        }
+
+        enum SlotBackend {
+            InProcess,
+            Worker(PathBuf),
+        }
+
+        let mut unique_files: Vec<TechniqueCandidate> = Vec::new();
+        let mut file_index_by_id: HashMap<String, usize> = HashMap::new();
+        let mut file_targets: Vec<Vec<usize>> = Vec::new();
+        let mut per_slot_counts: Vec<usize> = vec![0; active_indices.len()];
+        let mut per_slot_bytes: Vec<u64> = vec![0; active_indices.len()];
+        let mut runnable_slots: Vec<Option<(SlotBackend, ScheduledTechnique)>> =
+            Vec::with_capacity(active_indices.len());
+
+        for (slot_pos, &tech_idx) in active_indices.iter().enumerate() {
+            let id = techniques[tech_idx].definition.manifest.id.clone();
+            let list = candidates.remove(&id).unwrap_or_default();
+            let dropped = overflow.get(&id).copied().unwrap_or(0);
+            let backend = if opts.allow_inprocess && is_inprocess_candidate(&techniques[tech_idx]) {
+                SlotBackend::InProcess
+            } else if let Some(exe) =
+                self.resolve_technique_executable(&techniques[tech_idx].definition)
+            {
+                SlotBackend::Worker(exe)
+            } else {
+                self.finish_technique(
+                    &mut techniques[tech_idx],
+                    "skipped",
+                    "runner-unavailable",
+                    "Technique executable unavailable",
+                    None,
+                );
+                runnable_slots.push(None);
+                continue;
+            };
+            let mut rec = techniques[tech_idx].clone();
+            rec.job.status = "running".into();
+            rec.job.phase = "parsing".into();
+            rec.job.total = Some(list.len() as u64);
+            rec.job.started_at = Some(now());
+            rec.job.warning_count += dropped;
+            rec.run.status = "running".into();
+            rec.run.started_at = rec.job.started_at.clone();
+            rec.run.warning_count = rec.job.warning_count;
+
+            let prefix = materialization_prefix_bytes(&id);
+            per_slot_counts[slot_pos] = list.len();
+            per_slot_bytes[slot_pos] = list
+                .iter()
+                .map(|c| prefix.map_or(c.size, |l| c.size.min(l)))
+                .fold(0u64, u64::saturating_add);
+
+            for cand in list {
+                let fidx = *file_index_by_id.entry(cand.file_id.clone()).or_insert_with(|| {
+                    let pos = unique_files.len();
+                    unique_files.push(cand.clone());
+                    file_targets.push(Vec::new());
+                    pos
+                });
+                file_targets[fidx].push(slot_pos);
+            }
+            runnable_slots.push(Some((backend, rec)));
+        }
+
+        let shared_stage_root = self
+            .config
+            .data_dir
+            .join("cases")
+            .join(&source.case_id)
+            .join("sources")
+            .join(&source.id)
+            .join("techniques")
+            .join(format!("shared-stream-{}", ulid::Ulid::new()));
+        let needs_shared_dir = root.is_none()
+            || matches!(opts.staging, StagingStrategy::SharedRefcounted)
+            || unique_files.iter().any(|c| c.content_path.is_some())
+            || runnable_slots.iter().any(|entry| {
+                entry.as_ref().is_some_and(|(_, rec)| {
+                    materialization_prefix_bytes(&rec.definition.manifest.id).is_some()
+                })
+            });
+        if needs_shared_dir {
+            let _ = fs::create_dir_all(&shared_stage_root);
+        }
+
+        let candidate_by_file: HashMap<String, TechniqueCandidate> =
+            if classifier_idx.is_some() && !mime_dep_indices.is_empty() {
+                unique_files
+                    .iter()
+                    .map(|c| (c.file_id.clone(), c.clone()))
+                    .collect()
+            } else {
+                HashMap::new()
+            };
+
+        let mime_out: Mutex<HashMap<usize, Vec<(TechniqueCandidate, String)>>> =
+            Mutex::new(HashMap::new());
+        let results: Mutex<Vec<(usize, ScheduledTechnique, TechniqueOutcome, Option<String>)>> =
+            Mutex::new(Vec::new());
+
+        let mut slot_senders: Vec<Vec<mpsc::SyncSender<StreamEnvelope>>> = (0..active_indices.len())
+            .map(|_| Vec::new())
+            .collect();
+        let mut slot_receivers: Vec<Vec<mpsc::Receiver<StreamEnvelope>>> =
+            (0..active_indices.len()).map(|_| Vec::new()).collect();
+        let mut slot_prefix: Vec<Option<u64>> = vec![None; active_indices.len()];
+        let mut slot_skip_comp: Vec<bool> = vec![true; active_indices.len()];
+        let mut slot_run_ids: Vec<String> = vec![String::new(); active_indices.len()];
+        let mut slot_cancel_flags: Vec<Option<Arc<AtomicBool>>> = vec![None; active_indices.len()];
+
+        for (slot_pos, entry) in runnable_slots.iter().enumerate() {
+            let Some((backend, rec)) = entry else { continue };
+            let tid = &rec.definition.manifest.id;
+            slot_prefix[slot_pos] = materialization_prefix_bytes(tid);
+            slot_skip_comp[slot_pos] = skip_ordinary_companions(tid);
+            slot_run_ids[slot_pos] = rec.run.id.clone();
+            slot_cancel_flags[slot_pos] = self.technique_cancel_flag(&rec.job.id);
+
+            let shards = match backend {
+                SlotBackend::InProcess => {
+                    // In-process scanners scale cheaply with zero process spawn cost!
+                    fast_slot_count().min(8).min(per_slot_counts[slot_pos].div_ceil(64).max(1))
+                }
+                SlotBackend::Worker(_) => {
+                    let qualifies = opts.shard_workers > 1
+                        && !technique_supports_derived_files(tid)
+                        && (per_slot_counts[slot_pos] >= opts.shard_inputs_threshold
+                            || per_slot_bytes[slot_pos] >= opts.shard_bytes_threshold);
+                    if qualifies { opts.shard_workers } else { 1 }
+                }
+            };
+            for _ in 0..shards {
+                let (tx, rx) = mpsc::sync_channel::<StreamEnvelope>(128);
+                slot_senders[slot_pos].push(tx);
+                slot_receivers[slot_pos].push(rx);
+            }
+        }
+
+        let window = StagingWindow::new(if root.is_some() {
+            STREAM_WINDOW_DIRECTORY
+        } else {
+            STREAM_WINDOW_IMAGE
+        });
+
+        // Shared abort flag polled by fan-out threads and in-process workers.
+        let cancel_probe = techniques.first().cloned();
+        let aborted = Arc::new(AtomicBool::new(false));
+
+        thread::scope(|scope| {
+            for (slot_pos, entry) in runnable_slots.into_iter().enumerate() {
+                let Some((backend, rec)) = entry else { continue };
+                let tech_idx = active_indices[slot_pos];
+                let rxs = std::mem::take(&mut slot_receivers[slot_pos]);
+                let is_classifier =
+                    Some(tech_idx) == classifier_idx && !mime_dep_indices.is_empty();
+                let results_ref = &results;
+                let mime_out_ref = &mime_out;
+                let candidate_map_ref = &candidate_by_file;
+                let mut coord = self.clone();
+                coord.technique_abort = slot_cancel_flags[slot_pos].clone();
+                let sink_cloned = sink_tx.cloned();
+                let abort_flag = aborted.clone();
+
+                match backend {
+                    SlotBackend::InProcess => {
+                        scope.spawn(move || {
+                            let mut record = rec;
+                            let res = coord.execute_inprocess_technique_sharded(
+                                root,
+                                source,
+                                &mut record,
+                                rxs,
+                                sink_cloned.as_ref(),
+                                &abort_flag,
+                                is_classifier.then_some((
+                                    mime_dep_indices,
+                                    mime_catalog_matcher,
+                                    mime_out_ref,
+                                    candidate_map_ref,
+                                )),
+                            );
+                            let (outcome, err) = match res {
+                                Ok(o) => (o, None),
+                                Err(e) => (TechniqueOutcome::default(), Some(e.to_string())),
+                            };
+                            results_ref
+                                .lock()
+                                .unwrap()
+                                .push((tech_idx, record, outcome, err));
+                        });
+                    }
+                    SlotBackend::Worker(exe) if rxs.len() == 1 => {
+                        let rx = rxs.into_iter().next().unwrap();
+                        let mut record = rec;
+                        let worker_run_id = format!("{}:stream-0", record.run.id);
+                        scope.spawn(move || {
+                            let res = coord.execute_streaming_worker(
+                                source,
+                                &mut record,
+                                &exe,
+                                &worker_run_id,
+                                rx,
+                                sink_cloned.as_ref(),
+                                is_classifier.then_some((
+                                    root,
+                                    mime_dep_indices,
+                                    mime_catalog_matcher,
+                                    mime_out_ref,
+                                    candidate_map_ref,
+                                )),
+                            );
+                            let (outcome, err) = match res {
+                                Ok(o) => (o, None),
+                                Err(e) => (TechniqueOutcome::default(), Some(e.to_string())),
+                            };
+                            results_ref
+                                .lock()
+                                .unwrap()
+                                .push((tech_idx, record, outcome, err));
+                        });
+                    }
+                    SlotBackend::Worker(exe) => {
+                        scope.spawn(move || {
+                            let shard_results: Mutex<
+                                Vec<(TechniqueOutcome, u64, u64, u64, Option<String>)>,
+                            > = Mutex::new(Vec::new());
+                            thread::scope(|inner| {
+                                for (shard_id, rx) in rxs.into_iter().enumerate() {
+                                    let mut shard_rec = rec.clone();
+                                    let exe_c = exe.clone();
+                                    let coord_c = coord.clone();
+                                    let sink_c = sink_cloned.clone();
+                                    let sr_ref = &shard_results;
+                                    let worker_run_id =
+                                        format!("{}:shard-{shard_id}", shard_rec.run.id);
+                                    inner.spawn(move || {
+                                        let res = coord_c.execute_streaming_worker(
+                                            source,
+                                            &mut shard_rec,
+                                            &exe_c,
+                                            &worker_run_id,
+                                            rx,
+                                            sink_c.as_ref(),
+                                            is_classifier.then_some((
+                                                root,
+                                                mime_dep_indices,
+                                                mime_catalog_matcher,
+                                                mime_out_ref,
+                                                candidate_map_ref,
+                                            )),
+                                        );
+                                        let (outcome, err) = match res {
+                                            Ok(o) => (o, None),
+                                            Err(e) => {
+                                                (TechniqueOutcome::default(), Some(e.to_string()))
+                                            }
+                                        };
+                                        sr_ref.lock().unwrap().push((
+                                            outcome,
+                                            shard_rec.run.processed,
+                                            shard_rec.run.artifact_count,
+                                            shard_rec.run.warning_count,
+                                            err,
+                                        ));
+                                    });
+                                }
+                            });
+                            let mut merged_rec = rec;
+                            let mut merged_out = TechniqueOutcome::default();
+                            let mut first_err = None;
+                            let mut total_proc = 0u64;
+                            let mut total_arts = 0u64;
+                            let mut total_warn = 0u64;
+                            for (o, p, a, w, err) in shard_results.into_inner().unwrap() {
+                                merged_out.processed += o.processed;
+                                merged_out.rejected += o.rejected;
+                                merged_out.artifacts += o.artifacts;
+                                merged_out.warnings += o.warnings;
+                                total_proc += p;
+                                total_arts += a;
+                                total_warn += w;
+                                if first_err.is_none() {
+                                    first_err = err;
+                                }
+                            }
+                            merged_rec.job.processed = total_proc;
+                            merged_rec.run.processed = total_proc;
+                            merged_rec.run.artifact_count = total_arts;
+                            merged_rec.job.warning_count = total_warn;
+                            merged_rec.run.warning_count = total_warn;
+                            results_ref
+                                .lock()
+                                .unwrap()
+                                .push((tech_idx, merged_rec, merged_out, first_err));
+                        });
+                    }
+                }
+            }
+
+            // Single-pass file-centric fan-out producer:
+            // - Disk images: 4 parallel `icat` extractor threads extracting each unique file ONCE!
+            // - Shared-stage directories: 4 parallel copy threads copying each unique file ONCE!
+            // - Zero-copy directories: 2 threads verifying via EvidenceRoot and streaming paths directly!
+            let fanout_threads = if root.is_none() {
+                IMAGE_EXTRACT_CONCURRENCY.min(fast_slot_count())
+            } else if matches!(opts.staging, StagingStrategy::SharedRefcounted) {
+                4.min(fast_slot_count())
+            } else {
+                2.min(fast_slot_count())
+            };
+            let next_file = AtomicUsize::new(0);
+            let rr_counters: Vec<AtomicUsize> = (0..active_indices.len())
+                .map(|_| AtomicUsize::new(0))
+                .collect();
+
+            let unique_files_ref = &unique_files;
+            let file_targets_ref = &file_targets;
+            let slot_senders_ref = &slot_senders;
+            let slot_prefix_ref = &slot_prefix;
+            let slot_skip_comp_ref = &slot_skip_comp;
+            let slot_run_ids_ref = &slot_run_ids;
+            let slot_cancel_flags_ref = &slot_cancel_flags;
+            let rr_ref = &rr_counters;
+            let shared_stage_ref = &shared_stage_root;
+            let window_ref = &window;
+            let data_dir_ref = &self.config.data_dir;
+            let coord_ref = self;
+            let cancel_probe_ref = &cancel_probe;
+            let aborted_ref = &aborted;
+
+            thread::scope(|fan_scope| {
+                for _ in 0..fanout_threads {
+                    let next_ref = &next_file;
+                    fan_scope.spawn(move || {
+                        let evidence_root = root.and_then(|r| {
+                            EvidenceRoot::open(r, RootOptions::default()).ok()
+                        });
+                        if root.is_some() && evidence_root.is_none() {
+                            return;
+                        }
+                        let mut parent_cache = HashMap::<PathBuf, EvidenceDirectory>::new();
+                        loop {
+                            if aborted_ref.load(Ordering::Relaxed)
+                                || cancel_probe_ref
+                                    .as_ref()
+                                    .is_some_and(|t| coord_ref.technique_cancelled(t))
+                            {
+                                aborted_ref.store(true, Ordering::Release);
+                                break;
+                            }
+                            let fidx = next_ref.fetch_add(1, Ordering::Relaxed);
+                            if fidx >= unique_files_ref.len() {
+                                break;
+                            }
+                            let candidate = &unique_files_ref[fidx];
+                            let active_targets: Vec<usize> = file_targets_ref[fidx]
+                                .iter()
+                                .copied()
+                                .filter(|&s| {
+                                    !slot_cancel_flags_ref[s]
+                                        .as_ref()
+                                        .is_some_and(|flag| flag.load(Ordering::Acquire))
+                                })
+                                .collect();
+                            let targets = active_targets.as_slice();
+                            if targets.is_empty() {
+                                continue;
+                            }
+
+                            let any_needs_companions =
+                                targets.iter().any(|&s| !slot_skip_comp_ref[s]);
+                            let max_prefix = if targets.iter().all(|&s| slot_prefix_ref[s].is_some())
+                            {
+                                targets.iter().filter_map(|&s| slot_prefix_ref[s]).max()
+                            } else {
+                                None
+                            };
+
+                            let shared_entry: Option<Arc<SharedStagedEntry>> =
+                                if let (Some(dir_root), Some(ev_root)) = (root, evidence_root.as_ref())
+                                {
+                                    // Directory source path!
+                                    let needs_prefix_copy = targets.iter().any(|&s| {
+                                        prefix_truncation_needed(slot_prefix_ref[s], candidate.size)
+                                    });
+                                    let use_zero_copy = matches!(
+                                        opts.staging,
+                                        StagingStrategy::ZeroCopyDirect
+                                    ) && candidate.content_path.is_none()
+                                        && !needs_prefix_copy;
+
+                                    if use_zero_copy {
+                                        let t0 = Instant::now();
+                                        let Ok(parent) = open_staging_parent_cached(
+                                            ev_root,
+                                            &candidate.relative_path,
+                                            &mut parent_cache,
+                                        ) else {
+                                            continue;
+                                        };
+                                        let Some(basename) = candidate.relative_path.file_name()
+                                        else {
+                                            continue;
+                                        };
+                                        let Ok(original) =
+                                            open_staging_child(ev_root, parent, basename)
+                                        else {
+                                            continue;
+                                        };
+                                        if original.len() != candidate.size {
+                                            continue;
+                                        }
+                                        let direct_path = dir_root.join(&candidate.relative_path);
+                                        let mut companions = Vec::new();
+                                        if any_needs_companions {
+                                            for suffix in ["-wal", "-shm", "-journal"] {
+                                                let mut cname = basename.to_os_string();
+                                                cname.push(suffix);
+                                                if open_staging_child(ev_root, parent, &cname)
+                                                    .is_ok()
+                                                {
+                                                    if let Some(p) = direct_path.parent() {
+                                                        companions.push(p.join(&cname));
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        perf_metrics::add_staging(
+                                            t0.elapsed().as_nanos() as u64,
+                                            0,
+                                            0,
+                                        );
+                                        Some(Arc::new(SharedStagedEntry {
+                                            stage_dir: None,
+                                            staged_path: direct_path,
+                                            companions,
+                                            permit: None,
+                                        }))
+                                    } else {
+                                        // Directory shared refcounted staging (copy ONCE!)
+                                        window_ref.acquire();
+                                        let t0 = Instant::now();
+                                        let fdir = shared_stage_ref.join(format!("f-{fidx:06}"));
+                                        if fs::create_dir_all(&fdir).is_err() {
+                                            window_ref.release();
+                                            continue;
+                                        }
+                                        let sname = safe_basename(&candidate.relative_path)
+                                            .unwrap_or_else(|_| "input.bin".into());
+                                        let spath = fdir.join(sname);
+                                        let mut companions = Vec::new();
+                                        let mut copied_bytes = 0u64;
+                                        let mut copied_files = 0u64;
+                                        let mat_size = max_prefix
+                                            .map_or(candidate.size, |l| candidate.size.min(l));
+
+                                        let ok = if let Some(content_path) = &candidate.content_path
+                                        {
+                                            if max_prefix.is_some() {
+                                                stage_derived_prefix(
+                                                    data_dir_ref,
+                                                    source,
+                                                    content_path,
+                                                    candidate.size,
+                                                    mat_size,
+                                                    &spath,
+                                                )
+                                                .is_ok()
+                                            } else if let Ok((resolved, _)) =
+                                                validate_derived_content_path(
+                                                    data_dir_ref,
+                                                    source,
+                                                    content_path,
+                                                )
+                                            {
+                                                fs::copy(&resolved, &spath).is_ok()
+                                            } else {
+                                                false
+                                            }
+                                        } else if let Ok(parent) = open_staging_parent_cached(
+                                            ev_root,
+                                            &candidate.relative_path,
+                                            &mut parent_cache,
+                                        ) && let Ok(original) = open_staging_child(
+                                            ev_root,
+                                            parent,
+                                            candidate.relative_path.file_name().unwrap_or_default(),
+                                        ) {
+                                            let c_ok = if max_prefix.is_some() {
+                                                copy_staging_evidence_prefix_checked(
+                                                    ev_root,
+                                                    &original,
+                                                    candidate.size,
+                                                    mat_size,
+                                                    &spath,
+                                                    false,
+                                                )
+                                                .is_ok()
+                                            } else {
+                                                copy_staging_evidence(ev_root, &original, &spath)
+                                                    .is_ok()
+                                            };
+                                            if c_ok && any_needs_companions {
+                                                if let Some(base) =
+                                                    candidate.relative_path.file_name()
+                                                {
+                                                    for suffix in ["-wal", "-shm", "-journal"] {
+                                                        let mut cname = base.to_os_string();
+                                                        cname.push(suffix);
+                                                        if let Ok(comp) = open_staging_child(
+                                                            ev_root, parent, &cname,
+                                                        ) {
+                                                            let ctarget = fdir.join(&cname);
+                                                            if copy_staging_evidence(
+                                                                ev_root, &comp, &ctarget,
+                                                            )
+                                                            .is_ok()
+                                                            {
+                                                                let _ = set_read_only(&ctarget);
+                                                                copied_bytes += comp.len();
+                                                                copied_files += 1;
+                                                                companions.push(ctarget);
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                            c_ok
+                                        } else {
+                                            false
+                                        };
+
+                                        if !ok {
+                                            let _ = fs::remove_dir_all(&fdir);
+                                            window_ref.release();
+                                            continue;
+                                        }
+                                        let _ = set_read_only(&spath);
+                                        copied_bytes += mat_size;
+                                        copied_files += 1;
+                                        perf_metrics::add_staging(
+                                            t0.elapsed().as_nanos() as u64,
+                                            copied_files,
+                                            copied_bytes,
+                                        );
+                                        Some(Arc::new(SharedStagedEntry {
+                                            stage_dir: Some(fdir),
+                                            staged_path: spath,
+                                            companions,
+                                            permit: Some(window_ref.clone()),
+                                        }))
+                                    }
+                                } else {
+                                    // Disk-image source path: parallel shared single-pass extraction!
+                                    // Each matched image file is extracted via `icat` / AD1 / ZIP ONCE
+                                    // and fanned out to ALL matching persistent workers concurrently!
+                                    window_ref.acquire();
+                                    let t0 = Instant::now();
+                                    let fdir = shared_stage_ref.join(format!("img-{fidx:06}"));
+                                    if fs::create_dir_all(&fdir).is_err() {
+                                        window_ref.release();
+                                        continue;
+                                    }
+                                    let sname = safe_basename(&candidate.relative_path)
+                                        .unwrap_or_else(|_| "input.bin".into());
+                                    let spath = fdir.join(sname);
+                                    let mut companions = Vec::new();
+                                    let mut copied_bytes = 0u64;
+                                    let mut copied_files = 0u64;
+                                    let mat_size = max_prefix
+                                        .map_or(candidate.size, |l| candidate.size.min(l));
+
+                                    let ok = if let Some(content_path) = &candidate.content_path {
+                                        if max_prefix.is_some() {
+                                            stage_derived_prefix(
+                                                data_dir_ref,
+                                                source,
+                                                content_path,
+                                                candidate.size,
+                                                mat_size,
+                                                &spath,
+                                            )
+                                            .is_ok()
+                                        } else if let Ok((resolved, _)) =
+                                            validate_derived_content_path(
+                                                data_dir_ref,
+                                                source,
+                                                content_path,
+                                            )
+                                        {
+                                            fs::copy(&resolved, &spath).is_ok()
+                                        } else {
+                                            false
+                                        }
+                                    } else {
+                                        let extracted = if max_prefix.is_some() {
+                                            coord_ref.image_content.extract_file_prefix(
+                                                &source.case_id,
+                                                source,
+                                                &candidate.file_id,
+                                                candidate.size,
+                                                mat_size as usize,
+                                                &spath,
+                                            )
+                                        } else {
+                                            coord_ref.image_content.extract_file(
+                                                &source.case_id,
+                                                source,
+                                                &candidate.file_id,
+                                                candidate.size,
+                                                &spath,
+                                            )
+                                        };
+                                        if extracted.is_ok() && any_needs_companions {
+                                            if let Ok(img_comps) =
+                                                coord_ref.image_content.sqlite_companions(
+                                                    &source.case_id,
+                                                    source,
+                                                    &candidate.file_id,
+                                                )
+                                            {
+                                                for comp in img_comps {
+                                                    let ctarget = fdir.join(&comp.name);
+                                                    if coord_ref
+                                                        .image_content
+                                                        .extract_file(
+                                                            &source.case_id,
+                                                            source,
+                                                            &comp.file_id,
+                                                            comp.size,
+                                                            &ctarget,
+                                                        )
+                                                        .is_ok()
+                                                    {
+                                                        let _ = set_read_only(&ctarget);
+                                                        copied_bytes += comp.size;
+                                                        copied_files += 1;
+                                                        companions.push(ctarget);
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        extracted.is_ok()
+                                    };
+
+                                    if !ok {
+                                        let _ = fs::remove_dir_all(&fdir);
+                                        window_ref.release();
+                                        continue;
+                                    }
+                                    let _ = set_read_only(&spath);
+                                    copied_bytes += mat_size;
+                                    copied_files += 1;
+                                    perf_metrics::add_staging(
+                                        t0.elapsed().as_nanos() as u64,
+                                        copied_files,
+                                        copied_bytes,
+                                    );
+                                    Some(Arc::new(SharedStagedEntry {
+                                        stage_dir: Some(fdir),
+                                        staged_path: spath,
+                                        companions,
+                                        permit: Some(window_ref.clone()),
+                                    }))
+                                };
+
+                            let Some(entry) = shared_entry else { continue };
+                            let base_meta = base_input_metadata(candidate);
+                            let source_path = candidate
+                                .relative_path
+                                .to_string_lossy()
+                                .replace('\\', "/");
+
+                            for &slot_pos in targets {
+                                let senders = &slot_senders_ref[slot_pos];
+                                if senders.is_empty() {
+                                    continue;
+                                }
+                                let seq = rr_ref[slot_pos].fetch_add(1, Ordering::Relaxed);
+                                let shard_tx = &senders[seq % senders.len()];
+                                let mut metadata = base_meta.clone();
+                                if let Some(limit) = slot_prefix_ref[slot_pos] {
+                                    let mat_len = candidate.size.min(limit);
+                                    metadata.insert(
+                                        "materialization".into(),
+                                        json!({
+                                            "kind": "prefix", "offset": 0, "length": mat_len,
+                                            "logical_size": candidate.size,
+                                        }),
+                                    );
+                                }
+                                let staged = StagedInput {
+                                    input_id: format!("in-{seq:06}"),
+                                    worker_run_id: format!(
+                                        "{}:stream-{}",
+                                        slot_run_ids_ref[slot_pos],
+                                        seq % senders.len()
+                                    ),
+                                    file_id: candidate.file_id.clone(),
+                                    source_path: source_path.clone(),
+                                    staged_path: entry.staged_path.clone(),
+                                    companions: if slot_skip_comp_ref[slot_pos] {
+                                        Vec::new()
+                                    } else {
+                                        entry.companions.clone()
+                                    },
+                                    metadata,
+                                    derivation_depth: candidate.derivation_depth,
+                                    content_sha256: candidate.content_sha256.clone(),
+                                    ancestry_hashes: candidate.ancestry_hashes.clone(),
+                                };
+                                let _ = shard_tx.send(StreamEnvelope {
+                                    staged,
+                                    _lease: Some(entry.clone()),
+                                });
+                            }
+                        }
+                    });
+                }
+            });
+
+            drop(slot_senders);
+        });
+
+        if needs_shared_dir {
+            let t_clean = Instant::now();
+            let _ = fs::remove_dir_all(&shared_stage_root);
+            perf_metrics::add_cleanup(t_clean.elapsed().as_nanos() as u64);
+        }
+
+        for (k, v) in mime_out.into_inner().unwrap() {
+            discovered_mime.entry(k).or_default().extend(v);
+        }
+        for (tech_idx, mut record, outcome, err) in results.into_inner().unwrap() {
+            let (final_out, succeeded) =
+                self.finalize_streaming_technique(&mut record, outcome, err, opts.bulk_promote);
+            techniques[tech_idx] = record;
+            if succeeded && opts.bulk_promote {
+                let t = &techniques[tech_idx];
+                promoted_runs.push((
+                    tech_idx,
+                    t.run.technique_id.clone(),
+                    t.run.technique_version.clone(),
+                    t.run.id.clone(),
+                ));
+            }
+            aggregate.processed += final_out.processed;
+            aggregate.artifacts += final_out.artifacts;
+            aggregate.warnings += final_out.warnings;
+        }
+    }
+
+    /// In-process multi-threaded native fast-path for `org.martyrdom.file.type`
+    /// and `org.martyrdom.extension.mismatch`.
+    /// Calls the exact same crate functions (`martyrdom_file_type::parse_input_with_buffer`
+    /// and `martyrdom_extension_mismatch::analyze_input`) as the standalone worker
+    /// binaries with zero process spawn, zero pipes, and zero JSONL IPC!
+    #[allow(clippy::too_many_arguments)]
+    fn execute_inprocess_technique_sharded(
+        &self,
+        root: Option<&Path>,
+        source: &DataSourceRecord,
+        technique: &mut ScheduledTechnique,
+        rxs: Vec<mpsc::Receiver<StreamEnvelope>>,
+        sink_tx: Option<&mpsc::SyncSender<SinkSubmission>>,
+        abort: &Arc<AtomicBool>,
+        mime_router: Option<(
+            &[usize],
+            &PreparedCatalogMatcher<'_, '_>,
+            &Mutex<HashMap<usize, Vec<(TechniqueCandidate, String)>>>,
+            &HashMap<String, TechniqueCandidate>,
+        )>,
+    ) -> AppResult<TechniqueOutcome> {
+        let start_config = self.technique_start_config(technique, None)?;
+        let config_json = serde_json::Value::Object(start_config.values.clone());
+        let tech_id = technique.definition.manifest.id.clone();
+
+        let total_processed = AtomicU64::new(0);
+        let total_rejected = AtomicU64::new(0);
+        let total_artifacts = AtomicU64::new(0);
+        let total_warnings = AtomicU64::new(0);
+        let first_error: Mutex<Option<String>> = Mutex::new(None);
+        let tech_template = technique.clone();
+
+        match tech_id.as_str() {
+            "org.martyrdom.file.type" => {
+                let parse_cfg = martyrdom_file_type::ParseConfig::from_json(&config_json)
+                    .map_err(|e| AppError::Unavailable(e.to_string()))?;
+                let parse_cfg_ref = &parse_cfg;
+
+                thread::scope(|scope| {
+                    for rx in rxs {
+                        let coord = self.clone();
+                        let tech_c = tech_template.clone();
+                        let sink_c = sink_tx.cloned();
+                        let proc_c = &total_processed;
+                        let rej_c = &total_rejected;
+                        let arts_c = &total_artifacts;
+                        let warn_c = &total_warnings;
+                        let err_c = &first_error;
+                        let abort_c = abort.clone();
+                        scope.spawn(move || {
+                            let mut read_buf = Vec::new();
+                            let mut pending_rows: Vec<ArtifactRecord> = Vec::new();
+                            let mut pending_oldest: Option<Instant> = None;
+                            let mut mime_scratch = Vec::new();
+
+                            let flush_rows = |rows: &mut Vec<ArtifactRecord>,
+                                              oldest: &mut Option<Instant>|
+                             -> AppResult<()> {
+                                if rows.is_empty() {
+                                    return Ok(());
+                                }
+                                let count = rows.len() as u64;
+                                let seq = coord
+                                    .artifact_batch_sequence
+                                    .fetch_add(1, Ordering::AcqRel);
+                                let batch = ArtifactBatch {
+                                    case_id: source.case_id.clone(),
+                                    source_id: source.id.clone(),
+                                    rows: std::mem::take(rows),
+                                    batch_sequence: seq,
+                                    module_run_id: Some(tech_c.run.id.clone()),
+                                    technique_id: Some(tech_c.run.technique_id.clone()),
+                                };
+                                *oldest = None;
+                                if let Some(tx) = sink_c.as_ref() {
+                                    tx.send(SinkSubmission {
+                                        batch,
+                                        job_id: tech_c.job.id.clone(),
+                                        live_run: tech_c.run.clone(),
+                                    })
+                                    .map_err(|_| {
+                                        AppError::Unavailable("async duckdb sink closed".into())
+                                    })?;
+                                } else {
+                                    let t0 = Instant::now();
+                                    let commit = coord.analytics.append_artifact_batch(&batch)?;
+                                    perf_metrics::add_duckdb_append(t0.elapsed().as_nanos() as u64);
+                                    if commit.rows > 0 {
+                                        perf_metrics::record_first_artifact();
+                                    }
+                                }
+                                arts_c.fetch_add(count, Ordering::Relaxed);
+                                Ok(())
+                            };
+
+                            while let Ok(env) = rx.recv() {
+                                if abort_c.load(Ordering::Relaxed)
+                                    || coord.technique_cancelled(&tech_c)
+                                {
+                                    abort_c.store(true, Ordering::Release);
+                                    break;
+                                }
+                                let staged = &env.staged;
+                                let input_msg = martyrdom_file_type::InputMessage {
+                                    input_id: staged.input_id.clone(),
+                                    object_id: Some(json!(staged.file_id)),
+                                    staged_path: staged.staged_path.clone(),
+                                    companions: staged.companions.clone(),
+                                    metadata: staged.metadata.clone(),
+                                };
+                                let mut sink = martyrdom_file_type::CollectingSink::default();
+                                match martyrdom_file_type::parse_input_with_buffer(
+                                    &input_msg,
+                                    parse_cfg_ref,
+                                    &abort_c,
+                                    &mut sink,
+                                    &mut read_buf,
+                                ) {
+                                    Ok(_) => {
+                                        warn_c.fetch_add(sink.warnings.len() as u64, Ordering::Relaxed);
+                                        for art in sink.artifacts {
+                                            let frame = json!({
+                                                "type": "artifact",
+                                                "input_id": staged.input_id,
+                                                "artifact": art,
+                                            });
+                                            if validate_artifact_payload(
+                                                &frame,
+                                                &tech_c.definition.manifest.outputs,
+                                            )
+                                            .is_err()
+                                            {
+                                                continue;
+                                            }
+                                            if let Ok(record) =
+                                                normalize_artifact(source, &tech_c, staged, &frame)
+                                            {
+                                                if let Some((
+                                                    dep_indices,
+                                                    matcher,
+                                                    out_map,
+                                                    cand_map,
+                                                )) = mime_router
+                                                    && let Some(detected_mime) =
+                                                        extract_trusted_detected_mime(&record)
+                                                    && let Some(cand) =
+                                                        cand_map.get(&staged.file_id)
+                                                {
+                                                    let sel_path = match root {
+                                                        Some(r) => r.join(&cand.relative_path),
+                                                        None => cand.relative_path.clone(),
+                                                    };
+                                                    let prepared = PreparedFileMatch::new(
+                                                        &sel_path,
+                                                        &cand.relative_path,
+                                                    );
+                                                    matcher.matching_indices_into(
+                                                        &prepared,
+                                                        detected_mime,
+                                                        cand.size,
+                                                        &mut mime_scratch,
+                                                    );
+                                                    if !mime_scratch.is_empty() {
+                                                        let mime_owned = detected_mime.to_owned();
+                                                        let mut guard = out_map.lock().unwrap();
+                                                        for &mpos in &mime_scratch {
+                                                            guard
+                                                                .entry(dep_indices[mpos])
+                                                                .or_default()
+                                                                .push((
+                                                                    cand.clone(),
+                                                                    mime_owned.clone(),
+                                                                ));
+                                                        }
+                                                    }
+                                                }
+                                                if pending_rows.is_empty() {
+                                                    pending_oldest = Some(Instant::now());
+                                                }
+                                                pending_rows.push(record);
+                                            }
+                                        }
+                                        proc_c.fetch_add(1, Ordering::Relaxed);
+                                    }
+                                    Err(err) => {
+                                        warn_c.fetch_add(1, Ordering::Relaxed);
+                                        if err.recoverable() {
+                                            proc_c.fetch_add(1, Ordering::Relaxed);
+                                            rej_c.fetch_add(1, Ordering::Relaxed);
+                                        } else {
+                                            let mut g = err_c.lock().unwrap();
+                                            if g.is_none() {
+                                                *g = Some(err.to_string());
+                                            }
+                                            break;
+                                        }
+                                    }
+                                }
+                                if pending_rows.len() >= 1_000
+                                    || pending_oldest
+                                        .is_some_and(|t| t.elapsed() >= LIVE_ARTIFACT_BATCH_AGE)
+                                {
+                                    if let Err(err) = flush_rows(&mut pending_rows, &mut pending_oldest) {
+                                        let mut g = err_c.lock().unwrap();
+                                        if g.is_none() {
+                                            *g = Some(err.to_string());
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                            if let Err(err) = flush_rows(&mut pending_rows, &mut pending_oldest) {
+                                let mut g = err_c.lock().unwrap();
+                                if g.is_none() {
+                                    *g = Some(err.to_string());
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+            "org.martyrdom.extension.mismatch" => {
+                let parse_cfg = martyrdom_extension_mismatch::ParseConfig::from_json(&config_json)
+                    .map_err(|e| AppError::Unavailable(e.to_string()))?;
+                let parse_cfg_ref = &parse_cfg;
+
+                thread::scope(|scope| {
+                    for rx in rxs {
+                        let coord = self.clone();
+                        let tech_c = tech_template.clone();
+                        let sink_c = sink_tx.cloned();
+                        let proc_c = &total_processed;
+                        let rej_c = &total_rejected;
+                        let arts_c = &total_artifacts;
+                        let warn_c = &total_warnings;
+                        let err_c = &first_error;
+                        let abort_c = abort.clone();
+                        scope.spawn(move || {
+                            let mut pending_rows: Vec<ArtifactRecord> = Vec::new();
+                            let mut pending_oldest: Option<Instant> = None;
+
+                            let flush_rows = |rows: &mut Vec<ArtifactRecord>,
+                                              oldest: &mut Option<Instant>|
+                             -> AppResult<()> {
+                                if rows.is_empty() {
+                                    return Ok(());
+                                }
+                                let count = rows.len() as u64;
+                                let seq = coord
+                                    .artifact_batch_sequence
+                                    .fetch_add(1, Ordering::AcqRel);
+                                let batch = ArtifactBatch {
+                                    case_id: source.case_id.clone(),
+                                    source_id: source.id.clone(),
+                                    rows: std::mem::take(rows),
+                                    batch_sequence: seq,
+                                    module_run_id: Some(tech_c.run.id.clone()),
+                                    technique_id: Some(tech_c.run.technique_id.clone()),
+                                };
+                                *oldest = None;
+                                if let Some(tx) = sink_c.as_ref() {
+                                    tx.send(SinkSubmission {
+                                        batch,
+                                        job_id: tech_c.job.id.clone(),
+                                        live_run: tech_c.run.clone(),
+                                    })
+                                    .map_err(|_| {
+                                        AppError::Unavailable("async duckdb sink closed".into())
+                                    })?;
+                                } else {
+                                    let t0 = Instant::now();
+                                    let commit = coord.analytics.append_artifact_batch(&batch)?;
+                                    perf_metrics::add_duckdb_append(t0.elapsed().as_nanos() as u64);
+                                    if commit.rows > 0 {
+                                        perf_metrics::record_first_artifact();
+                                    }
+                                }
+                                arts_c.fetch_add(count, Ordering::Relaxed);
+                                Ok(())
+                            };
+
+                            while let Ok(env) = rx.recv() {
+                                if abort_c.load(Ordering::Relaxed)
+                                    || coord.technique_cancelled(&tech_c)
+                                {
+                                    abort_c.store(true, Ordering::Release);
+                                    break;
+                                }
+                                let staged = &env.staged;
+                                let input_msg = martyrdom_extension_mismatch::InputMessage {
+                                    input_id: staged.input_id.clone(),
+                                    object_id: Some(json!(staged.file_id)),
+                                    staged_path: staged.staged_path.clone(),
+                                    companions: staged.companions.clone(),
+                                    metadata: staged.metadata.clone(),
+                                };
+                                let mut sink =
+                                    martyrdom_extension_mismatch::CollectingSink::default();
+                                match martyrdom_extension_mismatch::analyze_input(
+                                    &input_msg,
+                                    parse_cfg_ref,
+                                    abort_c.clone(),
+                                    &mut sink,
+                                ) {
+                                    Ok(_) => {
+                                        warn_c.fetch_add(
+                                            sink.warnings.len() as u64,
+                                            Ordering::Relaxed,
+                                        );
+                                        for art in sink.artifacts {
+                                            let frame = json!({
+                                                "type": "artifact",
+                                                "input_id": staged.input_id,
+                                                "artifact": art,
+                                            });
+                                            if validate_artifact_payload(
+                                                &frame,
+                                                &tech_c.definition.manifest.outputs,
+                                            )
+                                            .is_err()
+                                            {
+                                                continue;
+                                            }
+                                            if let Ok(record) =
+                                                normalize_artifact(source, &tech_c, staged, &frame)
+                                            {
+                                                if pending_rows.is_empty() {
+                                                    pending_oldest = Some(Instant::now());
+                                                }
+                                                pending_rows.push(record);
+                                            }
+                                        }
+                                        proc_c.fetch_add(1, Ordering::Relaxed);
+                                    }
+                                    Err(err) => {
+                                        warn_c.fetch_add(1, Ordering::Relaxed);
+                                        if err.recoverable() {
+                                            proc_c.fetch_add(1, Ordering::Relaxed);
+                                            rej_c.fetch_add(1, Ordering::Relaxed);
+                                        } else {
+                                            let mut g = err_c.lock().unwrap();
+                                            if g.is_none() {
+                                                *g = Some(err.to_string());
+                                            }
+                                            break;
+                                        }
+                                    }
+                                }
+                                if pending_rows.len() >= 1_000
+                                    || pending_oldest
+                                        .is_some_and(|t| t.elapsed() >= LIVE_ARTIFACT_BATCH_AGE)
+                                {
+                                    if let Err(err) =
+                                        flush_rows(&mut pending_rows, &mut pending_oldest)
+                                    {
+                                        let mut g = err_c.lock().unwrap();
+                                        if g.is_none() {
+                                            *g = Some(err.to_string());
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                            if let Err(err) = flush_rows(&mut pending_rows, &mut pending_oldest) {
+                                let mut g = err_c.lock().unwrap();
+                                if g.is_none() {
+                                    *g = Some(err.to_string());
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+            _ => {
+                return Err(AppError::Internal(format!(
+                    "unsupported in-process technique '{tech_id}'"
+                )));
+            }
+        }
+
+        if let Some(msg) = first_error.into_inner().unwrap() {
+            return Err(AppError::Unavailable(msg));
+        }
+        let processed = total_processed.load(Ordering::Relaxed);
+        let rejected = total_rejected.load(Ordering::Relaxed);
+        let artifacts = total_artifacts.load(Ordering::Relaxed);
+        let warnings = total_warnings.load(Ordering::Relaxed);
+        technique.job.processed = technique.job.processed.saturating_add(processed);
+        technique.run.processed = technique.job.processed;
+        technique.run.artifact_count = technique.run.artifact_count.saturating_add(artifacts);
+        technique.job.warning_count = technique.job.warning_count.saturating_add(warnings);
+        technique.run.warning_count = technique.job.warning_count;
+
+        Ok(TechniqueOutcome {
+            processed,
+            rejected,
+            artifacts,
+            warnings,
+            ..TechniqueOutcome::default()
+        })
+    }
+
+    fn finalize_streaming_technique(
+        &self,
+        technique: &mut ScheduledTechnique,
+        outcome: TechniqueOutcome,
+        failed: Option<String>,
+        bulk_promote: bool,
+    ) -> (TechniqueOutcome, bool) {
+        if self.technique_cancelled(technique)
+            || self.is_technique_cancel_requested(&technique.job.id)
+        {
+            self.finish_technique(technique, "cancelled", "cancelled", ANALYSIS_CANCELLED, None);
+            return (outcome, false);
+        }
+        if let Some(msg) = failed {
+            technique.job.warning_count += 1;
+            technique.run.warning_count = technique.job.warning_count;
+            self.finish_technique(technique, "failed", "failed", &msg, Some(msg.clone()));
+            return (outcome, false);
+        }
+        if outcome.processed == 0 || outcome.all_rejected() {
+            self.finish_technique(
+                technique,
+                "skipped",
+                "inputs-rejected",
+                "No inputs could be parsed",
+                None,
+            );
+            return (outcome, false);
+        }
+        let msg = format!(
+            "Processed {} inputs via streaming pipeline and committed {} artifacts",
+            technique.run.processed, technique.run.artifact_count
+        );
+        if bulk_promote {
+            technique.job.message = msg.clone();
+            technique.run.message = msg;
+            (outcome, true)
+        } else {
+            self.finish_technique(technique, "complete", "complete", &msg, None);
+            (outcome, true)
+        }
+    }
+
+    /// Core persistent streaming worker loop:
+    /// Spawns child ONCE, streams `input` frames continuously as they arrive on `input_rx`,
+    /// reads `artifact`/`complete` frames concurrently, drops each input's `SharedStagedEntry`
+    /// the instant `complete` arrives, and sends `finish` only after `input_rx` closes!
+    #[allow(clippy::too_many_arguments)]
+    fn execute_streaming_worker(
+        &self,
+        source: &DataSourceRecord,
+        technique: &mut ScheduledTechnique,
+        executable: &Path,
+        protocol_run_id: &str,
+        input_rx: mpsc::Receiver<StreamEnvelope>,
+        sink_tx: Option<&mpsc::SyncSender<SinkSubmission>>,
+        mime_router: Option<(
+            Option<&Path>,
+            &[usize],
+            &PreparedCatalogMatcher<'_, '_>,
+            &Mutex<HashMap<usize, Vec<(TechniqueCandidate, String)>>>,
+            &HashMap<String, TechniqueCandidate>,
+        )>,
+    ) -> AppResult<TechniqueOutcome> {
+        let start_config = self.technique_start_config(technique, None)?;
+        let timeout = Duration::from_secs(
+            technique
+                .definition
+                .manifest
+                .limits
+                .timeout_seconds
+                .clamp(1, 3_600),
+        );
+        let started = Instant::now();
+        let deadline = started + timeout;
+
+        let t_spawn = Instant::now();
+        let mut command = crate::background_command(executable);
+        command
+            .args(technique.definition.manifest.executable.iter().skip(1))
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
+            .env_clear()
+            .env("PATH", std::env::var_os("PATH").unwrap_or_default())
+            .env("LANG", "C.UTF-8")
+            .env("LC_ALL", "C.UTF-8");
+        if technique.definition.manifest.id == "org.martyrdom.audio.transcription"
+            && let Some(model) = std::env::var_os("MARTYRDOM_WHISPER_MODEL")
+        {
+            command.env("MARTYRDOM_WHISPER_MODEL", model);
+        }
+        #[cfg(windows)]
+        for name in ["SystemRoot", "WINDIR"] {
+            if let Some(value) = std::env::var_os(name) {
+                command.env(name, value);
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            command.process_group(0);
+        }
+        let process = command.spawn().map_err(|error| {
+            AppError::Unavailable(format!(
+                "could not start technique executable '{}': {error}",
+                executable.display()
+            ))
+        })?;
+
+        let mut child = WorkerExecution::new(process, deadline);
+        let stdin = worker_pipe(
+            child
+                .stdin
+                .take()
+                .ok_or_else(|| AppError::Internal("stdin not piped".into()))?,
+            child.io.clone(),
+        )?;
+        let stdout = worker_pipe(
+            child
+                .stdout
+                .take()
+                .ok_or_else(|| AppError::Internal("stdout not piped".into()))?,
+            child.io.clone(),
+        )?;
+        let stderr = worker_pipe(
+            child
+                .stderr
+                .take()
+                .ok_or_else(|| AppError::Internal("stderr not piped".into()))?,
+            child.io.clone(),
+        )?;
+
+        let inflight: Arc<Mutex<HashMap<String, StreamEnvelope>>> =
+            Arc::new(Mutex::new(HashMap::new()));
+        let total_sent = Arc::new(AtomicUsize::new(0));
+        let writer_done = Arc::new(AtomicBool::new(false));
+
+        let inflight_writer = inflight.clone();
+        let total_sent_writer = total_sent.clone();
+        let writer_done_flag = writer_done.clone();
+        let definition = technique.definition.clone();
+        let run_id = protocol_run_id.to_owned();
+
+        child.writer = Some(
+            thread::Builder::new()
+                .name("stream-stdin".into())
+                .spawn(move || -> AppResult<()> {
+                    let mut stdin = stdin;
+                    serde_json::to_writer(
+                        &mut stdin,
+                        &StartFrame {
+                            frame_type: "start",
+                            protocol: &definition.manifest.protocol,
+                            run_id: &run_id,
+                            config: &start_config,
+                        },
+                    )?;
+                    stdin.write_all(b"\n")?;
+                    stdin.flush()?;
+
+                    let mut writer = BufWriter::with_capacity(64 * 1024, stdin);
+                    let write_one =
+                        |env: StreamEnvelope, writer: &mut BufWriter<_>| -> AppResult<()> {
+                            let frame_id = env.staged.input_id.clone();
+                            let frame_obj = env.staged.file_id.clone();
+                            let frame_path = env.staged.staged_path.clone();
+                            let frame_comp = env.staged.companions.clone();
+                            let frame_meta = env.staged.metadata.clone();
+                            {
+                                inflight_writer
+                                    .lock()
+                                    .unwrap_or_else(|e| e.into_inner())
+                                    .insert(frame_id.clone(), env);
+                            }
+                            total_sent_writer.fetch_add(1, Ordering::Release);
+                            write_frame(
+                                writer,
+                                &InputFrame {
+                                    frame_type: "input",
+                                    input_id: &frame_id,
+                                    object_id: &frame_obj,
+                                    staged_path: &frame_path,
+                                    companions: &frame_comp,
+                                    metadata: &frame_meta,
+                                },
+                            )
+                        };
+                    while let Ok(env) = input_rx.recv() {
+                        write_one(env, &mut writer)?;
+                        let mut burst = 1usize;
+                        while burst < 32 {
+                            match input_rx.try_recv() {
+                                Ok(next) => {
+                                    write_one(next, &mut writer)?;
+                                    burst += 1;
+                                }
+                                Err(_) => break,
+                            }
+                        }
+                        writer.flush()?;
+                    }
+                    write_frame(&mut writer, &FinishFrame { frame_type: "finish" })?;
+                    writer.flush()?;
+                    writer_done_flag.store(true, Ordering::Release);
+                    Ok(())
+                })?,
+        );
+
+        let output_limit = technique
+            .definition
+            .manifest
+            .limits
+            .max_output_mb
+            .saturating_mul(1024 * 1024)
+            .min(MAX_PROTOCOL_OUTPUT_BYTES);
+        let (sender, receiver) = mpsc::sync_channel(PROTOCOL_QUEUE_FRAMES);
+        child.receiver = Some(receiver);
+        child.reader = Some(
+            thread::Builder::new()
+                .name("stream-stdout".into())
+                .spawn(move || read_protocol(stdout, output_limit, sender))?,
+        );
+        child.stderr_reader = Some(
+            thread::Builder::new()
+                .name("stream-stderr".into())
+                .spawn(move || read_bounded_stderr(stderr))?,
+        );
+
+        let mut ready = false;
+        let mut spawn_recorded = false;
+        let mut stdout_done = false;
+        let mut outcome = TechniqueOutcome::default();
+        let mut sync_artifacts = PendingArtifacts::default();
+        let mut async_rows: Vec<ArtifactRecord> = Vec::new();
+        let mut async_oldest: Option<Instant> = None;
+        let mut completed_count = 0usize;
+        let mut fatal_error: Option<String> = None;
+        let mut last_persist = Instant::now();
+        let mut mime_match_scratch = Vec::new();
+
+        let flush_async = |rows: &mut Vec<ArtifactRecord>,
+                           oldest: &mut Option<Instant>,
+                           tech: &mut ScheduledTechnique|
+         -> AppResult<()> {
+            if rows.is_empty() {
+                return Ok(());
+            }
+            let tx = sink_tx.expect("async sink sender");
+            let count = rows.len() as u64;
+            let seq = self.artifact_batch_sequence.fetch_add(1, Ordering::AcqRel);
+            let batch = ArtifactBatch {
+                case_id: source.case_id.clone(),
+                source_id: source.id.clone(),
+                rows: std::mem::take(rows),
+                batch_sequence: seq,
+                module_run_id: Some(tech.run.id.clone()),
+                technique_id: Some(tech.run.technique_id.clone()),
+            };
+            *oldest = None;
+            tx.send(SinkSubmission {
+                batch,
+                job_id: tech.job.id.clone(),
+                live_run: tech.run.clone(),
+            })
+            .map_err(|_| AppError::Unavailable("async duckdb sink closed".into()))?;
+            tech.run.artifact_count += count;
+            Ok(())
+        };
+
+        while !stdout_done {
+            if self.technique_cancelled(technique) {
+                let _ = child.kill();
+                fatal_error = Some(ANALYSIS_CANCELLED.into());
+                break;
+            }
+            if started.elapsed() > timeout {
+                let _ = child.kill();
+                fatal_error = Some(format!("worker exceeded {}s timeout", timeout.as_secs()));
+                break;
+            }
+            if sink_tx.is_some() {
+                if !async_rows.is_empty()
+                    && async_oldest.is_some_and(|t| t.elapsed() >= LIVE_ARTIFACT_BATCH_AGE)
+                {
+                    if let Err(err) = flush_async(&mut async_rows, &mut async_oldest, technique) {
+                        fatal_error = Some(err.to_string());
+                        let _ = child.kill();
+                        break;
+                    }
+                }
+            } else if sync_artifacts.due(Instant::now()) {
+                if let Err(err) = sync_artifacts.flush(self, source, technique) {
+                    fatal_error = Some(err.to_string());
+                    let _ = child.kill();
+                    break;
+                }
+            }
+
+            match child
+                .receiver
+                .as_ref()
+                .expect("receiver")
+                .recv_timeout(Duration::from_millis(50))
+            {
+                Ok(ProtocolRead::Frame(frame)) => {
+                    let ftype = frame
+                        .get("type")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("");
+                    match ftype {
+                        "ready" => {
+                            let version = frame
+                                .get("plugin_version")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or_default();
+                            if version != technique.definition.manifest.version {
+                                fatal_error = Some(format!(
+                                    "worker version '{version}' does not match selected manifest version '{}'",
+                                    technique.definition.manifest.version
+                                ));
+                                let _ = child.kill();
+                                break;
+                            }
+                            ready = true;
+                            if !spawn_recorded {
+                                perf_metrics::add_spawn(t_spawn.elapsed().as_nanos() as u64);
+                                spawn_recorded = true;
+                            }
+                        }
+                        "progress" => {}
+                        "artifact" => {
+                            if !ready {
+                                fatal_error = Some("artifact before ready".into());
+                                let _ = child.kill();
+                                break;
+                            }
+                            let input_id = frame
+                                .get("input_id")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("");
+                            let staged_opt = inflight
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .get(input_id)
+                                .map(|e| e.staged.clone());
+                            let Some(staged_input) = staged_opt else {
+                                fatal_error = Some(format!("unknown input_id '{input_id}'"));
+                                let _ = child.kill();
+                                break;
+                            };
+                            if let Err(err) = validate_artifact_payload(
+                                &frame,
+                                &technique.definition.manifest.outputs,
+                            ) {
+                                fatal_error = Some(err.to_string());
+                                let _ = child.kill();
+                                break;
+                            }
+                            let artifact =
+                                match normalize_artifact(source, technique, &staged_input, &frame) {
+                                    Ok(a) => a,
+                                    Err(err) => {
+                                        fatal_error = Some(err.to_string());
+                                        let _ = child.kill();
+                                        break;
+                                    }
+                                };
+
+                            if let Some((root_opt, dep_indices, matcher, out_map, cand_map)) =
+                                mime_router
+                                && let Some(detected_mime) =
+                                    extract_trusted_detected_mime(&artifact)
+                                && let Some(cand) = cand_map.get(&staged_input.file_id)
+                            {
+                                let sel_path = match root_opt {
+                                    Some(r) => r.join(&cand.relative_path),
+                                    None => cand.relative_path.clone(),
+                                };
+                                let prepared =
+                                    PreparedFileMatch::new(&sel_path, &cand.relative_path);
+                                matcher.matching_indices_into(
+                                    &prepared,
+                                    detected_mime,
+                                    cand.size,
+                                    &mut mime_match_scratch,
+                                );
+                                if !mime_match_scratch.is_empty() {
+                                    let mime_owned = detected_mime.to_owned();
+                                    let mut guard = out_map.lock().unwrap();
+                                    for &mpos in &mime_match_scratch {
+                                        guard
+                                            .entry(dep_indices[mpos])
+                                            .or_default()
+                                            .push((cand.clone(), mime_owned.clone()));
+                                    }
+                                }
+                            }
+
+                            if sink_tx.is_some() {
+                                if async_rows.is_empty() {
+                                    async_oldest = Some(Instant::now());
+                                }
+                                async_rows.push(artifact);
+                                if async_rows.len() >= 1_000 {
+                                    if let Err(err) =
+                                        flush_async(&mut async_rows, &mut async_oldest, technique)
+                                    {
+                                        fatal_error = Some(err.to_string());
+                                        let _ = child.kill();
+                                        break;
+                                    }
+                                }
+                                outcome.artifacts =
+                                    technique.run.artifact_count + async_rows.len() as u64;
+                            } else {
+                                let mut counter = super::CountingWriter(0);
+                                let _ = serde_json::to_writer(&mut counter, &artifact);
+                                let bytes = counter.0;
+                                if sync_artifacts.bytes.saturating_add(bytes)
+                                    > MAX_ARTIFACT_BATCH_BYTES
+                                {
+                                    if let Err(err) = sync_artifacts.flush(self, source, technique)
+                                    {
+                                        fatal_error = Some(err.to_string());
+                                        let _ = child.kill();
+                                        break;
+                                    }
+                                }
+                                if sync_artifacts.rows.is_empty() {
+                                    sync_artifacts.deadline =
+                                        Some(Instant::now() + LIVE_ARTIFACT_BATCH_AGE);
+                                }
+                                sync_artifacts.rows.push(artifact);
+                                sync_artifacts.bytes = sync_artifacts.bytes.saturating_add(bytes);
+                                if sync_artifacts.rows.len() >= self.config.ingest_batch_rows
+                                    || sync_artifacts.bytes >= MAX_ARTIFACT_BATCH_BYTES
+                                {
+                                    if let Err(err) = sync_artifacts.flush(self, source, technique)
+                                    {
+                                        fatal_error = Some(err.to_string());
+                                        let _ = child.kill();
+                                        break;
+                                    }
+                                }
+                                outcome.artifacts =
+                                    technique.run.artifact_count + sync_artifacts.rows.len() as u64;
+                            }
+                        }
+                        "warning" => {
+                            outcome.warnings += 1;
+                        }
+                        "error" => {
+                            let recoverable = frame
+                                .get("recoverable")
+                                .and_then(serde_json::Value::as_bool)
+                                .unwrap_or(false);
+                            let msg = frame
+                                .get("message")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("technique error");
+                            if recoverable {
+                                if let Some(id) =
+                                    frame.get("input_id").and_then(serde_json::Value::as_str)
+                                {
+                                    let removed = inflight
+                                        .lock()
+                                        .unwrap_or_else(|e| e.into_inner())
+                                        .remove(id);
+                                    if removed.is_some() {
+                                        completed_count += 1;
+                                        outcome.rejected += 1;
+                                        outcome.processed += 1;
+                                        technique.job.processed += 1;
+                                        technique.run.processed = technique.job.processed;
+                                    }
+                                }
+                                outcome.warnings += 1;
+                                outcome.message = truncate(msg, 2_000);
+                            } else {
+                                fatal_error = Some(truncate(msg, 2_000));
+                                let _ = child.kill();
+                                break;
+                            }
+                        }
+                        "complete" => {
+                            let input_id = frame
+                                .get("input_id")
+                                .and_then(serde_json::Value::as_str)
+                                .unwrap_or("");
+                            let removed = inflight
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .remove(input_id);
+                            if removed.is_some() {
+                                completed_count += 1;
+                                outcome.processed += 1;
+                                technique.job.processed += 1;
+                                technique.run.processed = technique.job.processed;
+                                if last_persist.elapsed() >= Duration::from_millis(250) {
+                                    technique.job.message = format!(
+                                        "Processed {} technique inputs",
+                                        technique.job.processed
+                                    );
+                                    technique.run.message = technique.job.message.clone();
+                                    self.persist_technique(technique);
+                                    last_persist = Instant::now();
+                                }
+                            }
+                        }
+                        _ => {}
+                    }
+                }
+                Ok(ProtocolRead::Fatal(msg)) => {
+                    fatal_error = Some(msg);
+                    let _ = child.kill();
+                    break;
+                }
+                Ok(ProtocolRead::End) => stdout_done = true,
+                Err(mpsc::RecvTimeoutError::Timeout) => {}
+                Err(mpsc::RecvTimeoutError::Disconnected) => stdout_done = true,
+            }
+        }
+
+        child.receiver.take();
+        if fatal_error.is_none() && !self.technique_cancelled(technique) {
+            if sink_tx.is_some() {
+                if let Err(err) = flush_async(&mut async_rows, &mut async_oldest, technique) {
+                    fatal_error = Some(err.to_string());
+                    let _ = child.kill();
+                }
+            } else if let Err(err) = sync_artifacts.flush(self, source, technique) {
+                fatal_error = Some(err.to_string());
+                let _ = child.kill();
+            }
+        }
+
+        let status = wait_after_protocol(&mut child, deadline, || self.technique_cancelled(technique));
+        child.stop_io();
+        let writer_res = child.writer.take().expect("writer").join();
+        let reader_res = child.reader.take().expect("reader").join();
+        let stderr_text = child
+            .stderr_reader
+            .take()
+            .expect("stderr")
+            .join()
+            .unwrap_or_default();
+
+        if let Some(msg) = fatal_error {
+            return Err(AppError::Unavailable(msg));
+        }
+        let status = status?;
+        writer_res.map_err(|_| AppError::Task("stream writer panicked".into()))??;
+        reader_res.map_err(|_| AppError::Task("stream reader panicked".into()))??;
+        if !status.success() {
+            return Err(AppError::Unavailable(format!(
+                "worker exited with {status}: {}",
+                stderr_text.trim()
+            )));
+        }
+        if !ready {
+            return Err(AppError::Unavailable("worker exited without ready".into()));
+        }
+        let sent = total_sent.load(Ordering::Acquire);
+        if completed_count != sent {
+            return Err(AppError::Unavailable(format!(
+                "worker completed {completed_count} of {sent} streamed inputs"
+            )));
+        }
+        let _ = (writer_done, DerivedClaims::default());
+        Ok(outcome)
+    }
+}
+
+fn prefix_truncation_needed(prefix_limit: Option<u64>, file_size: u64) -> bool {
+    prefix_limit.is_some_and(|limit| file_size > limit)
+}
+
+fn extract_trusted_detected_mime(row: &ArtifactRecord) -> Option<&str> {
+    if row.parser_id != "org.martyrdom.file.type" || row.artifact_type != "file.type" {
+        return None;
+    }
+    let attributes = row.details.get("attributes")?.as_object()?;
+    let mime_type = attributes.get("mime_type")?.as_str()?;
+    let confidence = attributes.get("confidence_score")?.as_i64()?;
+    if !(80..=100).contains(&confidence)
+        || mime_type.is_empty()
+        || mime_type == "application/octet-stream"
+    {
+        return None;
+    }
+    Some(mime_type)
+}

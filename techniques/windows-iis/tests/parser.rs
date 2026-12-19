@@ -46,7 +46,7 @@ fn fixture(s: &str) -> PathBuf {
         .join(format!("{s}.txt"))
 }
 #[test]
-fn changing_fields_redaction_and_utc() {
+fn changing_fields_verbatim_context_and_utc() {
     let (s, a) = collect(fixture("changing.log"), Config::default());
     let s = s.unwrap();
     assert_eq!(s.artifacts, 4);
@@ -56,31 +56,64 @@ fn changing_fields_redaction_and_utc() {
     assert_eq!(a[0]["timestamp"], "2026-01-02T03:04:05Z");
     assert_eq!(a[0]["attributes"]["status"], 200);
     assert_eq!(a[0]["attributes"]["cookie_present"], true);
+    assert_eq!(a[0]["attributes"]["cookie"]["value"], "DO_NOT_EMIT");
+    assert_eq!(a[0]["attributes"]["cookie"]["reason"], "preserved");
+    assert_eq!(a[0]["attributes"]["authorization_present"], false);
+    assert!(a[0]["attributes"]["authorization"]["value"].is_null());
+    assert_eq!(a[0]["attributes"]["authorization"]["reason"], "missing");
     assert_eq!(a[0]["attributes"]["unknown_column_count"], 1);
+    assert_eq!(a[0]["attributes"]["uri_path"]["value"], "/private-token");
+    assert_eq!(a[0]["attributes"]["uri_path"]["redacted_segments"], 0);
+    assert_eq!(a[0]["attributes"]["account"]["value"], "password_DO_NOT_EMIT");
+    assert_eq!(a[0]["attributes"]["query"]["value"], "password=DO_NOT_EMIT");
+    assert_eq!(a[0]["attributes"]["user_agent"]["value"], "DO_NOT_EMIT");
+    assert_eq!(a[0]["attributes"]["referer"]["value"], "DO_NOT_EMIT");
     assert!(a[1]["timestamp"].is_null());
     assert_eq!(a[1]["attributes"]["date_raw"], "2026-02-30");
     assert_eq!(a[1]["attributes"]["status"], 404);
     assert!(a[2]["attributes"]["status"].is_null());
     assert_eq!(a[3]["attributes"]["status"], 500);
     let text = serde_json::to_string(&a).unwrap();
-    assert!(!text.contains("DO_NOT_EMIT"));
-    assert!(!text.contains("private-token"));
     assert!(!text.contains("custom-secret"));
     assert_eq!(a[0]["sensitivity"], "sensitive");
 }
 #[test]
-fn useful_context_survives_safe_transformations() {
-    let t=Temp::new(b"#Fields: date time cs-method cs-uri-stem cs-uri-query cs-host cs-username cs(User-Agent) cs(Authorization)\n2026-01-02 03:04:05 GET /admin/login.aspx password=NEVER_OUTPUT&returnUrl=%2Fhome example.test LAB\\analyst Mozilla/5.0+Chrome/120.0.1 NEVER_OUTPUT\n");
+fn verbatim_forensic_fields_including_cookie_and_auth_preserved_unknown_omitted() {
+    let t = Temp::new(
+        b"#Fields: date time cs-method cs-uri-stem cs-uri-query cs-host cs-username cs(User-Agent) cs(Referer) cs(Cookie) cs(Authorization) x-custom\n2026-01-02 03:04:05 GET /oauth/token/0123456789abcdef0123456789abcdef/caf\xc3\xa9?a=1#b;c\\d@e password=KEEP_QUERY&returnUrl=%2Fhome auth.example.test:443 LAB\\token_analyst Mozilla/5.0+CustomScanner/2.1+Chrome/120.0.1 https://ref.example.test/login?next=/admin COOKIE_SENTINEL AUTH_HEADER_SENTINEL CUSTOM_SENTINEL\n",
+    );
     let (s, a) = collect(t.0.clone(), Config::default());
     assert_eq!(s.unwrap().artifacts, 1);
     let a = &a[0]["attributes"];
-    assert_eq!(a["uri_path"]["value"], "/admin/login.aspx");
-    assert_eq!(a["host"]["value"], "example.test");
-    assert_eq!(a["account"]["value"], "LAB\\analyst");
+    assert_eq!(
+        a["uri_path"]["value"],
+        "/oauth/token/0123456789abcdef0123456789abcdef/caf\u{e9}?a=1#b;c\\d@e"
+    );
+    assert_eq!(a["uri_path"]["redacted_segments"], 0);
+    assert_eq!(a["uri_path"]["reason"], "preserved");
+    assert_eq!(a["host"]["value"], "auth.example.test:443");
+    assert_eq!(a["account"]["value"], "LAB\\token_analyst");
+    assert_eq!(a["query"]["value"], "password=KEEP_QUERY&returnUrl=%2Fhome");
+    assert_eq!(a["query"]["values_omitted"], false);
     assert_eq!(a["query"]["names"], json!(["password", "returnUrl"]));
-    assert_eq!(a["user_agent"]["products"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        a["user_agent"]["value"],
+        "Mozilla/5.0+CustomScanner/2.1+Chrome/120.0.1"
+    );
+    assert_eq!(a["user_agent"]["products"].as_array().unwrap().len(), 3);
+    assert_eq!(
+        a["referer"]["value"],
+        "https://ref.example.test/login?next=/admin"
+    );
+    assert_eq!(a["cookie"]["value"], "COOKIE_SENTINEL");
+    assert_eq!(a["cookie"]["reason"], "preserved");
+    assert_eq!(a["cookie_present"], true);
+    assert_eq!(a["authorization"]["value"], "AUTH_HEADER_SENTINEL");
+    assert_eq!(a["authorization"]["reason"], "preserved");
+    assert_eq!(a["authorization_present"], true);
     assert_eq!(a["unknown_column_count"], 1);
-    assert!(!a.to_string().contains("NEVER_OUTPUT"));
+    let serialized = a.to_string();
+    assert!(!serialized.contains("CUSTOM_SENTINEL"));
 }
 #[test]
 fn exact_crlf_bom_and_final_line_provenance() {
@@ -407,7 +440,7 @@ fn eager_backpressure_diagnostics_never_echo_input() {
     );
 }
 #[test]
-fn protocol_safe_display_summaries_preserve_context_not_raw_auth() {
+fn protocol_display_summaries_preserve_verbatim_paths() {
     let frames = protocol(
         json!([{"type":"start","protocol":"martyrdom.plugin/v1","run_id":"display"},{"type":"input","input_id":"display","staged_path":fixture("display.log")},{"type":"finish"}]),
     );
@@ -420,19 +453,24 @@ fn protocol_safe_display_summaries_preserve_context_not_raw_auth() {
     assert_eq!(artifacts.len(), 4);
     let expected = [
         "GET 200 /admin/login.aspx",
-        "[method unavailable] [status unavailable] /[REDACTED]/[REDACTED]",
-        "GET 404 [path omitted]",
+        "[method unavailable] [status unavailable] /token/RAW_AUTH_SENTINEL",
+        "GET 404 /bad%2FRAW_AUTH_SENTINEL",
         "[method unavailable] [status unavailable] [path omitted]",
     ];
     for (artifact, expected) in artifacts.iter().zip(expected) {
         let a = &artifact["attributes"];
         assert_eq!(a["title"], expected);
         assert_eq!(a["value"], expected);
+        assert_eq!(a["uri_path"]["redacted_segments"], 0);
         assert!(!a["title"].as_str().unwrap().contains("analyst"));
         assert!(!a["value"].as_str().unwrap().contains("example.test"));
         assert!(artifact["provenance"]["byteLength"].as_u64().unwrap() > 0);
     }
     assert_eq!(artifacts[0]["attributes"]["account"]["value"], "analyst");
+    assert_eq!(
+        artifacts[0]["attributes"]["query"]["value"],
+        "password=RAW_AUTH_SENTINEL"
+    );
     assert_eq!(
         artifacts[0]["attributes"]["query"]["names"],
         json!(["password"])
@@ -441,14 +479,25 @@ fn protocol_safe_display_summaries_preserve_context_not_raw_auth() {
         artifacts[0]["attributes"]["uri_path"]["value"],
         "/admin/login.aspx"
     );
-    assert!(
-        !serde_json::to_string(&frames)
-            .unwrap()
-            .contains("RAW_AUTH_SENTINEL")
+    assert_eq!(
+        artifacts[0]["attributes"]["cookie"]["value"],
+        "RAW_AUTH_SENTINEL"
+    );
+    assert_eq!(
+        artifacts[0]["attributes"]["authorization"]["value"],
+        "RAW_AUTH_SENTINEL"
+    );
+    assert_eq!(
+        artifacts[1]["attributes"]["uri_path"]["value"],
+        "/token/RAW_AUTH_SENTINEL"
+    );
+    assert_eq!(
+        artifacts[2]["attributes"]["uri_path"]["value"],
+        "/bad%2FRAW_AUTH_SENTINEL"
     );
 }
 #[test]
-fn summary_bounds_and_sanitized_path_expansion_limit() {
+fn summary_bounds_utf8_truncation_and_oversize_path_limit() {
     let path = "/safe".repeat(300);
     let data = format!("#Fields: cs-method sc-status cs-uri-stem\nGET 200 {path}\n");
     let t = Temp::new(data.as_bytes());
@@ -458,16 +507,31 @@ fn summary_bounds_and_sanitized_path_expansion_limit() {
     assert_eq!(a[0]["attributes"]["title"], expected);
     assert_eq!(a[0]["attributes"]["value"], expected);
     assert_eq!(a[0]["attributes"]["uri_path"]["value"], path);
-    let path = "/key".repeat(500);
-    let data = format!("#Fields: cs-method sc-status cs-uri-stem\nGET 200 {path}\n");
+    assert_eq!(a[0]["attributes"]["uri_path"]["redacted_segments"], 0);
+
+    let utf8_path = format!("/{}", "é".repeat(300));
+    let data = format!("#Fields: cs-method sc-status cs-uri-stem\nGET 200 {utf8_path}\n");
+    let t = Temp::new(data.as_bytes());
+    let (stats, a) = collect(t.0.clone(), Config::default());
+    assert_eq!(stats.unwrap().artifacts, 1);
+    assert!(a[0]["attributes"]["title"].as_str().unwrap().len() <= 512);
+    assert_eq!(a[0]["attributes"]["uri_path"]["value"], utf8_path);
+
+    let key_path = "/key".repeat(500);
+    let data = format!("#Fields: cs-method sc-status cs-uri-stem\nGET 200 {key_path}\n");
+    let t = Temp::new(data.as_bytes());
+    let (stats, a) = collect(t.0.clone(), Config::default());
+    assert_eq!(stats.unwrap().artifacts, 1);
+    assert_eq!(a[0]["attributes"]["uri_path"]["value"], key_path);
+    assert_eq!(a[0]["attributes"]["uri_path"]["redacted_segments"], 0);
+
+    let oversize_path = "/key".repeat(513);
+    let data = format!("#Fields: cs-method sc-status cs-uri-stem\nGET 200 {oversize_path}\n");
     let t = Temp::new(data.as_bytes());
     let (stats, a) = collect(t.0.clone(), Config::default());
     assert_eq!(stats.unwrap().artifacts, 1);
     assert!(a[0]["attributes"]["uri_path"]["value"].is_null());
-    assert_eq!(
-        a[0]["attributes"]["uri_path"]["reason"],
-        "sanitized_path_expansion_limit"
-    );
+    assert_eq!(a[0]["attributes"]["uri_path"]["reason"], "oversize");
     assert_eq!(a[0]["attributes"]["title"], "GET 200 [path omitted]");
 }
 #[test]

@@ -1,0 +1,40 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.windows.pca-wer",
+  "name": "Windows PCA execution and WER crash reports",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-windows-pca-wer"],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "PcaAppLaunchDic.txt",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basenamePrefix": "PcaGeneralDb",
+      "extension": "txt",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "Report.wer",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "extension": "wer",
+      "pathContains": "WER",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    }
+  ],
+  "outputs": ["os.program_execution", "windows.wer_report"],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 32
+  }
+}

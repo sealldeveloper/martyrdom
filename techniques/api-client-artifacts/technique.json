@@ -1,0 +1,67 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.dev.api-clients",
+  "name": "API client artifacts (Postman/Insomnia/Bruno)",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-api-client-artifacts"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basenamePrefix": "backup-",
+      "extension": "json",
+      "pathContains": "Postman",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "extension": "json",
+      "pathContains": "Postman",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "CURRENT",
+      "pathContains": "Postman/IndexedDB",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basename": "insomnia.Request.db",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "insomnia.Environment.db",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "insomnia.Workspace.db",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "extension": "bru",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "bruno.json",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    }
+  ],
+  "outputs": [
+    "dev.api_request",
+    "app.credential"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 32
+  }
+}

@@ -1,0 +1,102 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.notes.encrypted-recovery",
+  "name": "Encrypted notes, Session Desktop, and Outlook PST/OST recovery",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-encrypted-notes-chat-recovery"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basenamePrefix": "Standard Notes Backup",
+      "extension": "txt",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basenamePrefix": "standard-notes",
+      "extension": "txt",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basenamePrefix": "standard-notes",
+      "extension": "json",
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "database.sqlite",
+      "pathContains": "joplin-desktop",
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "basename": "config.json",
+      "pathContains": "Session",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "db.sqlite",
+      "pathContainsAny": [
+        "Session/sql",
+        "Session\\sql"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "pst",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "extension": "ost",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basenamePrefix": "Standard Notes",
+      "extension": "txt",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 134217728
+    },
+    {
+      "basename": "database.sqlite",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 268435456
+    },
+    {
+      "extension": "pst",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "extension": "ost",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    }
+  ],
+  "outputs": [
+    "office.note_entry",
+    "mail.message",
+    "chat.account"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 600,
+    "maxOutputMb": 64
+  }
+}

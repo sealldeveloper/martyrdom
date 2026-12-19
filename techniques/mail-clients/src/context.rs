@@ -293,6 +293,7 @@ impl<'a> Emitter<'a> {
         Ok(())
     }
 
+    #[allow(clippy::too_many_arguments)]
     pub fn account(
         &mut self,
         context: &MailContext,
@@ -300,6 +301,30 @@ impl<'a> Emitter<'a> {
         display_name: Option<&str>,
         addresses: &[String],
         server: Option<&str>,
+        format: &str,
+        locator: &str,
+    ) -> Result<String, PluginError> {
+        self.account_with_preferences(
+            context,
+            account_key,
+            display_name,
+            addresses,
+            server,
+            None,
+            format,
+            locator,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    pub fn account_with_preferences(
+        &mut self,
+        context: &MailContext,
+        account_key: &str,
+        display_name: Option<&str>,
+        addresses: &[String],
+        server: Option<&str>,
+        preferences: Option<Map<String, Value>>,
         format: &str,
         locator: &str,
     ) -> Result<String, PluginError> {
@@ -311,6 +336,11 @@ impl<'a> Emitter<'a> {
             attributes.insert("display_name".into(), json!(display_name));
             attributes.insert("email_addresses".into(), json!(addresses));
             attributes.insert("server_hostname".into(), json!(server));
+            if let Some(preferences) = preferences {
+                if !preferences.is_empty() {
+                    attributes.insert("preferences".into(), Value::Object(preferences));
+                }
+            }
             self.artifact(Artifact {
                 artifact_type: "email.account".into(),
                 category: "communications".into(),

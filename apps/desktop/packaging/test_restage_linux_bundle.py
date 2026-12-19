@@ -15,7 +15,9 @@ spec.loader.exec_module(restage)
 
 @unittest.skipUnless(sys.platform.startswith('linux'), 'native Linux packaging validation')
 class RestageTests(unittest.TestCase):
-    def archive(self, root, arch='x86_64', count=92, unsafe=None, duplicate=False, invalid=False, nonexecutable=False):
+    def archive(self, root, arch='x86_64', count=None, unsafe=None, duplicate=False, invalid=False, nonexecutable=False):
+        if count is None:
+            count = restage.packaging.EXPECTED_WORKERS
         header = bytearray(512)
         header[:6] = b'\x7fELF\x02\x01'
         header[18:20] = {'x86_64': 62, 'aarch64': 183}[arch].to_bytes(2, 'little')
@@ -59,7 +61,7 @@ class RestageTests(unittest.TestCase):
                         patch.object(restage.ci_package, 'verify_bitlocker_runtime') as bitlocker, \
                         patch.object(restage.ci_package, 'verify_volatility') as volatility:
                     result = restage.stage(self.archive(root, arch), root / 'build/Martyrdom', arch)
-                self.assertEqual(result['worker_count'], 92)
+                self.assertEqual(result['worker_count'], restage.packaging.EXPECTED_WORKERS)
                 self.assertTrue(result['native_archive_verified'])
                 self.assertTrue(result['resource_audit_passed'])
                 self.assertTrue(result['runtime_capabilities_verified'])
@@ -73,10 +75,11 @@ class RestageTests(unittest.TestCase):
                 restage.stage(self.archive(root), root / 'build/Martyrdom', 'aarch64')
 
     def test_missing_worker(self):
+        expected = restage.packaging.EXPECTED_WORKERS
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            with self.assertRaisesRegex(ValueError, 'expected 92'):
-                restage.stage(self.archive(root, count=91), root / 'build/Martyrdom', 'x86_64')
+            with self.assertRaisesRegex(ValueError, f'expected {expected}'):
+                restage.stage(self.archive(root, count=expected - 1), root / 'build/Martyrdom', 'x86_64')
 
     def test_catalog_and_executable_validation_are_not_weakened(self):
         for options in ({'duplicate': True}, {'invalid': True}, {'nonexecutable': True}):

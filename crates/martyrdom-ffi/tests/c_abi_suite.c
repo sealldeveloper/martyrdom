@@ -215,6 +215,7 @@ int main(int argc, char **argv) {
     assert(strcmp(martyrdom_error_code_name(MARTYRDOM_STATUS_INVALID_ARGUMENT), "invalid_argument") == 0);
     assert(strcmp(martyrdom_error_code_name(MARTYRDOM_STATUS_CANCELED), "canceled") == 0);
     assert(strcmp(martyrdom_error_code_name(MARTYRDOM_STATUS_PANIC), "panic") == 0);
+    assert(strcmp(martyrdom_error_code_name(MARTYRDOM_STATUS_FORBIDDEN), "forbidden") == 0);
     uint64_t caps = martyrdom_capabilities();
     assert((caps & MARTYRDOM_CAP_COORDINATOR) != 0);
     assert((caps & MARTYRDOM_CAP_SECRETS) != 0);
@@ -222,6 +223,28 @@ int main(int argc, char **argv) {
     assert((caps & MARTYRDOM_CAP_REGISTRY) != 0);
     assert((caps & MARTYRDOM_CAP_ACCOUNTS) != 0);
     assert((caps & MARTYRDOM_CAP_WORKBENCH) != 0);
+    assert((caps & MARTYRDOM_CAP_LIVE_SESSION) != 0);
+
+    /* 1b. Live session validation errors & NULL free */
+    martyrdom_session_free(NULL);
+    MartyrdomSession *bad_session = NULL;
+    MartyrdomError *sess_err = NULL;
+    assert(martyrdom_session_connect(0, "", &bad_session, &sess_err) == MARTYRDOM_STATUS_INVALID_ARGUMENT);
+    assert(bad_session == NULL && sess_err != NULL);
+    martyrdom_error_free(sess_err);
+    sess_err = NULL;
+    assert(martyrdom_session_connect(12345, "not-a-64-char-hex-token", &bad_session, &sess_err) == MARTYRDOM_STATUS_INVALID_ARGUMENT);
+    assert(bad_session == NULL && sess_err != NULL);
+    martyrdom_error_free(sess_err);
+    sess_err = NULL;
+    assert(martyrdom_session_connect(12345, NULL, &bad_session, &sess_err) == MARTYRDOM_STATUS_INVALID_ARGUMENT);
+    assert(bad_session == NULL && sess_err != NULL);
+    martyrdom_error_free(sess_err);
+    sess_err = NULL;
+    assert(martyrdom_session_connect(12345, "0000000000000000000000000000000000000000000000000000000000000000", NULL, &sess_err) == MARTYRDOM_STATUS_INVALID_ARGUMENT);
+    assert(sess_err != NULL);
+    martyrdom_error_free(sess_err);
+    sess_err = NULL;
 
     /* 2. Null-pointer & error accessors */
     MartyrdomError *err = NULL;
@@ -1301,6 +1324,6 @@ int main(int argc, char **argv) {
     pthread_mutex_destroy(&counter.mu);
     pthread_cond_destroy(&counter.cv);
 
-    printf("C99 ABI suite passed all 153 symbol checks!\n");
+    printf("C99 ABI suite passed all 167 symbol checks!\n");
     return 0;
 }

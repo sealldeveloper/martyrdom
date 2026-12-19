@@ -492,7 +492,7 @@ fn parse_protocol_handlers(
             Value::String("protocol_handler".into()),
         );
         attributes.insert("protocol".into(), Value::String(protocol.to_owned()));
-        attributes.insert("handler_url".into(), Value::String(redact_url(url)));
+        attributes.insert("handler_url".into(), Value::String(bound_url(url)));
         copy_bool(handler, &mut attributes, "default");
         emit_artifact(
             Artifact {
@@ -586,23 +586,8 @@ fn pattern_domain(pattern: &str) -> Option<String> {
     .then(|| host.to_owned())
 }
 
-fn redact_url(url: &str) -> String {
-    let mut value = url.split('#').next().unwrap_or(url).to_owned();
-    if let Some((head, _query)) = value.split_once('?') {
-        value = format!("{head}?[redacted]");
-    }
-    if let Some(scheme_end) = value.find("://") {
-        let authority_start = scheme_end + 3;
-        let authority_end = value[authority_start..]
-            .find('/')
-            .map(|offset| authority_start + offset)
-            .unwrap_or(value.len());
-        if let Some(at_offset) = value[authority_start..authority_end].rfind('@') {
-            let at = authority_start + at_offset;
-            value.replace_range(authority_start..at, "[redacted]");
-        }
-    }
-    value.chars().take(4_096).collect()
+fn bound_url(url: &str) -> String {
+    url.chars().take(4_096).collect()
 }
 
 fn copy_bool(source: &Value, target: &mut Map<String, Value>, key: &str) {
@@ -626,7 +611,7 @@ fn is_scalar(value: &Value) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::{pattern_domain, redact_url, setting_label};
+    use super::{bound_url, pattern_domain, setting_label};
     use serde_json::json;
 
     #[test]
@@ -641,10 +626,10 @@ mod tests {
     }
 
     #[test]
-    fn redacts_url_credentials_query_and_fragment() {
-        assert_eq!(
-            redact_url("https://user:secret@example.test/open?token=secret#frag"),
-            "https://[redacted]@example.test/open?[redacted]"
-        );
+    fn preserves_url_credentials_query_and_fragment_bounded() {
+        let full = "https://user:secret@example.test/open?token=secret#frag";
+        assert_eq!(bound_url(full), full);
+        let oversized = format!("https://example.test/{}", "a".repeat(5_000));
+        assert_eq!(bound_url(&oversized).chars().count(), 4_096);
     }
 }

@@ -177,9 +177,8 @@ def build(desktop, requested):
                         '--bin', 'martyrdom-desktop', '--', '--cfg', f'desktop_slot="{slot}"'],
                        cwd=project, env=env, check=True)
         exe = target / host / 'release/martyrdom-desktop'
-        request = json.dumps({'jsonrpc': '2.0', 'method': 'initialize', 'id': 1, 'params': {}})
-        reply = subprocess.check_output([exe, '--mcp'], input=request + '\n', text=True, timeout=30)
-        if json.loads(reply)['result']['serverInfo']['version'] != version:
+        reply = subprocess.check_output([exe, '--version'], text=True, timeout=30)
+        if reply.strip() != f'martyrdom {version}':
             raise RuntimeError('Rebuilt desktop reported the wrong version')
         destination = cache / 'versions' / version / exe.name
         if destination.parent.resolve() != destination.parent:

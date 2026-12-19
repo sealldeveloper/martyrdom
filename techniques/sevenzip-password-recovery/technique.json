@@ -1,0 +1,13 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.archive.sevenzip-recovery",
+  "name": "Encrypted 7-Zip (.7z) recovery",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": ["martyrdom-sevenzip-password-recovery"],
+  "mode": "file",
+  "selectors": [{"extension": "7z", "caseSensitive": false, "maximumBytes": 536870912}],
+  "outputs": ["file.embedded"],
+  "network": false,
+  "limits": {"memoryMb": 512, "timeoutSeconds": 900, "maxOutputMb": 64}
+}

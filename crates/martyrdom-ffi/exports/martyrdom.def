@@ -153,3 +153,17 @@ EXPORTS
     martyrdom_firmware_import
     martyrdom_firmware_inspect_tree
     martyrdom_firmware_merge_overlay
+    martyrdom_session_connect
+    martyrdom_session_connect_env
+    martyrdom_session_free
+    martyrdom_session_call
+    martyrdom_session_call_binary
+    martyrdom_session_call_secret
+    martyrdom_ui_get_state
+    martyrdom_ui_navigate
+    martyrdom_ui_select_case
+    martyrdom_ui_select_source
+    martyrdom_ui_select_file
+    martyrdom_ui_select_artifact
+    martyrdom_ui_open_tool
+    martyrdom_ui_refresh

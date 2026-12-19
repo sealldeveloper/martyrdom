@@ -55,12 +55,33 @@ pub fn parse_prefs(
                 addresses.push(address.to_owned());
             }
         }
-        let account_id = emitter.account(
+        let mut account_preferences = BTreeMap::new();
+        let account_prefix = format!("mail.account.{account_key}.");
+        let server_prefix = (!server_key.is_empty()).then(|| format!("mail.server.{server_key}."));
+        let identity_prefixes = identity_keys
+            .iter()
+            .map(|identity_key| format!("mail.identity.{identity_key}."))
+            .collect::<Vec<_>>();
+        for (key, value) in &preferences {
+            let matches_account = key.starts_with(&account_prefix)
+                || server_prefix
+                    .as_deref()
+                    .is_some_and(|prefix| key.starts_with(prefix))
+                || identity_prefixes
+                    .iter()
+                    .any(|prefix| key.starts_with(prefix));
+            if matches_account {
+                account_preferences.insert(key.clone(), value.clone());
+            }
+        }
+        let account_preferences = Map::from_iter(account_preferences);
+        let account_id = emitter.account_with_preferences(
             &context,
             &account_key,
             display,
             &addresses,
             hostname,
+            Some(account_preferences),
             "Thunderbird/prefs.js",
             &format!("preference:mail.account.{account_key}"),
         )?;
@@ -434,19 +455,14 @@ fn parse_preferences(text: &str, max_chars: usize) -> HashMap<String, Value> {
             continue;
         }
         let raw = raw_value.trim();
-        let value = serde_json::from_str::<Value>(raw)
-            .unwrap_or_else(|_| Value::String(raw.chars().take(max_chars).collect()));
-        if !is_sensitive_pref(&key) {
-            output.insert(key, value);
-        }
+        let value = match serde_json::from_str::<Value>(raw) {
+            Ok(Value::String(text)) => Value::String(text.chars().take(max_chars).collect()),
+            Ok(parsed) => parsed,
+            Err(_) => Value::String(raw.chars().take(max_chars).collect()),
+        };
+        output.insert(key, value);
     }
     output
-}
-fn is_sensitive_pref(key: &str) -> bool {
-    let lower = key.to_ascii_lowercase();
-    ["password", "oauth", "token", "credential", "secret", "auth"]
-        .iter()
-        .any(|term| lower.contains(term))
 }
 fn split_once_unquoted(value: &str, needle: char) -> Option<(&str, &str)> {
     let mut escaped = false;
@@ -654,13 +670,14 @@ fn unquote_mboxrd(bytes: &[u8]) -> Vec<u8> {
 mod tests {
     use super::{parse_preferences, server_from_uri};
     #[test]
-    fn prefs_redacts_secret_keys() {
+    fn prefs_preserves_all_mail_keys_bounded() {
         let values = parse_preferences(
-            "user_pref(\"mail.identity.id1.useremail\", \"a@example.test\");\nuser_pref(\"mail.server.s1.password\", \"secret\");",
-            100,
+            "user_pref(\"mail.identity.id1.useremail\", \"a@example.test\");\nuser_pref(\"mail.server.s1.password\", \"secret\");\nuser_pref(\"mail.server.s1.oauth2.token\", \"abcdef123456\");",
+            8,
         );
-        assert_eq!(values["mail.identity.id1.useremail"], "a@example.test");
-        assert!(!values.contains_key("mail.server.s1.password"));
+        assert_eq!(values["mail.identity.id1.useremail"], "a@exampl");
+        assert_eq!(values["mail.server.s1.password"], "secret");
+        assert_eq!(values["mail.server.s1.oauth2.token"], "abcdef12");
     }
     #[test]
     fn extracts_server() {

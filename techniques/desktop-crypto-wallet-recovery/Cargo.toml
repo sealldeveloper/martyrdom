@@ -1,0 +1,55 @@
+[package]
+name = "martyrdom-desktop-crypto-wallet-recovery"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Opt-in offline desktop cryptocurrency wallet forensics and authenticated decryption for Ethereum Keystore V3, Electrum, Exodus SECO, and Bitcoin Core/Litecoin wallets"
+publish = false
+
+[lib]
+name = "martyrdom_desktop_crypto_wallet_recovery"
+path = "src/lib.rs"
+
+[[bin]]
+name = "martyrdom-desktop-crypto-wallet-recovery"
+path = "src/main.rs"
+
+[dependencies]
+aes = "0.8"
+aes-gcm = "0.10"
+base64 = "0.22"
+cbc = { version = "0.1", features = ["alloc", "block-padding"] }
+ctr = "0.9"
+flate2 = "1.1"
+hex = "0.4"
+hmac = "0.12"
+pbkdf2 = { version = "0.12", default-features = false, features = ["hmac"] }
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+subtle = "2"
+tempfile = "3"
+thiserror = "2"
+zeroize = "1"
+
+[profile.dev.package.aes]
+opt-level = 3
+
+[profile.dev.package.aes-gcm]
+opt-level = 3
+
+[profile.dev.package.cbc]
+opt-level = 3
+
+[profile.dev.package.ctr]
+opt-level = 3
+
+[profile.dev.package.hmac]
+opt-level = 3
+
+[profile.dev.package.pbkdf2]
+opt-level = 3
+
+[profile.dev.package.sha2]
+opt-level = 3

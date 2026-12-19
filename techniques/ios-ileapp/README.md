@@ -92,7 +92,7 @@ The worker emits:
 
 Every normalized artifact includes the coordinator source path, original iLEAPP report-relative file, TSV row number or SQLite rowid, iLEAPP version and SHA-256, adapter version, raw timestamp when present, normalized UTC timestamp when the value can be interpreted safely, and sensitivity (`private` or `restricted`). Source-file columns emitted by iLEAPP are preserved in provenance.
 
-Columns whose names indicate passwords, passcodes, credentials, access/refresh/session tokens, secrets, private/encryption keys, or keychain values are replaced with `[REDACTED]`. Message bodies and other private evidence are not silently discarded; they are emitted with `restricted`/`private` sensitivity.
+Normalized TSV and timeline fields are emitted verbatim (within `maxFieldBytes` bounds), including credential, token, password, and key columns parsed by iLEAPP, with `restricted`/`private` sensitivity preserved.
 
 ## Safety and resource behavior
 
@@ -113,7 +113,7 @@ Columns whose names indicate passwords, passcodes, credentials, access/refresh/s
 - report retention and derived report linkage;
 - message, call, location, device, and timeline normalization;
 - timestamp and source-row provenance;
-- secret-column redaction;
+- verbatim field emission for normalized TSV and timeline outputs;
 - read-only staged evidence;
 - missing backend behavior;
 - in-flight cancellation and process cleanup;

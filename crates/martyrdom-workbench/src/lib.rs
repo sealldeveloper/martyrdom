@@ -22,6 +22,8 @@ pub mod lab;
 pub mod linux_snapshot;
 pub mod memory;
 pub mod safe_preview;
+pub mod session_dispatch;
+pub mod session_ipc;
 pub mod sessions;
 pub mod snapshots;
 pub mod sqlite_preview;

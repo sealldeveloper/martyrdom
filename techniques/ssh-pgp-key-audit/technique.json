@@ -1,0 +1,102 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.crypto.ssh-pgp-keys",
+  "name": "SSH private keys (OpenSSH/PuTTY) and PGP keyrings",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-ssh-pgp-key-audit"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "id_rsa",
+      "pathContains": "/.ssh/",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basename": "id_ed25519",
+      "pathContains": "/.ssh/",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basename": "id_ecdsa",
+      "pathContains": "/.ssh/",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basename": "id_dsa",
+      "pathContains": "/.ssh/",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "extension": "ppk",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basename": "secring.gpg",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "extension": "pem",
+      "pathContains": "/.ssh/",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "extension": "asc",
+      "pathContains": "/.gnupg/",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "extension": "gpg",
+      "pathContains": "/.gnupg/",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "id_rsa",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basename": "id_ed25519",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "extension": "ppk",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basename": "secring.gpg",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    }
+  ],
+  "outputs": [
+    "crypto.private_key"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 16
+  }
+}

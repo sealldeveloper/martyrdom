@@ -9,7 +9,7 @@ use crate::{
     model::{
         Artifact, InputMessage, ParseConfig, ParseStats, PluginError, input_basename, source_name,
     },
-    parser::{ArtifactSink, artifact, check_cancelled, emit_artifact, looks_secret, put_string},
+    parser::{ArtifactSink, artifact, check_cancelled, emit_artifact, put_string},
 };
 
 const CODE: &str = "Visual Studio Code";
@@ -31,30 +31,12 @@ pub fn read(input: &InputMessage, config: ParseConfig, mib: u64) -> Result<Vec<u
     Ok(bytes)
 }
 
-// Accept local metadata, not remote authorities, URI parameters, environment
-// substitutions, shell syntax, or arbitrary percent-encoded payloads.
+// Preserve bounded developer metadata strings verbatim while rejecting empty strings
+// and ASCII control characters.
 pub fn safe(value: &str, config: ParseConfig) -> bool {
-    if value.trim().is_empty() || value.len() > config.max_text_bytes.min(4096) {
-        return false;
-    }
-    let lower = value.to_ascii_lowercase();
-    !looks_secret(value)
-        && !value.contains("//")
-        && ![
-            "ghp_",
-            "github_pat_",
-            "bearer ",
-            "password",
-            "secret",
-            "token",
-            "akia",
-            "sk-",
-        ]
-        .iter()
-        .any(|key| lower.contains(key))
-        && value
-            .chars()
-            .all(|c| c.is_alphanumeric() || "/._-+ ~()@".contains(c))
+    !value.trim().is_empty()
+        && value.len() <= config.max_text_bytes.min(4096)
+        && !value.bytes().any(|b| b.is_ascii_control())
 }
 
 pub fn trace(
@@ -110,14 +92,6 @@ impl Writer<'_> {
         format: &str,
         locator: &str,
     ) -> Result<(), PluginError> {
-        if app == CODE
-            && !item.starts_with(['/', '~'])
-            && !item.starts_with("file:///")
-            && !(kind == "workspace_folder"
-                && (item.starts_with("./") || item.starts_with("../") || !item.contains(' ')))
-        {
-            return Ok(());
-        }
         if item.len() > self.config.max_text_bytes.min(4096) {
             return Ok(());
         }

@@ -3,7 +3,7 @@
 use crate::{
     ArtifactSink, InputMessage, ParseConfig, ParseStats, PluginError,
     model::source_name,
-    parser::{artifact, check_cancelled, emit_artifact, emit_warning, looks_secret},
+    parser::{artifact, check_cancelled, emit_artifact, emit_warning},
 };
 use plist::{Dictionary, Value as P};
 use rusqlite::{Connection, OpenFlags, types::ValueRef};
@@ -236,8 +236,7 @@ fn clean(s: &str, max: usize) -> Option<&str> {
     (!s.is_empty()
         && s.len() <= max.min(4096)
         && !s.chars().any(char::is_control)
-        && !s.contains("://")
-        && !looks_secret(s))
+        && !s.contains("://"))
     .then_some(s)
 }
 fn text<'a>(d: &'a Dictionary, keys: &[&str]) -> Option<&'a str> {

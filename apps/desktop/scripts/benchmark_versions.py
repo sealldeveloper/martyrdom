@@ -38,7 +38,6 @@ def benchmark(root, scratch, rounds, cached=False):
     if cached:
         (desktop / 'scripts').mkdir()
         shutil.copy2(root / 'apps/desktop/scripts/build_cached_version.py', desktop / 'scripts')
-    request = json.dumps({'jsonrpc': '2.0', 'id': 1, 'method': 'initialize', 'params': {}}) + '\n'
     version = tomllib.loads((desktop / 'Cargo.toml').read_text())['package']['version']
     patch = 100 if version != '1.0.100' else 101
     standard, fast = 'build-desktop', 'build-desktop-fast'
@@ -60,8 +59,8 @@ def benchmark(root, scratch, rounds, cached=False):
         binary = desktop / 'target/release/martyrdom-desktop'
         if target == 'build-desktop-version':
             binary = desktop / 'target/version-build/versions' / version / binary.name
-        reply = subprocess.check_output([binary, '--mcp'], input=request, text=True, timeout=30)
-        if json.loads(reply)['result']['serverInfo']['version'] != version:
+        reply = subprocess.check_output([binary, '--version'], text=True, timeout=30)
+        if reply.strip() != f'martyrdom {version}':
             raise RuntimeError(f'Wrong version for {target}: expected {version}')
         if i >= 2:
             timings[target].append(elapsed)

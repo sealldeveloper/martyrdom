@@ -247,6 +247,7 @@ impl RevealState {
 struct SensitiveContext<'a> {
     artifact_type: &'a str,
     record_kind: &'a str,
+    sensitivity: &'a str,
     declared_secret_fields: Option<&'a Vec<Value>>,
     attributes: &'a Value,
 }
@@ -258,6 +259,7 @@ impl<'a> SensitiveContext<'a> {
             record_kind: row.details["attributes"]["record_kind"]
                 .as_str()
                 .unwrap_or_default(),
+            sensitivity: row.details["sensitivity"].as_str().unwrap_or_default(),
             declared_secret_fields: row.details["attributes"]["secret_fields"].as_array(),
             attributes: &row.details["attributes"],
         }
@@ -371,7 +373,56 @@ fn is_secret_metadata_key(key: &str) -> bool {
         || key.ends_with("_sha256")
         || matches!(
             key,
-            "password_type" | "token_type" | "confidential" | "has_encrypted_password"
+            "password_type"
+                | "token_type"
+                | "confidential"
+                | "has_encrypted_password"
+                | "has_saved_password"
+                | "hassavedpassword"
+                | "has_unattended_password"
+                | "hasunattendedpassword"
+                | "has_plaintext_key"
+                | "hasplaintextkey"
+                | "has_encrypted_key"
+                | "hasencryptedkey"
+                | "sqlcipher_verified"
+                | "sqlcipherverified"
+                | "master_key_guid"
+                | "masterkeyguid"
+                | "is_encrypted"
+                | "isencrypted"
+                | "secret_truncated"
+                | "secrettruncated"
+                | "has_secret_env"
+                | "secret_env_redacted"
+                | "secret_env_keys"
+                | "secret_header_keys"
+                | "has_credentials"
+                | "has_private_key"
+                | "has_account_token"
+                | "has_secret_settings"
+                | "has_potential_secret"
+                | "haspotentialsecret"
+                | "has_secret_env_keys"
+                | "hassecretenvkeys"
+                | "has_private_data"
+                | "hasprivatedata"
+                | "has_auth_token"
+                | "hasauthtoken"
+                | "has_auth_header"
+                | "hasauthheader"
+                | "has_saved_session"
+                | "hassavedsession"
+                | "key_fingerprint_sha256"
+                | "keyfingerprintsha256"
+                | "key_type"
+                | "keytype"
+                | "key_options"
+                | "keyoptions"
+                | "env_keys"
+                | "envkeys"
+                | "audit_key"
+                | "auditkey"
         )
 }
 
@@ -423,8 +474,22 @@ fn credential_metadata_key(key: &str) -> bool {
                 | "state"
                 | "status"
                 | "decryptionstate"
+                | "decryptionstatus"
                 | "decryptionmethod"
                 | "decryptionauthenticated"
+                | "passtype"
+                | "credentialid"
+                | "description"
+                | "vaultid"
+                | "vaultversion"
+                | "resourceaddress"
+                | "resourcetype"
+                | "resourcename"
+                | "attributepath"
+                | "terraformversion"
+                | "stateserial"
+                | "statelineage"
+                | "secrettruncated"
                 | "method"
                 | "version"
                 | "schemaversion"
@@ -462,13 +527,20 @@ fn credential_metadata_key(key: &str) -> bool {
                 | "application"
                 | "applicationname"
                 | "app"
+                | "client"
                 | "service"
                 | "provider"
                 | "storagekind"
+                | "storageformat"
                 | "recordlocator"
                 | "platform"
                 | "origin"
                 | "url"
+                | "targeturl"
+                | "targethost"
+                | "keyname"
+                | "sourceitemname"
+                | "environmentname"
                 | "hostname"
                 | "host"
                 | "port"
@@ -575,6 +647,12 @@ fn sensitive_field(context: SensitiveContext<'_>, path: &[&str], key: &str) -> b
         return true;
     }
     if is_secret_metadata_key(&key) && !fail_closed_credential_artifact(context.artifact_type) {
+        return false;
+    }
+    if context.artifact_type == "network.dns_query"
+        && key == "answers"
+        && path == ["attributes"]
+    {
         return false;
     }
     if matches!(
@@ -712,6 +790,10 @@ fn sensitive_field(context: SensitiveContext<'_>, path: &[&str], key: &str) -> b
             | "auth_key"
             | "authkey"
             | "totp"
+            | "totp_secret"
+            | "totpsecret"
+            | "master_key_hex"
+            | "masterkeyhex"
             | "concealed_fields"
             | "concealedfields"
             | "card_code"
@@ -791,12 +873,18 @@ fn sensitive_field(context: SensitiveContext<'_>, path: &[&str], key: &str) -> b
     {
         return true;
     }
+    if context.artifact_type == "auth.totp_entry"
+        && matches!(key.as_str(), "secret" | "totp_secret" | "otp_uri")
+    {
+        return true;
+    }
     if context.artifact_type == "vault.entry"
         && matches!(
             key.as_str(),
             "password"
                 | "notes"
                 | "totp"
+                | "totp_secret"
                 | "concealed_fields"
                 | "card_number"
                 | "card_code"
@@ -812,8 +900,71 @@ fn sensitive_field(context: SensitiveContext<'_>, path: &[&str], key: &str) -> b
     if context.artifact_type == "crypto.wallet_vault"
         && matches!(
             key.as_str(),
-            "mnemonics" | "mnemonic" | "private_keys" | "private_key" | "seed_phrase"
+            "mnemonics"
+                | "mnemonic"
+                | "private_keys"
+                | "private_key"
+                | "seed_phrase"
+                | "master_key_hex"
+                | "entropy"
         )
+    {
+        return true;
+    }
+    if context.artifact_type == "db.saved_connection"
+        && (matches!(key.as_str(), "pass" | "passphrase" | "password" | "ssh_password")
+            || key.ends_with("_password")
+            || key.ends_with("_secret")
+            || key.ends_with("_passphrase")
+            || key.ends_with("_token"))
+    {
+        return true;
+    }
+    if context.artifact_type == "apple.note"
+        && context.attributes["is_locked"].as_bool() == Some(true)
+        && key == "body_text"
+    {
+        return true;
+    }
+    if context.artifact_type == "office.note_entry"
+        && (context.attributes["is_encrypted"].as_bool() == Some(true)
+            || context.sensitivity == "secret")
+        && key == "body_text"
+    {
+        return true;
+    }
+    if context.artifact_type == "mail.credential"
+        && (matches!(key.as_str(), "password" | "pass" | "passphrase" | "secret" | "token")
+            || key.ends_with("_password")
+            || key.ends_with("_secret")
+            || key.ends_with("_token"))
+    {
+        return true;
+    }
+    if context.artifact_type == "crypto.private_key"
+        && matches!(
+            key.as_str(),
+            "private_key"
+                | "private_key_pem"
+                | "key_material"
+                | "raw_key"
+                | "secret_key"
+                | "passphrase"
+                | "password"
+        )
+    {
+        return true;
+    }
+    if context.artifact_type == "crypto.volume_header"
+        && matches!(
+            key.as_str(),
+            "master_key" | "volume_key" | "key_material" | "passphrase" | "password"
+        )
+    {
+        return true;
+    }
+    if context.artifact_type == "ai.mcp_config"
+        && matches!(key.as_str(), "secret_env" | "secretenv")
     {
         return true;
     }
@@ -1645,6 +1796,8 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
         ],
         "document.external_reference" => schema("Target", "Format", "Document", "Source"),
         "email.message" => schema("Subject", "From", "To", "Timestamp"),
+        "mail.message" => schema("Subject", "From", "To", "Timestamp"),
+        "mail.credential" => schema("Account", "Client", "Server", "State"),
         "email.attachment" => schema("Attachment", "Content type", "Mailbox", "SHA-256"),
         "email.relationship" => schema("Relationship", "Mailbox", "Source record", "Target record"),
         "file.carved" => schema("Recovered file", "Extension", "SHA-256", "Source"),
@@ -1652,19 +1805,59 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
         "file.type" => schema("File", "MIME type", "Identification", "Source"),
         "network.wifi" => schema("Network", "Configuration", "Parser", "Source"),
         "network.vpn_config" => schema("Tunnel", "VPN client", "Peers", "Source"),
+        "network.vpn_event" => schema("Event", "VPN client", "Remote", "Protocol"),
         "remote.saved_session" => schema("Session", "Protocol", "Host", "State"),
+        "remote.rmm_event" => schema("Event", "Client", "Remote / Peer", "Timestamp"),
         "remote.file_transfer" => schema("Direction", "Host", "Local File", "Remote Path"),
         "cloud.rclone_remote" => schema("Remote", "Type", "Endpoint", "State"),
         "cloud.onedrive_odl_event" => schema("Code File", "Function", "Deobfuscated", "State"),
         "chat.telegram_tdata" => schema("Accounts", "Main DC", "Settings", "State"),
         "vault.entry" | "password.vault_entry" => schema("Entry", "Format", "Account", "State"),
         "crypto.wallet_vault" => schema("Wallet", "Format", "Addresses", "State"),
+        "auth.totp_entry" => schema("Account", "App", "Type", "State"),
+        "crypto.cloud_vault" => schema("Vault", "Cipher", "Files", "State"),
+        "crypto.backup_container" => schema("Container", "KDF", "Extracted", "State"),
         "windows.rdp_bitmap_tile" => schema("Format", "Tile", "Size", "State"),
         "windows.bits_job" => schema("Job", "Type", "State", "URL / Command"),
         "windows.wmi_persistence" => schema("Class", "Name", "Target / Query", "Bound"),
         "os.powershell_transcript" => schema("Host", "User", "Commands", "PS Version"),
         "office.onenote_note" => schema("Title", "Author", "Revision", "Text"),
         "office.onenote_embedded" => schema("Filename", "Type", "Size", "Executable"),
+        "windows.defender_quarantine" => schema("Threat", "Kind", "Path / Hash", "Materialized"),
+        "windows.wer_report" => schema("App", "Event", "Fault Module", "Exception"),
+        "windows.cryptnet_cache" => schema("Host", "URL", "Suspicious", "Content"),
+        "email.autocomplete_entry" => schema("Display Name", "Email", "Type", "Weight"),
+        "db.saved_connection" => schema("Connection", "Client", "Host", "State"),
+        "crypto.private_key" => schema("Key", "Format", "Fingerprint", "Passphrase"),
+        "crypto.volume_header" => schema("Volume", "Format", "Cipher", "Passphrase"),
+        "apple.note" => schema("Title", "Folder", "Account", "State"),
+        "ai.message" => schema("Conversation", "App", "Role", "Model"),
+        "ai.mcp_config" => schema("Server", "App", "Transport", "Secret Env"),
+        "ai.mcp_event" => schema("Event", "Server", "Tool / Method", "Level"),
+        "dev.ide_project" => schema("Project", "IDE", "Build", "Opened"),
+        "dev.local_history_event" => schema("Action", "Change", "Path", "IDE"),
+        "dev.api_request" => schema("Request", "Client", "Method", "Host / URL"),
+        "office.note_entry" => schema("Title", "App", "Notebook / Folder", "Status"),
+        "office.workspace_config" => schema("Application", "Config File", "Vault / Workspace", "Plugins"),
+        "macos.unified_log" => schema("Process / Subsystem", "Level", "Category", "Message"),
+        "macos.spotlight_entry" => schema("File", "Path", "Content Type", "State"),
+        "linux.audit_event" => schema("Event / Syscall", "Process", "Command / Target", "Result"),
+        "linux.shell_history" => schema("Command", "Shell", "User", "Flags"),
+        "linux.ssh_trust" => schema("Host / Target", "Record Kind", "Key / User", "Fingerprint / Proxy"),
+        "server.http_access" => schema("Request / URI", "Client IP", "Method", "Server"),
+        "server.container_record" => schema("Container", "Runtime", "Image", "State"),
+        "server.container_log" => schema("Container / Pod", "Stream", "Format", "Message"),
+        "chat.account" => schema("Account", "App", "Workspace / Server", "State"),
+        "chat.channel" => schema("Channel", "App", "Workspace / Guild", "Type"),
+        "chat.message" => schema("Sender", "Channel / Chat", "Message", "Timestamp"),
+        "network.dns_query" => schema("Query", "Type", "Client / Server", "Status"),
+        "network.tls_handshake" => schema("SNI / Destination", "Handshake", "TLS Version", "JA3 / Cipher"),
+        "network.http_session" => schema("URL / Host", "Method", "Host / Format", "Flags"),
+        "network.protocol_event" => schema("Protocol", "Operation", "Target / Principal", "Destination"),
+        "geo.location" => schema("Location", "Kind", "Source App", "Timestamp"),
+        "health.activity_record" => schema("Activity / Metric", "Source App", "Record Type", "Timestamp"),
+        "gaming.account" => schema("Account", "Platform", "Account ID", "Session"),
+        "gaming.activity" => schema("Game / Target", "Platform", "Activity", "Timestamp"),
         "web.extension" => schema("Extension", "Version", "Profile", "Timestamp"),
         "web.permission" => schema("Origin", "Permission", "Profile", "Timestamp"),
         "web.preference" => schema("Preference", "Setting", "Profile", "Timestamp"),
@@ -1680,6 +1873,7 @@ pub fn columns(kind: &str) -> [(&'static str, &'static str); 4] {
         "linux.recent_document" => schema("Document", "Added", "Modified", "Visited"),
         "linux.desktop_launcher" => schema("Launcher", "Entry type", "Desktop file", "Source"),
         "linux.mime_association" => schema("MIME type", "Association", "First handler", "Source"),
+        "os.download_origin" => schema("Host URL", "Zone", "Downloaded file", "Timestamp"),
         "os.system_info" => schema("Operating system", "Version", "Kernel", "Source"),
         "os.volume_mount" => schema("Mount point", "Filesystem", "Device", "Source"),
         "os.service" => schema("Service", "Description", "Manager", "Source"),
@@ -2228,6 +2422,28 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
             address("from"),
             address("to"),
         ),
+        "mail.message" => (
+            field("subject").or_else(title).unwrap_or(file),
+            field("sender_email")
+                .or(field("sender_name"))
+                .unwrap_or_else(|| address("from")),
+            field("recipients").unwrap_or_else(|| address("to")),
+        ),
+        "mail.credential" => {
+            last = field("decryption_status")
+                .or(field("decryption_state"))
+                .unwrap_or("");
+            (
+                field("email")
+                    .or(field("username"))
+                    .or(field("account_name"))
+                    .or(field("server_host"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("client").unwrap_or(""),
+                field("server_host").or(field("protocol")).unwrap_or(""),
+            )
+        }
         "email.attachment" => {
             last = field("sha256").unwrap_or("");
             (
@@ -2280,20 +2496,54 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
         }
         "network.vpn_config" => {
             last = &row.source;
+            let peers_or_endpoint = row.details["attributes"]["peer_count"]
+                .as_u64()
+                .or_else(|| {
+                    row.details["attributes"]["peers"]
+                        .as_array()
+                        .filter(|arr| !arr.is_empty())
+                        .map(|arr| arr.len() as u64)
+                })
+                .map(|count| if count == 1 { "1 peer" } else { "multiple peers" })
+                .or_else(|| {
+                    row.details["attributes"]["endpoints"][0]
+                        .as_str()
+                        .filter(|s| !s.is_empty())
+                })
+                .or_else(|| field("remote_host"))
+                .or_else(|| field("gateway"))
+                .or_else(|| field("server"))
+                .unwrap_or("");
             (
                 field("tunnel_name").or_else(title).unwrap_or(file),
                 field("vpn_client").unwrap_or("vpn"),
-                row.details["attributes"]["peer_count"]
-                    .as_u64()
-                    .map(|count| if count == 1 { "1 peer" } else { "multiple peers" })
+                peers_or_endpoint,
+            )
+        }
+        "network.vpn_event" => {
+            last = field("protocol")
+                .or(field("log_component"))
+                .unwrap_or("");
+            (
+                field("event_type").or_else(title).unwrap_or(file),
+                field("vpn_client").unwrap_or(""),
+                field("remote_host")
+                    .or(field("gateway"))
+                    .or(field("portal"))
+                    .or(field("remote_ip"))
+                    .or(field("country"))
                     .unwrap_or(""),
             )
         }
         "remote.saved_session" => {
-            last = field("decryption_state").unwrap_or("");
+            last = field("decryption_state")
+                .or(field("decryption_status"))
+                .unwrap_or("");
             (
                 field("session_name")
                     .or(field("name"))
+                    .or(field("alias"))
+                    .or(field("client_id"))
                     .or(field("host_name"))
                     .or(field("hostname"))
                     .or(field("host"))
@@ -2313,6 +2563,15 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
                     .unwrap_or(""),
             )
         }
+        "remote.rmm_event" => (
+            field("event_type").or_else(title).unwrap_or(file),
+            field("rmm_client").unwrap_or(""),
+            field("remote_alias")
+                .or(field("remote_id"))
+                .or(field("remote_host"))
+                .or(field("relay_endpoint"))
+                .unwrap_or(""),
+        ),
         "remote.file_transfer" => {
             last = field("remote_path").or(field("remote_file")).unwrap_or("");
             (
@@ -2401,7 +2660,9 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
             )
         }
         "vault.entry" | "password.vault_entry" => {
-            last = field("decryption_state").unwrap_or("");
+            last = field("decryption_state")
+                .or(field("decryption_status"))
+                .unwrap_or("");
             let ctx = SensitiveContext::new(row);
             let entry_title = if ctx.declares_secret(&["attributes"], "title")
                 || ctx.declares_secret(&[], "title")
@@ -2418,6 +2679,7 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
                     .unwrap_or(file)
             };
             let format = field("vault_format")
+                .or(field("vault_type"))
                 .or(field("category_name"))
                 .or(field("item_type"))
                 .unwrap_or("");
@@ -2430,27 +2692,595 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
                     .or(field("email"))
                     .or(field("url"))
                     .or(field("group"))
+                    .or(field("group_or_folder"))
                     .or(field("folder_name"))
                     .unwrap_or("")
             };
             (entry_title, format, account)
         }
         "crypto.wallet_vault" => {
-            last = field("decryption_state").unwrap_or("");
+            last = field("decryption_state")
+                .or(field("decryption_status"))
+                .unwrap_or("");
             let wallet = field("wallet_app")
                 .or(field("extension_id"))
                 .or_else(title)
                 .unwrap_or(file);
             let format = field("vault_format")
                 .or(field("source_format"))
+                .or(field("kdf_summary"))
                 .unwrap_or("");
-            let addresses = match a["public_addresses"].as_array().map(Vec::len) {
+            let addrs = a["public_addresses"]
+                .as_array()
+                .or_else(|| a["addresses"].as_array());
+            let addresses = match addrs.map(Vec::len) {
                 Some(0) => "0 addresses",
-                Some(1) => a["public_addresses"][0].as_str().unwrap_or("1 address"),
+                Some(1) => addrs
+                    .and_then(|arr| arr.first())
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("1 address"),
                 Some(_) => "Multiple addresses",
                 None => "",
             };
             (wallet, format, addresses)
+        }
+        "auth.totp_entry" => {
+            last = field("decryption_status").unwrap_or("");
+            let account = field("issuer")
+                .or(field("account_name"))
+                .or_else(title)
+                .unwrap_or(file);
+            let app = field("app").unwrap_or("");
+            let otp_type = field("otp_type").unwrap_or("");
+            (account, app, otp_type)
+        }
+        "crypto.cloud_vault" => {
+            last = field("decryption_status").unwrap_or("");
+            let vault = field("vault_type")
+                .or(field("vault_id"))
+                .or_else(title)
+                .unwrap_or(file);
+            let cipher = field("cipher_combo").or(field("cipher")).unwrap_or("");
+            let files = match a["decrypted_file_count"].as_u64() {
+                Some(0) => "0 files",
+                Some(1) => a["decrypted_file_names"]
+                    .as_array()
+                    .and_then(|arr| arr.first())
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("1 file"),
+                Some(_) => "Multiple files",
+                None => "",
+            };
+            (vault, cipher, files)
+        }
+        "crypto.backup_container" => {
+            last = field("decryption_status").unwrap_or("");
+            let container = field("container_format")
+                .or(field("creator_tool"))
+                .or_else(title)
+                .unwrap_or(file);
+            let kdf = field("kdf_summary").unwrap_or("");
+            let extracted = match a["extracted_count"].as_u64() {
+                Some(0) => "0 extracted",
+                Some(1) => a["member_names"]
+                    .as_array()
+                    .and_then(|arr| arr.first())
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("1 extracted"),
+                Some(_) => "Multiple extracted",
+                None => "",
+            };
+            (container, kdf, extracted)
+        }
+        "db.saved_connection" => {
+            last = field("decryption_state")
+                .or(field("decryption_status"))
+                .or(field("ide_family"))
+                .or(field("secret_storage"))
+                .unwrap_or("");
+            let conn_name = field("name")
+                .or(field("connection_id"))
+                .or(field("host"))
+                .or_else(title)
+                .unwrap_or(file);
+            let client = field("client").or(field("provider")).unwrap_or("");
+            let host = field("host")
+                .or(field("database"))
+                .or(field("url"))
+                .unwrap_or("");
+            (conn_name, client, host)
+        }
+        "crypto.private_key" => {
+            last = field("passphrase_status").unwrap_or("");
+            let key_label = field("comment")
+                .or(field("key_type"))
+                .or_else(title)
+                .unwrap_or(file);
+            let format = field("key_format").unwrap_or("");
+            let fingerprint = field("fingerprint_sha256")
+                .or(field("pgp_key_id"))
+                .or(field("pgp_fingerprint"))
+                .unwrap_or("");
+            (key_label, format, fingerprint)
+        }
+        "crypto.volume_header" => {
+            last = field("passphrase_status")
+                .or(field("decryption_status"))
+                .unwrap_or("");
+            let volume = field("label")
+                .or(field("uuid"))
+                .or(field("volume_uuid"))
+                .or_else(title)
+                .unwrap_or(file);
+            let format = field("volume_format").unwrap_or("");
+            let cipher = field("cipher").unwrap_or("");
+            (volume, format, cipher)
+        }
+        "apple.note" => {
+            last = field("decryption_state").unwrap_or("");
+            let note_title = field("title")
+                .or(field("identifier"))
+                .or_else(title)
+                .unwrap_or(file);
+            let folder = field("folder_path").or(field("folder")).unwrap_or("");
+            let account = field("account").unwrap_or("");
+            (note_title, folder, account)
+        }
+        "ai.message" => {
+            last = field("model").or(field("tool_name")).unwrap_or("");
+            (
+                field("conversation_title")
+                    .or(field("conversation_id"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("app").unwrap_or(""),
+                field("role").unwrap_or(""),
+            )
+        }
+        "ai.mcp_config" => {
+            last = if a["has_secret_env"].as_bool() == Some(true) {
+                if a["secret_env_redacted"].as_bool() == Some(false) {
+                    "captured"
+                } else {
+                    "redacted"
+                }
+            } else {
+                "none"
+            };
+            (
+                field("server_name").or_else(title).unwrap_or(file),
+                field("app").unwrap_or(""),
+                field("transport").unwrap_or(""),
+            )
+        }
+        "ai.mcp_event" => {
+            last = field("level").unwrap_or("");
+            (
+                field("event_type").or_else(title).unwrap_or(file),
+                field("server_name").unwrap_or(""),
+                field("tool_name").or(field("rpc_method")).unwrap_or(""),
+            )
+        }
+        "dev.ide_project" => {
+            last = field("activation_timestamp")
+                .or(field("open_timestamp"))
+                .unwrap_or("");
+            (
+                field("display_path")
+                    .or(field("project_path"))
+                    .or(field("frame_title"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("ide_family").unwrap_or(""),
+                field("build").or(field("production_code")).unwrap_or(""),
+            )
+        }
+        "dev.local_history_event" => {
+            last = field("ide_family").unwrap_or("");
+            (
+                field("action_name")
+                    .or(field("label_name"))
+                    .or(field("change_type"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("change_type").unwrap_or(""),
+                field("path").or(field("old_path")).unwrap_or(""),
+            )
+        }
+        "dev.api_request" => {
+            last = field("url_host").or(field("url")).unwrap_or("");
+            (
+                field("name")
+                    .or(field("record_kind"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("client").unwrap_or(""),
+                field("method").or(field("auth_type")).unwrap_or(""),
+            )
+        }
+        "office.note_entry" => {
+            last = field("decryption_status").unwrap_or_else(|| {
+                if a["is_deleted"].as_bool() == Some(true) {
+                    "deleted"
+                } else if a["is_encrypted"].as_bool() == Some(true) {
+                    "encrypted"
+                } else if a["is_historical_revision"].as_bool() == Some(true) {
+                    "revision"
+                } else {
+                    "active"
+                }
+            });
+            (
+                field("title")
+                    .or(field("note_id"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("app").unwrap_or(""),
+                field("folder_or_notebook")
+                    .or(field("author"))
+                    .or(field("protocol_version"))
+                    .unwrap_or(""),
+            )
+        }
+        "office.workspace_config" => {
+            last = match a["installed_plugins"].as_array().map(Vec::len) {
+                Some(0) => "0 plugins",
+                Some(1) => "1 plugin",
+                Some(_) => "multiple plugins",
+                None => "",
+            };
+            let vault_or_ws = field("vault_path")
+                .or_else(|| a["workspace_names"][0].as_str().filter(|s| !s.is_empty()))
+                .unwrap_or("");
+            (
+                field("app").or_else(title).unwrap_or(file),
+                field("config_file").unwrap_or(""),
+                vault_or_ws,
+            )
+        }
+        "macos.unified_log" => {
+            last = field("message").or(field("format_string")).unwrap_or("");
+            (
+                field("subsystem")
+                    .or(field("process_image_path"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("log_level").or(field("event_type")).unwrap_or(""),
+                field("category").or(field("process_image_path")).unwrap_or(""),
+            )
+        }
+        "macos.spotlight_entry" => {
+            last = if a["is_deleted_or_orphan"].as_bool() == Some(true) {
+                "deleted/orphan"
+            } else if a["where_froms"]
+                .as_array()
+                .is_some_and(|urls| !urls.is_empty())
+            {
+                "quarantine URLs"
+            } else {
+                "indexed"
+            };
+            (
+                field("file_name")
+                    .or(field("display_name"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("reconstructed_path").unwrap_or(""),
+                field("content_type").or(field("kind")).unwrap_or(""),
+            )
+        }
+        "linux.audit_event" => {
+            last = field("result").unwrap_or_else(|| match a["success"].as_bool() {
+                Some(true) => "success",
+                Some(false) => "failed",
+                None => "",
+            });
+            (
+                field("syscall")
+                    .or(field("primary_type"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("comm")
+                    .or(field("exe"))
+                    .or(field("user_acct"))
+                    .unwrap_or(""),
+                field("command_line")
+                    .or(field("remote_ip"))
+                    .or(field("unix_socket_path"))
+                    .or(field("exe"))
+                    .unwrap_or(""),
+            )
+        }
+        "linux.shell_history" => {
+            last = if a["has_potential_secret"].as_bool() == Some(true) {
+                "potential secret"
+            } else if a["metafied"].as_bool() == Some(true) {
+                "metafied"
+            } else {
+                field("entry_kind").unwrap_or("")
+            };
+            (
+                field("command").or_else(title).unwrap_or(file),
+                field("shell_type").unwrap_or(""),
+                field("username").unwrap_or(""),
+            )
+        }
+        "linux.ssh_trust" => {
+            last = field("key_fingerprint_sha256")
+                .or(field("proxy_jump"))
+                .or(field("forced_command"))
+                .or_else(|| {
+                    (a["is_hashed_host"].as_bool() == Some(true)).then_some("hashed host")
+                })
+                .unwrap_or("");
+            let host = a["host_patterns"][0]
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .or(field("hostname"))
+                .or(field("comment"))
+                .or_else(title)
+                .unwrap_or(file);
+            (
+                host,
+                field("record_kind").unwrap_or(""),
+                field("key_type")
+                    .or(field("ssh_user"))
+                    .or(field("username"))
+                    .unwrap_or(""),
+            )
+        }
+        "server.http_access" => {
+            last = field("server_type").or(field("vhost")).unwrap_or("");
+            (
+                field("uri").or_else(title).unwrap_or(file),
+                field("client_ip").unwrap_or(""),
+                field("method").or(field("proxy_action")).unwrap_or(""),
+            )
+        }
+        "server.container_record" => {
+            last = if a["privileged"].as_bool() == Some(true) {
+                "privileged"
+            } else if a["running"].as_bool() == Some(true) {
+                "running"
+            } else if a["running"].as_bool() == Some(false) {
+                "stopped"
+            } else if a["has_secret_env_keys"].as_bool() == Some(true) {
+                "secret env keys"
+            } else {
+                field("record_type").unwrap_or("")
+            };
+            (
+                field("name")
+                    .or(field("container_id"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("runtime").or(field("record_type")).unwrap_or(""),
+                field("image")
+                    .or(field("namespace"))
+                    .or(field("digest"))
+                    .unwrap_or(""),
+            )
+        }
+        "server.container_log" => {
+            last = field("message").unwrap_or("");
+            (
+                field("pod_name")
+                    .or(field("container_name"))
+                    .or(field("container_id"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("stream").unwrap_or(""),
+                field("log_format").or(field("pod_namespace")).unwrap_or(""),
+            )
+        }
+        "chat.account" => {
+            last = field("decryption_status").unwrap_or_else(|| {
+                if a["has_auth_token"].as_bool() == Some(true) {
+                    "auth token present"
+                } else {
+                    field("storage_format").unwrap_or("")
+                }
+            });
+            (
+                field("display_name")
+                    .or(field("username"))
+                    .or(field("email"))
+                    .or(field("account_id"))
+                    .or(field("app"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("app").unwrap_or(""),
+                field("workspace_or_homeserver")
+                    .or(field("email"))
+                    .unwrap_or(""),
+            )
+        }
+        "chat.channel" => {
+            last = field("channel_type")
+                .or(field("storage_format"))
+                .unwrap_or("");
+            (
+                field("channel_name")
+                    .or(field("channel_id"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("app").unwrap_or(""),
+                field("workspace_or_guild")
+                    .or(field("topic"))
+                    .unwrap_or(""),
+            )
+        }
+        "chat.message" => (
+            field("sender_name")
+                .or(field("author"))
+                .or(field("sender"))
+                .or(field("app"))
+                .or_else(title)
+                .unwrap_or(file),
+            field("channel_name")
+                .or(field("conversation_name"))
+                .or(field("chat_name"))
+                .or(field("channel_id"))
+                .or(field("app"))
+                .unwrap_or(""),
+            field("body")
+                .or(field("text"))
+                .or(field("message"))
+                .or_else(value)
+                .unwrap_or(""),
+        ),
+        "network.dns_query" => {
+            last = field("response_code").unwrap_or_else(|| match a["is_response"].as_bool() {
+                Some(true) => "response",
+                Some(false) => "query",
+                None => "",
+            });
+            (
+                field("query_name").or_else(title).unwrap_or(file),
+                field("query_type").unwrap_or(""),
+                field("src_ip").or(field("dst_ip")).unwrap_or(""),
+            )
+        }
+        "network.tls_handshake" => {
+            last = field("ja3_hash")
+                .or(field("selected_cipher"))
+                .unwrap_or("");
+            (
+                field("sni")
+                    .or(field("dst_ip"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("handshake_type").unwrap_or(""),
+                field("tls_version").unwrap_or(""),
+            )
+        }
+        "network.http_session" => {
+            last = if a["has_auth_header"].as_bool() == Some(true) {
+                "auth header"
+            } else {
+                field("source_format")
+                    .or(field("content_type"))
+                    .unwrap_or("")
+            };
+            (
+                field("url")
+                    .or(field("host"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("method").unwrap_or(""),
+                field("host")
+                    .or(field("content_type"))
+                    .or(field("source_format"))
+                    .unwrap_or(""),
+            )
+        }
+        "network.protocol_event" => {
+            last = field("dst_ip").or(field("src_ip")).unwrap_or("");
+            (
+                field("protocol").or_else(title).unwrap_or(file),
+                field("operation").unwrap_or(""),
+                field("share_path")
+                    .or(field("principal"))
+                    .or(field("realm"))
+                    .unwrap_or(""),
+            )
+        }
+        "os.download_origin" => (
+            a["hostUrl"]["url"]
+                .as_str()
+                .and_then(text)
+                .or_else(|| a["hostUrl"]["safeDisplay"].as_str().and_then(text))
+                .or_else(|| a["hostUrl"]["origin"].as_str().and_then(text))
+                .or_else(|| a["referrerUrl"]["url"].as_str().and_then(text))
+                .or_else(|| a["referrerUrl"]["safeDisplay"].as_str().and_then(text))
+                .or_else(title)
+                .unwrap_or(file),
+            field("zoneName").or(field("zoneIdRaw")).unwrap_or(""),
+            a["parentEvidence"]["path"]
+                .as_str()
+                .and_then(text)
+                .unwrap_or(file),
+        ),
+        "geo.location" => {
+            last = row
+                .timestamp
+                .as_deref()
+                .or(field("timestamp_raw"))
+                .unwrap_or("");
+            (
+                field("place_name")
+                    .or(field("name"))
+                    .or(field("track_name"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("location_kind")
+                    .or(field("activity_type"))
+                    .unwrap_or(""),
+                field("source_app")
+                    .or(field("device_tag"))
+                    .or(field("place_address"))
+                    .unwrap_or(""),
+            )
+        }
+        "health.activity_record" => {
+            last = row
+                .timestamp
+                .as_deref()
+                .or(field("start_time"))
+                .unwrap_or("");
+            (
+                field("activity_type")
+                    .or(field("metric_type"))
+                    .or(field("record_type"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("source_app")
+                    .or(field("source_name"))
+                    .unwrap_or(""),
+                field("record_type")
+                    .or(field("device"))
+                    .or(field("unit"))
+                    .unwrap_or(""),
+            )
+        }
+        "gaming.account" => {
+            last = if a["has_saved_session"].as_bool() == Some(true) {
+                "saved session"
+            } else if a["most_recent"].as_bool() == Some(true) {
+                "most recent"
+            } else {
+                field("profile_type").unwrap_or("")
+            };
+            (
+                field("display_name")
+                    .or(field("username"))
+                    .or(field("account_id"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("platform").unwrap_or(""),
+                field("account_id")
+                    .or(field("username"))
+                    .or(field("email"))
+                    .unwrap_or(""),
+            )
+        }
+        "gaming.activity" => {
+            last = row
+                .timestamp
+                .as_deref()
+                .or(field("server_host"))
+                .or(field("username"))
+                .unwrap_or("");
+            (
+                field("app_name")
+                    .or(field("server_host"))
+                    .or(field("app_id"))
+                    .or(field("install_path"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("platform").unwrap_or(""),
+                field("activity_type").unwrap_or(""),
+            )
         }
         "windows.rdp_bitmap_tile" => {
             last = match a["materialized"].as_bool() {
@@ -2563,6 +3393,86 @@ pub fn cells<'a>(row: &'a ArtifactRecord, mixed: bool) -> [&'a str; 4] {
                 field("filename").or_else(title).unwrap_or(file),
                 field("detected_type").or(field("extension")).unwrap_or(""),
                 size,
+            )
+        }
+        "windows.defender_quarantine" => {
+            last = match a["materialized"].as_bool() {
+                Some(true) => "materialized",
+                Some(false) => "metadata only",
+                None => "",
+            };
+            let path_or_hash = a["original_paths"][0]
+                .as_str()
+                .and_then(text)
+                .or(field("sample_sha256"))
+                .or_else(|| a["resource_sha1s"][0].as_str().and_then(text))
+                .unwrap_or("");
+            (
+                field("threat_name")
+                    .or_else(|| a["original_paths"][0].as_str().and_then(text))
+                    .or(field("sample_sha256"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("record_kind").unwrap_or(""),
+                path_or_hash,
+            )
+        }
+        "windows.wer_report" => {
+            last = field("exception_code").unwrap_or("");
+            (
+                field("app_name")
+                    .or(field("ns_app_name"))
+                    .or(field("original_filename"))
+                    .or(field("app_path"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("event_type")
+                    .or(field("friendly_event_name"))
+                    .unwrap_or(""),
+                field("fault_module").unwrap_or(""),
+            )
+        }
+        "windows.cryptnet_cache" => {
+            last = match a["content_supplied"].as_bool() {
+                Some(true) => field("content_type_hint").unwrap_or("present"),
+                Some(false) => "metadata only",
+                None => field("content_type_hint").unwrap_or(""),
+            };
+            let suspicious = match a["is_suspicious_payload_url"].as_bool() {
+                Some(true) => "yes",
+                Some(false) => "no",
+                None => "",
+            };
+            (
+                field("url_host")
+                    .or(field("url_domain"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("url").or_else(value).unwrap_or(""),
+                suspicious,
+            )
+        }
+        "email.autocomplete_entry" => {
+            last = field("weight")
+                .or_else(|| match a["weight"].as_u64() {
+                    Some(0) => Some("0"),
+                    Some(1..=10) => Some("low"),
+                    Some(11..=100) => Some("medium"),
+                    Some(_) => Some("high"),
+                    None => None,
+                })
+                .unwrap_or("");
+            (
+                field("display_name")
+                    .or(field("dropdown_name"))
+                    .or(field("smtp_address"))
+                    .or(field("email_address"))
+                    .or_else(title)
+                    .unwrap_or(file),
+                field("smtp_address")
+                    .or(field("email_address"))
+                    .unwrap_or(""),
+                field("address_type").unwrap_or(""),
             )
         }
         "web.extension" => (
@@ -5820,6 +6730,1256 @@ mod secret_tests {
             cells(&embedded, false),
             ["invoice.hta", "text/html", "< 1 MiB", "yes"]
         );
+    }
+
+    #[test]
+    fn batch7_enterprise_ir_display_schemas_and_cells() {
+        let defender = artifact(
+            "windows.defender_quarantine",
+            "entry · C:\\Users\\alice\\Downloads\\payload.exe · metadata only",
+            json!({
+                "record_kind": "entry",
+                "threat_name": "Trojan:Win32/TestSample!ml",
+                "original_paths": ["C:\\Users\\alice\\Downloads\\payload.exe"],
+                "materialized": false
+            }),
+        );
+        assert_eq!(
+            columns("windows.defender_quarantine").map(|(h, _)| h),
+            ["Threat", "Kind", "Path / Hash", "Materialized"]
+        );
+        assert_eq!(
+            cells(&defender, false),
+            [
+                "Trojan:Win32/TestSample!ml",
+                "entry",
+                "C:\\Users\\alice\\Downloads\\payload.exe",
+                "metadata only",
+            ]
+        );
+
+        let wer = artifact(
+            "windows.wer_report",
+            "APPCRASH · ntdll.dll · c0000005",
+            json!({
+                "app_name": "suspicious.exe",
+                "event_type": "APPCRASH",
+                "fault_module": "ntdll.dll",
+                "exception_code": "c0000005"
+            }),
+        );
+        assert_eq!(
+            columns("windows.wer_report").map(|(h, _)| h),
+            ["App", "Event", "Fault Module", "Exception"]
+        );
+        assert_eq!(
+            cells(&wer, false),
+            ["suspicious.exe", "APPCRASH", "ntdll.dll", "c0000005"]
+        );
+
+        let cryptnet = artifact(
+            "windows.cryptnet_cache",
+            "http://198.51.100.10/stage.exe · suspicious · content:PE",
+            json!({
+                "url_host": "198.51.100.10",
+                "url": "http://198.51.100.10/stage.exe",
+                "is_suspicious_payload_url": true,
+                "content_supplied": true,
+                "content_type_hint": "PE"
+            }),
+        );
+        assert_eq!(
+            columns("windows.cryptnet_cache").map(|(h, _)| h),
+            ["Host", "URL", "Suspicious", "Content"]
+        );
+        assert_eq!(
+            cells(&cryptnet, false),
+            [
+                "198.51.100.10",
+                "http://198.51.100.10/stage.exe",
+                "yes",
+                "PE",
+            ]
+        );
+
+        let autocomplete = artifact(
+            "email.autocomplete_entry",
+            "bob@corp.test · SMTP · weight 42",
+            json!({
+                "display_name": "Bob Analyst",
+                "smtp_address": "bob@corp.test",
+                "address_type": "SMTP",
+                "weight": 42
+            }),
+        );
+        assert_eq!(
+            columns("email.autocomplete_entry").map(|(h, _)| h),
+            ["Display Name", "Email", "Type", "Weight"]
+        );
+        assert_eq!(
+            cells(&autocomplete, false),
+            ["Bob Analyst", "bob@corp.test", "SMTP", "medium"]
+        );
+    }
+
+    #[test]
+    fn batch8_table_schemas_cells_and_masking() {
+        let db_conn = artifact(
+            "db.saved_connection",
+            "DBeaver · postgresql · pg.corp.test:5432 · recovered",
+            json!({
+                "client": "DBeaver",
+                "name": "Prod Warehouse",
+                "provider": "postgresql",
+                "host": "pg.corp.test",
+                "port": 5432,
+                "user": "analyst",
+                "has_saved_password": true,
+                "decryption_state": "recovered",
+                "password": "[REDACTED]",
+                "ssh_password": "[REDACTED]",
+                "secret_fields": ["password", "ssh_password"]
+            }),
+        );
+        assert_eq!(
+            columns("db.saved_connection").map(|(h, _)| h),
+            ["Connection", "Client", "Host", "State"]
+        );
+        assert_eq!(
+            cells(&db_conn, false),
+            ["Prod Warehouse", "DBeaver", "pg.corp.test", "recovered"]
+        );
+        let db_ctx = SensitiveContext::new(&db_conn);
+        assert!(sensitive_field(db_ctx, &["attributes"], "password"));
+        assert!(sensitive_field(db_ctx, &["attributes"], "ssh_password"));
+        assert!(!sensitive_field(
+            db_ctx,
+            &["attributes"],
+            "has_saved_password",
+        ));
+
+        let priv_key = artifact(
+            "crypto.private_key",
+            "openssh-key-v1 · ssh-ed25519 · SHA256:abc123 · verified",
+            json!({
+                "key_format": "openssh-key-v1",
+                "key_type": "ssh-ed25519",
+                "comment": "alice@host",
+                "fingerprint_sha256": "SHA256:abc123",
+                "passphrase_status": "verified"
+            }),
+        );
+        assert_eq!(
+            columns("crypto.private_key").map(|(h, _)| h),
+            ["Key", "Format", "Fingerprint", "Passphrase"]
+        );
+        assert_eq!(
+            cells(&priv_key, false),
+            ["alice@host", "openssh-key-v1", "SHA256:abc123", "verified"]
+        );
+
+        let vol_hdr = artifact(
+            "crypto.volume_header",
+            "luks2 · aes-xts-plain64 · verified",
+            json!({
+                "volume_format": "luks2",
+                "label": "BACKUP_VOL",
+                "cipher": "aes-xts-plain64",
+                "passphrase_status": "verified"
+            }),
+        );
+        assert_eq!(
+            columns("crypto.volume_header").map(|(h, _)| h),
+            ["Volume", "Format", "Cipher", "Passphrase"]
+        );
+        assert_eq!(
+            cells(&vol_hdr, false),
+            ["BACKUP_VOL", "luks2", "aes-xts-plain64", "verified"]
+        );
+
+        let locked_note = artifact(
+            "apple.note",
+            "Notes/Private · iCloud · locked · decrypted",
+            json!({
+                "title": "Vault Recovery Notes",
+                "folder_path": "Notes/Private",
+                "account": "iCloud",
+                "is_locked": true,
+                "decryption_state": "decrypted",
+                "password_hint": "[REDACTED]",
+                "body_text": "[REDACTED]",
+                "secret_fields": ["body_text"]
+            }),
+        );
+        assert_eq!(
+            columns("apple.note").map(|(h, _)| h),
+            ["Title", "Folder", "Account", "State"]
+        );
+        assert_eq!(
+            cells(&locked_note, false),
+            ["Vault Recovery Notes", "Notes/Private", "iCloud", "decrypted"]
+        );
+        let note_ctx = SensitiveContext::new(&locked_note);
+        assert!(sensitive_field(note_ctx, &["attributes"], "body_text"));
+        assert!(sensitive_field(note_ctx, &["attributes"], "password_hint"));
+
+        let unlocked_note = artifact(
+            "apple.note",
+            "Notes · iCloud · plaintext",
+            json!({
+                "title": "Meeting Notes",
+                "folder": "Notes",
+                "account": "iCloud",
+                "is_locked": false,
+                "decryption_state": "plaintext",
+                "body_text": "Public meeting agenda",
+                "secret_fields": []
+            }),
+        );
+        let unlocked_ctx = SensitiveContext::new(&unlocked_note);
+        assert!(!sensitive_field(unlocked_ctx, &["attributes"], "body_text"));
+    }
+
+    #[test]
+    fn batch9_artifact_columns_cells_and_secret_classification() {
+        let ai_msg = artifact(
+            "ai.message",
+            "Cursor · user · claude-3.7-sonnet",
+            json!({
+                "app": "Cursor",
+                "conversation_id": "conv-1",
+                "conversation_title": "Refactor auth",
+                "role": "user",
+                "model": "claude-3.7-sonnet"
+            }),
+        );
+        assert_eq!(
+            columns("ai.message").map(|(h, _)| h),
+            ["Conversation", "App", "Role", "Model"]
+        );
+        assert_eq!(
+            cells(&ai_msg, false),
+            ["Refactor auth", "Cursor", "user", "claude-3.7-sonnet"]
+        );
+
+        let mcp_cfg = artifact(
+            "ai.mcp_config",
+            "Claude Desktop · stdio · npx · secret env",
+            json!({
+                "app": "Claude Desktop",
+                "server_name": "github",
+                "transport": "stdio",
+                "has_secret_env": true,
+                "secret_env_redacted": false,
+                "secret_env": "[REDACTED]",
+                "secret_fields": ["secret_env"]
+            }),
+        );
+        assert_eq!(
+            columns("ai.mcp_config").map(|(h, _)| h),
+            ["Server", "App", "Transport", "Secret Env"]
+        );
+        assert_eq!(
+            cells(&mcp_cfg, false),
+            ["github", "Claude Desktop", "stdio", "captured"]
+        );
+        let mcp_ctx = SensitiveContext::new(&mcp_cfg);
+        assert!(sensitive_field(mcp_ctx, &["attributes"], "secret_env"));
+        assert!(!sensitive_field(mcp_ctx, &["attributes"], "has_secret_env"));
+        assert!(!sensitive_field(mcp_ctx, &["attributes"], "secret_env_redacted"));
+
+        let mcp_ev = artifact(
+            "ai.mcp_event",
+            "github · info · tool_call",
+            json!({
+                "server_name": "github",
+                "event_type": "tool_call",
+                "tool_name": "create_issue",
+                "level": "info"
+            }),
+        );
+        assert_eq!(
+            columns("ai.mcp_event").map(|(h, _)| h),
+            ["Event", "Server", "Tool / Method", "Level"]
+        );
+        assert_eq!(
+            cells(&mcp_ev, false),
+            ["tool_call", "github", "create_issue", "info"]
+        );
+
+        let ide_proj = artifact(
+            "dev.ide_project",
+            "IntelliJ IDEA · /work/app",
+            json!({
+                "ide_family": "IntelliJ IDEA",
+                "display_path": "/work/app",
+                "build": "IU-243.1234",
+                "activation_timestamp": "2026-01-15T10:00:00Z"
+            }),
+        );
+        assert_eq!(
+            columns("dev.ide_project").map(|(h, _)| h),
+            ["Project", "IDE", "Build", "Opened"]
+        );
+        assert_eq!(
+            cells(&ide_proj, false),
+            ["/work/app", "IntelliJ IDEA", "IU-243.1234", "2026-01-15T10:00:00Z"]
+        );
+
+        let lh_ev = artifact(
+            "dev.local_history_event",
+            "PyCharm · content_change · main.py",
+            json!({
+                "ide_family": "PyCharm",
+                "action_name": "Typing",
+                "change_type": "content_change",
+                "path": "/work/app/main.py"
+            }),
+        );
+        assert_eq!(
+            columns("dev.local_history_event").map(|(h, _)| h),
+            ["Action", "Change", "Path", "IDE"]
+        );
+        assert_eq!(
+            cells(&lh_ev, false),
+            ["Typing", "content_change", "/work/app/main.py", "PyCharm"]
+        );
+
+        let api_req = artifact(
+            "dev.api_request",
+            "Postman · POST · api.example.test",
+            json!({
+                "client": "Postman",
+                "name": "Create Token",
+                "method": "POST",
+                "url_host": "api.example.test",
+                "has_credentials": true
+            }),
+        );
+        assert_eq!(
+            columns("dev.api_request").map(|(h, _)| h),
+            ["Request", "Client", "Method", "Host / URL"]
+        );
+        assert_eq!(
+            cells(&api_req, false),
+            ["Create Token", "Postman", "POST", "api.example.test"]
+        );
+        let req_ctx = SensitiveContext::new(&api_req);
+        assert!(!sensitive_field(req_ctx, &["attributes"], "has_credentials"));
+
+        let api_cred = artifact(
+            "app.credential",
+            "Postman · bearer token",
+            json!({
+                "secret_fields": ["secret"],
+                "client": "Postman",
+                "storage_format": "postman_backup",
+                "credential_kind": "bearer_token",
+                "target_host": "api.example.test",
+                "key_name": "Authorization",
+                "secret": "[REDACTED]"
+            }),
+        );
+        let cred_ctx = SensitiveContext::new(&api_cred);
+        assert!(sensitive_field(cred_ctx, &["attributes"], "secret"));
+        assert!(!sensitive_field(cred_ctx, &["attributes"], "client"));
+        assert!(!sensitive_field(cred_ctx, &["attributes"], "storage_format"));
+        assert!(!sensitive_field(cred_ctx, &["attributes"], "target_host"));
+        assert!(!sensitive_field(cred_ctx, &["attributes"], "key_name"));
+
+        let note = artifact(
+            "office.note_entry",
+            "Joplin · Work",
+            json!({
+                "app": "Joplin",
+                "title": "Incident Timeline",
+                "folder_or_notebook": "Work",
+                "is_deleted": false,
+                "is_encrypted": false,
+                "is_historical_revision": true
+            }),
+        );
+        assert_eq!(
+            columns("office.note_entry").map(|(h, _)| h),
+            ["Title", "App", "Notebook / Folder", "Status"]
+        );
+        assert_eq!(
+            cells(&note, false),
+            ["Incident Timeline", "Joplin", "Work", "revision"]
+        );
+
+        let ws_cfg = artifact(
+            "office.workspace_config",
+            "Obsidian · workspace.json",
+            json!({
+                "app": "Obsidian",
+                "config_file": "workspace.json",
+                "vault_path": "/Users/alice/Notes",
+                "installed_plugins": ["dataview", "templater"]
+            }),
+        );
+        assert_eq!(
+            columns("office.workspace_config").map(|(h, _)| h),
+            ["Application", "Config File", "Vault / Workspace", "Plugins"]
+        );
+        assert_eq!(
+            cells(&ws_cfg, false),
+            ["Obsidian", "workspace.json", "/Users/alice/Notes", "multiple plugins"]
+        );
+
+        let vpn_cfg = artifact(
+            "network.vpn_config",
+            "mullvad · mullvad-se-sto",
+            json!({
+                "vpn_client": "mullvad",
+                "tunnel_name": "mullvad-se-sto",
+                "endpoints": ["se-sto-wg-001.relays.mullvad.net"],
+                "has_private_key": true,
+                "has_account_token": true
+            }),
+        );
+        assert_eq!(
+            cells(&vpn_cfg, false),
+            [
+                "mullvad-se-sto",
+                "mullvad",
+                "se-sto-wg-001.relays.mullvad.net",
+                "Profile/Cookies"
+            ]
+        );
+        let vpn_ctx = SensitiveContext::new(&vpn_cfg);
+        assert!(!sensitive_field(vpn_ctx, &["attributes"], "has_private_key"));
+        assert!(!sensitive_field(vpn_ctx, &["attributes"], "has_account_token"));
+
+        let vpn_ev = artifact(
+            "network.vpn_event",
+            "connected · openvpn",
+            json!({
+                "vpn_client": "openvpn",
+                "event_type": "connected",
+                "remote_ip": "198.51.100.7",
+                "protocol": "udp"
+            }),
+        );
+        assert_eq!(
+            columns("network.vpn_event").map(|(h, _)| h),
+            ["Event", "VPN client", "Remote", "Protocol"]
+        );
+        assert_eq!(
+            cells(&vpn_ev, false),
+            ["connected", "openvpn", "198.51.100.7", "udp"]
+        );
+    }
+
+    #[test]
+    fn batch10_columns_cells_and_metadata_allowlists() {
+        let ul = artifact(
+            "macos.unified_log",
+            "com.apple.securityd",
+            json!({
+                "subsystem": "com.apple.securityd",
+                "log_level": "default",
+                "category": "auth",
+                "message": "Auth succeeded",
+                "has_private_data": true
+            }),
+        );
+        assert_eq!(
+            columns("macos.unified_log").map(|(h, _)| h),
+            ["Process / Subsystem", "Level", "Category", "Message"]
+        );
+        assert_eq!(
+            cells(&ul, false),
+            ["com.apple.securityd", "default", "auth", "Auth succeeded"]
+        );
+        assert!(!sensitive_field(
+            SensitiveContext::new(&ul),
+            &["attributes"],
+            "has_private_data"
+        ));
+
+        let sp = artifact(
+            "macos.spotlight_entry",
+            "payload.dmg",
+            json!({
+                "file_name": "payload.dmg",
+                "reconstructed_path": "/Users/alice/Downloads/payload.dmg",
+                "content_type": "com.apple.disk-image-udif",
+                "is_deleted_or_orphan": true
+            }),
+        );
+        assert_eq!(
+            columns("macos.spotlight_entry").map(|(h, _)| h),
+            ["File", "Path", "Content Type", "State"]
+        );
+        assert_eq!(
+            cells(&sp, false),
+            [
+                "payload.dmg",
+                "/Users/alice/Downloads/payload.dmg",
+                "com.apple.disk-image-udif",
+                "deleted/orphan"
+            ]
+        );
+
+        let audit = artifact(
+            "linux.audit_event",
+            "execve",
+            json!({
+                "primary_type": "SYSCALL",
+                "syscall": "execve",
+                "comm": "curl",
+                "command_line": "curl https://example.test/p.sh",
+                "audit_key": "net_exec",
+                "success": true
+            }),
+        );
+        assert_eq!(
+            columns("linux.audit_event").map(|(h, _)| h),
+            ["Event / Syscall", "Process", "Command / Target", "Result"]
+        );
+        assert_eq!(
+            cells(&audit, false),
+            ["execve", "curl", "curl https://example.test/p.sh", "success"]
+        );
+        assert!(!sensitive_field(
+            SensitiveContext::new(&audit),
+            &["attributes"],
+            "audit_key"
+        ));
+
+        let shell = artifact(
+            "linux.shell_history",
+            "export TOKEN=x",
+            json!({
+                "shell_type": "bash",
+                "username": "alice",
+                "command": "export TOKEN=x",
+                "has_potential_secret": true
+            }),
+        );
+        assert_eq!(
+            columns("linux.shell_history").map(|(h, _)| h),
+            ["Command", "Shell", "User", "Flags"]
+        );
+        assert_eq!(
+            cells(&shell, false),
+            ["export TOKEN=x", "bash", "alice", "potential secret"]
+        );
+        assert!(!sensitive_field(
+            SensitiveContext::new(&shell),
+            &["attributes"],
+            "has_potential_secret"
+        ));
+
+        let ssh = artifact(
+            "linux.ssh_trust",
+            "bastion.example.test",
+            json!({
+                "record_kind": "authorized_key",
+                "host_patterns": ["bastion.example.test"],
+                "key_type": "ssh-ed25519",
+                "key_fingerprint_sha256": "SHA256:fp1234",
+                "key_options": ["no-agent-forwarding"]
+            }),
+        );
+        assert_eq!(
+            columns("linux.ssh_trust").map(|(h, _)| h),
+            ["Host / Target", "Record Kind", "Key / User", "Fingerprint / Proxy"]
+        );
+        assert_eq!(
+            cells(&ssh, false),
+            [
+                "bastion.example.test",
+                "authorized_key",
+                "ssh-ed25519",
+                "SHA256:fp1234"
+            ]
+        );
+        let ssh_ctx = SensitiveContext::new(&ssh);
+        assert!(!sensitive_field(ssh_ctx, &["attributes"], "key_type"));
+        assert!(!sensitive_field(ssh_ctx, &["attributes"], "key_fingerprint_sha256"));
+        assert!(!sensitive_field(ssh_ctx, &["attributes"], "key_options"));
+
+        let http = artifact(
+            "server.http_access",
+            "GET /admin",
+            json!({
+                "server_type": "nginx",
+                "client_ip": "203.0.113.5",
+                "method": "GET",
+                "uri": "/admin"
+            }),
+        );
+        assert_eq!(
+            columns("server.http_access").map(|(h, _)| h),
+            ["Request / URI", "Client IP", "Method", "Server"]
+        );
+        assert_eq!(
+            cells(&http, false),
+            ["/admin", "203.0.113.5", "GET", "nginx"]
+        );
+
+        let container = artifact(
+            "server.container_record",
+            "web-api",
+            json!({
+                "runtime": "docker",
+                "record_type": "container",
+                "name": "web-api",
+                "image": "alpine:3.19",
+                "privileged": true,
+                "env_keys": ["PORT", "API_SECRET"],
+                "has_secret_env_keys": true
+            }),
+        );
+        assert_eq!(
+            columns("server.container_record").map(|(h, _)| h),
+            ["Container", "Runtime", "Image", "State"]
+        );
+        assert_eq!(
+            cells(&container, false),
+            ["web-api", "docker", "alpine:3.19", "privileged"]
+        );
+        let container_ctx = SensitiveContext::new(&container);
+        assert!(!sensitive_field(
+            container_ctx,
+            &["attributes"],
+            "has_secret_env_keys"
+        ));
+        assert!(!sensitive_field(container_ctx, &["attributes"], "env_keys"));
+
+        let clog = artifact(
+            "server.container_log",
+            "api-pod",
+            json!({
+                "log_format": "kubernetes_cri",
+                "stream": "stderr",
+                "pod_name": "api-pod",
+                "message": "panic: nil pointer"
+            }),
+        );
+        assert_eq!(
+            columns("server.container_log").map(|(h, _)| h),
+            ["Container / Pod", "Stream", "Format", "Message"]
+        );
+        assert_eq!(
+            cells(&clog, false),
+            ["api-pod", "stderr", "kubernetes_cri", "panic: nil pointer"]
+        );
+    }
+
+    #[test]
+    fn batch11_columns_cells_and_metadata_allowlists() {
+        let acct = artifact(
+            "chat.account",
+            "Alice",
+            json!({
+                "app": "Discord",
+                "username": "alice",
+                "display_name": "Alice",
+                "workspace_or_homeserver": "discord.com",
+                "has_auth_token": true
+            }),
+        );
+        assert_eq!(
+            columns("chat.account").map(|(h, _)| h),
+            ["Account", "App", "Workspace / Server", "State"]
+        );
+        assert_eq!(
+            cells(&acct, false),
+            ["Alice", "Discord", "discord.com", "auth token present"]
+        );
+        assert!(!sensitive_field(
+            SensitiveContext::new(&acct),
+            &["attributes"],
+            "has_auth_token"
+        ));
+
+        let chan = artifact(
+            "chat.channel",
+            "incident-response",
+            json!({
+                "app": "Slack",
+                "channel_name": "incident-response",
+                "workspace_or_guild": "Acme Corp",
+                "channel_type": "private"
+            }),
+        );
+        assert_eq!(
+            columns("chat.channel").map(|(h, _)| h),
+            ["Channel", "App", "Workspace / Guild", "Type"]
+        );
+        assert_eq!(
+            cells(&chan, false),
+            ["incident-response", "Slack", "Acme Corp", "private"]
+        );
+
+        let mut msg = artifact(
+            "chat.message",
+            "incident-response",
+            json!({
+                "app": "Element",
+                "sender_name": "@alice:example.test",
+                "channel_name": "#ops:example.test",
+                "body": "Containment complete"
+            }),
+        );
+        msg.timestamp = Some("2025-05-01T12:00:00Z".into());
+        assert_eq!(
+            columns("chat.message").map(|(h, _)| h),
+            ["Sender", "Channel / Chat", "Message", "Timestamp"]
+        );
+        assert_eq!(
+            cells(&msg, false),
+            [
+                "@alice:example.test",
+                "#ops:example.test",
+                "Containment complete",
+                "2025-05-01T12:00:00Z"
+            ]
+        );
+
+        let dns = artifact(
+            "network.dns_query",
+            "c2.example.test",
+            json!({
+                "query_name": "c2.example.test",
+                "query_type": "A",
+                "src_ip": "192.0.2.10",
+                "is_response": true,
+                "response_code": "NOERROR",
+                "answers": [{"name": "c2.example.test", "type": "A", "data": "203.0.113.42"}]
+            }),
+        );
+        assert_eq!(
+            columns("network.dns_query").map(|(h, _)| h),
+            ["Query", "Type", "Client / Server", "Status"]
+        );
+        assert_eq!(
+            cells(&dns, false),
+            ["c2.example.test", "A", "192.0.2.10", "NOERROR"]
+        );
+        assert!(!sensitive_field(
+            SensitiveContext::new(&dns),
+            &["attributes"],
+            "answers"
+        ));
+
+        let tls = artifact(
+            "network.tls_handshake",
+            "api.example.test",
+            json!({
+                "sni": "api.example.test",
+                "handshake_type": "client_hello",
+                "tls_version": "TLS 1.3",
+                "ja3_hash": "771abc"
+            }),
+        );
+        assert_eq!(
+            columns("network.tls_handshake").map(|(h, _)| h),
+            ["SNI / Destination", "Handshake", "TLS Version", "JA3 / Cipher"]
+        );
+        assert_eq!(
+            cells(&tls, false),
+            ["api.example.test", "client_hello", "TLS 1.3", "771abc"]
+        );
+
+        let http = artifact(
+            "network.http_session",
+            "POST https://portal.example.test/api",
+            json!({
+                "source_format": "har",
+                "host": "portal.example.test",
+                "method": "POST",
+                "url": "https://portal.example.test/api",
+                "has_auth_header": true
+            }),
+        );
+        assert_eq!(
+            columns("network.http_session").map(|(h, _)| h),
+            ["URL / Host", "Method", "Host / Format", "Flags"]
+        );
+        assert_eq!(
+            cells(&http, false),
+            [
+                "https://portal.example.test/api",
+                "POST",
+                "portal.example.test",
+                "auth header"
+            ]
+        );
+        assert!(!sensitive_field(
+            SensitiveContext::new(&http),
+            &["attributes"],
+            "has_auth_header"
+        ));
+
+        let proto = artifact(
+            "network.protocol_event",
+            "smb2 tree_connect",
+            json!({
+                "protocol": "smb2",
+                "operation": "tree_connect",
+                "share_path": "\\\\fileserver\\finance",
+                "dst_ip": "10.0.0.20"
+            }),
+        );
+        assert_eq!(
+            columns("network.protocol_event").map(|(h, _)| h),
+            ["Protocol", "Operation", "Target / Principal", "Destination"]
+        );
+        assert_eq!(
+            cells(&proto, false),
+            ["smb2", "tree_connect", "\\\\fileserver\\finance", "10.0.0.20"]
+        );
+
+        let mut geo = artifact(
+            "geo.location",
+            "Pier 39",
+            json!({
+                "latitude": 37.7749,
+                "longitude": -122.4194,
+                "place_name": "Pier 39",
+                "location_kind": "place_visit",
+                "source_app": "google_location_history"
+            }),
+        );
+        geo.timestamp = Some("2025-05-01T15:30:00Z".into());
+        assert_eq!(
+            columns("geo.location").map(|(h, _)| h),
+            ["Location", "Kind", "Source App", "Timestamp"]
+        );
+        assert_eq!(
+            cells(&geo, false),
+            [
+                "Pier 39",
+                "place_visit",
+                "google_location_history",
+                "2025-05-01T15:30:00Z"
+            ]
+        );
+
+        let mut health = artifact(
+            "health.activity_record",
+            "running",
+            json!({
+                "source_app": "garmin_fit",
+                "record_type": "fit_session",
+                "activity_type": "running"
+            }),
+        );
+        health.timestamp = Some("2025-05-02T07:00:00Z".into());
+        assert_eq!(
+            columns("health.activity_record").map(|(h, _)| h),
+            ["Activity / Metric", "Source App", "Record Type", "Timestamp"]
+        );
+        assert_eq!(
+            cells(&health, false),
+            ["running", "garmin_fit", "fit_session", "2025-05-02T07:00:00Z"]
+        );
+
+        let gacct = artifact(
+            "gaming.account",
+            "AliceG",
+            json!({
+                "platform": "steam",
+                "account_id": "76561198000000001",
+                "display_name": "AliceG",
+                "has_saved_session": true
+            }),
+        );
+        assert_eq!(
+            columns("gaming.account").map(|(h, _)| h),
+            ["Account", "Platform", "Account ID", "Session"]
+        );
+        assert_eq!(
+            cells(&gacct, false),
+            ["AliceG", "steam", "76561198000000001", "saved session"]
+        );
+        assert!(!sensitive_field(
+            SensitiveContext::new(&gacct),
+            &["attributes"],
+            "has_saved_session"
+        ));
+
+        let mut gact = artifact(
+            "gaming.activity",
+            "mc.example.test",
+            json!({
+                "platform": "minecraft",
+                "activity_type": "server_connect",
+                "server_host": "mc.example.test"
+            }),
+        );
+        gact.timestamp = Some("2025-05-03T20:15:00Z".into());
+        assert_eq!(
+            columns("gaming.activity").map(|(h, _)| h),
+            ["Game / Target", "Platform", "Activity", "Timestamp"]
+        );
+        assert_eq!(
+            cells(&gact, false),
+            [
+                "mc.example.test",
+                "minecraft",
+                "server_connect",
+                "2025-05-03T20:15:00Z"
+            ]
+        );
+    }
+
+    #[test]
+    fn batch12_decryption_display_schemas_and_secret_masking() {
+        let totp = artifact(
+            "auth.totp_entry",
+            "GitHub",
+            json!({
+                "app": "Aegis",
+                "issuer": "GitHub",
+                "account_name": "alice@example.test",
+                "otp_type": "totp",
+                "secret": "[REDACTED]",
+                "decryption_status": "decrypted",
+                "secret_fields": ["secret"]
+            }),
+        );
+        assert_eq!(
+            columns("auth.totp_entry").map(|(h, _)| h),
+            ["Account", "App", "Type", "State"]
+        );
+        assert_eq!(
+            cells(&totp, false),
+            ["GitHub", "Aegis", "totp", "decrypted"]
+        );
+        assert!(sensitive_field(
+            SensitiveContext::new(&totp),
+            &["attributes"],
+            "secret"
+        ));
+
+        let cloud = artifact(
+            "crypto.cloud_vault",
+            "Cryptomator",
+            json!({
+                "vault_type": "Cryptomator",
+                "cipher_combo": "SIV_GCM",
+                "decrypted_file_count": 1,
+                "decrypted_file_names": ["notes.txt"],
+                "decryption_status": "decrypted"
+            }),
+        );
+        assert_eq!(
+            columns("crypto.cloud_vault").map(|(h, _)| h),
+            ["Vault", "Cipher", "Files", "State"]
+        );
+        assert_eq!(
+            cells(&cloud, false),
+            ["Cryptomator", "SIV_GCM", "notes.txt", "decrypted"]
+        );
+        assert!(!sensitive_field(
+            SensitiveContext::new(&cloud),
+            &["attributes"],
+            "decrypted_file_count"
+        ));
+
+        let backup = artifact(
+            "crypto.backup_container",
+            "rar5",
+            json!({
+                "container_format": "rar5",
+                "kdf_summary": "PBKDF2-HMAC-SHA256 (32768 iterations)",
+                "extracted_count": 2,
+                "member_names": ["a.txt", "b.txt"],
+                "decryption_status": "decrypted"
+            }),
+        );
+        assert_eq!(
+            columns("crypto.backup_container").map(|(h, _)| h),
+            ["Container", "KDF", "Extracted", "State"]
+        );
+        assert_eq!(
+            cells(&backup, false),
+            [
+                "rar5",
+                "PBKDF2-HMAC-SHA256 (32768 iterations)",
+                "Multiple extracted",
+                "decrypted"
+            ]
+        );
+
+        // Tier-2 vault.entry uses vault_type, group_or_folder, decryption_status, totp_secret.
+        let pm = artifact(
+            "vault.entry",
+            "Corp SSO",
+            json!({
+                "vault_type": "keepass_kdb1",
+                "title": "Corp SSO",
+                "group_or_folder": "Work",
+                "decryption_status": "decrypted",
+                "password": "[REDACTED]",
+                "totp_secret": "[REDACTED]",
+                "secret_fields": ["password", "totp_secret"]
+            }),
+        );
+        assert_eq!(
+            cells(&pm, false),
+            ["Corp SSO", "keepass_kdb1", "Work", "decrypted"]
+        );
+        assert!(sensitive_field(
+            SensitiveContext::new(&pm),
+            &["attributes"],
+            "totp_secret"
+        ));
+
+        // Desktop crypto wallet uses addresses, decryption_status, kdf_summary, master_key_hex.
+        let wallet = artifact(
+            "crypto.wallet_vault",
+            "Bitcoin Core",
+            json!({
+                "wallet_app": "Bitcoin Core",
+                "addresses": ["bc1qexample"],
+                "encrypted_key_count": 3,
+                "kdf_summary": "SHA-512 (25000 iterations)",
+                "decryption_status": "decrypted",
+                "master_key_hex": "[REDACTED]",
+                "secret_fields": ["master_key_hex"]
+            }),
+        );
+        assert_eq!(
+            cells(&wallet, false),
+            [
+                "Bitcoin Core",
+                "SHA-512 (25000 iterations)",
+                "bc1qexample",
+                "decrypted"
+            ]
+        );
+        assert!(sensitive_field(
+            SensitiveContext::new(&wallet),
+            &["attributes"],
+            "master_key_hex"
+        ));
+        assert!(!sensitive_field(
+            SensitiveContext::new(&wallet),
+            &["attributes"],
+            "encrypted_key_count"
+        ));
+
+        // Apple DMG crypto.volume_header uses volume_uuid and decryption_status.
+        let dmg = artifact(
+            "crypto.volume_header",
+            "apple_dmg_v2",
+            json!({
+                "volume_format": "apple_dmg_v2",
+                "volume_uuid": "11223344-5566-7788-99aa-bbccddeeff00",
+                "cipher": "AES-256-CBC",
+                "key_bits": 256,
+                "decryption_status": "verified",
+                "decrypted_copy_emitted": true
+            }),
+        );
+        assert_eq!(
+            cells(&dmg, false),
+            [
+                "11223344-5566-7788-99aa-bbccddeeff00",
+                "apple_dmg_v2",
+                "AES-256-CBC",
+                "verified"
+            ]
+        );
+        assert!(!sensitive_field(
+            SensitiveContext::new(&dmg),
+            &["attributes"],
+            "decrypted_copy_emitted"
+        ));
+    }
+
+    #[test]
+    fn batch13_artifact_schemas_cells_and_secret_classification() {
+        // 1. mail.credential
+        assert_eq!(
+            columns("mail.credential").map(|(h, _)| h),
+            ["Account", "Client", "Server", "State"]
+        );
+        let mail_cred = artifact(
+            "mail.credential",
+            "Thunderbird · alice@example.test",
+            json!({
+                "client": "Thunderbird",
+                "email": "alice@example.test",
+                "server_host": "imap.example.test",
+                "decryption_status": "decrypted",
+                "has_saved_password": true,
+                "master_key_guid": "11111111-2222-3333-4444-555555555555",
+                "password": REDACTED_VALUE,
+                "secret_fields": ["password"]
+            }),
+        );
+        assert_eq!(
+            cells(&mail_cred, false),
+            ["alice@example.test", "Thunderbird", "imap.example.test", "decrypted"]
+        );
+        assert!(sensitive_field(
+            SensitiveContext::new(&mail_cred),
+            &["attributes"],
+            "password"
+        ));
+        assert!(!sensitive_field(
+            SensitiveContext::new(&mail_cred),
+            &["attributes"],
+            "has_saved_password"
+        ));
+
+        // 2. mail.message (Outlook PST/OST)
+        assert_eq!(
+            columns("mail.message").map(|(h, _)| h),
+            ["Subject", "From", "To", "Timestamp"]
+        );
+        let mut mail_msg = artifact(
+            "mail.message",
+            "Quarterly Report",
+            json!({
+                "client": "Outlook PST/OST",
+                "subject": "Quarterly Report",
+                "sender_email": "boss@example.test",
+                "recipients": "alice@example.test"
+            }),
+        );
+        mail_msg.timestamp = Some("2026-01-15T12:00:00Z".into());
+        assert_eq!(
+            cells(&mail_msg, false),
+            ["Quarterly Report", "boss@example.test", "alice@example.test", "2026-01-15T12:00:00Z"]
+        );
+
+        // 3. office.note_entry (Standard Notes / Joplin) + chat.account (Session Desktop)
+        let enc_note = artifact(
+            "office.note_entry",
+            "Secret Note",
+            json!({
+                "app": "Standard Notes",
+                "title": "Secret Note",
+                "protocol_version": "004",
+                "decryption_status": "decrypted",
+                "is_encrypted": true,
+                "body_text": REDACTED_VALUE,
+                "secret_fields": ["body_text"]
+            }),
+        );
+        assert_eq!(
+            cells(&enc_note, false),
+            ["Secret Note", "Standard Notes", "004", "decrypted"]
+        );
+        assert!(sensitive_field(
+            SensitiveContext::new(&enc_note),
+            &["attributes"],
+            "body_text"
+        ));
+        assert!(!sensitive_field(
+            SensitiveContext::new(&enc_note),
+            &["attributes"],
+            "is_encrypted"
+        ));
+
+        let session_acct = artifact(
+            "chat.account",
+            "Session Desktop",
+            json!({
+                "app": "Session Desktop",
+                "decryption_status": "verified",
+                "has_plaintext_key": true,
+                "has_encrypted_key": false,
+                "sqlcipher_verified": true
+            }),
+        );
+        assert_eq!(
+            cells(&session_acct, false),
+            ["Session Desktop", "Session Desktop", "", "verified"]
+        );
+        assert!(!sensitive_field(
+            SensitiveContext::new(&session_acct),
+            &["attributes"],
+            "has_plaintext_key"
+        ));
+        assert!(!sensitive_field(
+            SensitiveContext::new(&session_acct),
+            &["attributes"],
+            "sqlcipher_verified"
+        ));
+
+        // 4. remote.rmm_event (AnyDesk / TeamViewer) and remote.saved_session (AnyDesk / SecureCRT)
+        assert_eq!(
+            columns("remote.rmm_event").map(|(h, _)| h),
+            ["Event", "Client", "Remote / Peer", "Timestamp"]
+        );
+        let mut rmm_ev = artifact(
+            "remote.rmm_event",
+            "incoming_session",
+            json!({
+                "rmm_client": "AnyDesk",
+                "event_type": "incoming_session",
+                "remote_alias": "support@ad"
+            }),
+        );
+        rmm_ev.timestamp = Some("2026-02-10T08:00:00Z".into());
+        assert_eq!(
+            cells(&rmm_ev, false),
+            ["incoming_session", "AnyDesk", "support@ad", "2026-02-10T08:00:00Z"]
+        );
+        let anydesk_sess = artifact(
+            "remote.saved_session",
+            "AnyDesk",
+            json!({
+                "application": "AnyDesk",
+                "client_id": "123456789",
+                "has_unattended_password": true,
+                "password_hash_present": true,
+                "decryption_state": "not_applicable_hash_only"
+            }),
+        );
+        assert_eq!(
+            cells(&anydesk_sess, false),
+            ["123456789", "AnyDesk", "", "not_applicable_hash_only"]
+        );
+        assert!(!sensitive_field(
+            SensitiveContext::new(&anydesk_sess),
+            &["attributes"],
+            "has_unattended_password"
+        ));
+
+        // 5. db.saved_connection (SSMS) and app.credential (DevOps / Subversion)
+        let ssms = artifact(
+            "db.saved_connection",
+            "sql.corp.local",
+            json!({
+                "client": "SQL Server Management Studio",
+                "host": "sql.corp.local",
+                "decryption_status": "decrypted",
+                "has_saved_password": true,
+                "password": REDACTED_VALUE,
+                "secret_fields": ["password"]
+            }),
+        );
+        assert_eq!(
+            cells(&ssms, false),
+            ["sql.corp.local", "SQL Server Management Studio", "sql.corp.local", "decrypted"]
+        );
+        let jenkins = artifact(
+            "app.credential",
+            "Jenkins · username_password",
+            json!({
+                "client": "Jenkins",
+                "decryption_status": "decrypted",
+                "credential_id": "deploy-bot",
+                "description": "CI secret",
+                "secret": REDACTED_VALUE,
+                "secret_fields": ["secret"]
+            }),
+        );
+        let jctx = SensitiveContext::new(&jenkins);
+        assert!(!sensitive_field(jctx, &["attributes"], "decryption_status"));
+        assert!(!sensitive_field(jctx, &["attributes"], "credential_id"));
+        assert!(!sensitive_field(jctx, &["attributes"], "description"));
+        assert!(sensitive_field(jctx, &["attributes"], "secret"));
     }
 
     #[test]

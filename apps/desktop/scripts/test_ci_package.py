@@ -138,7 +138,7 @@ class DesktopBuildTests(unittest.TestCase):
                 patch.object(ci_package.os, 'access', return_value=True):
             root = Path(tmp).resolve()
             (root / 'Cargo.toml').write_text('[package]\nversion = "1.2.3"\n')
-            probe.return_value = json.dumps({'result': {'serverInfo': {'version': '1.2.3'}}})
+            probe.return_value = 'martyrdom 1.2.3\n'
             os.environ.update(GITHUB_ACTIONS='true', MARTYRDOM_GUI_FAST='1', MARTYRDOM_GUI_CARGO_CACHE=str(root))
             for platform, status, opt, limit, enabled in [
                 ('linux', 'exact', '1', '3', True), ('linux', 'cold', '1', '3', False),
@@ -170,15 +170,11 @@ class DesktopBuildTests(unittest.TestCase):
             ], check=True)
             probe.assert_not_called()
             (root / 'Cargo.toml').write_text('[package]\nversion = "1.2.3"\n')
-            probe.return_value = json.dumps({'result': {'serverInfo': {'version': '1.2.3'}}})
+            probe.return_value = 'martyrdom 1.2.3\n'
             os.environ.update(GITHUB_ACTIONS='true', MARTYRDOM_GUI_FAST='1', MARTYRDOM_GUI_CARGO_CACHE=str(root / 'cache'))
             exe = ci_package.build_gui('cargo', root, build, 'linux', 'x86_64')
             self.assertEqual(exe, root / 'cache/linux/x86_64/gui/release/martyrdom-desktop')
-            handshake = json.loads(probe.call_args.kwargs['input'])
-            self.assertEqual(handshake['method'], 'initialize')
-            self.assertEqual(handshake['params']['protocolVersion'], '2025-03-26')
-            self.assertIn('clientInfo', handshake['params'])
-            self.assertEqual(handshake['params']['capabilities'], {})
+            self.assertEqual(probe.call_args.args[0], [exe, '--version'])
             command = run.call_args.args[0]
             index = command.index('cargo')
             self.assertEqual(command[index+1:index+4], ['rustc', '--locked', '--release'])
@@ -196,7 +192,7 @@ class DesktopBuildTests(unittest.TestCase):
                 ci_package.build_gui('cargo', root, build, 'linux', 'x86_64')
             self.assertEqual(run.call_count, 4)
             os.environ['MARTYRDOM_GUI_CARGO_CACHE'] = str(root / 'cache')
-            probe.return_value = json.dumps({'result': {'serverInfo': {'version': '1.2.2'}}})
+            probe.return_value = 'martyrdom 1.2.2\n'
             with self.assertRaisesRegex(RuntimeError, 'version'):
                 ci_package.build_gui('cargo', root, build, 'linux', 'x86_64')
 

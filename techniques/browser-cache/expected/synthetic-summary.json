@@ -5,14 +5,14 @@
     "statusCode": 200,
     "mimeType": "text/html; charset=utf-8",
     "bodyBytesEmitted": false,
-    "urlSecretRedacted": true
+    "urlSecretRedacted": false
   },
   "chromiumBlockfile": {
     "type": "web.cache",
     "cacheFormat": "chromium-blockfile",
     "entryOffset": 8192,
     "responseBodySize": 4096,
-    "urlSecretRedacted": true
+    "urlSecretRedacted": false
   },
   "firefoxLegacyV1": {
     "type": "web.cache",
@@ -20,7 +20,7 @@
     "formatVersion": "1.19",
     "statusCode": 200,
     "bodyBytesEmitted": false,
-    "urlSecretRedacted": true,
+    "urlSecretRedacted": false,
     "timestampRawValuesAreStrings": true,
     "mapAndBlockOffsetsProvenanced": true
   },
@@ -34,7 +34,7 @@
     "statusCode": 304,
     "filenameKeyHashMatches": true,
     "bodyBytesEmitted": false,
-    "urlSecretRedacted": true,
+    "urlSecretRedacted": false,
     "timestampRawValuesAreStrings": true,
     "entryAndIndexOffsetsProvenanced": true
   },
@@ -43,6 +43,6 @@
     "cacheFormat": "safari-cache-db",
     "schemaVersion": 25,
     "payloadBytesEmitted": false,
-    "urlSecretRedacted": true
+    "urlSecretRedacted": false
   }
 }

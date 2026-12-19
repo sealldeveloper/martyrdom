@@ -1,0 +1,113 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.linux.shell-history",
+  "name": "Linux shell/REPL history and SSH trust/config",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-linux-shell-ssh-history"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": ".bash_history",
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": ".zsh_history",
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "zsh_history",
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "fish_history",
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": ".python_history",
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": ".psql_history",
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": ".mysql_history",
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": ".sqlite_history",
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": ".lesshst",
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": ".viminfo",
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "known_hosts",
+      "pathContains": "/.ssh/",
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "authorized_keys",
+      "pathContains": "/.ssh/",
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "authorized_keys2",
+      "pathContains": "/.ssh/",
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "config",
+      "pathContains": "/.ssh/",
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "known_hosts",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "authorized_keys",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "authorized_keys2",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "maximumBytes": 16777216
+    },
+    {
+      "pathSuffix": ".ssh/config",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "ssh_config",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "maximumBytes": 16777216
+    }
+  ],
+  "outputs": [
+    "linux.shell_history",
+    "linux.ssh_trust"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 32
+  }
+}

@@ -1,0 +1,34 @@
+[package]
+name = "martyrdom-db-client-credentials"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Opt-in offline database client connection and credential recovery (DBeaver, Navicat, HeidiSQL, pgAdmin 4) for Martyrdom"
+publish = false
+
+[lib]
+name = "martyrdom_db_client_credentials"
+path = "src/lib.rs"
+
+[[bin]]
+name = "martyrdom-db-client-credentials"
+path = "src/main.rs"
+
+[dependencies]
+aes = "0.8"
+base64 = "0.22"
+blowfish = { version = "0.9.1", features = ["zeroize"] }
+cbc = "0.1"
+hex = "0.4"
+# notatin 1.0.1 calls nom 7 parsers as functions; nom 8 is incompatible.
+nom = "=7.1.3"
+notatin = "1.0.1"
+roxmltree = "0.20"
+rusqlite = { version = "0.43", features = ["bundled"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+sha2 = "0.10"
+tempfile = "3"
+thiserror = "2"
+zeroize = "1"

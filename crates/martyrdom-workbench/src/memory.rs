@@ -288,7 +288,8 @@ fn build_memprocfs(
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::null())
-        .env_remove("MARTYRDOM_MCP_TOKEN")
+        .env_remove("MARTYRDOM_SESSION_TOKEN")
+        .env_remove("MARTYRDOM_SESSION_PORT")
         .spawn()
         .map_err(|_| "MemProcFS requires Python 3 on PATH.".to_string())?;
     let started = Instant::now();

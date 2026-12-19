@@ -1,0 +1,153 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.app.gaming",
+  "name": "Gaming platform accounts and activity (Steam/Epic/Minecraft/Roblox)",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-gaming-artifacts"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "loginusers.vdf",
+      "pathContains": "Steam",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "config.vdf",
+      "pathContains": "Steam",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "basename": "localconfig.vdf",
+      "pathContains": "Steam",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "screenshots.vdf",
+      "pathContains": "Steam",
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "basenamePrefix": "connection_log",
+      "extension": "txt",
+      "pathContains": "Steam",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "GameUserSettings.ini",
+      "pathContains": "EpicGamesLauncher",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "LauncherInstalled.dat",
+      "pathContainsAny": [
+        "Epic",
+        "UnrealEngineLauncher"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "EpicGamesLauncher.log",
+      "pathContains": "EpicGamesLauncher",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "launcher_accounts.json",
+      "pathContains": "minecraft",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "launcher_profiles.json",
+      "pathContains": "minecraft",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "latest.log",
+      "pathContains": "minecraft",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "GlobalBasicSettings_13.xml",
+      "pathContains": "Roblox",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "appStorage.json",
+      "pathContains": "Roblox",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "extension": "log",
+      "pathContains": "Roblox",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "loginusers.vdf",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "localconfig.vdf",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "screenshots.vdf",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 33554432
+    },
+    {
+      "basename": "launcher_accounts.json",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "LauncherInstalled.dat",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "appStorage.json",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    }
+  ],
+  "outputs": [
+    "gaming.account",
+    "gaming.activity"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 256,
+    "timeoutSeconds": 300,
+    "maxOutputMb": 32
+  }
+}

@@ -1,3 +1,5 @@
 #1700000000
 echo fixture
+cat /etc/passwd
+curl --password hunter2 https://example.test/login
 curl --token SUPERSECRET https://example.test/

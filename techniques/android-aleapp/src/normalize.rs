@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::HashMap,
     ffi::OsString,
     fs,
     io::Read,
@@ -70,7 +70,7 @@ pub fn normalize_report(
     report_attributes.insert("contains_unredacted_evidence".into(), Value::Bool(true));
     report_attributes.insert(
         "normalized_secret_columns_redacted".into(),
-        Value::Bool(true),
+        Value::Bool(false),
     );
     report_attributes.insert("decryption_requested".into(), Value::Bool(false));
     report_attributes.insert("network_sandbox_required".into(), Value::Bool(true));
@@ -243,10 +243,6 @@ fn parse_tsv(
         .from_path(path)?;
     let raw_headers = reader.headers()?.clone();
     let headers = unique_headers(raw_headers.iter());
-    let secret_headers = headers
-        .iter()
-        .map(|header| is_secret_header(header))
-        .collect::<Vec<_>>();
     let artifact_type = classify_artifact(&artifact_name, &headers);
     if artifact_type == "mobile.android.artifact" && !config.normalize_generic_tsv {
         return Ok(());
@@ -285,15 +281,9 @@ fn parse_tsv(
             warned_width = true;
         }
         let mut fields = Map::new();
-        let mut redacted = BTreeSet::new();
         for (index, header) in headers.iter().enumerate() {
             let raw = record.get(index).unwrap_or_default();
             if raw.is_empty() {
-                continue;
-            }
-            if secret_headers[index] {
-                fields.insert(header.clone(), Value::String("[REDACTED]".into()));
-                redacted.insert(header.clone());
                 continue;
             }
             let (value, truncated) = bounded_text(raw, config.max_field_bytes);
@@ -321,12 +311,6 @@ fn parse_tsv(
         if let Some((name, raw)) = timestamp_field {
             attributes.insert("timestamp_column".into(), Value::String(name));
             attributes.insert("raw_timestamp".into(), raw);
-        }
-        if !redacted.is_empty() {
-            attributes.insert(
-                "redacted_columns".into(),
-                Value::Array(redacted.into_iter().map(Value::String).collect()),
-            );
         }
         sink.artifact(Artifact {
             artifact_type: artifact_type.into(),
@@ -491,7 +475,7 @@ fn parse_timeline(
             Value::Object(fields) => fields,
             _ => Map::new(),
         };
-        let (redacted, truncated) = sanitize_timeline_fields(&mut fields, config.max_field_bytes);
+        let truncated = bound_timeline_fields(&mut fields, config.max_field_bytes);
         warned_field_truncation |= truncated;
         let source_file = source_file(&fields);
         let mut attributes = base_attributes(input);
@@ -499,12 +483,6 @@ fn parse_timeline(
         attributes.insert("raw_timestamp".into(), Value::String(raw_key.clone()));
         promote_fields(&normalized_fields(&fields), &mut attributes);
         attributes.insert("fields".into(), Value::Object(fields));
-        if !redacted.is_empty() {
-            attributes.insert(
-                "redacted_columns".into(),
-                Value::Array(redacted.into_iter().map(Value::String).collect()),
-            );
-        }
         sink.artifact(Artifact {
             artifact_type: "timeline.event".into(),
             category: "data".into(),
@@ -744,64 +722,15 @@ fn contains_any(haystack: &str, needles: &[&str]) -> bool {
     needles.iter().any(|needle| haystack.contains(needle))
 }
 
-fn is_secret_header(header: &str) -> bool {
-    let header = normalize_header(header);
-    contains_any(
-        &header,
-        &[
-            "password",
-            "passwd",
-            "passcode",
-            "secret",
-            "token",
-            "oauth",
-            "bearer",
-            "cookie",
-            "api_key",
-            "client_secret",
-            "recovery_key",
-            "private_key",
-            "encryption_key",
-            "keychain_value",
-            "credential",
-        ],
-    )
-}
-
-fn sanitize_timeline_fields(
-    fields: &mut Map<String, Value>,
-    maximum: usize,
-) -> (Vec<String>, bool) {
-    let mut redacted = Vec::new();
+fn bound_timeline_fields(fields: &mut Map<String, Value>, maximum: usize) -> bool {
     let mut truncated = false;
-    for key in fields.keys().cloned().collect::<Vec<_>>() {
-        if let Some(value) = fields.get_mut(&key) {
-            sanitize_timeline_value(
-                value,
-                Some(&key),
-                &key,
-                maximum,
-                &mut redacted,
-                &mut truncated,
-            );
-        }
+    for value in fields.values_mut() {
+        bound_timeline_value(value, maximum, &mut truncated);
     }
-    (redacted, truncated)
+    truncated
 }
 
-fn sanitize_timeline_value(
-    value: &mut Value,
-    field_name: Option<&str>,
-    path: &str,
-    maximum: usize,
-    redacted: &mut Vec<String>,
-    truncated: &mut bool,
-) {
-    if field_name.is_some_and(is_secret_header) {
-        *value = Value::String("[REDACTED]".into());
-        redacted.push(path.to_owned());
-        return;
-    }
+fn bound_timeline_value(value: &mut Value, maximum: usize, truncated: &mut bool) {
     match value {
         Value::String(text) => {
             let (bounded, was_truncated) = bounded_text(text, maximum);
@@ -811,29 +740,13 @@ fn sanitize_timeline_value(
             }
         }
         Value::Array(values) => {
-            for (index, child) in values.iter_mut().enumerate() {
-                sanitize_timeline_value(
-                    child,
-                    None,
-                    &format!("{path}[{index}]"),
-                    maximum,
-                    redacted,
-                    truncated,
-                );
+            for child in values.iter_mut() {
+                bound_timeline_value(child, maximum, truncated);
             }
         }
         Value::Object(values) => {
-            for key in values.keys().cloned().collect::<Vec<_>>() {
-                if let Some(child) = values.get_mut(&key) {
-                    sanitize_timeline_value(
-                        child,
-                        Some(&key),
-                        &format!("{path}.{key}"),
-                        maximum,
-                        redacted,
-                        truncated,
-                    );
-                }
+            for child in values.values_mut() {
+                bound_timeline_value(child, maximum, truncated);
             }
         }
         _ => {}
@@ -1157,19 +1070,14 @@ mod tests {
     }
 
     #[test]
-    fn secret_bearing_columns_are_identified_but_private_content_is_not_mislabelled() {
-        assert!(is_secret_header("Access Token"));
-        assert!(is_secret_header("FCM Registration Token"));
-        assert!(is_secret_header("keychain_value"));
-        assert!(!is_secret_header("Message Text"));
-
+    fn timeline_fields_preserve_nested_values_verbatim_within_bounds() {
         let mut fields = Map::from_iter([(
             "nested".into(),
             json!({"refresh_token":"do-not-emit","body":"safe evidence"}),
         )]);
-        let (redacted, truncated) = sanitize_timeline_fields(&mut fields, 1024);
-        assert_eq!(fields["nested"]["refresh_token"], "[REDACTED]");
-        assert_eq!(redacted, vec!["nested.refresh_token"]);
+        let truncated = bound_timeline_fields(&mut fields, 1024);
+        assert_eq!(fields["nested"]["refresh_token"], "do-not-emit");
+        assert_eq!(fields["nested"]["body"], "safe evidence");
         assert!(!truncated);
     }
 }

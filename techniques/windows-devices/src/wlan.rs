@@ -65,8 +65,14 @@ pub fn parse_wlan_profile(
         "evidence_kind".into(),
         Value::String("wlan_profile_xml".into()),
     );
-    attributes.insert("credential_material_emitted".into(), Value::Bool(false));
-    attributes.insert("secrets_omitted".into(), Value::Bool(true));
+    let key_material = child_path(root, &["MSM", "security", "sharedKey", "keyMaterial"])
+        .and_then(node_text)
+        .map(|value| truncate_text(&value, config.max_text_bytes));
+    attributes.insert(
+        "credential_material_emitted".into(),
+        Value::Bool(key_material.is_some()),
+    );
+    attributes.insert("secrets_omitted".into(), Value::Bool(false));
     if let Some(value) = name {
         attributes.insert("profile_name".into(), Value::String(value));
     }
@@ -97,6 +103,14 @@ pub fn parse_wlan_profile(
             "fips_mode",
         ),
         (
+            &["MSM", "security", "sharedKey", "keyType"][..],
+            "key_type",
+        ),
+        (
+            &["MSM", "security", "sharedKey", "protected"][..],
+            "key_protected",
+        ),
+        (
             &["MacRandomization", "enableRandomization"][..],
             "mac_randomization_enabled",
         ),
@@ -104,6 +118,9 @@ pub fn parse_wlan_profile(
         if let Some(value) = child_path(root, path).and_then(node_text) {
             attributes.insert(role.into(), typed_bool_or_string(&value));
         }
+    }
+    if let Some(value) = key_material {
+        attributes.insert("key_material".into(), Value::String(value));
     }
     if let Some(value) =
         child_path(root, &["MacRandomization", "randomizationSeed"]).and_then(node_text)
@@ -117,7 +134,8 @@ pub fn parse_wlan_profile(
         json!({
             "profile_name":{"format":"wlan-profile-xml","xmlPath":"/WLANProfile/name"},
             "ssid":{"format":"wlan-profile-xml","xmlPath":"/WLANProfile/SSIDConfig/SSID/name|hex"},
-            "security":{"format":"wlan-profile-xml","xmlPath":"/WLANProfile/MSM/security/authEncryption","secretFieldsExcluded":true}
+            "security":{"format":"wlan-profile-xml","xmlPath":"/WLANProfile/MSM/security/authEncryption","secretFieldsExcluded":false},
+            "shared_key":{"format":"wlan-profile-xml","xmlPath":"/WLANProfile/MSM/security/sharedKey"}
         }),
     );
     let mut prov = provenance(
@@ -229,6 +247,17 @@ fn stable_token(value: &str) -> String {
         .collect()
 }
 
+fn truncate_text(value: &str, maximum: usize) -> String {
+    if value.len() <= maximum {
+        return value.to_owned();
+    }
+    let mut end = maximum;
+    while end > 0 && !value.is_char_boundary(end) {
+        end -= 1;
+    }
+    value[..end].to_owned()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -237,7 +266,7 @@ mod tests {
     use std::sync::{Arc, atomic::AtomicBool};
 
     #[test]
-    fn wlan_profile_omits_key_material() {
+    fn wlan_profile_preserves_key_material_verbatim_within_bounds() {
         let directory = tempfile::tempdir().unwrap();
         let path = directory.path().join("fixture.xml");
         std::fs::write(&path, include_bytes!("../fixtures/wlan-profile.xml")).unwrap();
@@ -262,14 +291,44 @@ mod tests {
             Arc::new(AtomicBool::new(false)).as_ref(),
         )
         .unwrap();
+        let attrs = &parsed.artifacts[0].artifact.attributes;
         let encoded = serde_json::to_string(&parsed.artifacts[0].artifact).unwrap();
         assert!(encoded.contains("Fixture WiFi"));
         assert!(encoded.contains("WPA2PSK"));
         assert_eq!(
-            parsed.artifacts[0].artifact.attributes["mac_randomization_seed_raw"],
+            attrs["mac_randomization_seed_raw"],
             "18446744073709551615"
         );
-        assert!(!encoded.contains("NEVER-EMIT-WLAN-SECRET"));
-        assert!(!encoded.contains("keyMaterial"));
+        assert_eq!(attrs["key_type"], "passPhrase");
+        assert_eq!(attrs["key_protected"], false);
+        assert_eq!(attrs["key_material"], "NEVER-EMIT-WLAN-SECRET");
+        assert_eq!(attrs["credential_material_emitted"], true);
+        assert_eq!(attrs["secrets_omitted"], false);
+
+        let dpapi_path = directory.path().join("dpapi.xml");
+        let dpapi_hex = "01000000D08C9DDF0115D1118C7A00C04FC297EB";
+        std::fs::write(
+            &dpapi_path,
+            format!(
+                r#"<?xml version="1.0"?><WLANProfile><name>Corp</name><SSIDConfig><SSID><name>Corp</name></SSID></SSIDConfig><MSM><security><sharedKey><keyType>passPhrase</keyType><protected>true</protected><keyMaterial>{dpapi_hex}</keyMaterial></sharedKey></security></MSM></WLANProfile>"#
+            ),
+        )
+        .unwrap();
+        let dpapi_input = InputMessage {
+            staged_path: dpapi_path,
+            ..input
+        };
+        let dpapi_parsed = parse_wlan_profile(
+            &dpapi_input,
+            ParseConfig {
+                max_text_bytes: 32,
+                ..ParseConfig::default()
+            },
+            Arc::new(AtomicBool::new(false)).as_ref(),
+        )
+        .unwrap();
+        let dpapi_attrs = &dpapi_parsed.artifacts[0].artifact.attributes;
+        assert_eq!(dpapi_attrs["key_protected"], true);
+        assert_eq!(dpapi_attrs["key_material"], &dpapi_hex[..32]);
     }
 }

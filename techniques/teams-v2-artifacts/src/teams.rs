@@ -1169,15 +1169,11 @@ fn sanitize_url(raw: &str) -> Option<String> {
     let rest = &trimmed[scheme_end..];
     let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
     let authority = &rest[..authority_end];
-    let clean_authority = authority.rsplit('@').next().unwrap_or(authority);
-    if clean_authority.is_empty() {
+    let host = authority.rsplit('@').next().unwrap_or(authority);
+    if host.is_empty() {
         return None;
     }
-    let path_only = rest[authority_end..]
-        .split(['?', '#'])
-        .next()
-        .unwrap_or("");
-    Some(format!("{}{}{}", &trimmed[..scheme_end], clean_authority, path_only))
+    Some(trimmed.to_owned())
 }
 
 /// Normalize an ISO-8601 / RFC 3339 string or Unix epoch (ms or seconds) value
@@ -1398,5 +1394,18 @@ mod tests {
         assert_eq!(parsed.call_state.as_deref(), Some("ended"));
         assert_eq!(parsed.duration_seconds, Some(94));
         assert_eq!(parsed.participants.len(), 1);
+    }
+
+    #[test]
+    fn preserves_valid_http_urls_verbatim() {
+        let full = "https://user:pass@contoso.sharepoint.com/sites/sec/report.pdf?token=secret#page=2";
+        assert_eq!(sanitize_url(full).as_deref(), Some(full));
+        assert_eq!(sanitize_url("  http://example.test/a?b=1#c  ").as_deref(), Some("http://example.test/a?b=1#c"));
+        assert_eq!(sanitize_url(""), None);
+        assert_eq!(sanitize_url("https://"), None);
+        assert_eq!(sanitize_url("javascript:alert(1)"), None);
+        assert_eq!(sanitize_url("https://example.test/\nfoo"), None);
+        let oversized = format!("https://example.test/{}", "a".repeat(4096));
+        assert_eq!(sanitize_url(&oversized), None);
     }
 }

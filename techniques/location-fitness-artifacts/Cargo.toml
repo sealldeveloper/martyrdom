@@ -1,0 +1,27 @@
+[package]
+name = "martyrdom-location-fitness-artifacts"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+description = "Opt-in offline forensic parser for Google Location History, Garmin FIT, TCX, GPX, and Apple Health artifacts"
+publish = false
+
+[lib]
+name = "martyrdom_location_fitness_artifacts"
+path = "src/lib.rs"
+
+[[bin]]
+name = "martyrdom-location-fitness-artifacts"
+path = "src/main.rs"
+
+[dependencies]
+chrono = { version = "0.4", default-features = false, features = ["std"] }
+hex = "0.4"
+quick-xml = "0.38"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+
+[dev-dependencies]
+tempfile = "3"

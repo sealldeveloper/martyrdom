@@ -1,0 +1,31 @@
+[package]
+name = "martyrdom-sevenzip-password-recovery"
+version = "0.1.0"
+edition = "2024"
+license = "GPL-3.0-only"
+publish = false
+
+[lib]
+name = "martyrdom_sevenzip_password_recovery"
+path = "src/lib.rs"
+
+[[bin]]
+name = "martyrdom-sevenzip-password-recovery"
+path = "src/main.rs"
+
+[dependencies]
+aes = { version = "0.8", features = ["zeroize"] }
+cbc = { version = "0.1", default-features = false, features = ["zeroize"] }
+crc32fast = "1.5"
+flate2 = "1.1"
+hex = "0.4"
+libc = "0.2"
+lzma-rust = "0.1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+thiserror = "2"
+zeroize = "1"
+
+[dev-dependencies]
+tempfile = "3"

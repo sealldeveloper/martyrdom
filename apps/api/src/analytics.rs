@@ -256,6 +256,14 @@ pub trait AnalyticsStore: Send + Sync {
     /// Source-ingest write path with a stable job/run identity for receipts.
     fn append_file_batch_for_job(&self, batch: &FileBatch, job_id: &str) -> AppResult<BatchCommit>;
     fn append_artifact_batch(&self, batch: &ArtifactBatch) -> AppResult<BatchCommit>;
+    /// Coalesced multi-technique artifact commit in a single DuckDB transaction.
+    fn append_mixed_artifact_batches(&self, batches: &[ArtifactBatch]) -> AppResult<Vec<BatchCommit>> {
+        let mut commits = Vec::with_capacity(batches.len());
+        for batch in batches {
+            commits.push(self.append_artifact_batch(batch)?);
+        }
+        Ok(commits)
+    }
     fn set_live_run(&self, _run: &ModuleRunRecord, _visible: bool) {}
     /// Atomically replaces the visible artifact set for one technique only after
     /// its coordinator run has completed successfully.
@@ -267,6 +275,26 @@ pub trait AnalyticsStore: Send + Sync {
         technique_version: &str,
         module_run_id: &str,
     ) -> AppResult<BatchCommit>;
+    /// Bulk atomic promotion of multiple completed techniques in one transaction.
+    fn promote_artifact_runs_bulk(
+        &self,
+        case_id: &str,
+        source_id: &str,
+        runs: &[(String, String, String)],
+    ) -> AppResult<u64> {
+        let mut last = self.watermark();
+        for (technique_id, technique_version, module_run_id) in runs {
+            let commit = self.promote_artifact_run(
+                case_id,
+                source_id,
+                technique_id,
+                technique_version,
+                module_run_id,
+            )?;
+            last = commit.watermark;
+        }
+        Ok(last)
+    }
     /// Rebuilds current-result pointers from durable successful module-run
     /// history. Used at startup for migrations and crash reconciliation.
     fn reconcile_artifact_runs(&self, runs: &[ModuleRunRecord]) -> AppResult<()>;
@@ -1301,6 +1329,245 @@ impl AnalyticsStore for DuckDbAnalyticsStore {
                     duplicate: false,
                     receipt: None,
                 })
+            }
+            Err(error) => {
+                let _ = connection.execute_batch("ROLLBACK");
+                Err(error)
+            }
+        }
+    }
+
+    fn append_mixed_artifact_batches(&self, batches: &[ArtifactBatch]) -> AppResult<Vec<BatchCommit>> {
+        let non_empty: Vec<&ArtifactBatch> = batches.iter().filter(|b| !b.rows.is_empty()).collect();
+        if non_empty.is_empty() {
+            let wm = self.watermark();
+            return Ok(batches
+                .iter()
+                .map(|_| BatchCommit {
+                    watermark: wm,
+                    rows: 0,
+                    duplicate: false,
+                    receipt: None,
+                })
+                .collect());
+        }
+        let _guard = self
+            .writer
+            .lock()
+            .map_err(|_| AppError::Internal("analytics writer lock poisoned".into()))?;
+        let connection = self.connect()?;
+        connection.execute_batch("BEGIN TRANSACTION")?;
+        let result = (|| -> AppResult<(u64, Vec<BatchCommit>)> {
+            let mut active = Vec::with_capacity(non_empty.len());
+            for batch in &non_empty {
+                if self
+                    .existing_batch(
+                        &connection,
+                        &batch.source_id,
+                        "artifacts",
+                        batch.batch_sequence,
+                    )?
+                    .is_none()
+                {
+                    active.push(*batch);
+                }
+            }
+            {
+                let mut appender = connection.appender("artifacts")?;
+                let (mut details, mut provenance) = (Vec::new(), Vec::new());
+                for batch in &active {
+                    for row in &batch.rows {
+                        appender.append_row(params![
+                            row.id,
+                            row.case_id,
+                            row.data_source_id,
+                            row.file_id,
+                            row.artifact_type,
+                            row.title,
+                            row.value,
+                            row.source,
+                            row.timestamp,
+                            row.domain,
+                            artifact_json(&row.details, &mut details)?,
+                            row.parser_id,
+                            row.parser_version,
+                            artifact_json(&row.provenance, &mut provenance)?,
+                            batch.module_run_id.as_deref(),
+                            batch.technique_id.as_deref(),
+                            batch.module_run_id.is_none(),
+                        ])?;
+                    }
+                }
+                appender.flush()?;
+            }
+            let mut by_file = BTreeMap::new();
+            let mut trusted_scopes = BTreeSet::new();
+            for batch in &active {
+                for row in &batch.rows {
+                    if let Some((mime_type, confidence)) = trusted_file_type_projection(row) {
+                        trusted_scopes.insert((row.case_id.as_str(), row.data_source_id.as_str()));
+                        let key = (
+                            row.case_id.as_str(),
+                            row.data_source_id.as_str(),
+                            row.file_id
+                                .as_deref()
+                                .expect("trusted detection has a file ID"),
+                        );
+                        let detection = (
+                            mime_type,
+                            confidence,
+                            row.parser_id.as_str(),
+                            row.parser_version.as_str(),
+                        );
+                        by_file
+                            .entry(key)
+                            .and_modify(|prior: &mut (&str, i64, &str, &str)| {
+                                if confidence >= prior.1 {
+                                    *prior = detection;
+                                }
+                            })
+                            .or_insert(detection);
+                    }
+                }
+            }
+            if !by_file.is_empty() {
+                connection.execute_batch(
+                    "CREATE TEMP TABLE registry_hive_detection_files (case_id VARCHAR, data_source_id VARCHAR, \
+                     file_id VARCHAR, mime_type VARCHAR, confidence BIGINT, parser VARCHAR, version VARCHAR)",
+                )?;
+                {
+                    let mut appender = connection.appender("registry_hive_detection_files")?;
+                    for ((case_id, source_id, file_id), (mime_type, confidence, parser, version)) in
+                        by_file
+                    {
+                        appender.append_row(params![
+                            case_id, source_id, file_id, mime_type, confidence, parser, version
+                        ])?;
+                    }
+                    appender.flush()?;
+                }
+                connection.execute_batch(
+                    "UPDATE files SET detected_mime_type=p.mime_type, detected_mime_confidence=p.confidence, \
+                     detected_mime_parser=p.parser, detected_mime_version=p.version \
+                     FROM registry_hive_detection_files AS p \
+                     WHERE files.case_id=p.case_id AND files.data_source_id=p.data_source_id AND files.id=p.file_id \
+                     AND (files.detected_mime_confidence IS NULL OR files.detected_mime_confidence <= p.confidence)",
+                )?;
+                refresh_registry_detection_candidates(&connection)?;
+                for (case_id, source_id) in trusted_scopes {
+                    bump_registry_scope_revision(&connection, case_id, source_id)?;
+                }
+            }
+            let mut last_watermark = self.watermark();
+            let mut commits = Vec::with_capacity(batches.len());
+            for batch in batches {
+                if batch.rows.is_empty() {
+                    commits.push(BatchCommit {
+                        watermark: last_watermark,
+                        rows: 0,
+                        duplicate: false,
+                        receipt: None,
+                    });
+                    continue;
+                }
+                let watermark = self.next_watermark(&connection)?;
+                connection.execute(
+                    "INSERT INTO ingest_batches(watermark,case_id,data_source_id,record_kind,batch_sequence,row_count) VALUES(?,?,?,?,?,?)",
+                    params![
+                        to_i64(watermark),
+                        batch.case_id,
+                        batch.source_id,
+                        "artifacts",
+                        to_i64(batch.batch_sequence),
+                        batch.rows.len() as i64
+                    ],
+                )?;
+                last_watermark = watermark;
+                commits.push(BatchCommit {
+                    watermark,
+                    rows: batch.rows.len(),
+                    duplicate: false,
+                    receipt: None,
+                });
+            }
+            Ok((last_watermark, commits))
+        })();
+        match result {
+            Ok((watermark, commits)) => {
+                connection.execute_batch("COMMIT")?;
+                self.watermark.store(watermark, Ordering::Release);
+                Ok(commits)
+            }
+            Err(error) => {
+                let _ = connection.execute_batch("ROLLBACK");
+                Err(error)
+            }
+        }
+    }
+
+    fn promote_artifact_runs_bulk(
+        &self,
+        case_id: &str,
+        source_id: &str,
+        runs: &[(String, String, String)],
+    ) -> AppResult<u64> {
+        if runs.is_empty() {
+            return Ok(self.watermark());
+        }
+        let _guard = self
+            .writer
+            .lock()
+            .map_err(|_| AppError::Internal("analytics writer lock poisoned".into()))?;
+        let connection = self.connect()?;
+        connection.execute_batch("BEGIN TRANSACTION")?;
+        let result = (|| -> AppResult<u64> {
+            connection.execute_batch(
+                "CREATE TEMP TABLE bulk_promote_runs (technique_id VARCHAR, technique_version VARCHAR, module_run_id VARCHAR)",
+            )?;
+            {
+                let mut appender = connection.appender("bulk_promote_runs")?;
+                for (technique_id, technique_version, module_run_id) in runs {
+                    appender.append_row(params![technique_id, technique_version, module_run_id])?;
+                }
+                appender.flush()?;
+            }
+            connection.execute(
+                "UPDATE artifacts SET is_current = (artifacts.module_run_id = p.module_run_id) \
+                 FROM bulk_promote_runs AS p \
+                 WHERE artifacts.case_id = ? AND artifacts.data_source_id = ? \
+                   AND COALESCE(artifacts.technique_id, artifacts.parser_id) = p.technique_id \
+                   AND artifacts.is_current IS DISTINCT FROM (artifacts.module_run_id = p.module_run_id)",
+                params![case_id, source_id],
+            )?;
+            connection.execute(
+                "DELETE FROM current_artifact_runs WHERE case_id = ? AND data_source_id = ? \
+                 AND technique_id IN (SELECT technique_id FROM bulk_promote_runs)",
+                params![case_id, source_id],
+            )?;
+            connection.execute(
+                "INSERT INTO current_artifact_runs(case_id, data_source_id, technique_id, module_run_id, technique_version) \
+                 SELECT ?, ?, technique_id, module_run_id, technique_version FROM bulk_promote_runs",
+                params![case_id, source_id],
+            )?;
+            let watermark = self.next_watermark(&connection)?;
+            connection.execute(
+                "INSERT INTO ingest_batches(watermark, case_id, data_source_id, record_kind, batch_sequence, row_count) \
+                 VALUES(?, ?, ?, 'artifact-current:bulk', ?, ?)",
+                params![
+                    to_i64(watermark),
+                    case_id,
+                    source_id,
+                    to_i64(watermark),
+                    runs.len() as i64
+                ],
+            )?;
+            Ok(watermark)
+        })();
+        match result {
+            Ok(watermark) => {
+                connection.execute_batch("COMMIT")?;
+                self.watermark.store(watermark, Ordering::Release);
+                Ok(watermark)
             }
             Err(error) => {
                 let _ = connection.execute_batch("ROLLBACK");
@@ -10839,5 +11106,92 @@ mod tests {
                 || normalized == "raw_filetime";
             assert_eq!(is_raw_timestamp_key(key), expected, "key={key:?}");
         }
+    }
+
+    #[test]
+    fn mixed_artifact_batches_and_bulk_promotion_are_atomic_and_current() {
+        let dir = tempdir().unwrap();
+        let store = DuckDbAnalyticsStore::new(dir.path().join("analytics.duckdb"));
+        store.initialize().unwrap();
+
+        let mk_row = |id: &str, parser: &str| ArtifactRecord {
+            id: id.into(),
+            case_id: "CASE1".into(),
+            data_source_id: "SRC1".into(),
+            file_id: Some("F1".into()),
+            artifact_type: "test.item".into(),
+            title: id.into(),
+            value: id.into(),
+            source: "a.txt".into(),
+            timestamp: None,
+            domain: None,
+            details: serde_json::json!({"k": id}),
+            parser_id: parser.into(),
+            parser_version: "1.0.0".into(),
+            provenance: serde_json::json!({}),
+        };
+
+        let batches = vec![
+            ArtifactBatch {
+                case_id: "CASE1".into(),
+                source_id: "SRC1".into(),
+                rows: vec![mk_row("A1", "org.martyrdom.alpha")],
+                batch_sequence: 1,
+                module_run_id: Some("RUN_A1".into()),
+                technique_id: Some("org.martyrdom.alpha".into()),
+            },
+            ArtifactBatch {
+                case_id: "CASE1".into(),
+                source_id: "SRC1".into(),
+                rows: vec![
+                    mk_row("B1", "org.martyrdom.beta"),
+                    mk_row("B2", "org.martyrdom.beta"),
+                ],
+                batch_sequence: 2,
+                module_run_id: Some("RUN_B1".into()),
+                technique_id: Some("org.martyrdom.beta".into()),
+            },
+        ];
+
+        let commits = store.append_mixed_artifact_batches(&batches).unwrap();
+        assert_eq!(commits.len(), 2);
+        assert_eq!(commits[0].rows, 1);
+        assert_eq!(commits[1].rows, 2);
+        assert_eq!(store.current_artifact_count("CASE1", "SRC1").unwrap(), 0);
+
+        store
+            .promote_artifact_runs_bulk(
+                "CASE1",
+                "SRC1",
+                &[
+                    ("org.martyrdom.alpha".into(), "1.0.0".into(), "RUN_A1".into()),
+                    ("org.martyrdom.beta".into(), "1.0.0".into(), "RUN_B1".into()),
+                ],
+            )
+            .unwrap();
+        assert_eq!(store.current_artifact_count("CASE1", "SRC1").unwrap(), 3);
+
+        // Superseding alpha in a new run must flip old RUN_A1 off and new RUN_A2 on, leaving beta intact.
+        store
+            .append_mixed_artifact_batches(&[ArtifactBatch {
+                case_id: "CASE1".into(),
+                source_id: "SRC1".into(),
+                rows: vec![
+                    mk_row("A2", "org.martyrdom.alpha"),
+                    mk_row("A3", "org.martyrdom.alpha"),
+                ],
+                batch_sequence: 3,
+                module_run_id: Some("RUN_A2".into()),
+                technique_id: Some("org.martyrdom.alpha".into()),
+            }])
+            .unwrap();
+        store
+            .promote_artifact_runs_bulk(
+                "CASE1",
+                "SRC1",
+                &[("org.martyrdom.alpha".into(), "1.0.0".into(), "RUN_A2".into())],
+            )
+            .unwrap();
+        assert_eq!(store.current_artifact_count("CASE1", "SRC1").unwrap(), 4);
     }
 }

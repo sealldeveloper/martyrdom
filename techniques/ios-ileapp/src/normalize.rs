@@ -1,5 +1,5 @@
 use std::{
-    collections::{BTreeSet, HashMap},
+    collections::HashMap,
     ffi::OsString,
     fs,
     io::Read,
@@ -260,10 +260,6 @@ fn parse_tsv(
         .from_path(path)?;
     let raw_headers = reader.headers()?.clone();
     let headers = unique_headers(raw_headers.iter());
-    let secret_headers = headers
-        .iter()
-        .map(|header| is_secret_header(header))
-        .collect::<Vec<_>>();
     let artifact_type = classify_artifact(&artifact_name, &headers);
     if artifact_type == "mobile.ios.artifact" && !config.normalize_generic_tsv {
         return Ok(());
@@ -302,15 +298,9 @@ fn parse_tsv(
             warned_width = true;
         }
         let mut fields = Map::new();
-        let mut redacted = BTreeSet::new();
         for (index, header) in headers.iter().enumerate() {
             let raw = record.get(index).unwrap_or_default();
             if raw.is_empty() {
-                continue;
-            }
-            if secret_headers[index] {
-                fields.insert(header.clone(), Value::String("[REDACTED]".into()));
-                redacted.insert(header.clone());
                 continue;
             }
             let (value, truncated) = bounded_text(raw, config.max_field_bytes);
@@ -338,12 +328,6 @@ fn parse_tsv(
         if let Some((name, raw)) = timestamp_field {
             attributes.insert("timestamp_column".into(), Value::String(name));
             attributes.insert("raw_timestamp".into(), raw);
-        }
-        if !redacted.is_empty() {
-            attributes.insert(
-                "redacted_columns".into(),
-                Value::Array(redacted.into_iter().map(Value::String).collect()),
-            );
         }
         sink.artifact(Artifact {
             artifact_type: artifact_type.into(),
@@ -476,30 +460,16 @@ fn parse_timeline(
                 }
             }
         };
-        let mut fields = match parsed {
+        let fields = match parsed {
             Value::Object(fields) => fields,
             _ => Map::new(),
         };
-        let mut redacted = Vec::new();
-        let keys = fields.keys().cloned().collect::<Vec<_>>();
-        for key in keys {
-            if is_secret_header(&normalize_header(&key)) {
-                fields.insert(key.clone(), Value::String("[REDACTED]".into()));
-                redacted.push(key);
-            }
-        }
         let source_file = source_file(&fields);
         let mut attributes = base_attributes(input);
         attributes.insert("activity".into(), Value::String(activity));
         attributes.insert("raw_timestamp".into(), Value::String(raw_key.clone()));
         promote_fields(&normalized_fields(&fields), &mut attributes);
         attributes.insert("fields".into(), Value::Object(fields));
-        if !redacted.is_empty() {
-            attributes.insert(
-                "redacted_columns".into(),
-                Value::Array(redacted.into_iter().map(Value::String).collect()),
-            );
-        }
         sink.artifact(Artifact {
             artifact_type: "timeline.event".into(),
             category: "data".into(),
@@ -691,27 +661,6 @@ fn classify_artifact(name: &str, headers: &[String]) -> &'static str {
 
 fn contains_any(haystack: &str, needles: &[&str]) -> bool {
     needles.iter().any(|needle| haystack.contains(needle))
-}
-
-fn is_secret_header(header: &str) -> bool {
-    let header = normalize_header(header);
-    contains_any(
-        &header,
-        &[
-            "password",
-            "passwd",
-            "passcode",
-            "secret",
-            "auth_token",
-            "access_token",
-            "refresh_token",
-            "session_token",
-            "private_key",
-            "encryption_key",
-            "keychain_value",
-            "credential",
-        ],
-    )
 }
 
 fn bounded_text(value: &str, maximum: usize) -> (String, bool) {
@@ -994,12 +943,5 @@ mod tests {
             normalize_timestamp("700000000").is_none(),
             "ambiguous Apple absolute seconds must not be treated as Unix epoch"
         );
-    }
-
-    #[test]
-    fn secret_bearing_columns_are_identified_but_private_content_is_not_mislabelled() {
-        assert!(is_secret_header("Access Token"));
-        assert!(is_secret_header("keychain_value"));
-        assert!(!is_secret_header("Message Text"));
     }
 }

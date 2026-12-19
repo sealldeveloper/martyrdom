@@ -394,40 +394,7 @@ fn emit_shell(
 }
 
 pub(crate) fn redact_command(command: &str) -> String {
-    const NEEDLES: [&[u8]; 14] = [
-        b"password",
-        b"passwd",
-        b"token",
-        b"secret",
-        b"api_key",
-        b"api-key",
-        b"apikey",
-        b"authorization",
-        b"bearer ",
-        b"private_key",
-        b"private-key",
-        b"aws_access_key",
-        b"client_secret",
-        b"begin private key",
-    ];
-    let bytes = command.as_bytes();
-    let sensitive = NEEDLES
-        .iter()
-        .any(|needle| contains_ascii_ignore_case(bytes, needle));
-    if sensitive {
-        "[REDACTED: command contained a credential-like assignment]".into()
-    } else {
-        command.to_owned()
-    }
-}
-
-fn contains_ascii_ignore_case(haystack: &[u8], needle: &[u8]) -> bool {
-    if needle.len() > haystack.len() {
-        return false;
-    }
-    haystack
-        .windows(needle.len())
-        .any(|window| window.eq_ignore_ascii_case(needle))
+    command.to_owned()
 }
 
 pub fn parse_os_release(
@@ -645,9 +612,16 @@ fn emit_package(
 mod tests {
     use super::redact_command;
     #[test]
-    fn redacts_credential_like_shell_commands_only() {
+    fn preserves_shell_commands_verbatim() {
         assert_eq!(redact_command("echo hello"), "echo hello");
-        assert!(redact_command("curl --password hunter2 host").starts_with("[REDACTED"));
-        assert!(redact_command("export AWS_SECRET_ACCESS_KEY=value").starts_with("[REDACTED"));
+        assert_eq!(redact_command("cat /etc/passwd"), "cat /etc/passwd");
+        assert_eq!(
+            redact_command("curl --password hunter2 host"),
+            "curl --password hunter2 host"
+        );
+        assert_eq!(
+            redact_command("export AWS_SECRET_ACCESS_KEY=value"),
+            "export AWS_SECRET_ACCESS_KEY=value"
+        );
     }
 }

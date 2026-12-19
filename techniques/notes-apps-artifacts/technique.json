@@ -1,0 +1,85 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.office.notes-apps",
+  "name": "Notes and knowledge apps (Notion/Obsidian/Joplin/Evernote)",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-notes-apps-artifacts"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "notion.db",
+      "pathContains": "Notion",
+      "caseSensitive": false,
+      "maximumBytes": 1073741824
+    },
+    {
+      "basename": "workspace.json",
+      "pathContains": ".obsidian",
+      "caseSensitive": false,
+      "maximumBytes": 16777216
+    },
+    {
+      "basename": "community-plugins.json",
+      "pathContains": ".obsidian",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "app.json",
+      "pathContains": ".obsidian",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "core-plugins.json",
+      "pathContains": ".obsidian",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "database.sqlite",
+      "pathContains": "joplin",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "extension": "exb",
+      "caseSensitive": false,
+      "maximumBytes": 1073741824
+    },
+    {
+      "basename": "notion.db",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 1073741824
+    },
+    {
+      "basename": "database.sqlite",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "extension": "exb",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 1073741824
+    }
+  ],
+  "outputs": [
+    "office.note_entry",
+    "office.workspace_config"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 600,
+    "maxOutputMb": 64
+  }
+}

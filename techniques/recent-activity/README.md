@@ -84,9 +84,10 @@ warning is emitted when a valid property list has no explicit target.
 - `/etc/os-release` system metadata.
 - installed packages from `/var/lib/dpkg/status`.
 
-Shell commands are classified `restricted`, hashed with SHA-256, and common
-credential-bearing assignments/options are replaced with a redaction marker.
-Set `includeShellCommands: false` to emit hashes and metadata only.
+Shell commands are classified `restricted`, hashed with SHA-256, and preserved
+verbatim so forensic commands (such as `cat /etc/passwd` or commands containing
+credential flags/assignments) are not censored. Set `includeShellCommands: false`
+to emit hashes and metadata only.
 
 ## Artifact types
 

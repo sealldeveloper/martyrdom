@@ -32,12 +32,16 @@ fn target(cpus: usize, available: u64, busy: Option<u64>, previous: usize) -> us
     let cpu_limit = cpus.saturating_sub(if cpus <= 4 { 1 } else { 2 });
     let memory_limit = (available.saturating_sub(4 * GIB) / GIB) as usize;
     let ceiling = cpu_limit.min(memory_limit).clamp(1, MAX_SLOTS);
+    // Start at half the host ceiling (min 2) instead of 2 + 1/sec cold ramp so
+    // multi-technique runs utilize modern multi-core CPUs immediately while still
+    // backing off cleanly under high CPU/IO utilization.
+    let initial = ceiling.div_ceil(2).max(2);
     let next = match busy {
-        None => 2,
+        None => initial,
         Some(95..) => previous.div_ceil(2),
         Some(85..) => previous.saturating_sub(1),
         Some(70..) => previous,
-        Some(_) => previous + 1,
+        Some(_) => previous + 2,
     };
     next.clamp(1, ceiling)
 }
@@ -228,8 +232,8 @@ fn sample() -> Option<Resources> {
 #[test]
 fn adaptive_admission_ramps_up_and_backs_off() {
     let mut limit = target(20, 32 * GIB, None, 12);
-    assert_eq!(limit, 2);
-    for _ in 0..16 {
+    assert_eq!(limit, 6);
+    for _ in 0..8 {
         limit = target(20, 32 * GIB, Some(25), limit);
     }
     assert_eq!(limit, MAX_SLOTS);

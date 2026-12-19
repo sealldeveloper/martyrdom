@@ -119,14 +119,52 @@ fn logs_never_copy_messages_or_identity() {
 }
 
 #[test]
-fn inventory_excludes_sensitive_settings() {
-    one(
-        "/opt/homebrew/Cellar/example/1/INSTALL_RECEIPT.json",
-        r#"{"time":1710000000,"source":{"tap":"https://CANARY@host","path":"token=CANARY"}}"#,
-        "install_receipt",
-        "example",
-        true,
+fn inventory_excludes_unextracted_settings_and_preserves_metadata_verbatim() {
+    let staged = tempfile::NamedTempFile::new().unwrap();
+    std::fs::write(
+        staged.path(),
+        r#"{"time":1710000000,"source":{"tap":"https://user:pass@host/tap","path":"/opt/homebrew/Library/Taps/token=abc/example.rb"}}"#,
+    )
+    .unwrap();
+    let input = InputMessage {
+        input_id: "synthetic".into(),
+        object_id: Some(json!(9)),
+        staged_path: staged.path().into(),
+        companions: vec![],
+        metadata: Map::from_iter([(
+            "source_path".into(),
+            json!("/opt/homebrew/Cellar/example/1/INSTALL_RECEIPT.json"),
+        )]),
+    };
+    let mut sink = CollectingSink::default();
+    parse_input(
+        &input,
+        ParseConfig::default(),
+        &AtomicBool::new(false),
+        &mut sink,
+    )
+    .unwrap();
+    let installed = sink
+        .artifacts
+        .iter()
+        .find(|a| a.artifact_type == "os.installed_application")
+        .unwrap();
+    assert_eq!(
+        installed.attributes["package_source"],
+        "https://user:pass@host/tap"
     );
+    assert_eq!(
+        installed.attributes["formula_source_path"],
+        "/opt/homebrew/Library/Taps/token=abc/example.rb"
+    );
+    let dev = sink
+        .artifacts
+        .iter()
+        .find(|a| a.artifact_type == "os.developer_activity")
+        .unwrap();
+    assert_eq!(dev.attributes["evidence_kind"], "install_receipt");
+    assert_eq!(dev.attributes["item"], "example");
+
     one(
         "/Users/test/.docker/contexts/meta/ab/meta.json",
         r#"{"Name":"local","Endpoints":"CANARY"}"#,
@@ -158,7 +196,7 @@ fn inventory_excludes_sensitive_settings() {
 }
 
 #[test]
-fn limits_and_unsafe_metadata() {
+fn limits_and_verbatim_metadata_with_control_char_rejection() {
     let data = r#"{"resource":"file:///work/a","entries":[{"timestamp":1},{"timestamp":2}]}"#;
     assert!(matches!(
         run(
@@ -193,10 +231,19 @@ fn limits_and_unsafe_metadata() {
         ),
         Err(PluginError::InputTooLarge { .. })
     ));
+    let url = "https://user:secret@host/work?token=ghp_12345";
+    let rows = run(
+        HISTORY,
+        &data.replace("file:///work/a", url),
+        Default::default(),
+    )
+    .unwrap();
+    assert_eq!(rows.len(), 2);
+    assert_eq!(rows[0].attributes["item"], url);
     assert!(
         run(
             HISTORY,
-            &data.replace("file:///work/a", "https://CANARY@host"),
+            &data.replace("file:///work/a", "file:///work/bad\\npath"),
             Default::default()
         )
         .unwrap()

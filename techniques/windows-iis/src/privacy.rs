@@ -1,35 +1,28 @@
-//! Conservative, explicit transformations, not general-purpose secret detection.
+//! Bounded, verbatim forensic field preservation with control-character rejection only.
 use serde_json::{Value, json};
 
-fn suspicious(s: &str) -> bool {
-    let s = s.to_ascii_lowercase();
-    ["auth", "oauth", "key", "sid"].contains(&s.as_str())
-        || [
-            "password",
-            "passwd",
-            "secret",
-            "token",
-            "authorization",
-            "credential",
-            "session",
-            "apikey",
-            "api_key",
-            "access_key",
-            "jwt",
-            "bearer",
-        ]
-        .iter()
-        .any(|w| s.contains(w))
+const MAX_FIELD_BYTES: usize = 2048;
+const MAX_QUERY_NAMES: usize = 64;
+const MAX_QUERY_NAME_BYTES: usize = 256;
+const MAX_UA_PRODUCTS: usize = 16;
+
+fn validate_bounded(s: Option<&str>, max_bytes: usize) -> Result<&str, &'static str> {
+    let Some(s) = s else {
+        return Err("missing");
+    };
+    if s.is_empty() {
+        return Err("empty");
+    }
+    if s.len() > max_bytes {
+        return Err("oversize");
+    }
+    if s.bytes().any(|b| b.is_ascii_control()) {
+        return Err("invalid_control_chars");
+    }
+    Ok(s)
 }
-fn opaque(s: &str) -> bool {
-    s.len() > 64
-        || (s.len() >= 24
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.'))
-            && s.bytes().any(|b| b.is_ascii_digit())
-            && s.bytes().any(|b| b.is_ascii_alphabetic()))
-}
-fn decode(s: &str) -> Option<String> {
+
+fn decode_percent(s: &str) -> Option<String> {
     let mut out = Vec::with_capacity(s.len());
     let b = s.as_bytes();
     let mut i = 0;
@@ -49,203 +42,257 @@ fn decode(s: &str) -> Option<String> {
     }
     String::from_utf8(out).ok()
 }
+
 pub fn path(s: Option<&str>) -> Value {
-    let Some(s) = s else {
-        return json!({"value":null,"reason":"missing"});
-    };
-    if s.len() > 2048
-        || !s.starts_with('/')
-        || s.starts_with("//")
-        || s.contains(['?', '#', ';', '\\', '@'])
-    {
-        return json!({"value":null,"reason":"ambiguous_or_oversize_path"});
+    match validate_bounded(s, MAX_FIELD_BYTES) {
+        Ok(value) => json!({
+            "value": value,
+            "reason": "preserved",
+            "redacted_segments": 0
+        }),
+        Err(reason) => json!({
+            "value": null,
+            "reason": reason,
+            "redacted_segments": 0
+        }),
     }
-    let mut out = Vec::new();
-    let mut redact_next = false;
-    let mut redacted = 0;
-    for segment in s.split('/') {
-        let Some(decoded) = decode(segment) else {
-            return json!({"value":null,"reason":"invalid_path_encoding"});
-        };
-        if !decoded.is_ascii()
-            || decoded.bytes().any(|b| {
-                b.is_ascii_control()
-                    || matches!(
-                        b,
-                        b'/' | b'\\' | b'?' | b'#' | b';' | b'@' | b'%' | b'=' | b':'
-                    )
-            })
-        {
-            return json!({"value":null,"reason":"ambiguous_encoded_path"});
-        }
-        let sensitive = suspicious(&decoded);
-        let hide = redact_next || sensitive || opaque(&decoded);
-        redact_next = sensitive;
-        if hide {
-            out.push("[REDACTED]".to_owned());
-            redacted += 1;
-        } else {
-            out.push(segment.to_owned());
-        }
-    }
-    let value = out.join("/");
-    if value.len() > 2048 {
-        return json!({"value":null,"reason":"sanitized_path_expansion_limit","redacted_segments":redacted});
-    }
-    json!({"value":value,"reason":if redacted>0{"sensitive_or_opaque_segments_redacted"}else{"bounded_path_retained_not_secret_scanned"},"redacted_segments":redacted})
 }
+
 pub fn host(s: Option<&str>) -> Value {
-    let Some(s) = s else {
-        return json!({"value":null,"reason":"missing"});
-    };
-    if s.len() > 253
-        || s.is_empty()
-        || suspicious(s)
-        || s.split('.').any(opaque)
-        || !s
-            .bytes()
-            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'-' | b':' | b'[' | b']'))
-    {
-        return json!({"value":null,"reason":"ambiguous_sensitive_or_invalid_host"});
+    match validate_bounded(s, MAX_FIELD_BYTES) {
+        Ok(value) => json!({"value": value, "reason": "preserved"}),
+        Err(reason) => json!({"value": null, "reason": reason}),
     }
-    json!({"value":s,"reason":"bounded_host_syntax_not_identity_verified"})
 }
+
 pub fn account(s: Option<&str>) -> Value {
-    let Some(s) = s else {
-        return json!({"value":null,"reason":"missing"});
-    };
-    if s.len() > 128
-        || suspicious(s)
-        || s.split(['\\', '@', '.']).any(opaque)
-        || !s.bytes().all(|b| {
-            b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-' | b'\\' | b'@' | b'$')
-        })
-    {
-        return json!({"value":null,"reason":"ambiguous_sensitive_or_invalid_account"});
+    match validate_bounded(s, MAX_FIELD_BYTES) {
+        Ok(value) => json!({"value": value, "reason": "preserved"}),
+        Err(reason) => json!({"value": null, "reason": reason}),
     }
-    json!({"value":s,"reason":"bounded_account_syntax_not_identity_verified"})
 }
+
+pub fn referer(s: Option<&str>) -> Value {
+    match validate_bounded(s, MAX_FIELD_BYTES) {
+        Ok(value) => json!({"value": value, "reason": "preserved"}),
+        Err(reason) => json!({"value": null, "reason": reason}),
+    }
+}
+
+pub fn cookie(s: Option<&str>) -> Value {
+    match validate_bounded(s, MAX_FIELD_BYTES) {
+        Ok(value) => json!({"value": value, "reason": "preserved"}),
+        Err(reason) => json!({"value": null, "reason": reason}),
+    }
+}
+
+pub fn authorization(s: Option<&str>) -> Value {
+    match validate_bounded(s, MAX_FIELD_BYTES) {
+        Ok(value) => json!({"value": value, "reason": "preserved"}),
+        Err(reason) => json!({"value": null, "reason": reason}),
+    }
+}
+
 pub fn query(s: Option<&str>) -> Value {
-    let Some(s) = s else {
-        return json!({"names":[],"values_omitted":true,"omitted_names":0,"reason":"missing"});
+    let value = match validate_bounded(s, MAX_FIELD_BYTES) {
+        Ok(v) => v,
+        Err(reason) => {
+            let values_omitted = !matches!(reason, "missing" | "empty");
+            return json!({
+                "value": null,
+                "names": [],
+                "values_omitted": values_omitted,
+                "omitted_names": 0,
+                "reason": reason
+            });
+        }
     };
     let mut names = Vec::new();
-    let mut omitted = 0;
-    for pair in s.split(['&', ';']).take(65) {
-        if names.len() + omitted >= 64 {
-            return json!({"names":[],"values_omitted":true,"omitted_names":null,"reason":"too_many_parameters"});
+    let mut omitted = 0u64;
+    for pair in value.split(['&', ';']) {
+        if pair.is_empty() {
+            continue;
         }
-        let Some((name, _)) = pair.split_once('=') else {
+        if names.len() >= MAX_QUERY_NAMES {
             omitted += 1;
             continue;
-        };
-        let decoded = decode(name);
-        if let Some(n) = decoded.filter(|n| {
-            !n.is_empty()
-                && n.len() <= 48
-                && !opaque(n)
-                && n.bytes().all(|b| {
-                    b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-' | b'.' | b'[' | b']')
-                })
-        }) {
-            names.push(n)
+        }
+        let raw_name = pair.split_once('=').map_or(pair, |(name, _)| name);
+        let decoded = decode_percent(raw_name).unwrap_or_else(|| raw_name.to_owned());
+        if !decoded.is_empty()
+            && decoded.len() <= MAX_QUERY_NAME_BYTES
+            && !decoded.bytes().any(|b| b.is_ascii_control())
+        {
+            names.push(decoded);
+        } else if !raw_name.is_empty()
+            && raw_name.len() <= MAX_QUERY_NAME_BYTES
+            && !raw_name.bytes().any(|b| b.is_ascii_control())
+        {
+            names.push(raw_name.to_owned());
         } else {
             omitted += 1;
         }
     }
-    json!({"names":names,"values_omitted":true,"omitted_names":omitted,"reason":"identifier_names_only_all_values_omitted"})
+    json!({
+        "value": value,
+        "names": names,
+        "values_omitted": false,
+        "omitted_names": omitted,
+        "reason": "preserved"
+    })
 }
-/// Keep only familiar product names and numeric versions, never arbitrary UA text.
+
 pub fn user_agent(s: Option<&str>) -> Value {
-    let Some(s) = s else {
-        return json!({"products":[],"reason":"missing"});
+    let value = match validate_bounded(s, MAX_FIELD_BYTES) {
+        Ok(v) => v,
+        Err(reason) => {
+            return json!({
+                "value": null,
+                "products": [],
+                "reason": reason
+            });
+        }
     };
     let mut products = Vec::new();
-    for word in s.split([' ', '+', '(', ')', ';']).take(256) {
+    for word in value.split([' ', '+', '(', ')', ';']).take(256) {
         if let Some((name, version)) = word.split_once('/') {
-            if [
-                "Mozilla",
-                "AppleWebKit",
-                "Chrome",
-                "Chromium",
-                "Firefox",
-                "Safari",
-                "Version",
-                "Edg",
-                "Edge",
-                "Opera",
-                "OPR",
-                "curl",
-                "Wget",
-                "python-requests",
-                "PostmanRuntime",
-                "Go-http-client",
-                "Microsoft-WebDAV-MiniRedir",
-                "Apache-HttpClient",
-                "sqlmap",
-                "Nikto",
-                "gobuster",
-                "ffuf",
-                "Nmap",
-                "masscan",
-                "feroxbuster",
-                "zgrab",
-            ]
-            .contains(&name)
-                && version.len() <= 24
+            if !name.is_empty()
+                && name.len() <= 64
+                && !name.bytes().any(|b| b.is_ascii_control())
                 && !version.is_empty()
+                && version.len() <= 24
                 && version.bytes().all(|b| b.is_ascii_digit() || b == b'.')
-                && products.len() < 16
+                && products.len() < MAX_UA_PRODUCTS
             {
-                products.push(json!({"product":name,"version":version}));
+                products.push(json!({"product": name, "version": version}));
             }
         }
     }
-    json!({"products":products,"reason":"allowlisted_product_numeric_versions_only_remainder_omitted"})
+    json!({
+        "value": value,
+        "products": products,
+        "reason": "preserved"
+    })
 }
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
     #[test]
-    fn retained_context() {
-        assert_eq!(
-            path(Some("/admin/login.aspx"))["value"],
-            "/admin/login.aspx"
-        );
-        assert_eq!(host(Some("example.test:443"))["value"], "example.test:443");
-        assert_eq!(account(Some("LAB\\analyst"))["value"], "LAB\\analyst");
-        assert_eq!(
-            query(Some("password=SECRET&returnUrl=%2Fhome"))["names"],
-            json!(["password", "returnUrl"])
-        );
-        assert_eq!(
-            user_agent(Some("Mozilla/5.0+(Secret/FOO)+Chrome/120.0.1"))["products"]
-                .as_array()
-                .unwrap()
-                .len(),
-            2
-        );
-    }
-    #[test]
-    fn conservative_omissions() {
+    fn preserves_paths_verbatim() {
         for p in [
+            "/admin/login.aspx",
             "/token/SECRET",
+            "/auth/oauth/key/sid/session/0123456789abcdef0123456789abcdef",
             "/auth?password=SECRET",
             "/%74oken/SECRET",
             "/a%2Fb",
             "/%2541",
-            "/foo;session=SECRET",
+            "/%xx",
+            "/foo;session=SECRET#frag\\sub@host",
+            "/café/résumé/日本語",
+            "*",
         ] {
-            assert!(!path(Some(p)).to_string().contains("SECRET"));
+            let res = path(Some(p));
+            assert_eq!(res["value"], p);
+            assert_eq!(res["reason"], "preserved");
+            assert_eq!(res["redacted_segments"], 0);
         }
-        assert!(account(Some("password_SECRET"))["value"].is_null());
-        assert!(host(Some("user@host"))["value"].is_null());
-        assert!(path(Some("/%xx"))["value"].is_null());
-        assert_eq!(query(Some("%zz=secret&ok=secret"))["omitted_names"], 1);
-        assert!(
-            !user_agent(Some("Cookie/SECRET Authorization/SECRET"))
-                .to_string()
-                .contains("SECRET")
+    }
+
+    #[test]
+    fn preserves_hosts_accounts_queries_user_agents_and_referers_verbatim() {
+        assert_eq!(host(Some("example.test:443"))["value"], "example.test:443");
+        assert_eq!(host(Some("user@auth-host.local"))["value"], "user@auth-host.local");
+        assert_eq!(
+            host(Some("0123456789abcdef0123456789abcdef.example.test"))["value"],
+            "0123456789abcdef0123456789abcdef.example.test"
         );
+
+        assert_eq!(account(Some("LAB\\analyst"))["value"], "LAB\\analyst");
+        assert_eq!(
+            account(Some("password_svc_0123456789abcdef0123456789"))["value"],
+            "password_svc_0123456789abcdef0123456789"
+        );
+
+        assert_eq!(
+            referer(Some("https://example.test/auth?token=abc#done"))["value"],
+            "https://example.test/auth?token=abc#done"
+        );
+
+        let q = query(Some("password=SECRET&returnUrl=%2Fhome&%zz=1&0123456789abcdef0123456789=val"));
+        assert_eq!(
+            q["value"],
+            "password=SECRET&returnUrl=%2Fhome&%zz=1&0123456789abcdef0123456789=val"
+        );
+        assert_eq!(
+            q["names"],
+            json!(["password", "returnUrl", "%zz", "0123456789abcdef0123456789"])
+        );
+        assert_eq!(q["values_omitted"], false);
+        assert_eq!(q["omitted_names"], 0);
+        assert_eq!(q["reason"], "preserved");
+
+        let ua = user_agent(Some("Mozilla/5.0+(Secret/FOO)+CustomBot/1.2+Chrome/120.0.1"));
+        assert_eq!(
+            ua["value"],
+            "Mozilla/5.0+(Secret/FOO)+CustomBot/1.2+Chrome/120.0.1"
+        );
+        assert_eq!(ua["products"].as_array().unwrap().len(), 3);
+        assert_eq!(ua["reason"], "preserved");
+
+        let raw_ua = user_agent(Some("Cookie/SECRET Authorization/SECRET"));
+        assert_eq!(raw_ua["value"], "Cookie/SECRET Authorization/SECRET");
+        assert_eq!(raw_ua["reason"], "preserved");
+
+        let ck = cookie(Some("sid=COOKIE_SECRET_123; theme=dark"));
+        assert_eq!(ck["value"], "sid=COOKIE_SECRET_123; theme=dark");
+        assert_eq!(ck["reason"], "preserved");
+
+        let auth = authorization(Some("Bearer+JWT_SECRET_456"));
+        assert_eq!(auth["value"], "Bearer+JWT_SECRET_456");
+        assert_eq!(auth["reason"], "preserved");
+    }
+
+    #[test]
+    fn rejects_only_missing_empty_oversize_and_control_chars() {
+        assert_eq!(path(None)["reason"], "missing");
+        assert!(path(None)["value"].is_null());
+        assert_eq!(path(Some(""))["reason"], "empty");
+        assert_eq!(path(Some("/bad\x00path"))["reason"], "invalid_control_chars");
+        assert_eq!(path(Some("/bad\npath"))["reason"], "invalid_control_chars");
+        assert_eq!(path(Some("/bad\x7fpath"))["reason"], "invalid_control_chars");
+
+        let exact = "/".to_owned() + &"a".repeat(2047);
+        assert_eq!(path(Some(&exact))["value"], exact);
+        let too_long = "/".to_owned() + &"a".repeat(2048);
+        assert_eq!(path(Some(&too_long))["reason"], "oversize");
+        assert!(path(Some(&too_long))["value"].is_null());
+
+        assert_eq!(host(Some("bad\rhost"))["reason"], "invalid_control_chars");
+        assert_eq!(account(Some("bad\tuser"))["reason"], "invalid_control_chars");
+        assert_eq!(referer(Some("bad\x1bref"))["reason"], "invalid_control_chars");
+        assert_eq!(cookie(None)["reason"], "missing");
+        assert_eq!(cookie(Some("bad\ncookie"))["reason"], "invalid_control_chars");
+        assert_eq!(cookie(Some(&"c".repeat(2049)))["reason"], "oversize");
+        assert_eq!(authorization(None)["reason"], "missing");
+        assert_eq!(
+            authorization(Some("bad\x00auth"))["reason"],
+            "invalid_control_chars"
+        );
+        assert_eq!(
+            authorization(Some(&"a".repeat(2049)))["reason"],
+            "oversize"
+        );
+
+        let bad_q = query(Some("a=1\nb=2"));
+        assert!(bad_q["value"].is_null());
+        assert_eq!(bad_q["values_omitted"], true);
+        assert_eq!(bad_q["reason"], "invalid_control_chars");
+
+        let bad_ua = user_agent(Some("Agent\x00/1.0"));
+        assert!(bad_ua["value"].is_null());
+        assert_eq!(bad_ua["reason"], "invalid_control_chars");
     }
 }

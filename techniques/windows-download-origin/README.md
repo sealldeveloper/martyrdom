@@ -19,7 +19,7 @@ for API/UI integration are:
 
 - `attributes.zoneId`, `zoneIdRaw`, and `zoneName`;
 - `attributes.appZoneId` and optional numeric `appZoneIdNumber`;
-- secret-safe structured `attributes.hostUrl` and `referrerUrl`;
+- structured `attributes.hostUrl` and `referrerUrl` preserving the exact URL and parsed components;
 - `attributes.lastWriterPackageFamilyName`;
 - `attributes.parentEvidence.relationship = "download_origin_of"` with
   `path` and/or `objectId` for the downloaded parent file;
@@ -34,28 +34,21 @@ file. The coordinator should supply `parent_object_id` and
 never guessed. Duplicate INI fields use normal last-value semantics, emit a
 warning, and retain all occurrence locations.
 
-## URL redaction contract
+## URL preservation
 
-URLs are attacker-controlled evidence and may contain credentials, signed
-links, session identifiers, fragments, local paths, or personal data. Raw
-`HostUrl` and `ReferrerUrl` values are therefore **never emitted**. Each URL
-object contains:
+`HostUrl` and `ReferrerUrl` values are preserved verbatim as forensic evidence
+without censoring URL paths, queries, fragments, or local `file://` targets.
+Each URL object contains:
 
+- `url` and `safeDisplay` with the exact decoded value (`rawValueEmitted: true`,
+  `redactionPolicy: "none"`);
 - a SHA-256 of the decoded exact value and its UTF-8 byte length;
-- parse status and scheme;
-- hostname, explicit port, and origin when a hierarchical URL has a host;
-- a display string containing only the origin and literal redaction markers;
-- booleans recording whether userinfo, path, query, and fragment components
-  were redacted.
+- parse status and parsed components (`scheme`, `host`, `port`, `origin`,
+  `path`, `query`, `fragment`) when the value parses as a standard URL.
 
-All userinfo, path values, query names and values, and fragment values are
-removed unconditionally. Invalid URLs are represented only by a fingerprint,
-length, and `[redacted-invalid-url]`; warnings never echo the value.
-Unrecognized INI keys are ignored. This is stricter than trying to recognize a
-finite list of secret query-parameter names.
-
-The artifact is marked `private` because even a hostname, package family name,
-or evidence path can reveal user activity.
+Unrecognized INI keys are ignored. The artifact is marked `private` because
+download URLs, hostnames, package family names, and evidence paths can reveal
+user activity.
 
 ## Exact provenance and timestamps
 

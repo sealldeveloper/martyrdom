@@ -57,6 +57,8 @@ struct SecretContext<'a> {
     is_cookie: bool,
     is_login_or_password_note: bool,
     is_sensitive_autofill_or_payment: bool,
+    is_locked_apple_note: bool,
+    is_encrypted_office_note: bool,
     declared: Vec<Vec<DeclaredSegment>>,
 }
 
@@ -79,12 +81,27 @@ impl<'a> SecretContext<'a> {
         let is_sensitive_autofill_or_payment = (artifact_type == "web.autofill"
             || artifact_type.contains("payment"))
             && sensitive_compacted_record_kind(&compact_kind);
+        let is_locked_apple_note = artifact_type == "apple.note"
+            && details
+                .get("attributes")
+                .and_then(|attributes| attributes.get("is_locked"))
+                .and_then(Value::as_bool)
+                == Some(true);
+        let is_encrypted_office_note = artifact_type == "office.note_entry"
+            && (details
+                .get("attributes")
+                .and_then(|attributes| attributes.get("is_encrypted"))
+                .and_then(Value::as_bool)
+                == Some(true)
+                || details.get("sensitivity").and_then(Value::as_str) == Some("secret"));
         Self {
             artifact_type,
             fail_closed,
             is_cookie,
             is_login_or_password_note,
             is_sensitive_autofill_or_payment,
+            is_locked_apple_note,
+            is_encrypted_office_note,
             declared: declared_secret_paths(details),
         }
     }
@@ -474,6 +491,12 @@ fn sensitive_path(context: &SecretContext<'_>, path: &[String]) -> bool {
 }
 
 fn sensitive_keys(context: &SecretContext<'_>, keys: &[String]) -> bool {
+    if context.artifact_type == "network.dns_query"
+        && keys.first().map(String::as_str) == Some("answers")
+        && !keys.iter().skip(1).any(|key| known_secret_key(key))
+    {
+        return false;
+    }
     if keys.iter().any(|key| known_secret_key(key)) {
         return true;
     }
@@ -539,12 +562,18 @@ fn sensitive_keys(context: &SecretContext<'_>, keys: &[String]) -> bool {
     {
         return true;
     }
+    if context.artifact_type == "auth.totp_entry"
+        && matches!(key, "secret" | "totpsecret" | "otpuri")
+    {
+        return true;
+    }
     if context.artifact_type == "vault.entry"
         && matches!(
             key,
             "password"
                 | "notes"
                 | "totp"
+                | "totpsecret"
                 | "concealedfields"
                 | "cardnumber"
                 | "cardcode"
@@ -560,9 +589,63 @@ fn sensitive_keys(context: &SecretContext<'_>, keys: &[String]) -> bool {
     if context.artifact_type == "crypto.wallet_vault"
         && matches!(
             key,
-            "mnemonics" | "mnemonic" | "privatekeys" | "privatekey" | "seedphrase"
+            "mnemonics"
+                | "mnemonic"
+                | "privatekeys"
+                | "privatekey"
+                | "seedphrase"
+                | "masterkeyhex"
+                | "entropy"
         )
     {
+        return true;
+    }
+    if context.artifact_type == "db.saved_connection"
+        && (matches!(key, "pass" | "passphrase" | "password" | "sshpassword")
+            || key.ends_with("password")
+            || key.ends_with("secret")
+            || key.ends_with("passphrase")
+            || key.ends_with("token"))
+    {
+        return true;
+    }
+    if context.is_locked_apple_note && key == "bodytext" {
+        return true;
+    }
+    if context.is_encrypted_office_note && key == "bodytext" {
+        return true;
+    }
+    if context.artifact_type == "mail.credential"
+        && (matches!(key, "password" | "pass" | "passphrase" | "secret" | "token")
+            || key.ends_with("password")
+            || key.ends_with("secret")
+            || key.ends_with("token"))
+    {
+        return true;
+    }
+    if context.artifact_type == "crypto.private_key"
+        && matches!(
+            key,
+            "privatekey"
+                | "privatekeypem"
+                | "keymaterial"
+                | "rawkey"
+                | "secretkey"
+                | "passphrase"
+                | "password"
+        )
+    {
+        return true;
+    }
+    if context.artifact_type == "crypto.volume_header"
+        && matches!(
+            key,
+            "masterkey" | "volumekey" | "keymaterial" | "passphrase" | "password"
+        )
+    {
+        return true;
+    }
+    if context.artifact_type == "ai.mcp_config" && key == "secretenv" {
         return true;
     }
     false
@@ -655,6 +738,8 @@ fn known_secret_key(key: &str) -> bool {
             | "authkeyhex"
             | "authkey"
             | "totp"
+            | "totpsecret"
+            | "masterkeyhex"
             | "concealedfields"
             | "cardcode"
             | "sshprivatekey"
@@ -730,8 +815,22 @@ fn credential_metadata_key(key: &str) -> bool {
                 | "state"
                 | "status"
                 | "decryptionstate"
+                | "decryptionstatus"
                 | "decryptionmethod"
                 | "decryptionauthenticated"
+                | "passtype"
+                | "credentialid"
+                | "description"
+                | "vaultid"
+                | "vaultversion"
+                | "resourceaddress"
+                | "resourcetype"
+                | "resourcename"
+                | "attributepath"
+                | "terraformversion"
+                | "stateserial"
+                | "statelineage"
+                | "secrettruncated"
                 | "method"
                 | "version"
                 | "schemaversion"
@@ -776,13 +875,20 @@ fn credential_metadata_key(key: &str) -> bool {
                 | "application"
                 | "applicationname"
                 | "app"
+                | "client"
                 | "service"
                 | "provider"
                 | "storagekind"
+                | "storageformat"
                 | "recordlocator"
                 | "platform"
                 | "origin"
                 | "url"
+                | "targeturl"
+                | "targethost"
+                | "keyname"
+                | "sourceitemname"
+                | "environmentname"
                 | "hostname"
                 | "host"
                 | "port"
@@ -838,6 +944,40 @@ fn secret_metadata_key(key: &str) -> bool {
         || key == "secretfieldsredacted"
         || key == "confidential"
         || key == "hasencryptedpassword"
+        || key == "hassavedpassword"
+        || key == "hasunattendedpassword"
+        || key == "hasplaintextkey"
+        || key == "hasencryptedkey"
+        || key == "sqlcipherverified"
+        || key == "masterkeyguid"
+        || key == "isencrypted"
+        || key == "secrettruncated"
+        || key == "hassecretenv"
+        || key == "secretenvredacted"
+        || key == "secretenvkeys"
+        || key == "secretheaderkeys"
+        || key == "hascredentials"
+        || key == "hasprivatekey"
+        || key == "hasaccounttoken"
+        || key == "hassecretsettings"
+        || key == "haspotentialsecret"
+        || key == "hassecretenvkeys"
+        || key == "hasprivatedata"
+        || key == "hasauthtoken"
+        || key == "hasauthheader"
+        || key == "hassavedsession"
+        || key == "keyfingerprintsha256"
+        || key == "keytype"
+        || key == "keyoptions"
+        || key == "keybits"
+        || key == "keysize"
+        || key == "keyid"
+        || key == "kdfsummary"
+        || key == "decryptedcopyemitted"
+        || key == "decryptedcopyskippedreason"
+        || key == "decryptedfilenames"
+        || key == "envkeys"
+        || key == "auditkey"
         || key.ends_with("present")
         || key.ends_with("bytes")
         || key.ends_with("length")
@@ -2143,6 +2283,805 @@ mod tests {
                 .value
                 .expose(),
             "RDCMAN-PW-SENTINEL"
+        );
+    }
+
+    #[test]
+    fn batch7_rmm_vnc_remote_saved_session_redacts_all_passwords() {
+        let mut vnc = artifact(
+            "remote.saved_session",
+            json!({"attributes": {
+                "client": "VNC",
+                "application": "UltraVNC",
+                "host_name": "10.20.30.40",
+                "port_number": 5900,
+                "password": "VNC-PRIMARY-SENTINEL",
+                "view_only_password": "VNC-VIEWONLY-SENTINEL",
+                "control_password": "VNC-CONTROL-SENTINEL",
+                "decryption_state": "recovered",
+                "decryption_method": "vnc_fixed_des_ecb",
+                "decryption_authenticated": false,
+                "secret_fields": ["password", "view_only_password", "control_password"]
+            }}),
+        );
+        let original = vnc.clone();
+        assert!(redact_artifact_for_generic_read(&mut vnc));
+        let serialized = serde_json::to_string(&vnc).unwrap();
+        assert!(!serialized.contains("VNC-PRIMARY-SENTINEL"));
+        assert!(!serialized.contains("VNC-VIEWONLY-SENTINEL"));
+        assert!(!serialized.contains("VNC-CONTROL-SENTINEL"));
+        assert_eq!(vnc.details["attributes"]["password"], REDACTED_VALUE);
+        assert_eq!(
+            vnc.details["attributes"]["view_only_password"],
+            REDACTED_VALUE
+        );
+        assert_eq!(
+            vnc.details["attributes"]["control_password"],
+            REDACTED_VALUE
+        );
+        assert_eq!(vnc.details["attributes"]["host_name"], "10.20.30.40");
+        assert_eq!(
+            reveal_artifact_secret(&original, "/attributes/password")
+                .unwrap()
+                .value
+                .expose(),
+            "VNC-PRIMARY-SENTINEL"
+        );
+        assert_eq!(
+            reveal_artifact_secret(&original, "/attributes/view_only_password")
+                .unwrap()
+                .value
+                .expose(),
+            "VNC-VIEWONLY-SENTINEL"
+        );
+        assert_eq!(
+            reveal_artifact_secret(&original, "/attributes/control_password")
+                .unwrap()
+                .value
+                .expose(),
+            "VNC-CONTROL-SENTINEL"
+        );
+    }
+
+    #[test]
+    fn batch8_secret_redaction_and_reveal() {
+        // 1. db.saved_connection redacts password and ssh_password while preserving has_saved_password.
+        let mut db = artifact(
+            "db.saved_connection",
+            json!({"attributes": {
+                "client": "DBeaver",
+                "name": "Prod PG",
+                "host": "pg.corp.test",
+                "port": 5432,
+                "user": "analyst",
+                "has_saved_password": true,
+                "decryption_state": "recovered",
+                "password": "DB-PASSWORD-SENTINEL",
+                "ssh_password": "DB-SSH-PASSWORD-SENTINEL",
+                "secret_fields": ["password", "ssh_password"]
+            }}),
+        );
+        let db_orig = db.clone();
+        assert!(redact_artifact_for_generic_read(&mut db));
+        let db_ser = serde_json::to_string(&db).unwrap();
+        assert!(!db_ser.contains("DB-PASSWORD-SENTINEL"));
+        assert!(!db_ser.contains("DB-SSH-PASSWORD-SENTINEL"));
+        assert_eq!(db.details["attributes"]["password"], REDACTED_VALUE);
+        assert_eq!(db.details["attributes"]["ssh_password"], REDACTED_VALUE);
+        assert_eq!(db.details["attributes"]["has_saved_password"], true);
+        assert_eq!(db.details["attributes"]["host"], "pg.corp.test");
+        assert_eq!(
+            reveal_artifact_secret(&db_orig, "/attributes/password")
+                .unwrap()
+                .value
+                .expose(),
+            "DB-PASSWORD-SENTINEL"
+        );
+        assert_eq!(
+            reveal_artifact_secret(&db_orig, "/attributes/ssh_password")
+                .unwrap()
+                .value
+                .expose(),
+            "DB-SSH-PASSWORD-SENTINEL"
+        );
+
+        // 2. apple.note: unlocked plaintext note stays readable; locked decrypted note redacts & reveals body_text and password_hint.
+        let mut unlocked_note = artifact(
+            "apple.note",
+            json!({"attributes": {
+                "title": "Grocery List",
+                "folder": "Notes",
+                "is_locked": false,
+                "decryption_state": "plaintext",
+                "body_text": "Milk and eggs",
+                "secret_fields": []
+            }}),
+        );
+        assert!(!redact_artifact_for_generic_read(&mut unlocked_note));
+        assert_eq!(unlocked_note.details["attributes"]["body_text"], "Milk and eggs");
+
+        let mut locked_note = artifact(
+            "apple.note",
+            json!({"attributes": {
+                "title": "Safe Codes",
+                "folder": "Private",
+                "is_locked": true,
+                "decryption_state": "decrypted",
+                "password_hint": "HINT-SENTINEL",
+                "body_text": "LOCKED-NOTE-BODY-SENTINEL",
+                "secret_fields": ["body_text"]
+            }}),
+        );
+        let locked_orig = locked_note.clone();
+        assert!(redact_artifact_for_generic_read(&mut locked_note));
+        let locked_ser = serde_json::to_string(&locked_note).unwrap();
+        assert!(!locked_ser.contains("LOCKED-NOTE-BODY-SENTINEL"));
+        assert!(!locked_ser.contains("HINT-SENTINEL"));
+        assert_eq!(locked_note.details["attributes"]["body_text"], REDACTED_VALUE);
+        assert_eq!(locked_note.details["attributes"]["password_hint"], REDACTED_VALUE);
+        assert_eq!(locked_note.details["attributes"]["title"], "Safe Codes");
+        assert_eq!(
+            reveal_artifact_secret(&locked_orig, "/attributes/body_text")
+                .unwrap()
+                .value
+                .expose(),
+            "LOCKED-NOTE-BODY-SENTINEL"
+        );
+        // Defense-in-depth: locked apple.note redacts body_text even if secret_fields is absent.
+        let mut locked_no_decl = artifact(
+            "apple.note",
+            json!({"attributes": {
+                "title": "Hidden Note",
+                "is_locked": true,
+                "body_text": "DEFENSE-IN-DEPTH-BODY"
+            }}),
+        );
+        assert!(redact_artifact_for_generic_read(&mut locked_no_decl));
+        assert_eq!(locked_no_decl.details["attributes"]["body_text"], REDACTED_VALUE);
+
+        // 3. crypto.private_key & crypto.volume_header preserve safe metadata and redact unexpected raw key material.
+        let mut key_meta = artifact(
+            "crypto.private_key",
+            json!({"attributes": {
+                "key_format": "openssh-key-v1",
+                "key_type": "ssh-ed25519",
+                "fingerprint_sha256": "SHA256:abc",
+                "passphrase_status": "verified",
+                "encrypted": true
+            }}),
+        );
+        assert!(!redact_artifact_for_generic_read(&mut key_meta));
+        assert_eq!(key_meta.details["attributes"]["passphrase_status"], "verified");
+
+        let mut key_leak = artifact(
+            "crypto.private_key",
+            json!({"attributes": {
+                "key_format": "openssh-key-v1",
+                "key_material": "RAW-KEY-SENTINEL"
+            }}),
+        );
+        assert!(redact_artifact_for_generic_read(&mut key_leak));
+        assert_eq!(key_leak.details["attributes"]["key_material"], REDACTED_VALUE);
+
+        let mut vol_meta = artifact(
+            "crypto.volume_header",
+            json!({"attributes": {
+                "volume_format": "luks2",
+                "cipher": "aes-xts-plain64",
+                "passphrase_status": "verified",
+                "verified_keyslot": "0",
+                "key_bytes": 64
+            }}),
+        );
+        assert!(!redact_artifact_for_generic_read(&mut vol_meta));
+        assert_eq!(vol_meta.details["attributes"]["verified_keyslot"], "0");
+
+        let mut vol_leak = artifact(
+            "crypto.volume_header",
+            json!({"attributes": {
+                "volume_format": "luks2",
+                "volume_key": "VOL-KEY-SENTINEL"
+            }}),
+        );
+        assert!(redact_artifact_for_generic_read(&mut vol_leak));
+        assert_eq!(vol_leak.details["attributes"]["volume_key"], REDACTED_VALUE);
+    }
+
+    #[test]
+    fn batch9_mcp_config_api_credentials_and_vpn_metadata_redaction_and_reveal() {
+        // 1. ai.mcp_config with captureSecretEnv=true redacts secret_env while preserving metadata
+        //    and supports explicit reveal of both /attributes/secret_env and nested env keys.
+        let mut mcp = artifact(
+            "ai.mcp_config",
+            json!({"attributes": {
+                "app": "Claude Desktop",
+                "config_file": "claude_desktop_config.json",
+                "server_name": "github",
+                "transport": "stdio",
+                "command": "npx",
+                "env_keys": ["GITHUB_TOKEN", "NODE_ENV"],
+                "has_secret_env": true,
+                "secret_env_keys": ["GITHUB_TOKEN"],
+                "secret_env_redacted": false,
+                "secret_env": {
+                    "GITHUB_TOKEN": "ghp_BATCH9_SECRET_SENTINEL"
+                },
+                "secret_fields": ["secret_env"]
+            }}),
+        );
+        let mcp_orig = mcp.clone();
+        assert!(redact_artifact_for_generic_read(&mut mcp));
+        let mcp_ser = serde_json::to_string(&mcp).unwrap();
+        assert!(!mcp_ser.contains("ghp_BATCH9_SECRET_SENTINEL"));
+        assert_eq!(mcp.details["attributes"]["secret_env"], REDACTED_VALUE);
+        assert_eq!(mcp.details["attributes"]["has_secret_env"], true);
+        assert_eq!(mcp.details["attributes"]["secret_env_redacted"], false);
+        assert_eq!(mcp.details["attributes"]["secret_env_keys"], json!(["GITHUB_TOKEN"]));
+        assert_eq!(
+            reveal_artifact_secret(&mcp_orig, "/attributes/secret_env/GITHUB_TOKEN")
+                .unwrap()
+                .value
+                .expose(),
+            "ghp_BATCH9_SECRET_SENTINEL"
+        );
+        assert_eq!(
+            reveal_artifact_secret(&mcp_orig, "/attributes/secret_env")
+                .unwrap()
+                .value
+                .expose(),
+            &json!({"GITHUB_TOKEN": "ghp_BATCH9_SECRET_SENTINEL"})
+        );
+        assert!(reveal_artifact_secret(&mcp_orig, "/attributes/server_name").is_err());
+
+        // Defense-in-depth: ai.mcp_config redacts secret_env even if secret_fields is absent.
+        let mut mcp_no_decl = artifact(
+            "ai.mcp_config",
+            json!({"attributes": {
+                "app": "Cursor",
+                "server_name": "db",
+                "has_secret_env": true,
+                "secret_env": {"DB_PASS": "DEFENSE-IN-DEPTH-MCP"}
+            }}),
+        );
+        assert!(redact_artifact_for_generic_read(&mut mcp_no_decl));
+        assert_eq!(mcp_no_decl.details["attributes"]["secret_env"], REDACTED_VALUE);
+
+        // 2. api-client-artifacts app.credential redacts secret and preserves client metadata.
+        let mut api_cred = artifact(
+            "app.credential",
+            json!({"attributes": {
+                "secret_fields": ["secret"],
+                "client": "Postman",
+                "storage_format": "postman_backup",
+                "credential_kind": "bearer_token",
+                "target_url": "https://api.example.test/v1/users",
+                "target_host": "api.example.test",
+                "key_name": "Authorization",
+                "username": "alice",
+                "source_item_name": "List Users",
+                "environment_name": "Prod",
+                "secret": "POSTMAN-BEARER-SENTINEL"
+            }}),
+        );
+        let api_cred_orig = api_cred.clone();
+        assert!(redact_artifact_for_generic_read(&mut api_cred));
+        let api_ser = serde_json::to_string(&api_cred).unwrap();
+        assert!(!api_ser.contains("POSTMAN-BEARER-SENTINEL"));
+        assert_eq!(api_cred.details["attributes"]["secret"], REDACTED_VALUE);
+        assert_eq!(api_cred.details["attributes"]["client"], "Postman");
+        assert_eq!(api_cred.details["attributes"]["storage_format"], "postman_backup");
+        assert_eq!(api_cred.details["attributes"]["target_host"], "api.example.test");
+        assert_eq!(api_cred.details["attributes"]["key_name"], "Authorization");
+        assert_eq!(api_cred.details["attributes"]["source_item_name"], "List Users");
+        assert_eq!(api_cred.details["attributes"]["environment_name"], "Prod");
+        assert_eq!(
+            reveal_artifact_secret(&api_cred_orig, "/attributes/secret")
+                .unwrap()
+                .value
+                .expose(),
+            "POSTMAN-BEARER-SENTINEL"
+        );
+
+        // 3. dev.api_request and network.vpn_config preserve boolean presence flags without false redaction.
+        let mut req = artifact(
+            "dev.api_request",
+            json!({"attributes": {
+                "client": "Bruno",
+                "method": "POST",
+                "url_host": "api.example.test",
+                "has_credentials": true
+            }}),
+        );
+        assert!(!redact_artifact_for_generic_read(&mut req));
+        assert_eq!(req.details["attributes"]["has_credentials"], true);
+
+        let mut vpn = artifact(
+            "network.vpn_config",
+            json!({"attributes": {
+                "vpn_client": "mullvad",
+                "tunnel_name": "mullvad-se-sto",
+                "has_private_key": true,
+                "has_account_token": true,
+                "account_token_sha256": "deadbeef",
+                "has_secret_settings": true
+            }}),
+        );
+        assert!(!redact_artifact_for_generic_read(&mut vpn));
+        assert_eq!(vpn.details["attributes"]["has_private_key"], true);
+        assert_eq!(vpn.details["attributes"]["has_account_token"], true);
+        assert_eq!(vpn.details["attributes"]["account_token_sha256"], "deadbeef");
+    }
+
+    #[test]
+    fn batch10_metadata_flags_are_never_falsely_masked() {
+        let mut ul = artifact(
+            "macos.unified_log",
+            json!({"attributes": {
+                "subsystem": "com.apple.securityd",
+                "category": "auth",
+                "log_level": "default",
+                "message": "Auth succeeded <private>",
+                "has_private_data": true
+            }}),
+        );
+        assert!(!redact_artifact_for_generic_read(&mut ul));
+        assert_eq!(ul.details["attributes"]["has_private_data"], true);
+
+        let mut shell = artifact(
+            "linux.shell_history",
+            json!({"attributes": {
+                "shell_type": "bash",
+                "username": "alice",
+                "command": "export API_TOKEN=demo",
+                "has_potential_secret": true
+            }}),
+        );
+        assert!(!redact_artifact_for_generic_read(&mut shell));
+        assert_eq!(shell.details["attributes"]["has_potential_secret"], true);
+
+        let mut ssh = artifact(
+            "linux.ssh_trust",
+            json!({"attributes": {
+                "record_kind": "authorized_key",
+                "username": "alice",
+                "key_type": "ssh-ed25519",
+                "key_fingerprint_sha256": "SHA256:abcdef0123456789",
+                "key_options": ["no-port-forwarding", "no-agent-forwarding"]
+            }}),
+        );
+        assert!(!redact_artifact_for_generic_read(&mut ssh));
+        assert_eq!(ssh.details["attributes"]["key_type"], "ssh-ed25519");
+        assert_eq!(
+            ssh.details["attributes"]["key_fingerprint_sha256"],
+            "SHA256:abcdef0123456789"
+        );
+        assert_eq!(
+            ssh.details["attributes"]["key_options"],
+            json!(["no-port-forwarding", "no-agent-forwarding"])
+        );
+
+        let mut container = artifact(
+            "server.container_record",
+            json!({"attributes": {
+                "runtime": "docker",
+                "record_type": "container",
+                "name": "web-api",
+                "env_keys": ["PORT", "DB_PASSWORD"],
+                "has_secret_env_keys": true
+            }}),
+        );
+        assert!(!redact_artifact_for_generic_read(&mut container));
+        assert_eq!(container.details["attributes"]["has_secret_env_keys"], true);
+        assert_eq!(
+            container.details["attributes"]["env_keys"],
+            json!(["PORT", "DB_PASSWORD"])
+        );
+
+        let mut audit = artifact(
+            "linux.audit_event",
+            json!({"attributes": {
+                "primary_type": "SYSCALL",
+                "syscall": "execve",
+                "comm": "curl",
+                "audit_key": "suspicious_net"
+            }}),
+        );
+        assert!(!redact_artifact_for_generic_read(&mut audit));
+        assert_eq!(audit.details["attributes"]["audit_key"], "suspicious_net");
+    }
+
+    #[test]
+    fn batch11_metadata_flags_and_dns_answers_are_never_falsely_masked() {
+        let mut acct = artifact(
+            "chat.account",
+            json!({"attributes": {
+                "app": "Discord",
+                "username": "alice",
+                "has_auth_token": true
+            }}),
+        );
+        assert!(!redact_artifact_for_generic_read(&mut acct));
+        assert_eq!(acct.details["attributes"]["has_auth_token"], true);
+
+        let mut http = artifact(
+            "network.http_session",
+            json!({"attributes": {
+                "source_format": "har",
+                "host": "api.example.test",
+                "method": "GET",
+                "url": "https://api.example.test/v1/profile",
+                "has_auth_header": true
+            }}),
+        );
+        assert!(!redact_artifact_for_generic_read(&mut http));
+        assert_eq!(http.details["attributes"]["has_auth_header"], true);
+
+        let mut dns = artifact(
+            "network.dns_query",
+            json!({"attributes": {
+                "query_name": "example.test",
+                "query_type": "A",
+                "is_response": true,
+                "response_code": "NOERROR",
+                "answers": [{"name": "example.test", "type": "A", "data": "93.184.216.34"}]
+            }}),
+        );
+        assert!(!redact_artifact_for_generic_read(&mut dns));
+        assert_eq!(dns.details["attributes"]["answers"][0]["data"], "93.184.216.34");
+
+        let mut gaming = artifact(
+            "gaming.account",
+            json!({"attributes": {
+                "platform": "steam",
+                "account_id": "76561198000000001",
+                "username": "alice_gamer",
+                "has_saved_session": true
+            }}),
+        );
+        assert!(!redact_artifact_for_generic_read(&mut gaming));
+        assert_eq!(gaming.details["attributes"]["has_saved_session"], true);
+    }
+
+    #[test]
+    fn batch12_secret_redaction_reveal_and_metadata_preservation() {
+        // 1. auth.totp_entry redacts secret, preserves metadata, and supports one-field reveal.
+        let totp_raw = artifact(
+            "auth.totp_entry",
+            json!({"attributes": {
+                "app": "Aegis",
+                "issuer": "GitHub",
+                "account_name": "alice@example.test",
+                "otp_type": "totp",
+                "secret": "JBSWY3DPEHPK3PXP",
+                "kdf_summary": "scrypt(N=32768, r=8, p=1)",
+                "decryption_status": "decrypted",
+                "secret_fields": ["secret"]
+            }}),
+        );
+        let mut totp_display = totp_raw.clone();
+        assert!(redact_artifact_for_generic_read(&mut totp_display));
+        assert_eq!(totp_display.details["attributes"]["secret"], REDACTED_VALUE);
+        assert_eq!(totp_display.details["attributes"]["issuer"], "GitHub");
+        assert_eq!(
+            totp_display.details["attributes"]["kdf_summary"],
+            "scrypt(N=32768, r=8, p=1)"
+        );
+        let revealed = reveal_artifact_secret(&totp_raw, "/attributes/secret").unwrap();
+        assert_eq!(revealed.value.into_value(), json!("JBSWY3DPEHPK3PXP"));
+
+        // 2. vault.entry (Tier-2 managers) redacts password, totp_secret, and notes; supports one-field reveal.
+        let vault_raw = artifact(
+            "vault.entry",
+            json!({"attributes": {
+                "vault_type": "lastpass",
+                "decryption_status": "decrypted",
+                "title": "Corp Portal",
+                "username": "alice",
+                "password": "SuperSecretPassword!",
+                "totp_secret": "MZXW6YTBOI======",
+                "notes": "Recovery codes inside",
+                "kdf_summary": "PBKDF2-HMAC-SHA256 (100100 iterations)",
+                "secret_fields": ["password", "totp_secret", "notes"]
+            }}),
+        );
+        let mut vault_display = vault_raw.clone();
+        assert!(redact_artifact_for_generic_read(&mut vault_display));
+        assert_eq!(vault_display.details["attributes"]["password"], REDACTED_VALUE);
+        assert_eq!(vault_display.details["attributes"]["totp_secret"], REDACTED_VALUE);
+        assert_eq!(vault_display.details["attributes"]["notes"], REDACTED_VALUE);
+        assert_eq!(vault_display.details["attributes"]["title"], "Corp Portal");
+        assert_eq!(
+            reveal_artifact_secret(&vault_raw, "/attributes/totp_secret")
+                .unwrap()
+                .value
+                .into_value(),
+            json!("MZXW6YTBOI======")
+        );
+
+        // 3. crypto.wallet_vault (desktop wallets) redacts seed_phrase, private_key, master_key_hex, entropy; preserves encrypted_key_count.
+        let wallet_raw = artifact(
+            "crypto.wallet_vault",
+            json!({"attributes": {
+                "wallet_app": "Bitcoin Core",
+                "decryption_status": "decrypted",
+                "addresses": ["bc1qexample"],
+                "encrypted_key_count": 4,
+                "kdf_summary": "SHA-512 (25000 iterations)",
+                "seed_phrase": "abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon abandon about",
+                "private_key": "0xdeadbeef",
+                "master_key_hex": "00112233445566778899aabbccddeeff",
+                "secret_fields": ["seed_phrase", "private_key", "master_key_hex"]
+            }}),
+        );
+        let mut wallet_display = wallet_raw.clone();
+        assert!(redact_artifact_for_generic_read(&mut wallet_display));
+        assert_eq!(wallet_display.details["attributes"]["seed_phrase"], REDACTED_VALUE);
+        assert_eq!(wallet_display.details["attributes"]["private_key"], REDACTED_VALUE);
+        assert_eq!(wallet_display.details["attributes"]["master_key_hex"], REDACTED_VALUE);
+        assert_eq!(wallet_display.details["attributes"]["encrypted_key_count"], 4);
+        assert_eq!(wallet_display.details["attributes"]["addresses"], json!(["bc1qexample"]));
+        assert_eq!(
+            reveal_artifact_secret(&wallet_raw, "/attributes/master_key_hex")
+                .unwrap()
+                .value
+                .into_value(),
+            json!("00112233445566778899aabbccddeeff")
+        );
+
+        // 4. Cloud vault, backup container, and Apple DMG metadata fields are never falsely masked.
+        let mut cloud = artifact(
+            "crypto.cloud_vault",
+            json!({"attributes": {
+                "vault_type": "Cryptomator",
+                "decryption_status": "decrypted",
+                "cipher_combo": "SIV_GCM",
+                "key_id": "masterkeyfile:masterkey.cryptomator",
+                "decrypted_file_count": 2,
+                "decrypted_file_names": ["notes.txt", "budget.xlsx"],
+                "kdf_summary": {"algorithm": "scrypt", "n": 32768}
+            }}),
+        );
+        assert!(!redact_artifact_for_generic_read(&mut cloud));
+        assert_eq!(cloud.details["attributes"]["decrypted_file_count"], 2);
+        assert_eq!(
+            cloud.details["attributes"]["decrypted_file_names"],
+            json!(["notes.txt", "budget.xlsx"])
+        );
+
+        let mut dmg = artifact(
+            "crypto.volume_header",
+            json!({"attributes": {
+                "volume_format": "apple_dmg_v2",
+                "decryption_status": "verified",
+                "cipher": "AES-256-CBC",
+                "key_bits": 256,
+                "kdf_algorithm": "PBKDF2-HMAC-SHA1",
+                "kdf_iterations": 1000,
+                "decrypted_copy_emitted": true,
+                "decrypted_copy_sha256": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+            }}),
+        );
+        assert!(!redact_artifact_for_generic_read(&mut dmg));
+        assert_eq!(dmg.details["attributes"]["key_bits"], 256);
+        assert_eq!(dmg.details["attributes"]["decrypted_copy_emitted"], true);
+    }
+
+    #[test]
+    fn batch13_secret_redaction_reveal_and_metadata_preservation() {
+        // 1. mail.credential: password redacted + revealable; has_saved_password & master_key_guid preserved.
+        let mail_raw = artifact(
+            "mail.credential",
+            json!({"attributes": {
+                "client": "Thunderbird",
+                "decryption_status": "decrypted",
+                "protocol": "imap",
+                "server_host": "imap.example.test",
+                "email": "alice@example.test",
+                "has_saved_password": true,
+                "master_key_guid": "11111111-2222-3333-4444-555555555555",
+                "password": "mail-secret-value",
+                "secret_fields": ["password"]
+            }}),
+        );
+        let mut mail_display = mail_raw.clone();
+        assert!(redact_artifact_for_generic_read(&mut mail_display));
+        assert_eq!(mail_display.details["attributes"]["password"], REDACTED_VALUE);
+        assert_eq!(mail_display.details["attributes"]["has_saved_password"], true);
+        assert_eq!(
+            mail_display.details["attributes"]["master_key_guid"],
+            "11111111-2222-3333-4444-555555555555"
+        );
+        assert_eq!(
+            reveal_artifact_secret(&mail_raw, "/attributes/password")
+                .unwrap()
+                .value
+                .into_value(),
+            json!("mail-secret-value")
+        );
+
+        // 2. office.note_entry: encrypted body_text redacted + revealable; unencrypted preserved.
+        let enc_note_raw = artifact(
+            "office.note_entry",
+            json!({"sensitivity": "secret", "attributes": {
+                "app": "Standard Notes",
+                "decryption_status": "decrypted",
+                "title": "Private Note",
+                "is_encrypted": true,
+                "body_text": "top-secret-note-body",
+                "secret_fields": ["body_text"]
+            }}),
+        );
+        let mut enc_note_display = enc_note_raw.clone();
+        assert!(redact_artifact_for_generic_read(&mut enc_note_display));
+        assert_eq!(enc_note_display.details["attributes"]["body_text"], REDACTED_VALUE);
+        assert_eq!(enc_note_display.details["attributes"]["is_encrypted"], true);
+        assert_eq!(
+            reveal_artifact_secret(&enc_note_raw, "/attributes/body_text")
+                .unwrap()
+                .value
+                .into_value(),
+            json!("top-secret-note-body")
+        );
+        let mut plain_note = artifact(
+            "office.note_entry",
+            json!({"sensitivity": "private", "attributes": {
+                "app": "Joplin E2EE",
+                "decryption_status": "unencrypted",
+                "title": "Plain Note",
+                "is_encrypted": false,
+                "body_text": "ordinary note text",
+                "secret_fields": []
+            }}),
+        );
+        assert!(!redact_artifact_for_generic_read(&mut plain_note));
+        assert_eq!(plain_note.details["attributes"]["body_text"], "ordinary note text");
+
+        // 3. chat.account (Session Desktop) non-secret flags preserved.
+        let mut session_acct = artifact(
+            "chat.account",
+            json!({"attributes": {
+                "app": "Session Desktop",
+                "decryption_status": "verified",
+                "has_plaintext_key": true,
+                "has_encrypted_key": false,
+                "sqlcipher_verified": true,
+                "secret_fields": []
+            }}),
+        );
+        assert!(!redact_artifact_for_generic_read(&mut session_acct));
+        assert_eq!(session_acct.details["attributes"]["has_plaintext_key"], true);
+        assert_eq!(session_acct.details["attributes"]["has_encrypted_key"], false);
+        assert_eq!(session_acct.details["attributes"]["sqlcipher_verified"], true);
+
+        // 4. remote.saved_session: TeamViewer primary + auxiliary passwords redacted + revealable; AnyDesk flags preserved.
+        let tv_raw = artifact(
+            "remote.saved_session",
+            json!({"attributes": {
+                "application": "TeamViewer",
+                "client_id": "987654321",
+                "decryption_state": "recovered",
+                "password": "tv-primary-secret",
+                "permanent_password": "tv-perm-secret",
+                "proxy_password": "tv-proxy-secret",
+                "secret_fields": ["password", "permanent_password", "proxy_password"]
+            }}),
+        );
+        let mut tv_display = tv_raw.clone();
+        assert!(redact_artifact_for_generic_read(&mut tv_display));
+        assert_eq!(tv_display.details["attributes"]["password"], REDACTED_VALUE);
+        assert_eq!(tv_display.details["attributes"]["permanent_password"], REDACTED_VALUE);
+        assert_eq!(tv_display.details["attributes"]["proxy_password"], REDACTED_VALUE);
+        assert_eq!(
+            reveal_artifact_secret(&tv_raw, "/attributes/permanent_password")
+                .unwrap()
+                .value
+                .into_value(),
+            json!("tv-perm-secret")
+        );
+        let mut anydesk = artifact(
+            "remote.saved_session",
+            json!({"attributes": {
+                "application": "AnyDesk",
+                "client_id": "123456789",
+                "has_unattended_password": true,
+                "password_hash_present": true,
+                "password_salt_present": true,
+                "decryption_state": "not_applicable_hash_only"
+            }}),
+        );
+        assert!(!redact_artifact_for_generic_read(&mut anydesk));
+        assert_eq!(anydesk.details["attributes"]["has_unattended_password"], true);
+        assert_eq!(anydesk.details["attributes"]["password_hash_present"], true);
+
+        // 5. network.vpn_config: FortiClient password + preshared_key redacted + revealable.
+        let vpn_raw = artifact(
+            "network.vpn_config",
+            json!({"attributes": {
+                "vpn_client": "forticlient",
+                "tunnel_name": "CorpIPSec",
+                "decryption_state": "recovered",
+                "password": "vpn-user-secret",
+                "preshared_key": "vpn-psk-secret",
+                "secret_fields": ["password", "preshared_key"]
+            }}),
+        );
+        let mut vpn_display = vpn_raw.clone();
+        assert!(redact_artifact_for_generic_read(&mut vpn_display));
+        assert_eq!(vpn_display.details["attributes"]["password"], REDACTED_VALUE);
+        assert_eq!(vpn_display.details["attributes"]["preshared_key"], REDACTED_VALUE);
+        assert_eq!(
+            reveal_artifact_secret(&vpn_raw, "/attributes/preshared_key")
+                .unwrap()
+                .value
+                .into_value(),
+            json!("vpn-psk-secret")
+        );
+
+        // 6. app.credential (DevOps + Subversion): secret redacted + revealable; Batch 13 metadata preserved on fail-closed artifact.
+        let devops_raw = artifact(
+            "app.credential",
+            json!({"attributes": {
+                "client": "Jenkins",
+                "decryption_status": "decrypted",
+                "credential_kind": "username_password",
+                "credential_id": "deploy-bot",
+                "description": "CI deploy token",
+                "username": "ci",
+                "vault_id": "prod",
+                "resource_address": "aws_db_instance.main",
+                "passtype": "wincrypt",
+                "master_key_guid": "11111111-2222-3333-4444-555555555555",
+                "secret_truncated": false,
+                "secret": "jenkins-secret-value",
+                "secret_fields": ["secret"]
+            }}),
+        );
+        let mut devops_display = devops_raw.clone();
+        assert!(redact_artifact_for_generic_read(&mut devops_display));
+        assert_eq!(devops_display.details["attributes"]["secret"], REDACTED_VALUE);
+        assert_eq!(devops_display.details["attributes"]["decryption_status"], "decrypted");
+        assert_eq!(devops_display.details["attributes"]["credential_id"], "deploy-bot");
+        assert_eq!(devops_display.details["attributes"]["description"], "CI deploy token");
+        assert_eq!(devops_display.details["attributes"]["vault_id"], "prod");
+        assert_eq!(devops_display.details["attributes"]["resource_address"], "aws_db_instance.main");
+        assert_eq!(devops_display.details["attributes"]["passtype"], "wincrypt");
+        assert_eq!(devops_display.details["attributes"]["secret_truncated"], false);
+        assert_eq!(
+            reveal_artifact_secret(&devops_raw, "/attributes/secret")
+                .unwrap()
+                .value
+                .into_value(),
+            json!("jenkins-secret-value")
+        );
+
+        // 7. db.saved_connection (SSMS): password redacted + revealable; has_saved_password & master_key_guid preserved.
+        let ssms_raw = artifact(
+            "db.saved_connection",
+            json!({"attributes": {
+                "client": "SQL Server Management Studio",
+                "decryption_status": "decrypted",
+                "host": "sql.corp.local",
+                "username": "sa",
+                "has_saved_password": true,
+                "master_key_guid": "11111111-2222-3333-4444-555555555555",
+                "password": "ssms-db-secret",
+                "secret_fields": ["password"]
+            }}),
+        );
+        let mut ssms_display = ssms_raw.clone();
+        assert!(redact_artifact_for_generic_read(&mut ssms_display));
+        assert_eq!(ssms_display.details["attributes"]["password"], REDACTED_VALUE);
+        assert_eq!(ssms_display.details["attributes"]["has_saved_password"], true);
+        assert_eq!(
+            ssms_display.details["attributes"]["master_key_guid"],
+            "11111111-2222-3333-4444-555555555555"
+        );
+        assert_eq!(
+            reveal_artifact_secret(&ssms_raw, "/attributes/password")
+                .unwrap()
+                .value
+                .into_value(),
+            json!("ssms-db-secret")
         );
     }
 }

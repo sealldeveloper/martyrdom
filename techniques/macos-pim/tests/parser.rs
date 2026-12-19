@@ -16,7 +16,7 @@ fn input(name: &str, source: &str) -> InputMessage {
 }
 
 #[test]
-fn parses_contact_relations_without_notes_or_blobs() {
+fn parses_contact_relations_including_notes_without_blobs() {
     let mut sink = CollectingSink::default();
     let stats = parse_input(
         &input(
@@ -40,8 +40,15 @@ fn parses_contact_relations_without_notes_or_blobs() {
         contact.attributes["phone_numbers"][0]["fullnumber"],
         "+61 400 000 000"
     );
+    assert_eq!(
+        contact.attributes["notes"][0]["text"],
+        "fixture note must not be emitted"
+    );
+    assert_eq!(
+        contact.attributes["omitted_sensitive_fields"],
+        serde_json::json!([])
+    );
     let encoded = serde_json::to_string(contact).unwrap();
-    assert!(!encoded.contains("fixture note must not be emitted"));
     assert!(!encoded.contains("imagedata"));
     assert!(
         contact

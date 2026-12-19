@@ -222,7 +222,31 @@ fn emits_startup_mount_network_and_history_with_neutral_review_signal() {
     );
     let serialized = serde_json::to_string(&sink.artifacts).unwrap();
     assert!(!serialized.contains("THIS_SECRET_MUST_NEVER_BE_EMITTED"));
-    assert!(!serialized.contains("SUPERSECRET"));
+    let history_commands = sink
+        .artifacts
+        .iter()
+        .map(|(_, artifact)| artifact)
+        .filter(|artifact| artifact.artifact_type == "os.shell_history")
+        .collect::<Vec<_>>();
+    assert_eq!(history_commands.len(), 4);
+    assert!(
+        history_commands
+            .iter()
+            .all(|artifact| artifact.attributes["command_redacted"] == false)
+    );
+    let emitted = history_commands
+        .iter()
+        .map(|artifact| artifact.attributes["command"].as_str().unwrap())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        emitted,
+        vec![
+            "echo fixture",
+            "cat /etc/passwd",
+            "curl --password hunter2 https://example.test/login",
+            "curl --token SUPERSECRET https://example.test/",
+        ]
+    );
 }
 
 #[test]

@@ -71,12 +71,8 @@ import json, sys
 import jsonschema
 
 output = open(sys.argv[1]).read()
-for canary in [
-    "ref-user", "ref-password", "REFERRER_SECRET", "download-user",
-    "download-password", "HOST_SECRET", "ANOTHER_SECRET",
-    "private-fragment", "SHOULD_NOT_LEAK", "/private/build/payload.exe"
-]:
-    assert canary not in output, f"secret canary leaked: {canary}"
+assert "SHOULD_NOT_LEAK" not in output, "unrecognized key leaked"
+assert "/private/build/payload.exe" in output, "HostUrl path was unexpectedly censored"
 frames = [json.loads(line) for line in output.splitlines()]
 assert not [frame for frame in frames if frame["type"] == "error"], frames
 artifacts = [frame["artifact"] for frame in frames if frame["type"] == "artifact"]
@@ -92,9 +88,10 @@ assert artifact["attributes"]["zoneName"] == expected["zoneName"]
 assert artifact["attributes"]["parentEvidence"]["relationship"] == expected["parentRelationship"]
 assert artifact["attributes"]["networkAccessed"] is False
 assert artifact["timestamp"] == "2024-01-01T00:00:00.000000000Z"
-assert artifact["attributes"]["hostUrl"]["rawValueEmitted"] is False
-assert artifact["attributes"]["referrerUrl"]["rawValueEmitted"] is False
-print("validated release binary, artifact schema, parent relationship, timestamps, and URL secret redaction")
+assert artifact["attributes"]["hostUrl"]["rawValueEmitted"] is True
+assert artifact["attributes"]["referrerUrl"]["rawValueEmitted"] is True
+assert artifact["attributes"]["hostUrl"]["path"] == "/private/build/payload.exe"
+print("validated release binary, artifact schema, parent relationship, timestamps, and full URL preservation")
 PY
 
 corpus="${MARTYRDOM_WINDOWS_CORPUS:-/tmp/martyrdom-windows-corpus}"

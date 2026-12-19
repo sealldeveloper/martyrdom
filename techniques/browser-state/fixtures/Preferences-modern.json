@@ -34,7 +34,7 @@
       {
         "default": true,
         "protocol": "web+calendar",
-        "url": "https://user:password@calendar.example.test/open?token=PREFERENCE_SECRET_DO_NOT_LEAK&url=%s#fragment"
+        "url": "https://user:password@calendar.example.test/open?token=handler-token&url=%s#fragment"
       }
     ]
   },

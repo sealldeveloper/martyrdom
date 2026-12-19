@@ -2633,6 +2633,8 @@ dependencies = [
  "martyrdom-core",
  "martyrdom-deleted-file-recovery",
  "martyrdom-evidence",
+ "martyrdom-extension-mismatch",
+ "martyrdom-file-type",
  "martyrdom-outbox",
  "martyrdom-registry-view",
  "martyrdom-source-summary",
@@ -2720,6 +2722,26 @@ dependencies = [
 ]
 
 [[package]]
+name = "martyrdom-extension-mismatch"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "martyrdom-file-type"
+version = "0.1.0"
+dependencies = [
+ "memchr",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
 name = "martyrdom-macos-activity"
 version = "0.1.0"
 dependencies = [
@@ -2787,7 +2809,9 @@ dependencies = [
 name = "martyrdom-workbench"
 version = "1.0.2"
 dependencies = [
+ "base64 0.22.1",
  "chrono",
+ "getrandom 0.4.4",
  "image",
  "martyrdom-api",
  "martyrdom-core",
@@ -2802,6 +2826,7 @@ dependencies = [
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
+ "zeroize",
  "zip",
 ]
 

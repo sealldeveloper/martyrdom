@@ -1,0 +1,68 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.cloud.vault-recovery",
+  "name": "Encrypted cloud vault recovery (Cryptomator and EncFS)",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-cloud-vault-recovery"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "vault.cryptomator",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basename": "masterkey.cryptomator",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "extension": "c9r",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": ".encfs6.xml",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basename": "encfs6.xml",
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basename": "vault.cryptomator",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basename": "masterkey.cryptomator",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    },
+    {
+      "basename": ".encfs6.xml",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 1048576
+    }
+  ],
+  "outputs": [
+    "crypto.cloud_vault"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 600,
+    "maxOutputMb": 64
+  }
+}

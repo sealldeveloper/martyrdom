@@ -31,6 +31,7 @@
     "passwordHashes": false,
     "secureTokens": false,
     "credentialValues": false,
+    "shellCommandsVerbatim": true,
     "opaqueBookmarkGuessing": false
   },
   "defaultPolicy": "recommended default-on only for path-qualified macOS evidence; direct-root imports are structurally verified"

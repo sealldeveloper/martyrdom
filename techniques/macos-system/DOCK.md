@@ -4,7 +4,7 @@
 
 The three exact arrays `persistent-apps`, `persistent-others`, and `recent-apps` produce one record per tile. Preserve collection/position, numeric GUID as a decimal string, tile type, recorded label, bundle identifier and the explicit `tile-data/file-data/_CFURLString` with its numeric string type. No path is inferred from a label. Unresolved/spacer tiles remain configuration records without fabricated targets. Every copied field has a plist-pointer provenance locator; all output is `private`.
 
-Bookmark bytes, root analytics dates, `file-mod-date` and `parent-mod-date` are not decoded or emitted. There is no event timestamp. Credential-looking strings, URL userinfo, recognized token/auth/session/signature query forms and ambiguous encoded query strings are omitted with `redacted_fields=true`; warnings/errors do not echo values. Encoded ordinary path components remain intact.
+Bookmark bytes, root analytics dates, `file-mod-date` and `parent-mod-date` are not decoded or emitted. There is no event timestamp. Explicit Dock text fields and `_CFURLString` URLs are preserved verbatim within configured length bounds (excluding ASCII control characters); warnings/errors do not echo values.
 
 Tree depth/node counts, input bytes, text bytes and artifact counts obey existing bounds; traversal checks cancellation and no arbitrary nested fields are copied.
 

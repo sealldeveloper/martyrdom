@@ -34,6 +34,6 @@
     "credentialMaterial": false,
     "contactImageBlobs": false,
     "opaqueCoreDataBlobs": false,
-    "contactNotes": false
+    "contactNotes": true
   }
 }

@@ -1,0 +1,184 @@
+{
+  "protocol": "martyrdom.plugin/v1",
+  "id": "org.martyrdom.remote.enterprise-vpn-rmm",
+  "name": "Enterprise VPN and RMM credential and log recovery",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "executable": [
+    "martyrdom-enterprise-vpn-rmm-recovery"
+  ],
+  "mode": "file",
+  "selectors": [
+    {
+      "basename": "Connections_incoming.txt",
+      "pathContains": "TeamViewer",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basenamePrefix": "TeamViewer",
+      "extension": "log",
+      "pathContains": "TeamViewer",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "SOFTWARE",
+      "pathContains": "Windows/System32/config",
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "NTUSER.DAT",
+      "pathContainsAny": [
+        "Users/",
+        "Documents and Settings/"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "service.conf",
+      "pathContains": "AnyDesk",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "system.conf",
+      "pathContains": "AnyDesk",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "user.conf",
+      "pathContains": "AnyDesk",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "connection_trace.txt",
+      "pathContains": "AnyDesk",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "ad.trace",
+      "pathContains": "AnyDesk",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "extension": "conf",
+      "pathContains": "FortiClient",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "preferences.xml",
+      "pathContains": "Cisco",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "preferences_global.xml",
+      "pathContains": "Cisco",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "extension": "xml",
+      "pathContains": "Cisco",
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "PanGPS.log",
+      "pathContains": "GlobalProtect",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "PanGPA.log",
+      "pathContains": "GlobalProtect",
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "extension": "duck",
+      "pathContainsAny": [
+        "Cyberduck/Bookmarks",
+        "Mountain Duck/Bookmarks"
+      ],
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "Connections_incoming.txt",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "service.conf",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "connection_trace.txt",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "basename": "preferences.xml",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "PanGPS.log",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 67108864
+    },
+    {
+      "extension": "duck",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 4194304
+    },
+    {
+      "basename": "SOFTWARE",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    },
+    {
+      "basename": "NTUSER.DAT",
+      "sourceRootOnly": true,
+      "sourceRootMaxDepth": 3,
+      "caseSensitive": false,
+      "maximumBytes": 536870912
+    }
+  ],
+  "outputs": [
+    "remote.saved_session",
+    "remote.rmm_event",
+    "network.vpn_config",
+    "network.vpn_event"
+  ],
+  "network": false,
+  "limits": {
+    "memoryMb": 512,
+    "timeoutSeconds": 600,
+    "maxOutputMb": 32
+  }
+}

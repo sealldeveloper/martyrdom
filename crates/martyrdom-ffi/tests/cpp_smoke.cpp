@@ -73,8 +73,32 @@ int main(int argc, char **argv) {
     assert(martyrdom::abi_version() == MARTYRDOM_ABI_VERSION);
     assert(!martyrdom::version().empty());
     assert((martyrdom::capabilities() & MARTYRDOM_CAP_WORKBENCH) != 0);
+    assert((martyrdom::capabilities() & MARTYRDOM_CAP_LIVE_SESSION) != 0);
     assert(martyrdom::status_name(MARTYRDOM_STATUS_OK) == "ok");
     assert(martyrdom::status_name(MARTYRDOM_STATUS_CANCELED) == "canceled");
+    assert(martyrdom::status_name(MARTYRDOM_STATUS_FORBIDDEN) == "forbidden");
+
+    // Live session connect validation must throw martyrdom::Exception
+    bool threw_session_invalid = false;
+    try {
+        auto bad_session = martyrdom::Session::connect(0, "");
+        (void)bad_session;
+    } catch (const martyrdom::Exception &ex) {
+        assert(ex.status() == MARTYRDOM_STATUS_INVALID_ARGUMENT);
+        assert(ex.status_name() == "invalid_argument");
+        threw_session_invalid = true;
+    }
+    assert(threw_session_invalid);
+
+    bool threw_session_bad_token = false;
+    try {
+        auto bad_session = martyrdom::Session::connect(12345, "not-hex");
+        (void)bad_session;
+    } catch (const martyrdom::Exception &ex) {
+        assert(ex.status() == MARTYRDOM_STATUS_INVALID_ARGUMENT);
+        threw_session_bad_token = true;
+    }
+    assert(threw_session_bad_token);
 
     write_file(evidence_dir + "/cpp_note.txt", "C++17 RAII wrapper forensic fixture payload");
 

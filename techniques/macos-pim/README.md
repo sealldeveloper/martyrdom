@@ -50,7 +50,7 @@ The database, WAL, and SHM count together against `maxInputBytes`.
 
 ## Contact coverage
 
-One contact artifact can include directly evidenced names, organization, role, source identifiers, creation/modification times, email addresses, phone numbers, postal addresses, URLs, and social profiles. Contact images, thumbnails, note text/rich text, and opaque custom-property blobs are intentionally excluded. `includeContactAddresses=false` suppresses postal addresses.
+One contact artifact can include directly evidenced names, organization, role, source identifiers, creation/modification times, email addresses, phone numbers, postal addresses, URLs, social profiles, and readable contact notes (`ZABCDNOTE.ZTEXT` / `ZABCDRECORD.ZNOTE`). Binary contact images, thumbnails, rich-text blobs, and opaque custom-property blobs remain excluded. `includeContactAddresses=false` suppresses postal addresses.
 
 ## Calendar coverage
 
