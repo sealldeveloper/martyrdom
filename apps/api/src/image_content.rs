@@ -1437,6 +1437,7 @@ pub struct TskImageContentReader {
     runner: Arc<dyn TskCommandRunner>,
     catalog_pool: Arc<CatalogConnectionPool>,
     bitlocker_leases: crate::bitlocker::BitlockerLeases,
+    direct_reader: Option<Arc<crate::direct_image::DirectImageCache>>,
 }
 
 impl TskImageContentReader {
@@ -1471,6 +1472,7 @@ impl TskImageContentReader {
             runner: Arc::new(CliTskCommandRunner),
             catalog_pool: Arc::new(CatalogConnectionPool::default()),
             bitlocker_leases: crate::bitlocker::BitlockerLeases::default(),
+            direct_reader: Some(Arc::new(crate::direct_image::DirectImageCache::new())),
         }
     }
 
@@ -1494,6 +1496,18 @@ impl TskImageContentReader {
             runner,
             catalog_pool: Arc::new(CatalogConnectionPool::default()),
             bitlocker_leases: crate::bitlocker::BitlockerLeases::default(),
+            direct_reader: None,
+        }
+    }
+
+    fn resolve_image_for_read(
+        &self,
+        source: &DataSourceRecord,
+    ) -> AppResult<crate::image::DiskImageSpec> {
+        if let Some(cache) = &self.direct_reader {
+            cache.resolve_cached(&self.data_dir, source)
+        } else {
+            resolve_image(&self.data_dir, source)
         }
     }
 
@@ -1522,7 +1536,7 @@ impl TskImageContentReader {
         }
         let locator = parse_image_locator(&source.id, file_id)?;
         let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
-        let spec = resolve_image(&self.data_dir, source)?;
+        let spec = self.resolve_image_for_read(source)?;
         if crate::image::is_ad1(&spec.primary) {
             return ad1_catalog::Member::load(
                 &self.data_dir,
@@ -1547,6 +1561,25 @@ impl TskImageContentReader {
         let invocation =
             load_locator_invocation_with_connection(&connection, &locator, expected_size)?;
         drop(connection);
+        if let Some(cache) = &self.direct_reader
+            && let Some(fs_offset) = invocation
+                .filesystem_offset_sectors
+                .checked_mul(invocation.sector_size)
+            && let Ok(Some(bytes)) = cache.try_read_range(
+                &spec.segments,
+                spec.tsk_image_type,
+                fs_offset,
+                &invocation.address,
+                invocation.slack,
+                invocation.recover_deleted,
+                invocation.output_prefix_bytes,
+                expected_size,
+                offset,
+                length,
+            )
+        {
+            return Ok(bytes);
+        }
         self.run_range(source, invocation, offset, length)
     }
 
@@ -1627,7 +1660,7 @@ impl TskImageContentReader {
         }
         let locator = parse_image_locator(&source.id, file_id)?;
         let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
-        let spec = resolve_image(&self.data_dir, source)?;
+        let spec = self.resolve_image_for_read(source)?;
         if crate::image::is_ad1(&spec.primary) {
             return ad1_catalog::Member::load(
                 &self.data_dir,
@@ -1652,17 +1685,43 @@ impl TskImageContentReader {
         let invocation =
             load_locator_invocation_with_connection(&connection, &locator, expected_size)?;
         drop(connection);
-        if let Err(error) = self.runner.extract_to(
-            &self.program,
-            &TskInvocation {
-                segments: spec.segments,
-                image_type: spec.tsk_image_type.map(str::to_owned),
-                ..invocation
-            },
-            target,
-            expected_size,
-            self.timeout,
-        ) {
+        let direct_ok = if expected_size == 0 {
+            File::create(target)?;
+            true
+        } else if let Some(cache) = &self.direct_reader
+            && let Some(fs_offset) = invocation
+                .filesystem_offset_sectors
+                .checked_mul(invocation.sector_size)
+        {
+            cache
+                .try_extract_to(
+                    &spec.segments,
+                    spec.tsk_image_type,
+                    fs_offset,
+                    &invocation.address,
+                    invocation.slack,
+                    invocation.recover_deleted,
+                    invocation.output_prefix_bytes,
+                    expected_size,
+                    target,
+                )
+                .unwrap_or(false)
+        } else {
+            false
+        };
+        if !direct_ok
+            && let Err(error) = self.runner.extract_to(
+                &self.program,
+                &TskInvocation {
+                    segments: spec.segments,
+                    image_type: spec.tsk_image_type.map(str::to_owned),
+                    ..invocation
+                },
+                target,
+                expected_size,
+                self.timeout,
+            )
+        {
             let _ = fs::remove_file(target);
             return Err(error);
         }
@@ -1714,7 +1773,7 @@ impl TskImageContentReader {
         }
         let locator = parse_image_locator(&source.id, file_id)?;
         let catalog_path = catalog_path(&self.data_dir, case_id, &source.id)?;
-        let spec = resolve_image(&self.data_dir, source)?;
+        let spec = self.resolve_image_for_read(source)?;
         if crate::image::is_ad1(&spec.primary) {
             return ad1_catalog::Member::load(
                 &self.data_dir,
@@ -1747,6 +1806,24 @@ impl TskImageContentReader {
         let result = (|| -> AppResult<()> {
             let bytes = if length == 0 {
                 Vec::new()
+            } else if let Some(cache) = &self.direct_reader
+                && let Some(fs_offset) = invocation
+                    .filesystem_offset_sectors
+                    .checked_mul(invocation.sector_size)
+                && let Ok(Some(direct_bytes)) = cache.try_read_range(
+                    &spec.segments,
+                    spec.tsk_image_type,
+                    fs_offset,
+                    &invocation.address,
+                    invocation.slack,
+                    invocation.recover_deleted,
+                    invocation.output_prefix_bytes,
+                    expected_logical_size,
+                    0,
+                    length,
+                )
+            {
+                direct_bytes
             } else {
                 self.runner.read_range(
                     &self.program,

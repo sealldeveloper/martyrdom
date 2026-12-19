@@ -952,6 +952,9 @@ fn optional_technique_preflight(
         }
         "org.martyrdom.interesting.files" => "Interesting Files requires configured rule sets",
         "org.martyrdom.yara.analyzer" => "YARA requires configured rules",
+        "org.martyrdom.keyword.search" => {
+            "Keyword search requires configured keyword lists or built-in lists"
+        }
         _ => return Ok(None),
     };
     // The coordinator adds a selector limit even without analyst settings.

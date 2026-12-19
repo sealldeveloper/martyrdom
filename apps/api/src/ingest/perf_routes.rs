@@ -82,9 +82,9 @@ use crate::{
 const SHARD_BYTES_THRESHOLD: u64 = 16 * 1024 * 1024;
 const SHARD_INPUTS_THRESHOLD: usize = 5_000;
 const DEFAULT_SHARD_WORKERS: usize = 4;
-const IMAGE_EXTRACT_CONCURRENCY: usize = 4;
+const IMAGE_EXTRACT_CONCURRENCY: usize = 8;
 const STREAM_WINDOW_DIRECTORY: usize = 256;
-const STREAM_WINDOW_IMAGE: usize = 64;
+const STREAM_WINDOW_IMAGE: usize = 256;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ExecutionRoute {
@@ -231,10 +231,76 @@ fn is_inprocess_candidate(technique: &ScheduledTechnique) -> bool {
     )
 }
 
-/// Refcounted staged file directory that automatically deletes itself once every
-/// matching technique has completed processing the input.
+fn extension_priority_bucket(candidate: &TechniqueCandidate) -> u8 {
+    let path_str = candidate.relative_path.to_string_lossy();
+    let lower_name = candidate
+        .relative_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_ascii_lowercase())
+        .unwrap_or_else(|| path_str.to_ascii_lowercase());
+    if lower_name.ends_with(".slack") || lower_name.ends_with("-slack") {
+        return 5;
+    }
+    let ext = lower_name
+        .rsplit_once('.')
+        .map(|(_, e)| e)
+        .unwrap_or("");
+    match ext {
+        // Bucket 0: Documents & mail
+        "pdf" | "doc" | "docx" | "docm" | "xls" | "xlsx" | "xlsm" | "ppt" | "pptx" | "pptm"
+        | "odt" | "ods" | "odp" | "rtf" | "txt" | "csv" | "tsv" | "md" | "eml" | "msg"
+        | "pst" | "ost" | "mbox" | "one" | "epub" | "pages" | "numbers" | "key" => 0,
+        // Bucket 1: Images
+        "jpg" | "jpeg" | "png" | "gif" | "bmp" | "webp" | "heic" | "heif" | "tif" | "tiff"
+        | "svg" | "ico" | "psd" | "cr2" | "nef" | "dng" => 1,
+        // Bucket 2: Audio & Video
+        "mp3" | "wav" | "m4a" | "flac" | "ogg" | "aac" | "wma" | "opus" | "amr" | "mp4"
+        | "mov" | "mkv" | "avi" | "webm" | "wmv" | "m4v" | "3gp" | "flv" => 2,
+        // Bucket 3: Archives, Databases & structured user artifacts
+        "zip" | "7z" | "rar" | "tar" | "gz" | "tgz" | "bz2" | "xz" | "sqlite" | "sqlite3"
+        | "db" | "mdb" | "accdb" | "json" | "xml" | "plist" | "evtx" | "lnk" | "pf" | "log"
+        | "html" | "htm" | "mhtml" => 3,
+        // Bucket 4: All other allocated files (still scanned for disguised/mismatched types)
+        _ => 4,
+    }
+}
+
+fn locality_file_id_key(file_id: &str) -> (u64, &str) {
+    let numeric = file_id
+        .rsplit(':')
+        .next()
+        .and_then(|s| s.parse::<u64>().ok())
+        .unwrap_or(u64::MAX);
+    (numeric, file_id)
+}
+
+fn is_filename_agnostic_staged_technique(id: &str) -> bool {
+    matches!(
+        id,
+        "org.martyrdom.hash.lookup"
+            | "org.martyrdom.keyword.search"
+            | "org.martyrdom.file.type"
+            | "org.martyrdom.extension.mismatch"
+    )
+}
+
+fn remove_staged_file(path: &Path) {
+    #[cfg(windows)]
+    if let Ok(meta) = fs::metadata(path) {
+        let mut perms = meta.permissions();
+        if perms.readonly() {
+            perms.set_readonly(false);
+            let _ = fs::set_permissions(path, perms);
+        }
+    }
+    let _ = fs::remove_file(path);
+}
+
+/// Refcounted staged file (or directory) that automatically deletes itself once
+/// every matching technique has completed processing the input.
 struct SharedStagedEntry {
     stage_dir: Option<PathBuf>,
+    stage_file: Option<PathBuf>,
     staged_path: PathBuf,
     companions: Vec<PathBuf>,
     permit: Option<Arc<StagingWindow>>,
@@ -242,6 +308,11 @@ struct SharedStagedEntry {
 
 impl Drop for SharedStagedEntry {
     fn drop(&mut self) {
+        if let Some(file) = self.stage_file.take() {
+            let t0 = Instant::now();
+            remove_staged_file(&file);
+            perf_metrics::add_cleanup(t0.elapsed().as_nanos() as u64);
+        }
         if let Some(dir) = self.stage_dir.take() {
             let t0 = Instant::now();
             let _ = fs::remove_dir_all(&dir);
@@ -1209,7 +1280,7 @@ impl IngestService {
             AsyncArtifactSink::spawn(
                 self.clone(),
                 self.config.ingest_batch_rows.max(5_000),
-                Duration::from_millis(200),
+                Duration::from_millis(1_000),
             )
         });
         let sink_tx = async_sink.as_ref().map(|s| s.sender());
@@ -1857,6 +1928,7 @@ impl IngestService {
                     };
                     let lease = Arc::new(SharedStagedEntry {
                         stage_dir: Some(input_dir),
+                        stage_file: None,
                         staged_path,
                         companions,
                         permit: Some(window_clone.clone()),
@@ -2070,6 +2142,7 @@ impl IngestService {
             (0..active_indices.len()).map(|_| Vec::new()).collect();
         let mut slot_prefix: Vec<Option<u64>> = vec![None; active_indices.len()];
         let mut slot_skip_comp: Vec<bool> = vec![true; active_indices.len()];
+        let mut slot_filename_agnostic: Vec<bool> = vec![false; active_indices.len()];
         let mut slot_run_ids: Vec<String> = vec![String::new(); active_indices.len()];
 
         for (slot_pos, entry) in runnable_slots.iter().enumerate() {
@@ -2077,6 +2150,7 @@ impl IngestService {
             let tid = &rec.definition.manifest.id;
             slot_prefix[slot_pos] = materialization_prefix_bytes(tid);
             slot_skip_comp[slot_pos] = skip_ordinary_companions(tid);
+            slot_filename_agnostic[slot_pos] = is_filename_agnostic_staged_technique(tid);
             slot_run_ids[slot_pos] = rec.run.id.clone();
 
             let shards = match backend {
@@ -2278,11 +2352,24 @@ impl IngestService {
                 .map(|_| AtomicUsize::new(0))
                 .collect();
 
+            let mut fanout_order: Vec<usize> = (0..unique_files.len()).collect();
+            fanout_order.sort_unstable_by(|&a, &b| {
+                let ca = &unique_files[a];
+                let cb = &unique_files[b];
+                extension_priority_bucket(ca)
+                    .cmp(&extension_priority_bucket(cb))
+                    .then_with(|| {
+                        locality_file_id_key(&ca.file_id).cmp(&locality_file_id_key(&cb.file_id))
+                    })
+            });
+
             let unique_files_ref = &unique_files;
             let file_targets_ref = &file_targets;
+            let fanout_order_ref = &fanout_order;
             let slot_senders_ref = &slot_senders;
             let slot_prefix_ref = &slot_prefix;
             let slot_skip_comp_ref = &slot_skip_comp;
+            let slot_filename_agnostic_ref = &slot_filename_agnostic;
             let slot_run_ids_ref = &slot_run_ids;
             let rr_ref = &rr_counters;
             let shared_stage_ref = &shared_stage_root;
@@ -2313,10 +2400,11 @@ impl IngestService {
                                 aborted_ref.store(true, Ordering::Release);
                                 break;
                             }
-                            let fidx = next_ref.fetch_add(1, Ordering::Relaxed);
-                            if fidx >= unique_files_ref.len() {
+                            let order_pos = next_ref.fetch_add(1, Ordering::Relaxed);
+                            if order_pos >= fanout_order_ref.len() {
                                 break;
                             }
+                            let fidx = fanout_order_ref[order_pos];
                             let candidate = &unique_files_ref[fidx];
                             let targets = &file_targets_ref[fidx];
                             if targets.is_empty() {
@@ -2388,6 +2476,7 @@ impl IngestService {
                                         );
                                         Some(Arc::new(SharedStagedEntry {
                                             stage_dir: None,
+                                            stage_file: None,
                                             staged_path: direct_path,
                                             companions,
                                             permit: None,
@@ -2501,6 +2590,7 @@ impl IngestService {
                                         );
                                         Some(Arc::new(SharedStagedEntry {
                                             stage_dir: Some(fdir),
+                                            stage_file: None,
                                             staged_path: spath,
                                             companions,
                                             permit: Some(window_ref.clone()),
@@ -2508,18 +2598,31 @@ impl IngestService {
                                     }
                                 } else {
                                     // Disk-image source path: parallel shared single-pass extraction!
-                                    // Each matched image file is extracted via `icat` / AD1 / ZIP ONCE
-                                    // and fanned out to ALL matching persistent workers concurrently!
+                                    // Each matched image file is extracted ONCE (in-process direct
+                                    // EWF/Raw/NTFS reader with fallback to `icat`/AD1/ZIP) and fanned
+                                    // out to ALL matching persistent workers concurrently!
                                     window_ref.acquire();
                                     let t0 = Instant::now();
-                                    let fdir = shared_stage_ref.join(format!("img-{fidx:06}"));
-                                    if fs::create_dir_all(&fdir).is_err() {
-                                        window_ref.release();
-                                        continue;
-                                    }
-                                    let sname = safe_basename(&candidate.relative_path)
-                                        .unwrap_or_else(|_| "input.bin".into());
-                                    let spath = fdir.join(sname);
+                                    let use_flat_mstage = !any_needs_companions
+                                        && targets
+                                            .iter()
+                                            .all(|&s| slot_filename_agnostic_ref[s]);
+                                    let (fdir_opt, spath) = if use_flat_mstage {
+                                        (
+                                            None,
+                                            shared_stage_ref.join(format!("img-{fidx:06}.mstage")),
+                                        )
+                                    } else {
+                                        let fdir = shared_stage_ref.join(format!("img-{fidx:06}"));
+                                        if fs::create_dir_all(&fdir).is_err() {
+                                            window_ref.release();
+                                            continue;
+                                        }
+                                        let sname = safe_basename(&candidate.relative_path)
+                                            .unwrap_or_else(|_| "input.bin".into());
+                                        let spath = fdir.join(sname);
+                                        (Some(fdir), spath)
+                                    };
                                     let mut companions = Vec::new();
                                     let mut copied_bytes = 0u64;
                                     let mut copied_files = 0u64;
@@ -2567,7 +2670,10 @@ impl IngestService {
                                                 &spath,
                                             )
                                         };
-                                        if extracted.is_ok() && any_needs_companions {
+                                        if extracted.is_ok()
+                                            && any_needs_companions
+                                            && let Some(ref fdir) = fdir_opt
+                                        {
                                             if let Ok(img_comps) =
                                                 coord_ref.image_content.sqlite_companions(
                                                     &source.case_id,
@@ -2600,11 +2706,17 @@ impl IngestService {
                                     };
 
                                     if !ok {
-                                        let _ = fs::remove_dir_all(&fdir);
+                                        if let Some(ref fdir) = fdir_opt {
+                                            let _ = fs::remove_dir_all(fdir);
+                                        } else {
+                                            remove_staged_file(&spath);
+                                        }
                                         window_ref.release();
                                         continue;
                                     }
-                                    let _ = set_read_only(&spath);
+                                    if !use_flat_mstage {
+                                        let _ = set_read_only(&spath);
+                                    }
                                     copied_bytes += mat_size;
                                     copied_files += 1;
                                     perf_metrics::add_staging(
@@ -2612,8 +2724,13 @@ impl IngestService {
                                         copied_files,
                                         copied_bytes,
                                     );
+                                    let (stage_dir, stage_file) = match fdir_opt {
+                                        Some(fdir) => (Some(fdir), None),
+                                        None => (None, Some(spath.clone())),
+                                    };
                                     Some(Arc::new(SharedStagedEntry {
-                                        stage_dir: Some(fdir),
+                                        stage_dir,
+                                        stage_file,
                                         staged_path: spath,
                                         companions,
                                         permit: Some(window_ref.clone()),
@@ -2732,13 +2849,50 @@ impl IngestService {
         let tech_id = technique.definition.manifest.id.clone();
         let base_elapsed_ms = technique.run.elapsed_ms.max(technique.job.elapsed_ms);
         let session_started = Instant::now();
+        let base_processed = technique.job.processed;
+        let base_artifacts = technique.run.artifact_count;
+        let base_warnings = technique.job.warning_count;
+        technique.job.message = format!(
+            "Running {} in-process",
+            technique.definition.manifest.name
+        );
+        technique.run.message = technique.job.message.clone();
+        self.persist_technique(technique);
 
         let total_processed = AtomicU64::new(0);
         let total_rejected = AtomicU64::new(0);
         let total_artifacts = AtomicU64::new(0);
         let total_warnings = AtomicU64::new(0);
         let first_error: Mutex<Option<String>> = Mutex::new(None);
+        let last_persist: Mutex<Instant> = Mutex::new(Instant::now());
         let tech_template = technique.clone();
+        let maybe_persist = |coord: &IngestService| {
+            let Ok(mut guard) = last_persist.try_lock() else {
+                return;
+            };
+            if guard.elapsed() < Duration::from_millis(500) {
+                return;
+            }
+            *guard = Instant::now();
+            drop(guard);
+            let mut snap = tech_template.clone();
+            let proc_now = base_processed.saturating_add(total_processed.load(Ordering::Relaxed));
+            let arts_now = base_artifacts.saturating_add(total_artifacts.load(Ordering::Relaxed));
+            let warn_now = base_warnings.saturating_add(total_warnings.load(Ordering::Relaxed));
+            let elapsed =
+                base_elapsed_ms.saturating_add(session_started.elapsed().as_millis() as u64);
+            snap.job.processed = proc_now;
+            snap.run.processed = proc_now;
+            snap.run.artifact_count = arts_now;
+            snap.job.warning_count = warn_now;
+            snap.run.warning_count = warn_now;
+            snap.job.elapsed_ms = elapsed;
+            snap.run.elapsed_ms = elapsed;
+            snap.job.message = format!("Processed {proc_now} technique inputs");
+            snap.run.message = snap.job.message.clone();
+            coord.persist_technique(&snap);
+        };
+        let maybe_persist_ref = &maybe_persist;
 
         match tech_id.as_str() {
             "org.martyrdom.file.type" => {
@@ -2901,6 +3055,7 @@ impl IngestService {
                                             }
                                         }
                                         proc_c.fetch_add(1, Ordering::Relaxed);
+                                        maybe_persist_ref(&coord);
                                         if pending_checkpoints.is_empty() && pending_oldest.is_none()
                                         {
                                             pending_oldest = Some(Instant::now());
@@ -3085,6 +3240,7 @@ impl IngestService {
                                             }
                                         }
                                         proc_c.fetch_add(1, Ordering::Relaxed);
+                                        maybe_persist_ref(&coord);
                                         if pending_checkpoints.is_empty() && pending_oldest.is_none()
                                         {
                                             pending_oldest = Some(Instant::now());
