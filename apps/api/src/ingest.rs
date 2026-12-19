@@ -1572,6 +1572,11 @@ impl IngestService {
                     );
                     for &matched_index in &matched_indices {
                         let technique = file_techniques[matched_index];
+                        if technique.definition.manifest.id == "org.martyrdom.firmware.layout"
+                            && (size < 12 || is_non_firmware_mime(&file.mime_type))
+                        {
+                            continue;
+                        }
                         let bucket = candidates
                             .get_mut(&technique.definition.manifest.id)
                             .expect("candidate bucket exists");
@@ -2640,13 +2645,7 @@ impl IngestService {
                 let definition = item.definition.clone();
                 let id = &definition.manifest.id;
                 let mut initial = candidates.remove(id).unwrap_or_default();
-                if classifier.is_some()
-                    && definition
-                        .manifest
-                        .selectors
-                        .iter()
-                        .any(|selector| selector.mime_type.is_some())
-                {
+                if classifier.is_some() && defers_for_file_type_classification(&definition) {
                     // Stored MIME may describe an older classifier run. Do not
                     // retain even the path branch of a mixed-OR matcher until the
                     // first complete post-projection matcher refresh.
@@ -2775,12 +2774,7 @@ impl IngestService {
                 (Some(target) != classifier
                     && template.definition.uses_file_runner()
                     && (classifier.is_none()
-                        || template
-                            .definition
-                            .manifest
-                            .selectors
-                            .iter()
-                            .all(|selector| selector.mime_type.is_none())))
+                        || !defers_for_file_type_classification(&template.definition)))
                 .then_some(target)
             })
             .collect::<Vec<_>>();
@@ -2911,6 +2905,12 @@ impl IngestService {
                             for &matched_pos in &derived_matches {
                                 let target = derived_targets[matched_pos];
                                 if nodes[target].producer && target < index {
+                                    continue;
+                                }
+                                if nodes[target].definition.manifest.id
+                                    == "org.martyrdom.firmware.layout"
+                                    && (child.size < 12 || is_non_firmware_mime(&child_mime))
+                                {
                                     continue;
                                 }
                                 nodes[target].enqueue([child.clone()]);
@@ -3396,13 +3396,7 @@ impl IngestService {
                 !node.finalized
                     && !node.adapter
                     && node.definition.manifest.id != "org.martyrdom.file.type"
-                    && (final_delta
-                        || node
-                            .definition
-                            .manifest
-                            .selectors
-                            .iter()
-                            .any(|selector| selector.mime_type.is_some()))
+                    && (final_delta || defers_for_file_type_classification(&node.definition))
             })
             .map(|(template, _)| template.clone())
             .collect::<Vec<_>>();
@@ -3417,14 +3411,7 @@ impl IngestService {
             {
                 continue;
             }
-            if !final_delta
-                && !node
-                    .definition
-                    .manifest
-                    .selectors
-                    .iter()
-                    .any(|selector| selector.mime_type.is_some())
-            {
+            if !final_delta && !defers_for_file_type_classification(&node.definition) {
                 continue;
             }
             if final_delta && !node.producer {
@@ -14378,9 +14365,55 @@ fn technique_terminal(technique: &ScheduledTechnique) -> bool {
     )
 }
 
+fn defers_for_file_type_classification(definition: &TechniqueDefinition) -> bool {
+    definition.manifest.id == "org.martyrdom.firmware.layout"
+        || definition
+            .manifest
+            .selectors
+            .iter()
+            .any(|selector| selector.mime_type.is_some())
+}
+
+fn is_non_firmware_mime(mime: &str) -> bool {
+    let mime = mime.trim().to_ascii_lowercase();
+    if mime.is_empty() || mime == "application/octet-stream" {
+        return false;
+    }
+    mime.starts_with("image/")
+        || mime.starts_with("audio/")
+        || mime.starts_with("video/")
+        || mime.starts_with("font/")
+        || mime.starts_with("text/")
+        || mime.starts_with("application/vnd.openxmlformats-officedocument.")
+        || matches!(
+            mime.as_str(),
+            "application/pdf"
+                | "application/json"
+                | "application/xml"
+                | "application/javascript"
+                | "application/vnd.microsoft.portable-executable"
+                | "application/x-dosexec"
+                | "application/x-msdownload"
+                | "application/x-sqlite3"
+                | "application/vnd.sqlite3"
+                | "application/zip"
+                | "application/java-archive"
+                | "application/epub+zip"
+                | "application/x-ole-storage"
+                | "application/x-7z-compressed"
+                | "application/vnd.rar"
+                | "application/vnd.ms-cab-compressed"
+                | "application/x-elf"
+                | "application/x-mach-binary"
+                | "application/wasm"
+                | "application/x-ms-shortcut"
+        )
+}
+
 fn early_path_technique(definition: &TechniqueDefinition) -> bool {
     definition.uses_file_runner()
         && definition.manifest.id != "org.martyrdom.file.type"
+        && definition.manifest.id != "org.martyrdom.firmware.layout"
         && !technique_supports_derived_files(&definition.manifest.id)
         && definition
             .manifest
@@ -15183,6 +15216,7 @@ fn skip_ordinary_companions(id: &str) -> bool {
                 | "org.martyrdom.yara.analyzer"
                 | "org.martyrdom.malware.scanner"
                 | "org.martyrdom.steganography"
+                | "org.martyrdom.firmware.layout"
                 | "org.martyrdom.remote.mremoteng-recovery"
                 | "org.martyrdom.cloud.rclone-recovery"
         )
@@ -21792,6 +21826,18 @@ mod tests {
         assert_eq!(req_b.index, 10);
         drop(b0);
         assert!(governor.state.lock().unwrap().heavy_sources.is_empty());
+    }
+
+    #[test]
+    fn firmware_layout_skips_non_firmware_mimes_and_uses_parallel_staging() {
+        assert!(can_parallel_stage_image_batch("org.martyrdom.firmware.layout"));
+        assert!(is_non_firmware_mime("image/png"));
+        assert!(is_non_firmware_mime("application/vnd.microsoft.portable-executable"));
+        assert!(is_non_firmware_mime("application/x-sqlite3"));
+        assert!(is_non_firmware_mime("application/zip"));
+        assert!(is_non_firmware_mime("text/plain"));
+        assert!(!is_non_firmware_mime("application/octet-stream"));
+        assert!(!is_non_firmware_mime(""));
     }
 
     #[test]

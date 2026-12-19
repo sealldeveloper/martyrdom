@@ -112,8 +112,33 @@ pub fn parse_input(
     }
     let scan_limit = file_size.min(config.max_scan_bytes);
     let source = source_path(input);
-    let (candidates, bytes_scanned, capped) =
-        scan_candidates(&input.staged_path, scan_limit, config, cancelled, sink)?;
+    if file_size < 12 {
+        return Ok(ParseStats {
+            bytes_scanned: scan_limit,
+            scan_complete: true,
+            ..ParseStats::default()
+        });
+    }
+    if let Some(head_len) = fast_reject_non_firmware(&input.staged_path, file_size)? {
+        sink.progress(
+            head_len,
+            Some(head_len),
+            "Skipped non-firmware file after header check",
+        )?;
+        return Ok(ParseStats {
+            bytes_scanned: head_len,
+            scan_complete: true,
+            ..ParseStats::default()
+        });
+    }
+    let (candidates, bytes_scanned, capped) = scan_candidates(
+        &input.staged_path,
+        file_size,
+        scan_limit,
+        config,
+        cancelled,
+        sink,
+    )?;
     let scan_complete = bytes_scanned >= file_size;
     let mut stats = ParseStats {
         bytes_scanned,
@@ -235,8 +260,129 @@ pub fn parse_input(
     Ok(stats)
 }
 
+const CANDIDATE_FIRST_BYTE: [bool; 256] = {
+    let mut table = [false; 256];
+    table[0xaa] = true; // ESP32 partition entry (0xaa 0x50)
+    table[b'h' as usize] = true; // SquashFS little-endian ("hsqs")
+    table[b's' as usize] = true; // SquashFS big-endian ("sqsh")
+    table[b'U' as usize] = true; // UBI ("UBI#")
+    table[0x85] = true; // JFFS2 (0x85 0x19)
+    table[b'0' as usize] = true; // CPIO newc ("070701" / "070702")
+    table[0x27] = true; // U-Boot uImage (0x27 0x05 0x19 0x56)
+    table
+};
+
+/// Inspect the first 4 KiB of the staged file. If it clearly identifies a
+/// standard non-firmware format (executable, image, media, document, database,
+/// registry hive, archive, VM container, or plain text), skip scanning the
+/// remainder of the file immediately.
+fn fast_reject_non_firmware(
+    path: &std::path::Path,
+    file_size: u64,
+) -> Result<Option<u64>, PluginError> {
+    let mut file = File::open(path)?;
+    let mut buf = [0u8; 4096];
+    let mut filled = 0usize;
+    let target = (file_size as usize).min(buf.len());
+    while filled < target {
+        match file.read(&mut buf[filled..target])? {
+            0 => break,
+            n => filled += n,
+        }
+    }
+    let head = &buf[..filled];
+    if is_known_non_firmware_header(head) {
+        Ok(Some(filled as u64))
+    } else {
+        Ok(None)
+    }
+}
+
+fn is_known_non_firmware_header(head: &[u8]) -> bool {
+    if head.len() < 4 {
+        return false;
+    }
+    // Windows PE executable (MZ + valid PE\0\0 header within first 4 KiB)
+    if head.starts_with(b"MZ") && head.len() >= 0x40 {
+        let pe_off = u32::from_le_bytes(head[0x3c..0x40].try_into().unwrap()) as usize;
+        if pe_off.checked_add(4).is_some_and(|end| end <= head.len())
+            && &head[pe_off..pe_off + 4] == b"PE\0\0"
+        {
+            return true;
+        }
+    }
+    // Common desktop/OS binary formats that are never embedded flash firmware layouts
+    const MAGICS: &[&[u8]] = &[
+        b"\x7fELF",
+        b"\xfe\xed\xfa\xce",
+        b"\xce\xfa\xed\xfe",
+        b"\xfe\xed\xfa\xcf",
+        b"\xcf\xfa\xed\xfe",
+        b"\xca\xfe\xba\xbe",
+        b"\x89PNG\r\n\x1a\n",
+        b"\xff\xd8\xff",
+        b"GIF87a",
+        b"GIF89a",
+        b"%PDF-",
+        b"SQLite format 3\0",
+        b"regf",
+        b"ElfFile\0",
+        b"\x4c\x00\x00\x00\x01\x14\x02\x00", // Windows LNK
+        b"MAM\x04",                           // Windows Prefetch (compressed)
+        b"\xd0\xcf\x11\xe0\xa1\xb1\x1a\xe1", // OLE2 / MSI / Office
+        b"PK\x03\x04",
+        b"7z\xbc\xaf\x27\x1c",
+        b"Rar!\x1a\x07",
+        b"MSCF\x00\x00\x00\x00",
+        b"MSWIM\0\0\0",
+        b"KDMV",
+        b"QFI\xfb",
+        b"vhdxfile",
+        b"OggS",
+        b"fLaC",
+        b"\x1a\x45\xdf\xa3", // Matroska / WebM
+        b"ID3",
+        b"\x00asm\x01\x00\x00\x00", // WebAssembly
+    ];
+    if MAGICS.iter().any(|magic| head.starts_with(magic)) {
+        return true;
+    }
+    // RIFF containers (WAV / AVI / WebP)
+    if head.len() >= 12
+        && head.starts_with(b"RIFF")
+        && matches!(&head[8..12], b"WAVE" | b"AVI " | b"WEBP")
+    {
+        return true;
+    }
+    // ISO Base Media (MP4 / MOV / M4A)
+    if head.len() >= 12 && &head[4..8] == b"ftyp" {
+        return true;
+    }
+    // Windows Prefetch (uncompressed SCCA at offset 4)
+    if head.len() >= 8 && &head[4..8] == b"SCCA" {
+        return true;
+    }
+    // Plain UTF-8 text (JSON, XML, HTML, config, logs), excluding CPIO ASCII headers
+    if head.len() >= 16
+        && !head.contains(&0)
+        && !head.starts_with(b"070701")
+        && !head.starts_with(b"070702")
+        && std::str::from_utf8(head).is_ok_and(|text| {
+            !text.contains("070701")
+                && !text.contains("070702")
+                && text.bytes().all(|b| {
+                    b == b'\t' || b == b'\n' || b == b'\r' || b >= 0x20
+                })
+        })
+    {
+        return true;
+    }
+    false
+}
+
 fn scan_candidates(
     path: &std::path::Path,
+    file_size: u64,
     scan_limit: u64,
     config: &ParseConfig,
     cancelled: &AtomicBool,
@@ -264,6 +410,7 @@ fn scan_candidates(
             &window[..total],
             base,
             consumed,
+            file_size,
             config,
             &mut candidates,
             &mut counts,
@@ -285,10 +432,12 @@ fn scan_candidates(
     Ok((candidates, consumed, capped))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn scan_window(
     bytes: &[u8],
     base: u64,
     new_data_start: u64,
+    file_size: u64,
     config: &ParseConfig,
     out: &mut BTreeSet<(CandidateKind, u64)>,
     counts: &mut [usize; 6],
@@ -297,20 +446,95 @@ fn scan_window(
     let min_offset = new_data_start.saturating_sub(OVERLAP as u64);
     let start_index = usize::try_from(min_offset.saturating_sub(base)).unwrap_or(bytes.len());
     for index in start_index..bytes.len() {
+        let first = bytes[index];
+        if !CANDIDATE_FIRST_BYTE[first as usize] {
+            continue;
+        }
         let rest = &bytes[index..];
-        let kind = match rest[0] {
-            0xaa if rest.len() >= 2 && rest[1] == 0x50 => CandidateKind::EspPartition,
-            b'h' if rest.starts_with(b"hsqs") => CandidateKind::SquashFs,
-            b's' if rest.starts_with(b"sqsh") => CandidateKind::SquashFs,
-            b'U' if rest.starts_with(b"UBI#") => CandidateKind::Ubi,
-            0x85 if rest.len() >= 2 && rest[1] == 0x19 => CandidateKind::Jffs2,
-            b'0' if rest.starts_with(b"070701") || rest.starts_with(b"070702") => {
-                CandidateKind::Cpio
+        let offset = base + index as u64;
+        let kind = match first {
+            0xaa if rest.len() >= 32
+                && rest[1] == 0x50
+                && parse_esp_partition(&rest[..32], offset, file_size).is_some() =>
+            {
+                CandidateKind::EspPartition
             }
-            0x27 if rest.starts_with(&[0x27, 0x05, 0x19, 0x56]) => CandidateKind::UImage,
+            b'h' if rest.len() >= 96 && rest.starts_with(b"hsqs") => {
+                let block_size = u32::from_le_bytes(rest[12..16].try_into().unwrap()) as u64;
+                let major = u16::from_le_bytes(rest[28..30].try_into().unwrap());
+                let bytes_used = u64::from_le_bytes(rest[40..48].try_into().unwrap());
+                if major == 4
+                    && block_size.is_power_of_two()
+                    && (4096..=1024 * 1024).contains(&block_size)
+                    && bytes_used >= 96
+                    && offset.checked_add(bytes_used).is_some_and(|end| end <= file_size)
+                {
+                    CandidateKind::SquashFs
+                } else {
+                    continue;
+                }
+            }
+            b's' if rest.len() >= 96 && rest.starts_with(b"sqsh") => {
+                let block_size = u32::from_be_bytes(rest[12..16].try_into().unwrap()) as u64;
+                let major = u16::from_be_bytes(rest[28..30].try_into().unwrap());
+                let bytes_used = u64::from_be_bytes(rest[40..48].try_into().unwrap());
+                if major == 4
+                    && block_size.is_power_of_two()
+                    && (4096..=1024 * 1024).contains(&block_size)
+                    && bytes_used >= 96
+                    && offset.checked_add(bytes_used).is_some_and(|end| end <= file_size)
+                {
+                    CandidateKind::SquashFs
+                } else {
+                    continue;
+                }
+            }
+            b'U' if rest.len() >= 64 && rest.starts_with(b"UBI#") && rest[4] == 1 => {
+                let vid = u32::from_be_bytes(rest[16..20].try_into().unwrap()) as u64;
+                let data = u32::from_be_bytes(rest[20..24].try_into().unwrap()) as u64;
+                if vid >= 64 && data > vid && data <= 1024 * 1024 && vid % 8 == 0 && data % 8 == 0 {
+                    CandidateKind::Ubi
+                } else {
+                    continue;
+                }
+            }
+            0x85 if rest.len() >= 12 && rest[1] == 0x19 => {
+                let total_length = u32::from_le_bytes(rest[4..8].try_into().unwrap()) as u64;
+                let expected_crc = u32::from_le_bytes(rest[8..12].try_into().unwrap());
+                if (12..=16 * 1024 * 1024).contains(&total_length)
+                    && offset
+                        .checked_add(total_length)
+                        .is_some_and(|end| end <= file_size)
+                    && crc32(&rest[..8]) == expected_crc
+                {
+                    CandidateKind::Jffs2
+                } else {
+                    continue;
+                }
+            }
+            b'0' if rest.len() >= 110
+                && (rest.starts_with(b"070701") || rest.starts_with(b"070702")) =>
+            {
+                if parse_hex_u64(&rest[94..102]).is_some_and(|n| (1..=4096).contains(&n)) {
+                    CandidateKind::Cpio
+                } else {
+                    continue;
+                }
+            }
+            0x27 if rest.len() >= 64 && rest.starts_with(&[0x27, 0x05, 0x19, 0x56]) => {
+                let payload_size = u32::from_be_bytes(rest[12..16].try_into().unwrap()) as u64;
+                if payload_size > 0
+                    && offset
+                        .checked_add(64 + payload_size)
+                        .is_some_and(|end| end <= file_size)
+                {
+                    CandidateKind::UImage
+                } else {
+                    continue;
+                }
+            }
             _ => continue,
         };
-        let offset = base + index as u64;
         if out.contains(&(kind, offset)) {
             continue;
         }

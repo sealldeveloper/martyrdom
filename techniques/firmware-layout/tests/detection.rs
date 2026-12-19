@@ -182,3 +182,73 @@ fn cancellation_is_checked_before_io() {
     .unwrap_err();
     assert!(matches!(error, PluginError::Cancelled));
 }
+
+#[test]
+fn non_firmware_headers_skip_scanning_immediately() {
+    let temp = tempdir().unwrap();
+    let mut pe = vec![0u8; 64 * 1024];
+    pe[0..2].copy_from_slice(b"MZ");
+    pe[0x3c..0x40].copy_from_slice(&0x80u32.to_le_bytes());
+    pe[0x80..0x84].copy_from_slice(b"PE\0\0");
+
+    let mut png = vec![0u8; 64 * 1024];
+    png[..8].copy_from_slice(b"\x89PNG\r\n\x1a\n");
+
+    let mut sqlite = vec![0u8; 64 * 1024];
+    sqlite[..16].copy_from_slice(b"SQLite format 3\0");
+
+    let mut zip = vec![0u8; 64 * 1024];
+    zip[..4].copy_from_slice(b"PK\x03\x04");
+
+    let text = vec![b'A'; 64 * 1024];
+
+    for (name, bytes) in [
+        ("app.bin", pe),
+        ("icon.bin", png),
+        ("cache.bin", sqlite),
+        ("bundle.bin", zip),
+        ("readme.bin", text),
+    ] {
+        let path = temp.path().join(name);
+        std::fs::write(&path, &bytes).unwrap();
+        let mut sink = CollectingSink::default();
+        let stats = parse_input(
+            &input(path),
+            &ParseConfig::default(),
+            &AtomicBool::new(false),
+            &mut sink,
+        )
+        .unwrap();
+        assert_eq!(stats.artifacts, 0, "{name} should emit no firmware artifacts");
+        assert!(stats.scan_complete, "{name} should finish cleanly");
+        assert!(
+            stats.bytes_scanned <= 4096,
+            "{name} scanned {} bytes instead of stopping after 4 KiB header",
+            stats.bytes_scanned
+        );
+    }
+}
+
+#[test]
+fn noisy_two_byte_magic_patterns_do_not_trigger_match_limits() {
+    let temp = tempdir().unwrap();
+    let mut noisy = Vec::with_capacity(256 * 1024);
+    for _ in 0..2000 {
+        noisy.extend_from_slice(&[0xaa, 0x50, 0xff, 0xff, 0x85, 0x19, 0x00, 0x00, 0, 0, 0, 0]);
+    }
+    let path = temp.path().join("noise.bin");
+    std::fs::write(&path, &noisy).unwrap();
+    let mut sink = CollectingSink::default();
+    let stats = parse_input(
+        &input(path),
+        &ParseConfig::default(),
+        &AtomicBool::new(false),
+        &mut sink,
+    )
+    .unwrap();
+    assert_eq!(stats.artifacts, 0);
+    assert!(
+        !sink.warnings.iter().any(|w| w.code == "MATCH_LIMIT"),
+        "invalid 2-byte noise should be pre-filtered without hitting MATCH_LIMIT"
+    );
+}
