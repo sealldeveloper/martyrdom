@@ -1868,6 +1868,66 @@ impl TskImageContentReader {
         Ok(())
     }
 
+    /// Streams up to `max_bytes` (or the entire `expected_size` file when `None`)
+    /// directly from the in-process EWF/Raw/NTFS reader into `writer` with zero
+    /// temporary files on disk.
+    ///
+    /// Returns `Ok(true)` if the bytes were streamed directly, or `Ok(false)` if
+    /// the source format or file attributes require falling back to standard
+    /// staged extraction (`icat`, AD1, ZIP, BitLocker, compressed/encrypted NTFS).
+    pub fn try_stream_direct_to<W: Write>(
+        &self,
+        case_id: &str,
+        source: &DataSourceRecord,
+        file_id: &str,
+        expected_size: u64,
+        max_bytes: Option<u64>,
+        writer: &mut W,
+    ) -> AppResult<bool> {
+        if source.case_id != case_id {
+            return Err(AppError::NotFound("data source".into()));
+        }
+        if crate::bitlocker::decoded_object_id(&source.id, file_id).is_some() {
+            return Ok(false);
+        }
+        let Some(cache) = &self.direct_reader else {
+            return Ok(false);
+        };
+        let locator = parse_image_locator(&source.id, file_id)?;
+        let catalog = catalog_path(&self.data_dir, case_id, &source.id)?;
+        let spec = self.resolve_image_for_read(source)?;
+        if crate::image::is_ad1(&spec.primary) || crate::image::is_zip(&spec.primary) {
+            return Ok(false);
+        }
+        let connection = self.catalog_pool.checkout(&catalog)?;
+        let invocation =
+            load_locator_invocation_with_connection(&connection, &locator, expected_size)?;
+        drop(connection);
+        let stream_len = max_bytes.map_or(expected_size, |m| expected_size.min(m));
+        if stream_len == 0 {
+            return Ok(true);
+        }
+        let Some(fs_offset) = invocation
+            .filesystem_offset_sectors
+            .checked_mul(invocation.sector_size)
+        else {
+            return Ok(false);
+        };
+        cache.try_stream_to(
+            &spec.segments,
+            spec.tsk_image_type,
+            fs_offset,
+            &invocation.address,
+            invocation.slack,
+            invocation.recover_deleted,
+            invocation.output_prefix_bytes,
+            expected_size,
+            0,
+            stream_len,
+            writer,
+        )
+    }
+
     /// Materialize exactly `min(expected_logical_size, prefix_length)` bytes,
     /// rejecting prefix requests above 4 MiB while validating the complete
     /// logical file identity and size against the catalog. A zero requested

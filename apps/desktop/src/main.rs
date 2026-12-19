@@ -3195,6 +3195,7 @@ struct Desktop {
     custom_techniques: bool,
     selected_techniques: Vec<String>,
     last_poll: Instant,
+    last_duckdb_poll: Instant,
     probed_empty_page: bool,
     completion_page: Option<(String, ResultsTab, u64)>,
     new_name: String,
@@ -3527,6 +3528,7 @@ impl Desktop {
             custom_techniques: false,
             selected_techniques: vec![],
             last_poll: Instant::now(),
+            last_duckdb_poll: Instant::now(),
             probed_empty_page: false,
             completion_page: None,
             new_name: String::new(),
@@ -5301,10 +5303,18 @@ impl Desktop {
         }
     }
 
-    fn poll_visible_page(&mut self) {
+    fn poll_job_status(&mut self) {
         if let Some(id) = self.active_id() {
             self.dispatch(Command::OpenCase(id));
         }
+    }
+
+    fn poll_visible_page(&mut self) {
+        self.poll_job_status();
+        self.poll_visible_duckdb_page();
+    }
+
+    fn poll_visible_duckdb_page(&mut self) {
         match self.tab {
             ResultsTab::Files => self.query_files(self.file_cursor.clone(), true),
             ResultsTab::Artifacts => self.query_artifacts(self.artifact_cursor.clone(), true),
@@ -5846,6 +5856,10 @@ impl Desktop {
                         if let Err(error) = jobs { self.error = Some(error); }
                         continue;
                     }
+                    let jobs_active_after = jobs.as_ref().is_ok_and(|list| {
+                        list.iter()
+                            .any(|job| matches!(job.status.as_str(), "queued" | "running"))
+                    });
                     match sources {
                         Ok(sources) => {
                             let initial_open = !self.sources_verified;
@@ -6015,26 +6029,36 @@ impl Desktop {
                                 self.refresh_artifacts(None);
                                 self.sync_artifact_facets_scope();
                             } else {
-                                // A fast ingest may finish before the next poll. Do not
-                                // leave the initial empty page visible after that last event.
+                                // While analysis jobs are actively running, avoid firing
+                                // a full wave of heavy DuckDB queries on every 2s job poll;
+                                // the throttled LIVE_DUCKDB_REFRESH_INTERVAL handles live
+                                // table/facet updates, and completion refreshes immediately.
                                 if navigation_invalidated && self.tab == ResultsTab::Files {
                                     self.refresh_files(None);
-                                } else if web_counts_changed && self.file_cursor.is_none() && !self.registry_file_only && self.pending_deleted_file.is_none() {
+                                } else if !jobs_active_after
+                                    && web_counts_changed
+                                    && self.file_cursor.is_none()
+                                    && !self.registry_file_only
+                                    && self.pending_deleted_file.is_none()
+                                {
                                     self.query_files(None, true);
                                 }
-                                if facet_counts_changed && self.artifact_cursor.is_none() {
+                                if !jobs_active_after
+                                    && facet_counts_changed
+                                    && self.artifact_cursor.is_none()
+                                {
                                     self.query_artifacts(None, true);
                                 }
                             }
                             if (self.tab == ResultsTab::Browser || self.web_artifact_tree_view.scope().is_some()) &&
-                                (initial_open || scope_invalid || source_identity_changed || web_counts_changed) {
+                                (initial_open || scope_invalid || source_identity_changed || (!jobs_active_after && web_counts_changed)) {
                                 self.refresh_web_artifact_tree();
                             }
                             if self.tab == ResultsTab::Geolocation {
                                 self.sync_geolocation_scope();
                             }
                             if self.tab == ResultsTab::DeletedFiles
-                                && (initial_open || scope_invalid || deleted_catalog_changed || web_counts_changed)
+                                && (initial_open || scope_invalid || deleted_catalog_changed || (!jobs_active_after && web_counts_changed))
                             {
                                 self.sync_deleted_files_scope();
                                 if !deleted_catalog_changed && !initial_open && !scope_invalid {
@@ -6043,10 +6067,11 @@ impl Desktop {
                                     }
                                 }
                             }
-                            if facet_counts_changed {
+                            if !jobs_active_after && facet_counts_changed {
                                 self.refresh_artifact_facets();
                             }
-                            if changed_summary
+                            if !jobs_active_after
+                                && changed_summary
                                 && self.summary_source == self.source_filter
                                 && let Some(source_id) = self.summary_source.clone()
                             {
@@ -6080,10 +6105,22 @@ impl Desktop {
                                 && !jobs.iter().any(|job| active(&job.status));
                             self.jobs = jobs;
                             if finished {
+                                self.last_duckdb_poll = Instant::now();
                                 self.refresh_navigation_index();
                                 self.refresh_artifact_facets();
                                 if self.tab == ResultsTab::Accounts { self.refresh_os_accounts(); }
+                                if self.tab == ResultsTab::Files { self.query_files(self.file_cursor.clone(), true); }
                                 if self.tab == ResultsTab::Artifacts { self.query_artifacts(self.artifact_cursor.clone(), true); }
+                                if self.tab == ResultsTab::Browser || self.web_artifact_tree_view.scope().is_some() {
+                                    self.refresh_web_artifact_tree();
+                                }
+                                if self.tab == ResultsTab::Summary
+                                    && !self.summary_loading
+                                    && let Some(source_id) = self.summary_source.clone()
+                                    && self.source_filter.as_deref() == Some(&source_id)
+                                {
+                                    self.request_source_summary(source_id);
+                                }
                             }
                         },
                         Err(e) => self.error = Some(e),
@@ -15959,6 +15996,7 @@ fn completion_wakeup_only_matches_one_active_parent_in_the_case() {
 }
 
 const LIVE_POLL_INTERVAL: Duration = Duration::from_secs(2);
+const LIVE_DUCKDB_REFRESH_INTERVAL: Duration = Duration::from_secs(12);
 
 fn live_poll_delay(elapsed: Duration, deleting: bool) -> Duration {
     // Deletion suppresses dispatch, so never spin on an overdue deadline.
@@ -15984,6 +16022,7 @@ fn live_poll_repaints_keep_the_original_deadline() {
         live_poll_delay(Duration::from_secs(3), true),
         LIVE_POLL_INTERVAL
     );
+    assert!(LIVE_DUCKDB_REFRESH_INTERVAL > LIVE_POLL_INTERVAL);
 }
 
 impl eframe::App for Desktop {
@@ -16181,20 +16220,29 @@ impl eframe::App for Desktop {
             && (completion_due || self.last_poll.elapsed() >= LIVE_POLL_INTERVAL)
         {
             self.last_poll = Instant::now();
-            self.poll_visible_page();
-            if !self.artifact_facets_view.is_loading() {
-                self.refresh_artifact_facets();
-            }
-            // Refresh identities when analysis settles, not on every job poll.
-            if self.tab == ResultsTab::Browser || self.web_artifact_tree_view.scope().is_some() {
-                self.refresh_web_artifact_tree();
-            }
-            if self.tab == ResultsTab::Summary
-                && !self.summary_loading
-                && let Some(source_id) = self.summary_source.clone()
-                && self.source_filter.as_deref() == Some(&source_id)
-            {
-                self.request_source_summary(source_id);
+            // Always poll SQLite job/source status every 2s so progress bars and
+            // completion detection remain responsive without touching DuckDB.
+            self.poll_job_status();
+            // Throttle heavy DuckDB queries (visible page, facets, web tree,
+            // source summary) during active analysis to avoid starving the
+            // ingestion writer and burning CPU on large cases.
+            if completion_due || self.last_duckdb_poll.elapsed() >= LIVE_DUCKDB_REFRESH_INTERVAL {
+                self.last_duckdb_poll = Instant::now();
+                self.poll_visible_duckdb_page();
+                if !self.artifact_facets_view.is_loading() {
+                    self.refresh_artifact_facets();
+                }
+                // Refresh identities when analysis settles, not on every job poll.
+                if self.tab == ResultsTab::Browser || self.web_artifact_tree_view.scope().is_some() {
+                    self.refresh_web_artifact_tree();
+                }
+                if self.tab == ResultsTab::Summary
+                    && !self.summary_loading
+                    && let Some(source_id) = self.summary_source.clone()
+                    && self.source_filter.as_deref() == Some(&source_id)
+                {
+                    self.request_source_summary(source_id);
+                }
             }
         }
         // Probe an empty first page once per busy period, not on every empty poll.

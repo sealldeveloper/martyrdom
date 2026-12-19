@@ -84,7 +84,39 @@ pub fn analyze_input(
             input.staged_path.display()
         )));
     }
+    let staged_len = staged_metadata.len();
+    analyze_with_reader(input, config, &cancelled, sink, |sink| {
+        read_prefix(input, staged_len, config, &cancelled, sink)
+    })
+}
 
+/// Analyzes extension mismatch directly from an already-read in-memory prefix
+/// without opening `input.staged_path` on disk.
+pub fn analyze_input_bytes(
+    input: &InputMessage,
+    prefix: &[u8],
+    config: &ParseConfig,
+    cancelled: &AtomicBool,
+    sink: &mut dyn ArtifactSink,
+) -> Result<ParseStats, PluginError> {
+    check_cancelled(cancelled)?;
+    analyze_with_reader(input, config, cancelled, sink, |_| {
+        let len = prefix.len().min(config.max_read_bytes);
+        Ok(prefix[..len].to_vec())
+    })
+}
+
+fn analyze_with_reader<F>(
+    input: &InputMessage,
+    config: &ParseConfig,
+    cancelled: &AtomicBool,
+    sink: &mut dyn ArtifactSink,
+    mut load_prefix: F,
+) -> Result<ParseStats, PluginError>
+where
+    F: FnMut(&mut dyn ArtifactSink) -> Result<Vec<u8>, PluginError>,
+{
+    check_cancelled(cancelled)?;
     let mut stats = ParseStats::default();
     if config.skip_known_files && is_known_good(&input.metadata) {
         stats.skipped_known = 1;
@@ -109,7 +141,7 @@ pub fn analyze_input(
         && (evidence.is_empty() || generic_only || config.verify_metadata_detection);
     let mut local_candidates_found = false;
     if should_detect_locally {
-        let bytes = read_prefix(input, staged_metadata.len(), config, &cancelled, sink)?;
+        let bytes = load_prefix(sink)?;
         stats.bytes_read = bytes.len() as u64;
         let detected = detector::detect(&bytes);
         for item in detected.candidates {

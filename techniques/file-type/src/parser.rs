@@ -101,10 +101,61 @@ pub fn parse_input_with_buffer(
     )?;
     check_cancelled(cancelled)?;
     let prefix = &read_buf[..bytes_read as usize];
+    emit_detection_from_prefix(
+        input,
+        config,
+        sink,
+        prefix,
+        bytes_read,
+        staged_size,
+        logical_size,
+        materialized_size.is_some(),
+    )
+}
 
+/// Identifies a file directly from an already-read in-memory prefix without
+/// opening `input.staged_path` on disk. Caller guarantees `prefix` contains at
+/// least `min(logical_size, config.max_read_bytes)` leading bytes of the file.
+pub fn parse_input_bytes(
+    input: &InputMessage,
+    prefix: &[u8],
+    logical_size: u64,
+    config: &ParseConfig,
+    cancelled: &AtomicBool,
+    sink: &mut dyn ArtifactSink,
+) -> Result<ParseStats, PluginError> {
+    check_cancelled(cancelled)?;
+    let usable_len = prefix
+        .len()
+        .min(config.max_read_bytes)
+        .min(usize::try_from(logical_size).unwrap_or(usize::MAX));
+    let slice = &prefix[..usable_len];
+    emit_detection_from_prefix(
+        input,
+        config,
+        sink,
+        slice,
+        usable_len as u64,
+        logical_size,
+        logical_size,
+        false,
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+fn emit_detection_from_prefix(
+    input: &InputMessage,
+    config: &ParseConfig,
+    sink: &mut dyn ArtifactSink,
+    prefix: &[u8],
+    bytes_read: u64,
+    staged_size: u64,
+    logical_size: u64,
+    is_prefix_materialized: bool,
+) -> Result<ParseStats, PluginError> {
     let declared_size = metadata_u64(&input.metadata, &["size", "declared_size", "declaredSize"]);
     let partial_input =
-        materialized_size.is_none() && declared_size.is_some_and(|size| size > staged_size);
+        !is_prefix_materialized && declared_size.is_some_and(|size| size > staged_size);
     let mut stats = ParseStats {
         bytes_read,
         ..ParseStats::default()
@@ -145,7 +196,7 @@ pub fn parse_input_with_buffer(
         "file_size".into(),
         Value::Number(Number::from(logical_size)),
     );
-    if materialized_size.is_some() {
+    if is_prefix_materialized {
         attributes.insert(
             "materialization_kind".into(),
             Value::String("prefix".into()),

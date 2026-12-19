@@ -46,6 +46,10 @@ use std::{
 use martyrdom_evidence::{EvidenceDirectory, EvidenceRoot, RootOptions};
 use serde_json::json;
 
+use super::inprocess_hash::{
+    ComputedInProcessHashes, InProcessHashConfig, InProcessHashError, StreamingMultiHasher,
+    build_hash_artifact_frame, hash_file_inprocess,
+};
 use super::{
     ANALYSIS_CANCELLED, DerivedClaims, EXECUTION_QUANTUM_BYTES, FinishFrame, IngestService,
     InputFrame, LIVE_ARTIFACT_BATCH_AGE, MAX_ARTIFACT_BATCH_BYTES, MAX_PROTOCOL_OUTPUT_BYTES,
@@ -221,16 +225,6 @@ fn needs_specialized_staging(id: &str) -> bool {
         || teams_v2_technique(id)
         || zoom_decrypted_technique(id)
         || windows_cryptnet_cache_technique(id)
-}
-
-fn is_inprocess_candidate(technique: &ScheduledTechnique) -> bool {
-    if !inprocess_fastpath_enabled() {
-        return false;
-    }
-    matches!(
-        technique.definition.manifest.id.as_str(),
-        "org.martyrdom.file.type" | "org.martyrdom.extension.mismatch"
-    )
 }
 
 fn extension_priority_bucket(candidate: &TechniqueCandidate) -> u8 {
@@ -544,8 +538,137 @@ impl AsyncArtifactSink {
     }
 }
 
+/// Pre-read in-memory bytes and/or streaming digests for disk-image files
+/// whose matching targets are all in-process scanners (`file.type`,
+/// `extension.mismatch`, and default `hash.lookup`). Eliminates temporary
+/// `.mstage` files on disk and avoids OS antivirus scanning overhead.
+struct InMemoryStreamData {
+    prefix: Arc<[u8]>,
+    logical_size: u64,
+    digests: Option<ComputedInProcessHashes>,
+}
+
+struct DirectMemoryCollector {
+    prefix: Vec<u8>,
+    prefix_limit: usize,
+    hasher: Option<StreamingMultiHasher>,
+    total_written: u64,
+}
+
+impl DirectMemoryCollector {
+    fn new(prefix_limit: usize, hash_cfg: Option<&InProcessHashConfig>) -> Self {
+        Self {
+            prefix: Vec::with_capacity(prefix_limit.min(64 * 1024)),
+            prefix_limit,
+            hasher: hash_cfg.map(StreamingMultiHasher::new),
+            total_written: 0,
+        }
+    }
+
+    fn finish(self, logical_size: u64) -> InMemoryStreamData {
+        InMemoryStreamData {
+            prefix: Arc::from(self.prefix.into_boxed_slice()),
+            logical_size,
+            digests: self.hasher.map(StreamingMultiHasher::finalize),
+        }
+    }
+}
+
+impl Write for DirectMemoryCollector {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.prefix.len() < self.prefix_limit {
+            let take = (self.prefix_limit - self.prefix.len()).min(buf.len());
+            self.prefix.extend_from_slice(&buf[..take]);
+        }
+        if let Some(hasher) = &mut self.hasher {
+            hasher.update(buf);
+        }
+        self.total_written = self.total_written.saturating_add(buf.len() as u64);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Shared progress aggregator across all shards of a sharded persistent worker.
+/// Prevents individual shards from overwriting SQLite progress with partial
+/// 1/N counts and throttles `persist_technique` to at most once per second.
+struct SharedWorkerProgress {
+    base_processed: u64,
+    base_artifacts: u64,
+    base_warnings: u64,
+    base_elapsed_ms: u64,
+    session_started: Instant,
+    processed: AtomicU64,
+    artifacts: AtomicU64,
+    warnings: AtomicU64,
+    last_persist: Mutex<Instant>,
+    template: ScheduledTechnique,
+}
+
+impl SharedWorkerProgress {
+    fn new(rec: &ScheduledTechnique, base_elapsed_ms: u64, session_started: Instant) -> Self {
+        Self {
+            base_processed: rec.job.processed,
+            base_artifacts: rec.run.artifact_count,
+            base_warnings: rec.job.warning_count,
+            base_elapsed_ms,
+            session_started,
+            processed: AtomicU64::new(0),
+            artifacts: AtomicU64::new(0),
+            warnings: AtomicU64::new(0),
+            last_persist: Mutex::new(Instant::now()),
+            template: rec.clone(),
+        }
+    }
+
+    fn maybe_persist(&self, coord: &IngestService) {
+        let Ok(mut guard) = self.last_persist.try_lock() else {
+            return;
+        };
+        if guard.elapsed() < Duration::from_millis(1_000) {
+            return;
+        }
+        *guard = Instant::now();
+        drop(guard);
+
+        let mut snap = self.template.clone();
+        let proc_now = self
+            .base_processed
+            .saturating_add(self.processed.load(Ordering::Relaxed));
+        let arts_now = self
+            .base_artifacts
+            .saturating_add(self.artifacts.load(Ordering::Relaxed));
+        let warn_now = self
+            .base_warnings
+            .saturating_add(self.warnings.load(Ordering::Relaxed));
+        let elapsed = self
+            .base_elapsed_ms
+            .saturating_add(self.session_started.elapsed().as_millis() as u64);
+        snap.job.processed = proc_now;
+        snap.run.processed = proc_now;
+        snap.run.artifact_count = arts_now;
+        snap.job.warning_count = warn_now;
+        snap.run.warning_count = warn_now;
+        snap.job.elapsed_ms = elapsed;
+        snap.run.elapsed_ms = elapsed;
+        if coord.is_technique_defer_requested(&snap.job.id) {
+            snap.job.status = "queued".into();
+            snap.job.phase = "deferred".into();
+            snap.job.message = format!("Moved later in queue ({proc_now} processed so far)");
+        } else {
+            snap.job.message = format!("Processed {proc_now} technique inputs");
+        }
+        snap.run.message = snap.job.message.clone();
+        coord.persist_technique(&snap);
+    }
+}
+
 struct StreamEnvelope {
     staged: StagedInput,
+    in_memory: Option<Arc<InMemoryStreamData>>,
     _lease: Option<Arc<SharedStagedEntry>>,
 }
 
@@ -1387,7 +1510,7 @@ impl IngestService {
             AsyncArtifactSink::spawn(
                 self.clone(),
                 self.config.ingest_batch_rows.max(5_000),
-                Duration::from_millis(1_000),
+                Duration::from_millis(3_000),
             )
         });
         let sink_tx = async_sink.as_ref().map(|s| s.sender());
@@ -2115,6 +2238,7 @@ impl IngestService {
                     if input_tx
                         .send(StreamEnvelope {
                             staged,
+                            in_memory: None,
                             _lease: Some(lease),
                         })
                         .is_err()
@@ -2131,6 +2255,7 @@ impl IngestService {
                 &worker_run_id,
                 input_rx,
                 sink_tx,
+                None,
                 mime_router.map(|(indices, matcher, out)| {
                     (Some(root), indices, matcher, out, &candidate_by_file)
                 }),
@@ -2190,12 +2315,69 @@ impl IngestService {
         let mut runnable_slots: Vec<Option<(SlotBackend, ScheduledTechnique)>> =
             Vec::with_capacity(active_indices.len());
 
+        let mut slot_inprocess_hash_cfg: Vec<Option<InProcessHashConfig>> =
+            vec![None; active_indices.len()];
+        let mut slot_inprocess_read_bytes: Vec<usize> = vec![0; active_indices.len()];
+
         for (slot_pos, &tech_idx) in active_indices.iter().enumerate() {
             let id = techniques[tech_idx].definition.manifest.id.clone();
             let list = candidates.remove(&id).unwrap_or_default();
             let dropped = overflow.get(&id).copied().unwrap_or(0);
-            let backend = if opts.allow_inprocess && is_inprocess_candidate(&techniques[tech_idx]) {
-                SlotBackend::InProcess
+            let mut inproc_hash_cfg: Option<InProcessHashConfig> = None;
+            let mut inproc_read_bytes: usize = 0;
+            let backend = if opts.allow_inprocess && inprocess_fastpath_enabled() {
+                if id == "org.martyrdom.file.type" {
+                    let read_bytes = self
+                        .technique_start_config(&mut techniques[tech_idx], None)
+                        .ok()
+                        .and_then(|c| {
+                            martyrdom_file_type::ParseConfig::from_json(
+                                &serde_json::Value::Object(c.values),
+                            )
+                            .ok()
+                        })
+                        .map_or(martyrdom_file_type::DEFAULT_MAX_READ_BYTES, |cfg| {
+                            cfg.max_read_bytes
+                        });
+                    inproc_read_bytes = read_bytes;
+                    SlotBackend::InProcess
+                } else if id == "org.martyrdom.extension.mismatch" {
+                    let read_bytes = self
+                        .technique_start_config(&mut techniques[tech_idx], None)
+                        .ok()
+                        .and_then(|c| {
+                            martyrdom_extension_mismatch::ParseConfig::from_json(
+                                &serde_json::Value::Object(c.values),
+                            )
+                            .ok()
+                        })
+                        .map_or(64 * 1024, |cfg| cfg.max_read_bytes);
+                    inproc_read_bytes = read_bytes;
+                    SlotBackend::InProcess
+                } else if id == "org.martyrdom.hash.lookup"
+                    && let Ok(start_cfg) =
+                        self.technique_start_config(&mut techniques[tech_idx], None)
+                    && let Some(hash_cfg) = InProcessHashConfig::from_start_config(
+                        &serde_json::Value::Object(start_cfg.values),
+                    )
+                {
+                    inproc_hash_cfg = Some(hash_cfg);
+                    SlotBackend::InProcess
+                } else if let Some(exe) =
+                    self.resolve_technique_executable(&techniques[tech_idx].definition)
+                {
+                    SlotBackend::Worker(exe)
+                } else {
+                    self.finish_technique(
+                        &mut techniques[tech_idx],
+                        "skipped",
+                        "runner-unavailable",
+                        "Technique executable unavailable",
+                        None,
+                    );
+                    runnable_slots.push(None);
+                    continue;
+                }
             } else if let Some(exe) =
                 self.resolve_technique_executable(&techniques[tech_idx].definition)
             {
@@ -2211,6 +2393,8 @@ impl IngestService {
                 runnable_slots.push(None);
                 continue;
             };
+            slot_inprocess_hash_cfg[slot_pos] = inproc_hash_cfg;
+            slot_inprocess_read_bytes[slot_pos] = inproc_read_bytes;
             let mut rec = techniques[tech_idx].clone();
             let prior_done = self
                 .control
@@ -2330,6 +2514,7 @@ impl IngestService {
         let mut slot_prefix: Vec<Option<u64>> = vec![None; active_indices.len()];
         let mut slot_skip_comp: Vec<bool> = vec![true; active_indices.len()];
         let mut slot_filename_agnostic: Vec<bool> = vec![false; active_indices.len()];
+        let mut slot_is_inprocess: Vec<bool> = vec![false; active_indices.len()];
         let mut slot_run_ids: Vec<String> = vec![String::new(); active_indices.len()];
         let mut slot_cancel_flags: Vec<Option<Arc<AtomicBool>>> = vec![None; active_indices.len()];
         let mut slot_defer_flags: Vec<Option<Arc<AtomicBool>>> = vec![None; active_indices.len()];
@@ -2343,6 +2528,7 @@ impl IngestService {
             slot_prefix[slot_pos] = materialization_prefix_bytes(tid);
             slot_skip_comp[slot_pos] = skip_ordinary_companions(tid);
             slot_filename_agnostic[slot_pos] = is_filename_agnostic_staged_technique(tid);
+            slot_is_inprocess[slot_pos] = matches!(backend, SlotBackend::InProcess);
             slot_run_ids[slot_pos] = rec.run.id.clone();
             slot_cancel_flags[slot_pos] = self.technique_cancel_flag(&rec.job.id);
             slot_defer_flags[slot_pos] = deferred_out
@@ -2362,7 +2548,7 @@ impl IngestService {
                     if qualifies { opts.shard_workers } else { 1 }
                 }
             };
-            let chan_depth = if matches!(backend, SlotBackend::InProcess) { 64 } else { 8 };
+            let chan_depth = if matches!(backend, SlotBackend::InProcess) { 16 } else { 8 };
             for _ in 0..shards {
                 let (tx, rx) = mpsc::sync_channel::<StreamEnvelope>(chan_depth);
                 slot_senders[slot_pos].push(tx);
@@ -2435,6 +2621,7 @@ impl IngestService {
                                 &worker_run_id,
                                 rx,
                                 sink_cloned.as_ref(),
+                                None,
                                 is_classifier.then_some((
                                     root,
                                     mime_dep_indices,
@@ -2457,6 +2644,12 @@ impl IngestService {
                         scope.spawn(move || {
                             let shard_base_elapsed_ms = rec.run.elapsed_ms.max(rec.job.elapsed_ms);
                             let shard_session_started = Instant::now();
+                            let shared_progress = SharedWorkerProgress::new(
+                                &rec,
+                                shard_base_elapsed_ms,
+                                shard_session_started,
+                            );
+                            let shared_progress_ref = &shared_progress;
                             let shard_results: Mutex<Vec<(TechniqueOutcome, Option<String>)>> =
                                 Mutex::new(Vec::new());
                             thread::scope(|inner| {
@@ -2476,6 +2669,7 @@ impl IngestService {
                                             &worker_run_id,
                                             rx,
                                             sink_c.as_ref(),
+                                            Some(shared_progress_ref),
                                             is_classifier.then_some((
                                                 root,
                                                 mime_dep_indices,
@@ -2568,6 +2762,9 @@ impl IngestService {
             let slot_prefix_ref = &slot_prefix;
             let slot_skip_comp_ref = &slot_skip_comp;
             let slot_filename_agnostic_ref = &slot_filename_agnostic;
+            let slot_is_inprocess_ref = &slot_is_inprocess;
+            let slot_inprocess_hash_cfg_ref = &slot_inprocess_hash_cfg;
+            let slot_inprocess_read_bytes_ref = &slot_inprocess_read_bytes;
             let slot_run_ids_ref = &slot_run_ids;
             let slot_cancel_flags_ref = &slot_cancel_flags;
             let slot_defer_flags_ref = &slot_defer_flags;
@@ -2641,8 +2838,64 @@ impl IngestService {
                                 None
                             };
 
+                            let mut in_memory_entry: Option<Arc<InMemoryStreamData>> = None;
+                            if root.is_none()
+                                && candidate.content_path.is_none()
+                                && !any_needs_companions
+                                && targets.iter().all(|&s| slot_is_inprocess_ref[s])
+                            {
+                                // Zero-temp-file direct in-memory streaming from EWF/Raw/NTFS!
+                                // Streams each file directly from the in-process chunk cache into
+                                // memory (computing MD5/SHA-1/SHA-256 on the fly and capturing the
+                                // 64 KiB prefix for file.type / extension.mismatch) with ZERO
+                                // temporary files on disk and ZERO OS AV scanner overhead.
+                                let t0 = Instant::now();
+                                let hash_cfg = targets
+                                    .iter()
+                                    .find_map(|&s| slot_inprocess_hash_cfg_ref[s].as_ref());
+                                let capture_prefix_len = targets
+                                    .iter()
+                                    .map(|&s| slot_inprocess_read_bytes_ref[s])
+                                    .max()
+                                    .unwrap_or(0);
+                                let want_hash = hash_cfg
+                                    .is_some_and(|cfg| candidate.size <= cfg.max_input_bytes);
+                                let max_bytes = if want_hash {
+                                    None
+                                } else {
+                                    Some(candidate.size.min(capture_prefix_len as u64))
+                                };
+                                let expected_stream_len =
+                                    max_bytes.map_or(candidate.size, |m| candidate.size.min(m));
+                                let mut collector = DirectMemoryCollector::new(
+                                    capture_prefix_len,
+                                    want_hash.then_some(hash_cfg).flatten(),
+                                );
+                                if let Ok(true) = coord_ref.image_content.try_stream_direct_to(
+                                    &source.case_id,
+                                    source,
+                                    &candidate.file_id,
+                                    candidate.size,
+                                    max_bytes,
+                                    &mut collector,
+                                ) && collector.total_written == expected_stream_len
+                                {
+                                    perf_metrics::add_staging(
+                                        t0.elapsed().as_nanos() as u64,
+                                        0,
+                                        collector.total_written,
+                                    );
+                                    in_memory_entry = Some(Arc::new(
+                                        collector.finish(candidate.size),
+                                    ));
+                                }
+                            }
+
                             let shared_entry: Option<Arc<SharedStagedEntry>> =
-                                if let (Some(dir_root), Some(ev_root)) = (root, evidence_root.as_ref())
+                                if in_memory_entry.is_some() {
+                                    None
+                                } else if let (Some(dir_root), Some(ev_root)) =
+                                    (root, evidence_root.as_ref())
                                 {
                                     // Directory source path!
                                     let needs_prefix_copy = targets.iter().any(|&s| {
@@ -2958,13 +3211,20 @@ impl IngestService {
                                     }))
                                 };
 
-                            let Some(entry) = shared_entry else { continue };
+                            if in_memory_entry.is_none() && shared_entry.is_none() {
+                                continue;
+                            }
                             let base_meta = base_input_metadata(candidate);
                             let source_path = candidate
                                 .relative_path
                                 .to_string_lossy()
                                 .replace('\\', "/");
 
+                            let actual_staged_size = if in_memory_entry.is_some() {
+                                candidate.size
+                            } else {
+                                max_prefix.map_or(candidate.size, |l| candidate.size.min(l))
+                            };
                             for &slot_pos in targets {
                                 let senders = &slot_senders_ref[slot_pos];
                                 if senders.is_empty() {
@@ -2973,16 +3233,34 @@ impl IngestService {
                                 let seq = rr_ref[slot_pos].fetch_add(1, Ordering::Relaxed);
                                 let shard_tx = &senders[seq % senders.len()];
                                 let mut metadata = base_meta.clone();
-                                if let Some(limit) = slot_prefix_ref[slot_pos] {
-                                    let mat_len = candidate.size.min(limit);
+                                // Only attach prefix materialization metadata when the staged
+                                // file on disk is actually truncated to a prefix; when another
+                                // target (such as hash.lookup) materialized the full file,
+                                // claiming a smaller prefix length causes file-type validation
+                                // to fail with a non-recoverable length mismatch.
+                                if actual_staged_size < candidate.size
+                                    && slot_prefix_ref[slot_pos].is_some()
+                                {
                                     metadata.insert(
                                         "materialization".into(),
                                         json!({
-                                            "kind": "prefix", "offset": 0, "length": mat_len,
+                                            "kind": "prefix", "offset": 0, "length": actual_staged_size,
                                             "logical_size": candidate.size,
                                         }),
                                     );
                                 }
+                                let staged_path = shared_entry
+                                    .as_ref()
+                                    .map(|e| e.staged_path.clone())
+                                    .unwrap_or_default();
+                                let companions = if slot_skip_comp_ref[slot_pos] {
+                                    Vec::new()
+                                } else {
+                                    shared_entry
+                                        .as_ref()
+                                        .map(|e| e.companions.clone())
+                                        .unwrap_or_default()
+                                };
                                 let staged = StagedInput {
                                     input_id: format!("in-{seq:06}"),
                                     worker_run_id: format!(
@@ -2992,12 +3270,8 @@ impl IngestService {
                                     ),
                                     file_id: candidate.file_id.clone(),
                                     source_path: source_path.clone(),
-                                    staged_path: entry.staged_path.clone(),
-                                    companions: if slot_skip_comp_ref[slot_pos] {
-                                        Vec::new()
-                                    } else {
-                                        entry.companions.clone()
-                                    },
+                                    staged_path,
+                                    companions,
                                     metadata,
                                     derivation_depth: candidate.derivation_depth,
                                     content_sha256: candidate.content_sha256.clone(),
@@ -3005,7 +3279,8 @@ impl IngestService {
                                 };
                                 let mut env = StreamEnvelope {
                                     staged,
-                                    _lease: Some(entry.clone()),
+                                    in_memory: in_memory_entry.clone(),
+                                    _lease: shared_entry.clone(),
                                 };
                                 loop {
                                     if aborted_ref.load(Ordering::Relaxed)
@@ -3149,7 +3424,7 @@ impl IngestService {
             let Ok(mut guard) = last_persist.try_lock() else {
                 return;
             };
-            if guard.elapsed() < Duration::from_millis(500) {
+            if guard.elapsed() < Duration::from_millis(1_000) {
                 return;
             }
             *guard = Instant::now();
@@ -3266,13 +3541,30 @@ impl IngestService {
                                     metadata: staged.metadata.clone(),
                                 };
                                 let mut sink = martyrdom_file_type::CollectingSink::default();
-                                match martyrdom_file_type::parse_input_with_buffer(
-                                    &input_msg,
-                                    parse_cfg_ref,
-                                    &abort_c,
-                                    &mut sink,
-                                    &mut read_buf,
-                                ) {
+                                let parse_result = if let Some(mem) = env.in_memory.as_ref()
+                                    && mem.prefix.len() as u64
+                                        >= mem
+                                            .logical_size
+                                            .min(parse_cfg_ref.max_read_bytes as u64)
+                                {
+                                    martyrdom_file_type::parse_input_bytes(
+                                        &input_msg,
+                                        &mem.prefix,
+                                        mem.logical_size,
+                                        parse_cfg_ref,
+                                        &abort_c,
+                                        &mut sink,
+                                    )
+                                } else {
+                                    martyrdom_file_type::parse_input_with_buffer(
+                                        &input_msg,
+                                        parse_cfg_ref,
+                                        &abort_c,
+                                        &mut sink,
+                                        &mut read_buf,
+                                    )
+                                };
+                                match parse_result {
                                     Ok(_) => {
                                         warn_c.fetch_add(sink.warnings.len() as u64, Ordering::Relaxed);
                                         for art in sink.artifacts {
@@ -3488,12 +3780,28 @@ impl IngestService {
                                 };
                                 let mut sink =
                                     martyrdom_extension_mismatch::CollectingSink::default();
-                                match martyrdom_extension_mismatch::analyze_input(
-                                    &input_msg,
-                                    parse_cfg_ref,
-                                    abort_c.clone(),
-                                    &mut sink,
-                                ) {
+                                let analyze_result = if let Some(mem) = env.in_memory.as_ref()
+                                    && mem.prefix.len() as u64
+                                        >= mem
+                                            .logical_size
+                                            .min(parse_cfg_ref.max_read_bytes as u64)
+                                {
+                                    martyrdom_extension_mismatch::analyze_input_bytes(
+                                        &input_msg,
+                                        &mem.prefix,
+                                        parse_cfg_ref,
+                                        &abort_c,
+                                        &mut sink,
+                                    )
+                                } else {
+                                    martyrdom_extension_mismatch::analyze_input(
+                                        &input_msg,
+                                        parse_cfg_ref,
+                                        abort_c.clone(),
+                                        &mut sink,
+                                    )
+                                };
+                                match analyze_result {
                                     Ok(_) => {
                                         warn_c.fetch_add(
                                             sink.warnings.len() as u64,
@@ -3548,6 +3856,200 @@ impl IngestService {
                                             }
                                             break;
                                         }
+                                    }
+                                }
+                                if pending_rows.len() >= 1_000
+                                    || pending_checkpoints.len() >= 500
+                                    || pending_oldest
+                                        .is_some_and(|t| t.elapsed() >= LIVE_ARTIFACT_BATCH_AGE)
+                                {
+                                    if let Err(err) = flush_rows(
+                                        &mut pending_rows,
+                                        &mut pending_checkpoints,
+                                        &mut pending_oldest,
+                                    ) {
+                                        let mut g = err_c.lock().unwrap();
+                                        if g.is_none() {
+                                            *g = Some(err.to_string());
+                                        }
+                                        break;
+                                    }
+                                }
+                            }
+                            if let Err(err) = flush_rows(
+                                &mut pending_rows,
+                                &mut pending_checkpoints,
+                                &mut pending_oldest,
+                            ) {
+                                let mut g = err_c.lock().unwrap();
+                                if g.is_none() {
+                                    *g = Some(err.to_string());
+                                }
+                            }
+                        });
+                    }
+                });
+            }
+            "org.martyrdom.hash.lookup" => {
+                let hash_cfg = InProcessHashConfig::from_start_config(&config_json).ok_or_else(
+                    || {
+                        AppError::Unavailable(
+                            "hash.lookup configuration requires external worker".into(),
+                        )
+                    },
+                )?;
+                let hash_cfg_ref = &hash_cfg;
+                let parser_version = technique.definition.manifest.version.clone();
+                let parser_version_ref = &parser_version;
+
+                thread::scope(|scope| {
+                    for rx in rxs {
+                        let coord = self.clone();
+                        let tech_c = tech_template.clone();
+                        let sink_c = sink_tx.cloned();
+                        let proc_c = &total_processed;
+                        let rej_c = &total_rejected;
+                        let arts_c = &total_artifacts;
+                        let warn_c = &total_warnings;
+                        let err_c = &first_error;
+                        let abort_c = abort.clone();
+                        scope.spawn(move || {
+                            let mut read_buf = Vec::new();
+                            let mut pending_rows: Vec<ArtifactRecord> = Vec::new();
+                            let mut pending_checkpoints: Vec<String> = Vec::new();
+                            let mut pending_oldest: Option<Instant> = None;
+
+                            let flush_rows = |rows: &mut Vec<ArtifactRecord>,
+                                              checkpoints: &mut Vec<String>,
+                                              oldest: &mut Option<Instant>|
+                             -> AppResult<()> {
+                                if rows.is_empty() && checkpoints.is_empty() {
+                                    return Ok(());
+                                }
+                                let count = rows.len() as u64;
+                                let seq = coord
+                                    .artifact_batch_sequence
+                                    .fetch_add(1, Ordering::AcqRel);
+                                let batch = ArtifactBatch {
+                                    case_id: source.case_id.clone(),
+                                    source_id: source.id.clone(),
+                                    rows: std::mem::take(rows),
+                                    batch_sequence: seq,
+                                    module_run_id: Some(tech_c.run.id.clone()),
+                                    technique_id: Some(tech_c.run.technique_id.clone()),
+                                };
+                                let completed_file_ids = std::mem::take(checkpoints);
+                                *oldest = None;
+                                if let Some(tx) = sink_c.as_ref() {
+                                    tx.send(SinkSubmission {
+                                        batch,
+                                        job_id: tech_c.job.id.clone(),
+                                        live_run: tech_c.run.clone(),
+                                        completed_file_ids,
+                                    })
+                                    .map_err(|_| {
+                                        AppError::Unavailable("async duckdb sink closed".into())
+                                    })?;
+                                } else {
+                                    if !batch.rows.is_empty() {
+                                        let t0 = Instant::now();
+                                        let commit = coord.analytics.append_artifact_batch(&batch)?;
+                                        perf_metrics::add_duckdb_append(
+                                            t0.elapsed().as_nanos() as u64,
+                                        );
+                                        if commit.rows > 0 {
+                                            perf_metrics::record_first_artifact();
+                                        }
+                                    }
+                                    if !completed_file_ids.is_empty() {
+                                        coord
+                                            .control
+                                            .record_completed_inputs(&tech_c.run.id, &completed_file_ids)?;
+                                    }
+                                }
+                                arts_c.fetch_add(count, Ordering::Relaxed);
+                                Ok(())
+                            };
+
+                            while let Ok(env) = rx.recv() {
+                                if abort_c.load(Ordering::Relaxed)
+                                    || coord.is_shutting_down()
+                                    || coord.technique_cancelled(&tech_c)
+                                {
+                                    abort_c.store(true, Ordering::Release);
+                                    break;
+                                }
+                                let staged = &env.staged;
+                                let computed_res = if let Some(mem) = env.in_memory.as_ref() {
+                                    if mem.logical_size > hash_cfg_ref.max_input_bytes {
+                                        Err(InProcessHashError::InputTooLarge {
+                                            actual: mem.logical_size,
+                                            limit: hash_cfg_ref.max_input_bytes,
+                                        })
+                                    } else if let Some(digests) = mem.digests.as_ref() {
+                                        Ok(digests.clone())
+                                    } else {
+                                        hash_file_inprocess(
+                                            &staged.staged_path,
+                                            hash_cfg_ref,
+                                            &abort_c,
+                                            &mut read_buf,
+                                        )
+                                    }
+                                } else {
+                                    hash_file_inprocess(
+                                        &staged.staged_path,
+                                        hash_cfg_ref,
+                                        &abort_c,
+                                        &mut read_buf,
+                                    )
+                                };
+                                match computed_res {
+                                    Ok(computed) => {
+                                        if hash_cfg_ref.emit_hash_artifact {
+                                            let frame = build_hash_artifact_frame(
+                                                staged,
+                                                &computed,
+                                                parser_version_ref,
+                                            );
+                                            if validate_artifact_payload(
+                                                &frame,
+                                                &tech_c.definition.manifest.outputs,
+                                            )
+                                            .is_ok()
+                                                && let Ok(record) = normalize_artifact(
+                                                    source, &tech_c, staged, &frame,
+                                                )
+                                            {
+                                                if pending_rows.is_empty() {
+                                                    pending_oldest = Some(Instant::now());
+                                                }
+                                                pending_rows.push(record);
+                                            }
+                                        }
+                                        proc_c.fetch_add(1, Ordering::Relaxed);
+                                        maybe_persist_ref(&coord);
+                                        if pending_checkpoints.is_empty()
+                                            && pending_oldest.is_none()
+                                        {
+                                            pending_oldest = Some(Instant::now());
+                                        }
+                                        pending_checkpoints.push(staged.file_id.clone());
+                                    }
+                                    Err(InProcessHashError::Cancelled) => {
+                                        abort_c.store(true, Ordering::Release);
+                                        break;
+                                    }
+                                    Err(_) => {
+                                        warn_c.fetch_add(1, Ordering::Relaxed);
+                                        proc_c.fetch_add(1, Ordering::Relaxed);
+                                        rej_c.fetch_add(1, Ordering::Relaxed);
+                                        if pending_checkpoints.is_empty()
+                                            && pending_oldest.is_none()
+                                        {
+                                            pending_oldest = Some(Instant::now());
+                                        }
+                                        pending_checkpoints.push(staged.file_id.clone());
                                     }
                                 }
                                 if pending_rows.len() >= 1_000
@@ -3685,6 +4187,7 @@ impl IngestService {
         protocol_run_id: &str,
         input_rx: mpsc::Receiver<StreamEnvelope>,
         sink_tx: Option<&mpsc::SyncSender<SinkSubmission>>,
+        shared_progress: Option<&SharedWorkerProgress>,
         mime_router: Option<(
             Option<&Path>,
             &[usize],
@@ -3703,7 +4206,7 @@ impl IngestService {
                 .clamp(1, 3_600),
         );
         let started = Instant::now();
-        let deadline = started + timeout;
+        let last_activity_ms = Arc::new(AtomicU64::new(0));
 
         let t_spawn = Instant::now();
         let mut command = crate::background_command(executable);
@@ -3739,7 +4242,7 @@ impl IngestService {
             ))
         })?;
 
-        let mut child = WorkerExecution::new(process, deadline);
+        let mut child = WorkerExecution::new_streaming(process);
         let stdin = worker_pipe(
             child
                 .stdin
@@ -3770,6 +4273,8 @@ impl IngestService {
         let inflight_writer = inflight.clone();
         let total_sent_writer = total_sent.clone();
         let writer_done_flag = writer_done.clone();
+        let last_activity_writer = last_activity_ms.clone();
+        let io_writer = child.io.clone();
         let definition = technique.definition.clone();
         let run_id = protocol_run_id.to_owned();
 
@@ -3799,10 +4304,16 @@ impl IngestService {
                             let frame_comp = env.staged.companions.clone();
                             let frame_meta = env.staged.metadata.clone();
                             {
-                                inflight_writer
+                                let mut guard = inflight_writer
                                     .lock()
-                                    .unwrap_or_else(|e| e.into_inner())
-                                    .insert(frame_id.clone(), env);
+                                    .unwrap_or_else(|e| e.into_inner());
+                                if guard.is_empty() {
+                                    last_activity_writer.store(
+                                        started.elapsed().as_millis() as u64,
+                                        Ordering::Release,
+                                    );
+                                }
+                                guard.insert(frame_id.clone(), env);
                             }
                             total_sent_writer.fetch_add(1, Ordering::Release);
                             write_frame(
@@ -3817,7 +4328,15 @@ impl IngestService {
                                 },
                             )
                         };
-                    while let Ok(env) = input_rx.recv() {
+                    loop {
+                        if io_writer.stopped.load(Ordering::Acquire) {
+                            return Ok(());
+                        }
+                        let env = match input_rx.recv_timeout(Duration::from_millis(50)) {
+                            Ok(env) => env,
+                            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+                            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+                        };
                         write_one(env, &mut writer)?;
                         let mut burst = 1usize;
                         while burst < 32 {
@@ -3831,6 +4350,8 @@ impl IngestService {
                         }
                         writer.flush()?;
                     }
+                    last_activity_writer
+                        .store(started.elapsed().as_millis() as u64, Ordering::Release);
                     write_frame(&mut writer, &FinishFrame { frame_type: "finish" })?;
                     writer.flush()?;
                     writer_done_flag.store(true, Ordering::Release);
@@ -3917,17 +4438,34 @@ impl IngestService {
             if self.is_shutting_down() {
                 paused_for_shutdown = true;
                 let _ = child.kill();
+                child.stop_io();
                 break;
             }
             if self.technique_cancelled(technique) {
                 let _ = child.kill();
+                child.stop_io();
                 fatal_error = Some(ANALYSIS_CANCELLED.into());
                 break;
             }
-            if started.elapsed() > timeout {
-                let _ = child.kill();
-                fatal_error = Some(format!("worker exceeded {}s timeout", timeout.as_secs()));
-                break;
+            // Enforce per-input stall timeout rather than total process wall-clock
+            // lifetime so persistent workers waiting for later extension buckets or
+            // steadily processing hundreds of thousands of inputs are never killed
+            // prematurely.
+            let is_busy = !ready
+                || writer_done.load(Ordering::Acquire)
+                || !inflight.lock().unwrap_or_else(|e| e.into_inner()).is_empty();
+            if is_busy {
+                let now_ms = started.elapsed().as_millis() as u64;
+                let last_ms = last_activity_ms.load(Ordering::Acquire);
+                if now_ms.saturating_sub(last_ms) > timeout.as_millis() as u64 {
+                    let _ = child.kill();
+                    child.stop_io();
+                    fatal_error = Some(format!(
+                        "worker exceeded {}s timeout",
+                        timeout.as_secs()
+                    ));
+                    break;
+                }
             }
             if sink_tx.is_some() {
                 if (!async_rows.is_empty() || !pending_checkpoints.is_empty())
@@ -3963,6 +4501,8 @@ impl IngestService {
                 .recv_timeout(Duration::from_millis(50))
             {
                 Ok(ProtocolRead::Frame(frame)) => {
+                    last_activity_ms
+                        .store(started.elapsed().as_millis() as u64, Ordering::Release);
                     let ftype = frame
                         .get("type")
                         .and_then(serde_json::Value::as_str)
@@ -4056,6 +4596,9 @@ impl IngestService {
                                 }
                             }
 
+                            if let Some(sp) = shared_progress {
+                                sp.artifacts.fetch_add(1, Ordering::Relaxed);
+                            }
                             if sink_tx.is_some() {
                                 if async_rows.is_empty() && async_oldest.is_none() {
                                     async_oldest = Some(Instant::now());
@@ -4123,6 +4666,9 @@ impl IngestService {
                         }
                         "warning" => {
                             outcome.warnings += 1;
+                            if let Some(sp) = shared_progress {
+                                sp.warnings.fetch_add(1, Ordering::Relaxed);
+                            }
                         }
                         "error" => {
                             let recoverable = frame
@@ -4147,6 +4693,9 @@ impl IngestService {
                                         outcome.processed += 1;
                                         technique.job.processed += 1;
                                         technique.run.processed = technique.job.processed;
+                                        if let Some(sp) = shared_progress {
+                                            sp.processed.fetch_add(1, Ordering::Relaxed);
+                                        }
                                         if async_oldest.is_none() {
                                             async_oldest = Some(Instant::now());
                                         }
@@ -4154,6 +4703,9 @@ impl IngestService {
                                     }
                                 }
                                 outcome.warnings += 1;
+                                if let Some(sp) = shared_progress {
+                                    sp.warnings.fetch_add(1, Ordering::Relaxed);
+                                }
                                 outcome.message = truncate(msg, 2_000);
                             } else {
                                 fatal_error = Some(truncate(msg, 2_000));
@@ -4191,7 +4743,10 @@ impl IngestService {
                                         break;
                                     }
                                 }
-                                if last_persist.elapsed() >= Duration::from_millis(250) {
+                                if let Some(sp) = shared_progress {
+                                    sp.processed.fetch_add(1, Ordering::Relaxed);
+                                    sp.maybe_persist(self);
+                                } else if last_persist.elapsed() >= Duration::from_millis(1_000) {
                                     update_worker_elapsed(technique);
                                     if self.is_technique_defer_requested(&technique.job.id) {
                                         technique.job.status = "queued".into();
@@ -4250,7 +4805,8 @@ impl IngestService {
             }
         }
 
-        let status = wait_after_protocol(&mut child, deadline, || {
+        let exit_deadline = Instant::now() + timeout.min(Duration::from_secs(30));
+        let status = wait_after_protocol(&mut child, exit_deadline, || {
             self.is_shutting_down() || self.technique_cancelled(technique)
         });
         child.stop_io();
@@ -4312,4 +4868,522 @@ fn extract_trusted_detected_mime(row: &ArtifactRecord) -> Option<&str> {
         return None;
     }
     Some(mime_type)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        AppState, Config,
+        ingest::TechniqueRunConfig,
+        models::{CaseRecord, JobRecord, ModuleRunRecord},
+    };
+
+    fn create_test_case_and_source(
+        state: &AppState,
+        name: &str,
+        src_dir: &Path,
+    ) -> (CaseRecord, DataSourceRecord) {
+        let ts = now();
+        let case = CaseRecord {
+            id: format!("case-{}", ulid::Ulid::new()),
+            name: name.into(),
+            number: String::new(),
+            examiner: String::new(),
+            description: String::new(),
+            created_at: ts.clone(),
+            updated_at: ts.clone(),
+            status: "open".into(),
+            data_source_count: 0,
+        };
+        state.control.create_case(&case).unwrap();
+        let path_str = src_dir.to_string_lossy().into_owned();
+        let source = DataSourceRecord {
+            id: format!("src-{}", ulid::Ulid::new()),
+            case_id: case.id.clone(),
+            name: "ev".into(),
+            path: path_str.clone(),
+            canonical_path: path_str,
+            kind: "directory".into(),
+            status: "ready".into(),
+            file_count: 1,
+            artifact_count: 0,
+            technique_ids: Vec::new(),
+            error: None,
+            created_at: ts.clone(),
+            updated_at: ts,
+        };
+        state.control.create_source(&source).unwrap();
+        (case, source)
+    }
+
+    #[test]
+    fn direct_memory_collector_matches_file_type_extension_mismatch_and_hash_parity() {
+        let dir = tempfile::tempdir().unwrap();
+        // 96 KiB PNG-headed payload disguised with a .txt extension (> 64 KiB prefix limit!)
+        let mut payload = Vec::with_capacity(96 * 1024);
+        payload.extend_from_slice(&[
+            0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, b'I', b'H',
+            b'D', b'R',
+        ]);
+        while payload.len() < 96 * 1024 {
+            payload.push((payload.len() % 251) as u8);
+        }
+        let disk_path = dir.path().join("disguised.txt");
+        fs::write(&disk_path, &payload).unwrap();
+
+        let hash_cfg = InProcessHashConfig::from_start_config(&json!({})).unwrap();
+        let mut collector = DirectMemoryCollector::new(64 * 1024, Some(&hash_cfg));
+        for chunk in payload.chunks(4096) {
+            collector.write_all(chunk).unwrap();
+        }
+        assert_eq!(collector.total_written, payload.len() as u64);
+        let mem = collector.finish(payload.len() as u64);
+        assert_eq!(mem.prefix.len(), 64 * 1024);
+        assert_eq!(mem.logical_size, payload.len() as u64);
+
+        // 1. file.type parity: parse_input_bytes vs parse_input_with_buffer (full file, no bogus prefix metadata)
+        let ft_cfg = martyrdom_file_type::ParseConfig::from_json(&json!({
+            "maxReadBytes": 64 * 1024
+        }))
+        .unwrap();
+        let mut meta = serde_json::Map::new();
+        meta.insert("source_path".into(), json!("evidence/disguised.txt"));
+        meta.insert("basename".into(), json!("disguised.txt"));
+        meta.insert("size".into(), json!(payload.len() as u64));
+        let ft_input_disk = martyrdom_file_type::InputMessage {
+            input_id: "in-000001".into(),
+            object_id: Some(json!("file-1")),
+            staged_path: disk_path.clone(),
+            companions: Vec::new(),
+            metadata: meta.clone(),
+        };
+        let ft_input_mem = martyrdom_file_type::InputMessage {
+            staged_path: PathBuf::new(),
+            ..ft_input_disk.clone()
+        };
+        let cancel = AtomicBool::new(false);
+        let mut sink_disk = martyrdom_file_type::CollectingSink::default();
+        let mut sink_mem = martyrdom_file_type::CollectingSink::default();
+        let mut buf = Vec::new();
+        martyrdom_file_type::parse_input_with_buffer(
+            &ft_input_disk,
+            &ft_cfg,
+            &cancel,
+            &mut sink_disk,
+            &mut buf,
+        )
+        .unwrap();
+        martyrdom_file_type::parse_input_bytes(
+            &ft_input_mem,
+            &mem.prefix,
+            mem.logical_size,
+            &ft_cfg,
+            &cancel,
+            &mut sink_mem,
+        )
+        .unwrap();
+        assert_eq!(sink_mem.artifacts.len(), 1);
+        assert_eq!(sink_mem.artifacts[0], sink_disk.artifacts[0]);
+        assert_eq!(sink_mem.artifacts[0].attributes["mime_type"], "image/png");
+
+        // 2. extension.mismatch parity: analyze_input_bytes vs analyze_input
+        let em_cfg = martyrdom_extension_mismatch::ParseConfig::from_json(&json!({
+            "maxReadBytes": 64 * 1024
+        }))
+        .unwrap();
+        let em_input_disk = martyrdom_extension_mismatch::InputMessage {
+            input_id: "in-000001".into(),
+            object_id: Some(json!("file-1")),
+            staged_path: disk_path.clone(),
+            companions: Vec::new(),
+            metadata: meta.clone(),
+        };
+        let em_input_mem = martyrdom_extension_mismatch::InputMessage {
+            staged_path: PathBuf::new(),
+            ..em_input_disk.clone()
+        };
+        let mut em_sink_disk = martyrdom_extension_mismatch::CollectingSink::default();
+        let mut em_sink_mem = martyrdom_extension_mismatch::CollectingSink::default();
+        martyrdom_extension_mismatch::analyze_input(
+            &em_input_disk,
+            &em_cfg,
+            Arc::new(AtomicBool::new(false)),
+            &mut em_sink_disk,
+        )
+        .unwrap();
+        martyrdom_extension_mismatch::analyze_input_bytes(
+            &em_input_mem,
+            &mem.prefix,
+            &em_cfg,
+            &cancel,
+            &mut em_sink_mem,
+        )
+        .unwrap();
+        assert_eq!(em_sink_mem.artifacts.len(), 1);
+        assert_eq!(em_sink_mem.artifacts[0], em_sink_disk.artifacts[0]);
+
+        // 3. hash.lookup parity: streaming in-memory collector vs file-based inprocess hasher
+        let mut hbuf = Vec::new();
+        let disk_hashes = hash_file_inprocess(&disk_path, &hash_cfg, &cancel, &mut hbuf).unwrap();
+        assert_eq!(mem.digests.as_ref(), Some(&disk_hashes));
+
+        let staged = StagedInput {
+            input_id: "in-000001".into(),
+            worker_run_id: "run-1:stream-0".into(),
+            file_id: "file-1".into(),
+            source_path: "evidence/disguised.txt".into(),
+            staged_path: PathBuf::new(),
+            companions: Vec::new(),
+            metadata: meta,
+            derivation_depth: 0,
+            content_sha256: None,
+            ancestry_hashes: Vec::new(),
+        };
+        let frame = build_hash_artifact_frame(&staged, &disk_hashes, "0.1.0");
+        assert_eq!(frame["artifact"]["type"], "file.hash");
+        assert_eq!(frame["artifact"]["attributes"]["size"], payload.len() as u64);
+        assert_eq!(frame["artifact"]["attributes"]["known_status"], "unknown");
+        assert_eq!(
+            frame["artifact"]["attributes"]["md5"],
+            disk_hashes.md5.as_deref().unwrap()
+        );
+        assert_eq!(
+            frame["artifact"]["attributes"]["sha1"],
+            disk_hashes.sha1.as_deref().unwrap()
+        );
+        assert_eq!(
+            frame["artifact"]["attributes"]["sha256"],
+            disk_hashes.sha256.as_deref().unwrap()
+        );
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn persistent_worker_idle_past_timeout_succeeds_while_stalled_input_times_out() {
+        use std::os::unix::fs::PermissionsExt;
+
+        let temp = tempfile::tempdir().unwrap();
+        let state =
+            AppState::bootstrap(Config::for_data_dir(temp.path().join("data"))).unwrap();
+        let src_dir = temp.path().join("evidence");
+        fs::create_dir_all(&src_dir).unwrap();
+        let sample = src_dir.join("sample.txt");
+        fs::write(&sample, b"hello").unwrap();
+        let (case, source) = create_test_case_and_source(&state, "Timeout Test", &src_dir);
+        let base_def = state
+            .techniques
+            .resolve_selection(Some(&["org.martyrdom.hash.lookup".into()]), "directory")
+            .unwrap()
+            .remove(0);
+
+        let make_script = |name: &str, body: &str| -> PathBuf {
+            let p = temp.path().join(name);
+            fs::write(&p, body).unwrap();
+            let mut perms = fs::metadata(&p).unwrap().permissions();
+            perms.set_mode(0o755);
+            fs::set_permissions(&p, perms).unwrap();
+            p
+        };
+
+        let idle_worker = make_script(
+            "idle-ok.py",
+            r#"#!/usr/bin/env python3
+import json, sys
+for line in sys.stdin:
+    msg = json.loads(line)
+    t = msg.get("type")
+    if t == "start":
+        print(json.dumps({"type":"ready","protocol":"martyrdom.technique.v1","plugin_id":"org.martyrdom.test.idle","plugin_version":"0.1.0"}), flush=True)
+    elif t == "input":
+        print(json.dumps({"type":"complete","input_id":msg["input_id"]}), flush=True)
+    elif t == "finish":
+        break
+"#,
+        );
+
+        let stall_worker = make_script(
+            "stall.py",
+            r#"#!/usr/bin/env python3
+import json, sys, time
+for line in sys.stdin:
+    msg = json.loads(line)
+    t = msg.get("type")
+    if t == "start":
+        print(json.dumps({"type":"ready","protocol":"martyrdom.technique.v1","plugin_id":"org.martyrdom.test.stall","plugin_version":"0.1.0"}), flush=True)
+    elif t == "input":
+        time.sleep(30)
+    elif t == "finish":
+        break
+"#,
+        );
+
+        let make_tech = |id: &str, exe: &Path| -> ScheduledTechnique {
+            let mut def = base_def.clone();
+            def.manifest.id = id.into();
+            def.manifest.name = id.into();
+            def.manifest.version = "0.1.0".into();
+            def.manifest.executable = vec![exe.to_string_lossy().into_owned()];
+            def.manifest.limits.timeout_seconds = 1;
+            let parent_job_id = format!("parent-{}", ulid::Ulid::new());
+            let parent_job = JobRecord {
+                id: parent_job_id.clone(),
+                case_id: case.id.clone(),
+                data_source_id: source.id.clone(),
+                technique_id: None,
+                technique_version: None,
+                parent_job_id: None,
+                status: "running".into(),
+                phase: "parsing".into(),
+                processed: 0,
+                total: Some(1),
+                warning_count: 0,
+                message: String::new(),
+                error: None,
+                created_at: now(),
+                started_at: Some(now()),
+                completed_at: None,
+                elapsed_ms: 0,
+            };
+            let job = JobRecord {
+                id: format!("job-{}", ulid::Ulid::new()),
+                case_id: case.id.clone(),
+                data_source_id: source.id.clone(),
+                technique_id: Some(id.into()),
+                technique_version: Some("0.1.0".into()),
+                parent_job_id: Some(parent_job_id),
+                status: "running".into(),
+                phase: "parsing".into(),
+                processed: 0,
+                total: Some(1),
+                warning_count: 0,
+                message: String::new(),
+                error: None,
+                created_at: now(),
+                started_at: Some(now()),
+                completed_at: None,
+                elapsed_ms: 0,
+            };
+            let run = ModuleRunRecord {
+                id: format!("run-{}", ulid::Ulid::new()),
+                case_id: case.id.clone(),
+                data_source_id: source.id.clone(),
+                job_id: job.id.clone(),
+                technique_id: id.into(),
+                technique_version: "0.1.0".into(),
+                status: "running".into(),
+                processed: 0,
+                artifact_count: 0,
+                warning_count: 0,
+                message: String::new(),
+                error: None,
+                created_at: now(),
+                started_at: Some(now()),
+                completed_at: None,
+                elapsed_ms: 0,
+            };
+            let replay = crate::models::AnalysisPlanRecord {
+                job_id: parent_job.id.clone(),
+                case_id: case.id.clone(),
+                data_source_id: source.id.clone(),
+                technique_ids: vec![id.into()],
+                technique_versions: std::collections::BTreeMap::new(),
+                firefox_decrypt_logins: false,
+                chromium_decrypt_secrets: false,
+                chromium_platform: "auto".into(),
+                electron_decrypt_secrets: false,
+                electron_platform: "auto".into(),
+                zoom_decrypt: false,
+                replayable: true,
+                replay_block_reason: None,
+                created_at: now(),
+            };
+            state
+                .control
+                .create_analysis_plan(&parent_job, &[job.clone()], &[run.clone()], &replay)
+                .unwrap();
+            ScheduledTechnique {
+                definition: def,
+                job,
+                run,
+                run_config: TechniqueRunConfig::default(),
+            }
+        };
+
+        let make_env = || StreamEnvelope {
+            staged: StagedInput {
+                input_id: "in-000001".into(),
+                worker_run_id: "run:stream-0".into(),
+                file_id: "file-1".into(),
+                source_path: "sample.txt".into(),
+                staged_path: sample.clone(),
+                companions: Vec::new(),
+                metadata: serde_json::Map::new(),
+                derivation_depth: 0,
+                content_sha256: None,
+                ancestry_hashes: Vec::new(),
+            },
+            in_memory: None,
+            _lease: None,
+        };
+
+        // Case A: Idle for 1.4s (> 1s timeout) before receiving first input -> MUST succeed!
+        let mut idle_tech = make_tech("org.martyrdom.test.idle", &idle_worker);
+        let (tx, rx) = mpsc::sync_channel(4);
+        let env1 = make_env();
+        let feeder = thread::spawn(move || {
+            thread::sleep(Duration::from_millis(1_400));
+            tx.send(env1).unwrap();
+        });
+        let ok_res = state
+            .ingest
+            .execute_streaming_worker(
+                &source,
+                &mut idle_tech,
+                &idle_worker,
+                "idle:stream-0",
+                rx,
+                None,
+                None,
+                None,
+            )
+            .unwrap();
+        feeder.join().unwrap();
+        assert_eq!(ok_res.processed, 1);
+
+        // Case B: Stalls on an in-flight input past 1s timeout -> MUST time out!
+        let mut stall_tech = make_tech("org.martyrdom.test.stall", &stall_worker);
+        let (tx2, rx2) = mpsc::sync_channel(4);
+        tx2.send(make_env()).unwrap();
+        let err = state
+            .ingest
+            .execute_streaming_worker(
+                &source,
+                &mut stall_tech,
+                &stall_worker,
+                "stall:stream-0",
+                rx2,
+                None,
+                None,
+                None,
+            )
+            .unwrap_err();
+        drop(tx2);
+        assert!(
+            err.to_string().contains("timeout"),
+            "expected timeout error, got: {err}"
+        );
+    }
+
+    #[test]
+    fn shared_worker_progress_persists_true_summed_counts_across_shards() {
+        let temp = tempfile::tempdir().unwrap();
+        let state =
+            AppState::bootstrap(Config::for_data_dir(temp.path().join("data"))).unwrap();
+        let src_dir = temp.path().join("ev");
+        fs::create_dir_all(&src_dir).unwrap();
+        let (case, source) = create_test_case_and_source(&state, "Shard Progress Test", &src_dir);
+        let def = state
+            .techniques
+            .resolve_selection(Some(&["org.martyrdom.hash.lookup".into()]), "directory")
+            .unwrap()
+            .remove(0);
+        let parent_job_id = format!("parent-{}", ulid::Ulid::new());
+        let parent_job = JobRecord {
+            id: parent_job_id.clone(),
+            case_id: case.id.clone(),
+            data_source_id: source.id.clone(),
+            technique_id: None,
+            technique_version: None,
+            parent_job_id: None,
+            status: "running".into(),
+            phase: "parsing".into(),
+            processed: 0,
+            total: Some(1_000),
+            warning_count: 0,
+            message: String::new(),
+            error: None,
+            created_at: now(),
+            started_at: Some(now()),
+            completed_at: None,
+            elapsed_ms: 500,
+        };
+        let job = JobRecord {
+            id: format!("job-{}", ulid::Ulid::new()),
+            case_id: case.id.clone(),
+            data_source_id: source.id.clone(),
+            technique_id: Some("org.martyrdom.hash.lookup".into()),
+            technique_version: Some("0.1.0".into()),
+            parent_job_id: Some(parent_job_id),
+            status: "running".into(),
+            phase: "parsing".into(),
+            processed: 100,
+            total: Some(1_000),
+            warning_count: 1,
+            message: String::new(),
+            error: None,
+            created_at: now(),
+            started_at: Some(now()),
+            completed_at: None,
+            elapsed_ms: 500,
+        };
+        let run = ModuleRunRecord {
+            id: format!("run-{}", ulid::Ulid::new()),
+            case_id: case.id.clone(),
+            data_source_id: source.id.clone(),
+            job_id: job.id.clone(),
+            technique_id: "org.martyrdom.hash.lookup".into(),
+            technique_version: "0.1.0".into(),
+            status: "running".into(),
+            processed: 100,
+            artifact_count: 100,
+            warning_count: 1,
+            message: String::new(),
+            error: None,
+            created_at: now(),
+            started_at: Some(now()),
+            completed_at: None,
+            elapsed_ms: 500,
+        };
+        let replay = crate::models::AnalysisPlanRecord {
+            job_id: parent_job.id.clone(),
+            case_id: case.id.clone(),
+            data_source_id: source.id.clone(),
+            technique_ids: vec!["org.martyrdom.hash.lookup".into()],
+            technique_versions: std::collections::BTreeMap::new(),
+            firefox_decrypt_logins: false,
+            chromium_decrypt_secrets: false,
+            chromium_platform: "auto".into(),
+            electron_decrypt_secrets: false,
+            electron_platform: "auto".into(),
+            zoom_decrypt: false,
+            replayable: true,
+            replay_block_reason: None,
+            created_at: now(),
+        };
+        state
+            .control
+            .create_analysis_plan(&parent_job, &[job.clone()], &[run.clone()], &replay)
+            .unwrap();
+        let rec = ScheduledTechnique {
+            definition: def,
+            job: job.clone(),
+            run,
+            run_config: TechniqueRunConfig::default(),
+        };
+
+        let sp = SharedWorkerProgress::new(&rec, 500, Instant::now());
+        for _ in 0..4 {
+            sp.processed.fetch_add(25, Ordering::Relaxed);
+            sp.artifacts.fetch_add(25, Ordering::Relaxed);
+        }
+        sp.warnings.fetch_add(2, Ordering::Relaxed);
+        *sp.last_persist.lock().unwrap() = Instant::now() - Duration::from_secs(2);
+        sp.maybe_persist(&state.ingest);
+
+        let jobs = state.control.list_jobs(&case.id).unwrap();
+        let persisted = jobs.iter().find(|j| j.id == job.id).unwrap();
+        assert_eq!(persisted.processed, 200);
+        assert_eq!(persisted.warning_count, 3);
+    }
 }

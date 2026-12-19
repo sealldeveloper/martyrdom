@@ -9,7 +9,7 @@ mod detector;
 mod mapping;
 mod model;
 
-pub use analyzer::{ArtifactSink, CollectingSink, analyze_input};
+pub use analyzer::{ArtifactSink, CollectingSink, analyze_input, analyze_input_bytes};
 pub use mapping::{ExtensionCatalog, MAPPING_DATABASE_NAME, MAPPING_DATABASE_VERSION};
 pub use model::{
     Artifact, ByteRange, CheckType, InputMessage, PLUGIN_ID, PLUGIN_VERSION, ParseConfig,

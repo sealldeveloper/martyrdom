@@ -68,6 +68,7 @@ const EARLY_TECHNIQUE_INPUTS: usize = 16_384;
 const STAGING_PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 mod capacity;
 pub mod perf_metrics;
+mod inprocess_hash;
 pub mod perf_routes;
 const EXECUTION_PARENT_LIMIT: usize = 8;
 const EXECUTION_QUANTUM_BYTES: u64 = 256 * 1024 * 1024;
@@ -20177,7 +20178,7 @@ enum ProtocolRead {
 
 struct WorkerIoControl {
     stopped: AtomicBool,
-    deadline: Instant,
+    deadline: Option<Instant>,
 }
 
 impl WorkerIoControl {
@@ -20188,7 +20189,9 @@ impl WorkerIoControl {
                 "worker I/O stopped",
             ));
         }
-        if Instant::now() >= self.deadline {
+        if let Some(deadline) = self.deadline
+            && Instant::now() >= deadline
+        {
             return Err(std::io::Error::new(
                 std::io::ErrorKind::TimedOut,
                 "worker I/O deadline exceeded",
@@ -20323,6 +20326,17 @@ struct WorkerExecution {
 
 impl WorkerExecution {
     fn new(child: Child, deadline: Instant) -> Self {
+        Self::with_deadline(child, Some(deadline))
+    }
+
+    /// Persistent streaming workers can remain alive across a long multi-bucket
+    /// run; per-input stall timeouts are enforced by `execute_streaming_worker`
+    /// and cancel pipe I/O via `stop_io()`.
+    pub(super) fn new_streaming(child: Child) -> Self {
+        Self::with_deadline(child, None)
+    }
+
+    fn with_deadline(child: Child, deadline: Option<Instant>) -> Self {
         Self {
             child,
             #[cfg(unix)]
@@ -29823,7 +29837,7 @@ mod tests {
         let captured = Arc::new(Mutex::new(Vec::new()));
         let control = Arc::new(WorkerIoControl {
             stopped: AtomicBool::new(false),
-            deadline: Instant::now() + Duration::from_secs(5),
+            deadline: Some(Instant::now() + Duration::from_secs(5)),
         });
         let pipe = worker_pipe(
             FinishBarrier {
@@ -29958,7 +29972,7 @@ mod tests {
         let (_held_peer, pipe) = std::os::unix::net::UnixStream::pair().unwrap();
         let control = Arc::new(WorkerIoControl {
             stopped: AtomicBool::new(false),
-            deadline: Instant::now() + Duration::from_millis(50),
+            deadline: Some(Instant::now() + Duration::from_millis(50)),
         });
         let mut pipe = worker_pipe(pipe, control).unwrap();
         let started = Instant::now();

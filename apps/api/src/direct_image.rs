@@ -1255,6 +1255,53 @@ impl DirectImageCache {
             }
         }
     }
+
+    /// Streams `length` bytes starting at `offset` directly into an in-memory
+    /// `Write` sink without creating any temporary file on disk.
+    /// Returns `Ok(true)` if streamed cleanly, `Ok(false)` if caller should fall back.
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn try_stream_to<W: Write>(
+        &self,
+        segments: &[PathBuf],
+        image_type: Option<&str>,
+        fs_offset: u64,
+        address: &str,
+        slack: bool,
+        recover_deleted: bool,
+        output_prefix_bytes: u64,
+        expected_size: u64,
+        offset: u64,
+        length: u64,
+        writer: &mut W,
+    ) -> AppResult<bool> {
+        if recover_deleted {
+            return Ok(false);
+        }
+        let Some((meta_addr, attr_type, attr_id)) = parse_tsk_address(address) else {
+            return Ok(false);
+        };
+        let Some(opened) = self.get_or_open(segments, image_type) else {
+            return Ok(false);
+        };
+        let Some(ntfs) = opened.ntfs_volume(fs_offset) else {
+            return Ok(false);
+        };
+        match ntfs.stream_file_slice(
+            &opened.backend,
+            meta_addr,
+            attr_type,
+            attr_id,
+            slack,
+            output_prefix_bytes,
+            expected_size,
+            offset,
+            length,
+            writer,
+        ) {
+            Ok(Some(())) => Ok(true),
+            _ => Ok(false),
+        }
+    }
 }
 
 #[cfg(test)]
@@ -1487,6 +1534,45 @@ mod tests {
                 .unwrap()
                 .expect("slack direct read");
             assert_eq!(slack, expected_slack);
+
+            // 4. Direct zero-temp-file in-memory streaming (full file and bounded prefix)
+            let mut full_mem = Vec::new();
+            let streamed_full = cache
+                .try_stream_to(
+                    &segs,
+                    kind,
+                    0,
+                    "2-128-4",
+                    false,
+                    false,
+                    0,
+                    9000,
+                    0,
+                    9000,
+                    &mut full_mem,
+                )
+                .unwrap();
+            assert!(streamed_full);
+            assert_eq!(full_mem, expected_nonres);
+
+            let mut prefix_mem = Vec::new();
+            let streamed_prefix = cache
+                .try_stream_to(
+                    &segs,
+                    kind,
+                    0,
+                    "2-128-4",
+                    false,
+                    false,
+                    0,
+                    9000,
+                    0,
+                    128,
+                    &mut prefix_mem,
+                )
+                .unwrap();
+            assert!(streamed_prefix);
+            assert_eq!(prefix_mem, &expected_nonres[..128]);
         }
     }
 }
